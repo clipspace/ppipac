@@ -6,6 +6,32 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Mobile reaction details: long-press a reaction chip (`0bba3e2`, 2026-12-25)
+
+- **Long-pressing a reaction chip opens who reacted with which emoji.**
+  `components/reactions-sheet.tsx` mirrors SeenBySheet (`Sheet`, title + people
+  count + close, `SenderAvatar` rows with resolved names, `Rule` separators,
+  empty state, last content retained during the close animation). Sections are
+  ordered like the chips, the long-pressed emoji section is highlighted, the
+  signed-in account is listed first as "You", and tap on a chip still toggles
+  the reaction; a long-press guard stops a toggle on release, and every chip
+  stays long-pressable even when toggling is unavailable.
+- `lib/reaction-people.ts` (`reactionPeople`) dedupes legacy duplicate sender
+  rows to the newest reaction, groups by `reactionEmojiKey` (variation
+  selectors merge, skin tones stay separate), resolves labels name → phone
+  lookup → phone JID → `seen.someone` (never raw LIDs/ids), and sorts
+  deterministically (self first, then timestamp ascending, id tie-break).
+- `MessageRow` gains `onOpenReactions(message, emojiKey)` wired from
+  `chat/[id].tsx`; 5 new i18n keys (`reaction.sheetTitle`, `reaction.sheetEmpty`,
+  `reaction.showPeople`, `reaction.longPressHint`, `reaction.chipHint`) in all
+  19 locales including Gen Z; chips gain accessibility hint/action.
+- Parity gap recorded: web reaction chips are count-only (`title` count),
+  desktop reaction chips are count-only with no tooltip and desktop has no
+  seen-by sheet; reaction-details follow-up sits on the web/desktop backlog.
+- Tests: mobile **190 files / 2497 tests** (+ `lib/reaction-people.test.ts`,
+  6 tests); `tsc --noEmit` clean. JS-only change; OTA republish on runtime
+  0.9.3 still needed (no APK bump).
+
 ### Mobile message actions: Edit promoted to primary (`72ca15d`, 2026-12-25)
 
 - **Edit is no longer hidden under "More".** `components/message-actions-sheet.tsx`

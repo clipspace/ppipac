@@ -79,6 +79,7 @@ Legend:
 | Custom emoji palette preference key in web/desktop registries | **Yes** | **Yes** | **Yes** | Yes | `0c08a9b` key validation/registry; superseded by palette editor/apply on web and desktop (`7570c3c`, `bf5c65b`). |
 | WhatsApp LID-only DM send fallback / provider open-DM APIs | **Server** | **Server** | **Server** | n/a | Directory/direct-start APIs now let bridges resolve peers; `private_reply` remains WhatsApp-only until other bridges expose a safe open-DM route. |
 | Reaction/like animation polish | **Yes** | **Mobile-only** | **Mobile-only** | No | Mobile Reanimated polish (`3c3e57d`, `599409d`, `a0e5c88`) refined in `06867ea`/`794f6e3` (bubble pulse, chip spring pop, 520 ms bottom-anchored burst, accepted-toggle gating, sheet `onClosed` cleanup, stale burst/recycle fixes); web/desktop use their existing lightweight UI. No semantic gap. |
+| Reaction details (who reacted with which emoji) | **Yes** | **No** | **No** | Yes | Mobile `0bba3e2`: long-press a reaction chip opens `components/reactions-sheet.tsx` (sections ordered like the chips, long-pressed emoji highlighted, avatar + resolved name/You rows, self first, name → phone → unknown fallbacks, legacy duplicate dedupe, deterministic order, 19 locales). Tap still toggles; chip stays long-pressable when toggling is disabled. Web reaction chips are count-only (`message-item.tsx` puts the count in `title`, no people list); desktop draws count chips with no tooltip (`view.rs`) and has no seen-by sheet. Backlog §3. |
 | Message actions: Edit visible as primary action | **Yes** | **Yes** | **Yes** | Yes | Mobile `72ca15d`: long-press sheet shows Edit as a primary row right after Copy before Save/More (previously hidden under "More" since `0d4b802`); overflow covers only Thread/Reveal/Remind and hides when empty. Web already flat (`message-item.tsx:506-619`); desktop already flat (`view.rs`). Labels/accessibility unchanged; 19 locales already had `chat.action.edit`. |
 | License FSL + adaptive `/i` `/i.ps1` installers + desktop 0.2.1 | **n/a** | **n/a** | **n/a** | n/a | `06915b3`, `cc7e1d9`, `53396bf` (0.1.3), `71a0032` (0.1.4, tag `desktop-v0.1.4`), `f12f9df` (0.2.0 M3, tag `desktop-v0.2.0`), `ded8d68` (0.2.1 YORD, tag `desktop-v0.2.1`, 5 platform archives + `.sha256` sidecars; host `jachym-desktop` offline pending `--self-update`). License files unchanged; `services/whatsapp-bridge` stays AGPL-3.0-or-later; `docs/legal/THIRD-PARTY.md` lists `expo-camera` 58.0.15 (MIT). |
 
@@ -102,6 +103,9 @@ These are intentionally recorded in [TODO.md](../TODO.md) as skipped/backlog:
   use file pickers); `patches/expo-camera+58.0.15.patch` is an Android build
   patch applied by root `patch-package` postinstall.
 - **Reaction/like animation polish** is visual polish, not chat semantics.
+- **Reaction details on long-press** shipped mobile-first (`0bba3e2`); web and
+  desktop count-only reaction chips remain a functional parity gap in §3, not
+  a deliberate skip.
 - Web/desktop **are not required** to reproduce mobile-only gesture surfaces
   before the current mobile release is done; they remain listed under the
   web/desktop parity backlog below.
@@ -116,16 +120,19 @@ Instagram poll voting, profile photos on web, Drive backup settings on
 web+mobile) shipped on the relevant clients. Remaining:
 
 1. **Desktop:** profile photos/avatars, inline Instagram carousel viewer,
-   partial group "Seen by" reader names, data-saver sync params/size variants
-   (and base thumbnails instead of `?w=1280`), full settings parity vs web
-   where still short, Google Drive backup settings UI not added yet (skipped
-   in 0.2.0/0.2.1 — server endpoints shared), and notification avatars not
-   implemented (Android-specific native bitmaps; desktop renders no avatars).
-   Desktop camera/ultra-wide N/A.
-2. **Web:** partial group "Seen by" reader names, data-saver compact/limit
-   sync wiring + size variants/avatar variants, inline Instagram carousel
-   viewer, no `?w=1280` preview requests (uses base 512 thumbnail), no browser
-   E2E. Web camera/ultra-wide N/A; notification avatars Android-specific.
+   partial group "Seen by" reader names, reaction details (count-only chips,
+   no tooltip; desktop also has no seen-by sheet), data-saver sync params/size
+   variants (and base thumbnails instead of `?w=1280`), full settings parity
+   vs web where still short, Google Drive backup settings UI not added yet
+   (skipped in 0.2.0/0.2.1 — server endpoints shared), and notification
+   avatars not implemented (Android-specific native bitmaps; desktop renders
+   no avatars). Desktop camera/ultra-wide N/A.
+2. **Web:** partial group "Seen by" reader names, reaction details
+   (count-only chip title, no long-press people list), data-saver
+   compact/limit sync wiring + size variants/avatar variants, inline Instagram
+   carousel viewer, no `?w=1280` preview requests (uses base 512 thumbnail), no
+   browser E2E. Web camera/ultra-wide N/A; notification avatars
+   Android-specific.
 3. **Both:** device/UI QA of restored YORD appearance, mobile 0.9.3 camera/
    ultra-wide (0.9.2 camera-open crash found and fixed in 0.9.3; verify open +
    lens chips + fallback to onMountError), 1280 previews/data saver,
@@ -169,9 +176,11 @@ web+mobile) shipped on the relevant clients. Remaining:
 - Client status was checked against the `beta` tree at `3048b13` and the
   commits named in the matrix. Tests: server **661 passed / 1 ignored** after
   `3048b13`; bridge-meta **282**; whatsapp-bridge **303**; bridge-chat
-  unchanged; mobile **189 files / 2491 tests** after `72ca15d` (Edit primary
-  message action; JS-only, OTA runtime 0.9.3 republish pending); mobile
-  **188 files / 2486 tests** at 0.9.2/0.9.3 (no JS changes
+  unchanged; mobile **190 files / 2497 tests** after `0bba3e2`
+  (reaction-details sheet on reaction-chip long-press, +6 tests; JS-only, OTA
+  runtime 0.9.3 republish pending) and **189 files / 2491 tests** after
+  `72ca15d` (Edit primary message action; JS-only, OTA republish pending);
+  mobile **188 files / 2486 tests** at 0.9.2/0.9.3 (no JS changes
   in 0.9.3; + `tsc`); web **333
   tests** + build; desktop app **26** / core **127** (+20 `api_mock`, +6
   `update_fixture`) / ffi **22**. License files unchanged (FSL-1.1-Apache-2.0;

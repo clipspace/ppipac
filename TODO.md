@@ -1,11 +1,13 @@
 # ppipac project status
 
-Last updated: 2026-12-25 morning (after `320d4ca`; mobile 0.9.3 fixes the
-0.9.2 camera-open crash; YORD appearance restored over M3, mobile
-0.9.0–0.9.3 releases, desktop 0.2.1, Slack/Discord hideable login chrome,
-Android notification avatars, Instagram send/session/voice fixes, 1280px media
-previews, camera ultra-wide, full stack deploy 2026-12-24 23:23 CET)
-Branch: `beta` at `320d4ca` + docs. Shipped batches and test/deploy records
+Last updated: 2026-12-25 (after `0bba3e2`; mobile reaction-details sheet on
+long-press plus `72ca15d` Edit primary action, both JS-only pending OTA
+republish on runtime 0.9.3; mobile 0.9.3 fixes the 0.9.2 camera-open crash;
+YORD appearance restored over M3, mobile 0.9.0–0.9.3 releases, desktop 0.2.1,
+Slack/Discord hideable login chrome, Android notification avatars, Instagram
+send/session/voice fixes, 1280px media previews, camera ultra-wide, full stack
+deploy 2026-12-24 23:23 CET)
+Branch: `beta` at `0bba3e2` + docs. Shipped batches and test/deploy records
 live in [DONE.md](DONE.md); per-client feature parity lives in
 [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 
@@ -177,9 +179,10 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      WhatsApp group avatars, IG send collapse + voice notes, plus earlier
      native modules (SMS gateway import/send/receive, inline reply, image
      manipulator).
-   - Republish OTA runtime 0.9.3 with the mobile message-actions fix
+   - Republish OTA runtime 0.9.3 with mobile JS-only fixes: message actions
      (`72ca15d`: Edit promoted to a primary row after Copy, no longer under
-     More; JS-only, no APK bump).
+     More) and reaction details (`0bba3e2`: long-press a reaction chip to see
+     who reacted with which emoji; no APK bump).
    - Desktop host update to 0.2.1 (`ppipac-desktop --self-update` on
      `jachym-desktop` when online).
    - Resend mail channel is broken (Resend 550, `bot.solta.tech` unverified);
@@ -208,8 +211,10 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    - Optional cleanup of historical duplicate WhatsApp media rows (item 8).
 7. **Remaining web/desktop parity gaps** (see CLIENT-PARITY §3):
    desktop lacks avatars, inline Instagram carousel viewer, partial group
-   "Seen by" names, data-saver/sync params, Drive backup UI and `?w=1280`
-   preview requests; web lacks partial "Seen by" names, data-saver/sync params,
+   "Seen by" names, reaction details (count-only chips, no tooltip; also no
+   seen-by sheet), data-saver/sync params, Drive backup UI and `?w=1280`
+   preview requests; web lacks partial "Seen by" names, reaction details
+   (count-only chip title, no long-press people list), data-saver/sync params,
    IG carousel and `?w=1280` preview requests, and has no browser E2E.
    Notification avatars are Android-specific (server composite avatars/group
    cache and thumbnail variants are shared); camera/ultra-wide native capture
@@ -270,6 +275,9 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   feed actions are shared so web/desktop can adopt them later.
 - Reaction/like animation polish is mobile-only visual polish, not chat
   semantics.
+- Reaction details on chip long-press shipped mobile-first (`0bba3e2`); web
+  and desktop count-only reaction chips are a functional gap tracked in
+  CLIENT-PARITY §3, not a deliberate skip.
 - Desktop Google Drive backup settings UI is skipped in 0.2.0/0.2.1 (YORD
   restore scope; server endpoints shared) — tracked in CLIENT-PARITY §3.
 - `docs/M3-DESIGN.md` is retained only as the M3 specification if M3 is ever
