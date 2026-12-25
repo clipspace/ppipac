@@ -272,10 +272,25 @@ pub(crate) async fn send_caption_message(
                     .await?;
                 caption.id
             } else {
-                context
+                let owner = context
                     .storage
                     .set_remote_id(caption.id, &result.remote_message_id)
-                    .await?
+                    .await?;
+                if let Some(state) = context.state {
+                    if let Err(error) = crate::api::apply_pending_receipt(
+                        state,
+                        context.user_id,
+                        context.storage,
+                        caption.account_id,
+                        owner,
+                        &result.remote_message_id,
+                    )
+                    .await
+                    {
+                        tracing::warn!(code = error.code(), "could not apply pending receipt");
+                    }
+                }
+                owner
             };
             crate::api::clear_send_error(context.storage, owner).await?;
             context

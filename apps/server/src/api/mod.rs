@@ -6509,9 +6509,22 @@ async fn send_message(
                 message.id
             } else {
                 // A bridge id is not an ack; leave it pending for handle_receipt.
-                storage
+                let owner = storage
                     .set_remote_id(message.id, &result.remote_message_id)
-                    .await?
+                    .await?;
+                if let Err(error) = apply_pending_receipt(
+                    &state,
+                    session.user.id,
+                    &storage,
+                    message.account_id,
+                    owner,
+                    &result.remote_message_id,
+                )
+                .await
+                {
+                    tracing::warn!(code = error.code(), "could not apply pending receipt");
+                }
+                owner
             };
             clear_send_error(&storage, owner).await?;
             let mut owner_message = load_message(&storage, owner).await?;
@@ -10091,9 +10104,22 @@ async fn create_chat_poll(
                 message.id
             } else {
                 // A bridge id is not an ack; leave it pending for handle_receipt.
-                storage
+                let owner = storage
                     .set_remote_id(message.id, &result.remote_message_id)
-                    .await?
+                    .await?;
+                if let Err(error) = apply_pending_receipt(
+                    &state,
+                    session.user.id,
+                    &storage,
+                    message.account_id,
+                    owner,
+                    &result.remote_message_id,
+                )
+                .await
+                {
+                    tracing::warn!(code = error.code(), "could not apply pending receipt");
+                }
+                owner
             };
             clear_send_error(&storage, owner).await?;
             load_message(&storage, owner).await?
@@ -11423,9 +11449,22 @@ async fn forward_message(
                 message.id
             } else {
                 // A bridge id is not an ack; leave it pending for handle_receipt.
-                storage
+                let owner = storage
                     .set_remote_id(message.id, &result.remote_message_id)
-                    .await?
+                    .await?;
+                if let Err(error) = apply_pending_receipt(
+                    &state,
+                    session.user.id,
+                    &storage,
+                    message.account_id,
+                    owner,
+                    &result.remote_message_id,
+                )
+                .await
+                {
+                    tracing::warn!(code = error.code(), "could not apply pending receipt");
+                }
+                owner
             };
             let owner_message = load_message(&storage, owner).await?;
             if let Some(caption_text) = split_caption.clone() {
@@ -16205,6 +16244,18 @@ async fn handle_bridge_message(
             clear_send_error(storage, existing.id).await?;
             changed = true;
         }
+        if apply_pending_receipt(
+            state,
+            user_id,
+            storage,
+            context.account_id,
+            existing.id,
+            &event.message.remote_id,
+        )
+        .await?
+        {
+            changed = true;
+        }
         if changed {
             let updated = load_message(storage, existing.id).await?;
             broadcast_message(state, user_id, "message.updated", &updated);
@@ -16257,6 +16308,18 @@ async fn handle_bridge_message(
                     .await?;
                 if was_failed && effective_status != DeliveryStatus::Failed {
                     clear_send_error(storage, existing.id).await?;
+                    changed = true;
+                }
+                if apply_pending_receipt(
+                    state,
+                    user_id,
+                    storage,
+                    context.account_id,
+                    existing.id,
+                    &event.message.remote_id,
+                )
+                .await?
+                {
                     changed = true;
                 }
                 let updated = load_message(storage, existing.id).await?;
@@ -16367,6 +16430,19 @@ async fn handle_bridge_message(
 
     if !mentions.is_empty() {
         message = storage.set_message_mentions(message.id, &mentions).await?;
+    }
+
+    if apply_pending_receipt(
+        state,
+        user_id,
+        storage,
+        context.account_id,
+        message.id,
+        &event.message.remote_id,
+    )
+    .await?
+    {
+        message = load_message(storage, message.id).await?;
     }
 
     index_message(state, user_id, storage, &message).await;
@@ -16893,6 +16969,23 @@ async fn handle_receipt(
     event: ReceiptEvent,
     context: EventContext,
 ) -> Result<(), AppError> {
+    handle_receipt_inner(state, storage, user_id, event, context, true)
+        .await
+        .map(|_| ())
+}
+
+/// Shared receipt application. `announce` is false when called from a send or
+/// echo path that broadcasts the updated full message itself; the status and
+/// readers are still stored.
+#[allow(clippy::too_many_lines)]
+async fn handle_receipt_inner(
+    state: &AppState,
+    storage: &UserStorage,
+    user_id: Uuid,
+    event: ReceiptEvent,
+    context: EventContext,
+    announce: bool,
+) -> Result<bool, AppError> {
     let status = DeliveryStatus::parse(&event.status)
         .ok_or_else(|| AppError::bad_request("unknown receipt status"))?;
     if !matches!(
@@ -16907,10 +17000,12 @@ async fn handle_receipt(
 
     // The chat may be named by a different JID form than the row that stored
     // the message (LID vs phone JID, or a `:device` suffix), so a miss falls
-    // back to the message id itself. An id we have never seen is a no-op: the
-    // bridge has no retry for it and 404 would make it drop the whole batch.
+    // back to the message id itself. An id we have never seen is remembered
+    // briefly in case the send response or echo has not assigned the remote id
+    // yet; a receipt after the pending TTL is still a no-op, never a 404.
     let chat = find_chat_scoped(storage, &event.chat_remote_id, context).await?;
     let mut matched: Vec<MatchedReceiptMessage> = Vec::new();
+    let mut unmatched: Vec<String> = Vec::new();
     let mut unknown = 0usize;
     for remote_id in &event.message_remote_ids {
         let mut message = None;
@@ -16926,6 +17021,7 @@ async fn handle_receipt(
         }
         let Some(message) = message else {
             unknown += 1;
+            unmatched.push(remote_id.clone());
             continue;
         };
         matched.push(MatchedReceiptMessage {
@@ -16936,6 +17032,40 @@ async fn handle_receipt(
             direction: message.direction,
             sender_id: message.sender_id,
         });
+    }
+    for remote_id in &unmatched {
+        let readers = event
+            .readers
+            .iter()
+            .filter(|reader| &reader.message_remote_id == remote_id)
+            .map(|reader| (reader.user_remote_id.clone(), reader.timestamp.clone()))
+            .collect();
+        state.remember_pending_receipt(
+            context.account_id,
+            remote_id.clone(),
+            event.chat_remote_id.clone(),
+            status,
+            event.timestamp.clone(),
+            readers,
+        );
+        // The send response or echo may have assigned the remote id between
+        // our first lookup and storing the pending receipt. Re-check once so
+        // that race applies the receipt immediately instead of waiting for TTL.
+        if let Some(message) = storage
+            .find_message_by_remote_id_any_chat(remote_id, context.source, context.account_id)
+            .await?
+        {
+            let _ = state.take_pending_receipt(context.account_id, remote_id);
+            unknown = unknown.saturating_sub(1);
+            matched.push(MatchedReceiptMessage {
+                remote_id: remote_id.clone(),
+                chat_id: message.chat_id,
+                message_id: message.id,
+                status: message.status,
+                direction: message.direction,
+                sender_id: message.sender_id,
+            });
+        }
     }
 
     let mut chats: HashMap<Uuid, Chat> = HashMap::new();
@@ -17170,7 +17300,7 @@ async fn handle_receipt(
         // the event, the rest were found but their status was already further
         // along, which is not the same as "nothing matched".
         let outcome = if unknown == event.message_remote_ids.len() {
-            "receipt matched no stored message; ignoring"
+            "receipt matched no stored message; remembered pending briefly"
         } else {
             "receipt matched a message that was already further along"
         };
@@ -17182,7 +17312,7 @@ async fn handle_receipt(
             total = event.message_remote_ids.len(),
             "{outcome}"
         );
-        return Ok(());
+        return Ok(false);
     }
 
     let mut effective_status: HashMap<Uuid, DeliveryStatus> = matched
@@ -17250,21 +17380,81 @@ async fn handle_receipt(
         }));
     }
     for (chat_id, broadcast_status, message_ids, reads) in grouped {
-        state.ws.broadcast(
-            user_id,
-            json!({
-                "type": "receipt",
-                "data": {
-                    "chat_id": chat_id,
-                    "message_ids": message_ids,
-                    "status": broadcast_status,
-                    "timestamp": event.timestamp,
-                    "reads": reads,
-                }
-            }),
-        );
+        if announce {
+            state.ws.broadcast(
+                user_id,
+                json!({
+                    "type": "receipt",
+                    "data": {
+                        "chat_id": chat_id,
+                        "message_ids": message_ids,
+                        "status": broadcast_status,
+                        "timestamp": event.timestamp,
+                        "reads": reads,
+                    }
+                }),
+            );
+        }
     }
-    Ok(())
+    Ok(true)
+}
+
+/// Apply a receipt that arrived before this message row had its remote id.
+/// Called after a send response, echo reconciliation, or message insert sets
+/// the remote id. `announce=false` because the caller broadcasts the updated
+/// full message (message.new / message.updated) itself.
+pub(crate) async fn apply_pending_receipt(
+    state: &AppState,
+    user_id: Uuid,
+    storage: &UserStorage,
+    account_id: Option<Uuid>,
+    message_id: Uuid,
+    remote_id: &str,
+) -> Result<bool, AppError> {
+    let Some(message) = storage.get_message(message_id).await? else {
+        return Ok(false);
+    };
+    if storage.get_remote_id(message_id).await?.as_deref() != Some(remote_id) {
+        return Ok(false);
+    }
+    let pending_account = message.account_id.or(account_id);
+    let Some(pending) = state.take_pending_receipt(pending_account, remote_id) else {
+        return Ok(false);
+    };
+    let event = ReceiptEvent {
+        chat_remote_id: pending.chat_remote_id.clone(),
+        message_remote_ids: vec![remote_id.to_owned()],
+        status: pending.status.as_str().to_owned(),
+        timestamp: pending.timestamp.clone(),
+        readers: pending
+            .readers
+            .iter()
+            .map(|(user_remote_id, timestamp)| ReceiptReader {
+                message_remote_id: remote_id.to_owned(),
+                user_remote_id: user_remote_id.clone(),
+                timestamp: timestamp.clone(),
+            })
+            .collect(),
+    };
+    let context = EventContext {
+        source: message.source,
+        account_id: pending_account,
+    };
+    match handle_receipt_inner(state, storage, user_id, event, context, false).await {
+        Ok(applied) => Ok(applied),
+        Err(error) => {
+            // Put the receipt back so a later send/echo retry can apply it.
+            state.remember_pending_receipt(
+                pending_account,
+                remote_id.to_owned(),
+                pending.chat_remote_id,
+                pending.status,
+                pending.timestamp,
+                pending.readers,
+            );
+            Err(error)
+        }
+    }
 }
 
 fn call_terminal_status(event: &CallEvent) -> Option<&'static str> {
@@ -34250,6 +34440,371 @@ mod tests {
             "{}",
             mapped.message()
         );
+    }
+
+    #[tokio::test]
+    async fn snapchat_outgoing_self_events_sync_dedupe_and_leave_incoming_unchanged() {
+        let (server, token, user, account_id, chat_id, captured, snap_bridge_token) =
+            snapchat_send_fixture("snap-self-sync").await;
+        let chat_ref =
+            || json!({"remote_id": "snap-peer", "title": "Snap Friend", "kind": "direct"});
+
+        // Own message sent from another device (phone/web) arrives as a normal
+        // outgoing message event with the account's own sender id.
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                "snap-phone-msg-1",
+                json!({
+                    "chat": chat_ref(),
+                    "message": {
+                        "remote_id": "snap-phone-1",
+                        "sender_remote_id": "snap-self",
+                        "sender_name": "Me",
+                        "timestamp": "2026-12-25T10:00:00Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "from phone",
+                        "status": "sent"
+                    }
+                }),
+                &snap_bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        let messages = page["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1, "{page}");
+        assert_eq!(messages[0]["direction"], "outgoing");
+        assert_eq!(messages[0]["sender_id"], "snap-self");
+        assert_eq!(messages[0]["status"], "sent");
+        assert_eq!(messages[0]["text"], "from phone");
+        let (_, chats) = server
+            .json(get_request("/api/v1/chats?source=snapchat", &token))
+            .await;
+        assert_eq!(chats["chats"][0]["unread_count"], 0, "{chats}");
+
+        // An incoming message keeps its direction, delivered default, and
+        // unread increment.
+        let incoming_timestamp = crate::models::now().to_rfc3339();
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                "snap-incoming-msg-1",
+                json!({
+                    "chat": chat_ref(),
+                    "message": {
+                        "remote_id": "snap-in-1",
+                        "sender_remote_id": "snap-peer",
+                        "sender_name": "Snap Friend",
+                        "timestamp": incoming_timestamp,
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "incoming hi"
+                    }
+                }),
+                &snap_bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        let incoming = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|message| message["text"] == "incoming hi")
+            .expect("incoming message");
+        assert_eq!(incoming["direction"], "incoming");
+        assert_eq!(incoming["sender_id"], "snap-peer");
+        assert_eq!(incoming["status"], "delivered");
+        let (_, chats) = server
+            .json(get_request("/api/v1/chats?source=snapchat", &token))
+            .await;
+        assert_eq!(chats["chats"][0]["unread_count"], 1, "{chats}");
+
+        // A receipt that landed before an outgoing self message event is
+        // applied when that row is inserted.
+        let (status, body) = server
+            .json(account_event_request(
+                "receipt",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                "snap-phone-receipt-1",
+                json!({
+                    "chat_remote_id": "snap-peer",
+                    "message_remote_ids": ["snap-phone-receipt-1"],
+                    "status": "delivered",
+                    "timestamp": "2026-12-25T10:02:01Z"
+                }),
+                &snap_bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(server.state.pending_receipt_count(Some(account_id)), 1);
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                "snap-phone-msg-2",
+                json!({
+                    "chat": chat_ref(),
+                    "message": {
+                        "remote_id": "snap-phone-receipt-1",
+                        "sender_remote_id": "snap-self",
+                        "sender_name": "Me",
+                        "timestamp": "2026-12-25T10:02:00Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "late phone",
+                        "status": "sent"
+                    }
+                }),
+                &snap_bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(server.state.pending_receipt_count(Some(account_id)), 0);
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        let late = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|message| message["text"] == "late phone")
+            .expect("late phone message");
+        assert_eq!(late["status"], "delivered");
+        assert_eq!(late["direction"], "outgoing");
+
+        // Local send echo with the same remote id reconciles the optimistic
+        // row and does not insert a duplicate.
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "local echo", "client_id": "snap-local-echo-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert_eq!(sent["status"], "pending", "{sent}");
+        let local_id = sent["id"].as_str().expect("local id").to_owned();
+        let count_before = message_count(&server, &user, chat_id).await;
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                "snap-local-echo-msg-1",
+                json!({
+                    "chat": chat_ref(),
+                    "message": {
+                        "remote_id": "snap-message-1",
+                        "sender_remote_id": "snap-self",
+                        "sender_name": "snap-self-sync",
+                        "timestamp": "2026-12-25T10:03:00Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "local echo",
+                        "client_id": "snap-local-echo-1",
+                        "status": "sent"
+                    }
+                }),
+                &snap_bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(message_count(&server, &user, chat_id).await, count_before);
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        let row = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|message| message["id"] == local_id)
+            .expect("local row");
+        assert_eq!(row["status"], "sent");
+        assert_eq!(captured.lock().expect("capture").sends.len(), 1);
+
+        // Same client_id with a different echo remote id reconciles without a
+        // duplicate and subsequent receipts address the reconciled id.
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "reconcile echo", "client_id": "snap-local-echo-2"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        let reconcile_id = sent["id"].as_str().expect("reconcile id").to_owned();
+        let count_before = message_count(&server, &user, chat_id).await;
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                "snap-local-echo-msg-2",
+                json!({
+                    "chat": chat_ref(),
+                    "message": {
+                        "remote_id": "snap-echo-alt-2",
+                        "sender_remote_id": "snap-self",
+                        "sender_name": "snap-self-sync",
+                        "timestamp": "2026-12-25T10:04:00Z",
+                        "direction": "outgoing",
+                        "kind": "text",
+                        "text": "reconcile echo",
+                        "client_id": "snap-local-echo-2",
+                        "status": "sent"
+                    }
+                }),
+                &snap_bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(message_count(&server, &user, chat_id).await, count_before);
+        let (status, body) = server
+            .json(account_event_request(
+                "receipt",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                "snap-reconciled-receipt",
+                json!({
+                    "chat_remote_id": "snap-peer",
+                    "message_remote_ids": ["snap-echo-alt-2"],
+                    "status": "delivered",
+                    "timestamp": "2026-12-25T10:04:01Z"
+                }),
+                &snap_bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        let row = page["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|message| message["id"] == reconcile_id)
+            .expect("reconciled row");
+        assert_eq!(row["status"], "delivered");
+        assert_eq!(captured.lock().expect("capture").sends.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn snapchat_receipt_before_send_applies_when_remote_id_is_assigned() {
+        let (server, token, user, account_id, chat_id, captured, snap_bridge_token) =
+            snapchat_send_fixture("snap-receipt-race").await;
+        let receipt = |event_id: &'static str, status: &'static str| {
+            account_event_request(
+                "receipt",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                event_id,
+                json!({
+                    "chat_remote_id": "snap-peer",
+                    "message_remote_ids": ["snap-message-1"],
+                    "status": status,
+                    "timestamp": "2026-12-25T10:00:01Z"
+                }),
+                &snap_bridge_token.clone(),
+            )
+        };
+
+        // Receipts arrive before the send response assigns snap-message-1.
+        // Out-of-order sent after delivered must not downgrade the pending one.
+        for (event_id, status) in [
+            ("snap-race-receipt-1", "sent"),
+            ("snap-race-receipt-2", "delivered"),
+            ("snap-race-receipt-3", "sent"),
+        ] {
+            let (status_code, body) = server.json(receipt(event_id, status)).await;
+            assert_eq!(status_code, StatusCode::OK, "{body}");
+            assert_eq!(body["ok"], true);
+        }
+        assert_eq!(server.state.pending_receipt_count(Some(account_id)), 1);
+
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &json!({"text": "receipt race", "client_id": "snap-race-cid"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert_eq!(sent["status"], "delivered", "{sent}");
+        assert_eq!(sent["client_id"], "snap-race-cid", "{sent}");
+        assert_eq!(server.state.pending_receipt_count(Some(account_id)), 0);
+        assert_eq!(captured.lock().expect("capture").sends.len(), 1);
+        assert_eq!(
+            captured.lock().expect("capture").sends[0]["client_id"],
+            "snap-race-cid"
+        );
+
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(page["messages"].as_array().expect("messages").len(), 1);
+        assert_eq!(page["messages"][0]["status"], "delivered");
+
+        // Duplicate and out-of-order receipts after the row exists are
+        // idempotent and never regress the status.
+        for (event_id, status) in [
+            ("snap-race-receipt-4", "delivered"),
+            ("snap-race-receipt-5", "sent"),
+            ("snap-race-receipt-6", "delivered"),
+        ] {
+            let (status_code, body) = server.json(receipt(event_id, status)).await;
+            assert_eq!(status_code, StatusCode::OK, "{body}");
+        }
+        assert_eq!(server.state.pending_receipt_count(Some(account_id)), 0);
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(page["messages"].as_array().expect("messages").len(), 1);
+        assert_eq!(page["messages"][0]["status"], "delivered");
     }
 
     #[tokio::test]

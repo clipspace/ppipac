@@ -31,12 +31,14 @@ pub const BRIDGE_START_TIMEOUT: Duration = Duration::from_secs(60);
 /// Interactive sign-in start (Telegram/Discord/Instagram/Snapchat). It must
 /// stay above the bridge's provider request timeout so the bridge can answer
 /// with its structured result instead of the server giving up first. The
-/// Snapchat Web bridge caps login/start at 20 s.
+/// Snapchat Web sidecar's default worst-case browser verification is 24 s
+/// (launch 8 s + navigation 8 s + identity wait 8 s, configurable up to 45 s).
 pub const BRIDGE_LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// Interactive sign-in verification opens a provider session (Snapchat Web
-/// launches headless Chromium and waits for identity, capped at 45 s on the
-/// sidecar). Give it headroom so the bridge can return `state:"error"` with a
-/// machine code instead of the HTTP request timing out first.
+/// launches headless Chromium and waits for identity; default worst case is
+/// 24 s, configurable up to 45 s on the sidecar). 75 s gives headroom so the
+/// bridge can return `state:"error"` with a machine code instead of the HTTP
+/// request timing out first.
 pub const BRIDGE_LOGIN_VERIFY_TIMEOUT: Duration = Duration::from_secs(75);
 /// On-demand directory search fans out per connected account and must stay
 /// snappy enough for the "New chat" search-as-you-type sheet.

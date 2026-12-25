@@ -435,9 +435,22 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                 message.id
             } else {
                 // A bridge id is not an ack; leave it pending for handle_receipt.
-                storage
+                let owner = storage
                     .set_remote_id(message.id, &result.remote_message_id)
-                    .await?
+                    .await?;
+                if let Err(error) = crate::api::apply_pending_receipt(
+                    state,
+                    user.id,
+                    &storage,
+                    message.account_id,
+                    owner,
+                    &result.remote_message_id,
+                )
+                .await
+                {
+                    tracing::warn!(code = error.code(), "could not apply pending receipt");
+                }
+                owner
             };
             let message = storage
                 .get_message(owner)

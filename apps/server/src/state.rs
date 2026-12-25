@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde_json::json;
@@ -12,10 +12,119 @@ use crate::config::Config;
 use crate::db::Database;
 use crate::engine::{OwnedServices, RuleEngine};
 use crate::error::AppError;
-use crate::models::{InstanceSettings, Source, StorageMode, User};
+use crate::models::{DeliveryStatus, InstanceSettings, Source, StorageMode, User};
 use crate::search::SearchIndexRegistry;
 use crate::storage::{StorageManager, UserStorage};
 use crate::ws::WsHub;
+
+/// How long a receipt that arrives before its message row (or before the send
+/// response assigns the remote id) waits for that row to appear.
+pub const PENDING_RECEIPT_TTL: Duration = Duration::from_secs(120);
+/// Bound on remembered unmatched receipts per bridge account (and for the
+/// legacy account-less WhatsApp scope). Oldest entries are evicted first.
+const PENDING_RECEIPTS_PER_ACCOUNT: usize = 512;
+
+/// One unmatched receipt waiting for its remote message id to be stored.
+#[derive(Debug, Clone)]
+pub struct PendingReceipt {
+    pub chat_remote_id: String,
+    pub status: DeliveryStatus,
+    pub timestamp: String,
+    /// Reader identities for this remote id: `(user_remote_id, timestamp)`.
+    pub readers: Vec<(String, Option<String>)>,
+    expires_at: Instant,
+}
+
+/// Bounded, TTL-scoped pending receipt registry keyed by
+/// `(account_id, remote_message_id)`.
+#[derive(Debug, Default)]
+pub struct PendingReceiptRegistry {
+    entries: HashMap<(Option<uuid::Uuid>, String), PendingReceipt>,
+}
+
+impl PendingReceiptRegistry {
+    fn prune(&mut self, now: Instant) {
+        self.entries.retain(|_, entry| entry.expires_at > now);
+    }
+
+    pub fn remember(
+        &mut self,
+        account_id: Option<uuid::Uuid>,
+        remote_id: String,
+        chat_remote_id: String,
+        status: DeliveryStatus,
+        timestamp: String,
+        readers: Vec<(String, Option<String>)>,
+        now: Instant,
+    ) {
+        self.prune(now);
+        let expires_at = now + PENDING_RECEIPT_TTL;
+        let key = (account_id, remote_id);
+        if let Some(existing) = self.entries.get_mut(&key) {
+            // Keep the furthest status for out-of-order receipts; a lower
+            // status arriving later never downgrades a pending receipt.
+            if status.rank() > existing.status.rank() {
+                existing.status = status;
+                existing.timestamp = timestamp;
+            }
+            if status == DeliveryStatus::Read {
+                for reader in readers {
+                    if !existing.readers.iter().any(|(id, _)| id == &reader.0) {
+                        existing.readers.push(reader);
+                    }
+                }
+            }
+            existing.chat_remote_id = chat_remote_id;
+            existing.expires_at = expires_at;
+            return;
+        }
+        let per_account = self
+            .entries
+            .keys()
+            .filter(|(id, _)| *id == account_id)
+            .count();
+        if per_account >= PENDING_RECEIPTS_PER_ACCOUNT {
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|((id, _), _)| *id == account_id)
+                .min_by_key(|(_, entry)| entry.expires_at)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(
+            key,
+            PendingReceipt {
+                chat_remote_id,
+                status,
+                timestamp,
+                readers,
+                expires_at,
+            },
+        );
+    }
+
+    pub fn take(
+        &mut self,
+        account_id: Option<uuid::Uuid>,
+        remote_id: &str,
+        now: Instant,
+    ) -> Option<PendingReceipt> {
+        self.prune(now);
+        self.entries.remove(&(account_id, remote_id.to_owned()))
+    }
+
+    #[cfg(test)]
+    fn len_for(&mut self, account_id: Option<uuid::Uuid>, now: Instant) -> usize {
+        self.prune(now);
+        self.entries
+            .keys()
+            .filter(|(id, _)| *id == account_id)
+            .count()
+    }
+}
 
 /// Shared application state. Cloned as an `Arc`, so individual handles are
 /// cheap to move into Axum handlers.
@@ -64,6 +173,8 @@ pub struct AppState {
     /// Per-user vault backup runtime: upload locks, change watches and cached
     /// Google access tokens (never persisted).
     pub backup: Arc<crate::backup::BackupRuntime>,
+    /// Bounded TTL receipts that arrived before their message row / remote id.
+    pending_receipts: Arc<Mutex<PendingReceiptRegistry>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -82,6 +193,7 @@ impl std::fmt::Debug for AppState {
             .field("ws", &self.ws)
             .field("rules", &self.rules)
             .field("instance", &"<instance>")
+            .field("pending_receipts", &"<pending>")
             .finish()
     }
 }
@@ -172,6 +284,7 @@ impl AppState {
             account_session_attempts: Arc::new(Mutex::new(HashMap::new())),
             thumbnail_variant_locks: Arc::new(Mutex::new(HashMap::new())),
             backup: Arc::new(crate::backup::BackupRuntime::new()),
+            pending_receipts: Arc::new(Mutex::new(PendingReceiptRegistry::default())),
         };
         state.spawn_unlock_listener();
         if scheduler_enabled {
@@ -213,6 +326,63 @@ impl AppState {
             account_session_attempts: Arc::clone(&self.account_session_attempts),
             thumbnail_variant_locks: Arc::clone(&self.thumbnail_variant_locks),
             backup: Arc::clone(&self.backup),
+            pending_receipts: Arc::clone(&self.pending_receipts),
+        }
+    }
+
+    /// Remember an unmatched receipt until its message row gains this remote
+    /// id. Bounded and TTL-scoped per account.
+    pub fn remember_pending_receipt(
+        &self,
+        account_id: Option<uuid::Uuid>,
+        remote_id: String,
+        chat_remote_id: String,
+        status: DeliveryStatus,
+        timestamp: String,
+        readers: Vec<(String, Option<String>)>,
+    ) {
+        let now = Instant::now();
+        match self.pending_receipts.lock() {
+            Ok(mut guard) => guard.remember(
+                account_id,
+                remote_id,
+                chat_remote_id,
+                status,
+                timestamp,
+                readers,
+                now,
+            ),
+            Err(poisoned) => poisoned.into_inner().remember(
+                account_id,
+                remote_id,
+                chat_remote_id,
+                status,
+                timestamp,
+                readers,
+                now,
+            ),
+        }
+    }
+
+    /// Remove and return a pending receipt for `(account_id, remote_id)`.
+    pub fn take_pending_receipt(
+        &self,
+        account_id: Option<uuid::Uuid>,
+        remote_id: &str,
+    ) -> Option<PendingReceipt> {
+        let now = Instant::now();
+        match self.pending_receipts.lock() {
+            Ok(mut guard) => guard.take(account_id, remote_id, now),
+            Err(poisoned) => poisoned.into_inner().take(account_id, remote_id, now),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn pending_receipt_count(&self, account_id: Option<uuid::Uuid>) -> usize {
+        let now = Instant::now();
+        match self.pending_receipts.lock() {
+            Ok(mut guard) => guard.len_for(account_id, now),
+            Err(poisoned) => poisoned.into_inner().len_for(account_id, now),
         }
     }
 
@@ -459,5 +629,103 @@ fn bridge_error_kind(error: &crate::bridge::BridgeError) -> &'static str {
         crate::bridge::BridgeError::Transport(_) => "transport",
         crate::bridge::BridgeError::Status { .. } => "status",
         crate::bridge::BridgeError::Rejected { .. } => "rejected",
+    }
+}
+
+#[cfg(test)]
+mod pending_receipt_tests {
+    use super::*;
+
+    #[test]
+    fn pending_receipts_merge_out_of_order_expire_and_stay_bounded() {
+        let now = Instant::now();
+        let mut registry = PendingReceiptRegistry::default();
+        let account = Some(uuid::Uuid::new_v4());
+
+        registry.remember(
+            account,
+            "m1".to_owned(),
+            "chat".to_owned(),
+            DeliveryStatus::Sent,
+            "t1".to_owned(),
+            Vec::new(),
+            now,
+        );
+        registry.remember(
+            account,
+            "m1".to_owned(),
+            "chat".to_owned(),
+            DeliveryStatus::Delivered,
+            "t2".to_owned(),
+            Vec::new(),
+            now,
+        );
+        // A late lower status must not downgrade the remembered receipt.
+        registry.remember(
+            account,
+            "m1".to_owned(),
+            "chat".to_owned(),
+            DeliveryStatus::Sent,
+            "t3".to_owned(),
+            Vec::new(),
+            now,
+        );
+        let taken = registry.take(account, "m1", now).expect("pending receipt");
+        assert_eq!(taken.status, DeliveryStatus::Delivered);
+        assert_eq!(taken.timestamp, "t2");
+        assert_eq!(taken.chat_remote_id, "chat");
+        assert!(registry.take(account, "m1", now).is_none());
+
+        registry.remember(
+            account,
+            "expired".to_owned(),
+            "chat".to_owned(),
+            DeliveryStatus::Sent,
+            "t".to_owned(),
+            Vec::new(),
+            now,
+        );
+        assert!(registry
+            .take(
+                account,
+                "expired",
+                now + PENDING_RECEIPT_TTL + Duration::from_secs(1)
+            )
+            .is_none());
+
+        for index in 0..=PENDING_RECEIPTS_PER_ACCOUNT {
+            registry.remember(
+                account,
+                format!("bounded-{index}"),
+                "chat".to_owned(),
+                DeliveryStatus::Sent,
+                "t".to_owned(),
+                Vec::new(),
+                now + Duration::from_millis(u64::try_from(index).unwrap_or(0)),
+            );
+        }
+        assert_eq!(
+            registry.len_for(account, now + Duration::from_secs(1)),
+            PENDING_RECEIPTS_PER_ACCOUNT
+        );
+        assert!(registry
+            .take(account, "bounded-0", now + Duration::from_secs(1))
+            .is_none());
+        assert!(registry
+            .take(account, "bounded-1", now + Duration::from_secs(1))
+            .is_some());
+
+        let other = Some(uuid::Uuid::new_v4());
+        registry.remember(
+            other,
+            "scoped".to_owned(),
+            "chat".to_owned(),
+            DeliveryStatus::Delivered,
+            "t".to_owned(),
+            Vec::new(),
+            now,
+        );
+        assert!(registry.take(account, "scoped", now).is_none());
+        assert!(registry.take(other, "scoped", now).is_some());
     }
 }
