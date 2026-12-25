@@ -6,6 +6,39 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### WhatsApp bridge: optional Android companion pairing for view-once receive (`1de2d66`, 2026-12-25)
+
+- **Evidence:** since WhatsApp's November 2026 update, web-class companions
+  receive only a `view_once_unavailable_fanout` stub (no ciphertext/media key;
+  Baileys #2930, whatsmeow #1362); reads are not the cause. Baileys PR #2201
+  (`Browsers.android`, merged 2026-06-18, in 7.2.3) makes the client announce
+  `UserAgent.Platform.ANDROID`, omit `webInfo`, and register
+  `DeviceProps.PlatformType.ANDROID_PHONE`; reports in #2930 say personal
+  accounts then receive view-once media again after a fresh pairing.
+- **Implementation:** `services/whatsapp-bridge/src/config.ts` adds
+  `WA_BROWSER` (alias `WA_PAIRED_AS`) = `web` (default) | `android` and
+  `WA_ANDROID_VERSION` (default `13`); `whatsapp/browser.ts` builds the tuple
+  wired into `makeWASocket` in `start()`, keeping
+  `companion_platform_id` on Chrome (1) instead of `OTHER_WEB_CLIENT` (9) for
+  QR and phone-code flows (upstream #3210/#2782). Paired sessions log a
+  mismatch/business hint from stored `creds.platform` without wiping creds;
+  the existing view-once stub placeholder stays as fallback. Outgoing view-once
+  already worked.
+- **Re-pair required:** companion identity is fixed at pairing; changing
+  `WA_BROWSER` does not migrate a linked device. Docs in
+  `services/whatsapp-bridge/README.md` give exact steps: set
+  `WA_BROWSER=android` in `deploy/.env`, rebuild/restart, app Accounts → WhatsApp
+  → Manage WhatsApp → Unlink WhatsApp (stored chats stay), Pair WhatsApp with
+  phone code or QR fallback; old view-once placeholders cannot be recovered.
+  Business accounts reject Android pairing (#2782) — keep `web`.
+- **Caveats:** experimental upstream identity, open pairing/login failure
+  reports (#3010/#3210), upstream `Browsers.android` support is not guaranteed
+  to keep working; pairing flow must be checked live after deployment.
+- **Tests:** whatsapp-bridge **314 passed** (26 files, +11 in
+  `test/browser-pairing.test.ts`: env parsing, Baileys login/registration
+  payloads, Chrome companion id, socket/QR/phone-code browser selection, stored
+  platform hints); `tsc --noEmit` clean.
+
 ### Mobile reaction details: long-press a reaction chip (`0bba3e2`, 2026-12-25)
 
 - **Long-pressing a reaction chip opens who reacted with which emoji.**

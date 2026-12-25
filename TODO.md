@@ -183,6 +183,14 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      (`72ca15d`: Edit promoted to a primary row after Copy, no longer under
      More) and reaction details (`0bba3e2`: long-press a reaction chip to see
      who reacted with which emoji; no APK bump).
+   - WhatsApp incoming view-once (bridge `1de2d66`): deploy the rebuilt bridge
+     and, on a **personal** account, optionally set `WA_BROWSER=android` in
+     `deploy/.env` before restarting; then Accounts → WhatsApp → Manage
+     WhatsApp → Unlink WhatsApp and pair fresh (phone code, or QR fallback if
+     refused). Existing paired sessions stay web and keep receiving
+     placeholders until re-paired; Business accounts stay `WA_BROWSER=web`
+     (Android identity is rejected). Live verify a new incoming view-once photo
+     and the pairing flow after deploy.
    - Desktop host update to 0.2.1 (`ppipac-desktop --self-update` on
      `jachym-desktop` when online).
    - Resend mail channel is broken (Resend 550, `bot.solta.tech` unverified);
@@ -233,6 +241,12 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      (affected live duration row was repaired); see `0ff6831`/`cde1b28`.
    - Raw Instagram cookie import: a lone pasted `sessionid` cookie is still not
      supported; the in-app browser sign-in imports `ds_user_id` + `sessionid`.
+   - WhatsApp incoming view-once on the default web companion arrives only as
+     an unavailable stub (WhatsApp Nov 2026 policy; placeholder row emitted).
+     Optional experimental `WA_BROWSER=android` companion receives media after
+     a fresh pairing (bridge `1de2d66`, default stays `web` because Business
+     accounts reject it and upstream pairing failures are reported); live
+     human re-pair verification pending deploy. Outgoing view-once works.
    - WhatsApp LID-only DM sends: private reply prefers PN; a chat with only a
      LID may fail to send.
    - Local room media limits: albums/multiple attachments and voice/stickers
