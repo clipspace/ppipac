@@ -60,6 +60,8 @@ export interface WaitForIdentityOptions {
   intervalMs?: number;
   /** Classifies a fatal page URL (for example the Snapchat login page). */
   isLoginUrl?: (url: string) => boolean;
+  /** Returns true when the caller was stopped/cancelled and polling should end. */
+  isCancelled?: () => boolean;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -106,6 +108,9 @@ export async function waitForIdentity(
   let loginRedirect = false;
   let loginSince: number | null = null;
   for (;;) {
+    if (options.isCancelled?.() === true) {
+      return { probe: last, loginRedirect };
+    }
     const isLogin = options.isLoginUrl ?? isSnapchatLoginUrl;
     if (isLogin(page.url())) {
       loginRedirect = true;
@@ -137,6 +142,9 @@ export async function waitForIdentity(
       return { probe: last, loginRedirect: true };
     }
     if (Date.now() >= deadline) {
+      return { probe: last, loginRedirect };
+    }
+    if (options.isCancelled?.() === true) {
       return { probe: last, loginRedirect };
     }
     await sleep(Math.min(intervalMs, Math.max(1, deadline - Date.now())));

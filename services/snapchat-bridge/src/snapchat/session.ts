@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 
 import type { SnapchatBridgeConfig } from "../config.js";
 import { toPlaywrightCookies } from "../cookies.js";
@@ -135,12 +135,25 @@ interface SendPageResult {
   ok?: unknown;
   reason?: unknown;
   messageId?: unknown;
+  confirmed?: unknown;
   error?: unknown;
   detail?: unknown;
 }
 
+interface LocalSendFingerprint {
+  conversationId: string;
+  kind: "text" | "media";
+  text: string | null;
+  startedAt: number;
+  expiresAt: number;
+  consumed: boolean;
+}
+
 const MAX_TEXT_LENGTH = 65_536;
 const SEND_FAILURE_MESSAGE = "Snapchat rejected the message";
+const LOCAL_SENT_ID_TTL_MS = 5 * 60 * 1_000;
+const LOCAL_FINGERPRINT_TTL_MS = 60_000;
+const EMITTED_RECEIPT_TTL_MS = 10 * 60 * 1_000;
 
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -225,6 +238,10 @@ export class SnapchatWebSession implements SnapchatSession {
   private readonly sendQueue: SendQueue;
   private readonly sendIdempotency = new SendIdempotency();
   private readonly pendingReceipts = new Set<PendingReceipt>();
+  private readonly emittedReceipts = new Map<string, number>();
+  private readonly localSentIds = new Map<string, number>();
+  private readonly localSendFingerprints: LocalSendFingerprint[] = [];
+  private lifecycleEpoch = 0;
 
   private browser: SnapBrowserLike | null = null;
   private context: SnapContextLike | null = null;
@@ -273,16 +290,25 @@ export class SnapchatWebSession implements SnapchatSession {
   }
 
   async start(): Promise<void> {
+    const epoch = ++this.lifecycleEpoch;
     this.stopping = false;
     this.state = "connecting";
     this.lastError = null;
     this.lastErrorCode = null;
     try {
       await this.withPageLock(async () => {
-        await this.launchPage();
+        this.throwIfCancelled(epoch);
+        await this.launchPage(epoch);
       });
-      this.observer = this.createObserver();
-      await this.observer.start();
+      this.throwIfCancelled(epoch);
+      const observer = this.createObserver();
+      this.observer = observer;
+      await observer.start();
+      if (this.isCancelled(epoch) || observer.isStopped) {
+        observer.stop();
+        if (this.observer === observer) this.observer = null;
+        throw new BridgeUnavailableError("Snapchat Web start was cancelled");
+      }
       this.state = "connected";
       this.emitConnection("connected");
       this.logger.info(
@@ -290,10 +316,21 @@ export class SnapchatWebSession implements SnapchatSession {
         "Snapchat Web session connected",
       );
     } catch (error) {
+      if (this.isCancelled(epoch)) {
+        this.observer?.stop();
+        this.observer = null;
+        this.state = "disconnected";
+        this.lastError = null;
+        this.lastErrorCode = null;
+        await this.closeBrowser();
+        throw new BridgeUnavailableError("Snapchat Web start was cancelled");
+      }
       const bridgeError =
         error instanceof BridgeError
           ? error
           : new BridgeUnavailableError("Snapchat Web failed to start");
+      this.observer?.stop();
+      this.observer = null;
       this.state = "error";
       this.lastError = bridgeError.message;
       this.lastErrorCode =
@@ -312,11 +349,17 @@ export class SnapchatWebSession implements SnapchatSession {
   }
 
   async stop(options: SessionStopOptions = {}): Promise<void> {
-    if (this.state === "disconnected" && this.page === null) {
+    // Invalidate any in-flight start/recovery before waiting on the page lock.
+    this.lifecycleEpoch += 1;
+    if (
+      this.state === "disconnected" &&
+      this.page === null &&
+      this.browser === null &&
+      this.observer === null
+    ) {
+      this.stopping = true;
       return;
     }
-    // Set stopping before taking the page lock so a concurrent recover()
-    // either sees it before relaunching or is cancelled after the launch.
     this.stopping = true;
     // Deliver any local "sent" receipt still waiting on its short delay so a
     // quick stop cannot leave the server's optimistic row pending.
@@ -432,8 +475,8 @@ export class SnapchatWebSession implements SnapchatSession {
         mimeType,
       );
       const page = this.requirePage();
-      this.observer?.suppressLocalSends(request.remote_id, 20_000);
-      const clientToken = `snapchat-media-${randomUUID()}`;
+      const clientToken = randomSnapMessageId();
+      const fingerprint = this.rememberLocalSend(request.remote_id, "media", null);
       let raw: unknown;
       try {
         raw = await this.withPageLock(() =>
@@ -443,9 +486,11 @@ export class SnapchatWebSession implements SnapchatSession {
             mimeType,
             mediaBase64: fetched.buffer.toString("base64"),
             clientToken,
+            resultWaitMs: this.config.snapchatSendCorrelationTimeoutMs,
           }),
         );
       } catch (error) {
+        fingerprint.consumed = true;
         this.handleFatalPageError(error);
         throw new BridgeUnavailableError(
           "Snapchat Web page is not available. Restart the account.",
@@ -453,17 +498,33 @@ export class SnapchatWebSession implements SnapchatSession {
       }
       const result = parseSendPageResult(raw);
       if (!result.ok) {
+        fingerprint.consumed = true;
         throw sendFailureToBridgeError(result.reason, "media");
       }
-      const remoteId = result.messageId || clientToken;
       const sentAt = new Date().toISOString();
-      this.observer?.markSent(request.remote_id, remoteId);
-      this.scheduleSentReceipt(request.remote_id, remoteId, sentAt);
+      const confirmed = result.confirmed;
+      let remoteId = "";
+      if (confirmed) {
+        fingerprint.consumed = true;
+        remoteId = result.messageId || clientToken;
+        this.markLocalSentRemote(request.remote_id, remoteId);
+        this.scheduleSentReceipt(request.remote_id, remoteId, sentAt);
+      } else {
+        this.logger.debug(
+          { accountId: this.accountId, conversationId: request.remote_id },
+          "Snapchat media send unconfirmed; returning local sent marker",
+        );
+      }
       if (text !== null) {
         // Sending a caption after the attachment is best-effort; a caption
-        // failure must not fail the already-delivered media.
+        // failure must not fail the already-delivered media. Preserve the
+        // reply target on the caption text (sendMediaMessage has no quote arg).
         try {
-          await this.performSendText(request.remote_id, text, null);
+          await this.performSendText(
+            request.remote_id,
+            text,
+            request.reply_to ?? null,
+          );
         } catch (error) {
           this.logger.warn(
             { accountId: this.accountId, error: safeErrorMessage(error) },
@@ -523,8 +584,8 @@ export class SnapchatWebSession implements SnapchatSession {
   ): Promise<SendResult> {
     this.requireConnected();
     const page = this.requirePage();
-    this.observer?.suppressLocalSends(conversationId, 15_000);
     const messageId = randomSnapMessageId();
+    const fingerprint = this.rememberLocalSend(conversationId, "text", text);
     let raw: unknown;
     try {
       raw = await this.withPageLock(() =>
@@ -533,9 +594,11 @@ export class SnapchatWebSession implements SnapchatSession {
           text,
           messageId,
           quotedId: replyTo ?? "",
+          resultWaitMs: this.config.snapchatSendCorrelationTimeoutMs,
         }),
       );
     } catch (error) {
+      fingerprint.consumed = true;
       this.handleFatalPageError(error);
       throw new BridgeUnavailableError(
         "Snapchat Web page is not available. Restart the account.",
@@ -543,11 +606,23 @@ export class SnapchatWebSession implements SnapchatSession {
     }
     const result = parseSendPageResult(raw);
     if (!result.ok) {
+      fingerprint.consumed = true;
       throw sendFailureToBridgeError(result.reason, "message");
     }
-    const remoteId = result.messageId || messageId;
     const sentAt = new Date().toISOString();
-    this.observer?.markSent(conversationId, remoteId);
+    if (!result.confirmed) {
+      // No result/store-confirmed remote id yet: return an empty remote id so
+      // the server settles the optimistic row as locally sent instead of
+      // waiting on a receipt that could race an unknown id.
+      this.logger.debug(
+        { accountId: this.accountId, conversationId },
+        "Snapchat text send unconfirmed; returning local sent marker",
+      );
+      return { remote_message_id: "", timestamp: sentAt };
+    }
+    fingerprint.consumed = true;
+    const remoteId = result.messageId || messageId;
+    this.markLocalSentRemote(conversationId, remoteId);
     this.scheduleSentReceipt(conversationId, remoteId, sentAt);
     return {
       remote_message_id: remoteId,
@@ -559,7 +634,8 @@ export class SnapchatWebSession implements SnapchatSession {
    * Emit the standard bridge `receipt` event (status `sent`) for our own
    * outbound row. This is a local delivery-status update to ppipac, not a
    * read/view receipt toward the Snapchat recipient. A short delay lets the
-   * server store the send response's remote id first.
+   * server store the send response's remote id first; emitted receipts are
+   * tracked per (chat, remote id, status) so result + echo cannot duplicate.
    */
   private scheduleSentReceipt(
     chatRemoteId: string,
@@ -567,6 +643,18 @@ export class SnapchatWebSession implements SnapchatSession {
     timestamp: string,
   ): void {
     if (messageRemoteId === "") return;
+    const now = Date.now();
+    this.pruneEmittedReceipts(now);
+    const key = `${chatRemoteId}\u0000${messageRemoteId}\u0000sent`;
+    if (this.emittedReceipts.has(key)) return;
+    for (const pending of this.pendingReceipts) {
+      if (
+        pending.chatRemoteId === chatRemoteId &&
+        pending.messageRemoteId === messageRemoteId
+      ) {
+        return;
+      }
+    }
     const entry: PendingReceipt = {
       timer: null,
       chatRemoteId,
@@ -586,7 +674,18 @@ export class SnapchatWebSession implements SnapchatSession {
     this.pendingReceipts.add(entry);
   }
 
+  private pruneEmittedReceipts(now: number): void {
+    for (const [key, expiresAt] of this.emittedReceipts) {
+      if (expiresAt <= now) this.emittedReceipts.delete(key);
+    }
+  }
+
   private emitReceiptNow(entry: PendingReceipt): void {
+    const now = Date.now();
+    this.pruneEmittedReceipts(now);
+    const key = `${entry.chatRemoteId}\u0000${entry.messageRemoteId}\u0000sent`;
+    if (this.emittedReceipts.has(key)) return;
+    this.emittedReceipts.set(key, now + EMITTED_RECEIPT_TTL_MS);
     const receipt = {
       chat_remote_id: entry.chatRemoteId,
       message_remote_ids: [entry.messageRemoteId],
@@ -610,6 +709,102 @@ export class SnapchatWebSession implements SnapchatSession {
       this.pendingReceipts.delete(entry);
       this.emitReceiptNow(entry);
     }
+  }
+
+  private rememberLocalSend(
+    conversationId: string,
+    kind: "text" | "media",
+    text: string | null,
+  ): LocalSendFingerprint {
+    const now = Date.now();
+    this.pruneLocalSendState(now);
+    const fingerprint: LocalSendFingerprint = {
+      conversationId,
+      kind,
+      text,
+      startedAt: now,
+      expiresAt: now + LOCAL_FINGERPRINT_TTL_MS,
+      consumed: false,
+    };
+    this.localSendFingerprints.push(fingerprint);
+    if (this.localSendFingerprints.length > 64) {
+      this.localSendFingerprints.splice(0, this.localSendFingerprints.length - 64);
+    }
+    return fingerprint;
+  }
+
+  private markLocalSentRemote(conversationId: string, remoteId: string): void {
+    if (remoteId === "") return;
+    const now = Date.now();
+    this.pruneLocalSendState(now);
+    this.localSentIds.set(
+      `${conversationId}\u0000${remoteId}`,
+      now + LOCAL_SENT_ID_TTL_MS,
+    );
+    while (this.localSentIds.size > 500) {
+      const oldest = this.localSentIds.keys().next();
+      if (oldest.done === true) return;
+      this.localSentIds.delete(oldest.value);
+    }
+  }
+
+  private pruneLocalSendState(now: number): void {
+    for (const [key, expiresAt] of this.localSentIds) {
+      if (expiresAt <= now) this.localSentIds.delete(key);
+    }
+    for (let index = this.localSendFingerprints.length - 1; index >= 0; index -= 1) {
+      const fingerprint = this.localSendFingerprints[index];
+      if (
+        fingerprint === undefined ||
+        fingerprint.expiresAt <= now ||
+        fingerprint.consumed
+      ) {
+        this.localSendFingerprints.splice(index, 1);
+      }
+    }
+  }
+
+  /**
+   * True only for a store message that corresponds to a local send: either
+   * its remote id was returned by our send call, or it matches a short-lived
+   * one-shot fingerprint from a send whose id could not be correlated.
+   * Self-authored messages from other devices are NOT suppressed.
+   */
+  private consumeLocalSendEcho(
+    conversationId: string,
+    message: RawSnapMessage,
+  ): boolean {
+    const now = Date.now();
+    this.pruneLocalSendState(now);
+    if (this.localSentIds.has(`${conversationId}\u0000${message.id}`)) {
+      return true;
+    }
+    const match = this.localSendFingerprints.find((fingerprint) => {
+      if (
+        fingerprint.consumed ||
+        fingerprint.conversationId !== conversationId ||
+        fingerprint.expiresAt <= now
+      ) {
+        return false;
+      }
+      if (
+        message.createdAt > 0 &&
+        message.createdAt < fingerprint.startedAt - 30_000
+      ) {
+        return false;
+      }
+      if (fingerprint.kind === "text") {
+        return (
+          message.contentType === 2 &&
+          message.text.trim() === (fingerprint.text ?? "").trim()
+        );
+      }
+      return message.contentType === 3 || message.hasMedia;
+    });
+    if (match === undefined) return false;
+    match.consumed = true;
+    this.markLocalSentRemote(conversationId, message.id);
+    return true;
   }
 
   /** No-op by design: Snapchat Web must never send a read receipt. */
@@ -735,22 +930,30 @@ export class SnapchatWebSession implements SnapchatSession {
     if (this.stopping || this.state !== "connected") return;
     const { conversation, message, snapshot } = context;
     const selfId = snapshot.userId || this.remoteUserId || "";
-    // Own messages are already represented by the server's optimistic row +
-    // the local `sent` receipt after a send. Emitting a store echo too would
-    // duplicate rows when Snapchat assigns a different local id.
-    if (selfId !== "" && message.senderId === selfId) return;
-    const classification = classifyMessage(message);
+    const isSelf = selfId !== "" && message.senderId === selfId;
+    // Suppress ONLY the store echo of a message this session just sent (the
+    // server row + local `sent` receipt already represent it). Self-authored
+    // messages from other devices still emit as standard outgoing events.
+    if (isSelf && this.consumeLocalSendEcho(conversation.id, message)) {
+      return;
+    }
+    const effectiveMessage =
+      isSelf && message.senderName === "" && this.displayName !== null
+        ? { ...message, senderName: this.displayName }
+        : message;
+    const classification = classifyMessage(effectiveMessage);
     const now = Date.now();
     const historical =
-      message.senderId !== selfId &&
-      message.createdAt > 0 &&
-      now - message.createdAt > 10 * 60 * 1_000;
-    const status = message.senderId === selfId ? "sent" : null;
+      !isSelf &&
+      effectiveMessage.createdAt > 0 &&
+      now - effectiveMessage.createdAt > 10 * 60 * 1_000;
+    const status = isSelf ? "sent" : null;
+    const directionMetadata = { from_me: isSelf };
 
     if (classification.action === "text") {
       const payload = buildMessagePayload({
         conversation,
-        message,
+        message: effectiveMessage,
         selfId,
         kind: classification.kind,
         text: classification.text,
@@ -758,31 +961,32 @@ export class SnapchatWebSession implements SnapchatSession {
         viewOnce: classification.viewOnce,
         historical,
         status,
-        ...(classification.placeholder
-          ? {
-              extraMetadata: {
+        extraMetadata: {
+          ...directionMetadata,
+          ...(classification.placeholder
+            ? {
                 placeholder: true,
                 ...(classification.placeholderReason === null
                   ? {}
                   : { reason: classification.placeholderReason }),
-              },
-            }
-          : {}),
+              }
+            : {}),
+        },
       });
-      this.emitMessage(conversation, message, payload);
+      this.emitMessage(conversation, effectiveMessage, payload);
       return;
     }
 
     const resolved = await this.resolveInboundMedia(
       conversation.id,
-      message.id,
+      effectiveMessage.id,
       classification,
     );
     if (this.stopping || this.state !== "connected") return;
     if (resolved.ok) {
       const payload = buildMessagePayload({
         conversation,
-        message,
+        message: effectiveMessage,
         selfId,
         kind: resolved.kind,
         text: null,
@@ -791,17 +995,18 @@ export class SnapchatWebSession implements SnapchatSession {
         historical,
         status,
         extraMetadata: {
+          ...directionMetadata,
           decrypted: true,
           ...(resolved.mergedOverlay ? { merged_overlay: true } : {}),
         },
       });
-      this.emitMessage(conversation, message, payload);
+      this.emitMessage(conversation, effectiveMessage, payload);
       return;
     }
 
     const payload = buildMessagePayload({
       conversation,
-      message,
+      message: effectiveMessage,
       selfId,
       kind: "text",
       text: classification.placeholderText,
@@ -810,11 +1015,12 @@ export class SnapchatWebSession implements SnapchatSession {
       historical,
       status,
       extraMetadata: {
+        ...directionMetadata,
         placeholder: true,
         reason: resolved.reason,
       },
     });
-    this.emitMessage(conversation, message, payload);
+    this.emitMessage(conversation, effectiveMessage, payload);
   }
 
   private async resolveInboundMedia(
@@ -960,6 +1166,16 @@ export class SnapchatWebSession implements SnapchatSession {
     this.emitConnection("error");
   }
 
+  private isCancelled(epoch: number): boolean {
+    return this.stopping || this.lifecycleEpoch !== epoch;
+  }
+
+  private throwIfCancelled(epoch: number): void {
+    if (this.isCancelled(epoch)) {
+      throw new BridgeUnavailableError("Snapchat Web start was cancelled");
+    }
+  }
+
   /**
    * Recreate the browser context/page after a crash or closed target. The
    * observer (and its seen-message set) survives, so no message is replayed.
@@ -967,22 +1183,23 @@ export class SnapchatWebSession implements SnapchatSession {
   private async recover(): Promise<void> {
     if (this.recovering || this.stopping || this.state !== "connected") return;
     this.recovering = true;
+    const epoch = ++this.lifecycleEpoch;
     this.logger.warn({ accountId: this.accountId }, "Snapchat Web page crashed; restarting");
     try {
       await this.withPageLock(async () => {
-        if (this.stopping) {
+        if (this.isCancelled(epoch)) {
           await this.closeBrowser();
           return;
         }
         await this.closeBrowser();
         this.state = "connecting";
-        await this.launchPage();
-        if (this.stopping) {
+        await this.launchPage(epoch);
+        if (this.isCancelled(epoch)) {
           // stop() raced with us while blocked on the page lock.
           await this.closeBrowser();
         }
       });
-      if (this.stopping || this.page === null) return;
+      if (this.isCancelled(epoch) || this.page === null) return;
       this.state = "connected";
       this.lastError = null;
       this.lastErrorCode = null;
@@ -990,7 +1207,7 @@ export class SnapchatWebSession implements SnapchatSession {
       this.logger.info({ accountId: this.accountId }, "Snapchat Web page recovered");
     } catch (error) {
       await this.closeBrowser();
-      if (this.stopping) return;
+      if (this.isCancelled(epoch)) return;
       const bridgeError =
         error instanceof BridgeError
           ? error
@@ -1008,7 +1225,8 @@ export class SnapchatWebSession implements SnapchatSession {
     }
   }
 
-  private async launchPage(): Promise<void> {
+  private async launchPage(epoch: number): Promise<void> {
+    this.throwIfCancelled(epoch);
     this.browser = await this.driver.launch({
       headless: true,
       timeout: this.config.snapchatLaunchTimeoutMs,
@@ -1016,15 +1234,20 @@ export class SnapchatWebSession implements SnapchatSession {
         ? {}
         : { executablePath: this.config.chromiumExecutablePath }),
     });
+    this.throwIfCancelled(epoch);
     this.context = await this.browser.newContext({
       userAgent: this.credentials.user_agent,
     });
+    this.throwIfCancelled(epoch);
     await this.context.addCookies(toPlaywrightCookies(this.credentials.cookies));
+    this.throwIfCancelled(epoch);
     this.page = await this.context.newPage();
+    this.throwIfCancelled(epoch);
     await this.page.goto(SNAPCHAT_WEB_URL, {
       waitUntil: "domcontentloaded",
       timeout: this.config.snapchatNavigationTimeoutMs,
     });
+    this.throwIfCancelled(epoch);
     if (isSnapchatLoginUrl(this.page.url())) {
       throw new LoginRequiredError();
     }
@@ -1032,7 +1255,9 @@ export class SnapchatWebSession implements SnapchatSession {
       timeoutMs: this.config.snapchatStartTimeoutMs,
       intervalMs: 500,
       isLoginUrl: isSnapchatLoginUrl,
+      isCancelled: () => this.isCancelled(epoch),
     });
+    this.throwIfCancelled(epoch);
     if (!probe.ok || !probe.authenticated || loginRedirect) {
       if (!probe.ok) {
         throw new BridgeUnavailableError(
@@ -1163,12 +1388,18 @@ function parseSendPageResult(value: unknown): {
   ok: boolean;
   reason: string;
   messageId: string;
+  confirmed: boolean;
 } {
   const record = asRecord(value) as SendPageResult;
+  const messageId = stringOrEmpty(record.messageId);
   return {
     ok: record.ok === true,
     reason: stringOrEmpty(record.reason) || (record.ok === true ? "ok" : "unknown"),
-    messageId: stringOrEmpty(record.messageId),
+    messageId,
+    confirmed:
+      record.confirmed === undefined
+        ? messageId !== ""
+        : record.confirmed === true,
   };
 }
 

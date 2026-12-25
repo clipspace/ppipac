@@ -642,11 +642,13 @@ try {
     ? await api.sendTextMessage(target, text)
     : await api.sendTextMessage(target, text, options);
   let rid = idOf(result && result.descriptor && result.descriptor.messageId) || idOf(result && result.messageId) || idOf(result && result.id);
+  let confirmed = rid !== "";
   if (!rid) {
     rid = await findNewSelfMessageId(store, conversationId, beforeIds, selfId, (message) => messageText(message) === text, correlationTimeout);
+    if (rid) confirmed = true;
   }
   if (!rid) rid = messageId;
-  return { ok: true, messageId: rid };
+  return { ok: true, messageId: rid, confirmed };
 } catch (error) {
   return {
     ok: false,
@@ -702,6 +704,7 @@ const beforeIds = selfMessageIds(state, conversationId, selfId);
 try {
   const result = await api.sendMediaMessage({ phoneNumbers: [], conversations: [target], stories: [], massSnaps: [] }, [file]);
   let foundId = idOf(result && result.descriptor && result.descriptor.messageId) || idOf(result && result.messageId) || idOf(result && result.id);
+  let confirmed = foundId !== "";
   if (!foundId) {
     foundId = await findNewSelfMessageId(
       store,
@@ -715,8 +718,9 @@ try {
       },
       correlationTimeout
     );
+    if (foundId) confirmed = true;
   }
-  return { ok: true, messageId: foundId || clientToken };
+  return { ok: true, messageId: foundId || clientToken, confirmed };
 } catch (error) {
   return {
     ok: false,

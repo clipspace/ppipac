@@ -37,6 +37,7 @@ export function testConfig(
     snapchatNavigationTimeoutMs: 2_000,
     snapchatLaunchTimeoutMs: 2_000,
     snapchatSentReceiptDelayMs: 5,
+    snapchatSendCorrelationTimeoutMs: 50,
     snapchatMediaUploadRetryDelayMs: 5,
     eventRetryAttempts: 0,
     eventRequestTimeoutMs: 200,

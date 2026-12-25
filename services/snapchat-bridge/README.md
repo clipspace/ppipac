@@ -134,10 +134,25 @@ creation time, with deterministic event ids:
 snapchat:<accountId>:msg:<sha256(conversationId:messageId)[:40]>
 ```
 
-Own-authored store messages are skipped entirely: the server's optimistic row
-plus the bridge's local `receipt` (`status: "sent"`) represents outbound sends,
-so a store echo with a different local id cannot create a second bubble.
+Self-authored store messages from another device (phone/other web session) are
+emitted as standard **outgoing** `message` events: `direction: "outgoing"`,
+`sender_remote_id` = the Snapchat account's own user id (same as
+`remote_account_id` in `connection`/`status`), `status: "sent"`,
+`raw_metadata.snapchat.from_me: true`. Only the store echo of a message this
+session just sent is suppressed: by exact returned remote id (5-minute TTL
+set) or, when Snapchat has not yet exposed the id, by a one-shot 60-second
+fingerprint (conversation + kind + text / media-bearing message). The local
+send path already owns that row via the send API + local `receipt`, so it does
+not produce a duplicate.
 
+Server matching needed for cross-device outgoing sync: accept a `message`
+event whose `message.direction == "outgoing"` (sender id matches the account's
+`remote_account_id` / `raw_metadata.snapchat.from_me`) and store it as an
+outgoing row without creating a duplicate or an incoming notification. Local
+send results remain the primary row and are settled by receipt.
+
+Re-baseline caveat: the observer marks each message seen only after its
+handler resolves, so a stop mid-batch leaves the remaining messages unseen.
 **V1 limitation — no persistent cursor:** the baseline/seen set lives only in
 process memory. Messages that arrive while the bridge process is down are not
 replayed from history on restart (and messages already in the store at start
@@ -176,34 +191,45 @@ via a player, so snaps remain unopened.
   quote target), not a new-message id; plain text sends pass no options, quote
   replies pass `{messageId: BigInt(quotedId)}` only for numeric ids (a
   non-numeric quote id is rejected instead of hanging the native queue). The
-  new message id is correlated from the new self-authored store message (or a
-  unique fallback token if the store has not caught up);
+  new message id is correlated from the new self-authored store message for up
+  to `SNAPCHAT_SEND_CORRELATION_TIMEOUT_MS` (default 1500 ms), preferring a
+  numeric id; an unconfirmed send falls back to a local sent marker (see
+  receipts below) instead of inventing a quoteable remote id;
 - media → server attachment is fetched from
   `GET /internal/accounts/:id/media/:mediaId`, sent as a `File` through
   `sendMediaMessage`; images and videos only. The returned id is correlated by
-  diffing self-message ids before/after the send and preferring a new
-  media-bearing message (never a pre-existing/other-device message), falling
-  back to a unique token. A non-empty caption is sent as a follow-up text
-  after the media. Audio/voice/document/sticker, polls, thread ids, and
+  diffing self-message ids before/after the send (same timeout) and preferring
+  a new media-bearing message (never a pre-existing/other-device message);
+  fallback tokens are numeric so quote parsing cannot hang. A non-empty
+  caption is sent as a follow-up text after the media and preserves
+  `reply_to` (the caption carries the quote; `sendMediaMessage` itself has no
+  quote argument). Audio/voice/document/sticker, polls, thread ids, and
   view-once sends return structured `unsupported_capability` errors;
 - ordering/rate limits → sends are serialized per account with
   `SNAPCHAT_SEND_MIN_INTERVAL_MS` (default 1000 ms) and a bounded FIFO queue
   (`SNAPCHAT_SEND_QUEUE_LIMIT`, default 32; overflow → HTTP 429
   `rate_limited`);
 - idempotency → `client_id` is deduplicated per account (in-flight coalescing
-  + bounded TTL cache, 10 minutes / 2000 entries) so retries return the same
-  `{remote_message_id, timestamp}` without calling Snapchat again; rejected
-  sends are not cached.
+  + bounded in-memory TTL cache, 10 minutes / 2000 entries) so retries return
+  the same `{remote_message_id, timestamp}` without calling Snapchat again;
+  rejected sends are not cached. The cache is process-memory only (lost on
+  restart), a documented v1 limitation.
 
-Immediately after a successful send, the bridge emits the standard bridge
-`receipt` event with `status: "sent"` for that own message (delayed by
-`SNAPCHAT_SENT_RECEIPT_DELAY_MS`, default 300 ms, so the server has stored the
-send response's remote id). This is a local ppipac delivery-status update that
-moves the server's outbound row from `pending` to `sent`; it is **not** a read
-or view receipt toward the Snapchat recipient. Pending receipts are flushed on
-an explicit stop, and observer store echoes for own messages are skipped so no
-duplicate outbound row is created. Messages sent from another device while the
-bridge is running are therefore not imported in v1.
+Receipts and confirmation semantics: a send returns a store-correlated remote
+id (`confirmed: true`) whenever Snapchat's own result or the new store message
+supplies one. Only then does the bridge schedule the standard `receipt` event
+(`status: "sent"`, delayed by `SNAPCHAT_SENT_RECEIPT_DELAY_MS`, default 300 ms)
+for that own message. If correlation fails (`confirmed: false`), the bridge
+returns `remote_message_id: ""` — the server's local-sent marker — so no
+receipt is needed and the optimistic row settles immediately instead of racing
+an unknown id. Emitted receipts are tracked per (chat, remote id, status) for
+10 minutes so result + store echo cannot double-emit; pending receipts are
+flushed on explicit stop. Receipts are idempotent status promotions; ordering
+assumption: the server must have registered the send response's remote id
+before applying the receipt, or buffer/retry unmatched receipts (the parallel
+server follow-up adds pending-receipt handling). This is a local ppipac
+delivery-status update, **not** a read or view receipt toward the Snapchat
+recipient.
 
 ### Media flow
 
@@ -276,10 +302,11 @@ Events (POSTed to the `event_url` from `start` with `Authorization: Bearer` and
 failure blocks the head of the queue (head-of-line blocking with exponential
 backoff up to `EVENT_RETRY_ATTEMPTS`) so newer events cannot overtake it.
 When the queue is full, a critical `connection`/`receipt` event may evict an
-older queued non-critical message; explicit stop/start-failure calls `drain`
-for a bounded 500 ms (including retry waits) before closing so final
-connection/receipt updates are not dropped silently, and logs if the budget
-expires. `EVENT_CONCURRENCY` is accepted but delivery stays serialized to keep
+older queued non-critical message or use a bounded 16-event critical reserve.
+Explicit stop/start-failure calls `drain(500 ms, critical 2500 ms)`: it waits
+for ordinary events up to 500 ms and extends to 2.5 s while any
+`connection`/`receipt` event is pending, flushing retry waits too; timeout and
+closing with critical events still queued are logged. `EVENT_CONCURRENCY` is accepted but delivery stays serialized to keep
 per-account order.
 
 ```json
@@ -357,7 +384,8 @@ Local sent receipt after an outbound send:
 | `SNAPCHAT_POLL_INTERVAL_MS` | `1500` | Store poll interval (250–60000) |
 | `SNAPCHAT_SEND_MIN_INTERVAL_MS` | `1000` | Minimum gap between outbound send starts |
 | `SNAPCHAT_SEND_QUEUE_LIMIT` | `32` | Max queued sends before 429 |
-| `SNAPCHAT_SENT_RECEIPT_DELAY_MS` | `300` | Delay before posting the local `receipt: sent` after a send response (0–5000) |
+| `SNAPCHAT_SENT_RECEIPT_DELAY_MS` | `300` | Delay before posting the local `receipt: sent` after a confirmed send result (0–5000) |
+| `SNAPCHAT_SEND_CORRELATION_TIMEOUT_MS` | `1500` | Max wait for the new self store message to correlate its remote id (0–5000) |
 | `SNAPCHAT_MEDIA_UPLOAD_RETRIES` | `2` | Bounded retries for transient inbound media uploads (0–5) |
 | `SNAPCHAT_MEDIA_UPLOAD_RETRY_DELAY_MS` | `250` | Base backoff for media upload retries |
 | `SNAPCHAT_MAX_CONCURRENT_LOGINS` | `2` | Global cap on concurrent login/verify Chromium checks (per-account serialized) |
@@ -465,6 +493,16 @@ Before relying on it, validate with a test account:
    interval/backlog if needed.
 8. **Long-running page stability:** idle reloads, WebSocket reconnect, and
    Chromium crash recovery over hours under systemd/Docker memory limits.
+
+- Start/stop is serialized by a session lifecycle epoch: stop cancels an
+  in-flight launch/readiness wait, never arms the observer timer afterwards,
+  and never emits `connected` after the stop. Manager shutdown waits for
+  in-progress account/login locks to observe shutdown before clearing them.
+- Receipts are emitted only for confirmed remote ids, with a 300 ms delay;
+  the server must apply them after the send response registered the remote id
+  or buffer unmatched receipts (server follow-up).
+- The `client_id` idempotency cache is in-memory per session (10-minute TTL);
+  a bridge restart forgets it, so a retry across a restart may resend.
 
 ## Out of scope / unimplemented
 

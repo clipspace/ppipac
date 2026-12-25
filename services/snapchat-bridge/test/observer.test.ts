@@ -75,60 +75,6 @@ describe("SnapchatObserver", () => {
     observer.stop();
   });
 
-  it("does not emit messages already marked as sent locally", async () => {
-    const emitted: string[] = [];
-    const observer = new SnapchatObserver({
-      poll: async () => snapshotWith([{ id: "m1" }]),
-      onMessage: (context) => {
-        emitted.push(context.message.id);
-      },
-      pollIntervalMs: 100,
-      logger: testLogger(),
-    });
-    await observer.start();
-    observer.markSent("conv-1", "m2");
-    await observer.processSnapshot(snapshotWith([{ id: "m1" }, { id: "m2" }]));
-    expect(emitted).toEqual([]);
-  });
-
-  it("suppresses self-authored echoes during a local send window", async () => {
-    let clock = 10_000;
-    const emitted: string[] = [];
-    const selfId = "11111111-1111-4111-8111-111111111111";
-    const observer = new SnapchatObserver({
-      poll: async () =>
-        snapshotWith([{ id: "m1" }], { userId: selfId }),
-      onMessage: (context) => {
-        emitted.push(context.message.id);
-      },
-      pollIntervalMs: 100,
-      logger: testLogger(),
-      now: () => clock,
-    });
-    await observer.start();
-    observer.suppressLocalSends("conv-1", 5_000);
-    await observer.processSnapshot(
-      snapshotWith(
-        [{ id: "m1" }, { id: "self-echo", senderId: selfId }],
-        { userId: selfId },
-      ),
-    );
-    expect(emitted).toEqual([]);
-    // After the window expires a new message from another device is emitted.
-    clock = 20_000;
-    await observer.processSnapshot(
-      snapshotWith(
-        [
-          { id: "m1" },
-          { id: "self-echo", senderId: selfId },
-          { id: "self-other-device", senderId: selfId },
-        ],
-        { userId: selfId },
-      ),
-    );
-    expect(emitted).toEqual(["self-other-device"]);
-  });
-
   it("reports poll errors and keeps polling through the scheduler", async () => {
     const errors: unknown[] = [];
     let calls = 0;
@@ -224,6 +170,8 @@ describe("SnapchatObserver", () => {
     await observer.start();
     await observer.processSnapshot(snapshotWith([{ id: "first" }, { id: "second" }]));
     expect(emitted).toEqual(["first"]);
+    // The unseen second message did not advance the cursor past the stop.
+    expect(observer.seenCount).toBe(1);
   });
 
   it("retries failed handlers on later snapshots, then drops after three attempts", async () => {

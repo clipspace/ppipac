@@ -22,6 +22,7 @@ describe("config", () => {
     const config = loadConfig({} as NodeJS.ProcessEnv);
     expect(config.snapchatLaunchTimeoutMs + config.snapchatNavigationTimeoutMs + config.snapchatStartTimeoutMs).toBeLessThanOrEqual(25_000);
     expect(config.snapchatSentReceiptDelayMs).toBe(300);
+    expect(config.snapchatSendCorrelationTimeoutMs).toBe(1_500);
     expect(config.snapchatMediaUploadRetries).toBe(2);
     expect(config.snapchatMaxConcurrentLogins).toBe(2);
   });

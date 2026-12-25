@@ -320,7 +320,7 @@ describe("page-context scripts execute in a JS VM", () => {
       messageId: "123456",
       quotedId: "",
     })) as { ok: boolean; messageId: string };
-    expect(result).toEqual({ ok: true, messageId: "999" });
+    expect(result).toEqual({ ok: true, messageId: "999", confirmed: true });
     expect(env.sendCalls).toHaveLength(1);
     const call = env.sendCalls[0];
     expect(call?.text).toBe("hello");
@@ -358,7 +358,7 @@ describe("page-context scripts execute in a JS VM", () => {
       quotedId: "555",
       resultWaitMs: 100,
     })) as { ok: boolean; messageId: string };
-    expect(reply).toEqual({ ok: true, messageId: "666" });
+    expect(reply).toEqual({ ok: true, messageId: "666", confirmed: true });
     const opts = env.sendCalls[0]?.opts as { messageId: unknown };
     expect(typeof opts.messageId).toBe("bigint");
     expect(String(opts.messageId)).toBe("555");
@@ -380,8 +380,12 @@ describe("page-context scripts execute in a JS VM", () => {
       messageId: "123456",
       quotedId: "",
       resultWaitMs: 10,
-    })) as { ok: boolean; messageId: string };
-    expect(fallback).toEqual({ ok: true, messageId: "123456" });
+    })) as { ok: boolean; messageId: string; confirmed: boolean };
+    expect(fallback).toEqual({
+      ok: true,
+      messageId: "123456",
+      confirmed: false,
+    });
 
     const missing = (await env.run(sendTextScript(), {
       conversationId: "missing-conv",
@@ -480,7 +484,7 @@ describe("page-context scripts execute in a JS VM", () => {
       clientToken: "snapchat-media-test",
       resultWaitMs: 100,
     })) as { ok: boolean; messageId: string };
-    expect(result).toEqual({ ok: true, messageId: "888" });
+    expect(result).toEqual({ ok: true, messageId: "888", confirmed: true });
     expect(env.mediaCalls).toHaveLength(1);
     const call = env.mediaCalls[0];
     expect(call?.destination).toMatchObject({
@@ -503,6 +507,7 @@ describe("page-context scripts execute in a JS VM", () => {
     expect(fallback).toEqual({
       ok: true,
       messageId: "snapchat-media-fallback",
+      confirmed: false,
     });
   });
 

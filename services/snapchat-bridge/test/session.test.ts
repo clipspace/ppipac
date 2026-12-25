@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { parseCredentials } from "../src/cookies.js";
+import { BridgeUnavailableError } from "../src/errors.js";
 import { snapchatMessageEventId, snapchatReceiptEventId } from "../src/events.js";
 import {
   SnapchatWebSession,
@@ -215,6 +216,62 @@ describe("SnapchatWebSession lifecycle", () => {
       ),
     ).toHaveLength(1);
     expect(driver.browsers.every((browser) => browser.closed)).toBe(true);
+  });
+
+  it("cancels start when stop runs before the browser finishes launching", async () => {
+    const driver = new FakeBrowserDriver();
+    routePageScripts(driver, {});
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let launches = 0;
+    const gatedDriver = {
+      async launch(options?: { headless?: boolean }) {
+        launches += 1;
+        await gate;
+        return driver.launch(options);
+      },
+    };
+    const events: EmittedEvent[] = [];
+    const session = new SnapchatWebSession({
+      accountId: ACCOUNT_ID,
+      internalBaseUrl: "http://127.0.0.1:9",
+      credentials: parseCredentials(sampleCredentials()),
+      config: testConfig(),
+      logger: testLogger(),
+      media: new FakeMediaClient(),
+      driver: gatedDriver,
+      emit: (type, data, options) => {
+        events.push({
+          type,
+          data: data as BridgeEventDataMap[BridgeEventType],
+          options,
+        });
+      },
+    });
+    const starting = session.start();
+    await waitFor(() => launches === 1);
+    const stopping = session.stop();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    release();
+    await expect(starting).rejects.toMatchObject({
+      code: "bridge_unavailable",
+      message: expect.stringContaining("cancelled"),
+    });
+    await stopping;
+    expect(session.status().state).toBe("disconnected");
+    expect(
+      events.some(
+        (event) =>
+          event.type === "connection" &&
+          (event.data as BridgeEventDataMap["connection"]).state === "connected",
+      ),
+    ).toBe(false);
+    expect(driver.browsers.every((browser) => browser.closed)).toBe(true);
+    // No observer timer was armed by the cancelled start.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(driver.lastPage?.scripts.filter((entry) => entry.script.includes("conversations.slice(0, 250)")).length ?? 0).toBe(0);
   });
 
   it("relaunches the page when a helper call times out", async () => {
@@ -721,7 +778,7 @@ describe("SnapchatWebSession send / read / typing", () => {
     await session.stop();
   });
 
-  it("ignores own store echoes instead of duplicating the outbound row", async () => {
+  it("emits self-authored messages from other devices as outgoing", async () => {
     const driver = new FakeBrowserDriver();
     let snapshot = defaultSnapshot();
     routePageScripts(driver, {
@@ -743,9 +800,81 @@ describe("SnapchatWebSession send / read / typing", () => {
             {
               id: "700",
               senderId: "11111111-1111-4111-8111-111111111111",
+              senderName: "Me",
               createdAt: Date.now(),
               contentType: 2,
-              text: "hello back",
+              text: "sent from my phone",
+              hasMedia: false,
+              remoteMediaCount: 0,
+              quotedId: "",
+              quotedSenderId: "",
+            },
+          ],
+          lastAt: Date.now(),
+        },
+      ],
+    });
+    await waitFor(() => events.some((event) => event.type === "message"), 2_000);
+    const messageEvent = events.find((event) => event.type === "message");
+    expect(messageEvent?.options?.eventId).toBe(
+      snapchatMessageEventId(ACCOUNT_ID, "conv-1", "700"),
+    );
+    expect(messageEvent?.data).toMatchObject({
+      chat: { remote_id: "conv-1", title: "Alice", kind: "direct" },
+      message: {
+        remote_id: "700",
+        sender_remote_id: "11111111-1111-4111-8111-111111111111",
+        sender_name: "Me",
+        direction: "outgoing",
+        kind: "text",
+        text: "sent from my phone",
+        status: "sent",
+      },
+      raw_metadata: {
+        snapchat: { content_type: 2, from_me: true },
+      },
+    });
+    await session.stop();
+  });
+
+  it("suppresses only local-send echoes and not other self messages", async () => {
+    const driver = new FakeBrowserDriver();
+    let snapshot = defaultSnapshot();
+    let nextSend: unknown = { ok: true, messageId: "777", confirmed: true };
+    routePageScripts(driver, {
+      snapshot: () => snapshot,
+      sendText: () => nextSend,
+    });
+    const { session, events } = makeSession({ driver });
+    await session.start();
+    // Confirmed local send remote id: the matching store echo is suppressed.
+    await session.send({
+      remote_id: "conv-1",
+      kind: "text",
+      text: "local one",
+      media: null,
+      reply_to: null,
+      view_once: false,
+      ephemeral: false,
+    });
+    snapshot = defaultSnapshot({
+      conversations: [
+        {
+          id: "conv-1",
+          title: "Alice",
+          kind: "direct",
+          participants: [
+            { id: "11111111-1111-4111-8111-111111111111", name: "Me", username: "me" },
+            { id: "friend-1", name: "Alice", username: "alice" },
+          ],
+          messages: [
+            {
+              id: "777",
+              senderId: "11111111-1111-4111-8111-111111111111",
+              senderName: "Me",
+              createdAt: Date.now(),
+              contentType: 2,
+              text: "local one",
               hasMedia: false,
               remoteMediaCount: 0,
               quotedId: "",
@@ -758,6 +887,103 @@ describe("SnapchatWebSession send / read / typing", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 400));
     expect(events.some((event) => event.type === "message")).toBe(false);
+
+    // Unconfirmed fallback id: no receipt is scheduled and the send returns a
+    // local sent marker; the one-shot fingerprint still suppresses the later
+    // store echo even when Snapchat assigns a different local id.
+    nextSend = { ok: true, messageId: "999", confirmed: false };
+    const fallbackResult = await session.send({
+      remote_id: "conv-1",
+      kind: "text",
+      text: "fallback local",
+      media: null,
+      reply_to: null,
+      view_once: false,
+      ephemeral: false,
+    });
+    expect(fallbackResult.remote_message_id).toBe("");
+    snapshot = defaultSnapshot({
+      conversations: [
+        {
+          id: "conv-1",
+          title: "Alice",
+          kind: "direct",
+          participants: [
+            { id: "11111111-1111-4111-8111-111111111111", name: "Me", username: "me" },
+            { id: "friend-1", name: "Alice", username: "alice" },
+          ],
+          messages: [
+            {
+              id: "777",
+              senderId: "11111111-1111-4111-8111-111111111111",
+              senderName: "Me",
+              createdAt: Date.now(),
+              contentType: 2,
+              text: "local one",
+              hasMedia: false,
+              remoteMediaCount: 0,
+              quotedId: "",
+              quotedSenderId: "",
+            },
+            {
+              id: "1000",
+              senderId: "11111111-1111-4111-8111-111111111111",
+              senderName: "Me",
+              createdAt: Date.now(),
+              contentType: 2,
+              text: "fallback local",
+              hasMedia: false,
+              remoteMediaCount: 0,
+              quotedId: "",
+              quotedSenderId: "",
+            },
+          ],
+          lastAt: Date.now(),
+        },
+      ],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(events.some((event) => event.type === "message")).toBe(false);
+
+    // A genuinely different self message (another device) is emitted.
+    snapshot = defaultSnapshot({
+      conversations: [
+        {
+          id: "conv-1",
+          title: "Alice",
+          kind: "direct",
+          participants: [
+            { id: "11111111-1111-4111-8111-111111111111", name: "Me", username: "me" },
+            { id: "friend-1", name: "Alice", username: "alice" },
+          ],
+          messages: [
+            {
+              id: "1001",
+              senderId: "11111111-1111-4111-8111-111111111111",
+              senderName: "Me",
+              createdAt: Date.now(),
+              contentType: 2,
+              text: "from the phone",
+              hasMedia: false,
+              remoteMediaCount: 0,
+              quotedId: "",
+              quotedSenderId: "",
+            },
+          ],
+          lastAt: Date.now(),
+        },
+      ],
+    });
+    await waitFor(() => events.some((event) => event.type === "message"), 2_000);
+    const messageEvent = events.find((event) => event.type === "message");
+    expect(messageEvent?.data).toMatchObject({
+      message: {
+        remote_id: "1001",
+        direction: "outgoing",
+        text: "from the phone",
+        status: "sent",
+      },
+    });
     await session.stop();
   });
 
@@ -933,6 +1159,90 @@ describe("SnapchatWebSession send / read / typing", () => {
       }),
     ).rejects.toMatchObject({ code: "unsupported_capability" });
     await session.stop();
+  });
+
+  it("preserves reply_to on media captions and passes the configured correlation wait", async () => {
+    const driver = new FakeBrowserDriver();
+    const media = new FakeMediaClient();
+    let mediaArg: Record<string, unknown> | null = null;
+    let textArg: Record<string, unknown> | null = null;
+    routePageScripts(driver, {
+      sendMedia: (arg) => {
+        mediaArg = arg as Record<string, unknown>;
+        return { ok: true, messageId: "8001", confirmed: true };
+      },
+      sendText: (arg) => {
+        textArg = arg as Record<string, unknown>;
+        return { ok: true, messageId: "8002", confirmed: true };
+      },
+    });
+    const { session, events } = makeSession({ driver, media });
+    await session.start();
+    const result = await session.send({
+      remote_id: "conv-1",
+      kind: "image",
+      text: "caption reply",
+      media: {
+        id: "attachment-1",
+        kind: "image",
+        mime_type: "image/png",
+        file_name: "photo.png",
+        view_once: false,
+      },
+      reply_to: "555",
+      view_once: false,
+      ephemeral: false,
+    });
+    expect(result.remote_message_id).toBe("8001");
+    expect(String(mediaArg?.["clientToken"])).toMatch(/^\d+$/);
+    expect(mediaArg?.["resultWaitMs"]).toBe(50);
+    expect(textArg).toMatchObject({
+      conversationId: "conv-1",
+      text: "caption reply",
+      quotedId: "555",
+    });
+    expect(textArg?.["resultWaitMs"]).toBe(50);
+    await waitFor(
+      () =>
+        events.filter(
+          (event) =>
+            event.type === "receipt" &&
+            (event.data as { message_remote_ids: string[] }).message_remote_ids.some(
+              (id) => id === "8001" || id === "8002",
+            ),
+        ).length >= 2,
+    );
+    await session.stop();
+  });
+
+  it("flushes a pending sent receipt on stop instead of leaving it pending", async () => {
+    const driver = new FakeBrowserDriver();
+    routePageScripts(driver, {
+      sendText: () => ({ ok: true, messageId: "7001", confirmed: true }),
+    });
+    const { session, events } = makeSession({
+      driver,
+      config: testConfig({ snapchatSentReceiptDelayMs: 5_000 }),
+    });
+    await session.start();
+    await session.send({
+      remote_id: "conv-1",
+      kind: "text",
+      text: "flush receipt",
+      media: null,
+      reply_to: null,
+      view_once: false,
+      ephemeral: false,
+    });
+    expect(events.some((event) => event.type === "receipt")).toBe(false);
+    await session.stop();
+    const receipts = events.filter((event) => event.type === "receipt");
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]?.data).toMatchObject({
+      chat_remote_id: "conv-1",
+      message_remote_ids: ["7001"],
+      status: "sent",
+    });
   });
 
   it("treats read and typing as strict no-ops that never touch the page", async () => {

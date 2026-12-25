@@ -347,7 +347,7 @@ export class SnapchatSessionManager {
       entryRef.current = null;
       // Let a just-enqueued connection:error event reach the server; the
       // dispatcher request timeout bounds this even when the server is down.
-      await dispatcher.drain(500);
+      await dispatcher.drain(500, 2_500);
       dispatcher.close();
       if (this.accounts.get(accountId) === entry) {
         this.accounts.delete(accountId);
@@ -569,7 +569,7 @@ export class SnapchatSessionManager {
         "error stopping Snapchat session",
       );
     } finally {
-      await entry.dispatcher.drain(500);
+      await entry.dispatcher.drain(500, 2_500);
       entry.dispatcher.close();
     }
     return entry.session.status();

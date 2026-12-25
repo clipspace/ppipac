@@ -391,6 +391,41 @@ describe("EventDispatcher", () => {
     dispatcher.close();
   });
 
+  it("extends drain for pending critical receipt/connection events", async () => {
+    let calls = 0;
+    const dispatcher = new EventDispatcher({
+      token: TOKEN,
+      retryAttempts: 0,
+      fetchImpl: (async () => {
+        calls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+      logger: testLogger(),
+    });
+    dispatcher.enqueue(
+      "http://127.0.0.1:9/events",
+      createEventEnvelope({
+        userId: USER_ID,
+        accountId: ACCOUNT_ID,
+        source: "snapchat",
+        type: "receipt",
+        eventId: "snapchat:test:receipt-drain",
+        data: {
+          chat_remote_id: "conv-1",
+          message_remote_ids: ["remote-1"],
+          status: "sent",
+          timestamp: new Date().toISOString(),
+        },
+      }),
+    );
+    // Base budget 20 ms would drop it; the critical budget keeps waiting.
+    await dispatcher.drain(20, 500);
+    expect(calls).toBe(1);
+    expect(dispatcher.size).toBe(0);
+    dispatcher.close();
+  });
+
   it("validates receipt event envelopes", () => {
     const receipt = createEventEnvelope({
       userId: USER_ID,

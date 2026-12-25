@@ -30,6 +30,8 @@ export interface SnapchatBridgeConfig {
   snapchatLaunchTimeoutMs: number;
   /** Delay before posting the local "sent" receipt after a send response. */
   snapchatSentReceiptDelayMs: number;
+  /** Store-correlation wait after sendTextMessage/sendMediaMessage resolves. */
+  snapchatSendCorrelationTimeoutMs: number;
   /** Bounded retries for transient inbound media uploads to the server. */
   snapchatMediaUploadRetries: number;
   snapchatMediaUploadRetryDelayMs: number;
@@ -238,6 +240,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SnapchatBridge
       "SNAPCHAT_SENT_RECEIPT_DELAY_MS",
       env["SNAPCHAT_SENT_RECEIPT_DELAY_MS"],
       300,
+      0,
+      5_000,
+    ),
+    snapchatSendCorrelationTimeoutMs: parseInteger(
+      "SNAPCHAT_SEND_CORRELATION_TIMEOUT_MS",
+      env["SNAPCHAT_SEND_CORRELATION_TIMEOUT_MS"],
+      1_500,
       0,
       5_000,
     ),

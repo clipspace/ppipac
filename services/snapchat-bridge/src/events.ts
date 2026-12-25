@@ -277,6 +277,19 @@ export class EventDispatcher {
   }
 
   close(options: EventDispatcherCloseOptions = {}): void {
+    const droppingCritical =
+      !this.closed &&
+      (this.hasPendingCritical() ||
+        this.pending.some((task) => this.isCritical(task)));
+    if (droppingCritical) {
+      this.logger.warn(
+        {
+          pending: this.pending.length,
+          active: this.current !== null,
+        },
+        "closing event dispatcher with critical events still queued",
+      );
+    }
     this.closed = true;
     this.pending.length = 0;
     for (const [timer, finish] of [...this.retryWaiters.entries()]) {
@@ -295,12 +308,18 @@ export class EventDispatcher {
    * bounded time before an explicit stop closes the dispatcher. Logs when the
    * budget expires with work still queued.
    */
-  async drain(timeoutMs = 500): Promise<void> {
+  async drain(timeoutMs = 500, criticalTimeoutMs = timeoutMs): Promise<void> {
     if (this.closed) return;
-    const deadline = Date.now() + Math.max(0, timeoutMs);
-    while (!this.closed && this.size > 0 && Date.now() < deadline) {
+    const started = Date.now();
+    const deadline = started + Math.max(0, timeoutMs);
+    const criticalDeadline = started + Math.max(timeoutMs, criticalTimeoutMs);
+    while (!this.closed && this.size > 0) {
+      const current = Date.now();
+      const limit = this.hasPendingCritical() ? criticalDeadline : deadline;
+      if (current >= limit) break;
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 5);
+        const remaining = Math.min(5, limit - current);
+        const timer = setTimeout(resolve, Math.max(1, remaining));
         timer.unref?.();
       });
     }
@@ -309,11 +328,25 @@ export class EventDispatcher {
         {
           pending: this.pending.length,
           active: this.current !== null,
+          criticalPending: this.hasPendingCritical(),
           timeoutMs,
+          criticalTimeoutMs,
         },
         "event drain timed out with events still queued",
       );
     }
+  }
+
+  private isCritical(task: DeliveryTask | null): boolean {
+    if (task === null) return false;
+    return (
+      task.envelope.type === "connection" || task.envelope.type === "receipt"
+    );
+  }
+
+  private hasPendingCritical(): boolean {
+    if (this.isCritical(this.current)) return true;
+    return this.pending.some((task) => this.isCritical(task));
   }
 
   private pump(): void {
