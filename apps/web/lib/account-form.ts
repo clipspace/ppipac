@@ -52,7 +52,8 @@ export function supportsInteractiveLogin(id: SourceId): boolean {
  * Sources whose interactive login opens the platform's website and finishes
  * by verifying cookies pasted from that browser session. The web client cannot
  * read another origin's cookies, so it shows the login URL and a paste field;
- * mobile and desktop can harvest them in a WebView.
+ * mobile harvests them in its in-app WebView and desktop opens the system
+ * browser.
  */
 export const BROWSER_LOGIN_SOURCES: ReadonlySet<SourceId> = new Set<SourceId>([
   "snapchat",

@@ -22,6 +22,7 @@ const SOURCES: readonly Source[] = [
   "matrix",
   "instagram",
   "facebook",
+  "snapchat",
   "sms",
 ];
 const ACTIONS: readonly DirectoryAction[] = ["open", "create", "existing_only"];

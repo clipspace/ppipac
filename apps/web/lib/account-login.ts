@@ -5,6 +5,7 @@ import type {
   AccountLoginState,
   AccountLoginVerifyRequest,
 } from "@/lib/beta";
+import { trustedSnapchatLoginUrl } from "@/lib/beta";
 
 /**
  * The dialog shows one of these steps. `start` is before any code was sent;
@@ -65,9 +66,7 @@ export function loginPhaseFor(state: AccountLoginState): AccountLoginPhase {
 }
 
 function sanitizeLoginUrl(raw: string | undefined): string | null {
-  if (typeof raw !== "string") return null;
-  const value = raw.trim();
-  return /^https?:\/\//i.test(value) ? value : null;
+  return trustedSnapchatLoginUrl(raw);
 }
 
 function browserInfo(result: AccountLoginResult): AccountLoginBrowser {
@@ -108,7 +107,11 @@ export function applyLoginResult(
   }
   if (result.state === "error") {
     if (flow.phase === "browser") {
-      return { ...flow, detail, error: detail ?? flow.error };
+      return {
+        ...flow,
+        detail,
+        error: detail ?? "Snapchat did not accept these cookies. Try again.",
+      };
     }
     return { phase: "error", detail, error: detail, browser: null };
   }

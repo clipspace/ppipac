@@ -358,7 +358,7 @@ export const FALLBACK_SOURCES: SourceDefinition[] = [
         required: false,
         secret: true,
         when: "user",
-        help: "Cookies from a signed-in Snapchat web session; normally filled by the in-app browser.",
+        help: "Cookies from a signed-in Snapchat web session; normally harvested by the mobile app's in-app browser.",
       },
       {
         name: "user_agent",

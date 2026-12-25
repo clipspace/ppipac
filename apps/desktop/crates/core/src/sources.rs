@@ -799,7 +799,7 @@ pub fn default_credential_fields(source: &str) -> Vec<CredentialField> {
                 "secret",
                 false,
                 Some("user"),
-                "Cookies from a signed-in Snapchat web session; normally filled by the in-app browser.",
+                "Cookies from a signed-in Snapchat web session; normally harvested by the mobile app's in-app browser.",
             ),
             credential(
                 "user_agent",

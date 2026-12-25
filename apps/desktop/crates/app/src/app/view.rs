@@ -3686,48 +3686,48 @@ impl App {
             }
             if form.source == "snapchat" {
                 form_column = form_column.push(label(
-                    "Create the account to open Snapchat's browser sign-in, or paste cookies below to connect directly. Text, media and replies are supported.",
+                    "Create the account to open Snapchat's browser sign-in, then sign in on Snapchat's website and paste the cookies from that session. Text, media and replies are supported.",
                     10,
                     theme::moss(),
                 ));
                 form_column = form_column.push(space().height(Length::Fixed(8.0)));
-            }
-
-            for field in fields_for_mode(&fields, &form.mode) {
-                let value = form.values.get(&field.name).map_or("", String::as_str);
-                form_column = form_column.push(label(
-                    format!(
-                        "{}{}",
-                        field.display_label(),
-                        if field.required { " · required" } else { "" }
-                    ),
-                    11,
-                    theme::moss(),
-                ));
-                form_column = form_column.push(space().height(Length::Fixed(4.0)));
-                let input = text_input(field.placeholder.as_deref().unwrap_or(""), value)
-                    .on_input({
-                        let name = field.name.clone();
-                        move |value| Message::AccountFieldChanged {
-                            name: name.clone(),
-                            value,
-                        }
-                    })
-                    .padding(8.0)
-                    .size(13.0)
-                    .font(ui_font())
-                    .style(theme::field)
-                    .width(Length::Fill);
-                form_column = form_column.push(if field.is_secret() {
-                    Element::from(input.secure(true))
-                } else {
-                    Element::from(input)
-                });
-                if let Some(help) = &field.help {
-                    form_column = form_column.push(space().height(Length::Fixed(3.0)));
-                    form_column = form_column.push(label(help.clone(), 10, theme::moss()));
+            } else {
+                for field in fields_for_mode(&fields, &form.mode) {
+                    let value = form.values.get(&field.name).map_or("", String::as_str);
+                    form_column = form_column.push(label(
+                        format!(
+                            "{}{}",
+                            field.display_label(),
+                            if field.required { " · required" } else { "" }
+                        ),
+                        11,
+                        theme::moss(),
+                    ));
+                    form_column = form_column.push(space().height(Length::Fixed(4.0)));
+                    let input = text_input(field.placeholder.as_deref().unwrap_or(""), value)
+                        .on_input({
+                            let name = field.name.clone();
+                            move |value| Message::AccountFieldChanged {
+                                name: name.clone(),
+                                value,
+                            }
+                        })
+                        .padding(8.0)
+                        .size(13.0)
+                        .font(ui_font())
+                        .style(theme::field)
+                        .width(Length::Fill);
+                    form_column = form_column.push(if field.is_secret() {
+                        Element::from(input.secure(true))
+                    } else {
+                        Element::from(input)
+                    });
+                    if let Some(help) = &field.help {
+                        form_column = form_column.push(space().height(Length::Fixed(3.0)));
+                        form_column = form_column.push(label(help.clone(), 10, theme::moss()));
+                    }
+                    form_column = form_column.push(space().height(Length::Fixed(8.0)));
                 }
-                form_column = form_column.push(space().height(Length::Fixed(8.0)));
             }
 
             if let Some(error) = &self.account_error {

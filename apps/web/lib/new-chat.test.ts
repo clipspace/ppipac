@@ -11,6 +11,7 @@ import {
   localUsernameForQuery,
   looksLikePhoneQuery,
   newChatErrorKey,
+  normalizeDirectoryContact,
   normalizeDirectorySearchResponse,
   normalizeDirectStartResponse,
   normalizeNewChatQuery,
@@ -154,6 +155,14 @@ describe("new chat pure helpers", () => {
     });
     expect(response?.partial).toBe(true);
     expect(response?.contacts).toHaveLength(1);
+    const snapchat = normalizeDirectoryContact({
+      source: "snapchat",
+      title: "Snap Friend",
+      remote_id: "snap-1",
+      action: "create",
+    });
+    expect(snapchat?.source).toBe("snapchat");
+    expect(resolveContactAction(snapchat!)).toBe("create");
     expect(normalizeDirectorySearchResponse({ contacts: "no" })).toBeNull();
     const started = normalizeDirectStartResponse({
       status: "ok",

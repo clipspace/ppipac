@@ -40,6 +40,7 @@ const SOURCES: (SourceId | "all")[] = [
   "matrix",
   "instagram",
   "facebook",
+  "snapchat",
   "sms",
 ];
 const KINDS: (MessageKind | "all")[] = [

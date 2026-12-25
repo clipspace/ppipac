@@ -30,6 +30,20 @@ export function SourceBadge({ source, className = "" }: SourceBadgeProps) {
           : `Source: ${SOURCE_LABELS[source]}`
       }
     >
+      {local ? (
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 16 8"
+          className="h-2 w-4 shrink-0"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.4"
+        >
+          <circle cx="4" cy="4" r="2.6" />
+          <circle cx="12" cy="4" r="2.6" />
+          <path d="M6.6 4h2.8" />
+        </svg>
+      ) : null}
       {snapchat ? (
         <svg
           aria-hidden="true"

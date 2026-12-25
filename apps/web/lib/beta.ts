@@ -340,6 +340,28 @@ export function isSourceId(value: unknown): value is SourceId {
   );
 }
 
+/**
+ * Only HTTPS pages under snapchat.com are ever rendered as a sign-in link.
+ * The server currently returns accounts.snapchat.com; the guard also protects
+ * against a misconfigured or hostile server sending another URL.
+ */
+export function trustedSnapchatLoginUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:") return null;
+    const host = url.hostname.toLowerCase();
+    if (host !== "snapchat.com" && !host.endsWith(".snapchat.com")) {
+      return null;
+    }
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
 export function isChatSource(value: unknown): value is ChatSource {
   return value === "local" || isSourceId(value);
 }

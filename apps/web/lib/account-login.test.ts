@@ -66,13 +66,35 @@ describe("interactive login state machine", () => {
   });
 
   it("rejects unsafe browser login URLs from the server", () => {
-    const browser = applyLoginResult(flow(), {
+    for (const url of [
+      "javascript:alert(1)",
+      "http://accounts.snapchat.com/v2/login",
+      "https://accounts.snapchat.com.evil.test/v2/login",
+      "https://example.test/login",
+    ]) {
+      const browser = applyLoginResult(flow(), {
+        state: "browser_required",
+        detail: null,
+        login_url: url,
+      });
+      expect(browser.phase).toBe("browser");
+      expect(browser.browser?.loginUrl, url).toBeNull();
+    }
+    const valid = applyLoginResult(flow(), {
       state: "browser_required",
       detail: null,
-      login_url: "javascript:alert(1)",
+      login_url: "https://web.snapchat.com/",
     });
-    expect(browser.phase).toBe("browser");
-    expect(browser.browser?.loginUrl).toBeNull();
+    expect(valid.browser?.loginUrl).toBe("https://web.snapchat.com/");
+  });
+
+  it("shows a fallback error when rejected cookies have no server detail", () => {
+    const rejected = applyLoginResult(flow({ phase: "browser" }), {
+      state: "error",
+      detail: null,
+    });
+    expect(rejected.phase).toBe("browser");
+    expect(rejected.error).toMatch(/did not accept/i);
   });
 
   it("walks code_sent -> password_required -> connected", () => {

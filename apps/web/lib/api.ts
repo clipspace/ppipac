@@ -90,6 +90,7 @@ import {
   type UpdateAccountRequest,
   type VoteRequest,
 } from "@/lib/beta";
+import { trustedSnapchatLoginUrl } from "@/lib/beta";
 
 /**
  * API origin. Empty means "same origin as the web app", which is how a
@@ -361,11 +362,7 @@ function unwrapLoginResult(value: unknown): AccountLoginResult | null {
     typeof record.detail === "string" && record.detail.trim()
       ? record.detail
       : null;
-  const loginUrl =
-    typeof record.login_url === "string" &&
-    /^https?:\/\//i.test(record.login_url.trim())
-      ? record.login_url.trim()
-      : undefined;
+  const loginUrl = trustedSnapchatLoginUrl(record.login_url) ?? undefined;
   const userAgent =
     typeof record.user_agent === "string" && record.user_agent.trim()
       ? record.user_agent.trim()

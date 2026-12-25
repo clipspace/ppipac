@@ -827,6 +827,7 @@ function ConnectDialog({
       const next = applyLoginResult(login, result);
       setLogin(next);
       if (next.phase === "connected") {
+        setLoginCookies("");
         onLoginComplete();
         return;
       }

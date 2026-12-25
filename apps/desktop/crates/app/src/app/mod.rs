@@ -149,7 +149,7 @@ pub struct AccountLoginState {
     pub qr: Option<LoginQrState>,
     /// Present during a browser sign-in (Snapchat): URL the user opens.
     pub login_url: Option<String>,
-    /// User agent the server asked the WebView to present.
+    /// User agent the server asked the mobile WebView to present.
     pub user_agent: Option<String>,
     /// Cookie domains to harvest from the signed-in browser session.
     pub cookie_domains: Vec<String>,
@@ -251,8 +251,9 @@ fn open_login_url(raw: &str) -> Result<(), String> {
     let url = trusted_login_url(raw)
         .ok_or_else(|| "The sign-in link is not a Snapchat HTTPS URL.".to_owned())?;
     let mut command = if cfg!(target_os = "windows") {
-        let mut command = std::process::Command::new("cmd");
-        command.args(["/C", "start", "", &url]);
+        // rundll32 receives args directly (no cmd.exe shell metacharacters).
+        let mut command = std::process::Command::new("rundll32");
+        command.args(["url.dll,FileProtocolHandler", &url]);
         command
     } else if cfg!(target_os = "macos") {
         let mut command = std::process::Command::new("open");
