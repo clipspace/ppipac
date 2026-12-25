@@ -1,3 +1,16 @@
+diff --git a/node_modules/expo-camera/android/src/main/java/expo/modules/camera/CameraExceptions.kt b/node_modules/expo-camera/android/src/main/java/expo/modules/camera/CameraExceptions.kt
+index 1c66c94..da22135 100644
+--- a/node_modules/expo-camera/android/src/main/java/expo/modules/camera/CameraExceptions.kt
++++ b/node_modules/expo-camera/android/src/main/java/expo/modules/camera/CameraExceptions.kt
+@@ -3,6 +3,8 @@ package expo.modules.camera
+ import expo.modules.kotlin.exception.CodedException
+ 
+ class CameraExceptions {
++  class CameraOpenFailed(cause: String?) : CodedException("Camera open failed: $cause")
++
+   class ImageCaptureFailed : CodedException(message = "Failed to capture image")
+ 
+   class VideoRecordingFailed(cause: String?) : CodedException("Video recording failed: $cause")
 diff --git a/node_modules/expo-camera/android/src/main/java/expo/modules/camera/CameraViewModule.kt b/node_modules/expo-camera/android/src/main/java/expo/modules/camera/CameraViewModule.kt
 index 530daf1..0ca160a 100644
 --- a/node_modules/expo-camera/android/src/main/java/expo/modules/camera/CameraViewModule.kt
@@ -28,7 +41,7 @@ index 530daf1..0ca160a 100644
          if (!view.mute && !permissionsManager.hasGrantedPermissions(Manifest.permission.RECORD_AUDIO)) {
            throw Exceptions.MissingPermissions(Manifest.permission.RECORD_AUDIO)
 diff --git a/node_modules/expo-camera/android/src/main/java/expo/modules/camera/ExpoCameraView.kt b/node_modules/expo-camera/android/src/main/java/expo/modules/camera/ExpoCameraView.kt
-index a676d64..dde77e4 100644
+index a676d64..9be36f6 100644
 --- a/node_modules/expo-camera/android/src/main/java/expo/modules/camera/ExpoCameraView.kt
 +++ b/node_modules/expo-camera/android/src/main/java/expo/modules/camera/ExpoCameraView.kt
 @@ -50,6 +50,7 @@ import androidx.core.app.ActivityCompat
@@ -100,7 +113,45 @@ index a676d64..dde77e4 100644
    private val onBarcodeScanned by EventDispatcher<BarcodeScannedEvent>(
      /**
       * We want every distinct barcode to be reported to the JS listener.
-@@ -497,10 +516,31 @@ class ExpoCameraView(
+@@ -456,13 +475,32 @@ class ExpoCameraView(
+     shouldCreateCamera = false
+     try {
+       configureAndBindCamera()
+-    } catch (e: Exception) {
++    } catch (e: kotlinx.coroutines.CancellationException) {
++      throw e
++    } catch (e: Throwable) {
+       shouldCreateCamera = true
+-      onMountError(
+-        CameraMountErrorEvent(
+-          "Camera could not be started, it may be unavailable or in use by another app: ${e.message ?: e.javaClass.simpleName}"
++      activeLogicalUltraWide = false
++      activePhysicalUltraWide = false
++      camera = null
++      try {
++        cameraProvider?.unbindAll()
++      } catch (_: Throwable) {
++        // Best-effort cleanup of a partially bound camera.
++      }
++      try {
++        releaseBarcodeAnalyzer()
++      } catch (_: Throwable) {
++        // Best-effort cleanup of a partially initialized analyzer.
++      }
++      try {
++        onMountError(
++          CameraMountErrorEvent(
++            "Camera could not be started, it may be unavailable or in use by another app: ${e.message ?: e.javaClass.simpleName}"
++          )
+         )
+-      )
++      } catch (t: Throwable) {
++        Log.e(CameraViewModule.TAG, "Failed to emit camera mount error: ${t.message}")
++      }
+     }
+   }
+ 
+@@ -497,10 +535,46 @@ class ExpoCameraView(
        }
      }
  
@@ -110,22 +161,37 @@ index a676d64..dde77e4 100644
        .build()
  
 +    val wantsUltraWide = lensFacing == CameraType.BACK && selectedLens == LENS_BACK_ULTRA_WIDE
-+    val defaultCameraInfo = defaultCameraSelector
-+      .filter(cameraProvider.availableCameraInfos)
-+      .firstOrNull()
++    val defaultCameraInfo = try {
++      defaultCameraSelector
++        .filter(cameraProvider.availableCameraInfos)
++        .firstOrNull()
++    } catch (e: Throwable) {
++      Log.w(
++        CameraViewModule.TAG,
++        "Default camera selector failed: ${e.message ?: e.javaClass.simpleName}"
++      )
++      null
++    }
 +    val physicalUltraWideId = if (wantsUltraWide && defaultCameraInfo != null) {
 +      findUltraWidePhysicalCameraId(defaultCameraInfo)
 +    } else {
 +      null
 +    }
-+    val logicalUltraWideAvailable = wantsUltraWide &&
-+      (defaultCameraInfo?.zoomState?.value?.minZoomRatio ?: 1f) < 0.99f
++    val logicalUltraWideAvailable = wantsUltraWide && safeMinZoomRatio(defaultCameraInfo) < 0.99f
 +
 +    val requestedSelector = if (physicalUltraWideId != null) {
-+      CameraSelector.Builder()
-+        .requireLensFacing(lensFacing.mapToCharacteristic())
-+        .setPhysicalCameraId(physicalUltraWideId)
-+        .build()
++      try {
++        CameraSelector.Builder()
++          .requireLensFacing(lensFacing.mapToCharacteristic())
++          .setPhysicalCameraId(physicalUltraWideId)
++          .build()
++      } catch (e: Throwable) {
++        Log.w(
++          CameraViewModule.TAG,
++          "Physical ultra-wide selector failed, using default: ${e.message ?: e.javaClass.simpleName}"
++        )
++        defaultCameraSelector
++      }
 +    } else {
 +      defaultCameraSelector
 +    }
@@ -133,19 +199,28 @@ index a676d64..dde77e4 100644
      // Screen flash only works with front camera - fall back to ON for back camera
      val currentFlashMode = if (flashMode == FlashMode.SCREEN && lensFacing != CameraType.FRONT) {
        FlashMode.ON
-@@ -526,9 +566,9 @@ class ExpoCameraView(
+@@ -526,9 +600,17 @@ class ExpoCameraView(
  
      imageCaptureUseCase = imageCaptureBuilder.build()
  
 -    val selectedCameraInfo = cameraSelector
-+    val selectedCameraInfo = requestedSelector
-       .filter(cameraProvider.availableCameraInfos)
+-      .filter(cameraProvider.availableCameraInfos)
 -      .firstOrNull()
-+      .firstOrNull() ?: defaultCameraInfo
++    val selectedCameraInfo = try {
++      requestedSelector
++        .filter(cameraProvider.availableCameraInfos)
++        .firstOrNull()
++    } catch (e: Throwable) {
++      Log.w(
++        CameraViewModule.TAG,
++        "Requested camera selector failed, using default: ${e.message ?: e.javaClass.simpleName}"
++      )
++      null
++    } ?: defaultCameraInfo
      val videoCapture = createVideoCapture(selectedCameraInfo)
      releaseBarcodeAnalyzer()
      imageAnalysisUseCase = if (shouldScanBarcodes) {
-@@ -551,14 +591,117 @@ class ExpoCameraView(
+@@ -551,14 +633,189 @@ class ExpoCameraView(
        }
      }.build()
  
@@ -158,21 +233,43 @@ index a676d64..dde77e4 100644
 +        cameraProvider.unbindAll()
 +        boundCamera = cameraProvider.bindToLifecycle(currentActivity, requestedSelector, useCases)
 +        usedPhysicalUltraWide = true
-+      } catch (e: Exception) {
++      } catch (e: Throwable) {
 +        // Some Camera2 devices advertise a physical ultra-wide camera but
 +        // reject binding it directly. Fall back to the default back camera
 +        // (or its logical zoom range) instead of failing the whole mount.
 +        Log.w(
 +          CameraViewModule.TAG,
-+          "Ultra-wide camera bind failed, falling back to default back camera: ${e.message}"
++          "Ultra-wide camera bind failed, falling back to default back camera: ${e.message ?: e.javaClass.simpleName}"
 +        )
-+        cameraProvider.unbindAll()
++        try {
++          cameraProvider.unbindAll()
++        } catch (_: Throwable) {
++          // Best-effort cleanup after a failed physical bind.
++        }
 +        boundCamera = null
 +      }
 +    }
 +    if (boundCamera == null) {
-+      cameraProvider.unbindAll()
-+      boundCamera = cameraProvider.bindToLifecycle(currentActivity, defaultCameraSelector, useCases)
++      try {
++        cameraProvider.unbindAll()
++        boundCamera = cameraProvider.bindToLifecycle(currentActivity, defaultCameraSelector, useCases)
++      } catch (e: Throwable) {
++        activePhysicalUltraWide = false
++        activeLogicalUltraWide = false
++        try {
++          cameraProvider.unbindAll()
++        } catch (_: Throwable) {
++          // Best-effort cleanup after a failed default bind.
++        }
++        try {
++          releaseBarcodeAnalyzer()
++        } catch (_: Throwable) {
++          // Best-effort cleanup after a failed default bind.
++        }
++        throw CameraExceptions.CameraOpenFailed(
++          "Camera could not be started, it may be unavailable or in use by another app: ${e.message ?: e.javaClass.simpleName}"
++        )
++      }
 +    }
 +
 +    activePhysicalUltraWide = usedPhysicalUltraWide
@@ -188,11 +285,25 @@ index a676d64..dde77e4 100644
 +  }
 +
 +  private fun defaultBackCameraInfo(): CameraInfo? {
-+    val provider = cameraProvider ?: return null
-+    val selector = CameraSelector.Builder()
-+      .requireLensFacing(CameraType.BACK.mapToCharacteristic())
-+      .build()
-+    return selector.filter(provider.availableCameraInfos).firstOrNull()
++    return try {
++      val provider = cameraProvider ?: return null
++      val selector = CameraSelector.Builder()
++        .requireLensFacing(CameraType.BACK.mapToCharacteristic())
++        .build()
++      selector.filter(provider.availableCameraInfos).firstOrNull()
++    } catch (e: Throwable) {
++      Log.w(CameraViewModule.TAG, "defaultBackCameraInfo failed: ${e.message ?: e.javaClass.simpleName}")
++      null
++    }
++  }
++
++  private fun safeMinZoomRatio(cameraInfo: CameraInfo?): Float {
++    val ratio = try {
++      cameraInfo?.zoomState?.value?.minZoomRatio
++    } catch (e: Throwable) {
++      null
++    }
++    return if (ratio != null && ratio.isFinite() && ratio > 0f) ratio else 1f
 +  }
 +
 +  /**
@@ -201,48 +312,78 @@ index a676d64..dde77e4 100644
 +   * list is empty and JS hides the chips.
 +   */
 +  fun getAvailableLenses(): List<LensInfo> {
-+    if (lensFacing != CameraType.BACK) {
-+      return emptyList()
++    return try {
++      if (lensFacing != CameraType.BACK) {
++        emptyList()
++      } else {
++        val info = defaultBackCameraInfo() ?: return emptyList()
++        val hasUltraWide = findUltraWidePhysicalCameraId(info) != null ||
++          safeMinZoomRatio(info) < 0.99f
++        if (!hasUltraWide) {
++          emptyList()
++        } else {
++          listOf(
++            LensInfo(LENS_BACK_ULTRA_WIDE, "Back Ultra Wide Camera"),
++            LensInfo(LENS_BACK_WIDE, "Back Wide Angle Camera")
++          ).sortedBy { it.deviceType }
++        }
++      }
++    } catch (e: Throwable) {
++      Log.w(CameraViewModule.TAG, "getAvailableLenses failed: ${e.message ?: e.javaClass.simpleName}")
++      emptyList()
 +    }
-+    val info = defaultBackCameraInfo() ?: return emptyList()
-+    val hasUltraWide = findUltraWidePhysicalCameraId(info) != null ||
-+      (info.zoomState.value?.minZoomRatio ?: 1f) < 0.99f
-+    if (!hasUltraWide) {
-+      return emptyList()
-+    }
-+    return listOf(
-+      LensInfo(LENS_BACK_ULTRA_WIDE, "Back Ultra Wide Camera"),
-+      LensInfo(LENS_BACK_WIDE, "Back Wide Angle Camera")
-+    ).sortedBy { it.deviceType }
 +  }
 +
 +  @OptIn(ExperimentalCamera2Interop::class)
 +  private fun findUltraWidePhysicalCameraId(cameraInfo: CameraInfo): String? {
-+    val physicalInfos = cameraInfo.physicalCameraInfos
-+    if (physicalInfos.isEmpty()) {
-+      return null
++    return try {
++      val physicalInfos = cameraInfo.physicalCameraInfos
++      if (physicalInfos.isEmpty()) {
++        return null
++      }
++      val candidates = physicalInfos.mapNotNull { info ->
++        try {
++          val id = Camera2CameraInfo.from(info).cameraId
++            ?.takeIf { it.isNotBlank() }
++            ?: return@mapNotNull null
++          val intrinsicZoomRatio = try {
++            info.intrinsicZoomRatio
++          } catch (e: Throwable) {
++            Float.NaN
++          }
++          Triple(id, intrinsicZoomRatio, horizontalFovDegrees(info))
++        } catch (e: Throwable) {
++          // Skip an incompatible physical camera entry instead of failing all
++          // ultra-wide discovery or crashing the mount.
++          null
++        }
++      }
++      // CameraX's intrinsic zoom ratio is relative to the default camera, so an
++      // ultra-wide physical camera reports a ratio below 1 (e.g. 0.6 / 0.5).
++      val byIntrinsic = candidates
++        .filter { it.second.isFinite() && it.second in 0.05f..0.95f }
++        .minByOrNull { it.second }
++      if (byIntrinsic != null) {
++        return byIntrinsic.first
++      }
++      // Fallback: compare physical camera FOVs from Camera2 characteristics.
++      val widest = candidates
++        .filter { it.third.isFinite() && it.third > 0f }
++        .maxByOrNull { it.third } ?: return null
++      val defaultFov = horizontalFovDegrees(cameraInfo)
++      val referenceFov = if (defaultFov.isFinite() && defaultFov > 0f) {
++        defaultFov
++      } else {
++        candidates
++          .map { it.third }
++          .filter { it.isFinite() && it > 0f }
++          .minOrNull() ?: 0f
++      }
++      if (referenceFov > 0f && widest.third > referenceFov * 1.15f) widest.first else null
++    } catch (e: Throwable) {
++      Log.w(CameraViewModule.TAG, "findUltraWidePhysicalCameraId failed: ${e.message ?: e.javaClass.simpleName}")
++      null
 +    }
-+    val candidates = physicalInfos.mapNotNull { info ->
-+      val id = try {
-+        Camera2CameraInfo.from(info).cameraId
-+      } catch (e: Exception) {
-+        null
-+      } ?: return@mapNotNull null
-+      Triple(id, info.intrinsicZoomRatio, horizontalFovDegrees(info))
-+    }
-+    // CameraX's intrinsic zoom ratio is relative to the default camera, so an
-+    // ultra-wide physical camera reports a ratio below 1 (e.g. 0.6 / 0.5).
-+    val byIntrinsic = candidates
-+      .filter { it.second in 0.05f..0.95f }
-+      .minByOrNull { it.second }
-+    if (byIntrinsic != null) {
-+      return byIntrinsic.first
-+    }
-+    // Fallback: compare physical camera FOVs from Camera2 characteristics.
-+    val widest = candidates.filter { it.third > 0f }.maxByOrNull { it.third } ?: return null
-+    val defaultFov = horizontalFovDegrees(cameraInfo)
-+    val referenceFov = if (defaultFov > 0f) defaultFov else candidates.minOfOrNull { it.third } ?: 0f
-+    return if (referenceFov > 0f && widest.third > referenceFov * 1.15f) widest.first else null
 +  }
 +
 +  @OptIn(ExperimentalCamera2Interop::class)
@@ -255,57 +396,102 @@ index a676d64..dde77e4 100644
 +      val sensorWidth = camera2Info
 +        .getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
 +        ?.width ?: return 0f
-+      if (focalLength <= 0f || sensorWidth <= 0f) {
++      if (
++        !focalLength.isFinite() ||
++        !sensorWidth.isFinite() ||
++        focalLength <= 0f ||
++        sensorWidth <= 0f
++      ) {
 +        return 0f
 +      }
 +      val halfFov = atan(sensorWidth.toDouble() / (2.0 * focalLength.toDouble()))
-+      Math.toDegrees(2.0 * halfFov).toFloat()
-+    } catch (e: Exception) {
++      val fov = Math.toDegrees(2.0 * halfFov).toFloat()
++      if (fov.isFinite() && fov > 0f) fov else 0f
++    } catch (e: Throwable) {
 +      0f
 +    }
    }
  
    private fun createImageAnalyzer(): ImageAnalysis =
-@@ -680,8 +823,16 @@ class ExpoCameraView(
+@@ -680,20 +937,68 @@ class ExpoCameraView(
    }
  
    private fun setCameraZoom(value: Float) {
 -    val maxZoomRatio = camera?.cameraInfo?.zoomState?.value?.maxZoomRatio ?: 1f
 -    val targetZoomRatio = max(1f, min(maxZoomRatio, value.coerceIn(0f, 1f) * maxZoomRatio))
-+    val zoomState = camera?.cameraInfo?.zoomState?.value
-+    val maxZoomRatio = zoomState?.maxZoomRatio ?: 1f
-+    val minZoomRatio = zoomState?.minZoomRatio ?: 1f
-+    // On a logical camera with an ultra-wide fallback (or a bound physical
-+    // ultra-wide), 0..1 maps from minZoomRatio..maxZoomRatio so 0x is 0.5x.
-+    // For the default back camera, 0..1 stays 1x..maxZoomRatio as before.
-+    val lensMinActive = activeLogicalUltraWide || activePhysicalUltraWide
-+    val minAllowed = if (lensMinActive) minZoomRatio else max(1f, minZoomRatio)
-+    val maxAllowed = max(minAllowed, maxZoomRatio)
-+    val targetZoomRatio = minAllowed + value.coerceIn(0f, 1f) * (maxAllowed - minAllowed)
-     camera?.cameraControl?.setZoomRatio(targetZoomRatio)
+-    camera?.cameraControl?.setZoomRatio(targetZoomRatio)
++    try {
++      val zoomState = try {
++        camera?.cameraInfo?.zoomState?.value
++      } catch (e: Throwable) {
++        null
++      }
++      val maxZoomRatio = zoomState?.maxZoomRatio ?: 1f
++      val minZoomRatio = zoomState?.minZoomRatio ?: 1f
++      // Sanitize CameraX-reported ratios: NaN, non-positive or inverted ranges
++      // would break zoom math and can crash setZoomRatio on some devices.
++      val safeMax = if (maxZoomRatio.isFinite() && maxZoomRatio > 0f) maxZoomRatio else 1f
++      val safeMin = if (minZoomRatio.isFinite() && minZoomRatio > 0f) minZoomRatio else 1f
++      // On a logical camera with an ultra-wide fallback (or a bound physical
++      // ultra-wide), 0..1 maps from minZoomRatio..maxZoomRatio so 0x is 0.5x.
++      // For the default back camera, 0..1 stays 1x..maxZoomRatio as before.
++      val lensMinActive = activeLogicalUltraWide || activePhysicalUltraWide
++      val minAllowed = if (lensMinActive) safeMin else max(1f, safeMin)
++      val maxAllowed = max(minAllowed, safeMax)
++      val clamped = if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
++      val targetZoomRatio = minAllowed + clamped * (maxAllowed - minAllowed)
++      if (!targetZoomRatio.isFinite() || targetZoomRatio <= 0f) {
++        return
++      }
++      camera?.cameraControl?.setZoomRatio(targetZoomRatio)
++    } catch (e: Throwable) {
++      Log.w(
++        CameraViewModule.TAG,
++        "setCameraZoom failed: ${e.message ?: e.javaClass.simpleName}"
++      )
++    }
    }
  
-@@ -689,7 +840,19 @@ class ExpoCameraView(
+   private fun observeCameraState(cameraInfo: CameraInfo) {
      cameraInfo.cameraState.observe(currentActivity) {
-       when (it.type) {
-         CameraState.Type.OPEN -> {
-+          // zoomState may only be populated once the camera is open, so
-+          // resolve the logical ultra-wide fallback and zoom target here.
-+          if (
-+            lensFacing == CameraType.BACK &&
-+            selectedLens == LENS_BACK_ULTRA_WIDE &&
-+            !activePhysicalUltraWide
-+          ) {
-+            activeLogicalUltraWide =
-+              (cameraInfo.zoomState.value?.minZoomRatio ?: 1f) < 0.99f
+-      when (it.type) {
+-        CameraState.Type.OPEN -> {
+-          onCameraReady(Unit)
+-          setTorchEnabled(enableTorch)
+-        }
++      try {
++        when (it.type) {
++          CameraState.Type.OPEN -> {
++            // zoomState may only be populated once the camera is open, so
++            // resolve the logical ultra-wide fallback and zoom target here.
++            if (
++              lensFacing == CameraType.BACK &&
++              selectedLens == LENS_BACK_ULTRA_WIDE &&
++              !activePhysicalUltraWide
++            ) {
++              activeLogicalUltraWide = safeMinZoomRatio(cameraInfo) < 0.99f
++            }
++            setCameraZoom(zoom)
++            onCameraReady(Unit)
++            onAvailableLensesChanged(AvailableLensesEvent(getAvailableLenses()))
++            setTorchEnabled(enableTorch)
 +          }
-+          setCameraZoom(zoom)
-           onCameraReady(Unit)
-+          onAvailableLensesChanged(AvailableLensesEvent(getAvailableLenses()))
-           setTorchEnabled(enableTorch)
-         }
  
-@@ -898,6 +1061,8 @@ class ExpoCameraView(
+-        else -> {}
++          else -> {}
++        }
++      } catch (e: Throwable) {
++        // Never let a lens-discovery or zoom error escape the OPEN observer:
++        // the camera is already open, so degrade gracefully instead of
++        // crashing the whole app on mount.
++        Log.w(
++          CameraViewModule.TAG,
++          "Camera OPEN observer failed: ${e.message ?: e.javaClass.simpleName}"
++        )
+       }
+     }
+   }
+@@ -898,6 +1203,8 @@ class ExpoCameraView(
      orientationEventListener.disable()
      cancelCoroutineScope()
      cameraProvider?.unbindAll()
