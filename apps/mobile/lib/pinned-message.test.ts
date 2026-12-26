@@ -142,6 +142,16 @@ describe("pin eligibility", () => {
     expect(isMessagePinned({ pinned_at: null, pinned_until: null }, NOW)).toBe(
       false,
     );
+    expect(
+      isMessagePinned(
+        {
+          pinned_at: "2026-12-20T10:00:00Z",
+          pinned_until: null,
+          deleted: true,
+        },
+        NOW,
+      ),
+    ).toBe(false);
   });
 });
 
@@ -255,6 +265,39 @@ describe("optimistic pin summaries", () => {
       "d",
       "b",
     ]);
+  });
+
+  it("removes a deleted message's pin and keeps other updates pinned", () => {
+    const list = [
+      pin("m1", "2026-12-26T10:00:00Z", "2027-01-02T10:00:00Z"),
+      pin("a", "2026-12-24T10:00:00Z"),
+    ];
+    const deleted = message({
+      deleted: true,
+      pinned_at: "2026-12-26T10:00:00Z",
+      pinned_until: "2027-01-02T10:00:00Z",
+      pinned_by: "u1",
+    });
+    expect(
+      pinsAfterMessageUpdate(list, deleted, NOW)?.map((item) => item.id),
+    ).toEqual(["a"]);
+    // A later non-deleted update (for example an edit) keeps the pin present.
+    const edited = message({
+      text: "edited text",
+      pinned_at: "2026-12-26T10:00:00Z",
+      pinned_until: "2027-01-02T10:00:00Z",
+      pinned_by: "u1",
+    });
+    const kept = pinsAfterMessageUpdate(list, edited, NOW);
+    expect(kept?.some((item) => item.id === "m1")).toBe(true);
+    expect(kept?.find((item) => item.id === "m1")?.snippet).toBe("edited text");
+    // A deleted row that was never pinned keeps the list reference.
+    const otherDeleted = message({
+      id: "other",
+      deleted: true,
+      pinned_at: "2026-12-26T10:00:00Z",
+    });
+    expect(pinsAfterMessageUpdate(list, otherDeleted, NOW)).toBe(list);
   });
 
   it("applies message.updated pin changes and keeps the reference when unchanged", () => {

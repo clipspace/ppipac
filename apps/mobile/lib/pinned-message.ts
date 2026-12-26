@@ -77,12 +77,14 @@ export function isPinActive(
 /** Active pinned state on a message row, with the same expiry filter. */
 export function isMessagePinned(
   message:
-    | Pick<BetaMessage, "pinned_at" | "pinned_until">
+    | (Pick<BetaMessage, "pinned_at" | "pinned_until"> & {
+        deleted?: boolean;
+      })
     | null
     | undefined,
   now: number = Date.now(),
 ): boolean {
-  if (!message?.pinned_at) return false;
+  if (!message?.pinned_at || message.deleted) return false;
   return isPinActive(message.pinned_until, now);
 }
 
@@ -285,6 +287,10 @@ export function pinsAfterMessageUpdate(
   now: number = Date.now(),
 ): readonly PinnedMessageSummary[] | null | undefined {
   const current = Array.isArray(pins) ? pins : [];
+  if (message.deleted) {
+    if (!current.some((pin) => pin.id === message.id)) return pins;
+    return removePinnedSummary(current, message.id);
+  }
   if (isMessagePinned(message, now)) {
     const summary = pinnedSummaryForMessage(message, now);
     const existing = current.find((pin) => pin.id === message.id);
