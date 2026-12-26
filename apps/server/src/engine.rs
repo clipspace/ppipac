@@ -29,7 +29,7 @@ use crate::models::{
 };
 use crate::rules::{self, Action, ActionSet, ConditionSet, MatchContext, Rule, RuleRunInsert};
 use crate::search::{SearchDocument, SearchIndexRegistry};
-use crate::state::AppState;
+use crate::state::{AppState, PendingReceiptRegistry};
 use crate::storage::{StorageManager, UserStorage};
 use crate::ws::WsHub;
 
@@ -59,6 +59,9 @@ pub struct ActionServices<'a> {
     pub bridge_chat: &'a BridgeClient,
     pub bridge_meta: &'a BridgeClient,
     pub bridge_snapchat: &'a BridgeClient,
+    /// Shared pending-receipt registry so rule-forward sends can apply a
+    /// receipt that arrived before the send response assigned the remote id.
+    pub pending_receipts: Option<&'a std::sync::Mutex<PendingReceiptRegistry>>,
     /// Historical imports/backfills still run local rule actions (labels,
     /// archives, local mute) but must not mutate the live network account.
     pub allow_network_mute: bool,
@@ -75,6 +78,7 @@ impl<'a> ActionServices<'a> {
             bridge_chat: &state.bridge_chat,
             bridge_meta: &state.bridge_meta,
             bridge_snapchat: &state.bridge_snapchat,
+            pending_receipts: Some(state.pending_receipts()),
             allow_network_mute: true,
         }
     }
@@ -830,8 +834,31 @@ impl RuleEngine {
                         {
                             surviving = owner;
                         }
+                        if let Some(pending_receipts) = services.pending_receipts {
+                            if let Err(error) = crate::api::apply_pending_receipt_with(
+                                services.db,
+                                services.ws,
+                                pending_receipts,
+                                storage,
+                                user.id,
+                                copy.account_id,
+                                surviving,
+                                &result.remote_message_id,
+                            )
+                            .await
+                            {
+                                tracing::warn!(
+                                    code = error.code(),
+                                    "could not apply pending receipt"
+                                );
+                            }
+                        }
                     }
-                    let _ = storage.set_status(surviving, DeliveryStatus::Sent).await;
+                    // Forward-only promotion: a pending receipt applied above
+                    // (delivered/read) must not be downgraded to sent.
+                    let _ = storage
+                        .promote_status(surviving, DeliveryStatus::Sent)
+                        .await;
                 }
                 Err(error) => {
                     let error: AppError = error.into();
@@ -1080,6 +1107,7 @@ pub struct OwnedServices {
     bridge_chat: BridgeClient,
     bridge_meta: BridgeClient,
     bridge_snapchat: BridgeClient,
+    pending_receipts: Arc<std::sync::Mutex<PendingReceiptRegistry>>,
 }
 
 impl OwnedServices {
@@ -1092,6 +1120,7 @@ impl OwnedServices {
         bridge_chat: BridgeClient,
         bridge_meta: BridgeClient,
         bridge_snapchat: BridgeClient,
+        pending_receipts: Arc<std::sync::Mutex<PendingReceiptRegistry>>,
     ) -> Self {
         Self {
             db,
@@ -1101,6 +1130,7 @@ impl OwnedServices {
             bridge_chat,
             bridge_meta,
             bridge_snapchat,
+            pending_receipts,
         }
     }
 
@@ -1113,6 +1143,7 @@ impl OwnedServices {
             bridge_chat: &self.bridge_chat,
             bridge_meta: &self.bridge_meta,
             bridge_snapchat: &self.bridge_snapchat,
+            pending_receipts: Some(self.pending_receipts.as_ref()),
             allow_network_mute: true,
         }
     }

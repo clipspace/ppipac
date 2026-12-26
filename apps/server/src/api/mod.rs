@@ -45,7 +45,7 @@ use crate::bridge::{
     SendMessageRequest,
 };
 use crate::crypto;
-use crate::db::{BridgeAccountUpdate, NewReminder, NewScheduled};
+use crate::db::{BridgeAccountUpdate, Database, NewReminder, NewScheduled};
 use crate::directory::{query_rank, DirectoryCacheKey};
 use crate::engine::ActionServices;
 use crate::error::AppError;
@@ -62,9 +62,9 @@ use crate::models::{
 };
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
 use crate::search::{SearchDocument, SearchFilters};
-use crate::state::AppState;
+use crate::state::{AppState, PendingReceiptRegistry};
 use crate::storage::{atomic_write_private, AvatarMissKind, UserPaths, UserStorage};
-use crate::ws;
+use crate::ws::{self, WsHub};
 
 const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
 const CREDS_MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -16873,7 +16873,7 @@ impl GroupReceiptContext {
 /// an empty participant list: callers use it to ignore readerless/self-only
 /// receipts while falling back to the legacy named-reader promotion rule.
 async fn group_receipt_context(
-    state: &AppState,
+    db: &Database,
     storage: &UserStorage,
     user_id: Uuid,
     context: EventContext,
@@ -16892,13 +16892,15 @@ async fn group_receipt_context(
         }
     }
     for id in account_ids {
-        if let Some(account) = state.db.get_bridge_account(user_id, id).await? {
+        if let Some(account) = db.get_bridge_account(user_id, id).await? {
             if let Some(remote_account_id) = account.remote_account_id {
                 seeds.push(remote_account_id);
             }
         }
     }
-    let status = current_whatsapp_status(state, user_id).await?;
+    let status = db.get_whatsapp_status(user_id).await?.unwrap_or_else(|| {
+        WhatsAppStatus::new(WhatsAppConnectionState::Disconnected, None, None, now())
+    });
     if let Some(phone_number) = status.phone_number {
         seeds.push(phone_number);
     }
@@ -16969,9 +16971,18 @@ async fn handle_receipt(
     event: ReceiptEvent,
     context: EventContext,
 ) -> Result<(), AppError> {
-    handle_receipt_inner(state, storage, user_id, event, context, true)
-        .await
-        .map(|_| ())
+    handle_receipt_inner(
+        &state.db,
+        &state.ws,
+        state.pending_receipts(),
+        storage,
+        user_id,
+        event,
+        context,
+        true,
+    )
+    .await
+    .map(|_| ())
 }
 
 /// Shared receipt application. `announce` is false when called from a send or
@@ -16979,7 +16990,9 @@ async fn handle_receipt(
 /// readers are still stored.
 #[allow(clippy::too_many_lines)]
 async fn handle_receipt_inner(
-    state: &AppState,
+    db: &Database,
+    ws: &WsHub,
+    pending_receipts: &Mutex<PendingReceiptRegistry>,
     storage: &UserStorage,
     user_id: Uuid,
     event: ReceiptEvent,
@@ -17040,7 +17053,8 @@ async fn handle_receipt_inner(
             .filter(|reader| &reader.message_remote_id == remote_id)
             .map(|reader| (reader.user_remote_id.clone(), reader.timestamp.clone()))
             .collect();
-        state.remember_pending_receipt(
+        crate::state::remember_pending_receipt_entry(
+            pending_receipts,
             context.account_id,
             remote_id.clone(),
             event.chat_remote_id.clone(),
@@ -17055,7 +17069,11 @@ async fn handle_receipt_inner(
             .find_message_by_remote_id_any_chat(remote_id, context.source, context.account_id)
             .await?
         {
-            let _ = state.take_pending_receipt(context.account_id, remote_id);
+            let _ = crate::state::take_pending_receipt_entry(
+                pending_receipts,
+                context.account_id,
+                remote_id,
+            );
             unknown = unknown.saturating_sub(1);
             matched.push(MatchedReceiptMessage {
                 remote_id: remote_id.clone(),
@@ -17089,7 +17107,7 @@ async fn handle_receipt_inner(
             .map(|target| target.sender_id.clone())
             .collect();
         if let Some(gate) =
-            group_receipt_context(state, storage, user_id, context, chat, &extra_self_ids).await?
+            group_receipt_context(db, storage, user_id, context, chat, &extra_self_ids).await?
         {
             gates.insert(*chat_id, gate);
         }
@@ -17381,7 +17399,7 @@ async fn handle_receipt_inner(
     }
     for (chat_id, broadcast_status, message_ids, reads) in grouped {
         if announce {
-            state.ws.broadcast(
+            ws.broadcast(
                 user_id,
                 json!({
                     "type": "receipt",
@@ -17411,6 +17429,32 @@ pub(crate) async fn apply_pending_receipt(
     message_id: Uuid,
     remote_id: &str,
 ) -> Result<bool, AppError> {
+    apply_pending_receipt_with(
+        &state.db,
+        &state.ws,
+        state.pending_receipts(),
+        storage,
+        user_id,
+        account_id,
+        message_id,
+        remote_id,
+    )
+    .await
+}
+
+/// Same as [`apply_pending_receipt`] for callers (rules retry worker) that
+/// hold shared service handles instead of full `AppState`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn apply_pending_receipt_with(
+    db: &Database,
+    ws: &WsHub,
+    pending_receipts: &Mutex<PendingReceiptRegistry>,
+    storage: &UserStorage,
+    user_id: Uuid,
+    account_id: Option<Uuid>,
+    message_id: Uuid,
+    remote_id: &str,
+) -> Result<bool, AppError> {
     let Some(message) = storage.get_message(message_id).await? else {
         return Ok(false);
     };
@@ -17418,7 +17462,9 @@ pub(crate) async fn apply_pending_receipt(
         return Ok(false);
     }
     let pending_account = message.account_id.or(account_id);
-    let Some(pending) = state.take_pending_receipt(pending_account, remote_id) else {
+    let Some(pending) =
+        crate::state::take_pending_receipt_entry(pending_receipts, pending_account, remote_id)
+    else {
         return Ok(false);
     };
     let event = ReceiptEvent {
@@ -17440,11 +17486,23 @@ pub(crate) async fn apply_pending_receipt(
         source: message.source,
         account_id: pending_account,
     };
-    match handle_receipt_inner(state, storage, user_id, event, context, false).await {
+    match handle_receipt_inner(
+        db,
+        ws,
+        pending_receipts,
+        storage,
+        user_id,
+        event,
+        context,
+        false,
+    )
+    .await
+    {
         Ok(applied) => Ok(applied),
         Err(error) => {
             // Put the receipt back so a later send/echo retry can apply it.
-            state.remember_pending_receipt(
+            crate::state::remember_pending_receipt_entry(
+                pending_receipts,
                 pending_account,
                 remote_id.to_owned(),
                 pending.chat_remote_id,
@@ -34805,6 +34863,100 @@ mod tests {
             .await;
         assert_eq!(page["messages"].as_array().expect("messages").len(), 1);
         assert_eq!(page["messages"][0]["status"], "delivered");
+    }
+
+    #[tokio::test]
+    async fn snapchat_rule_forward_applies_pending_receipt_after_remote_id_assigned() {
+        let (server, token, user, account_id, source_chat_id, captured, snap_bridge_token) =
+            snapchat_send_fixture("snap-rule-receipt").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let target = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("snap-target".to_owned()),
+                title: "Snap Target".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Snapchat,
+                account_id: Some(account_id),
+            })
+            .await
+            .expect("target chat");
+
+        // The receipt for the forward's future remote id arrives first.
+        let now_ts = crate::models::now().to_rfc3339();
+        let (status, body) = server
+            .json(account_event_request(
+                "receipt",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                "snap-rule-forward-receipt-1",
+                json!({
+                    "chat_remote_id": "snap-target",
+                    "message_remote_ids": ["snap-message-1"],
+                    "status": "delivered",
+                    "timestamp": now_ts
+                }),
+                &snap_bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(server.state.pending_receipt_count(Some(account_id)), 1);
+
+        let (status, rule) = create_rule_api(
+            &server,
+            &token,
+            rule_request(
+                "Forward Snapchat",
+                json!({"all": [{"field": "chat_id", "op": "eq", "value": source_chat_id.to_string()}]}),
+                json!({"actions": [{"type": "forward", "chat_id": target.id}]}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{rule}");
+
+        let event_ts = crate::models::now().to_rfc3339();
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account_id,
+                Source::Snapchat,
+                "snap-rule-forward-source-1",
+                json!({
+                    "chat": {"remote_id": "snap-peer", "title": "Snap Friend", "kind": "direct"},
+                    "message": {
+                        "remote_id": "snap-rule-source-1",
+                        "sender_remote_id": "snap-peer",
+                        "sender_name": "Snap Friend",
+                        "timestamp": event_ts,
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": "route snap"
+                    }
+                }),
+                &snap_bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let rows = storage
+            .list_messages(target.id, None, 10, false, None)
+            .await
+            .expect("target messages")
+            .messages;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let copy = &rows[0];
+        assert_eq!(copy.text.as_deref(), Some("route snap"));
+        assert_eq!(copy.direction, Direction::Outgoing);
+        assert_eq!(copy.status, DeliveryStatus::Delivered);
+        assert_eq!(server.state.pending_receipt_count(Some(account_id)), 0);
+        let captured = captured.lock().expect("capture");
+        assert_eq!(captured.sends.len(), 1);
+        assert!(captured.sends[0]["client_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("rule-forward:")));
     }
 
     #[tokio::test]

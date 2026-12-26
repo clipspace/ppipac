@@ -126,6 +126,50 @@ impl PendingReceiptRegistry {
     }
 }
 
+pub(crate) fn remember_pending_receipt_entry(
+    pending: &Mutex<PendingReceiptRegistry>,
+    account_id: Option<uuid::Uuid>,
+    remote_id: String,
+    chat_remote_id: String,
+    status: DeliveryStatus,
+    timestamp: String,
+    readers: Vec<(String, Option<String>)>,
+) {
+    let now = Instant::now();
+    match pending.lock() {
+        Ok(mut guard) => guard.remember(
+            account_id,
+            remote_id,
+            chat_remote_id,
+            status,
+            timestamp,
+            readers,
+            now,
+        ),
+        Err(poisoned) => poisoned.into_inner().remember(
+            account_id,
+            remote_id,
+            chat_remote_id,
+            status,
+            timestamp,
+            readers,
+            now,
+        ),
+    }
+}
+
+pub(crate) fn take_pending_receipt_entry(
+    pending: &Mutex<PendingReceiptRegistry>,
+    account_id: Option<uuid::Uuid>,
+    remote_id: &str,
+) -> Option<PendingReceipt> {
+    let now = Instant::now();
+    match pending.lock() {
+        Ok(mut guard) => guard.take(account_id, remote_id, now),
+        Err(poisoned) => poisoned.into_inner().take(account_id, remote_id, now),
+    }
+}
+
 /// Shared application state. Cloned as an `Arc`, so individual handles are
 /// cheap to move into Axum handlers.
 pub struct AppState {
@@ -224,6 +268,7 @@ impl AppState {
         ));
         let ws = WsHub::new(1024);
         let search = Arc::new(SearchIndexRegistry::new(config.search_index_max_messages));
+        let pending_receipts = Arc::new(Mutex::new(PendingReceiptRegistry::default()));
         let rules = Arc::new(RuleEngine::new(config.rules_timeout_ms));
         rules.spawn_retry_worker(
             Arc::clone(&db),
@@ -237,6 +282,7 @@ impl AppState {
                 bridge_chat.clone(),
                 bridge_meta.clone(),
                 bridge_snapchat.clone(),
+                Arc::clone(&pending_receipts),
             ),
         );
         let scheduler_enabled = config.scheduler_enabled;
@@ -284,7 +330,7 @@ impl AppState {
             account_session_attempts: Arc::new(Mutex::new(HashMap::new())),
             thumbnail_variant_locks: Arc::new(Mutex::new(HashMap::new())),
             backup: Arc::new(crate::backup::BackupRuntime::new()),
-            pending_receipts: Arc::new(Mutex::new(PendingReceiptRegistry::default())),
+            pending_receipts,
         };
         state.spawn_unlock_listener();
         if scheduler_enabled {
@@ -330,51 +376,10 @@ impl AppState {
         }
     }
 
-    /// Remember an unmatched receipt until its message row gains this remote
-    /// id. Bounded and TTL-scoped per account.
-    pub fn remember_pending_receipt(
-        &self,
-        account_id: Option<uuid::Uuid>,
-        remote_id: String,
-        chat_remote_id: String,
-        status: DeliveryStatus,
-        timestamp: String,
-        readers: Vec<(String, Option<String>)>,
-    ) {
-        let now = Instant::now();
-        match self.pending_receipts.lock() {
-            Ok(mut guard) => guard.remember(
-                account_id,
-                remote_id,
-                chat_remote_id,
-                status,
-                timestamp,
-                readers,
-                now,
-            ),
-            Err(poisoned) => poisoned.into_inner().remember(
-                account_id,
-                remote_id,
-                chat_remote_id,
-                status,
-                timestamp,
-                readers,
-                now,
-            ),
-        }
-    }
-
-    /// Remove and return a pending receipt for `(account_id, remote_id)`.
-    pub fn take_pending_receipt(
-        &self,
-        account_id: Option<uuid::Uuid>,
-        remote_id: &str,
-    ) -> Option<PendingReceipt> {
-        let now = Instant::now();
-        match self.pending_receipts.lock() {
-            Ok(mut guard) => guard.take(account_id, remote_id, now),
-            Err(poisoned) => poisoned.into_inner().take(account_id, remote_id, now),
-        }
+    /// Shared pending-receipt registry for receipt handlers and rule-forward
+    /// sends without holding full `AppState`.
+    pub(crate) fn pending_receipts(&self) -> &Mutex<PendingReceiptRegistry> {
+        self.pending_receipts.as_ref()
     }
 
     #[cfg(test)]
