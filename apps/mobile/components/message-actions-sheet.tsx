@@ -22,11 +22,7 @@ import { useGenZMode } from "@/lib/gen-z";
 import { useCustomEmojiPalette } from "@/lib/custom-emoji-palette-store";
 import { useI18n } from "@/lib/i18n";
 import { canReplyPrivately } from "@/lib/private-reply";
-import {
-  canEditMessage,
-  hasOverflowActions,
-  primaryMessageActions,
-} from "@/lib/message-actions";
+import { canEditMessage, primaryMessageActions } from "@/lib/message-actions";
 import {
   canReactToMessage,
   ownReactionEmoji,
@@ -239,7 +235,6 @@ export function MessageActionsSheet({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [galleryOpen, setGalleryOpen] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
   const genZ = useGenZMode();
   const customPalette = useCustomEmojiPalette();
   const { t } = useI18n();
@@ -257,7 +252,6 @@ export function MessageActionsSheet({
   // cannot fire stale when the sheet later closes for a different reason.
   useEffect(() => {
     setGalleryOpen(false);
-    setMoreOpen(false);
     const nextId = message?.id ?? null;
     if (shouldDropPendingBurst(previousMessageId.current, nextId)) {
       pendingBurst.current = null;
@@ -306,12 +300,7 @@ export function MessageActionsSheet({
   const quickReactions = quickReactionsFor(source, genZ, customPalette);
   const ownReaction = ownReactionEmoji(active.reactions, userId);
   const canThread = supports(capabilities, "threads") && Boolean(onThread) && Boolean(active.thread_id);
-  const canMore = hasOverflowActions({
-    canThread,
-    canReveal,
-    canRemind: Boolean(onRemind) && !active.deleted,
-  });
-  const overflowOpen = moreOpen && canMore;
+  const canRemind = Boolean(onRemind) && !active.deleted;
 
   async function copy() {
     if (active?.text) {
@@ -434,6 +423,18 @@ export function MessageActionsSheet({
     };
   }
 
+  const actions = primaryMessageActions({
+    retry: canRetry,
+    reply: canReply,
+    privateReply: canPrivateReply,
+    copy: Boolean(active.text),
+    edit: canEdit,
+    star: Boolean(onStar),
+    thread: canThread,
+    remind: canRemind,
+    reveal: canReveal,
+  });
+
   return (
     <Sheet
       visible={Boolean(message)}
@@ -531,15 +532,7 @@ export function MessageActionsSheet({
           </>
         ) : null}
 
-        {primaryMessageActions({
-          retry: canRetry,
-          reply: canReply,
-          privateReply: canPrivateReply,
-          copy: Boolean(active.text),
-          edit: canEdit,
-          star: Boolean(onStar),
-          more: canMore,
-        }).map((action) => {
+        {actions.map((action, index) => {
           switch (action) {
             case "retry":
               return (
@@ -547,7 +540,7 @@ export function MessageActionsSheet({
                   key={action}
                   icon="retry"
                   label={t("common.tryAgain")}
-                  index={0}
+                  index={index}
                   onPress={() => {
                     if (busy) return;
                     void onRetry?.(active);
@@ -561,7 +554,7 @@ export function MessageActionsSheet({
                   key={action}
                   icon="reply"
                   label={t("chat.action.reply")}
-                  index={0}
+                  index={index}
                   onPress={() => {
                     onReply(active);
                     onClose();
@@ -574,7 +567,7 @@ export function MessageActionsSheet({
                   key={action}
                   icon="chat"
                   label={t("chat.replyPrivately")}
-                  index={1}
+                  index={index}
                   onPress={() => {
                     if (busy) return;
                     void onReplyPrivately?.(active);
@@ -588,7 +581,7 @@ export function MessageActionsSheet({
                   key={action}
                   icon="copy"
                   label={t("chat.action.copy")}
-                  index={1}
+                  index={index}
                   onPress={() => void copy()}
                 />
               );
@@ -598,7 +591,7 @@ export function MessageActionsSheet({
                   key={action}
                   icon="edit"
                   label={t("chat.action.edit")}
-                  index={2}
+                  index={index}
                   onPress={() => {
                     onEdit(active);
                     onClose();
@@ -615,22 +608,44 @@ export function MessageActionsSheet({
                       ? t("chat.action.saved")
                       : t("chat.action.save")
                   }
-                  index={2}
+                  index={index}
                   onPress={() => void star()}
                 />
               );
-            case "more":
+            case "thread":
               return (
                 <ActionRow
                   key={action}
-                  icon="more"
-                  label={
-                    overflowOpen
-                      ? t("chat.action.less")
-                      : t("chat.action.more")
-                  }
-                  index={3}
-                  onPress={() => setMoreOpen((open) => !open)}
+                  icon="thread"
+                  label={t("chat.action.thread")}
+                  index={index}
+                  onPress={() => {
+                    onThread?.(active);
+                    onClose();
+                  }}
+                />
+              );
+            case "remind":
+              return (
+                <ActionRow
+                  key={action}
+                  icon="bell"
+                  label={t("chat.action.remind")}
+                  index={index}
+                  onPress={() => {
+                    onRemind?.(active);
+                    onClose();
+                  }}
+                />
+              );
+            case "reveal":
+              return (
+                <ActionRow
+                  key={action}
+                  icon="eye"
+                  label={busy ? t("chat.action.revealing") : t("chat.reveal")}
+                  index={index}
+                  onPress={() => void reveal()}
                 />
               );
             default:
@@ -638,46 +653,11 @@ export function MessageActionsSheet({
           }
         })}
 
-        {overflowOpen ? (
-          <>
-            {canThread ? (
-              <ActionRow
-                icon="thread"
-                label={t("chat.action.thread")}
-                index={4}
-                onPress={() => {
-                  onThread?.(active);
-                  onClose();
-                }}
-              />
-            ) : null}
-            {onRemind && !active.deleted ? (
-              <ActionRow
-                icon="bell"
-                label={t("chat.action.remind")}
-                index={5}
-                onPress={() => {
-                  onRemind(active);
-                  onClose();
-                }}
-              />
-            ) : null}
-            {canReveal ? (
-              <ActionRow
-                icon="eye"
-                label={busy ? t("chat.action.revealing") : t("chat.reveal")}
-                index={6}
-                onPress={() => void reveal()}
-              />
-            ) : null}
-          </>
-        ) : null}
-
         {canDelete ? (
           <ActionRow
             icon="trash"
             label={t("chat.action.deleteForMe")}
-            index={8}
+            index={actions.length}
             onPress={() => askDelete(false)}
           />
         ) : null}
@@ -686,7 +666,7 @@ export function MessageActionsSheet({
             icon="trash"
             label={t("chat.action.deleteForEveryone")}
             danger
-            index={9}
+            index={actions.length + 1}
             onPress={() => askDelete(true)}
           />
         ) : null}

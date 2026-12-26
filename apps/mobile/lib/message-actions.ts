@@ -1,7 +1,7 @@
 import { supports } from "./beta";
 import type { BetaMessage, Capabilities } from "./types";
 
-/** Primary (always-expanded) rows of the mobile message action sheet. */
+/** Always-expanded rows of the mobile message action sheet. */
 export type PrimaryMessageAction =
   | "retry"
   | "reply"
@@ -9,11 +9,13 @@ export type PrimaryMessageAction =
   | "copy"
   | "edit"
   | "star"
-  | "more";
+  | "thread"
+  | "remind"
+  | "reveal";
 
 /**
- * Reading order of the primary rows. Edit sits right after Copy so an own
- * editable text message never hides it behind More.
+ * Reading order of the action rows. Every row is shown directly, so Edit sits
+ * right after Copy and thread/remind/reveal follow Save.
  */
 export const PRIMARY_MESSAGE_ACTIONS: readonly PrimaryMessageAction[] = [
   "retry",
@@ -22,7 +24,9 @@ export const PRIMARY_MESSAGE_ACTIONS: readonly PrimaryMessageAction[] = [
   "copy",
   "edit",
   "star",
-  "more",
+  "thread",
+  "remind",
+  "reveal",
 ];
 
 type EditTarget = Pick<BetaMessage, "direction" | "kind" | "text" | "deleted">;
@@ -41,19 +45,7 @@ export function canEditMessage(
   );
 }
 
-/**
- * Whether the More/Less toggle has anything left to reveal. Edit is a
- * primary row now, so it no longer counts as overflow.
- */
-export function hasOverflowActions(flags: {
-  canThread: boolean;
-  canReveal: boolean;
-  canRemind: boolean;
-}): boolean {
-  return flags.canThread || flags.canReveal || flags.canRemind;
-}
-
-/** Visible primary rows, in display order, from the per-action flags. */
+/** Visible action rows, in display order, from the per-action flags. */
 export function primaryMessageActions(
   available: Record<PrimaryMessageAction, boolean>,
 ): PrimaryMessageAction[] {

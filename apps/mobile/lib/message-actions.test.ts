@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import type { Capabilities } from "./types";
 import {
   canEditMessage,
-  hasOverflowActions,
   PRIMARY_MESSAGE_ACTIONS,
   primaryMessageActions,
 } from "./message-actions";
@@ -63,7 +62,19 @@ describe("canEditMessage", () => {
 });
 
 describe("message action layout", () => {
-  it("promotes Edit next to Copy, before Save/More", () => {
+  const allActions = {
+    retry: true,
+    reply: true,
+    privateReply: true,
+    copy: true,
+    edit: true,
+    star: true,
+    thread: true,
+    remind: true,
+    reveal: true,
+  };
+
+  it("lists every action flat in reading order with no More toggle", () => {
     expect(PRIMARY_MESSAGE_ACTIONS).toEqual([
       "retry",
       "reply",
@@ -71,8 +82,25 @@ describe("message action layout", () => {
       "copy",
       "edit",
       "star",
-      "more",
+      "thread",
+      "remind",
+      "reveal",
     ]);
+    expect(PRIMARY_MESSAGE_ACTIONS).not.toContain("more");
+    expect(primaryMessageActions(allActions)).toEqual([
+      "retry",
+      "reply",
+      "privateReply",
+      "copy",
+      "edit",
+      "star",
+      "thread",
+      "remind",
+      "reveal",
+    ]);
+  });
+
+  it("gates each row independently while keeping flat order", () => {
     expect(
       primaryMessageActions({
         retry: false,
@@ -81,14 +109,11 @@ describe("message action layout", () => {
         copy: true,
         edit: true,
         star: true,
-        more: true,
+        thread: false,
+        remind: true,
+        reveal: false,
       }),
-    ).toEqual(["reply", "privateReply", "copy", "edit", "star", "more"]);
-  });
-
-  it("shows Edit as a primary row with no More when nothing else overflows", () => {
-    const flags = { canThread: false, canReveal: false, canRemind: false };
-    expect(hasOverflowActions(flags)).toBe(false);
+    ).toEqual(["reply", "privateReply", "copy", "edit", "star", "remind"]);
     expect(
       primaryMessageActions({
         retry: false,
@@ -97,20 +122,16 @@ describe("message action layout", () => {
         copy: true,
         edit: true,
         star: true,
-        more: hasOverflowActions(flags),
+        thread: true,
+        remind: false,
+        reveal: true,
       }),
-    ).toEqual(["reply", "copy", "edit", "star"]);
+    ).toEqual(["reply", "copy", "edit", "star", "thread", "reveal"]);
   });
 
-  it("keeps More only for thread, reveal, or remind overflow", () => {
-    expect(
-      hasOverflowActions({ canThread: true, canReveal: false, canRemind: false }),
-    ).toBe(true);
-    expect(
-      hasOverflowActions({ canThread: false, canReveal: true, canRemind: false }),
-    ).toBe(true);
-    expect(
-      hasOverflowActions({ canThread: false, canReveal: false, canRemind: true }),
-    ).toBe(true);
+  it("never returns a More or Less action", () => {
+    const actions = primaryMessageActions(allActions) as readonly string[];
+    expect(actions).not.toContain("more");
+    expect(actions).not.toContain("less");
   });
 });
