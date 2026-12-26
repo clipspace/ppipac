@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -17,7 +19,6 @@ import {
   isCameraCaptureTooLarge,
   nextCameraFlash,
   photoCapture,
-  pickCameraPictureSize,
   recordingDurationSeconds,
   recordingElapsed,
   recordingProgress,
@@ -27,6 +28,10 @@ import {
   videoCapture,
   zoomFromPinch,
 } from "./camera";
+
+const mobileRoot = decodeURIComponent(
+  new URL("../", import.meta.url).pathname,
+);
 
 describe("cameraAccessState", () => {
   it("maps web to unsupported", () => {
@@ -211,25 +216,6 @@ describe("camera framing and capture sizing", () => {
     expect(cameraFrameSize(Number.NaN, 0)).toEqual({ width: 0, height: 0 });
   });
 
-  it("picks the largest 4:3 picture size within the 4096 px cap", () => {
-    expect(
-      pickCameraPictureSize([
-        "8000x6000", // too large
-        "3840x2160", // 16:9
-        "4000x3000",
-        "3000x4000", // portrait 4:3
-        "1920x1440",
-        "junk",
-      ]),
-    ).toBe("4000x3000");
-    expect(pickCameraPictureSize(["1920x1440", "1600x1200"])).toBe("1920x1440");
-    expect(pickCameraPictureSize(["3840x2160", "junk"])).toBeNull();
-    // Cap can be lowered explicitly.
-    expect(pickCameraPictureSize(["4000x3000", "1920x1440"], 2048)).toBe(
-      "1920x1440",
-    );
-  });
-
   it("only targets a resize when the longest edge exceeds 4096", () => {
     expect(cameraPhotoResizeTarget(4000, 3000)).toBeNull();
     expect(cameraPhotoResizeTarget(8064, 6048)).toEqual({
@@ -407,5 +393,34 @@ describe("capture mapping", () => {
     expect(capture.fileName).toBe("video-3000.mp4");
     expect(capture.fileSize).toBeUndefined();
     expect(capture.duration).toBe(0);
+  });
+});
+
+describe("camera open stability", () => {
+  const source = readFileSync(
+    `${mobileRoot}app/(app)/camera.tsx`,
+    "utf8",
+  );
+
+  it("does not negotiate or pass an Android still-picture size", () => {
+    expect(source).not.toMatch(/getAvailablePictureSizesAsync/);
+    expect(source).not.toMatch(/pickCameraPictureSize/);
+    expect(source).not.toMatch(/\bpictureSize\s*=/);
+  });
+
+  it("remounts CameraView only for explicit user actions", () => {
+    expect(source).toMatch(/const \[cameraKey, setCameraKey\] = useState\(0\)/);
+    const bumps = source.match(/setCameraKey\(\(key\) => key \+ 1\)/g) ?? [];
+    // Mode switch, manual lens flip, and the mount-error retry button.
+    expect(bumps).toHaveLength(3);
+    expect(source).toMatch(/onCameraReady=\{\(\) => setReady\(true\)\}/);
+  });
+
+  it("keeps the default lens unset so lens discovery cannot rebind", () => {
+    expect(source).toMatch(
+      /const \[selectedLens, setSelectedLens\] = useState<string \| undefined>\(undefined\)/,
+    );
+    expect(source.match(/setSelectedLens\(chip\.deviceType\)/g) ?? []).toHaveLength(1);
+    expect(source.match(/setSelectedLens\(undefined\)/g) ?? []).toHaveLength(2);
   });
 });

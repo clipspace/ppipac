@@ -24,7 +24,13 @@ export const CAMERA_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
 /** Capture aspect (portrait 3:4) shared by the preview frame and photo mode. */
 export const CAMERA_PREVIEW_ASPECT = 3 / 4;
 
-/** Longest edge kept for a camera photo before upload. */
+/**
+ * Longest edge kept for a camera photo before upload. We deliberately do not
+ * negotiate a native still-picture size on mount: changing `pictureSize` and
+ * remounting `CameraView` right after `onCameraReady` left the Android preview
+ * black until the next rebind. The camera keeps its default 4:3 preview/capture
+ * ratio and oversized shots are downscaled after capture instead.
+ */
 export const CAMERA_PHOTO_MAX_EDGE = 4096;
 /** JPEG quality when a photo has to be downscaled to the cap. */
 export const CAMERA_PHOTO_JPEG_QUALITY = 0.92;
@@ -44,39 +50,6 @@ export function cameraFrameSize(
     width: Math.max(0, Math.round(fittedWidth)),
     height: Math.max(0, Math.round(fittedWidth / CAMERA_PREVIEW_ASPECT)),
   };
-}
-
-/**
- * Pick the best 4:3 still-picture size the device advertises for the camera,
- * capped at `maxEdge`. Android returns pixel sizes like `4000x3000`; iOS
- * presets are handled separately (the default `Photo` preset is 4:3 already).
- * Returns `null` when no usable 4:3 size is listed.
- */
-export function pickCameraPictureSize(
-  sizes: readonly string[],
-  maxEdge = CAMERA_PHOTO_MAX_EDGE,
-): string | null {
-  const cap = Number.isFinite(maxEdge) && maxEdge > 0 ? maxEdge : CAMERA_PHOTO_MAX_EDGE;
-  let best: { raw: string; max: number; area: number } | null = null;
-  for (const raw of sizes) {
-    const match = /^(\d+)x(\d+)$/i.exec(raw.trim());
-    if (!match) continue;
-    const width = Number.parseInt(match[1] ?? "", 10);
-    const height = Number.parseInt(match[2] ?? "", 10);
-    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
-      continue;
-    }
-    const long = Math.max(width, height);
-    const short = Math.min(width, height);
-    if (long > cap) continue;
-    // 4:3 within a small tolerance (some sensors report 4032x3024, etc.).
-    if (Math.abs(long / short - 4 / 3) > 0.03) continue;
-    const area = width * height;
-    if (!best || area > best.area) {
-      best = { raw: raw.trim(), max: long, area };
-    }
-  }
-  return best?.raw ?? null;
 }
 
 /**

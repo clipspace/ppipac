@@ -57,7 +57,6 @@ import {
   isCameraCaptureTooLarge,
   nextCameraFlash,
   photoCapture,
-  pickCameraPictureSize,
   recordingDurationSeconds,
   recordingElapsed,
   recordingProgress,
@@ -174,7 +173,6 @@ export default function CameraScreen() {
   const [torch, setTorch] = useState(false);
   const [grid, setGrid] = useState(true);
   const [zoom, setZoom] = useState(0);
-  const [pictureSize, setPictureSize] = useState<string | undefined>(undefined);
   const [lenses, setLenses] = useState<CameraLensInfo[]>([]);
   const [selectedLens, setSelectedLens] = useState<string | undefined>(undefined);
   const zoomSV = useSharedValue(0);
@@ -241,28 +239,6 @@ export default function CameraScreen() {
       // No lens API in this native build.
     }
   }, [facing]);
-
-  // Android: pick the largest 4:3 still size within 4096 px so the captured
-  // photo matches the 3:4 preview and does not re-encode a huge sensor frame.
-  useEffect(() => {
-    if (Platform.OS !== "android" || !ready || !cameraRef.current) return;
-    let active = true;
-    void cameraRef.current
-      .getAvailablePictureSizesAsync()
-      .then((sizes) => {
-        if (!active || !mountedRef.current) return;
-        const best = pickCameraPictureSize(sizes);
-        if (best && best !== pictureSize) {
-          setPictureSize(best);
-          setReady(false);
-          setCameraKey((key) => key + 1);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [cameraKey, facing, pictureSize, ready]);
 
   // iOS/Android: discover wide / ultra-wide lenses once the camera session is ready.
   useEffect(() => {
@@ -959,7 +935,6 @@ export default function CameraScreen() {
               enableTorch={mode === "video" && facing === "back" && torch}
               zoom={zoom}
               ratio="4:3"
-              pictureSize={pictureSize}
               selectedLens={
                 shouldLoadCameraLenses(Platform.OS, facing)
                   ? selectedLens
