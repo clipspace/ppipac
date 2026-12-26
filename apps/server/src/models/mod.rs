@@ -715,6 +715,15 @@ pub struct Message {
     /// Set when the owner explicitly reveals deleted or view-once content.
     pub revealed_at: Option<DateTime<Utc>>,
     pub starred: bool,
+    /// When this message was pinned in its chat, or None when not pinned.
+    #[serde(default)]
+    pub pinned_at: Option<DateTime<Utc>>,
+    /// When the pin expires, or None when not pinned (or no expiry).
+    #[serde(default)]
+    pub pinned_until: Option<DateTime<Utc>>,
+    /// Local user id or network actor id that pinned the message.
+    #[serde(default)]
+    pub pinned_by: Option<String>,
     pub view_once: bool,
     pub viewed_at: Option<DateTime<Utc>>,
     pub reply_to: Option<Uuid>,
@@ -736,6 +745,22 @@ pub struct Message {
     /// Bridge account that owns the message. Null for legacy WhatsApp rows
     /// until they are migrated.
     pub account_id: Option<Uuid>,
+}
+
+/// One active pinned message summarized on a chat DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedMessageSummary {
+    pub id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
+    pub snippet: Option<String>,
+    pub kind: MessageKind,
+    pub pinned_at: DateTime<Utc>,
+    pub pinned_until: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -965,6 +990,9 @@ pub struct Capabilities {
     /// Open a 1:1 direct chat with a group message's sender.
     #[serde(default)]
     pub private_reply: bool,
+    /// Pin a message to the chat with a timed expiry. Only WhatsApp.
+    #[serde(default)]
+    pub pin: bool,
 }
 
 const fn default_true() -> bool {
@@ -1000,6 +1028,7 @@ impl Capabilities {
         stickers: false,
         mentions: false,
         private_reply: false,
+        pin: false,
     };
 
     /// A 1:1 ppipac room. Text, media, typing, read receipts, edits, deletes,
@@ -1041,6 +1070,7 @@ impl Capabilities {
         stickers: true,
         mentions: true,
         private_reply: true,
+        pin: true,
     };
 
     #[must_use]
@@ -1075,6 +1105,7 @@ impl Capabilities {
             mentions: false,
             typing: false,
             private_reply: false,
+            pin: false,
             ..Self::FULL
         }
     }
@@ -1176,12 +1207,14 @@ impl Source {
                 read_receipts: false,
                 presence: false,
                 private_reply: false,
+                pin: false,
                 ..Capabilities::FULL
             },
             // Discord and Matrix direct chats need a channel/room id from a
             // bridge call we do not have.
             Self::Discord | Self::Matrix => Capabilities {
                 private_reply: false,
+                pin: false,
                 ..Capabilities::FULL
             },
             // Block Kit "polls" are not a poll API; use local polls.
@@ -1190,6 +1223,7 @@ impl Source {
                 typing: false,
                 stickers: false,
                 private_reply: false,
+                pin: false,
                 ..Capabilities::FULL
             },
             // Graph API limits: no threads, edits, presence, stickers,
@@ -1205,6 +1239,7 @@ impl Source {
                 stickers: false,
                 mentions: false,
                 private_reply: false,
+                pin: false,
                 ..Capabilities::FULL
             },
             // Experimental Snapchat Web bridge. Default is no read receipts
@@ -1227,6 +1262,7 @@ impl Source {
                 stickers: false,
                 mentions: false,
                 private_reply: false,
+                pin: false,
                 ..Capabilities::FULL
             },
             // SMS is plain text handled by the phone gateway: no MMS/RCS,
@@ -2036,6 +2072,9 @@ mod tests {
             deleted_reason: Some("deleted_for_everyone".to_owned()),
             revealed_at: None,
             starred: false,
+            pinned_at: None,
+            pinned_until: None,
+            pinned_by: None,
             view_once: false,
             viewed_at: None,
             reply_to: None,
@@ -2084,6 +2123,11 @@ mod tests {
                 capabilities.private_reply,
                 matches!(source, Source::Whatsapp),
                 "private reply matrix for {source:?}"
+            );
+            assert_eq!(
+                capabilities.pin,
+                matches!(source, Source::Whatsapp),
+                "pin matrix for {source:?}"
             );
             assert!(!source.metadata().credential_fields.iter().any(|field| {
                 // Metadata may mark a field secret; it never carries values.

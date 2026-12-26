@@ -587,7 +587,8 @@ const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.client_id, m.sender_id, 
     m.sender_avatar, \
     m.direction, m.kind, m.text, m.text_enc, m.mentions, m.mentions_enc, m.timestamp, \
     m.updated_at, m.edited_at, \
-    m.deleted_at, m.deleted_reason, m.revealed_at, m.starred, m.view_once, m.viewed_at, \
+    m.deleted_at, m.deleted_reason, m.revealed_at, m.starred, \
+    m.pinned_at, m.pinned_until, m.pinned_by, m.view_once, m.viewed_at, \
     m.reply_to, m.reactions, m.status, m.raw_metadata, m.raw_metadata_enc, m.poll_json, \
     m.poll_enc, m.thread_id, m.source, m.account_id, m.created_at, m.media_id, \
     md.kind AS media_kind, md.mime_type AS media_mime_type, md.file_name AS media_file_name, \
@@ -3930,6 +3931,174 @@ impl UserStorage {
         self.get_message(id)
             .await?
             .ok_or_else(|| AppError::internal("message disappeared after star"))
+    }
+
+    /// Store a message pin (or refresh its duration) and bump both the message
+    /// and its chat sync cursors so `/sync` returns the change.
+    pub async fn set_message_pin(
+        &self,
+        id: Uuid,
+        pinned_at: chrono::DateTime<chrono::Utc>,
+        pinned_until: Option<chrono::DateTime<chrono::Utc>>,
+        pinned_by: Option<&str>,
+    ) -> Result<Message, AppError> {
+        let at_ms = now_ms();
+        let result = sqlx::query(
+            "UPDATE messages SET pinned_at = ?, pinned_until = ?, pinned_by = ?, updated_at = ? \
+             WHERE id = ?",
+        )
+        .bind(to_ms(pinned_at))
+        .bind(pinned_until.map(to_ms))
+        .bind(pinned_by)
+        .bind(at_ms)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("message not found"));
+        }
+        self.bump_chat_updated_at_for_message(id, at_ms).await?;
+        self.get_message(id)
+            .await?
+            .ok_or_else(|| AppError::internal("message disappeared after pin"))
+    }
+
+    /// Clear all pin fields and bump message + chat sync cursors.
+    pub async fn clear_message_pin(&self, id: Uuid) -> Result<Message, AppError> {
+        let at_ms = now_ms();
+        let result = sqlx::query(
+            "UPDATE messages SET pinned_at = NULL, pinned_until = NULL, pinned_by = NULL, \
+             updated_at = ? WHERE id = ?",
+        )
+        .bind(at_ms)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("message not found"));
+        }
+        self.bump_chat_updated_at_for_message(id, at_ms).await?;
+        self.get_message(id)
+            .await?
+            .ok_or_else(|| AppError::internal("message disappeared after unpin"))
+    }
+
+    async fn bump_chat_updated_at_for_message(
+        &self,
+        message_id: Uuid,
+        at_ms: i64,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE chats SET updated_at = ? \
+             WHERE id = (SELECT chat_id FROM messages WHERE id = ?)",
+        )
+        .bind(at_ms)
+        .bind(message_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Active pinned messages for a chat, newest pin first.
+    pub async fn list_pinned_messages(
+        &self,
+        chat_id: Uuid,
+        now_ms: i64,
+        limit: u32,
+    ) -> Result<Vec<Message>, AppError> {
+        let limit = i64::from(limit.clamp(1, 50));
+        let query = format!(
+            "{MESSAGE_SELECT} WHERE m.chat_id = ? AND m.pinned_at IS NOT NULL \
+             AND (m.pinned_until IS NULL OR m.pinned_until > ?) \
+             AND m.deleted_at IS NULL AND m.hidden_at IS NULL \
+             ORDER BY m.pinned_at DESC, m.id DESC LIMIT ?"
+        );
+        let rows = sqlx::query(&query)
+            .bind(chat_id.to_string())
+            .bind(now_ms)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut messages = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let mut message = self.message_from_row(row)?;
+            hide_deleted_content(&mut message);
+            messages.push(message);
+        }
+        Ok(messages)
+    }
+
+    /// Count active pins in a chat, optionally excluding one message (so
+    /// refreshing the same pin does not count against the limit).
+    pub async fn active_pin_count(
+        &self,
+        chat_id: Uuid,
+        exclude_id: Option<Uuid>,
+        now_ms: i64,
+    ) -> Result<usize, AppError> {
+        let count: i64 = if let Some(exclude_id) = exclude_id {
+            sqlx::query_scalar(
+                "SELECT COUNT(*) FROM messages WHERE chat_id = ? AND id <> ? \
+                 AND pinned_at IS NOT NULL AND (pinned_until IS NULL OR pinned_until > ?) \
+                 AND deleted_at IS NULL AND hidden_at IS NULL",
+            )
+            .bind(chat_id.to_string())
+            .bind(exclude_id.to_string())
+            .bind(now_ms)
+            .fetch_one(&self.pool)
+            .await?
+        } else {
+            sqlx::query_scalar(
+                "SELECT COUNT(*) FROM messages WHERE chat_id = ? \
+                 AND pinned_at IS NOT NULL AND (pinned_until IS NULL OR pinned_until > ?) \
+                 AND deleted_at IS NULL AND hidden_at IS NULL",
+            )
+            .bind(chat_id.to_string())
+            .bind(now_ms)
+            .fetch_one(&self.pool)
+            .await?
+        };
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    /// Clear pins whose deadline passed and bump message + chat sync cursors.
+    /// Returns the updated messages so callers can broadcast them.
+    pub async fn expire_message_pins(&self, now_ms: i64) -> Result<Vec<Message>, AppError> {
+        let rows = sqlx::query(
+            "SELECT id, chat_id FROM messages \
+             WHERE pinned_until IS NOT NULL AND pinned_until <= ?",
+        )
+        .bind(now_ms)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut expired = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let id: String = row.try_get("id")?;
+            let chat_id: String = row.try_get("chat_id")?;
+            let result = sqlx::query(
+                "UPDATE messages SET pinned_at = NULL, pinned_until = NULL, pinned_by = NULL, \
+                 updated_at = ? WHERE id = ? AND pinned_until IS NOT NULL AND pinned_until <= ?",
+            )
+            .bind(now_ms)
+            .bind(&id)
+            .bind(now_ms)
+            .execute(&self.pool)
+            .await?;
+            if result.rows_affected() == 0 {
+                continue;
+            }
+            sqlx::query("UPDATE chats SET updated_at = ? WHERE id = ?")
+                .bind(now_ms)
+                .bind(&chat_id)
+                .execute(&self.pool)
+                .await?;
+            let id = Uuid::parse_str(&id)
+                .map_err(|error| AppError::internal(format_args!("invalid message id: {error}")))?;
+            if let Some(message) = self.get_message(id).await? {
+                expired.push(message);
+            }
+        }
+        Ok(expired)
     }
 
     /// Chat ids owned by a bridge account, used to tell connected clients that
@@ -7295,6 +7464,9 @@ impl UserStorage {
 
         let revealed_at: Option<i64> = row.try_get("revealed_at")?;
         let starred: i64 = row.try_get("starred")?;
+        let pinned_at: Option<i64> = row.try_get("pinned_at")?;
+        let pinned_until: Option<i64> = row.try_get("pinned_until")?;
+        let pinned_by: Option<String> = row.try_get("pinned_by")?;
         let poll_json: Option<String> = row.try_get("poll_json")?;
         let poll_enc: i64 = row.try_get("poll_enc")?;
         let poll_json = self.decrypt_text("message.poll", id, poll_json, poll_enc)?;
@@ -7340,6 +7512,9 @@ impl UserStorage {
             deleted_reason,
             revealed_at: revealed_at.map(from_ms),
             starred: starred != 0,
+            pinned_at: pinned_at.map(from_ms),
+            pinned_until: pinned_until.map(from_ms),
+            pinned_by,
             view_once: view_once != 0,
             viewed_at: viewed_at.map(from_ms),
             reply_to: reply_to?,
@@ -9607,6 +9782,10 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         // The network id; pre-SMS databases predate it and the explicit
         // (chat_id, remote_id) index needs the column to exist.
         ("remote_id", "TEXT"),
+        // WhatsApp-style pinned message timestamps/actor (epoch ms).
+        ("pinned_at", "INTEGER"),
+        ("pinned_until", "INTEGER"),
+        ("pinned_by", "TEXT"),
     ] {
         ensure_column(pool, "messages", name, definition).await?;
     }
@@ -11576,10 +11755,17 @@ mod tests {
             .fetch_all(&pool)
             .await
             .expect("columns");
-        assert!(columns.iter().any(|row| {
-            row.try_get::<String, _>("name")
-                .is_ok_and(|name| name == "updated_at")
-        }));
+        let column_names: Vec<String> = columns
+            .iter()
+            .filter_map(|row| row.try_get::<String, _>("name").ok())
+            .collect();
+        assert!(column_names.iter().any(|name| name == "updated_at"));
+        for pin_column in ["pinned_at", "pinned_until", "pinned_by"] {
+            assert!(
+                column_names.iter().any(|name| name == pin_column),
+                "missing migrated message column {pin_column}"
+            );
+        }
     }
 
     #[tokio::test]

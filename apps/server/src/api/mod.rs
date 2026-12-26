@@ -53,12 +53,12 @@ use crate::mentions::{
     contains_at_all, is_mentionable_jid, mention_token, replace_at_token, MentionRef,
 };
 use crate::models::{
-    now, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatMediaFilter,
+    now, now_ms, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatMediaFilter,
     ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact, DeliveryStatus, Direction,
     InstanceSettings, Media, MediaKind, MediaRef, Message, MessageKind, MessageRead, NewChat,
-    NewContact, NewMedia, NewMessage, NewPoll, NotificationLevel, Poll, PollOption, PollTotal,
-    PollVoter, Reminder, ScheduledMessage, ScheduledStatus, SearchChatHit, Source, StorageMode,
-    User, UserRole, Vault, WhatsAppConnectionState, WhatsAppStatus,
+    NewContact, NewMedia, NewMessage, NewPoll, NotificationLevel, PinnedMessageSummary, Poll,
+    PollOption, PollTotal, PollVoter, Reminder, ScheduledMessage, ScheduledStatus, SearchChatHit,
+    Source, StorageMode, User, UserRole, Vault, WhatsAppConnectionState, WhatsAppStatus,
 };
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
 use crate::search::{SearchDocument, SearchFilters};
@@ -324,6 +324,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/messages/{id}/star", post(star_message))
         .route("/messages/starred", get(list_saved_messages))
         .route("/messages/{id}/react", post(react_message))
+        .route(
+            "/messages/{id}/pin",
+            post(pin_message).delete(unpin_message),
+        )
         .route("/messages/{id}/forward", post(forward_message))
         .route("/messages/{id}/transcript", get(message_transcript))
         .route("/messages/{id}/poll", get(get_message_poll))
@@ -493,6 +497,9 @@ struct ChatDto {
     /// and format the number. Other sources keep their bridge id internal.
     #[serde(skip_serializing_if = "Option::is_none")]
     remote_id: Option<String>,
+    /// Active pinned messages in this chat, newest first (at most 3).
+    #[serde(default)]
+    pinned_messages: Vec<PinnedMessageSummary>,
 }
 
 /// PATCH /chats/{id} response: the chat fields flattened plus the honest
@@ -505,7 +512,12 @@ struct ChatPatchResponse {
 }
 
 impl ChatDto {
-    fn new(chat: Chat, last_message: Option<&Message>, native_polls: bool) -> Self {
+    fn new(
+        chat: Chat,
+        last_message: Option<&Message>,
+        native_polls: bool,
+        pinned_messages: Vec<PinnedMessageSummary>,
+    ) -> Self {
         // Clients only get one boolean to render the mute button with, so it
         // has to be the mute the user experiences: ppipac's flag OR a network
         // mute that has not expired yet. `muted_until` is exposed alongside so
@@ -539,8 +551,88 @@ impl ChatDto {
             last_message_preview: last_message.and_then(message_preview),
             native_polls,
             remote_id,
+            pinned_messages,
         }
     }
+}
+
+fn pinned_snippet(message: &Message) -> Option<String> {
+    let truncate = |text: &str| {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let mut snippet: String = trimmed.chars().take(120).collect();
+        if trimmed.chars().count() > 120 {
+            snippet.push('…');
+        }
+        Some(snippet)
+    };
+    if let Some(text) = &message.text {
+        if let Some(snippet) = truncate(text) {
+            return Some(snippet);
+        }
+    }
+    match message.kind {
+        MessageKind::Image => Some("Photo".to_owned()),
+        MessageKind::Video => Some("Video".to_owned()),
+        MessageKind::Audio => Some("Audio".to_owned()),
+        MessageKind::Document => Some("Document".to_owned()),
+        MessageKind::Sticker => Some("Sticker".to_owned()),
+        MessageKind::Voice => Some("Voice message".to_owned()),
+        MessageKind::Call => Some("Call".to_owned()),
+        MessageKind::Poll => Some(
+            message
+                .poll
+                .as_ref()
+                .map(|poll| format!("Poll: {}", poll.question.trim()))
+                .and_then(|text| truncate(&text))
+                .unwrap_or_else(|| "Poll".to_owned()),
+        ),
+        MessageKind::Text | MessageKind::System => None,
+    }
+}
+
+fn pinned_message_summary(message: &Message) -> PinnedMessageSummary {
+    PinnedMessageSummary {
+        id: message.id,
+        sender_id: (!message.sender_id.is_empty()).then(|| message.sender_id.clone()),
+        sender_name: message.sender_name.clone(),
+        snippet: pinned_snippet(message),
+        kind: message.kind,
+        pinned_at: message.pinned_at.unwrap_or_else(now),
+        pinned_until: message.pinned_until,
+        pinned_by: message.pinned_by.clone(),
+    }
+}
+
+async fn pinned_messages_for(
+    storage: &UserStorage,
+    chat_id: Uuid,
+) -> Result<Vec<PinnedMessageSummary>, AppError> {
+    let messages = storage.list_pinned_messages(chat_id, now_ms(), 3).await?;
+    Ok(messages.iter().map(pinned_message_summary).collect())
+}
+
+/// Clear expired message pins for one user's vault, broadcasting each changed
+/// message and chat so open clients drop the expired pin immediately.
+async fn expire_message_pins_for_storage(
+    state: &AppState,
+    storage: &UserStorage,
+    user_id: Uuid,
+) -> Result<(), AppError> {
+    let expired = storage.expire_message_pins(now_ms()).await?;
+    let mut chat_ids = HashSet::new();
+    for message in expired {
+        broadcast_message(state, user_id, "message.updated", &message);
+        chat_ids.insert(message.chat_id);
+    }
+    for chat_id in chat_ids {
+        if let Some(chat) = storage.get_chat(chat_id).await? {
+            broadcast_chat(state, storage, user_id, chat).await?;
+        }
+    }
+    Ok(())
 }
 
 fn message_preview(message: &Message) -> Option<String> {
@@ -609,7 +701,13 @@ async fn chat_dto(
 ) -> Result<ChatDto, AppError> {
     let last_message = storage.last_message(chat.id).await?;
     let native_polls = chat_native_polls(state, user_id, &chat).await?;
-    Ok(ChatDto::new(chat, last_message.as_ref(), native_polls))
+    let pinned_messages = pinned_messages_for(storage, chat.id).await?;
+    Ok(ChatDto::new(
+        chat,
+        last_message.as_ref(),
+        native_polls,
+        pinned_messages,
+    ))
 }
 
 async fn load_chat(storage: &UserStorage, id: Uuid) -> Result<Chat, AppError> {
@@ -3472,6 +3570,9 @@ async fn bootstrap(
     {
         tracing::debug!(code = error.code(), "could not expire stale SMS commands");
     }
+    if let Err(error) = expire_message_pins_for_storage(&state, &storage, user_id).await {
+        tracing::debug!(code = error.code(), "could not expire message pins");
+    }
     if state.db.count_users().await.unwrap_or(0) > 1 {
         if let Err(error) = crate::local::ensure_lobby(&storage).await {
             tracing::debug!(code = error.code(), "could not create the lobby chat");
@@ -3501,8 +3602,9 @@ async fn bootstrap(
             }
         }
         let native_polls = chat_native_polls(&state, user_id, &chat).await?;
+        let pinned_messages = pinned_messages_for(&storage, chat.id).await?;
         chats.push(ChatWithLastMessageDto {
-            chat: ChatDto::new(chat, last_message.as_ref(), native_polls),
+            chat: ChatDto::new(chat, last_message.as_ref(), native_polls, pinned_messages),
             last_message,
         });
     }
@@ -3591,6 +3693,7 @@ async fn sync(
     let _expired_mutes = storage
         .expire_platform_mutes(crate::models::now_ms())
         .await?;
+    expire_message_pins_for_storage(&state, &storage, session.user.id).await?;
 
     let mut next_cursor = cursor_state.clone();
     let after_messages = cursor_state
@@ -3827,6 +3930,9 @@ async fn list_chats(
     {
         tracing::debug!(code = error.code(), "could not expire stale SMS commands");
     }
+    if let Err(error) = expire_message_pins_for_storage(&state, &storage, session.user.id).await {
+        tracing::debug!(code = error.code(), "could not expire message pins");
+    }
     if state.db.count_users().await.unwrap_or(0) > 1 {
         if let Err(error) = crate::local::ensure_lobby(&storage).await {
             tracing::debug!(code = error.code(), "could not create the lobby chat");
@@ -3869,7 +3975,13 @@ async fn list_chats(
     let mut chats = Vec::with_capacity(summaries.len());
     for ChatWithLastMessage { chat, last_message } in summaries {
         let native_polls = chat_native_polls(&state, session.user.id, &chat).await?;
-        chats.push(ChatDto::new(chat, last_message.as_ref(), native_polls));
+        let pinned_messages = pinned_messages_for(&storage, chat.id).await?;
+        chats.push(ChatDto::new(
+            chat,
+            last_message.as_ref(),
+            native_polls,
+            pinned_messages,
+        ));
     }
     Ok(Json(ChatsResponse {
         chats,
@@ -3884,6 +3996,9 @@ async fn get_chat(
     Path(id): Path<Uuid>,
 ) -> Result<Json<ChatDto>, AppError> {
     let storage = state.storage_for(&session.user).await?;
+    if let Err(error) = expire_message_pins_for_storage(&state, &storage, session.user.id).await {
+        tracing::debug!(code = error.code(), "could not expire message pins");
+    }
     let chat = load_chat(&storage, id).await?;
     Ok(Json(
         chat_dto(&state, session.user.id, &storage, chat).await?,
@@ -11264,6 +11379,182 @@ async fn react_message(
     Ok(Json(message))
 }
 
+const PIN_DURATION_DEFAULT_SECONDS: u32 = 604_800;
+const PIN_DURATION_ALLOWED_SECONDS: [u32; 3] = [86_400, 604_800, 2_592_000];
+
+#[derive(Debug, Deserialize, Default)]
+struct PinMessageInput {
+    /// Omit/true pins, false unpins.
+    #[serde(default)]
+    pinned: Option<bool>,
+    #[serde(default)]
+    duration_seconds: Option<i64>,
+}
+
+fn pin_bridge_error(error: crate::bridge::BridgeError) -> AppError {
+    use crate::bridge::BridgeError;
+    let map = |status: u16, code: Option<&str>, message: Option<String>| match status {
+        400 => AppError::bad_request(
+            message.unwrap_or_else(|| "the bridge rejected the pin request".to_owned()),
+        ),
+        401 => AppError::unauthorized("the bridge rejected the request"),
+        403 => {
+            let code = if code == Some("pin_failed") {
+                "pin_failed"
+            } else {
+                "forbidden"
+            };
+            AppError::forbidden_code(
+                code,
+                message.unwrap_or_else(|| "not allowed to pin this message".to_owned()),
+            )
+        }
+        404 => AppError::not_found(message.unwrap_or_else(|| "message not found".to_owned())),
+        409 => AppError::conflict(
+            message.unwrap_or_else(|| "the bridge rejected the pin request".to_owned()),
+        ),
+        410 => AppError::gone(message.unwrap_or_else(|| "the message is gone".to_owned())),
+        422 => AppError::unsupported_capability(
+            message.unwrap_or_else(|| "the bridge cannot pin this message".to_owned()),
+        ),
+        423 => AppError::locked("the bridge session is locked"),
+        429 => AppError::rate_limited("the bridge is rate limiting requests"),
+        _ => AppError::bad_gateway("WhatsApp bridge is unavailable"),
+    };
+    match error {
+        BridgeError::Rejected {
+            status,
+            code,
+            message,
+        } => map(status, code.as_deref(), message),
+        BridgeError::Status { status } => map(status, None, None),
+        BridgeError::Config(_) | BridgeError::Transport(_) => {
+            AppError::bad_gateway("WhatsApp bridge is unavailable")
+        }
+    }
+}
+
+async fn pin_message(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(input): Json<PinMessageInput>,
+) -> Result<Json<Message>, AppError> {
+    let pinned = input.pinned.unwrap_or(true);
+    apply_message_pin(&state, &session.user, id, pinned, input.duration_seconds).await
+}
+
+async fn unpin_message(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Message>, AppError> {
+    apply_message_pin(&state, &session.user, id, false, None).await
+}
+
+async fn apply_message_pin(
+    state: &AppState,
+    user: &crate::models::User,
+    id: Uuid,
+    pinned: bool,
+    duration_seconds: Option<i64>,
+) -> Result<Json<Message>, AppError> {
+    let duration = if pinned {
+        match duration_seconds {
+            None => PIN_DURATION_DEFAULT_SECONDS,
+            Some(value) => u32::try_from(value)
+                .ok()
+                .filter(|value| PIN_DURATION_ALLOWED_SECONDS.contains(value))
+                .ok_or_else(|| {
+                    AppError::bad_request("duration_seconds must be 86400, 604800 or 2592000")
+                })?,
+        }
+    } else {
+        PIN_DURATION_DEFAULT_SECONDS
+    };
+    let storage = state.storage_for(user).await?;
+    let message = load_message(&storage, id).await?;
+    if message.deleted {
+        return Err(AppError::bad_request("deleted messages cannot be pinned"));
+    }
+    if message.kind == MessageKind::System {
+        return Err(AppError::bad_request("system messages cannot be pinned"));
+    }
+    let chat = load_chat(&storage, message.chat_id).await?;
+    let (source, account, capabilities) = chat_capabilities(state, user.id, &chat).await?;
+    if !capabilities.pin {
+        return Err(AppError::unsupported_capability(
+            "this source does not support pinning messages",
+        ));
+    }
+    if pinned {
+        let active = storage
+            .active_pin_count(chat.id, Some(message.id), now_ms())
+            .await?;
+        if active >= 3 {
+            return Err(AppError::conflict_code(
+                "pin_limit",
+                "a chat can have at most 3 pinned messages",
+            ));
+        }
+    }
+    let Some(remote_id) = chat.remote_id.as_deref().filter(|id| !id.trim().is_empty()) else {
+        return Err(AppError::bad_request("chat has no network id"));
+    };
+    let Some(message_remote_id) = storage.get_remote_id(message.id).await? else {
+        return Err(AppError::bad_request("message has not been delivered yet"));
+    };
+    let sender_remote_id = (!message.sender_id.is_empty()).then_some(message.sender_id.as_str());
+    let from_me = message.direction == Direction::Outgoing;
+    let bridge_result = if let Some(account) = account.as_ref() {
+        state
+            .bridge_for(source)
+            .pin_account(
+                account.id,
+                remote_id,
+                &message_remote_id,
+                pinned,
+                duration,
+                sender_remote_id,
+                from_me,
+            )
+            .await
+    } else {
+        state
+            .bridge
+            .pin(
+                user.id,
+                remote_id,
+                &message_remote_id,
+                pinned,
+                duration,
+                sender_remote_id,
+                from_me,
+            )
+            .await
+    };
+    bridge_result.map_err(pin_bridge_error)?;
+
+    let updated = if pinned {
+        let pinned_at = now();
+        let pinned_until = pinned_at + chrono::Duration::seconds(i64::from(duration));
+        storage
+            .set_message_pin(
+                message.id,
+                pinned_at,
+                Some(pinned_until),
+                Some(&user.id.to_string()),
+            )
+            .await?
+    } else {
+        storage.clear_message_pin(message.id).await?
+    };
+    broadcast_message(state, user.id, "message.updated", &updated);
+    let chat = load_chat(&storage, updated.chat_id).await?;
+    broadcast_chat(state, &storage, user.id, chat).await?;
+    Ok(Json(updated))
+}
+
 #[derive(Debug, Deserialize)]
 struct ForwardInput {
     chat_id: Uuid,
@@ -15069,6 +15360,27 @@ struct MessageDeleteEvent {
 }
 
 #[derive(Debug, Deserialize)]
+struct MessagePinEvent {
+    chat_remote_id: String,
+    message_remote_id: String,
+    pinned: bool,
+    /// RFC 3339 string or epoch seconds/milliseconds.
+    #[serde(default)]
+    pinned_at: Option<Value>,
+    #[serde(default)]
+    duration_seconds: Option<i64>,
+    /// RFC 3339 string or epoch seconds/milliseconds.
+    #[serde(default)]
+    expires_at: Option<Value>,
+    #[serde(default)]
+    actor_remote_id: Option<String>,
+    #[serde(default)]
+    actor_name: Option<String>,
+    #[serde(default)]
+    from_me: bool,
+}
+
+#[derive(Debug, Deserialize)]
 struct ReactionEvent {
     chat_remote_id: String,
     message_remote_id: String,
@@ -15824,6 +16136,10 @@ async fn bridge_events(
         "message_delete" => {
             let data = parse_event_data::<MessageDeleteEvent>(envelope.data, "message_delete")?;
             handle_message_delete(&state, &storage, user_id, data, context).await?;
+        }
+        "message_pin" => {
+            let data = parse_event_data::<MessagePinEvent>(envelope.data, "message_pin")?;
+            handle_message_pin(&state, &storage, user_id, data, context).await?;
         }
         "reaction" => {
             let data = parse_event_data::<ReactionEvent>(envelope.data, "reaction")?;
@@ -16651,6 +16967,92 @@ async fn handle_message_delete(
             }
         }),
     );
+    Ok(())
+}
+
+fn parse_pin_datetime(value: &Value) -> Option<DateTime<Utc>> {
+    let from_epoch = |raw: i64| {
+        let ms = if raw.abs() >= 1_000_000_000_000 {
+            raw
+        } else {
+            raw.checked_mul(1000).unwrap_or(raw)
+        };
+        DateTime::from_timestamp_millis(ms).unwrap_or_else(now)
+    };
+    match value {
+        Value::String(text) => DateTime::parse_from_rfc3339(text.trim())
+            .ok()
+            .map(|parsed| parsed.with_timezone(&Utc))
+            .or_else(|| text.trim().parse::<i64>().ok().map(from_epoch)),
+        Value::Number(number) => number.as_i64().map(from_epoch),
+        _ => None,
+    }
+}
+
+async fn handle_message_pin(
+    state: &AppState,
+    storage: &UserStorage,
+    user_id: Uuid,
+    event: MessagePinEvent,
+    context: EventContext,
+) -> Result<(), AppError> {
+    let message = resolve_message_for_event(
+        storage,
+        &event.chat_remote_id,
+        &event.message_remote_id,
+        context,
+    )
+    .await?
+    .ok_or_else(|| {
+        AppError::retry_later(format!(
+            "message not stored yet: {}",
+            event.message_remote_id
+        ))
+    })?;
+
+    let updated = if event.pinned {
+        let pinned_at = event
+            .pinned_at
+            .as_ref()
+            .and_then(parse_pin_datetime)
+            .unwrap_or_else(now);
+        let pinned_until = event
+            .expires_at
+            .as_ref()
+            .and_then(parse_pin_datetime)
+            .or_else(|| {
+                Some(
+                    pinned_at
+                        + chrono::Duration::seconds(
+                            event.duration_seconds.unwrap_or(604_800).max(0),
+                        ),
+                )
+            });
+        let pinned_by = if event.from_me {
+            Some(user_id.to_string())
+        } else {
+            event
+                .actor_remote_id
+                .clone()
+                .filter(|id| !id.trim().is_empty())
+                .or_else(|| {
+                    event
+                        .actor_name
+                        .clone()
+                        .filter(|name| !name.trim().is_empty())
+                })
+        };
+        storage
+            .set_message_pin(message.id, pinned_at, pinned_until, pinned_by.as_deref())
+            .await?
+    } else {
+        storage.clear_message_pin(message.id).await?
+    };
+
+    broadcast_message(state, user_id, "message.updated", &updated);
+    if let Some(chat) = storage.get_chat(updated.chat_id).await? {
+        broadcast_chat(state, storage, user_id, chat).await?;
+    }
     Ok(())
 }
 
@@ -26407,6 +26809,9 @@ mod tests {
             deleted_reason: None,
             revealed_at: None,
             starred: false,
+            pinned_at: None,
+            pinned_until: None,
+            pinned_by: None,
             view_once: true,
             viewed_at: None,
             reply_to: None,
@@ -61202,5 +61607,848 @@ mod tests {
             .expect("chat")
             .expect("row");
         assert_eq!(row.avatar_url.as_deref(), Some(ig_history_url));
+    }
+
+    /* ----------------------------------------------------------------- */
+    /* Message pins                                                      */
+    /* ----------------------------------------------------------------- */
+
+    async fn mock_bridge_capturing_pin(
+        status: StatusCode,
+        code: Option<&str>,
+        message: Option<&str>,
+    ) -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
+        let captured: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(Default::default());
+        let mut app = Router::new();
+        for path in ["/sessions/{user}/messages/pin", "/accounts/{account}/pin"] {
+            let sink = Arc::clone(&captured);
+            let code = code.map(str::to_owned);
+            let message = message.map(str::to_owned);
+            app = app.route(
+                path,
+                post(move |Json(body): Json<Value>| {
+                    let sink = Arc::clone(&sink);
+                    let code = code.clone();
+                    let message = message.clone();
+                    async move {
+                        sink.lock().expect("capture lock").push(body);
+                        if status.is_success() {
+                            Json(json!({"status": "ok"})).into_response()
+                        } else {
+                            (
+                                status,
+                                Json(json!({
+                                    "error": {
+                                        "code": code.unwrap_or_else(|| "error".to_owned()),
+                                        "message": message.unwrap_or_else(|| "failed".to_owned()),
+                                    }
+                                })),
+                            )
+                                .into_response()
+                        }
+                    }
+                }),
+            );
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
+    async fn seed_whatsapp_pin_chat(
+        server: &TestServer,
+        user: &User,
+        account_id: Uuid,
+        remote_id: &str,
+        count: usize,
+    ) -> (Chat, Vec<Message>) {
+        let storage = server.state.storage_for(user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(remote_id.to_owned()),
+                title: "Pin group".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account_id),
+            })
+            .await
+            .expect("chat");
+        let mut messages = Vec::new();
+        for index in 0..count {
+            let message = storage
+                .insert_message(NewMessage {
+                    client_id: None,
+                    id: None,
+                    chat_id: chat.id,
+                    remote_id: Some(format!("wa-pin-msg-{index}")),
+                    sender_id: Some("420111@s.whatsapp.net".to_owned()),
+                    sender_name: Some("Anna".to_owned()),
+                    sender_avatar: None,
+                    direction: Direction::Incoming,
+                    kind: MessageKind::Text,
+                    text: Some(format!("hello group {}", index + 1)),
+                    media_id: None,
+                    timestamp: now(),
+                    view_once: false,
+                    reply_to: None,
+                    status: DeliveryStatus::Delivered,
+                    raw_metadata: None,
+                    poll: None,
+                    thread_id: None,
+                    source: Source::Whatsapp,
+                    account_id: Some(account_id),
+                })
+                .await
+                .expect("message");
+            messages.push(message);
+        }
+        (chat, messages)
+    }
+
+    #[tokio::test]
+    async fn pin_and_unpin_message_updates_state_broadcasts_and_syncs() {
+        let (bridge_url, captured) = mock_bridge_capturing_pin(StatusCode::OK, None, None).await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "pin-happy").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        assert!(account.capabilities.pin);
+        let (chat, messages) =
+            seed_whatsapp_pin_chat(&server, &user, account.id, "120363-pin@g.us", 1).await;
+        let message = &messages[0];
+        let mut ws = server.state.ws.subscribe();
+
+        // Default pin: 7 days.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/pin", message.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let pinned_at = body["pinned_at"].as_str().expect("pinned_at");
+        let pinned_until = body["pinned_until"].as_str().expect("pinned_until");
+        assert_eq!(body["pinned_by"], user.id.to_string(), "{body}");
+        let pinned_at_dt = DateTime::parse_from_rfc3339(pinned_at).expect("pinned_at rfc");
+        let pinned_until_dt = DateTime::parse_from_rfc3339(pinned_until).expect("until rfc");
+        assert_eq!((pinned_until_dt - pinned_at_dt).num_seconds(), 604_800);
+
+        let calls = captured.lock().expect("capture").clone();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0]["remote_id"], "120363-pin@g.us");
+        assert_eq!(calls[0]["message_remote_id"], "wa-pin-msg-0");
+        assert_eq!(calls[0]["pinned"], true);
+        assert_eq!(calls[0]["duration_seconds"], 604_800);
+        assert_eq!(calls[0]["sender_remote_id"], "420111@s.whatsapp.net");
+        assert_eq!(calls[0]["from_me"], false);
+
+        let events = drain_ws_events(&mut ws);
+        assert!(
+            events.iter().any(|(uid, event)| {
+                *uid == user.id
+                    && event["type"] == "message.updated"
+                    && event["data"]["message"]["id"] == message.id.to_string()
+                    && event["data"]["message"]["pinned_at"].as_str() == Some(pinned_at)
+            }),
+            "message.updated broadcast: {events:?}"
+        );
+        assert!(
+            events.iter().any(|(uid, event)| {
+                *uid == user.id
+                    && event["type"] == "chat.updated"
+                    && event["data"]["chat"]["pinned_messages"]
+                        .as_array()
+                        .is_some_and(|pins| {
+                            pins.len() == 1
+                                && pins[0]["id"] == message.id.to_string()
+                                && pins[0]["snippet"] == "hello group 1"
+                                && pins[0]["kind"] == "text"
+                                && pins[0]["pinned_by"] == user.id.to_string()
+                        })
+            }),
+            "chat.updated carries the pin summary: {events:?}"
+        );
+
+        let (status, body) = server
+            .json(get_request(&format!("/api/v1/chats/{}", chat.id), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let pins = body["pinned_messages"].as_array().expect("pinned_messages");
+        assert_eq!(pins.len(), 1, "{body}");
+        assert_eq!(pins[0]["id"], message.id.to_string());
+        assert_eq!(pins[0]["sender_id"], "420111@s.whatsapp.net");
+        assert_eq!(pins[0]["sender_name"], "Anna");
+        assert_eq!(pins[0]["snippet"], "hello group 1");
+
+        // Compact sync carries the pin fields and the chat summary.
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/sync?since=1970-01-01T00:00:00Z&compact=1",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let synced_message = body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|row| row["id"] == message.id.to_string())
+            .expect("synced message");
+        assert_eq!(synced_message["pinned_at"], pinned_at);
+        assert_eq!(synced_message["pinned_until"], pinned_until);
+        assert_eq!(synced_message["pinned_by"], user.id.to_string());
+        let synced_chat = body["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|row| row["id"] == chat.id.to_string())
+            .expect("synced chat");
+        assert_eq!(
+            synced_chat["pinned_messages"].as_array().map(Vec::len),
+            Some(1)
+        );
+
+        // Invalid duration is rejected before touching the bridge.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/pin", message.id),
+                &json!({"pinned": true, "duration_seconds": 12345}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(captured.lock().expect("capture").len(), 1);
+
+        // Explicit 24h refresh is allowed on the already-pinned message.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/pin", message.id),
+                &json!({"pinned": true, "duration_seconds": 86400}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let refreshed_at =
+            DateTime::parse_from_rfc3339(body["pinned_at"].as_str().expect("pinned at"))
+                .expect("rfc");
+        let refreshed_until =
+            DateTime::parse_from_rfc3339(body["pinned_until"].as_str().expect("until"))
+                .expect("rfc");
+        assert_eq!((refreshed_until - refreshed_at).num_seconds(), 86_400);
+        assert_eq!(
+            captured.lock().expect("capture")[1]["duration_seconds"],
+            86_400
+        );
+
+        // Unpin clears all fields, broadcasts, and empties the chat summary.
+        let _ = drain_ws_events(&mut ws);
+        let (status, body) = server
+            .json(json_request(
+                Method::DELETE,
+                &format!("/api/v1/messages/{}/pin", message.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["pinned_at"].is_null(), "{body}");
+        assert!(body["pinned_until"].is_null(), "{body}");
+        assert!(body["pinned_by"].is_null(), "{body}");
+        let calls = captured.lock().expect("capture").clone();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert_eq!(calls[2]["pinned"], false);
+        let events = drain_ws_events(&mut ws);
+        assert!(events.iter().any(|(_, event)| {
+            event["type"] == "message.updated" && event["data"]["message"]["pinned_at"].is_null()
+        }));
+        assert!(events.iter().any(|(_, event)| {
+            event["type"] == "chat.updated"
+                && event["data"]["chat"]["pinned_messages"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+        }));
+        let (status, body) = server
+            .json(get_request(&format!("/api/v1/chats/{}", chat.id), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["pinned_messages"].as_array().map(Vec::len), Some(0));
+
+        // POST with pinned:false is the documented body alias for unpin.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/pin", message.id),
+                &json!({"pinned": false}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["pinned_at"].is_null(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn pin_capability_is_whatsapp_only_and_enforced() {
+        let (bridge_url, captured) = mock_bridge_capturing_pin(StatusCode::OK, None, None).await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "pin-caps").await;
+        let (status, body) = server.json(get_request("/api/v1/sources", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        for source in body.as_array().expect("sources") {
+            let id = source["id"].as_str().expect("id");
+            assert_eq!(
+                source["capabilities"]["pin"],
+                id == "whatsapp",
+                "pin capability for {id}: {source}"
+            );
+        }
+
+        // Non-WhatsApp source (Instagram) is rejected with unsupported_capability.
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-pin-chat".to_owned()),
+                title: "IG".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("ig chat");
+        let message = seed_group_message(
+            &storage,
+            chat.id,
+            "ig-pin-msg",
+            Some("7"),
+            Some("Friend"),
+            Direction::Incoming,
+            Source::Instagram,
+            Some(account.id),
+        )
+        .await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/pin", message.id),
+                &json!({"pinned": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+        assert!(captured.lock().expect("capture").is_empty());
+
+        // A WhatsApp account that explicitly reports pin:false is also gated.
+        let disabled = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Capabilities {
+                pin: false,
+                ..Source::Whatsapp.capabilities()
+            },
+        )
+        .await;
+        let (wa_chat, wa_messages) =
+            seed_whatsapp_pin_chat(&server, &user, disabled.id, "120363-pin-disabled@g.us", 1)
+                .await;
+        let _ = wa_chat;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/pin", wa_messages[0].id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+        assert!(captured.lock().expect("capture").is_empty());
+
+        // Local rooms and SMS advertise pin:false too.
+        assert!(!Capabilities::TEXT_ONLY.pin);
+        assert!(!Capabilities::local_dm().pin);
+        assert!(!Source::Local.capabilities().pin);
+        assert!(!Source::Sms.capabilities().pin);
+        assert!(!Capabilities::instagram_user().pin);
+    }
+
+    #[tokio::test]
+    async fn pin_limit_allows_three_active_pins_and_repinning_the_same_message() {
+        let (bridge_url, captured) = mock_bridge_capturing_pin(StatusCode::OK, None, None).await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "pin-limit").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (_chat, messages) =
+            seed_whatsapp_pin_chat(&server, &user, account.id, "120363-pin-limit@g.us", 4).await;
+        for message in &messages[..3] {
+            let (status, body) = server
+                .json(json_request(
+                    Method::POST,
+                    &format!("/api/v1/messages/{}/pin", message.id),
+                    &json!({"duration_seconds": 86400}),
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/pin", messages[3].id),
+                &json!({"duration_seconds": 86400}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "pin_limit");
+        assert_eq!(captured.lock().expect("capture").len(), 3);
+
+        // Rotating an already pinned message does not count it twice.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/pin", messages[0].id),
+                &json!({"duration_seconds": 2592000}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // Unpinning frees a slot.
+        let (status, body) = server
+            .json(json_request(
+                Method::DELETE,
+                &format!("/api/v1/messages/{}/pin", messages[1].id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/pin", messages[3].id),
+                &json!({"duration_seconds": 86400}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // Chat DTO lists at most 3 active pins, newest first.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}", messages[0].chat_id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["pinned_messages"].as_array().map(Vec::len), Some(3));
+    }
+
+    #[tokio::test]
+    async fn pin_bridge_forbidden_maps_to_403_without_storing_pin() {
+        let (bridge_url, _captured) = mock_bridge_capturing_pin(
+            StatusCode::FORBIDDEN,
+            Some("forbidden"),
+            Some("only group admins can pin"),
+        )
+        .await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "pin-forbidden").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (_chat, messages) =
+            seed_whatsapp_pin_chat(&server, &user, account.id, "120363-pin-forbid@g.us", 1).await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/pin", messages[0].id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "forbidden");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let stored = storage
+            .get_message(messages[0].id)
+            .await
+            .expect("message")
+            .expect("row");
+        assert!(stored.pinned_at.is_none());
+        assert!(stored.pinned_until.is_none());
+    }
+
+    #[tokio::test]
+    async fn message_pin_bridge_event_updates_broadcasts_and_dedupes() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "pin-event").await;
+        let bridge_token = server.state.config.bridge_token.clone();
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (chat, messages) =
+            seed_whatsapp_pin_chat(&server, &user, account.id, "120363-pin-event@g.us", 2).await;
+        let mut ws = server.state.ws.subscribe();
+
+        // Target not stored yet => 425 so the bridge retries.
+        let (status, body) = server
+            .json(account_event_request(
+                "message_pin",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-pin-missing",
+                json!({
+                    "chat_remote_id": "120363-pin-event@g.us",
+                    "message_remote_id": "wa-pin-msg-missing",
+                    "pinned": true,
+                    "pinned_at": "2026-12-20T10:00:00Z",
+                    "duration_seconds": 86400,
+                    "actor_remote_id": "420222@s.whatsapp.net",
+                    "actor_name": "Ben",
+                    "from_me": false,
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::TOO_EARLY, "{body}");
+        assert_eq!(body["error"]["code"], "retry_later");
+
+        let pinned_at_iso =
+            (now() - chrono::Duration::hours(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let pin_event = json!({
+            "chat_remote_id": "120363-pin-event@g.us",
+            "message_remote_id": "wa-pin-msg-0",
+            "pinned": true,
+            "pinned_at": pinned_at_iso,
+            "duration_seconds": 86400,
+            "actor_remote_id": "420222@s.whatsapp.net",
+            "actor_name": "Ben",
+            "from_me": false,
+        });
+        let (status, body) = server
+            .json(account_event_request(
+                "message_pin",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-pin-in-1",
+                pin_event.clone(),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let stored = storage
+            .get_message(messages[0].id)
+            .await
+            .expect("message")
+            .expect("row");
+        let expected_at = DateTime::parse_from_rfc3339(&pinned_at_iso)
+            .expect("rfc")
+            .with_timezone(&Utc);
+        assert_eq!(stored.pinned_at, Some(expected_at));
+        assert_eq!(
+            stored.pinned_until,
+            Some(expected_at + chrono::Duration::seconds(86_400))
+        );
+        assert_eq!(stored.pinned_by.as_deref(), Some("420222@s.whatsapp.net"));
+
+        let events = drain_ws_events(&mut ws);
+        assert!(events.iter().any(|(uid, event)| {
+            *uid == user.id
+                && event["type"] == "message.updated"
+                && event["data"]["message"]["id"] == messages[0].id.to_string()
+                && event["data"]["message"]["pinned_by"] == "420222@s.whatsapp.net"
+        }));
+        assert!(events.iter().any(|(uid, event)| {
+            *uid == user.id
+                && event["type"] == "chat.updated"
+                && event["data"]["chat"]["pinned_messages"]
+                    .as_array()
+                    .is_some_and(|pins| pins.len() == 1)
+        }));
+
+        // Duplicate event_id is acknowledged without re-applying.
+        let (status, body) = server
+            .json(account_event_request(
+                "message_pin",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-pin-in-1",
+                pin_event,
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["duplicate"], true);
+
+        // Explicit expires_at wins; from_me stores the local user id.
+        let expires_at_iso =
+            (now() + chrono::Duration::days(7)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let (status, body) = server
+            .json(account_event_request(
+                "message_pin",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-pin-in-self",
+                json!({
+                    "chat_remote_id": "120363-pin-event@g.us",
+                    "message_remote_id": "wa-pin-msg-1",
+                    "pinned": true,
+                    "pinned_at": pinned_at_iso,
+                    "expires_at": expires_at_iso,
+                    "actor_remote_id": "999@s.whatsapp.net",
+                    "from_me": true,
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let stored = storage
+            .get_message(messages[1].id)
+            .await
+            .expect("message")
+            .expect("row");
+        assert_eq!(
+            stored.pinned_by.as_deref(),
+            Some(user.id.to_string().as_str())
+        );
+        assert_eq!(
+            stored.pinned_until,
+            Some(
+                DateTime::parse_from_rfc3339(&expires_at_iso)
+                    .expect("rfc")
+                    .with_timezone(&Utc)
+            )
+        );
+
+        // Incoming unpin clears the pin and broadcasts the chat summary.
+        let _ = drain_ws_events(&mut ws);
+        let (status, body) = server
+            .json(account_event_request(
+                "message_pin",
+                user.id,
+                account.id,
+                Source::Whatsapp,
+                "evt-pin-out-1",
+                json!({
+                    "chat_remote_id": "120363-pin-event@g.us",
+                    "message_remote_id": "wa-pin-msg-0",
+                    "pinned": false,
+                    "from_me": false,
+                }),
+                &bridge_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let stored = storage
+            .get_message(messages[0].id)
+            .await
+            .expect("message")
+            .expect("row");
+        assert!(stored.pinned_at.is_none());
+        assert!(stored.pinned_until.is_none());
+        assert!(stored.pinned_by.is_none());
+        let events = drain_ws_events(&mut ws);
+        assert!(events.iter().any(|(_, event)| {
+            event["type"] == "message.updated" && event["data"]["message"]["pinned_at"].is_null()
+        }));
+        assert!(events.iter().any(|(_, event)| {
+            event["type"] == "chat.updated"
+                && event["data"]["chat"]["pinned_messages"]
+                    .as_array()
+                    .is_some_and(|pins| {
+                        pins.len() == 1 && pins[0]["id"] == messages[1].id.to_string()
+                    })
+        }));
+
+        // Chat endpoint and sync agree on the remaining active pin.
+        let (status, body) = server
+            .json(get_request(&format!("/api/v1/chats/{}", chat.id), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["pinned_messages"].as_array().map(Vec::len), Some(1));
+    }
+
+    #[tokio::test]
+    async fn expired_pins_clear_from_scheduler_and_sync_with_broadcasts() {
+        let server = TestServer::with_config(|config| {
+            config.scheduler_enabled = false;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "pin-expiry").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (chat, messages) =
+            seed_whatsapp_pin_chat(&server, &user, account.id, "120363-pin-expiry@g.us", 2).await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let expired_at = now() - chrono::Duration::seconds(60);
+        storage
+            .set_message_pin(
+                messages[0].id,
+                expired_at - chrono::Duration::seconds(86_400),
+                Some(expired_at),
+                Some("me"),
+            )
+            .await
+            .expect("set expired pin");
+        // Chat DTO filters expired pins (and chat reads expire them eagerly).
+        let mut ws = server.state.ws.subscribe();
+        let (status, body) = server
+            .json(get_request(&format!("/api/v1/chats/{}", chat.id), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["pinned_messages"].as_array().map(Vec::len), Some(0));
+        let cleared = storage
+            .get_message(messages[0].id)
+            .await
+            .expect("message")
+            .expect("row");
+        assert!(cleared.pinned_at.is_none());
+        let _ = drain_ws_events(&mut ws);
+
+        // Scheduler tick clears an expired pin and broadcasts both events.
+        storage
+            .set_message_pin(
+                messages[0].id,
+                expired_at - chrono::Duration::seconds(86_400),
+                Some(expired_at),
+                Some("me"),
+            )
+            .await
+            .expect("set expired pin again");
+        crate::scheduler::tick(&server.state)
+            .await
+            .expect("scheduler tick");
+        let stored = storage
+            .get_message(messages[0].id)
+            .await
+            .expect("message")
+            .expect("row");
+        assert!(stored.pinned_at.is_none());
+        assert!(stored.pinned_until.is_none());
+        assert!(stored.pinned_by.is_none());
+        let events = drain_ws_events(&mut ws);
+        assert!(events.iter().any(|(uid, event)| {
+            *uid == user.id
+                && event["type"] == "message.updated"
+                && event["data"]["message"]["id"] == messages[0].id.to_string()
+                && event["data"]["message"]["pinned_at"].is_null()
+        }));
+        assert!(events
+            .iter()
+            .any(|(uid, event)| { *uid == user.id && event["type"] == "chat.updated" }));
+
+        // A pin that expires between syncs is cleared by sync itself.
+        storage
+            .set_message_pin(
+                messages[1].id,
+                expired_at - chrono::Duration::seconds(86_400),
+                Some(expired_at),
+                Some("me"),
+            )
+            .await
+            .expect("set expired pin 2");
+        let _ = drain_ws_events(&mut ws);
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/sync?since=1970-01-01T00:00:00Z&compact=1",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let synced = body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|row| row["id"] == messages[1].id.to_string())
+            .expect("synced message");
+        assert!(synced["pinned_at"].is_null(), "{synced}");
+        assert!(synced["pinned_until"].is_null(), "{synced}");
+        let synced_chat = body["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|row| row["id"] == chat.id.to_string())
+            .expect("synced chat");
+        assert_eq!(
+            synced_chat["pinned_messages"].as_array().map(Vec::len),
+            Some(0)
+        );
+        let events = drain_ws_events(&mut ws);
+        assert!(events.iter().any(|(_, event)| {
+            event["type"] == "message.updated"
+                && event["data"]["message"]["id"] == messages[1].id.to_string()
+        }));
+        assert!(events
+            .iter()
+            .any(|(_, event)| event["type"] == "chat.updated"));
+        let stored = storage
+            .get_message(messages[1].id)
+            .await
+            .expect("message")
+            .expect("row");
+        assert!(stored.pinned_at.is_none());
     }
 }

@@ -650,6 +650,70 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /api/v1/messages/{id}/pin:
+    post:
+      tags: [chats]
+      operationId: pinMessage
+      summary: Pin or unpin a message in its chat
+      description: |
+        Pins a message for 24h, 7d (default) or 30d, or clears the pin when
+        `pinned` is false. At most 3 active pins are allowed per chat
+        (`error.code = pin_limit`); the bridge must accept the change before
+        local state is stored. Only sources advertising `capabilities.pin`
+        support this (`error.code = unsupported_capability`).
+      parameters:
+        - $ref: "#/components/parameters/MessageId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PinMessageInput"
+      responses:
+        "200":
+          description: Updated message
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "423":
+          $ref: "#/components/responses/Locked"
+    delete:
+      tags: [chats]
+      operationId: unpinMessage
+      summary: Remove a message pin
+      parameters:
+        - $ref: "#/components/parameters/MessageId"
+      responses:
+        "200":
+          description: Updated message
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Message"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "423":
+          $ref: "#/components/responses/Locked"
+
   /api/v1/messages/{id}/react:
     post:
       tags: [chats]
@@ -4245,6 +4309,12 @@ components:
             `POST /chats/direct/from-message`. Only WhatsApp advertises this;
             other sources and local rooms report false and clients hide the
             action.
+        pin:
+          type: boolean
+          description: |
+            Pin a message to the top of the chat with a timed expiry
+            (`POST /messages/{id}/pin`). Only WhatsApp advertises this; other
+            sources and local rooms report false and clients hide the action.
 
     CredentialField:
       type: object
@@ -4977,6 +5047,36 @@ components:
             Short preview of the newest message. Deleted messages render as
             `Message deleted`; media without a caption renders as `Photo`,
             `Video`, `Audio`, `Document`, or `Sticker`.
+        pinned_messages:
+          type: array
+          description: Active pinned messages in this chat, newest first (max 3).
+          items:
+            $ref: "#/components/schemas/PinnedMessageSummary"
+
+    PinnedMessageSummary:
+      type: object
+      required: [id, snippet, kind, pinned_at, pinned_until]
+      properties:
+        id:
+          type: string
+          format: uuid
+        sender_id:
+          type: [string, "null"]
+        sender_name:
+          type: [string, "null"]
+        snippet:
+          type: [string, "null"]
+          description: Text/caption truncated to ~120 characters, or a media kind label.
+        kind:
+          $ref: "#/components/schemas/MessageKind"
+        pinned_at:
+          type: string
+          format: date-time
+        pinned_until:
+          type: [string, "null"]
+          format: date-time
+        pinned_by:
+          type: [string, "null"]
 
     ChatsResponse:
       type: object
@@ -5650,6 +5750,17 @@ components:
           type: boolean
           default: false
           description: Local saved flag; set via `/messages/{id}/star`.
+        pinned_at:
+          type: [string, "null"]
+          format: date-time
+          description: When this message was pinned, or null when not pinned.
+        pinned_until:
+          type: [string, "null"]
+          format: date-time
+          description: When the pin expires, or null when not pinned.
+        pinned_by:
+          type: [string, "null"]
+          description: Local user id or network actor id that pinned the message.
         poll:
           oneOf:
             - $ref: "#/components/schemas/Poll"
@@ -5691,6 +5802,20 @@ components:
         name:
           type: string
           description: Display name the server knew when the message arrived.
+
+    PinMessageInput:
+      type: object
+      description: Request body for POST /messages/{id}/pin.
+      properties:
+        pinned:
+          type: boolean
+          default: true
+          description: True/missing pins the message; false unpins it.
+        duration_seconds:
+          type: integer
+          enum: [86400, 604800, 2592000]
+          default: 604800
+          description: Pin lifetime (24h, 7d or 30d). Ignored when unpinning.
 
     StarRequest:
       type: object

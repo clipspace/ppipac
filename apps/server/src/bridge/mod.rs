@@ -459,6 +459,17 @@ struct ReactRequest<'a> {
 }
 
 #[derive(Debug, Serialize)]
+struct PinRequest<'a> {
+    remote_id: &'a str,
+    message_remote_id: &'a str,
+    pinned: bool,
+    duration_seconds: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender_remote_id: Option<&'a str>,
+    from_me: bool,
+}
+
+#[derive(Debug, Serialize)]
 struct VoteRequest<'a> {
     remote_id: &'a str,
     message_remote_id: &'a str,
@@ -1351,6 +1362,58 @@ impl BridgeClient {
                 message_remote_id,
                 emoji,
                 remove,
+            },
+        )
+        .await
+    }
+
+    /// Legacy WhatsApp session pin (chats without a bridge account).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn pin(
+        &self,
+        user_id: Uuid,
+        remote_id: &str,
+        message_remote_id: &str,
+        pinned: bool,
+        duration_seconds: u32,
+        sender_remote_id: Option<&str>,
+        from_me: bool,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.session_path(user_id, "messages/pin"),
+            &PinRequest {
+                remote_id,
+                message_remote_id,
+                pinned,
+                duration_seconds,
+                sender_remote_id,
+                from_me,
+            },
+        )
+        .await
+    }
+
+    /// Account-scoped pin, parallel to `react_account`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn pin_account(
+        &self,
+        account_id: Uuid,
+        remote_id: &str,
+        message_remote_id: &str,
+        pinned: bool,
+        duration_seconds: u32,
+        sender_remote_id: Option<&str>,
+        from_me: bool,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.account_path(account_id, "pin"),
+            &PinRequest {
+                remote_id,
+                message_remote_id,
+                pinned,
+                duration_seconds,
+                sender_remote_id,
+                from_me,
             },
         )
         .await
@@ -2612,5 +2675,72 @@ mod tests {
             account_rate,
             BridgeError::Rejected { status: 429, .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn pin_calls_use_legacy_and_account_routes_with_the_documented_payload() {
+        let captured: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Default::default());
+        let mut app = Router::new();
+        for path in ["/sessions/{user}/messages/pin", "/accounts/{account}/pin"] {
+            let sink = Arc::clone(&captured);
+            app = app.route(
+                path,
+                post(move |Json(body): Json<Value>| {
+                    let sink = Arc::clone(&sink);
+                    async move {
+                        sink.lock().expect("capture").push((path.to_owned(), body));
+                        StatusCode::OK
+                    }
+                }),
+            );
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = BridgeClient::new(&format!("http://{addr}"), "token").expect("client");
+        let user_id = Uuid::new_v4();
+        let account_id = Uuid::new_v4();
+        client
+            .pin(
+                user_id,
+                "120363@g.us",
+                "msg-1",
+                true,
+                604_800,
+                Some("420@s.whatsapp.net"),
+                false,
+            )
+            .await
+            .expect("legacy pin");
+        client
+            .pin_account(
+                account_id,
+                "120363@g.us",
+                "msg-1",
+                false,
+                86_400,
+                None,
+                true,
+            )
+            .await
+            .expect("account pin");
+        let calls = captured.lock().expect("capture").clone();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].0.contains("/sessions/"));
+        assert_eq!(calls[0].1["remote_id"], "120363@g.us");
+        assert_eq!(calls[0].1["message_remote_id"], "msg-1");
+        assert_eq!(calls[0].1["pinned"], true);
+        assert_eq!(calls[0].1["duration_seconds"], 604_800);
+        assert_eq!(calls[0].1["sender_remote_id"], "420@s.whatsapp.net");
+        assert_eq!(calls[0].1["from_me"], false);
+        assert!(calls[1].0.contains("/accounts/"));
+        assert_eq!(calls[1].1["pinned"], false);
+        assert_eq!(calls[1].1["duration_seconds"], 86_400);
+        assert!(calls[1].1.get("sender_remote_id").is_none());
+        assert_eq!(calls[1].1["from_me"], true);
     }
 }

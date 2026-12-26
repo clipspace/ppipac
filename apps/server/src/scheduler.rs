@@ -11,6 +11,7 @@
 //! transport timeout can still duplicate remotely. The remote id is reused
 //! when it is already known.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use serde_json::json;
@@ -185,6 +186,25 @@ async fn expire_unacked(state: &AppState, now: i64) -> Result<(), AppError> {
                     code = error.code(),
                     "could not broadcast an expired platform mute"
                 );
+            }
+        }
+        // Pinned messages whose timer lapsed are cleared server-side so every
+        // client drops the banner even without a bridge event.
+        let mut expired_pin_chats = HashSet::new();
+        for message in storage.expire_message_pins(now).await? {
+            crate::api::broadcast_message_event(state, user.id, "message.updated", &message);
+            expired_pin_chats.insert(message.chat_id);
+        }
+        for chat_id in expired_pin_chats {
+            if let Some(chat) = storage.get_chat(chat_id).await? {
+                if let Err(error) =
+                    crate::api::broadcast_chat_update(state, &storage, user.id, chat).await
+                {
+                    tracing::debug!(
+                        code = error.code(),
+                        "could not broadcast an expired message pin"
+                    );
+                }
             }
         }
     }

@@ -463,6 +463,11 @@ export interface Capabilities {
    * cannot address that peer as a direct chat, so clients must hide the action.
    */
   private_reply: boolean;
+  /**
+   * Pin a message to the top of the chat with a timed expiry. Only WhatsApp
+   * advertises this end to end; other sources and local rooms report false.
+   */
+  pin: boolean;
 }
 
 /** One field in a source's credential form; values are never returned. */
@@ -516,6 +521,7 @@ const NO_CAPABILITIES: Capabilities = {
   stickers: false,
   mentions: false,
   private_reply: false,
+  pin: false,
 };
 
 const FULL_CAPABILITIES: Capabilities = {
@@ -537,6 +543,7 @@ const FULL_CAPABILITIES: Capabilities = {
   stickers: true,
   mentions: true,
   private_reply: true,
+  pin: true,
 };
 
 function sourceCapabilities(
@@ -603,6 +610,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
       read_receipts: false,
       presence: false,
       private_reply: false,
+      pin: false,
     }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#telegram",
@@ -610,7 +618,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
   discord: {
     id: "discord",
     label: "Discord",
-    capabilities: sourceCapabilities({ private_reply: false }),
+    capabilities: sourceCapabilities({ private_reply: false, pin: false }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#discord",
   },
@@ -622,6 +630,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
       typing: false,
       stickers: false,
       private_reply: false,
+      pin: false,
     }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#slack",
@@ -629,7 +638,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
   matrix: {
     id: "matrix",
     label: "Matrix",
-    capabilities: sourceCapabilities({ private_reply: false }),
+    capabilities: sourceCapabilities({ private_reply: false, pin: false }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#matrix",
   },
@@ -643,6 +652,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
       presence: false,
       stickers: false,
       private_reply: false,
+      pin: false,
     }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#instagram",
@@ -657,6 +667,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
       presence: false,
       stickers: false,
       private_reply: false,
+      pin: false,
     }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#facebook",
@@ -680,6 +691,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
       stickers: false,
       mentions: false,
       private_reply: false,
+      pin: false,
     }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#snapchat",
@@ -771,6 +783,19 @@ export interface ChatPatch {
   draft?: string | null;
 }
 
+/** One active pinned message summarized on the chat DTO (newest first, max 3). */
+export interface PinnedMessageSummary {
+  id: string;
+  sender_id?: string | null;
+  sender_name?: string | null;
+  /** Text/caption truncated to ~120 characters, or a media kind label. */
+  snippet: string | null;
+  kind: MessageKind;
+  pinned_at: string;
+  pinned_until: string | null;
+  pinned_by?: string | null;
+}
+
 /** Response of PATCH /chats/{id}: the updated chat plus propagation result. */
 export interface PatchChatResponse extends Chat {
   mute_result: MuteResult | null;
@@ -836,6 +861,8 @@ export interface Chat {
    * `Audio`, `Document`, or `Sticker`.
    */
   last_message_preview: string | null;
+  /** Active pinned messages in this chat, newest first (at most 3). */
+  pinned_messages?: PinnedMessageSummary[];
 }
 
 /** Result of leaving a group chat; the chat is tombstoned locally. */
@@ -1366,6 +1393,12 @@ export interface Message {
   /** Set when the owner explicitly reveals deleted or view-once content. */
   revealed_at?: string | null;
   starred?: boolean;
+  /** RFC 3339 time this message was pinned, or null when not pinned. */
+  pinned_at?: string | null;
+  /** RFC 3339 instant the pin expires; null when unpinned. */
+  pinned_until?: string | null;
+  /** Local user id or network actor id that pinned the message. */
+  pinned_by?: string | null;
   /** Poll state when `kind == "poll"`. */
   poll?: Poll | null;
   /** Network thread id (Discord/Slack/Matrix). */
