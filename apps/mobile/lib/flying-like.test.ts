@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   appendFlyingLike,
+  clampFlyingLikePath,
+  clampFlyingLikePoint,
   DEFAULT_FLYING_LIKE_PATH,
   defaultFlyingLikeTarget,
   FLYING_LIKE_APPEAR_MS,
@@ -12,9 +14,11 @@ import {
   FLYING_LIKE_MS,
   FLYING_LIKE_SIZE,
   FLYING_LIKE_TIMELINE,
+  FLYING_LIKE_VISUAL_RADIUS,
   fireFlyingLike,
   flyingLikeControlPoint,
   flyingLikeFrame,
+  flyingLikeVisualRadius,
   forgetReactionChipRect,
   forgetReactionChipRects,
   normalizeFlyingLikeDuration,
@@ -211,6 +215,110 @@ describe("flying like timeline", () => {
       x: 10,
       y: 60,
     });
+  });
+});
+
+describe("flying like edge clamping", () => {
+  const bounds = { width: 390, height: 844 };
+  const radius = FLYING_LIKE_VISUAL_RADIUS;
+
+  it("derives the peak visual radius from glyph size and peak scale", () => {
+    expect(radius).toBeCloseTo((FLYING_LIKE_SIZE * 1.18) / 2, 6);
+    expect(radius).toBeCloseTo(56.64, 4);
+    expect(flyingLikeVisualRadius(48)).toBeCloseTo(radius / 2, 6);
+  });
+
+  it("clamps origins at screen edges inset by the peak radius", () => {
+    expect(clampFlyingLikePoint({ x: 0, y: 0 }, bounds)).toEqual({
+      x: radius,
+      y: radius,
+    });
+    expect(clampFlyingLikePoint({ x: 12, y: 10 }, bounds)).toEqual({
+      x: radius,
+      y: radius,
+    });
+    expect(
+      clampFlyingLikePoint({ x: bounds.width, y: bounds.height }, bounds),
+    ).toEqual({
+      x: bounds.width - radius,
+      y: bounds.height - radius,
+    });
+    // Picker anchor at the bubble's bottom corner near the right screen edge.
+    const corner = clampFlyingLikePoint(
+      { x: bounds.width - 12, y: bounds.height - 8 },
+      bounds,
+    );
+    expect(corner.x).toBeCloseTo(bounds.width - radius, 6);
+    expect(corner.y).toBeCloseTo(bounds.height - radius, 6);
+  });
+
+  it("centres on an axis narrower than the glyph instead of inverting bounds", () => {
+    const tiny = { width: 50, height: 50 };
+    const clamped = clampFlyingLikePoint({ x: 0, y: 50 }, tiny);
+    expect(clamped).toEqual({ x: 25, y: 25 });
+    const path = clampFlyingLikePath(
+      { from: { x: 0, y: 0 }, to: { x: 50, y: 50 } },
+      tiny,
+    );
+    expect(path.from).toEqual({ x: 25, y: 25 });
+    expect(path.to).toEqual({ x: 25, y: 25 });
+    expect(Number.isFinite(path.control!.x)).toBe(true);
+    expect(Number.isFinite(path.control!.y)).toBe(true);
+  });
+
+  it("clamps the target to the nearest visible point near a reaction chip", () => {
+    const clamped = clampFlyingLikePath(
+      {
+        from: { x: bounds.width - 12, y: 600 },
+        to: { x: bounds.width - 20, y: bounds.height - 10 },
+      },
+      bounds,
+    );
+    expect(clamped.from.x).toBeCloseTo(bounds.width - radius, 6);
+    expect(clamped.to.x).toBeCloseTo(bounds.width - radius, 6);
+    expect(clamped.to.y).toBeCloseTo(bounds.height - radius, 6);
+    expect(clamped.to.x).toBeLessThanOrEqual(bounds.width - radius + 1e-6);
+    expect(clamped.to.y).toBeLessThanOrEqual(bounds.height - radius + 1e-6);
+  });
+
+  it("keeps every frame of edge flights inside the bounds", () => {
+    const paths: FlyingLikePath[] = [
+      // Horizontal flight just under the top edge (arc would bow off-screen).
+      {
+        from: { x: 12, y: radius },
+        to: { x: bounds.width - 12, y: radius },
+      },
+      // Picker bubble corner to a chip near the bottom-right edge.
+      {
+        from: { x: bounds.width - 12, y: bounds.height - 20 },
+        to: { x: bounds.width - 54, y: bounds.height - 80 },
+      },
+      // Vertical flight starting at the top edge.
+      {
+        from: { x: bounds.width / 2, y: 0 },
+        to: { x: bounds.width / 2, y: bounds.height / 2 },
+      },
+    ];
+    for (const raw of paths) {
+      const clamped = clampFlyingLikePath(raw, bounds, radius);
+      // The explicit clamped control point must stay inside the inset rect.
+      expect(clamped.control!.x).toBeGreaterThanOrEqual(radius - 1e-6);
+      expect(clamped.control!.x).toBeLessThanOrEqual(bounds.width - radius + 1e-6);
+      expect(clamped.control!.y).toBeGreaterThanOrEqual(radius - 1e-6);
+      expect(clamped.control!.y).toBeLessThanOrEqual(bounds.height - radius + 1e-6);
+      for (let t = 0; t <= FLYING_LIKE_MS; t += 2) {
+        const frame = sampleFlyingLike(t, clamped);
+        const visualRadius = (FLYING_LIKE_SIZE * frame.scale) / 2;
+        expect(frame.x - visualRadius).toBeGreaterThanOrEqual(-1e-6);
+        expect(frame.x + visualRadius).toBeLessThanOrEqual(bounds.width + 1e-6);
+        expect(frame.y - visualRadius).toBeGreaterThanOrEqual(-1e-6);
+        expect(frame.y + visualRadius).toBeLessThanOrEqual(bounds.height + 1e-6);
+      }
+      // Arrival still lands exactly on the clamped target.
+      const landed = sampleFlyingLike(FLYING_LIKE_ARRIVE_MS, clamped);
+      expect(landed.x).toBeCloseTo(clamped.to.x, 5);
+      expect(landed.y).toBeCloseTo(clamped.to.y, 5);
+    }
   });
 });
 

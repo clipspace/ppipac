@@ -14,6 +14,7 @@ import {
   Linking,
   Pressable,
   StyleSheet,
+  Text,
   View,
   useWindowDimensions,
   type GestureResponderEvent,
@@ -67,6 +68,15 @@ import {
   REACTION_CHIP_OVERLAP,
   shouldPulseOwnHeart,
 } from "@/lib/reaction-feedback";
+import {
+  REACTION_BAND_MARGIN_BOTTOM,
+  REACTION_BAND_PADDING_BOTTOM,
+  REACTION_CHIP_EMOJI_FONT_SIZE,
+  REACTION_CHIP_EMOJI_LINE_HEIGHT,
+  REACTION_CHIP_MIN_HEIGHT,
+  REACTION_CHIP_PADDING_VERTICAL,
+  REACTION_CHIP_POP_PEAK,
+} from "@/lib/reaction-chip";
 import {
   anchorFromRect,
   forgetReactionBubbleRect,
@@ -240,7 +250,6 @@ const BUBBLE_PULSE_OUT_MS = 90;
 const BUBBLE_PULSE_SPRING = { damping: 18, stiffness: 320, mass: 0.6 };
 /** New chip pop: 0.85 out to an 1.08 peak, then spring back to 1. */
 const CHIP_POP_SCALE = 0.85;
-const CHIP_POP_PEAK = 1.08;
 const CHIP_POP_OUT_MS = 90;
 const CHIP_POP_SPRING = { damping: 14, stiffness: 320, mass: 0.6 };
 /** A removed chip shrinks and fades out instead of vanishing in one frame. */
@@ -802,7 +811,7 @@ function ReactionChip({
       return;
     }
     scale.value = withSequence(
-      withTiming(CHIP_POP_PEAK, {
+      withTiming(REACTION_CHIP_POP_PEAK, {
         duration: CHIP_POP_OUT_MS,
         easing: Easing.out(Easing.cubic),
       }),
@@ -842,7 +851,7 @@ function ReactionChip({
       }
       cancelAnimation(scale);
       scale.value = withSequence(
-        withTiming(CHIP_POP_PEAK, {
+        withTiming(REACTION_CHIP_POP_PEAK, {
           duration: CHIP_POP_OUT_MS,
           easing: Easing.out(Easing.cubic),
         }),
@@ -912,7 +921,9 @@ function ReactionChip({
           pressed && (interactive || canOpenPeople) ? { opacity: 0.7 } : null,
         ]}
       >
-        <AppText style={styles.reactionEmoji}>{glyph}</AppText>
+        <Text allowFontScaling={false} style={styles.reactionEmoji}>
+          {glyph}
+        </Text>
         <AppText variant="micro" color={bubbleTokens.chipText}>
           {count}
         </AppText>
@@ -2955,7 +2966,11 @@ const styles = StyleSheet.create({
   replyQuotePressed: { opacity: 0.6 },
   replyAuthor: { fontFamily: fonts.uiSemibold },
   deleted: { gap: 6, paddingVertical: 2 },
-  reactionBand: { overflow: "visible", paddingBottom: 2, marginBottom: -2 },
+  reactionBand: {
+    overflow: "visible",
+    paddingBottom: REACTION_BAND_PADDING_BOTTOM,
+    marginBottom: REACTION_BAND_MARGIN_BOTTOM,
+  },
   // The chip hangs below the bubble, over its bottom edge like WhatsApp, so it
   // lands in the same place for incoming and outgoing rows (the column already
   // aligns its children to the bubble's leading edge). The overlap is a fixed
@@ -2970,8 +2985,8 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 3,
-    minHeight: 24,
-    paddingVertical: 2,
+    minHeight: REACTION_CHIP_MIN_HEIGHT,
+    paddingVertical: REACTION_CHIP_PADDING_VERTICAL,
     paddingHorizontal: 7,
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
@@ -2984,9 +2999,11 @@ const styles = StyleSheet.create({
     borderColor: colors.accent,
   },
   reactionEmoji: {
-    fontSize: 12,
-    lineHeight: 16,
+    fontSize: REACTION_CHIP_EMOJI_FONT_SIZE,
+    lineHeight: REACTION_CHIP_EMOJI_LINE_HEIGHT,
     includeFontPadding: false,
+    textAlign: "center",
+    textAlignVertical: "center",
   },
   threadLink: { alignSelf: "flex-start", marginTop: 2 },
   systemRow: {

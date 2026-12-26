@@ -38,6 +38,16 @@ export interface FlyingLikePath {
   to: FlyingLikePoint;
   /** Perpendicular / upward bow in dp. Defaults to 38. */
   arcHeight?: number;
+  /**
+   * Optional explicit Bezier control point (e.g. after clamping to screen
+   * bounds). When omitted it is derived from `from`, `to` and `arcHeight`.
+   */
+  control?: FlyingLikePoint;
+}
+
+export interface FlyingLikeBounds {
+  width: number;
+  height: number;
 }
 
 export type FlyingLikePhase = "appear" | "hold" | "fly" | "landed";
@@ -101,6 +111,20 @@ export const FLYING_LIKE_MIN_DISTANCE = 16;
 /** When `to` is omitted, the heart floats up by this much. */
 export const FLYING_LIKE_DEFAULT_RISE = 140;
 
+/**
+ * Largest visual radius of the flying glyph in dp: half the glyph box scaled
+ * by the appear overshoot (96 * 1.18 / 2 = 56.64 dp). The overlay keeps the
+ * glyph centre at least this far from every edge so the pop is never clipped.
+ */
+export function flyingLikeVisualRadius(
+  size: number = FLYING_LIKE_SIZE,
+): number {
+  const base = Number.isFinite(size) && size > 0 ? size : FLYING_LIKE_SIZE;
+  return (base * FLYING_LIKE_TIMELINE.scale.peak) / 2;
+}
+
+export const FLYING_LIKE_VISUAL_RADIUS = flyingLikeVisualRadius();
+
 export const DEFAULT_FLYING_LIKE_PATH: FlyingLikePath = {
   from: { x: 0, y: 0 },
   to: { x: 100, y: 0 },
@@ -143,6 +167,61 @@ export function defaultFlyingLikeTarget(
   from: FlyingLikePoint,
 ): FlyingLikePoint {
   return { x: from.x, y: from.y - FLYING_LIKE_DEFAULT_RISE };
+}
+
+function clampFlyingLikeAxis(
+  value: number,
+  extent: number,
+  radius: number,
+): number {
+  if (!Number.isFinite(extent) || extent <= 0) return value;
+  // The glyph is wider than the bounds on this axis: centre it gracefully
+  // instead of producing an inverted clamp range.
+  if (extent <= radius * 2) return extent / 2;
+  if (!Number.isFinite(value)) return extent / 2;
+  return Math.min(extent - radius, Math.max(radius, value));
+}
+
+/**
+ * Clamp a glyph centre so the full peak-size glyph stays inside `bounds`
+ * (0..width, 0..height). Each axis keeps a margin of `radius` (defaults to
+ * the peak visual radius); an axis narrower than the glyph centres instead.
+ */
+export function clampFlyingLikePoint(
+  point: FlyingLikePoint,
+  bounds: FlyingLikeBounds,
+  radius: number = FLYING_LIKE_VISUAL_RADIUS,
+): FlyingLikePoint {
+  const safeRadius = Number.isFinite(radius) && radius > 0 ? radius : 0;
+  return {
+    x: clampFlyingLikeAxis(point.x, bounds?.width ?? 0, safeRadius),
+    y: clampFlyingLikeAxis(point.y, bounds?.height ?? 0, safeRadius),
+  };
+}
+
+/**
+ * Clamp both ends of a flight and its arc control point into `bounds` inset
+ * by the peak glyph radius. A quadratic Bezier lies in the convex hull of its
+ * three control points, so with all three inside the inset rectangle every
+ * frame of the flight (whose scale never exceeds the peak) stays unclipped.
+ */
+export function clampFlyingLikePath(
+  path: FlyingLikePath,
+  bounds: FlyingLikeBounds,
+  radius: number = FLYING_LIKE_VISUAL_RADIUS,
+): FlyingLikePath {
+  const from = clampFlyingLikePoint(path.from, bounds, radius);
+  const to = clampFlyingLikePoint(path.to, bounds, radius);
+  const control = clampFlyingLikePoint(
+    flyingLikeControlPoint(
+      from,
+      to,
+      path.arcHeight ?? FLYING_LIKE_ARC_HEIGHT,
+    ),
+    bounds,
+    radius,
+  );
+  return { ...path, from, to, control };
 }
 
 export function normalizeFlyingLikeDuration(durationMs?: number): number {
@@ -248,11 +327,14 @@ export function sampleFlyingLike(
       : 0;
 
   const { from, to } = path;
-  const control = flyingLikeControlPoint(
-    from,
-    to,
-    path.arcHeight ?? FLYING_LIKE_ARC_HEIGHT,
-  );
+  const control =
+    path.control && isValidFlyingLikePoint(path.control)
+      ? path.control
+      : flyingLikeControlPoint(
+          from,
+          to,
+          path.arcHeight ?? FLYING_LIKE_ARC_HEIGHT,
+        );
 
   if (elapsed < appearMs) {
     const peakAt = appearMs * FLYING_LIKE_TIMELINE.peakAt;

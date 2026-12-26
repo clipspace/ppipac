@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { StyleSheet, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 
 import { useI18n } from "@/lib/i18n";
 import { reactionEmojiKey } from "@/lib/reaction-emoji";
@@ -99,9 +99,9 @@ export function ReactionsSheet({
               count: group.count,
             })}
           >
-            <AppText variant="title" style={styles.groupEmoji}>
+            <Text allowFontScaling={false} style={styles.groupEmoji}>
               {group.emoji}
-            </AppText>
+            </Text>
             <AppText variant="micro" color={colors.mutedStrong}>
               {group.count}
             </AppText>
@@ -160,7 +160,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.highlight,
   },
   groupEmoji: {
+    fontSize: 21,
     lineHeight: 30,
+    includeFontPadding: false,
+    textAlignVertical: "center",
   },
   row: {
     flexDirection: "row",

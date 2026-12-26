@@ -16,6 +16,7 @@ import Animated, {
 } from "react-native-reanimated";
 import {
   appendFlyingLike,
+  clampFlyingLikePath,
   defaultFlyingLikeTarget,
   FLYING_LIKE_APPEAR_MS,
   FLYING_LIKE_ARRIVE_MS,
@@ -24,6 +25,8 @@ import {
   FLYING_LIKE_SIZE,
   FLYING_LIKE_TAIL_MS,
   FLYING_LIKE_TIMELINE,
+  flyingLikeControlPoint,
+  flyingLikeVisualRadius,
   isValidFlyingLikePoint,
   normalizeFlyingLikeDuration,
   subscribeFlyingLikes,
@@ -83,68 +86,12 @@ function wQuadraticBezier(
   return inverse * inverse * from + 2 * inverse * t * control + t * t * to;
 }
 
-function wControlX(
-  fromX: number,
-  fromY: number,
-  toX: number,
-  toY: number,
-): number {
-  "worklet";
-  const dx = toX - fromX;
-  const dy = toY - fromY;
-  const length = Math.hypot(dx, dy);
-  const height = FLYING_LIKE_TIMELINE.arcHeight;
-  const midX = (fromX + toX) / 2;
-  if (length < 1e-6) return midX;
-  let nx = -dy / length;
-  let ny = dx / length;
-  if (ny > 0) {
-    nx = -nx;
-    ny = -ny;
-  }
-  if (ny > -0.25) {
-    nx = nx * 0.3;
-    ny = ny * 0.3 - 0.7;
-    const norm = Math.hypot(nx, ny) || 1;
-    // Only the x component is needed here; the norm uses both.
-    nx /= norm;
-  }
-  return midX + nx * height;
-}
-
-function wControlY(
-  fromX: number,
-  fromY: number,
-  toX: number,
-  toY: number,
-): number {
-  "worklet";
-  const dx = toX - fromX;
-  const dy = toY - fromY;
-  const length = Math.hypot(dx, dy);
-  const height = FLYING_LIKE_TIMELINE.arcHeight;
-  const midY = (fromY + toY) / 2;
-  if (length < 1e-6) return midY - height;
-  let nx = -dy / length;
-  let ny = dx / length;
-  if (ny > 0) {
-    nx = -nx;
-    ny = -ny;
-  }
-  if (ny > -0.25) {
-    nx = nx * 0.3;
-    ny = ny * 0.3 - 0.7;
-    const norm = Math.hypot(nx, ny) || 1;
-    ny /= norm;
-  }
-  return midY + ny * height;
-}
-
 interface LiveFlight {
   id: number;
   emoji: string;
   from: FlyingLikePoint;
   to: FlyingLikePoint;
+  control: FlyingLikePoint;
   durationMs: number;
   onArrive?: () => void;
 }
@@ -155,6 +102,7 @@ interface FlightGlyphProps {
   emoji: string;
   from: FlyingLikePoint;
   to: FlyingLikePoint;
+  control: FlyingLikePoint;
   durationMs: number;
   size: number;
   onArrive?: () => void;
@@ -165,6 +113,7 @@ function FlightGlyph({
   emoji,
   from,
   to,
+  control,
   durationMs,
   size,
   onArrive,
@@ -211,6 +160,8 @@ function FlightGlyph({
   const fromY = from.y;
   const toX = to.x;
   const toY = to.y;
+  const controlX = control.x;
+  const controlY = control.y;
 
   const glyphStyle = useAnimatedStyle(() => {
     const elapsed = progress.value * totalMs;
@@ -281,8 +232,6 @@ function FlightGlyph({
               FLYING_LIKE_TIMELINE.opacity.gone,
               wEaseInQuad(wClamp01((raw - fadeStart) / (1 - fadeStart))),
             );
-      const controlX = wControlX(fromX, fromY, toX, toY);
-      const controlY = wControlY(fromX, fromY, toX, toY);
       const x = wQuadraticBezier(fromX, controlX, toX, q);
       const y = wQuadraticBezier(fromY, controlY, toY, q);
       const rotation = wLerp(
@@ -394,17 +343,32 @@ export function FlyingLikeOverlay({
     const originX = metrics ? metrics.x : 0;
     const originY = metrics ? metrics.y : 0;
     const toWindow = request.to ?? defaultFlyingLikeTarget(request.from);
-    const fromLocal = {
+    const rawFrom = {
       x: request.from.x - originX,
       y: request.from.y - originY,
     };
-    const toLocal = { x: toWindow.x - originX, y: toWindow.y - originY };
+    const rawTo = { x: toWindow.x - originX, y: toWindow.y - originY };
     if (
-      !isValidFlyingLikePoint(fromLocal) ||
-      !isValidFlyingLikePoint(toLocal)
+      !isValidFlyingLikePoint(rawFrom) ||
+      !isValidFlyingLikePoint(rawTo)
     ) {
       return;
     }
+    const bounds =
+      metrics && metrics.width > 0 && metrics.height > 0
+        ? { width: metrics.width, height: metrics.height }
+        : null;
+    const clamped = bounds
+      ? clampFlyingLikePath(
+          { from: rawFrom, to: rawTo },
+          bounds,
+          flyingLikeVisualRadius(size),
+        )
+      : null;
+    const fromLocal = clamped ? clamped.from : rawFrom;
+    const toLocal = clamped ? clamped.to : rawTo;
+    const controlLocal =
+      clamped?.control ?? flyingLikeControlPoint(fromLocal, toLocal);
     nextId.current += 1;
     const id = nextId.current;
     const flight: LiveFlight = {
@@ -412,6 +376,7 @@ export function FlyingLikeOverlay({
       emoji: request.emoji ?? "❤️",
       from: fromLocal,
       to: toLocal,
+      control: controlLocal,
       durationMs: normalizeFlyingLikeDuration(request.duration),
       onArrive: request.onArrive,
     };
@@ -429,7 +394,7 @@ export function FlyingLikeOverlay({
         evicted.onArrive?.();
       }
     }
-  }, []);
+  }, [size]);
 
   useEffect(() => subscribeFlyingLikes(handleRequest), [handleRequest]);
 
@@ -465,6 +430,7 @@ export function FlyingLikeOverlay({
           emoji={flight.emoji}
           from={flight.from}
           to={flight.to}
+          control={flight.control}
           durationMs={flight.durationMs}
           size={size}
           onArrive={() => {
