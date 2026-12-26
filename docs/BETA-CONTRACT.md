@@ -15,6 +15,7 @@ Turn ppipac from a WhatsApp client into a unified, self-hosted inbox for:
 - Matrix
 - Instagram (professional accounts, Meta Graph API; plus user mode)
 - Facebook Messenger (Pages, Meta Graph API)
+- Snapchat (experimental opt-in Snapchat Web sidecar; text/media/replies only)
 - SMS (server-owned text-only Android phone gateway; not a bridge account)
 
 "All possible features" means a **capability matrix**, not pretending every
@@ -27,29 +28,33 @@ Per-client parity (mobile/web/desktop) is tracked in
 `yes` = implemented in beta; `partial` = API-limited, document the limit;
 `no` = not exposed by the network/API.
 
-| Feature | WhatsApp | Telegram | Discord | Slack | Matrix | Instagram | Facebook |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| text | yes | yes | yes | yes | yes | yes | yes |
-| media | yes | yes | yes | yes | yes | yes | yes |
-| attachments | yes | yes | yes | yes | yes | partial | partial |
-| reactions | yes | partial | yes | yes | yes | partial | yes |
-| replies | yes | yes | yes | yes | yes | partial | partial |
-| threads | no | no | yes | yes | yes | no | no |
-| edits | yes | yes | yes | yes | yes | no | no |
-| deletes | yes | yes | yes | yes | yes | partial | partial |
-| native polls | yes | yes | yes | no (Block Kit) | yes (MSC3381) | no | no |
-| local polls | yes | yes | yes | yes | yes | yes | yes |
-| read receipts | yes | no | partial | partial | yes | yes | yes |
-| typing | yes | yes | yes | no | yes | yes | yes |
-| presence | partial | no | yes | yes | yes | no | no |
-| voice notes | yes | yes | partial | partial | yes | partial | partial |
-| stickers | yes | yes | yes | no | yes | no | no |
-| mentions | yes | yes | yes | yes | yes | partial | partial |
-| private reply | yes | no | no | no | no | no | no |
+| Feature | WhatsApp | Telegram | Discord | Slack | Matrix | Instagram | Facebook | Snapchat |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| text | yes | yes | yes | yes | yes | yes | yes | yes |
+| media | yes | yes | yes | yes | yes | yes | yes | yes |
+| attachments | yes | yes | yes | yes | yes | partial | partial | no |
+| reactions | yes | partial | yes | yes | yes | partial | yes | no |
+| replies | yes | yes | yes | yes | yes | partial | partial | yes |
+| threads | no | no | yes | yes | yes | no | no | no |
+| edits | yes | yes | yes | yes | yes | no | no | no |
+| deletes | yes | yes | yes | yes | yes | partial | partial | no |
+| native polls | yes | yes | yes | no (Block Kit) | yes (MSC3381) | no | no | no |
+| local polls | yes | yes | yes | yes | yes | yes | yes | no |
+| read receipts | yes | no | partial | partial | yes | yes | yes | no |
+| typing | yes | yes | yes | no | yes | yes | yes | no |
+| presence | partial | no | yes | yes | yes | no | no | no |
+| voice notes | yes | yes | partial | partial | yes | partial | partial | no |
+| stickers | yes | yes | yes | no | yes | no | no | no |
+| mentions | yes | yes | yes | yes | yes | partial | partial | no |
+| private reply | yes | no | no | no | no | no | no | no |
 
 `local polls` are ppipac-owned polls rendered as a normal message on networks
 without a poll API; votes are stored in ppipac and the bridge posts a readable
-summary. `sms` is a special server-owned source (not in the bridge table above):
+summary. `snapchat` is an experimental opt-in source served by the Snapchat Web
+sidecar (`services/snapchat-bridge`): text, media (images/videos) and quote
+replies only; it reports no read/view receipts, attachments, reactions, edits,
+deletes, polls, typing, presence, mentions, voice, stickers or private reply.
+`sms` is a special server-owned source (not in the bridge table above):
 text-only capabilities, no bridge account, paired Android gateway. See
 `docs/API.md` for the `/sms/*` routes. `native polls` use the network's poll object and receive votes from the
 network where the API allows it. A bot usually cannot vote as a human; the UI
@@ -66,7 +71,7 @@ they report `private_reply: false`.
 ## Data model
 
 ```text
-Source = whatsapp | telegram | discord | slack | matrix | instagram | facebook | sms
+Source = whatsapp | telegram | discord | slack | matrix | instagram | facebook | snapchat | sms
 
 BridgeAccount {
   id: uuid
@@ -258,6 +263,8 @@ The server routes by source:
   `BRIDGE_CHAT_URL` (3101).
 - Meta sources (Instagram/Facebook): `services/bridge-meta` on
   `BRIDGE_META_URL` (3102).
+- Snapchat: experimental `services/snapchat-bridge` on
+  `BRIDGE_SNAPCHAT_URL` (18103, loopback only).
 
 All use the same authenticated protocol (`x-bridge-token`):
 
@@ -266,7 +273,10 @@ All use the same authenticated protocol (`x-bridge-token`):
 - `POST /accounts/:accountId/stop`
 - `GET /accounts/:accountId/status`
 - `POST /accounts/:accountId/send` `{ remote_id, kind, text?, media?, poll?,
-  reply_to?, thread_id? }`
+  reply_to?, thread_id?, client_id? }`
+- `POST /accounts/:accountId/login/start` and
+  `POST /accounts/:accountId/login/verify` (interactive login; Snapchat
+  browser/cookie handshake, see below)
 - `POST /accounts/:accountId/edit|delete|leave|read|typing|react|vote|poll/close`
 - `POST /accounts/:accountId/logout`
 
@@ -289,11 +299,38 @@ account source and a message from another account is rejected. Credentials are
 stored encrypted at rest by the server and passed to the bridge at start.
 
 Bridge tokens are scoped: `BRIDGE_TOKEN` (WhatsApp), `BRIDGE_TOKEN_CHAT`
-(Telegram/Discord/Slack/Matrix) and `BRIDGE_TOKEN_META` (Instagram/Facebook).
-The values must be distinct; the server refuses to start when a scoped token
-equals `BRIDGE_TOKEN`, because a shared token cannot be authorized for one
-group only. A bridge event whose `source` or `account_id` does not belong to
-the token's group is rejected with `403`.
+(Telegram/Discord/Slack/Matrix), `BRIDGE_TOKEN_META` (Instagram/Facebook) and
+`BRIDGE_TOKEN_SNAPCHAT` (Snapchat). The values must be distinct; the server
+refuses to start when a scoped token equals `BRIDGE_TOKEN` or another scoped
+token, because a shared token cannot be authorized for one group only. A
+bridge event whose `source` or `account_id` does not belong to the token's
+group is rejected with `403`.
+
+Snapchat sidecar conformance (`e0f9d29`, `9c2d019`, `72142a7`; sidecar
+`4e15751`, `54bd090`, `fc09804`, `f2b5b85`): credentials are vaulted as
+`{mode:"user", cookies, user_agent, storage_state?}` (cookies accept an object
+array, name/value map, `Cookie` header or storage state; non-Snapchat cookies
+are rejected; `__Host-sc-a-auth-session` stays host-only on
+`accounts.snapchat.com`). Interactive login: `login/start` returns
+`{state:"browser_required", detail, login_url, user_agent, cookie_domains}`
+and `login/verify` validates cookies in a throwaway Chromium context, returning
+the vaultable credentials blob only when authenticated (`login_rejected` /
+`browser_unavailable` errors; server timeouts 30 s start / 75 s verify). Events
+are `connection`, `message` and local `receipt`: `message` carries standard
+chat/message fields (`view_once`, `media`, `reply_to_remote_id`, `direction`,
+`raw_metadata.snapchat` with `content_type`/`decrypted`/`from_me`/placeholder
+markers); inbound snaps map to `image`/`video` with `view_once:true` (or
+placeholder text when payload-less/decrypt-failed); self-authored messages
+from another device arrive as outgoing `message` events with
+`direction:"outgoing"` and `raw_metadata.snapchat.from_me:true`, stored without
+duplicate/unread/notification; `receipt` is local `status:"sent"` only after a
+confirmed remote id (no read/view receipts, `/read` and `/typing` are no-ops,
+`capabilities.read_receipts:false`, never `displayedMessages`/`mark_viewed`/
+readreceipt viewhistory/screenshot/replay/`UpdateContentMessage`). Sends accept
+`client_id` (in-memory idempotency 10 min) and return a confirmed remote id or
+an empty local-sent marker. The server buffers unmatched receipts per account
+(120 s TTL, 512 max) and applies them when the send response, self echo,
+scheduler or caption split assigns the remote id.
 
 Reaction events include `from_me` when the bridge account itself sent the
 reaction. Account bridges that omit it are still deduplicated when
@@ -367,6 +404,7 @@ UI (`logout`/delete).
 - Chat bridges: `services/bridge-chat/**` only.
 - Meta bridges: `services/bridge-meta/**` only.
 - WhatsApp: `services/whatsapp-bridge/**` only.
+- Snapchat: `services/snapchat-bridge/**` only.
 - Web UI: `apps/web/**` only.
 - Brand/design: `brand/**`, `apps/web/public/brand/**`,
   `docs/DESIGN-LANGUAGE.md` only.

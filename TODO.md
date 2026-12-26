@@ -1,13 +1,11 @@
 # ppipac project status
 
-Last updated: 2026-12-25 (after `0bba3e2`; mobile reaction-details sheet on
-long-press plus `72ca15d` Edit primary action, both JS-only pending OTA
-republish on runtime 0.9.3; mobile 0.9.3 fixes the 0.9.2 camera-open crash;
-YORD appearance restored over M3, mobile 0.9.0–0.9.3 releases, desktop 0.2.1,
-Slack/Discord hideable login chrome, Android notification avatars, Instagram
-send/session/voice fixes, 1280px media previews, camera ultra-wide, full stack
-deploy 2026-12-24 23:23 CET)
-Branch: `beta` at `0bba3e2` + docs. Shipped batches and test/deploy records
+Last updated: 2026-12-26 (after `72142a7`; experimental Snapchat Web bridge
+sidecar + `snapchat` source wired into contracts/server/deploy and mobile/web/
+desktop clients; WhatsApp `WA_BROWSER=android` companion option for view-once
+with `9e1f5a8` hardening; full deploy scheduled in this batch —
+latest live deploy remains 2026-12-24 23:23 CET)
+Branch: `beta` at `72142a7` + docs. Shipped batches and test/deploy records
 live in [DONE.md](DONE.md); per-client feature parity lives in
 [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 
@@ -21,6 +19,9 @@ A free, self-hosted Beeper-like messaging hub.
   unchanged; license files unchanged).
 - `services/bridge-chat` — Telegram, Discord, Slack, Matrix.
 - `services/bridge-meta` — Instagram, Facebook (Graph API) + Instagram user mode.
+- `services/snapchat-bridge` — experimental opt-in Snapchat Web sidecar
+  (Fastify + Playwright Chromium, loopback `18103`; text/media/replies only,
+  no read/view receipts).
 - `apps/web` — Next.js web client (YORD appearance restored).
 - `apps/desktop` — pure-Rust iced desktop client (0.2.1, YORD appearance restored).
 - `apps/mobile` — Expo / React Native client (primary surface; Android SMS
@@ -29,8 +30,9 @@ A free, self-hosted Beeper-like messaging hub.
 - `brand/` — project logo, icons, tokens (YORD appearance restored; YORD logo
   concepts in untracked `docs/branding/yord/` are undecided).
 
-Sources: WhatsApp, Telegram, Discord, Slack, Matrix, Instagram, Facebook and
-SMS (server-owned, text-only Android phone gateway).
+Sources: WhatsApp, Telegram, Discord, Slack, Matrix, Instagram, Facebook,
+Snapchat (experimental, opt-in) and SMS (server-owned, text-only Android phone
+gateway).
 License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
 <https://github.com/clipspace/ppipac>.
 
@@ -161,7 +163,66 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      whatsapp-bridge **303**; bridge-chat unchanged; mobile **188 files / 2486
      tests**; web **333 tests** + build; desktop app 26 / core 127 (+20
      `api_mock`, +6 `update_fixture`) / ffi 22.
-6. **Remaining user actions / ops.**
+6. **Experimental Snapchat Web bridge wired across sidecar, server, deploy and
+   clients (not yet deployed or real-account validated).**
+   - Sidecar `services/snapchat-bridge` (`4e15751`, `54bd090`, `fc09804`,
+     `f2b5b85`): Fastify 5 + Playwright Chromium, loopback port `18103`
+     (`BRIDGE_SNAPCHAT_PORT`), standard account-scoped protocol with
+     `BRIDGE_TOKEN_SNAPCHAT`/`BRIDGE_SNAPCHAT_URL`; interactive browser login
+     (`login/start` → `browser_required` with `accounts.snapchat.com/v2/login`,
+     desktop UA, cookie domains; `login/verify` validates cookies in a throwaway
+     Chromium context and returns vaulted `{mode:"user", cookies, user_agent,
+     storage_state}`); vaulted cookies/user_agent/storage_state with host-only
+     `__Host-sc-a-auth-session` on `accounts.snapchat.com`; page-context
+     webpack source-string discovery + store observer; inbound text/chat
+     media/snaps mapped to image/video (snaps `view_once:true` via
+     `downloadAndDecrypt`/`unzipSnap`, overlay compositing); payload-less
+     mobile-only snaps/decrypt failures become placeholders; `sendTextMessage`/
+     `sendMediaMessage` FIFO throttle (`SNAPCHAT_SEND_MIN_INTERVAL_MS` 1000 ms,
+     queue 32) + in-memory `client_id` idempotency (10 min); local `receipt`
+     `sent` only after a confirmed remote id; self-authored messages from other
+     devices sync as outgoing `message` events (`direction:"outgoing"`). **Default
+     NO read/view receipts**: no `displayedMessages`/`mark_viewed`/readreceipt
+     `viewhistory`/screenshot/replay/`UpdateContentMessage`; `/read` and
+     `/typing` are no-ops and `read_receipts=false`. Snaps/peek are not marked
+     viewed per Cloakchat tests, but Snapchat may server-block or deliver
+     payload-less mobile-only snaps → placeholders. v1 limits: no stories,
+     reactions/edits/deletes/polls/typing/presence, audio/voice/document/sticker/
+     view-once sends or new conversations; messages while the bridge is offline
+     are missed (restart re-baselines, no persistent cursor).
+   - Contracts/server/deploy (`e0f9d29`, `9c2d019`, `72142a7`): `snapchat` in
+     `Source`/`BRIDGE_SOURCES`/`SOURCE_METADATA`/OpenAPI; caps text/media/replies
+     only; credentials vault + normalization (empty account allowed for login);
+     login start/verify pass-through with 30 s start / 75 s verify timeouts;
+     events ingest incl outgoing self events `direction:"outgoing"` (no
+     duplicate/unread/notification); unmatched receipts buffered TTL 120 s / 512
+     per account and applied when the remote id/row appears (send response, self
+     echo, scheduler, caption split); deploy env/port/run/systemd/compose/dev/CI
+     (`BRIDGE_SNAPCHAT_URL`, `BRIDGE_TOKEN_SNAPCHAT`,
+     `BRIDGE_SNAPCHAT_PORT=18103`); server **673 tests**.
+   - Clients: mobile `462531c`+`93ddd80` (source/brand `#FFFC00` ghost/`SC` tile,
+     desktop-UA WebView login sheet at `accounts.snapchat.com/v2/login`,
+     `CookieManager` harvest with expiry parsing/auth-cookie detection
+     `__Host-sc-a-auth-session`/`sc-a-auth-session` not `sc-a-nonce`, Android
+     parent-scope mapping, hide chrome, 21 i18n keys × 19 locales, verify
+     timeout 90 s; **191 files / 2528 tests**); web `03d640d`+`6cc7aec`
+     (source/caps/yellow badge, connect flow creates account, opens login tab +
+     paste `Cookie` header/JSON/storage-state → verify, trusted HTTPS Snapchat
+     link guard; **29 files / 347 tests** + next build); desktop
+     `03d640d`+`6cc7aec` (`KNOWN_SOURCES`/caps/labels `SC`, `browser_required`
+     login phase + open/copy link + cookie paste, yellow chips; core 127 (+21
+     `api_mock`, +6 `update_fixture`) / app 29 / ffi 22). No warning UI per user
+     decision. Sidecar **13 files / 138 tests**.
+   - **Pending deploy + real-account validation:** no live Snapchat account
+     used; 5 blockers: real WebView login cookies/session refresh, live bundle
+     string/export-key discovery, Fidelius text/send, snap media decrypt +
+     no-opened check on a second device, rate-limit/ban tolerance. At doc check
+     the Snapchat bridge unit was inactive and port `18103` closed; a full
+     stack deploy is scheduled in this batch, with `BRIDGE_TOKEN_SNAPCHAT`,
+     `BRIDGE_SNAPCHAT_URL=http://127.0.0.1:18103`, Playwright Chromium/
+     headless-shell installed, and the new deploy env set.
+
+7. **Remaining user actions / ops.**
    - Unlock vault with PIN and re-add/verify Instagram; verify Meta session
      auto-resume/self-heal and IG voice duration/MIME live; verify IG call
      events on the next real call; verify Slack/Discord WebView logins live
@@ -183,14 +244,24 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      (`72ca15d`: Edit promoted to a primary row after Copy, no longer under
      More) and reaction details (`0bba3e2`: long-press a reaction chip to see
      who reacted with which emoji; no APK bump).
-   - WhatsApp incoming view-once (bridge `1de2d66`): deploy the rebuilt bridge
-     and, on a **personal** account, optionally set `WA_BROWSER=android` in
-     `deploy/.env` before restarting; then Accounts → WhatsApp → Manage
-     WhatsApp → Unlink WhatsApp and pair fresh (phone code, or QR fallback if
-     refused). Existing paired sessions stay web and keep receiving
-     placeholders until re-paired; Business accounts stay `WA_BROWSER=web`
-     (Android identity is rejected). Live verify a new incoming view-once photo
-     and the pairing flow after deploy.
+   - WhatsApp incoming view-once (bridge `1de2d66`, hardened `9e1f5a8`):
+     deploy the rebuilt bridge and, on a **personal** account, optionally set
+     `WA_BROWSER=android` in `deploy/.env` before restarting (alias
+     `WA_PAIRED_AS`; `WA_ANDROID_VERSION` defaults to 13 and is validated only
+     when `android`). Then Accounts → WhatsApp → Manage WhatsApp → Unlink
+     WhatsApp (stored chats stay) and pair fresh: Pair WhatsApp by phone code
+     via Linked devices → Link with phone number instead, or QR fallback if
+     the phone code is refused. Existing paired sessions stay web and keep
+     receiving placeholders until re-paired; old placeholders cannot be
+     recovered. Business accounts stay `WA_BROWSER=web` (Android pairing is
+     rejected per reports). Live verify a new incoming view-once photo and the
+     pairing flow after deploy.
+   - Deploy the Snapchat sidecar/stack (scheduled in this batch): add
+     `BRIDGE_TOKEN_SNAPCHAT` and `BRIDGE_SNAPCHAT_URL`, install Playwright
+     Chromium/headless-shell, restart the full stack, then validate with a real
+     test account the 5 blockers: login WebView cookies/session refresh, live
+     bundle discovery, Fidelius text/send, snap media decrypt + no-opened on a
+     second device, rate-limit/ban tolerance.
    - Desktop host update to 0.2.1 (`ppipac-desktop --self-update` on
      `jachym-desktop` when online).
    - Resend mail channel is broken (Resend 550, `bot.solta.tech` unverified);
@@ -216,8 +287,8 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    - `system.auto_lock_minutes=0` disables idle auto-lock for that account
      (server-enforced `auto_lock_idle` returns `None`; manual lock still works;
      documented in API auth example). No action unless UI copy needs a note.
-   - Optional cleanup of historical duplicate WhatsApp media rows (item 8).
-7. **Remaining web/desktop parity gaps** (see CLIENT-PARITY §3):
+   - Optional cleanup of historical duplicate WhatsApp media rows (item 9).
+8. **Remaining web/desktop parity gaps** (see CLIENT-PARITY §3):
    desktop lacks avatars, inline Instagram carousel viewer, partial group
    "Seen by" names, reaction details (count-only chips, no tooltip; also no
    seen-by sheet), data-saver/sync params, Drive backup UI and `?w=1280`
@@ -228,13 +299,14 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    cache and thumbnail variants are shared); camera/ultra-wide native capture
    is mobile-only (web/desktop use file pickers); mobile-only feeds/native
    SMS/inline reply remain intentionally skipped.
-8. **Known limits / follow-ups.**
+9. **Known limits / follow-ups.**
    - Saved failed rows without `client_id` are not retryable; needs server
      message-id retry/backfill or `remote_id`/`has_remote_id` exposure.
    - Old duplicate rows with different `remote_id`s are not hidden; historical
      duplicate-media cleanup optional.
-   - Bridge `client_id` dedupe is in-memory only (WhatsApp bridge); chat/meta
-     bridges currently ignore `client_id`.
+   - Bridge `client_id` dedupe is in-memory only (WhatsApp bridge; Snapchat
+     bridge 10 min TTL / 2000 entries); chat/meta bridges currently ignore
+     `client_id`.
    - Instagram Stories don't call the IG seen API (local seen only).
    - Error row "Sent an attachment" existing won't self-heal.
    - Old Instagram voice-note fallback placeholder rows cannot be backfilled
@@ -242,11 +314,25 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    - Raw Instagram cookie import: a lone pasted `sessionid` cookie is still not
      supported; the in-app browser sign-in imports `ds_user_id` + `sessionid`.
    - WhatsApp incoming view-once on the default web companion arrives only as
-     an unavailable stub (WhatsApp Nov 2026 policy; placeholder row emitted).
-     Optional experimental `WA_BROWSER=android` companion receives media after
-     a fresh pairing (bridge `1de2d66`, default stays `web` because Business
-     accounts reject it and upstream pairing failures are reported); live
-     human re-pair verification pending deploy. Outgoing view-once works.
+     an unavailable stub (`<unavailable type="view_once">` /
+     `view_once_unavailable_fanout`; WhatsApp Nov 2026 policy, Baileys #2930 /
+     whatsmeow #1362; placeholder row emitted). Optional experimental
+     `WA_BROWSER=android` companion (alias `WA_PAIRED_AS`;
+     `WA_ANDROID_VERSION=13`) receives media after a fresh pairing (bridge
+     `1de2d66` + `9e1f5a8`, default stays `web` because Business accounts
+     reject Android pairing and upstream pairing failures are reported); old
+     placeholders cannot be recovered; live human re-pair verification pending
+     deploy; 315 whatsapp-bridge tests. Outgoing view-once works.
+   - Experimental Snapchat bridge v1 limits: no stories; no reactions, edits,
+     deletes, polls, typing, presence, mentions, voice/stickers/attachments; no
+     view-once sending; no new conversations; messages while the bridge is
+     offline are missed (restart re-baselines, no persistent cursor);
+     `client_id` idempotency is in-memory only (10 min TTL, lost on restart);
+     outgoing media replies carry the quote only via a non-empty caption
+     follow-up (`sendMediaMessage` has no quote argument); snaps/peek are not
+     marked viewed per Cloakchat tests but may be server-blocked or
+     payload-less (placeholders). Real-account validation/deploy pending; no
+     warning UI per user decision.
    - WhatsApp LID-only DM sends: private reply prefers PN; a chat with only a
      LID may fail to send.
    - Local room media limits: albums/multiple attachments and voice/stickers
@@ -305,7 +391,8 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
 - Temporary quick tunnel (IPv4): hostname changes on restart; read it from
   `docker logs ppipac-tunnel | grep trycloudflare`.
 - Server `127.0.0.1:18090`, WhatsApp bridge `18091`, web `18092`,
-  chat bridge `18101`, Meta bridge `18102`.
+  chat bridge `18101`, Meta bridge `18102`; experimental opt-in Snapchat
+  bridge `18103` when built/started.
 - Downloads: `/home/jachym/web/site/downloads`; API serves the same folder at
   `/downloads/*` (`DOWNLOAD_DIR`), `/dl` redirects to
   `/downloads/ppipac-mobile-latest.apk`. Mobile release 0.9.3 (commit
@@ -330,7 +417,15 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   all three bridges, web with YORD + Drive UI, clip pal agent; hotfix units
   stopped and port 18094 closed; `BACKUP_TOKEN_KEY` added to `deploy/.env`;
   vault locked pending PIN unlock; `GOOGLE_CLIENT_ID/SECRET` missing (Drive UI
-  `drive_not_configured`).
+  `drive_not_configured`). Snapchat/WA batch full deploy pending (scheduled in
+  this batch): at doc check the Snapchat bridge unit was inactive and port
+  `18103` closed. `deploy/.env` additions needed for the deploy:
+  `BRIDGE_TOKEN_SNAPCHAT` (distinct secret), `BRIDGE_SNAPCHAT_URL=http://127.0.0.1:18103`,
+  `BRIDGE_SNAPCHAT_PORT=18103`, optional `WA_BROWSER=android` (alias
+  `WA_PAIRED_AS`, `WA_ANDROID_VERSION=13`) before a personal-account WA
+  re-pair; install Playwright Chromium/headless-shell (`npx playwright install
+  --with-deps chromium-headless-shell` or point `PLAYWRIGHT_BROWSERS_PATH` /
+  `SNAPCHAT_CHROMIUM_EXECUTABLE_PATH`).
 - Desktop releases: version 0.2.1 (`ded8d68`, tag `desktop-v0.2.1`, GitHub
   release published 2026-12-24T12:37:48Z, 5 platform archives + `.sha256`
   sidecars = 10 assets; YORD restored). 0.2.0 (`f12f9df`, tag `desktop-v0.2.0`,
@@ -350,7 +445,11 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`,
   `BACKUP_TOKEN_KEY` (32-byte base64 key; value never recorded in docs).
   Optional server env `SEND_SELF_HEAL_TIMEOUT_MS` (default 15000, allowed
-  100..19000 ms) bounds lazy account-session self-heal on send.
+  100..19000 ms) bounds lazy account-session self-heal on send. Snapchat env:
+  `BRIDGE_SNAPCHAT_URL` (default `http://127.0.0.1:18103`),
+  `BRIDGE_TOKEN_SNAPCHAT`, `BRIDGE_SNAPCHAT_PORT=18103`; WhatsApp Android
+  companion env: `WA_BROWSER=android` (alias `WA_PAIRED_AS`),
+  `WA_ANDROID_VERSION=13`.
 - Health watchdog (`0b36efc`): `scripts/ppipac-watchdog.mjs` +
   `deploy/systemd/ppipac-watchdog.{service,timer}` every 30 s; alerts via
   ntfy + mail + ppipac inbox DM with 6 h dedup and recovery; mail currently
@@ -377,7 +476,9 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   skipped-platform rationale and parity backlog.
 - `docs/BETA-CONTRACT.md` — multi-source/account/poll contract.
 - `docs/API.md` — public API and WS events (includes Drive backups, thumbnail
-  `?w=1280` and internal bridge notes).
+  `?w=1280`, Snapchat source/login/events and internal bridge notes).
+- `services/snapchat-bridge/README.md` — experimental Snapchat Web sidecar
+  protocol, login handshake, env vars, v1 limits and real-account checks.
 - `docs/DEPLOYMENT.md` — production stack, releases, health watchdog.
 - `docs/FEATURE-PARITY.md` — Beeper/source comparison and bridge limits.
 - `docs/PARITY.md` — visual per-surface parity matrix + screenshot queue.

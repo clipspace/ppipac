@@ -15,7 +15,7 @@ bridge protocol (not part of the public API).
 
 ## Endpoint map
 
-> **Recent additions (Dec 21–24 batch, updated 2026-12-24).** The
+> **Recent additions (Dec 21–26 batch, updated 2026-12-26).** The
 > [OpenAPI spec](../packages/contracts/openapi.yaml) remains authoritative. New
 > routes since this page was first written:
 > - `GET /api/v1/directory/search` and `POST /api/v1/chats/direct/start`
@@ -43,6 +43,14 @@ bridge protocol (not part of the public API).
 >   [Internal bridge protocol](#internal-bridge-protocol).
 > - Google Drive encrypted per-user backups (`/api/v1/backup/drive/*`), added
 >   2026-12-24 (server `7af7925`); see [Drive backups](#drive-encrypted-backups).
+> - Experimental Snapchat source (`snapchat`, `e0f9d29`/`9c2d019`/`72142a7`):
+>   `services/snapchat-bridge` sidecar on loopback `18103`
+>   (`BRIDGE_SNAPCHAT_URL`, `BRIDGE_TOKEN_SNAPCHAT`), interactive browser login
+>   (`POST /api/v1/accounts/{id}/login/start|verify`), text/media/quote replies
+>   only, no read/view receipts; self-authored `message` events may carry
+>   `direction:"outgoing"`; unmatched `receipt` events are buffered (120 s /
+>   512 per account). See [Beta multi-source API](#beta-multi-source-api) and
+>   [Internal bridge protocol](#internal-bridge-protocol).
 >
 > Check the OpenAPI file for exact request/response shapes.
 
@@ -381,6 +389,8 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | DELETE | `/api/v1/accounts/{id}` | yes | Stop and delete a bridge account; removes its chats, messages and media |
 | POST | `/api/v1/accounts/{id}/start` | yes | Start a bridge account |
 | POST | `/api/v1/accounts/{id}/stop` | yes | Stop a bridge account |
+| POST | `/api/v1/accounts/{id}/login/start` | yes | Start interactive sign-in (Telegram/Discord/Instagram/Snapchat); Snapchat returns `browser_required` + `login_url`, `user_agent`, `cookie_domains` |
+| POST | `/api/v1/accounts/{id}/login/verify` | yes | Finish interactive sign-in; Snapchat accepts `cookies`/`user_agent`/`storage_state` (or `credentials`), validates them in a throwaway Chromium context and stores the encrypted session |
 | POST | `/api/v1/accounts/{id}/logout` | yes | Log out of a bridge account |
 | POST | `/api/v1/chats/{id}/polls` | yes | Create a poll in a chat |
 | GET | `/api/v1/chats/{id}/participants` | yes | List group members for `@` mentions |
@@ -429,6 +439,83 @@ never overrides an explicit user stop and never inserts a duplicate message
 row. The internal `bridge_accounts.user_disconnected` column/flag is not part
 of the public account payload. Rules-engine forward/caption sends do not use
 this lazy self-heal yet.
+
+### Snapchat experimental source
+
+`snapchat` (`e0f9d29`, `9c2d019`, `72142a7`) is an experimental, opt-in source
+served by `services/snapchat-bridge` on loopback `18103`
+(`BRIDGE_SNAPCHAT_URL`, `BRIDGE_TOKEN_SNAPCHAT`, `BRIDGE_SNAPCHAT_PORT`).
+`GET /api/v1/sources` advertises `Snapchat` with text, media (images/videos)
+and quote replies only: `attachments`, `reactions`, `threads`, `edits`,
+`deletes`, `native_polls`/`native_poll_create`, `local_polls`,
+`read_receipts`, `typing`, `presence`, `voice`, `stickers`, `mentions` and
+`private_reply` are `false`.
+
+Credentials are optional and stored encrypted by the server as
+`{cookies, user_agent, storage_state?}`. Cookie input accepts a cookie object
+array, a `name -> value` map, a raw `Cookie` header string or a
+`storage_state.cookies` list; non-Snapchat cookies are rejected and host-only
+`__Host-*` cookies keep bare hosts (`__Host-sc-a-auth-session` is pinned to
+`accounts.snapchat.com`, parent cookies stay `.snapchat.com`). `POST
+/api/v1/accounts` accepts an empty `credentials: {}` so a browser sign-in can
+finish the account:
+
+1. `POST /api/v1/accounts/{id}/login/start` returns
+   `state:"browser_required"` with `detail`, `login_url`
+   (`https://accounts.snapchat.com/v2/login`), a desktop Chrome `user_agent`,
+   and `cookie_domains` (for example `accounts.snapchat.com`,
+   `web.snapchat.com`, `.snapchat.com`, `www.snapchat.com`). Server timeout is
+   30 s (`BRIDGE_LOGIN_TIMEOUT`).
+2. The client signs in through Snapchat Web (mobile WebView; web/desktop paste
+   the signed-in browser cookies or storage state) and sends `POST
+   /api/v1/accounts/{id}/login/verify` with `cookies`, optional `user_agent` and
+   `storage_state` (a full `credentials` object is also accepted). The sidecar
+   validates them in a throwaway Chromium context on `web.snapchat.com`,
+   extracts the Snapchat user id and returns the vaultable
+   `{mode:"user", cookies, user_agent, storage_state?}` blob. Empty/missing
+   cookies return `400`; a rejected session returns HTTP 200 with
+   `state:"error"` and `code:"login_rejected"`; browser failures return a
+   retryable `state:"error"` with `code:"browser_unavailable"` (transport
+   failures map to `502 bridge_unavailable`). Server timeout is 75 s
+   (`BRIDGE_LOGIN_VERIFY_TIMEOUT`). On `state:"error"` the account row moves to
+   `error` (`login_failed`, or `temporarily_unavailable` for retryable
+   browser/session-launch codes) so Reconnect is not left pretending progress.
+   On `state:"connected"` the server stores the
+   encrypted credentials, clears any user-disconnected marker and starts the
+   bridge in the background; the public login response never contains the
+   stored credentials blob. Rejected sign-ins mark the account `error`
+   (`login_failed`), while browser/session-launch failures are retryable
+   (`temporarily_unavailable`).
+3. `POST /api/v1/accounts/{id}/logout` clears credentials and stops the
+   account as usual.
+
+Inbound Snapchat `message` events use the standard chat/message shape with
+`source:"snapchat"`: text, saved chat media and snaps map to `image`/`video`
+(snaps carry `view_once:true`); `raw_metadata.snapchat` carries `content_type`,
+`decrypted`, `from_me` and placeholder markers (`placeholder:true`, `reason`)
+when a payload-less mobile-only snap or decrypt/download/upload failure cannot
+produce media. Payload-less snaps become placeholder text events that keep
+`view_once:true`, never fake media. Self-authored messages sent from another
+device arrive as `message` events with `direction:"outgoing"`,
+`sender_remote_id` equal to the account's own user id (`remote_account_id` /
+`raw_metadata.snapchat.from_me:true`) and `status:"sent"`; the server stores
+them as outgoing rows without duplicating the local send or incrementing
+unread/notifications. The bridge emits only local delivery `receipt` events
+(`status:"sent"`) for confirmed own sends (never read/view receipts). The
+server buffers unmatched `receipt` events per account for 120 s (512 entries
+max) and applies them when the message row gains the remote id (send response,
+self echo, scheduler or caption split); status promotion is idempotent and
+out-of-order receipts keep the furthest status.
+
+Snapchat v1 limits: no stories; no reactions, edits, deletes, polls, typing,
+presence, mentions, voice/stickers/attachments, view-once sending or new
+conversations; messages while the bridge is offline are missed (restart
+re-baselines, no persistent cursor); `client_id` send idempotency is in-memory
+only (10-minute TTL / 2000 entries, lost on restart); outgoing media replies
+carry the quote only through a non-empty caption follow-up (`sendMediaMessage`
+has no quote argument). The sidecar does not mark snaps viewed (Cloakchat
+tests observed no `openedBy` change, though Snapchat may still server-block or
+return payload-less snaps).
 
 `GET /messages/starred` accepts `limit` (1–200, default 50) and `offset`.
 `has_more` is exact (the server fetches one extra row) and `next_offset` is the
@@ -1037,6 +1124,8 @@ Every request: `x-bridge-token: $BRIDGE_TOKEN`. JSON bodies. The server uses a
 | POST | `/accounts/:accountId/stop` | `{}` | any 2xx |
 | GET | `/accounts/:accountId/status` | — | `BridgeStatus` |
 | POST | `/accounts/:accountId/send` | `SendRequest` | `SendResult` |
+| POST | `/accounts/:accountId/login/start` | `AccountLoginStartRequest` | `AccountLoginResponse` (`browser_required` + `login_url` for Snapchat) |
+| POST | `/accounts/:accountId/login/verify` | `AccountLoginVerifyRequest` | `AccountLoginResponse` (`connected` + vaulted credentials for Snapchat) |
 | POST | `/accounts/:accountId/messages/edit` | `EditRequest` | any 2xx |
 | POST | `/accounts/:accountId/messages/delete` | `DeleteRequest` | any 2xx |
 | POST | `/accounts/:accountId/messages/read` | `ReadRequest` | any 2xx |
@@ -1046,8 +1135,33 @@ Every request: `x-bridge-token: $BRIDGE_TOKEN`. JSON bodies. The server uses a
 | POST | `/accounts/:accountId/logout` | `{}` | any 2xx |
 
 `userId` and `accountId` are the server's UUIDs, not usernames. User-scoped
-routes are the legacy WhatsApp bridge; chat and Meta bridges use account-scoped
-routes with their own token group (`BRIDGE_TOKEN_CHAT` / `BRIDGE_TOKEN_META`).
+routes are the legacy WhatsApp bridge; chat, Meta and Snapchat bridges use
+account-scoped routes with their own token groups (`BRIDGE_TOKEN_CHAT` /
+`BRIDGE_TOKEN_META` / `BRIDGE_TOKEN_SNAPCHAT`).
+
+Snapchat browser login bridge calls (`9c2d019`, `72142a7`):
+
+```json
+// POST /accounts/:accountId/login/start (server timeout 30 s)
+{ "source": "snapchat", "credentials": {} }
+// → { "state": "browser_required", "detail": "…",
+//     "login_url": "https://accounts.snapchat.com/v2/login",
+//     "user_agent": "Mozilla/5.0 …", "cookie_domains": ["accounts.snapchat.com", ".snapchat.com"] }
+
+// POST /accounts/:accountId/login/verify (server timeout 75 s)
+{ "source": "snapchat", "credentials": {},
+  "cookies": [{ "name": "__Host-sc-a-auth-session", "value": "…", "domain": "accounts.snapchat.com" }],
+  "user_agent": "Mozilla/5.0 …", "storage_state": { "cookies": [], "origins": [] } }
+// → { "state": "connected", "detail": "…",
+//     "credentials": { "mode": "user", "cookies": [...], "user_agent": "…", "storage_state": {...} } }
+// or { "state": "error", "detail": "…", "code": "login_rejected" | "browser_unavailable" }
+```
+
+Timeouts are `BRIDGE_LOGIN_TIMEOUT` 30 s for `login/start` and
+`BRIDGE_LOGIN_VERIFY_TIMEOUT` 75 s for `login/verify`; the Snapchat sidecar's
+default worst-case browser verification is 24 s (launch 8 s + navigation 8 s +
+identity wait 8 s, configurable up to 45 s), so the server bound stays above it
+and can map failures to structured errors.
 
 ```json
 // StartSessionRequest
@@ -1131,7 +1245,7 @@ the server answers `423` and must not start a session.
 
 Media is uploaded by the bridge before the `message` event:
 `POST /internal/users/:userId/media` (WhatsApp) or
-`POST /internal/accounts/:accountId/media` (chat/Meta) returns a `MediaRef`
+`POST /internal/accounts/:accountId/media` (chat/Meta/Snapchat) returns a `MediaRef`
 whose `id` is then used in the event and in `SendRequest.media`. The bridge
 downloads existing media with the matching `GET …/media/:mediaId`. All media
 routes require an unlocked vault and the token group of the bridge; an
@@ -1250,6 +1364,35 @@ encrypts it with the user's DEK and AAD bound to the user + `whatsapp.creds`
 before writing `whatsapp/creds.enc`; in plain mode the JSON is written directly.
 `404` when no credentials exist and `423` while the vault is locked. The bridge
 must validate the user id as a UUID and the blob size before using it.
+
+Snapchat sidecar specifics (`services/snapchat-bridge`, account routes on
+`BRIDGE_SNAPCHAT_URL` default `http://127.0.0.1:18103`, token group
+`BRIDGE_TOKEN_SNAPCHAT`): `GET /health`,
+`POST /accounts/:id/start|stop|send|read|typing|logout|login/start|login/verify`,
+`GET /accounts/:id/status`,
+`GET /accounts/:id/directory/search`, `POST /accounts/:id/chats/direct`;
+`/read` and `/typing` are deliberate no-ops, `capabilities.read_receipts` is
+`false`, and unsupported actions return `501 unsupported` or
+`unsupported_capability`. Events posted by the bridge are `connection`,
+`message` (incoming, or outgoing self events from another device with
+`direction:"outgoing"` / `raw_metadata.snapchat.from_me:true` and
+`status:"sent"`) and local `receipt` (`status:"sent"` only after a confirmed
+remote id; never read/view receipts and never `displayedMessages`,
+`mark_viewed`, readreceipt viewhistory, screenshot/replay updates or
+`UpdateContentMessage`). `message` data carries `chat` and `message` (`remote_id`,
+`sender_remote_id`, `sender_name`, `timestamp`, `direction`, `kind`, `text`,
+`media`, `view_once`, `reply_to_remote_id`, `historical`) plus
+`raw_metadata.snapchat` (`content_type`, `decrypted`, `from_me`, placeholder
+markers); message ids are deterministic
+`snapchat:<accountId>:msg:<sha256(conversationId:messageId)[:40]>`. Media uses
+the account-scoped media routes; `send` accepts `client_id` (in-memory
+idempotency 10 min / 2000 entries), returns `{remote_message_id, timestamp}`
+with a store-correlated id when confirmed, or an empty `remote_message_id`
+local-sent marker when correlation fails (no receipt needed). Unmatched
+receipts are buffered by the server (120 s TTL, 512 per account) and applied
+when the send response, self echo, scheduler or caption split assigns the
+remote id. Inbound payload-less/decrypt-failed snaps emit placeholder text
+events (`raw_metadata.snapchat.placeholder:true`) instead of fake media.
 
 ### Internal errors
 
