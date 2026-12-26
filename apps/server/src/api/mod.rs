@@ -568,6 +568,19 @@ fn pinned_snippet(message: &Message) -> Option<String> {
         }
         Some(snippet)
     };
+    // A view-once caption is stored in `text` but must never leak through a
+    // chat-list pin summary; use the same neutral labels as message_preview.
+    if message.view_once {
+        return Some(
+            match message.kind {
+                MessageKind::Image => "View-once photo",
+                MessageKind::Video => "View-once video",
+                MessageKind::Audio | MessageKind::Voice => "View-once audio",
+                _ => "View-once media",
+            }
+            .to_owned(),
+        );
+    }
     if let Some(text) = &message.text {
         if let Some(snippet) = truncate(text) {
             return Some(snippet);
@@ -11382,6 +11395,25 @@ async fn react_message(
 const PIN_DURATION_DEFAULT_SECONDS: u32 = 604_800;
 const PIN_DURATION_ALLOWED_SECONDS: [u32; 3] = [86_400, 604_800, 2_592_000];
 
+/// Per-chat serialization for the pin count -> bridge -> store flow so two
+/// concurrent pin requests cannot both pass the 3-pin limit check and both
+/// succeed against the network.
+fn pin_chat_gate(chat_id: Uuid) -> Arc<AsyncMutex<()>> {
+    use std::sync::OnceLock;
+    static GATES: OnceLock<Mutex<HashMap<Uuid, Arc<AsyncMutex<()>>>>> = OnceLock::new();
+    let mut map = GATES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if map.len() > 256 {
+        map.retain(|_, gate| Arc::strong_count(gate) > 1);
+    }
+    Arc::clone(
+        map.entry(chat_id)
+            .or_insert_with(|| Arc::new(AsyncMutex::new(()))),
+    )
+}
+
 #[derive(Debug, Deserialize, Default)]
 struct PinMessageInput {
     /// Omit/true pins, false unpins.
@@ -11391,35 +11423,73 @@ struct PinMessageInput {
     duration_seconds: Option<i64>,
 }
 
+fn bridge_pin_refusal_is_forbidden(code: Option<&str>, message: Option<&str>) -> bool {
+    let code = code.unwrap_or_default().to_ascii_lowercase();
+    if matches!(
+        code.as_str(),
+        "forbidden"
+            | "permission"
+            | "permission_denied"
+            | "not_admin"
+            | "admin_required"
+            | "pin_failed"
+            | "pin_forbidden"
+            | "not_authorized"
+    ) {
+        return true;
+    }
+    let text = message.unwrap_or_default().to_ascii_lowercase();
+    [
+        "group admin",
+        "admin required",
+        "admin permission",
+        "permission",
+        "forbidden",
+        "not authorized",
+        "not allowed",
+        "not a participant",
+        "not a member",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
 fn pin_bridge_error(error: crate::bridge::BridgeError) -> AppError {
     use crate::bridge::BridgeError;
-    let map = |status: u16, code: Option<&str>, message: Option<String>| match status {
-        400 => AppError::bad_request(
-            message.unwrap_or_else(|| "the bridge rejected the pin request".to_owned()),
-        ),
-        401 => AppError::unauthorized("the bridge rejected the request"),
-        403 => {
+    let map = |status: u16, code: Option<&str>, message: Option<String>| {
+        if status == 401 {
+            return AppError::unauthorized("the bridge rejected the request");
+        }
+        if status == 403
+            || (status == 400 && bridge_pin_refusal_is_forbidden(code, message.as_deref()))
+        {
             let code = if code == Some("pin_failed") {
                 "pin_failed"
             } else {
                 "forbidden"
             };
-            AppError::forbidden_code(
+            return AppError::forbidden_code(
                 code,
                 message.unwrap_or_else(|| "not allowed to pin this message".to_owned()),
-            )
+            );
         }
-        404 => AppError::not_found(message.unwrap_or_else(|| "message not found".to_owned())),
-        409 => AppError::conflict(
-            message.unwrap_or_else(|| "the bridge rejected the pin request".to_owned()),
-        ),
-        410 => AppError::gone(message.unwrap_or_else(|| "the message is gone".to_owned())),
-        422 => AppError::unsupported_capability(
-            message.unwrap_or_else(|| "the bridge cannot pin this message".to_owned()),
-        ),
-        423 => AppError::locked("the bridge session is locked"),
-        429 => AppError::rate_limited("the bridge is rate limiting requests"),
-        _ => AppError::bad_gateway("WhatsApp bridge is unavailable"),
+        match status {
+            400 => AppError::bad_request(
+                message.unwrap_or_else(|| "the bridge rejected the pin request".to_owned()),
+            ),
+            401 => AppError::unauthorized("the bridge rejected the request"),
+            404 => AppError::not_found(message.unwrap_or_else(|| "message not found".to_owned())),
+            409 => AppError::conflict(
+                message.unwrap_or_else(|| "the bridge rejected the pin request".to_owned()),
+            ),
+            410 => AppError::gone(message.unwrap_or_else(|| "the message is gone".to_owned())),
+            422 => AppError::unsupported_capability(
+                message.unwrap_or_else(|| "the bridge cannot pin this message".to_owned()),
+            ),
+            423 => AppError::locked("the bridge session is locked"),
+            429 => AppError::rate_limited("the bridge is rate limiting requests"),
+            _ => AppError::bad_gateway("WhatsApp bridge is unavailable"),
+        }
     };
     match error {
         BridgeError::Rejected {
@@ -11487,6 +11557,8 @@ async fn apply_message_pin(
             "this source does not support pinning messages",
         ));
     }
+    let pin_gate = pin_chat_gate(chat.id);
+    let _pin_guard = pin_gate.lock().await;
     if pinned {
         let active = storage
             .active_pin_count(chat.id, Some(message.id), now_ms())
@@ -16989,6 +17061,27 @@ fn parse_pin_datetime(value: &Value) -> Option<DateTime<Utc>> {
     }
 }
 
+const INBOUND_PIN_DEFAULT_SECONDS: i64 = 604_800;
+const INBOUND_PIN_MAX_SECONDS: i64 = 2_592_000;
+
+/// Normalize an untrusted bridge pin duration: missing, zero and negative
+/// values fall back to the 7-day default, and huge values clamp to 30 days so
+/// the subsequent date arithmetic cannot panic or overflow.
+fn inbound_pin_duration_seconds(raw: Option<i64>) -> i64 {
+    match raw {
+        Some(value) if value > 0 => value.min(INBOUND_PIN_MAX_SECONDS),
+        _ => INBOUND_PIN_DEFAULT_SECONDS,
+    }
+}
+
+fn inbound_pin_until(pinned_at: DateTime<Utc>, raw: Option<i64>) -> DateTime<Utc> {
+    let duration = chrono::Duration::seconds(inbound_pin_duration_seconds(raw));
+    pinned_at
+        .checked_add_signed(duration)
+        .or_else(|| now().checked_add_signed(duration))
+        .unwrap_or_else(now)
+}
+
 async fn handle_message_pin(
     state: &AppState,
     storage: &UserStorage,
@@ -17020,14 +17113,7 @@ async fn handle_message_pin(
             .expires_at
             .as_ref()
             .and_then(parse_pin_datetime)
-            .or_else(|| {
-                Some(
-                    pinned_at
-                        + chrono::Duration::seconds(
-                            event.duration_seconds.unwrap_or(604_800).max(0),
-                        ),
-                )
-            });
+            .or_else(|| Some(inbound_pin_until(pinned_at, event.duration_seconds)));
         let pinned_by = if event.from_me {
             Some(user_id.to_string())
         } else {
@@ -61618,6 +61704,15 @@ mod tests {
         code: Option<&str>,
         message: Option<&str>,
     ) -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
+        mock_bridge_capturing_pin_delayed(status, code, message, 0).await
+    }
+
+    async fn mock_bridge_capturing_pin_delayed(
+        status: StatusCode,
+        code: Option<&str>,
+        message: Option<&str>,
+        delay_ms: u64,
+    ) -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
         let captured: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(Default::default());
         let mut app = Router::new();
         for path in ["/sessions/{user}/messages/pin", "/accounts/{account}/pin"] {
@@ -61632,6 +61727,9 @@ mod tests {
                     let message = message.clone();
                     async move {
                         sink.lock().expect("capture lock").push(body);
+                        if delay_ms > 0 {
+                            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        }
                         if status.is_success() {
                             Json(json!({"status": "ok"})).into_response()
                         } else {
@@ -62086,18 +62184,183 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pin_bridge_forbidden_maps_to_403_without_storing_pin() {
-        let (bridge_url, _captured) = mock_bridge_capturing_pin(
-            StatusCode::FORBIDDEN,
-            Some("forbidden"),
-            Some("only group admins can pin"),
-        )
-        .await;
+    async fn pin_bridge_forbidden_shapes_map_to_403_without_storing_pin() {
+        let cases = [
+            (
+                StatusCode::FORBIDDEN,
+                Some("forbidden"),
+                Some("You must be a group admin to pin messages in this group."),
+                StatusCode::FORBIDDEN,
+                "forbidden",
+            ),
+            // Current WhatsApp bridge wraps an admin refusal as 400 bad_request
+            // with the admin message; it must still surface as 403 forbidden.
+            (
+                StatusCode::BAD_REQUEST,
+                Some("bad_request"),
+                Some("You must be a group admin to pin messages in this group."),
+                StatusCode::FORBIDDEN,
+                "forbidden",
+            ),
+            (
+                StatusCode::BAD_REQUEST,
+                Some("permission"),
+                Some("denied"),
+                StatusCode::FORBIDDEN,
+                "forbidden",
+            ),
+            // A plain 400 refusal that is not a permission problem stays 400.
+            (
+                StatusCode::BAD_REQUEST,
+                Some("bad_request"),
+                Some("WhatsApp refused to pin this message."),
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+            ),
+            // An authentication failure must not be relabeled as forbidden.
+            (
+                StatusCode::UNAUTHORIZED,
+                Some("unauthorized"),
+                Some("invalid token"),
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+            ),
+        ];
+        for (index, (bridge_status, code, message, expected_status, expected_code)) in
+            cases.into_iter().enumerate()
+        {
+            let (bridge_url, _captured) =
+                mock_bridge_capturing_pin(bridge_status, code, message).await;
+            let server = TestServer::with_config(|config| {
+                config.bridge_url = bridge_url;
+            })
+            .await;
+            let (token, user) = register_plain(&server, &format!("pin-forbid-{index}")).await;
+            let account = make_account(
+                &server,
+                user.id,
+                Source::Whatsapp,
+                Source::Whatsapp.capabilities(),
+            )
+            .await;
+            let (_chat, messages) =
+                seed_whatsapp_pin_chat(&server, &user, account.id, "120363-pin-forbid@g.us", 1)
+                    .await;
+            let (status, body) = server
+                .json(json_request(
+                    Method::POST,
+                    &format!("/api/v1/messages/{}/pin", messages[0].id),
+                    &json!({}),
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, expected_status, "case {index}: {body}");
+            assert_eq!(body["error"]["code"], expected_code, "case {index}: {body}");
+            let storage = server.state.storage_for(&user).await.expect("storage");
+            let stored = storage
+                .get_message(messages[0].id)
+                .await
+                .expect("message")
+                .expect("row");
+            assert!(stored.pinned_at.is_none(), "case {index}");
+            assert!(stored.pinned_until.is_none(), "case {index}");
+        }
+    }
+
+    #[tokio::test]
+    async fn pinned_view_once_snippet_never_leaks_caption() {
+        let (bridge_url, _captured) = mock_bridge_capturing_pin(StatusCode::OK, None, None).await;
         let server = TestServer::with_config(|config| {
             config.bridge_url = bridge_url;
         })
         .await;
-        let (token, user) = register_plain(&server, "pin-forbidden").await;
+        let (token, user) = register_plain(&server, "pin-view-once").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("120363-pin-vo@g.us".to_owned()),
+                title: "Pin view once".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        let mut pinned = Vec::new();
+        for (remote, kind, label) in [
+            ("wa-vo-img", MessageKind::Image, "View-once photo"),
+            ("wa-vo-vid", MessageKind::Video, "View-once video"),
+        ] {
+            let message = storage
+                .insert_message(NewMessage {
+                    client_id: None,
+                    id: None,
+                    chat_id: chat.id,
+                    remote_id: Some(remote.to_owned()),
+                    sender_id: Some("420111@s.whatsapp.net".to_owned()),
+                    sender_name: Some("Anna".to_owned()),
+                    sender_avatar: None,
+                    direction: Direction::Incoming,
+                    kind,
+                    text: Some(format!("TOP SECRET caption for {remote}")),
+                    media_id: None,
+                    timestamp: now(),
+                    view_once: true,
+                    reply_to: None,
+                    status: DeliveryStatus::Delivered,
+                    raw_metadata: None,
+                    poll: None,
+                    thread_id: None,
+                    source: Source::Whatsapp,
+                    account_id: Some(account.id),
+                })
+                .await
+                .expect("message");
+            pinned.push((message.id, label));
+        }
+        for (id, _) in &pinned {
+            let (status, body) = server
+                .json(json_request(
+                    Method::POST,
+                    &format!("/api/v1/messages/{id}/pin"),
+                    &json!({"duration_seconds": 86400}),
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let (status, body) = server
+            .json(get_request(&format!("/api/v1/chats/{}", chat.id), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let pins = body["pinned_messages"].as_array().expect("pinned_messages");
+        assert_eq!(pins.len(), 2, "{body}");
+        for (_, label) in &pinned {
+            assert!(
+                pins.iter().any(|pin| pin["snippet"] == *label),
+                "expected {label} in {pins:?}"
+            );
+        }
+        assert!(
+            !body.to_string().contains("TOP SECRET"),
+            "view-once caption leaked through pinned_messages: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn message_pin_event_clamps_inbound_duration_safely() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "pin-clamp").await;
+        let bridge_token = server.state.config.bridge_token.clone();
         let account = make_account(
             &server,
             user.id,
@@ -62106,25 +62369,108 @@ mod tests {
         )
         .await;
         let (_chat, messages) =
-            seed_whatsapp_pin_chat(&server, &user, account.id, "120363-pin-forbid@g.us", 1).await;
-        let (status, body) = server
-            .json(json_request(
-                Method::POST,
-                &format!("/api/v1/messages/{}/pin", messages[0].id),
-                &json!({}),
-                Some(&token),
-            ))
-            .await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert_eq!(body["error"]["code"], "forbidden");
+            seed_whatsapp_pin_chat(&server, &user, account.id, "120363-pin-clamp@g.us", 3).await;
+        let pinned_at_iso =
+            (now() - chrono::Duration::hours(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
+        let expected_at = DateTime::parse_from_rfc3339(&pinned_at_iso)
+            .expect("rfc")
+            .with_timezone(&Utc);
         let storage = server.state.storage_for(&user).await.expect("storage");
-        let stored = storage
-            .get_message(messages[0].id)
-            .await
-            .expect("message")
-            .expect("row");
-        assert!(stored.pinned_at.is_none());
-        assert!(stored.pinned_until.is_none());
+        for (index, (raw_duration, expected_seconds)) in
+            [(i64::MAX, 2_592_000_i64), (-100, 604_800), (0, 604_800)]
+                .into_iter()
+                .enumerate()
+        {
+            let (status, body) = server
+                .json(account_event_request(
+                    "message_pin",
+                    user.id,
+                    account.id,
+                    Source::Whatsapp,
+                    &format!("evt-pin-clamp-{index}"),
+                    json!({
+                        "chat_remote_id": "120363-pin-clamp@g.us",
+                        "message_remote_id": format!("wa-pin-msg-{index}"),
+                        "pinned": true,
+                        "pinned_at": pinned_at_iso,
+                        "duration_seconds": raw_duration,
+                        "from_me": true,
+                    }),
+                    &bridge_token,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "case {index}: {body}");
+            let stored = storage
+                .get_message(messages[index].id)
+                .await
+                .expect("message")
+                .expect("row");
+            assert_eq!(stored.pinned_at, Some(expected_at), "case {index}");
+            assert_eq!(
+                stored.pinned_until,
+                Some(expected_at + chrono::Duration::seconds(expected_seconds)),
+                "case {index}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_pins_cannot_bypass_the_three_pin_limit() {
+        let (bridge_url, captured) =
+            mock_bridge_capturing_pin_delayed(StatusCode::OK, None, None, 200).await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "pin-race").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (_chat, messages) =
+            seed_whatsapp_pin_chat(&server, &user, account.id, "120363-pin-race@g.us", 4).await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let at = now();
+        for message in &messages[..2] {
+            storage
+                .set_message_pin(
+                    message.id,
+                    at,
+                    Some(at + chrono::Duration::hours(1)),
+                    Some("pre"),
+                )
+                .await
+                .expect("pre-pin");
+        }
+        let request = |message_id: Uuid| {
+            json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/pin"),
+                &json!({"duration_seconds": 86400}),
+                Some(&token),
+            )
+        };
+        let (first, second) = tokio::join!(
+            server.json(request(messages[2].id)),
+            server.json(request(messages[3].id))
+        );
+        let results = [(first.0, first.1), (second.0, second.1)];
+        let ok = results
+            .iter()
+            .filter(|(status, _)| *status == StatusCode::OK)
+            .count();
+        let conflicts: Vec<&Value> = results
+            .iter()
+            .filter(|(status, _)| *status == StatusCode::CONFLICT)
+            .map(|(_, body)| body)
+            .collect();
+        assert_eq!(ok, 1, "{results:?}");
+        assert_eq!(conflicts.len(), 1, "{results:?}");
+        assert_eq!(conflicts[0]["error"]["code"], "pin_limit");
+        assert_eq!(captured.lock().expect("capture").len(), 1);
     }
 
     #[tokio::test]

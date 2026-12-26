@@ -8028,6 +8028,7 @@ impl UserStorage {
             None => (canon.poll_json.clone(), canon.poll_enc),
         };
         let starred = canon.starred.max(alias.starred);
+        let (pinned_at, pinned_until, pinned_by) = merged_message_pin(canon, alias, now_ms());
         let view_once = canon.view_once.max(alias.view_once);
         // A view-once opened under the alias row stays spent after the merge:
         // the earliest view time wins, and any reveal from either copy keeps
@@ -8093,7 +8094,8 @@ impl UserStorage {
 
         sqlx::query(
             "UPDATE messages SET status = ?, reactions = ?, poll_json = ?, poll_enc = ?, \
-             starred = ?, deleted_at = ?, deleted_reason = ?, edited_at = ?, view_once = ?, \
+             starred = ?, pinned_at = ?, pinned_until = ?, pinned_by = ?, \
+             deleted_at = ?, deleted_reason = ?, edited_at = ?, view_once = ?, \
              viewed_at = ?, revealed_at = ?, media_id = ?, \
              client_id = COALESCE(client_id, ?), \
              sender_id = COALESCE(NULLIF(sender_id, ''), ?), \
@@ -8110,6 +8112,9 @@ impl UserStorage {
         .bind(poll_json.as_deref())
         .bind(poll_enc)
         .bind(starred)
+        .bind(pinned_at)
+        .bind(pinned_until)
+        .bind(pinned_by.as_deref())
         .bind(deleted_at)
         .bind(deleted_reason.as_deref())
         .bind(edited_at)
@@ -8962,6 +8967,9 @@ struct MergeMessage {
     poll_json: Option<String>,
     poll_enc: i64,
     starred: i64,
+    pinned_at: Option<i64>,
+    pinned_until: Option<i64>,
+    pinned_by: Option<String>,
     deleted_at: Option<i64>,
     deleted_reason: Option<String>,
     edited_at: Option<i64>,
@@ -9006,6 +9014,9 @@ impl MergeMessage {
             poll_json: row.try_get("poll_json")?,
             poll_enc: row.try_get("poll_enc")?,
             starred: row.try_get("starred")?,
+            pinned_at: row.try_get("pinned_at")?,
+            pinned_until: row.try_get("pinned_until")?,
+            pinned_by: row.try_get("pinned_by")?,
             deleted_at: row.try_get("deleted_at")?,
             deleted_reason: row.try_get("deleted_reason")?,
             edited_at: row.try_get("edited_at")?,
@@ -9046,6 +9057,7 @@ async fn load_merge_messages(
         "SELECT m.id, m.remote_id, m.client_id, m.sender_id, m.sender_name, m.sender_avatar, \
          m.text, m.text_enc, m.mentions, m.mentions_enc, m.raw_metadata, m.raw_metadata_enc, \
          m.reply_to, m.thread_id, m.status, m.reactions, m.poll_json, m.poll_enc, m.starred, \
+         m.pinned_at, m.pinned_until, m.pinned_by, \
          m.deleted_at, m.deleted_reason, m.edited_at, m.view_once, m.viewed_at, m.revealed_at, \
          m.media_id, md.view_once AS media_view_once, \
          md.viewed_at AS media_viewed_at, md.revealed_at AS media_revealed_at \
@@ -9143,6 +9155,43 @@ fn min_optional(a: Option<i64>, b: Option<i64>) -> Option<i64> {
     match (a, b) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
+    }
+}
+
+/// Union message pin state when a LID duplicate merges into its canonical row.
+/// An active pin beats an expired one, then the newest `pinned_at` wins; a pin
+/// on either copy beats no pin, and only both-null clears it.
+fn merged_message_pin(
+    canon: &MergeMessage,
+    alias: &MergeMessage,
+    now_ms: i64,
+) -> (Option<i64>, Option<i64>, Option<String>) {
+    let active = |message: &MergeMessage| {
+        message.pinned_at.is_some() && message.pinned_until.is_none_or(|until| until > now_ms)
+    };
+    let chosen = match (canon.pinned_at, alias.pinned_at) {
+        (None, None) => None,
+        (Some(_), None) => Some(canon),
+        (None, Some(_)) => Some(alias),
+        (Some(_), Some(_)) => match (active(canon), active(alias)) {
+            (true, false) => Some(canon),
+            (false, true) => Some(alias),
+            _ => {
+                if alias.pinned_at > canon.pinned_at {
+                    Some(alias)
+                } else {
+                    Some(canon)
+                }
+            }
+        },
+    };
+    match chosen {
+        Some(message) => (
+            message.pinned_at,
+            message.pinned_until,
+            message.pinned_by.clone(),
+        ),
+        None => (None, None, None),
     }
 }
 
@@ -12369,6 +12418,123 @@ mod tests {
             .find(|vote| vote.voter_id == "alice")
             .expect("alice");
         assert_eq!(alice.option_id, "b", "the newer ballot wins");
+    }
+
+    #[tokio::test]
+    async fn merge_lid_chat_preserves_pins_from_either_duplicate() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let lid = make_chat(&storage, "123@lid", "Peer").await;
+        let pn = make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
+        let base = now_ms();
+        let at = |offset_ms: i64| from_ms(base + offset_ms);
+
+        // Pair 1: only the alias copy is pinned.
+        let alias_only_canon = storage
+            .insert_message(message_with(pn.id, "wa-pin-1", "one", 1_000))
+            .await
+            .expect("canon 1");
+        let alias_only = storage
+            .insert_message(message_with(lid.id, "wa-pin-1", "one", 1_000))
+            .await
+            .expect("alias 1");
+        storage
+            .set_message_pin(
+                alias_only.id,
+                at(-1_000),
+                Some(at(3_600_000)),
+                Some("420111@s.whatsapp.net"),
+            )
+            .await
+            .expect("pin alias only");
+
+        // Pair 2: both active, the newer alias pin wins.
+        let newer_canon = storage
+            .insert_message(message_with(pn.id, "wa-pin-2", "two", 2_000))
+            .await
+            .expect("canon 2");
+        let newer_alias = storage
+            .insert_message(message_with(lid.id, "wa-pin-2", "two", 2_000))
+            .await
+            .expect("alias 2");
+        storage
+            .set_message_pin(
+                newer_canon.id,
+                at(-2_000),
+                Some(at(1_800_000)),
+                Some("canon-actor"),
+            )
+            .await
+            .expect("pin canon 2");
+        storage
+            .set_message_pin(
+                newer_alias.id,
+                at(-500),
+                Some(at(7_200_000)),
+                Some("alias-actor"),
+            )
+            .await
+            .expect("pin alias 2");
+
+        // Pair 3: the alias pin is expired while the canonical one is active.
+        let active_canon = storage
+            .insert_message(message_with(pn.id, "wa-pin-3", "three", 3_000))
+            .await
+            .expect("canon 3");
+        let expired_alias = storage
+            .insert_message(message_with(lid.id, "wa-pin-3", "three", 3_000))
+            .await
+            .expect("alias 3");
+        storage
+            .set_message_pin(
+                active_canon.id,
+                at(-1_000),
+                Some(at(3_600_000)),
+                Some("active-canon"),
+            )
+            .await
+            .expect("pin canon 3");
+        storage
+            .set_message_pin(
+                expired_alias.id,
+                at(-100),
+                Some(at(-50)),
+                Some("expired-alias"),
+            )
+            .await
+            .expect("pin alias 3");
+
+        storage
+            .merge_lid_chat("123@lid", "420123@s.whatsapp.net", None)
+            .await
+            .expect("merge");
+
+        let merged_one = storage
+            .get_message(alias_only_canon.id)
+            .await
+            .expect("message")
+            .expect("some");
+        assert_eq!(merged_one.pinned_at, Some(at(-1_000)));
+        assert_eq!(merged_one.pinned_until, Some(at(3_600_000)));
+        assert_eq!(
+            merged_one.pinned_by.as_deref(),
+            Some("420111@s.whatsapp.net")
+        );
+
+        let merged_two = storage
+            .get_message(newer_canon.id)
+            .await
+            .expect("message")
+            .expect("some");
+        assert_eq!(merged_two.pinned_at, Some(at(-500)));
+        assert_eq!(merged_two.pinned_by.as_deref(), Some("alias-actor"));
+
+        let merged_three = storage
+            .get_message(active_canon.id)
+            .await
+            .expect("message")
+            .expect("some");
+        assert_eq!(merged_three.pinned_at, Some(at(-1_000)));
+        assert_eq!(merged_three.pinned_by.as_deref(), Some("active-canon"));
     }
 
     #[tokio::test]
