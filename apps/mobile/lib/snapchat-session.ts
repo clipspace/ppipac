@@ -385,7 +385,10 @@ const EPOCH_SECONDS_MS_THRESHOLD = 1e12;
  */
 export function parseSnapchatCookieExpiry(value: unknown): number | undefined {
   const fromNumeric = (raw: number): number | undefined => {
-    if (!Number.isFinite(raw) || raw <= 0) return undefined;
+    if (!Number.isFinite(raw)) return undefined;
+    // Explicit epoch 0 / negative timestamps (for example
+    // "Thu, 01 Jan 1970 00:00:00 GMT") mean already expired, not session.
+    if (raw <= 0) return raw;
     const seconds =
       raw > EPOCH_SECONDS_MS_THRESHOLD ? raw / 1_000 : raw;
     if (!Number.isFinite(seconds) || seconds <= 0) return undefined;

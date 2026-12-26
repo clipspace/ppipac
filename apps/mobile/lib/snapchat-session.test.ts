@@ -428,6 +428,11 @@ describe("Snapchat cookie normalization and harvesting", () => {
     expect(parseSnapchatCookieExpiry(undefined)).toBeUndefined();
     expect(parseSnapchatCookieExpiry("")).toBeUndefined();
     expect(parseSnapchatCookieExpiry("not-a-date")).toBeUndefined();
+    expect(parseSnapchatCookieExpiry(0)).toBe(0);
+    expect(parseSnapchatCookieExpiry(-1)).toBe(-1);
+    expect(parseSnapchatCookieExpiry("0")).toBe(0);
+    expect(parseSnapchatCookieExpiry("Thu, 01 Jan 1970 00:00:00 GMT")).toBe(0);
+    expect(parseSnapchatCookieExpiry("1970-01-01T00:00:00.000Z")).toBe(0);
 
     const now = 1_700_000_000;
     const cookies = normalizeSnapchatCookies(
@@ -449,6 +454,18 @@ describe("Snapchat cookie normalization and harvesting", () => {
           value: "1",
           domain: ".snapchat.com",
           expires: "2020-01-01T00:00:00.000Z",
+        },
+        "sc-epoch-zero": {
+          name: "sc-epoch-zero",
+          value: "1",
+          domain: ".snapchat.com",
+          expires: "Thu, 01 Jan 1970 00:00:00 GMT",
+        },
+        "sc-expired-number": {
+          name: "sc-expired-number",
+          value: "1",
+          domain: ".snapchat.com",
+          expirationDate: 0,
         },
         "sc-invalid-expiry": {
           name: "sc-invalid-expiry",
