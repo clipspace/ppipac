@@ -1,12 +1,13 @@
 # ppipac project status
 
-Last updated: 2026-12-26 (after `2ff6614`; Snapchat sidecar/server/client
-final fixes + live deploy 2026-12-26 ~01:32 CET with all six listeners; WA
-bridge restarted with `WA_BROWSER=android`; OTA runtime 0.9.3
-`90091c39-3e1e-588c-a3ac-3a0edcbbe917` republished with Snapchat UI, no
-APK/latest.json change; vault locked pending PIN unlock; Snapchat real-account
-validation pending)
-Branch: `beta` at `2ff6614` + docs. Shipped batches and test/deploy records
+Last updated: 2026-12-26 (after `e8f224e`; camera black-preview-on-open fix
+`e8f224e` + clipped heart/reaction-chip fixes `be6d903`; mobile 192 files /
+2538 tests; current OTA runtime 0.9.3
+`5d509f61-c67f-536d-a7f9-150d3a0ef43a` republished with heart/reaction-chip/camera
+fixes, no APK/latest.json change; Snapchat live deploy 2026-12-26 ~01:32 CET
+with all six listeners and WA `WA_BROWSER=android`; vault locked pending PIN
+unlock; Snapchat real-account validation + WA re-pair pending)
+Branch: `beta` at `e8f224e` + docs. Shipped batches and test/deploy records
 live in [DONE.md](DONE.md); per-client feature parity lives in
 [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 
@@ -93,7 +94,8 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    - Desktop Drive backup settings UI not added (skipped in 0.2.0/0.2.1;
      server endpoints shared; tracked in CLIENT-PARITY §3).
 3. **Mobile release 0.9.3 published — fixes 0.9.2 camera-open crash; OTA
-   republished with Snapchat UI.**
+   republished with Snapchat UI, then heart/reaction-chip and camera
+   black-preview fixes.**
    - `320d4ca`, tag `mobile-v0.9.3-beta`, release published
      2026-12-25T09:30:09Z; APK `ppipac-mobile-0.9.3-beta.apk` 46,399,658 B,
      SHA-256 `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`
@@ -102,14 +104,40 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      changed; no JS changes vs 0.9.2 (runtime bumped per convention). Keeps
      0.9.2 ultra-wide/1280px previews/system camera/framing and 0.9.1
      notification avatars/hideable login chrome. Native change requires APK 63.
-   - **OTA runtime 0.9.3 republished with Snapchat UI** (2026-12-26; no APK or
-     `latest.json` change): current OTA id
-     `90091c39-3e1e-588c-a3ac-3a0edcbbe917`, createdAt
-     `2026-12-26T00:43:09.338Z`, bundle 11,157,091 B sha256-b64url
-     `epv-TRuatN7AtOuogtS9A7-PlhaKZPGezm7Vzy9ZRr0`, 42 assets, contains
+   - **Final OTA runtime 0.9.3 republished** (2026-12-26; no APK or
+     `latest.json` change: 0.9.3 / 63, APK 46,399,658 B sha
+     `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`,
+     `latest.json` sha prefix `8b99d15f…`): current OTA id
+     `5d509f61-c67f-536d-a7f9-150d3a0ef43a`, createdAt
+     `2026-12-26T14:15:14.692Z`, bundle 11,156,113 B sha256-b64url
+     `OohD8V0GfPP4mw-DToD2ugiWdvl3LZNFQv5YNW5IKvk`, 42 assets, contains heart
+     clamp helpers and no `pickCameraPictureSize`; old OTA backup
+     `/tmp/opencode/ota-0.9.3-android-backup-pre-heart-camera`. Supersedes
+     `90091c39-3e1e-588c-a3ac-3a0edcbbe917` (Snapchat UI, createdAt
+     2026-12-26T00:43:09.338Z, 42 assets, bundle 11,157,091 B sha256-b64url
+     `epv-TRuatN7AtOuogtS9A7-PlhaKZPGezm7Vzy9ZRr0`; contained
      `snapchat-login` / `snapchat-session` / `signInWithSnapchat`; old
-     0.9.2/0.9.1 manifests still serve 200. Earlier 0.9.3 manifest
-     `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90` was superseded.
+     0.9.2/0.9.1 manifests still serve 200) and the earlier 0.9.3 manifest
+     `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90`.
+   - **Camera black-preview-on-open fix (`e8f224e`, JS only):** in 0.9.2/0.9.3
+     a JS effect auto-selected Android `pictureSize` after `onCameraReady` and
+     immediately bumped `cameraKey`/remounted `CameraView` (`unbindAll` +
+     immediate rebind during the screen animation) → black preview until flip.
+     Removed `pictureSize` auto-selection/prop/helper (`pickCameraPictureSize`);
+     single mount/bind on open; `cameraKey` only changes on mode switch/manual
+     flip/mount-error retry; `selectedLens` stays undefined until chip tap. Kept
+     3:4 frame / `ratio="4:3"` / lens chips / flip / `shrinkCapturedPhoto`
+     4096. 28 camera tests including source regression test.
+   - **Clipped reaction/like heart fixes (`be6d903`, JS only):** flying-heart
+     overlay clamp `flyingLikeVisualRadius` (56.64 dp peak inset) /
+     `clampFlyingLikePoint` / `clampFlyingLikePath` (from/to/Bezier control
+     inside overlay bounds, narrow-axis centering, timing unchanged) so heart is
+     not clipped at screen edges/picker bubble-corner; static `ReactionChip`
+     emoji raw `Text` `allowFontScaling={false}` 13/18 (no `AppText` fontFamily),
+     chip `minHeight` 26 / padding 3, band `paddingBottom` 4 / `marginBottom` −2,
+     `ReactionsSheet` emoji `allowFontScaling={false}`; `lib/reaction-chip.ts`
+     metrics + tests. Independent verify PASS; mobile **192 files / 2538 tests**,
+     `tsc --noEmit` clean.
    - Crash history: APK 0.9.2 (`86b00eb`) camera-open crash reported by user —
      patched expo-camera Android lens discovery (`findUltraWidePhysicalCameraId`/
      `getAvailableLenses` called from the camera OPEN observer) plus uncaught
@@ -262,16 +290,19 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      fixed in 0.9.3; verify): camera open + ultra-wide (Android 0.5×/1× chips
      via hardened patched expo-camera + failure fallback to onMountError, iOS
      0.5×/1× chips, system camera ultra-wide fallback, 3:4 framing, 4096 px
-     cap/downscale), 1280px chat photo previews + data-saver/metered 512
-     fallback, notification icons/avatars (async cache/last-good/shortcut icon/
-     silent repost), Stories profile pics/swipe/reduced motion, Reels
-     hold-to-2x, Drive backup UI, Slack/Discord hideable login chrome,
-     WhatsApp group avatars, IG send collapse + voice notes, plus earlier
-     native modules (SMS gateway import/send/receive, inline reply, image
-     manipulator).
-   - Device QA of the republished 0.9.3 OTA (Snapchat UI; no APK bump;
-     includes message actions `72ca15d` and reaction details `0bba3e2`) on
-     actual devices.
+     cap/downscale) plus device confirmation of the camera black-preview fix
+     (`e8f224e`: preview opens immediately, not black; capture resolution
+     correct), 1280px chat photo previews + data-saver/metered 512 fallback,
+     notification icons/avatars (async cache/last-good/shortcut icon/silent
+     repost), Stories profile pics/swipe/reduced motion, Reels hold-to-2x,
+     Drive backup UI, Slack/Discord hideable login chrome, WhatsApp group
+     avatars, IG send collapse + voice notes, plus earlier native modules (SMS
+     gateway import/send/receive, inline reply, image manipulator).
+   - Device QA of the current 0.9.3 OTA `5d509f61-c67f-536d-a7f9-150d3a0ef43a`
+     (Snapchat UI + heart/reaction-chip/camera fixes; no APK bump; includes
+     message actions `72ca15d` and reaction details `0bba3e2`): flying heart
+     clipping at screen edges and reaction chip at larger font scale
+     (`be6d903`), camera preview/capture resolution (`e8f224e`).
    - WhatsApp incoming view-once (bridge `1de2d66`, hardened `9e1f5a8`): the
      rebuilt bridge is deployed 2026-12-26 with `WA_BROWSER=android` in
      `deploy/.env` (alias `WA_PAIRED_AS`; `WA_ANDROID_VERSION` defaults to 13
@@ -435,10 +466,13 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   `320d4ca`, versionCode 63, runtime 0.9.3) published: public `latest.json` +
   `/dl` serve 0.9.3 / 63 (`required: false`, APK 46,399,658 B, SHA-256
   `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`), GitHub
-  release `mobile-v0.9.3-beta`. OTA runtime 0.9.3
-  `90091c39-3e1e-588c-a3ac-3a0edcbbe917` (42 assets, bundle 11,157,091 B,
-  sha256-b64url `epv-TRuatN7AtOuogtS9A7-PlhaKZPGezm7Vzy9ZRr0`, createdAt
-  2026-12-26T00:43:09.338Z, Snapchat UI; replaced
+  release `mobile-v0.9.3-beta`. Current OTA runtime 0.9.3
+  `5d509f61-c67f-536d-a7f9-150d3a0ef43a` (42 assets, bundle 11,156,113 B,
+  sha256-b64url `OohD8V0GfPP4mw-DToD2ugiWdvl3LZNFQv5YNW5IKvk`, createdAt
+  2026-12-26T14:15:14.692Z; heart clamp helpers + no `pickCameraPictureSize`;
+  no APK/`latest.json` change; `latest.json` sha prefix `8b99d15f…`; old OTA
+  backup `/tmp/opencode/ota-0.9.3-android-backup-pre-heart-camera`; supersedes
+  `90091c39-3e1e-588c-a3ac-3a0edcbbe917` Snapchat UI and
   `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90`), runtime 0.9.2
   `8dfcb3a7-222f-58c8-a5f9-65de2a32402e`
   (created 2026-12-24T17:49:22Z), runtime 0.9.1
@@ -447,8 +481,9 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   `40d08070-6970-5840-a486-883b2ee42619` untouched. 0.9.0–0.9.2 APKs
   (`81fb6fd`/`d21bf11`/`86b00eb`) remain published but superseded (0.9.2
   camera-open crash fixed in 0.9.3 `320d4ca`/`63d9d62`; 0.9.3 APK had no JS
-  changes vs 0.9.2 and runtime was bumped per convention; JS-only Snapchat UI
-  + action/reaction fixes shipped via the 0.9.3 OTA republish). Caddy
+  changes vs 0.9.2 and runtime was bumped per convention; JS-only Snapchat UI,
+  action/reaction, heart-clipping and camera black-preview fixes shipped via
+  the 0.9.3 OTA republishes). Caddy
   `/downloads/*`
   sends no-store for `latest.json`, no-cache for OTA manifests (APK ~4 h
   cache). Devices on 0.9.2/62 or older need manual APK 63 install (Play

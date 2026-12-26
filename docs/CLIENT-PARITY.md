@@ -1,6 +1,21 @@
 # Client parity matrix — mobile · web · desktop
 
-Status: refreshed 2026-12-26 on `beta` @ `2ff6614` + docs.
+Status: refreshed 2026-12-26 on `beta` @ `e8f224e` + docs.
+2026-12-26 latest follow-up: mobile camera black-preview-on-open fix `e8f224e`
+(removed `pictureSize` auto-selection/remount; single mount/bind; `cameraKey`
+only mode switch/manual flip/mount-error retry; `selectedLens` undefined until
+chip tap; 28 camera tests + source regression test) and clipped heart/reaction
+chip fixes `be6d903` (flying-heart clamp `flyingLikeVisualRadius` 56.64 dp /
+`clampFlyingLikePoint` / `clampFlyingLikePath`; raw emoji `Text`
+`allowFontScaling={false}`, chip minHeight 26/pad 3, band paddingBottom 4 /
+marginBottom −2, `lib/reaction-chip.ts` metrics); independent verify PASS;
+mobile **192 files / 2538 tests**, `tsc` clean. Current OTA runtime 0.9.3
+`5d509f61-c67f-536d-a7f9-150d3a0ef43a` (created 2026-12-26T14:15:14.692Z, 42
+assets, bundle 11,156,113 B sha256-b64url
+`OohD8V0GfPP4mw-DToD2ugiWdvl3LZNFQv5YNW5IKvk`; no APK/`latest.json` change:
+0.9.3/63, APK 46,399,658 B sha `087ff2df…`, `latest.json` sha `8b99d15f…`;
+old backup `/tmp/opencode/ota-0.9.3-android-backup-pre-heart-camera`;
+supersedes `90091c39-3e1e-588c-a3ac-3a0edcbbe917` and `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90`).
 2026-12-26 final follow-up: Snapchat fixes `f28685a` (logout drains the event
 dispatcher; emit propagates queue rejection so observer retries; sidecar **13
 files / 140 tests**), `2ff6614` (rule-forward applies pending receipts via the
@@ -15,7 +30,8 @@ files / 2528 tests**). Live deploy completed 2026-12-26 ~01:32 CET (backup
 added; vault locked after restart; no Snapchat account yet. OTA runtime 0.9.3
 republished with Snapchat UI `90091c39-3e1e-588c-a3ac-3a0edcbbe917` (created
 2026-12-26T00:43:09.338Z, 42 assets, no APK/`latest.json` change; old 0.9.2/
-0.9.1 manifests still 200). Independent verification caveat: root
+0.9.1 manifests still 200; superseded by `5d509f61-c67f-536d-a7f9-150d3a0ef43a`
+above). Independent verification caveat: root
 `node_modules/playwright` 1.65.2 vs bridge-local 1.66.1 (bridge-local correct).
 2026-12-26 earlier follow-up: experimental Snapchat Web bridge sidecar
 (`services/snapchat-bridge`) + `snapchat` source wired through
@@ -27,7 +43,8 @@ Android companion hardening `9e1f5a8`.
 no JS changes vs 0.9.2) fixes the 0.9.2 Android camera-open crash via hardened
 `patches/expo-camera+58.0.15.patch` (`63d9d62`); original OTA runtime 0.9.3
 `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90` (superseded 2026-12-26 by
-`90091c39-3e1e-588c-a3ac-3a0edcbbe917` with Snapchat UI).
+`90091c39-3e1e-588c-a3ac-3a0edcbbe917` with Snapchat UI, then
+`5d509f61-c67f-536d-a7f9-150d3a0ef43a` with heart/camera fixes).
 Earlier 2026-12-24 batch: YORD appearance restored across mobile/web/desktop
 (M3 reverted; mobile `47c3da8` + `d05ac07`, web `8662768` + `3d6dd7b` +
 `3989963`, desktop `3c55924` + `ded8d68` 0.2.1; `docs/M3-DESIGN.md` remains
@@ -87,7 +104,7 @@ Legend:
 | WhatsApp group all-read ticks + honest partial readers ("Seen by") | **Yes** | **Partial** | **Partial** | Yes | Server only marks a group message read when everyone read (`377e766`), recovers delivered on partial read (`f9a8c10`), mobile shows partial reader names (`859ab01`). Web/desktop inherit all-read aggregate ticks but do not render partial reader names yet. |
 | Notification inline reply (Android) | **Yes** | **Mobile-only** | **Mobile-only** | No | Native `NotificationReply` module, headless/token generation, confirmation only after send result, empty-action drop (`d1488eb`, `250e1b2`, `703fec0`). No web/desktop OS-notification reply surface exists (web push actions n/a). `b7031ba` guards silent avatar re-posts with `ReplyConfirmation` banner token/slot checks. |
 | Notification avatars + composite WhatsApp group avatars | **Yes** (Android notification bitmaps; server composite groups) | **No** (server cache shared; no notification bitmaps) | **No** (server cache shared; no notification bitmaps/avatars) | Native bitmaps Android-only; server group cache shared | Server `9cacc95`: cached composite WhatsApp group avatars for groups without a usable photo (bounded member/sender photos excluding self, prewarm on ingest/membership invalidation, per-chat epoch/locks, transient short TTL vs stable explicit `NoAvatar`). WhatsApp bridge `81b85e7`: explicit no-photo `200 url:null` vs `429 rate_limited` vs `502 bridge_unavailable` (8 s bound, strict JID validation). Android `b7031ba`: async avatar fetch, disk URL/last-good cache, real-bitmap-only shortcut icon, bounded loader/negative cache, silent re-post while banner still current. |
-| Custom in-app camera (photo/video) + ultra-wide | **Yes** | **Mobile-only** | **Mobile-only** | No (native capture; web/desktop use file pickers) | `expo-camera` screen, permissions, size limits, recording abort/duration/temp cleanup (`c4d5c89`, `28c4780`, `4dcbfe5`). `ce7e15c`: 3:4 preview frame/4:3 sensor framing, best 4:3 `pictureSize` ≤4096, `expo-image-manipulator` downscale to 4096 (q0.92), iOS 0.5×/1× lens chips, system camera ultra-wide fallback, safe session send-error mapping. `9154ea4` + `patches/expo-camera+58.0.15.patch`: Android `selectedLens`/`getAvailableLenses`/`onAvailableLensesChanged`, physical ultra-wide via Camera2 `intrinsicZoomRatio`/FOV + logical `minZoomRatio` fallback, safe bind fallback; `expo.autolinking.buildFromSource: ["expo-camera"]`; Android 0.5×/1× chips. `63d9d62` hardens the Android open path (0.9.2 camera-open crash): try/catch `Throwable` around physical-camera/zoom/FOV lookups, `getAvailableLenses` → `emptyList()` on failure, wrapped OPEN observer/event emission, fallback bind → `CameraOpenExceptions.CameraOpenFailed`/`onMountError`, `createCamera` cleanup, `setCameraZoom` NaN/inverted guards; shipped in 0.9.3. Web/desktop camera/ultra-wide N/A (native capture). |
+| Custom in-app camera (photo/video) + ultra-wide | **Yes** | **Mobile-only** | **Mobile-only** | No (native capture; web/desktop use file pickers) | `expo-camera` screen, permissions, size limits, recording abort/duration/temp cleanup (`c4d5c89`, `28c4780`, `4dcbfe5`). `ce7e15c`: 3:4 preview frame/4:3 sensor framing, best 4:3 `pictureSize` ≤4096, `expo-image-manipulator` downscale to 4096 (q0.92), iOS 0.5×/1× lens chips, system camera ultra-wide fallback, safe session send-error mapping. `9154ea4` + `patches/expo-camera+58.0.15.patch`: Android `selectedLens`/`getAvailableLenses`/`onAvailableLensesChanged`, physical ultra-wide via Camera2 `intrinsicZoomRatio`/FOV + logical `minZoomRatio` fallback, safe bind fallback; `expo.autolinking.buildFromSource: ["expo-camera"]`; Android 0.5×/1× chips. `63d9d62` hardens the Android open path (0.9.2 camera-open crash): try/catch `Throwable` around physical-camera/zoom/FOV lookups, `getAvailableLenses` → `emptyList()` on failure, wrapped OPEN observer/event emission, fallback bind → `CameraOpenExceptions.CameraOpenFailed`/`onMountError`, `createCamera` cleanup, `setCameraZoom` NaN/inverted guards; shipped in 0.9.3. `e8f224e` (JS only) fixes the 0.9.2/0.9.3 black preview on open: removed `pictureSize` auto-selection/prop/helper (`pickCameraPictureSize`) that bumped `cameraKey` and remounted `CameraView` right after `onCameraReady` (`unbindAll` + immediate rebind during screen animation); single mount/bind, `cameraKey` only changes on mode switch/manual flip/mount-error retry, `selectedLens` stays undefined until chip tap; kept 3:4 frame / `ratio="4:3"` / lens chips / flip / `shrinkCapturedPhoto` 4096; 28 camera tests + source regression test. Device confirmation of preview/capture resolution pending. Web/desktop camera/ultra-wide N/A (native capture). |
 | Sharper 1280px chat photo previews (`GET /media/:id/thumbnail?w=1280`) | **Yes** | **No** | **No** | Yes | Server `0fd303b`/`cd79b6e`/`3048b13`: `?w=128,256,512,1280`, 1280 JPEG q85 from encrypted original, never upscaled, single-flight, ETag/auth/view-once, fallback to base; 128/256 cached from base. Mobile `ce7e15c` requests 1280 on Wi-Fi/Ethernet/always and 512 under data saver/metered, with fallback. Web/desktop still request base thumbnails (gap §3). |
 | SMS source (`sms`) | **Yes** (gateway + UI) | **Partial** (text-only) | **Partial** (text-only) | Gateway mobile-only | Server gateway/queue + contracts (`0741e85`, `254d3bf`); Android native SMS module + setup/import/new-SMS (`94ae948`, `e7e5c0a`, `b2bc51a`). Web/desktop know the text-only source, show its chats and can send text through the generic composer (`bd7722b`); pairing/SIM/import is Android-only by design. Needs a new APK. |
 | Instagram caption grouping (media + linked caption rows) | **Yes** | **Yes** | **Yes** | Yes | Server `caption_split` linked rows, retries/races and forward/rules/scheduler/retry handling (`d80e116`, `940cd93`); bridge/media upload (`3698be0`, `dd7860c`); mobile `mediaGroup` pairing + JPEG conversion (`8150098`, `3bcf040`, `8431dfa`). Web media+caption grouping, thread pairing and per-half retry (`7570c3c`, `c131c43`); desktop caption/thread pairing and per-half retry (`bf5c65b`, `e802068`). `0fd303b` adds lazy session self-heal to API/scheduler caption sends; rules-engine forward/caption callers still skip it (TODO follow-up). |
@@ -103,7 +120,7 @@ Legend:
 | Data saver: compact/limit sync, size variants, Range/ETag, EXIF, cache GC, boot speed | **Yes** | **Partial** | **Partial** | Mostly server + mobile | Server `63f47eb`, `d334c83` (compact raw_metadata allowlist, sync cursor tie-break, size variants, conditional caching/range safety, EXIF orientation); mobile `e89f5dd`, `56fc947`, `fe32d5e`, `9ad01d4` wire compact/limit params, auto-download/save prefs, cache GC and faster boot; `ce7e15c` requests `w=1280` previews on Wi-Fi/Ethernet/always and keeps 512 under data saver/metered. Web API supports `compact`/`limit`/`messages` flags and uses `messages:false` sync, but workspace does not opt into compact/size variants and doesn't request `w=1280`; desktop still uses full payloads/base thumbnails. Both lack data-saver controls/avatar variants. |
 | Custom emoji palette preference key in web/desktop registries | **Yes** | **Yes** | **Yes** | Yes | `0c08a9b` key validation/registry; superseded by palette editor/apply on web and desktop (`7570c3c`, `bf5c65b`). |
 | WhatsApp LID-only DM send fallback / provider open-DM APIs | **Server** | **Server** | **Server** | n/a | Directory/direct-start APIs now let bridges resolve peers; `private_reply` remains WhatsApp-only until other bridges expose a safe open-DM route. |
-| Reaction/like animation polish | **Yes** | **Mobile-only** | **Mobile-only** | No | Mobile Reanimated polish (`3c3e57d`, `599409d`, `a0e5c88`) refined in `06867ea`/`794f6e3` (bubble pulse, chip spring pop, 520 ms bottom-anchored burst, accepted-toggle gating, sheet `onClosed` cleanup, stale burst/recycle fixes); web/desktop use their existing lightweight UI. No semantic gap. |
+| Reaction/like animation polish + unclipped hearts/reaction chips | **Yes** | **Mobile-only** | **Mobile-only** | No | Mobile Reanimated polish (`3c3e57d`, `599409d`, `a0e5c88`) refined in `06867ea`/`794f6e3` (bubble pulse, chip spring pop, 520 ms bottom-anchored burst, accepted-toggle gating, sheet `onClosed` cleanup, stale burst/recycle fixes). `be6d903` fixes clipped hearts/chips: flying-heart overlay clamp `flyingLikeVisualRadius` (56.64 dp peak inset), `clampFlyingLikePoint`/`clampFlyingLikePath` (from/to/Bezier control inside overlay bounds, narrow-axis centering, timing unchanged) so the heart is not clipped at screen edges/picker bubble-corner; static `ReactionChip` emoji raw `Text` `allowFontScaling={false}` 13/18 (no `AppText` fontFamily), chip `minHeight` 26/pad 3, band `paddingBottom` 4/`marginBottom` −2, `ReactionsSheet` emoji `allowFontScaling={false}`; `lib/reaction-chip.ts` metrics + tests. Device confirmation at screen edges and larger font scale pending. Web/desktop use their existing lightweight UI. No semantic gap. |
 | Reaction details (who reacted with which emoji) | **Yes** | **No** | **No** | Yes | Mobile `0bba3e2`: long-press a reaction chip opens `components/reactions-sheet.tsx` (sections ordered like the chips, long-pressed emoji highlighted, avatar + resolved name/You rows, self first, name → phone → unknown fallbacks, legacy duplicate dedupe, deterministic order, 19 locales). Tap still toggles; chip stays long-pressable when toggling is disabled. Web reaction chips are count-only (`message-item.tsx` puts the count in `title`, no people list); desktop draws count chips with no tooltip (`view.rs`) and has no seen-by sheet. Backlog §3. |
 | Message actions: Edit visible as primary action | **Yes** | **Yes** | **Yes** | Yes | Mobile `72ca15d`: long-press sheet shows Edit as a primary row right after Copy before Save/More (previously hidden under "More" since `0d4b802`); overflow covers only Thread/Reveal/Remind and hides when empty. Web already flat (`message-item.tsx:506-619`); desktop already flat (`view.rs`). Labels/accessibility unchanged; 19 locales already had `chat.action.edit`. |
 | License FSL + adaptive `/i` `/i.ps1` installers + desktop 0.2.1 | **n/a** | **n/a** | **n/a** | n/a | `06915b3`, `cc7e1d9`, `53396bf` (0.1.3), `71a0032` (0.1.4, tag `desktop-v0.1.4`), `f12f9df` (0.2.0 M3, tag `desktop-v0.2.0`), `ded8d68` (0.2.1 YORD, tag `desktop-v0.2.1`, 5 platform archives + `.sha256` sidecars; host `jachym-desktop` offline pending `--self-update`). License files unchanged; `services/whatsapp-bridge` stays AGPL-3.0-or-later; `docs/legal/THIRD-PARTY.md` lists `expo-camera` 58.0.15 (MIT). |
@@ -165,16 +182,18 @@ web+mobile) shipped on the relevant clients. Remaining:
    Android-specific.
 3. **Both:** device/UI QA of restored YORD appearance, mobile 0.9.3 camera/
    ultra-wide (0.9.2 camera-open crash found and fixed in 0.9.3; verify open +
-   lens chips + fallback to onMountError), 1280 previews/data saver,
-   notification avatars/icons, Stories/Reels (profile pics/swipe/hold-to-2x),
-   Drive UI, Slack/Discord hideable login chrome, Instagram send collapse/
-   voice/auto-resume and WhatsApp group avatars; Snapchat mobile/web/desktop
-   device QA (mobile WebView Snapchat login+cookies on Android/iOS, browser
-   cookie paste, yellow badges, send/receive, live bundle discovery, Fidelius
-   text/send, snap media decrypt/peek, no Opened on a second device, rate
-   limits); fresh WhatsApp `WA_BROWSER=android` re-pair + incoming view-once
-   live check (old web-paired session reconnects after vault unlock); web
-   experimental feed/TikTok
+   lens chips + fallback to onMountError; confirm the `e8f224e` camera
+   black-preview-on-open fix: preview opens immediately, capture resolution
+   correct), 1280 previews/data saver, notification avatars/icons, Stories/
+   Reels (profile pics/swipe/hold-to-2x), Drive UI, Slack/Discord hideable
+   login chrome, Instagram send collapse/voice/auto-resume and WhatsApp group
+   avatars; flying-heart clipping at screen edges and reaction chip at larger
+   font scale (`be6d903`); Snapchat mobile/web/desktop device QA (mobile WebView
+   Snapchat login+cookies on Android/iOS, browser cookie paste, yellow badges,
+   send/receive, live bundle discovery, Fidelius text/send, snap media
+   decrypt/peek, no Opened on a second device, rate limits); fresh WhatsApp
+   `WA_BROWSER=android` re-pair + incoming view-once live check (old web-paired
+   session reconnects after vault unlock); web experimental feed/TikTok
    chats, native SMS gateway, camera and notification inline reply stay
    mobile-only (web push actions n/a).
 4. **Ops/parity follow-ups:** latest live full stack deployed 2026-12-26
@@ -202,9 +221,11 @@ web+mobile) shipped on the relevant clients. Remaining:
    → Drive UI shows `drive_not_configured` (503); redirect
    `https://ppipac.solta.tech/api/v1/backup/drive/callback`, scopes
    `openid email drive.file`; mobile 0.9.3 / 63 is `latest.json` (runtime
-   0.9.3 OTA `90091c39-3e1e-588c-a3ac-3a0edcbbe917`, Snapchat UI, created
-   2026-12-26T00:43:09.338Z, 42 assets, no APK change; 0.9.2 camera-open
-   crash fixed in 0.9.3); unlock vault PIN,
+   0.9.3 OTA `5d509f61-c67f-536d-a7f9-150d3a0ef43a`, created
+   2026-12-26T14:15:14.692Z, 42 assets, bundle 11,156,113 B sha256-b64url
+   `OohD8V0GfPP4mw-DToD2ugiWdvl3LZNFQv5YNW5IKvk`, heart/camera fixes, no APK/
+   `latest.json` change, supersedes `90091c39-3e1e-588c-a3ac-3a0edcbbe917`;
+   0.9.2 camera-open crash fixed in 0.9.3); unlock vault PIN,
    re-add/verify Instagram session and self-heal, verify IG voice notes and
    next real IG call events; live verify Slack/Discord WebView logins +
    hideable chrome; desktop host `jachym-desktop` offline for 0.2.1
@@ -228,7 +249,7 @@ web+mobile) shipped on the relevant clients. Remaining:
 
 ## 4. Verification notes
 
-- Client status was checked against the `beta` tree at `2ff6614` and the
+- Client status was checked against the `beta` tree at `e8f224e` and the
   commits named in the matrix. Tests: server **674 passed / 1 ignored** after
   `2ff6614` (rule-forward pending receipts + forward-only status promotion;
   was 673 after `72142a7`, 661 passed / 1 ignored after `3048b13`);
@@ -237,9 +258,11 @@ web+mobile) shipped on the relevant clients. Remaining:
   bridge-meta **282**; whatsapp-bridge
   **315** after `9e1f5a8` (+1 hardening test on top of **314** after `1de2d66`,
   +11 `test/browser-pairing.test.ts` for Android companion config/payloads;
-  baseline 303); bridge-chat unchanged; mobile **191 files / 2528 tests** after
-  `8e4cefc` (epoch-zero cookie expiry fix; no count change from `93ddd80`,
-  Snapchat login/source, + `tsc`) and **190 files / 2497 tests**
+  baseline 303); bridge-chat unchanged; mobile **192 files / 2538 tests** after
+  `e8f224e`/`be6d903` (camera black-preview + heart/reaction-chip fixes, +10
+  tests, independent verify PASS, `tsc` clean; was **191 files / 2528 tests**
+  after `8e4cefc` epoch-zero cookie expiry fix, no count change from `93ddd80`,
+  Snapchat login/source) and **190 files / 2497 tests**
   after `0bba3e2` (reaction-details sheet on reaction-chip long-press, +6
   tests; JS-only, shipped in 2026-12-26 OTA `90091c39-3e1e-588c-a3ac-3a0edcbbe917`)
   and **189 files / 2491
@@ -254,11 +277,15 @@ web+mobile) shipped on the relevant clients. Remaining:
   failures.
 - Mobile releases: 0.9.3 (`320d4ca`, tag `mobile-v0.9.3-beta`, APK 46,399,658 B
   sha `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`, OTA
-  runtime 0.9.3 `90091c39-3e1e-588c-a3ac-3a0edcbbe917`, createdAt
-  2026-12-26T00:43:09.338Z, bundle 11,157,091 B sha256-b64url
-  `epv-TRuatN7AtOuogtS9A7-PlhaKZPGezm7Vzy9ZRr0`, 42 assets, contains
-  `snapchat-login` / `snapchat-session` / `signInWithSnapchat`; republished
-  2026-12-26 with Snapchat UI, no APK/`latest.json` change; replaces earlier
+  runtime 0.9.3 `5d509f61-c67f-536d-a7f9-150d3a0ef43a`, createdAt
+  2026-12-26T14:15:14.692Z, bundle 11,156,113 B sha256-b64url
+  `OohD8V0GfPP4mw-DToD2ugiWdvl3LZNFQv5YNW5IKvk`, 42 assets, contains heart
+  clamp helpers and no `pickCameraPictureSize`; latest `latest.json` sha prefix
+  `8b99d15f…`, no APK/`latest.json` change; old OTA backup
+  `/tmp/opencode/ota-0.9.3-android-backup-pre-heart-camera`; supersedes
+  `90091c39-3e1e-588c-a3ac-3a0edcbbe917` (Snapchat UI; bundle 11,157,091 B,
+  sha256-b64url `epv-TRuatN7AtOuogtS9A7-PlhaKZPGezm7Vzy9ZRr0`, contains
+  `snapchat-login` / `snapchat-session` / `signInWithSnapchat`) and
   `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90`; old 0.9.2/0.9.1 manifests still 200;
   APK 63 fixes 0.9.2 camera-open crash) and earlier 0.9.0 (`81fb6fd`, tag
   `mobile-v0.9.0-beta`, APK 52,440,535 B sha
@@ -297,7 +324,9 @@ web+mobile) shipped on the relevant clients. Remaining:
   `/tmp/opencode/ppipac-deploy-20261224-231840/` remains. See
   [DONE.md](../DONE.md) and [TODO.md](../TODO.md).
 - Device-only checks (restored YORD appearance, 0.9.3 camera-open crash fix +
-  camera/ultra-wide Android+iOS lenses/system fallback/4096 downscale, 1280px
+  camera/ultra-wide Android+iOS lenses/system fallback/4096 downscale, camera
+  black-preview fix `e8f224e` preview/capture resolution, flying heart clipping
+  at edges and reaction chip at larger font scale `be6d903`, 1280px
   previews/data saver, notification icons/avatars, Stories profile pics/swipe/
   reduced motion, Reels hold-to-2x, Drive backup UI, Slack/Discord hideable
   login, IG send collapse/voice/auto-resume/call events, WhatsApp group

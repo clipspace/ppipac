@@ -6,6 +6,47 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Heart/reaction-chip clipping and camera black-preview fixes + OTA 0.9.3 update (`be6d903`, `e8f224e`, 2026-12-26)
+
+- **Camera black-preview-on-open fix (`e8f224e`, mobile JS only):** in 0.9.2/
+  0.9.3 a JS effect auto-selected the Android `pictureSize` after
+  `onCameraReady` and immediately bumped `cameraKey`/remounted `CameraView`
+  (`unbindAll` + immediate rebind during the screen animation), leaving a black
+  preview until flip. Removed the `pictureSize` auto-selection, prop and
+  `pickCameraPictureSize` helper; the camera now has a single mount/bind on
+  open, `cameraKey` changes only on mode switch/manual flip/mount-error retry,
+  and `selectedLens` stays undefined until a lens chip is tapped. Kept the 3:4
+  frame, `ratio="4:3"`, lens chips, flip and `shrinkCapturedPhoto` 4096 cap.
+  `lib/camera.test.ts` has **28 camera tests** including a source regression
+  test.
+- **Clipped reaction/like hearts fixed (`be6d903`, mobile JS only):** the
+  flying-heart overlay now clamps through `flyingLikeVisualRadius` (56.64 dp
+  peak inset), `clampFlyingLikePoint` and `clampFlyingLikePath` so the from/to
+  points and Bezier control stay inside overlay bounds with narrow-axis
+  centering (timing unchanged); the heart is no longer clipped at screen edges
+  or the picker bubble corner. Static `ReactionChip` emoji uses raw `Text`
+  with `allowFontScaling={false}` (13/18, no `AppText` fontFamily), chip
+  `minHeight` 26 / padding 3, band `paddingBottom` 4 / `marginBottom` −2, and
+  `ReactionsSheet` emoji `allowFontScaling={false}`; `lib/reaction-chip.ts`
+  holds the metrics with tests.
+- **Verification and OTA:** independent verify PASS; mobile **192 files / 2538
+  tests**, `tsc --noEmit` clean. OTA runtime 0.9.3 republished (no APK or
+  `latest.json` change: 0.9.3 / 63, APK 46,399,658 B sha
+  `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`,
+  `latest.json` sha prefix `8b99d15f…`): current OTA id
+  `5d509f61-c67f-536d-a7f9-150d3a0ef43a`, createdAt
+  `2026-12-26T14:15:14.692Z`, bundle 11,156,113 B, sha256-b64url
+  `OohD8V0GfPP4mw-DToD2ugiWdvl3LZNFQv5YNW5IKvk`, 42 assets, contains the clamp
+  helpers and no `pickCameraPictureSize`. Previous OTA backups:
+  `/tmp/opencode/ota-0.9.3-android-backup-pre-heart-camera`; supersedes
+  `90091c39-3e1e-588c-a3ac-3a0edcbbe917` (Snapchat UI) and the original
+  `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90`.
+- **Remaining device QA:** confirm camera preview opens immediately (not
+  black) and capture resolution is correct; flying heart clipping at screen
+  edges; reaction chip at larger font scale. Snapchat real-account validation,
+  WhatsApp `WA_BROWSER=android` fresh re-pair, vault unlock and other open
+  items remain.
+
 ### Snapchat final fixes, live deploy 2026-12-26 and OTA 0.9.3 republish (`f28685a`, `2ff6614`, `8e4cefc`, 2026-12-26)
 
 - **Final fixes:** snapchat-bridge `f28685a` makes logout drain the event
@@ -43,7 +84,8 @@ that stood when they were closed.
   `epv-TRuatN7AtOuogtS9A7-PlhaKZPGezm7Vzy9ZRr0`, 42 assets, contains
   `snapchat-login` / `snapchat-session` / `signInWithSnapchat`; old 0.9.2/0.9.1
   manifests still serve 200. Supersedes the earlier 0.9.3 manifest
-  `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90`.
+  `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90`; itself superseded 2026-12-26 by
+  `5d509f61-c67f-536d-a7f9-150d3a0ef43a` (see top section).
 - **Still open:** real-account/device validation (mobile WebView Snapchat
   login+cookies on Android/iOS, live bundle discovery, Fidelius text/send, snap
   media decrypt/peek/no-opened on a second device, rate-limit/ban tolerance);
@@ -279,7 +321,8 @@ camera module.
   (arm64-v8a, debug cert `fac61745…`); original OTA runtime 0.9.3
   `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90` (42 assets, 12.42 MB, created
   2026-12-25T09:28:00Z; superseded 2026-12-26 by
-  `90091c39-3e1e-588c-a3ac-3a0edcbbe917` with Snapchat UI — see top section);
+  `90091c39-3e1e-588c-a3ac-3a0edcbbe917` with Snapchat UI, then
+  `5d509f61-c67f-536d-a7f9-150d3a0ef43a` — see top section);
   public `latest.json` and `/dl` serve 0.9.3 / 63 (`required: false`); DM sent.
   Release notes: fixes in-app camera crash on open, keeps 0.9.2 ultra-wide/
   1280px previews/system camera/framing and

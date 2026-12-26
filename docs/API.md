@@ -301,8 +301,8 @@ manifest, and verifies `sha256` before opening the installer. Live manifest
 (2026-12-26): `0.9.3` / versionCode `63`, `required: false`, APK
 `ppipac-mobile-0.9.3-beta.apk` 46,399,658 B, SHA-256
 `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7` (fixes the
-0.9.2 Android in-app camera-open crash; no APK change for the Snapchat UI
-OTA).
+0.9.2 Android in-app camera-open crash; no APK change for the OTA republishes;
+current `latest.json` sha prefix `8b99d15f…`).
 
 ### JavaScript updates (expo-updates protocol v1)
 
@@ -320,18 +320,24 @@ The response is `multipart/mixed` with a `manifest` part and an empty
 a bundle is only offered to the build that can run it. `Expo-Current-Update-ID`
 is honoured: the manifest the client already runs is answered with `204`.
 Current OTA releases (2026-12-26): runtime `0.9.3` serves
-`90091c39-3e1e-588c-a3ac-3a0edcbbe917` (42 assets, bundle 11,157,091 B,
-sha256-b64url `epv-TRuatN7AtOuogtS9A7-PlhaKZPGezm7Vzy9ZRr0`, created
-2026-12-26T00:43:09.338Z; Snapchat login/source UI: `snapchat-login`,
-`snapchat-session`, `signInWithSnapchat`; replaces the earlier 0.9.3 manifest
-`a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90`); runtime `0.9.2` serves
-`8dfcb3a7-222f-58c8-a5f9-65de2a32402e`; runtime `0.9.1` serves
+`5d509f61-c67f-536d-a7f9-150d3a0ef43a` (42 assets, bundle 11,156,113 B,
+sha256-b64url `OohD8V0GfPP4mw-DToD2ugiWdvl3LZNFQv5YNW5IKvk`, created
+2026-12-26T14:15:14.692Z; heart clamp helpers and no `pickCameraPictureSize`;
+no APK/`latest.json` change: 0.9.3 / 63 APK 46,399,658 B,
+`latest.json` sha prefix `8b99d15f…`; replaces `90091c39-3e1e-588c-a3ac-3a0edcbbe917`
+with Snapchat login/source UI — `snapchat-login`, `snapchat-session`,
+`signInWithSnapchat`, 42 assets, bundle 11,157,091 B, sha256-b64url
+`epv-TRuatN7AtOuogtS9A7-PlhaKZPGezm7Vzy9ZRr0`, created
+2026-12-26T00:43:09.338Z — and the earlier 0.9.3 manifest
+`a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90`; old OTA backup
+`/tmp/opencode/ota-0.9.3-android-backup-pre-heart-camera`); runtime `0.9.2`
+serves `8dfcb3a7-222f-58c8-a5f9-65de2a32402e`; runtime `0.9.1` serves
 `6bce6741-cac2-5443-a762-b8ca1162c09f`; runtime `0.9.0` serves
 `ab1e32bb-f601-5941-a947-87810d191219`. Old 0.9.2/0.9.1 manifests still serve
 200. APK 63 is required for native changes in 0.9.3 (hardened patched
 `expo-camera` Android camera-open path; 0.9.2 added ultra-wide support); no
-APK/`latest.json` change for the Snapchat UI republish; runtime 0.8.0 OTA
-`40d08070-6970-5840-a486-883b2ee42619` remains untouched.
+APK/`latest.json` change for the Snapchat UI/heart/camera OTA republishes;
+runtime 0.8.0 OTA `40d08070-6970-5840-a486-883b2ee42619` remains untouched.
 
 Files live in `DOWNLOAD_DIR/ota/<runtime>/<platform>/`; the bundle and assets
 are ordinary immutable files served from `/downloads/ota/...`. Publish with:
