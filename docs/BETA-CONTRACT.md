@@ -330,7 +330,8 @@ readreceipt viewhistory/screenshot/replay/`UpdateContentMessage`). Sends accept
 `client_id` (in-memory idempotency 10 min) and return a confirmed remote id or
 an empty local-sent marker. The server buffers unmatched receipts per account
 (120 s TTL, 512 max) and applies them when the send response, self echo,
-scheduler or caption split assigns the remote id.
+scheduler, caption split or rule-forward assigns the remote id; status
+promotion is forward-only.
 
 Reaction events include `from_me` when the bridge account itself sent the
 reaction. Account bridges that omit it are still deduplicated when
