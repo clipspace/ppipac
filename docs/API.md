@@ -43,6 +43,12 @@ bridge protocol (not part of the public API).
 >   [Internal bridge protocol](#internal-bridge-protocol).
 > - Google Drive encrypted per-user backups (`/api/v1/backup/drive/*`), added
 >   2026-12-24 (server `7af7925`); see [Drive backups](#drive-encrypted-backups).
+> - Pin messages to chat (WhatsApp only, `bc494cd`/`e46d8e5`):
+>   `POST /api/v1/messages/{id}/pin` (`{pinned?, duration_seconds?}`) and
+>   `DELETE /api/v1/messages/{id}/pin`; `Capabilities.pin`,
+>   `Message.pinned_at/pinned_until/pinned_by`, `Chat.pinned_messages`
+>   summaries, `message_pin` bridge event, `message.updated` + `chat.updated`
+>   broadcasts; see [Pinned messages](#pinned-messages).
 > - Experimental Snapchat source (`snapchat`, `e0f9d29`/`9c2d019`/`72142a7`):
 >   `services/snapchat-bridge` sidecar on loopback `18103`
 >   (`BRIDGE_SNAPCHAT_URL`, `BRIDGE_TOKEN_SNAPCHAT`), interactive browser login
@@ -89,6 +95,8 @@ bridge protocol (not part of the public API).
 | POST | `/api/v1/messages/:id/reveal` | yes | Owner reveal of deleted/view-once content |
 | POST | `/api/v1/messages/:id/viewed` | yes | Record view-once consumption |
 | POST | `/api/v1/messages/:id/react` | yes | Add or remove a reaction; body `{emoji, remove?}` |
+| POST | `/api/v1/messages/:id/pin` | yes | Pin or unpin a message; JSON body `{pinned?, duration_seconds?}` required even when `{}` (see [Pinned messages](#pinned-messages)) |
+| DELETE | `/api/v1/messages/:id/pin` | yes | Unpin a message (alias of `POST` with `pinned:false`) |
 | GET | `/api/v1/chats/:id/export?format=json\|html` | yes | Export one of your chats; `include_deleted=1` keeps the archive |
 | GET | `/api/v1/export` | yes | Whole-account JSON backup (`include_deleted=0` to skip retained rows, `include_media=1` for base64 bytes) |
 
@@ -369,9 +377,9 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | --- | --- | --- |
 | `ready` | `version`, `protocol` | Connection accepted |
 | `message.new` | `message` | New incoming/outgoing message |
-| `message.updated` | `message` | Edit, status, or reaction change |
+| `message.updated` | `message` | Edit, status, reaction, or pin change |
 | `message.deleted` | `message_id`, `chat_id`, `deleted_at`, `deleted_reason` | Soft delete |
-| `chat.updated` | `chat` | Title, unread count, last activity |
+| `chat.updated` | `chat` | Title, unread count, last activity, or `pinned_messages` |
 | `chat.deleted` | `chat_id` | Chat removed (for example with its bridge account) |
 | `account.updated` | `account` | Bridge account connection state change |
 | `connection` | `account_id`, `source`, `status`, `connected`, `last_error`, `remote_account_id`, `qr`, `expires_at` | Per-account connection state change |
@@ -411,6 +419,8 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | GET | `/api/v1/messages/{id}/context?before=25&after=25` | yes | Load a message with older/newer neighbours for jump-to-message |
 | POST | `/api/v1/chats/direct/from-message` | yes | Open or reuse a 1:1 direct chat with a group message's sender `{message_id}` |
 | POST | `/api/v1/messages/{id}/star` | yes | Save/unsave a message; omit `starred` to toggle |
+| POST | `/api/v1/messages/{id}/pin` | yes | Pin a message (24 h / 7 d default / 30 d) or unpin with `{pinned:false}`; see [Pinned messages](#pinned-messages) |
+| DELETE | `/api/v1/messages/{id}/pin` | yes | Unpin a message (alias) |
 | GET | `/api/v1/search?q=…` | yes | Search the authenticated user's messages |
 | POST | `/api/v1/chats/{id}/snooze` | yes | Hide a chat until a time `{until}` |
 | DELETE | `/api/v1/chats/{id}/snooze` | yes | Return a snoozed chat to the inbox |
@@ -449,6 +459,46 @@ never overrides an explicit user stop and never inserts a duplicate message
 row. The internal `bridge_accounts.user_disconnected` column/flag is not part
 of the public account payload. Rules-engine forward/caption sends do not use
 this lazy self-heal yet.
+
+### Pinned messages
+
+Pinning messages inside a chat shipped in `bc494cd` and was hardened in
+`e46d8e5`. Only sources advertising `capabilities.pin` support it (WhatsApp
+only today). Fields:
+
+- `Capabilities.pin: boolean` — false for other sources and local rooms.
+- `Message.pinned_at`, `Message.pinned_until`, `Message.pinned_by` — each
+  `RFC3339 | null`; `pinned_by` is the local user id for client pins or the
+  network actor id/name for inbound pins.
+- `Chat.pinned_messages: PinnedMessageSummary[]` — active pins only, newest
+  first, at most 3 (`[]` when none):
+  `{id, sender_id?, sender_name?, snippet, kind, pinned_at, pinned_until,
+  pinned_by?}`. `snippet` is text/caption truncated to ~120 chars or a media
+  kind label; view-once captions are never exposed (generic "View-once
+  photo/video" style labels). Pin columns are additive DB columns.
+
+`POST /api/v1/messages/{id}/pin` requires a JSON body (send `{}` even for
+defaults):
+
+```json
+{ "pinned": true, "duration_seconds": 604800 }
+```
+
+`pinned` defaults to `true`; `duration_seconds` is `86400`, `604800` (default)
+or `2592000`, and is ignored when unpinning. `DELETE
+/api/v1/messages/{id}/pin` is the unpin alias. Both return the updated
+`Message` and broadcast `message.updated` + `chat.updated`. Errors:
+`400 bad_request` (deleted/system message, invalid duration, unsent message or
+missing chat remote id), `401 unauthorized`, `409 unsupported_capability`
+(capability false), `409 pin_limit` (max 3 active pins per chat; pin count →
+bridge → store is serialized per chat), and bridge failures mapped as `403
+forbidden` / `pin_failed`, `400`, `404`, `409`, `423`, `429` or `502`. The
+server sends `{remote_id, message_remote_id, pinned, duration_seconds,
+sender_remote_id?, from_me}` to the WhatsApp bridge and stores the pin only
+after the bridge accepts it. Expired pins (`pinned_until <= now`) are cleared
+by the scheduler tick and on bootstrap/sync/chat reads, bumping `updated_at`
+and broadcasting `message.updated` + `chat.updated`. Compact sync responses
+keep the pin fields and `pinned_messages` summaries.
 
 ### Snapchat experimental source
 
@@ -1076,9 +1126,9 @@ First event after connecting:
 | --- | --- | --- |
 | `ready` | `version`, `protocol` | Connection accepted |
 | `message.new` | `message` | New incoming/outgoing message |
-| `message.updated` | `message` | Edit, status, or reaction change |
+| `message.updated` | `message` | Edit, status, reaction, or pin change |
 | `message.deleted` | `message_id`, `chat_id`, `deleted_at`, `deleted_reason` | Soft delete |
-| `chat.updated` | `chat` | Title, unread count, last activity |
+| `chat.updated` | `chat` | Title, unread count, last activity, or `pinned_messages` |
 | `chat.participants` | `chat_id`, `participants[]` | Group membership changed; the full current list |
 | `receipt` | `chat_id`, `message_ids[]`, `status`, `timestamp` | Sent/delivered/read, or `failed` when the bridge's send was rejected |
 | `presence` | `chat_id`, `user_id`, `status`, `timestamp` | Online/offline |
@@ -1125,6 +1175,7 @@ Every request: `x-bridge-token: $BRIDGE_TOKEN`. JSON bodies. The server uses a
 | POST | `/sessions/:userId/messages/edit` | `EditRequest` | any 2xx |
 | POST | `/sessions/:userId/messages/delete` | `DeleteRequest` | any 2xx |
 | POST | `/sessions/:userId/messages/read` | `ReadRequest` | any 2xx |
+| POST | `/sessions/:userId/messages/pin` | `PinRequest` | `PinResult` |
 | POST | `/sessions/:userId/typing` | `TypingRequest` | any 2xx |
 | POST | `/sessions/:userId/chats/mute` | `MuteRequest` | any 2xx |
 | POST | `/sessions/:userId/logout` | `{}` | any 2xx |
@@ -1137,6 +1188,7 @@ Every request: `x-bridge-token: $BRIDGE_TOKEN`. JSON bodies. The server uses a
 | POST | `/accounts/:accountId/messages/edit` | `EditRequest` | any 2xx |
 | POST | `/accounts/:accountId/messages/delete` | `DeleteRequest` | any 2xx |
 | POST | `/accounts/:accountId/messages/read` | `ReadRequest` | any 2xx |
+| POST | `/accounts/:accountId/pin` | `PinRequest` | `PinResult` (alias `/accounts/:accountId/messages/pin`; WhatsApp only) |
 | POST | `/accounts/:accountId/typing` | `TypingRequest` | any 2xx |
 | POST | `/accounts/:accountId/vote` | `VoteRequest` | any 2xx |
 | POST | `/accounts/:accountId/polls/close` | `PollCloseRequest` | any 2xx |
@@ -1217,6 +1269,20 @@ and can map failures to structured errors.
 // TypingRequest
 { "remote_id": "…", "is_typing": true }
 
+// PinRequest — WhatsApp only. remote_id is the chat JID; duration_seconds
+// defaults to 604800 (7 days) when pinning and is one of 86400/604800/2592000.
+// sender_remote_id/from_me address the target message key in groups.
+{ "remote_id": "1203…@g.us", "message_remote_id": "3EB0…", "pinned": true,
+  "duration_seconds": 604800, "sender_remote_id": "1555…@s.whatsapp.net",
+  "from_me": false }
+
+// PinResult
+{ "status": "ok", "remote_id": "1203…@g.us", "message_remote_id": "3EB0…", "pinned": true }
+
+// WhatsApp pin refusals: forbidden/403 returns HTTP 403
+// {"error":{"code":"forbidden","message":"Only group admins can pin messages in this group."}};
+// 401 maps to unauthorized, bad input to 400.
+
 // MuteRequest — `chat_id` is the remote JID. `seconds` is the duration; omit it
 // for an indefinite mute (WhatsApp has no "forever" flag, so the bridge sends a
 // far-future instant). `muted: false` unmutes and rejects `seconds`.
@@ -1291,6 +1357,7 @@ Event types and data:
 | `message` | `chat` (`remote_id`, `title`, `kind`), `message` (`remote_id`, `sender_remote_id`, `sender_name`, `timestamp`, `direction`, `kind`, `text?`, `media?`, `view_once`, `reply_to_remote_id?`, `status?`, `historical?`), `raw_metadata?` |
 | `message_update` | `chat_remote_id`, `message_remote_id`, `text?`, `edited_at?`, `status?`, `reactions?` |
 | `message_delete` | `chat_remote_id`, `message_remote_id`, `deleted_at`, `reason?` |
+| `message_pin` | `chat_remote_id`, `message_remote_id`, `pinned`, `pinned_at`, `duration_seconds?`, `expires_at?`, `actor_remote_id?`, `actor_name?`, `from_me?` |
 | `reaction` | `chat_remote_id`, `message_remote_id`, `emoji`, `sender_remote_id`, `timestamp`, `remove?` |
 | `receipt` | `chat_remote_id`, `message_remote_ids[]`, `status` (`sent\|delivered\|read\|failed`), `timestamp` |
 | `presence` | `chat_remote_id`, `sender_remote_id`, `status` (`online\|offline`), `timestamp` |
@@ -1311,6 +1378,11 @@ Requirements:
 - Delivered event ids are recorded in `bridge_events`; replays are acknowledged
   without applying the event twice.
 - The bridge must never log message content, credentials, DEK, or token.
+- `message_pin` events carry WhatsApp in-chat pin/unpin addons. If the target
+  message is not stored yet the server answers `425 retry_later`; `event_id`
+  dedupe applies. `duration_seconds` is clamped to a 2592000 max with a 604800
+  fallback, more than 3 pins are still kept for WhatsApp accuracy, and LID
+  duplicate merge unions pin fields.
 
 Internal endpoint summary:
 

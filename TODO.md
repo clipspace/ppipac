@@ -1,13 +1,19 @@
 # ppipac project status
 
-Last updated: 2026-12-26 (after `e8f224e`; camera black-preview-on-open fix
-`e8f224e` + clipped heart/reaction-chip fixes `be6d903`; mobile 192 files /
-2538 tests; current OTA runtime 0.9.3
-`5d509f61-c67f-536d-a7f9-150d3a0ef43a` republished with heart/reaction-chip/camera
-fixes, no APK/latest.json change; Snapchat live deploy 2026-12-26 ~01:32 CET
-with all six listeners and WA `WA_BROWSER=android`; vault locked pending PIN
-unlock; Snapchat real-account validation + WA re-pair pending)
-Branch: `beta` at `e8f224e` + docs. Shipped batches and test/deploy records
+Last updated: 2026-12-26 (after `e46d8e5`; WhatsApp "Pin to chat" feature
+across contracts/server/bridge/mobile/web/desktop + flat mobile message action
+sheet with More/Less removed `8670f47`; code complete, deploy + mobile OTA
+scheduled and live WhatsApp validation pending; test baselines server 685/1
+ignored, whatsapp-bridge 332, mobile 193 files / 2555 tests, web 30 files / 353
+tests, desktop core 132 (+21 `api_mock`, +6 `update_fixture`) / app 30 / ffi 22.
+Earlier state: camera black-preview-on-open fix `e8f224e` + clipped
+heart/reaction-chip fixes `be6d903`; mobile 192 files / 2538 tests; current
+live OTA runtime 0.9.3 `5d509f61-c67f-536d-a7f9-150d3a0ef43a` republished with
+heart/reaction-chip/camera fixes, no APK/latest.json change; Snapchat live
+deploy 2026-12-26 ~01:32 CET with all six listeners and WA `WA_BROWSER=android`;
+vault locked pending PIN unlock; Snapchat real-account validation + WA re-pair
+pending)
+Branch: `beta` at `e46d8e5` + docs. Shipped batches and test/deploy records
 live in [DONE.md](DONE.md); per-client feature parity lives in
 [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 
@@ -302,7 +308,9 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      (Snapchat UI + heart/reaction-chip/camera fixes; no APK bump; includes
      message actions `72ca15d` and reaction details `0bba3e2`): flying heart
      clipping at screen edges and reaction chip at larger font scale
-     (`be6d903`), camera preview/capture resolution (`e8f224e`).
+     (`be6d903`), camera preview/capture resolution (`e8f224e`). Pin-to-chat
+     and the flat action sheet are **not** in that OTA yet — pending OTA +
+     live validation listed in item 10.
    - WhatsApp incoming view-once (bridge `1de2d66`, hardened `9e1f5a8`): the
      rebuilt bridge is deployed 2026-12-26 with `WA_BROWSER=android` in
      `deploy/.env` (alias `WA_PAIRED_AS`; `WA_ANDROID_VERSION` defaults to 13
@@ -388,7 +396,8 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      Business accounts still reject Android pairing and upstream pairing
      failures are reported); old placeholders cannot be recovered; bridge
      deployed 2026-12-26 ~01:32 CET, live fresh re-pair/view-once verification
-     pending; 315 whatsapp-bridge tests. Outgoing view-once works.
+     pending; 332 whatsapp-bridge tests after the pin batch
+     (`f17be75`/`f87fa8d`; 315 after `9e1f5a8`). Outgoing view-once works.
    - Experimental Snapchat bridge v1 limits: no stories; no reactions, edits,
      deletes, polls, typing, presence, mentions, voice/stickers/attachments; no
      view-once sending; no new conversations; messages while the bridge is
@@ -429,6 +438,80 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      updates or `/dl`. If APK 63 still spins, collect device logs.
    - OpenAPI `thumbnail` `w` enum still lists 128/256/512 while the server
      serves 1280 (contracts sync follow-up; docs/API.md documents 1280).
+
+10. **WhatsApp "Pin to chat" feature + flat mobile message action sheet
+    (code complete; deploy/OTA scheduled; live validation pending).**
+    - **Flat action sheet (`8670f47`, mobile):** removed More/Less toggle
+      state/helpers `moreOpen`/`canMore`/`overflowOpen`/`"more"`/
+      `hasOverflowActions`; rows are flat in order: Try again, Reply, Reply
+      privately, Copy, Edit, Save/Saved, Pin/Unpin (new, `d9909e8`), Thread,
+      Remind, Reveal, Delete for me, Delete for everyone; order/gating tests
+      updated; `chat.action.more`/`chat.action.less` keys kept (`Less` used by
+      Reels).
+    - **Contract/API (`bc494cd`, hardened `e46d8e5`):** `Capabilities.pin`
+      (WhatsApp only); `Message.pinned_at`/`pinned_until`/`pinned_by`
+      (RFC3339|null); `Chat.pinned_messages` (`PinnedMessageSummary {id,
+      sender_id?, sender_name?, snippet, kind, pinned_at, pinned_until,
+      pinned_by?}`), ≤3 newest active, `[]` empty; snippets never expose
+      view-once captions (generic "View-once photo/video" labels); additive DB
+      columns via `ensure_column`. `POST /api/v1/messages/{id}/pin`
+      `{pinned?: bool=true, duration_seconds?: 86400|604800|2592000 (default
+      604800)}` (JSON body required even `{}`; `DELETE` alias unpin) returns
+      updated `Message`; errors `409 pin_limit` (max 3 active, per-chat
+      serialized gate), `409 unsupported_capability`, `400 bad_request`, bridge
+      `403 forbidden`/`pin_failed`, `401 unauthorized`. Bridge request
+      `{remote_id, message_remote_id, pinned, duration_seconds,
+      sender_remote_id?, from_me}`; inbound `message_pin` event `{chat_remote_id,
+      message_remote_id, pinned, pinned_at, duration_seconds?, expires_at?,
+      actor_remote_id?, actor_name?, from_me?}` with `425 retry_later` if target
+      not stored, `event_id` dedupe, >3 pins kept for WA accuracy, duration
+      clamped max 2592000 / fallback 604800, LID duplicate merge unions pin
+      fields; broadcasts `message.updated` + `chat.updated`; expiry via
+      scheduler tick + bootstrap/sync/chat reads (clears `pinned_until <= now`,
+      bumps `updated_at`, broadcasts); compact sync keeps pin fields; server
+      **685 passed / 1 ignored**.
+    - **WhatsApp bridge (`f17be75`, `f87fa8d`):** routes `POST
+      /sessions/:userId/messages/pin`, `POST /accounts/:accountId/pin` (+ alias
+      `/messages/pin`); JID/bool/duration validation (default 7 d); response
+      `{status:"ok", remote_id, message_remote_id, pinned}`; Baileys
+      `sock.sendMessage(jid, {pin: key, type: 1|2, time})`
+      (`pinInChatMessage` + `messageAddOnDurationInSecs`; unpin type 2 no
+      time), key `{remoteJid, id, fromMe, participant?}` with LID→PN; inbound
+      `extractPinInfo` from `messages.upsert` before system drop (ephemeral
+      wrappers; history outer pinInChat skipped); forbidden/403 → HTTP 403
+      `{"error":{"code":"forbidden","message":"Only group admins can pin
+      messages in this group."}}`, 401 → 401 unauthorized, bad input 400; mock
+      echo; tests **332 / 27 files**.
+    - **Mobile (`d9909e8`):** Pin/Unpin action after Save gated by capability/
+      eligibility; `PinDurationSheet` 24 h/7 d/30 d default 7 d; API helpers;
+      optimistic update + rollback + error mapping; pinned banner above
+      messages (active-pin filter + local expiry timer, author/snippet, 1/3
+      counter + prev/next cycle, tap jump via `messageContext` + centered
+      scroll + highlight, missing-target notice, close unpins); realtime
+      `message.updated`/`chat.updated` patches pins + chat summaries; small pin
+      indicator in message row; 24+1 i18n keys × 19 locales; tests **193 files /
+      2555 tests**.
+    - **Web+desktop (`78c9b4a`):** web `Capabilities.pin` fallback, pin/unpin
+      API helpers, `lib/pinned.ts` helpers/tests, menu Pin/Unpin + 24 h/7 d
+      (30 d) chooser + inline errors, conversation pinned banner (active
+      filter, 1/3 cycle, jump, unpin), workspace refresh + WS sync; **30 files /
+      353 tests** + Next build. Desktop core pinned fields/summary/helpers,
+      `Capabilities.pin` + `Capability::Pin`, API methods, action-row Pin/Unpin
+      + duration picker (7 d default), header pinned banner cycling/unpin,
+      inline errors + toast, highlight/context jump (no pixel scroll offset in
+      iced — documented limitation), WS/cache refresh; core **132** (+21
+      `api_mock`, +6 `update_fixture`) / app **30** / ffi **22**, fmt clean.
+      Web/desktop labels English (consistent with existing UI); desktop banner
+      doesn't show `pinned_by` display name.
+    - **Docs updated:** `docs/API.md`, `docs/BETA-CONTRACT.md`,
+      `docs/CHAT-PARITY.md` (row 10), `docs/CLIENT-PARITY.md` (pin matrix +
+      flat sheet note), this TODO and DONE. Deploy + mobile OTA are scheduled
+      (pending at doc time; a follow-up docs commit records deploy/OTA state).
+    - **Open live validation:** real WhatsApp group pin/unpin (admin vs member
+      permission/error, key `participant`/LID, another member sees the pin
+      banner, history pin state), cross-device WS banner refresh, `409
+      pin_limit`/403 copy in the running UI, desktop jump/`pinned_by` polish,
+      web hardcoded English labels.
 
 ### Skipped platforms recorded (same-batch rule)
 

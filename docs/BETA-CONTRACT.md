@@ -47,6 +47,7 @@ Per-client parity (mobile/web/desktop) is tracked in
 | stickers | yes | yes | yes | no | yes | no | no | no |
 | mentions | yes | yes | yes | yes | yes | partial | partial | no |
 | private reply | yes | no | no | no | no | no | no | no |
+| pin | yes | no | no | no | no | no | no | no |
 
 `local polls` are ppipac-owned polls rendered as a normal message on networks
 without a poll API; votes are stored in ppipac and the bridge posts a readable
@@ -66,7 +67,10 @@ reuses a 1:1 direct chat with a group message's sender via
 `POST /api/v1/chats/direct/from-message`; only WhatsApp can address a peer JID
 directly today. Other bridges need a provider-specific "open DM" call (for
 example a Discord DM channel or Matrix room) before they can advertise it, so
-they report `private_reply: false`.
+they report `private_reply: false`. `pin` exposes timed in-chat message pins
+(`POST/DELETE /api/v1/messages/:id/pin`); WhatsApp is the only source that
+advertises it today, other sources report `pin: false` and clients hide the
+action.
 
 ## Data model
 
@@ -87,7 +91,7 @@ BridgeAccount {
 Capabilities {
   text, media, attachments, reactions, replies, threads, edits, deletes,
   native_polls, local_polls, read_receipts, typing, presence, voice, stickers,
-  mentions, private_reply: boolean
+  mentions, private_reply, pin: boolean
 }
 
 Poll {
@@ -110,11 +114,26 @@ Message additions:
   thread_id: string | null
   source: Source (denormalized for the UI)
   account_id: uuid | null
+  pinned_at: string | null        // RFC 3339; null when not pinned
+  pinned_until: string | null     // RFC 3339; null when not pinned
+  pinned_by: string | null        // local user id or network actor id/name
 
 Chat additions:
   source: Source
   account_id: uuid | null
   snoozed_until: string | null
+  pinned_messages: PinnedMessageSummary[]  // active only, newest first, max 3
+
+PinnedMessageSummary {
+  id: uuid
+  sender_id?: string | null
+  sender_name?: string | null
+  snippet: string | null          // ~120-char text/caption or media label; no view-once captions
+  kind: MessageKind
+  pinned_at: string
+  pinned_until: string | null
+  pinned_by?: string | null
+}
 
 ScheduledMessage {
   id: uuid
@@ -175,6 +194,17 @@ migrated. New sources always have an account.
 - `POST /api/v1/messages/:id/react` `{ emoji, remove? }` — add, remove, or toggle
   the current user's reaction; returns the updated message and emits
   `message.updated`. Requires the source `reactions` capability.
+- `POST /api/v1/messages/:id/pin` `{ pinned?, duration_seconds? }` — pin or
+  unpin (JSON body required even `{}`; `duration_seconds` is `86400`, `604800`
+  default or `2592000`); `DELETE /api/v1/messages/:id/pin` is the unpin alias.
+  Both return the updated message, broadcast `message.updated` + `chat.updated`
+  and require `capabilities.pin` (WhatsApp only). Max 3 active pins per chat
+  (`409 pin_limit`), unsupported sources `409 unsupported_capability`, deleted/
+  system/unsent messages or bad durations `400 bad_request`, bridge denial
+  `403 forbidden`/`pin_failed`. `Chat.pinned_messages` carries the ≤3 active
+  `PinnedMessageSummary` items (`[]` when empty); view-once captions are never
+  exposed through snippets. Expired pins are cleared by the scheduler tick and
+  on bootstrap/sync/chat reads.
 - Message send gains optional `poll` (same shape as create), `thread_id`, and
   `mentions: [ChatParticipant.id]`. A mention is only delivered when the text
   still contains `@Name`; the server rewrites it to the token the network
@@ -278,6 +308,9 @@ All use the same authenticated protocol (`x-bridge-token`):
   `POST /accounts/:accountId/login/verify` (interactive login; Snapchat
   browser/cookie handshake, see below)
 - `POST /accounts/:accountId/edit|delete|leave|read|typing|react|vote|poll/close`
+- `POST /accounts/:accountId/pin` (alias `/accounts/:accountId/messages/pin`)
+  and `POST /sessions/:userId/messages/pin` for WhatsApp — pin/unpin an
+  in-chat message (see "Pin to chat" below)
 - `POST /accounts/:accountId/logout`
 
 Bridge → server events:
@@ -288,8 +321,34 @@ Bridge → server events:
 ```
 
 Event types: `connection`, `qr`, `chat`, `group`, `message`, `message_update`,
-`message_delete`, `reaction`, `receipt`, `presence`, `typing`, `poll`,
+`message_delete`, `message_pin`, `reaction`, `receipt`, `presence`, `typing`, `poll`,
 `poll_update`, `contacts`, `history`. The server deduplicates by `event_id`.
+
+WhatsApp "Pin to chat" (`f17be75`, `f87fa8d`; server `bc494cd`, `e46d8e5`):
+
+- Bridge routes `POST /sessions/:userId/messages/pin`, `POST
+  /accounts/:accountId/messages/pin` and alias `POST /accounts/:accountId/pin`.
+  Request JSON: `{ remote_id, message_remote_id, pinned, duration_seconds?,
+  sender_remote_id?, from_me? }` (`remote_id` is the chat JID;
+  `duration_seconds` ∈ `86400|604800|2592000`, defaults to 7 days when pinning;
+  `sender_remote_id`/`from_me` address the target message key in groups). It
+  validates JIDs, boolean and durations and responds `{"status":"ok",
+  "remote_id","message_remote_id","pinned"}`. Baileys sends
+  `sock.sendMessage(jid, {pin: key, type: 1|2, time})` (`pinInChatMessage` +
+  `messageAddOnDurationInSecs`; unpin type 2 has no time) with key
+  `{remoteJid, id, fromMe, participant?}` and LID→PN resolution. Permission
+  refusal/403 returns HTTP 403 `{"error":{"code":"forbidden","message":"Only
+  group admins can pin messages in this group."}}`; bridge 401 → `401
+  unauthorized`; bad input → `400`. A mock echo is supported for tests.
+- Inbound `message_pin` event data: `{chat_remote_id, message_remote_id,
+  pinned, pinned_at, duration_seconds?, expires_at?, actor_remote_id?,
+  actor_name?, from_me?}`. The bridge extracts it from `messages.upsert`
+  before the system-message drop (unwraps ephemeral wrappers; skips history
+  outer `pinInChat`). The server answers `425 retry_later` when the target is
+  not stored yet, dedupes by `event_id`, clamps duration at 2592000 with a
+  604800 fallback, keeps >3 pins for WhatsApp accuracy, and LID duplicate
+  merge unions pin fields. Delivered pins broadcast `message.updated` +
+  `chat.updated`.
 
 Media: legacy WhatsApp uses `POST /internal/users/:userId/media` and
 `GET /internal/users/:userId/media/:id`. Account-scoped bridges use
@@ -384,7 +443,7 @@ UI (`logout`/delete).
 - Connect accounts: one flow per source, credential fields driven by
   `GET /sources`; test/start; status; error; delete.
 - Capability-aware composer and message actions: only show poll, reaction,
-  thread, edit, delete, voice, sticker when the source supports it.
+  thread, edit, delete, voice, sticker, pin when the source supports it.
 - Polls: create (question, 2–10 options, multiple, anonymous, expiry), render
   native/local state, vote, close, show totals and who voted where the API
   allows. Do not imply bot voting on networks where it is impossible.

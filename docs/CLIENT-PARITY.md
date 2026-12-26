@@ -1,7 +1,16 @@
 # Client parity matrix — mobile · web · desktop
 
-Status: refreshed 2026-12-26 on `beta` @ `e8f224e` + docs.
-2026-12-26 latest follow-up: mobile camera black-preview-on-open fix `e8f224e`
+Status: refreshed 2026-12-26 on `beta` @ `e46d8e5` + docs.
+2026-12-26 latest batch: WhatsApp "Pin to chat" across contract/server
+(`bc494cd`, `e46d8e5`), WhatsApp bridge (`f17be75`, `f87fa8d`), mobile
+(`d9909e8`) and web+desktop (`78c9b4a`), plus the flat mobile message action
+sheet with the More/Less toggle removed (`8670f47`). Code complete; deploy/OTA
+scheduled (pending at doc time) and live WhatsApp validation pending. Baselines:
+server **685 passed / 1 ignored**, whatsapp-bridge **332**, mobile **193 files /
+2555 tests**, web **30 files / 353 tests** + build, desktop core **132** (+21
+`api_mock`, +6 `update_fixture`) / app **30** / ffi **22**. Current OTA runtime
+0.9.3 `5d509f61-c67f-536d-a7f9-150d3a0ef43a` does not yet include this batch.
+2026-12-26 earlier follow-up: mobile camera black-preview-on-open fix `e8f224e`
 (removed `pictureSize` auto-selection/remount; single mount/bind; `cameraKey`
 only mode switch/manual flip/mount-error retry; `selectedLens` undefined until
 chip tap; 28 camera tests + source regression test) and clipped heart/reaction
@@ -122,7 +131,8 @@ Legend:
 | WhatsApp LID-only DM send fallback / provider open-DM APIs | **Server** | **Server** | **Server** | n/a | Directory/direct-start APIs now let bridges resolve peers; `private_reply` remains WhatsApp-only until other bridges expose a safe open-DM route. |
 | Reaction/like animation polish + unclipped hearts/reaction chips | **Yes** | **Mobile-only** | **Mobile-only** | No | Mobile Reanimated polish (`3c3e57d`, `599409d`, `a0e5c88`) refined in `06867ea`/`794f6e3` (bubble pulse, chip spring pop, 520 ms bottom-anchored burst, accepted-toggle gating, sheet `onClosed` cleanup, stale burst/recycle fixes). `be6d903` fixes clipped hearts/chips: flying-heart overlay clamp `flyingLikeVisualRadius` (56.64 dp peak inset), `clampFlyingLikePoint`/`clampFlyingLikePath` (from/to/Bezier control inside overlay bounds, narrow-axis centering, timing unchanged) so the heart is not clipped at screen edges/picker bubble-corner; static `ReactionChip` emoji raw `Text` `allowFontScaling={false}` 13/18 (no `AppText` fontFamily), chip `minHeight` 26/pad 3, band `paddingBottom` 4/`marginBottom` −2, `ReactionsSheet` emoji `allowFontScaling={false}`; `lib/reaction-chip.ts` metrics + tests. Device confirmation at screen edges and larger font scale pending. Web/desktop use their existing lightweight UI. No semantic gap. |
 | Reaction details (who reacted with which emoji) | **Yes** | **No** | **No** | Yes | Mobile `0bba3e2`: long-press a reaction chip opens `components/reactions-sheet.tsx` (sections ordered like the chips, long-pressed emoji highlighted, avatar + resolved name/You rows, self first, name → phone → unknown fallbacks, legacy duplicate dedupe, deterministic order, 19 locales). Tap still toggles; chip stays long-pressable when toggling is disabled. Web reaction chips are count-only (`message-item.tsx` puts the count in `title`, no people list); desktop draws count chips with no tooltip (`view.rs`) and has no seen-by sheet. Backlog §3. |
-| Message actions: Edit visible as primary action | **Yes** | **Yes** | **Yes** | Yes | Mobile `72ca15d`: long-press sheet shows Edit as a primary row right after Copy before Save/More (previously hidden under "More" since `0d4b802`); overflow covers only Thread/Reveal/Remind and hides when empty. Web already flat (`message-item.tsx:506-619`); desktop already flat (`view.rs`). Labels/accessibility unchanged; 19 locales already had `chat.action.edit`. |
+| Message actions: flat sheet (no More/Less), primary Edit and Pin/Unpin | **Yes** | **Yes** | **Yes** | Yes | Mobile `72ca15d` made Edit a primary row after Copy; `8670f47` removed the More/Less toggle (`moreOpen`/`canMore`/`overflowOpen`/`"more"`/`hasOverflowActions`) so every row is flat: Try again, Reply, Reply privately, Copy, Edit, Save/Saved, Pin/Unpin (new, `d9909e8`), Thread, Remind, Reveal, Delete for me, Delete for everyone; order/gating tests updated; `chat.action.more`/`chat.action.less` i18n keys kept (`Less` used by Reels). Web (`message-item.tsx:506-619`) and desktop (`view.rs`) were already flat and gained Pin/Unpin with the pin batch (`78c9b4a`). Labels/accessibility unchanged; 19 locales already had `chat.action.edit`. |
+| Pin a message to chat (timed, up to 3 active, pinned banner) | **Yes** | **Yes** | **Yes** | Yes (WhatsApp only capability) | **Code complete 2026-12-26; deploy/OTA scheduled, live WhatsApp validation pending.** Contract/server `bc494cd` + `e46d8e5`: `Capabilities.pin` (WhatsApp only), `Message.pinned_at/pinned_until/pinned_by`, `Chat.pinned_messages` (`PinnedMessageSummary` ≤3 newest active, `[]` empty; snippets never expose view-once captions), `POST/DELETE /api/v1/messages/{id}/pin` (24 h / 7 d default / 30 d; `409 pin_limit`, `409 unsupported_capability`, bridge `403 forbidden`/`pin_failed`), inbound `message_pin` event (425 retry if target missing, `event_id` dedupe, duration clamp/fallback, >3 kept for WA accuracy, LID merge unions pin fields), `message.updated` + `chat.updated` broadcasts, expiry via scheduler tick + bootstrap/sync/chat reads, compact sync keeps pin fields; server **685/1 ignored**. WhatsApp bridge `f17be75` + `f87fa8d`: pin routes (`/sessions/:userId/messages/pin`, `/accounts/:accountId/pin` + alias `/messages/pin`), Baileys `pinInChatMessage` (`type` 1|2, `time`, unpin no time), key with `participant`/LID→PN, inbound `extractPinInfo` before system drop, 403 forbidden mapping. Mobile `d9909e8`: Pin/Unpin action after Save, `PinDurationSheet` (24 h/7 d/30 d, 7 d default), optimistic update/rollback/error copy, pinned banner (active filter + local expiry timer, author/snippet, 1/3 cycle, tap jump via `messageContext` + centered scroll + highlight, missing-target notice, close unpins), realtime patches, row pin indicator, 24+1 keys × 19 locales; **193 files / 2555 tests**. Web+desktop `78c9b4a`: web `Capabilities.pin`, API helpers, `lib/pinned.ts` helpers/tests, Pin/Unpin + duration chooser + inline errors, conversation pinned banner (active filter, 1/3 cycle, jump, unpin), workspace refresh + WS sync; **30 files / 353 tests** + build. Desktop core pinned fields/summary/helpers, `Capabilities.pin`/`Capability::Pin`, API methods, action-row Pin/Unpin + duration picker (7 d default), header pinned banner cycling/unpin, inline errors + toast, highlight/context jump (no pixel scroll offset in iced — documented limit), WS/cache refresh; core **132** (+21 `api_mock`, +6 `update_fixture`) / app **30** / ffi **22**, fmt clean. Web/desktop labels are English (existing UI convention); desktop banner omits `pinned_by` display name. Remaining live validation: real WA group pin/unpin (admin vs member permission/error, key participant/LID, other member sees banner, history pin state), cross-device WS banner refresh, `409 pin_limit`/403 copy in running UI, desktop jump/`pinned_by` polish, web hardcoded English. |
 | License FSL + adaptive `/i` `/i.ps1` installers + desktop 0.2.1 | **n/a** | **n/a** | **n/a** | n/a | `06915b3`, `cc7e1d9`, `53396bf` (0.1.3), `71a0032` (0.1.4, tag `desktop-v0.1.4`), `f12f9df` (0.2.0 M3, tag `desktop-v0.2.0`), `ded8d68` (0.2.1 YORD, tag `desktop-v0.2.1`, 5 platform archives + `.sha256` sidecars; host `jachym-desktop` offline pending `--self-update`). License files unchanged; `services/whatsapp-bridge` stays AGPL-3.0-or-later; `docs/legal/THIRD-PARTY.md` lists `expo-camera` 58.0.15 (MIT). |
 
 ## 2. Skipped-platform log (mobile-only rationale)
@@ -188,7 +198,12 @@ web+mobile) shipped on the relevant clients. Remaining:
    Reels (profile pics/swipe/hold-to-2x), Drive UI, Slack/Discord hideable
    login chrome, Instagram send collapse/voice/auto-resume and WhatsApp group
    avatars; flying-heart clipping at screen edges and reaction chip at larger
-   font scale (`be6d903`); Snapchat mobile/web/desktop device QA (mobile WebView
+   font scale (`be6d903`); pin-to-chat live validation (real WA group
+   pin/unpin admin vs member permission/error, key participant/LID, another
+   member sees the pinned banner, history pin state, cross-device WS banner
+   refresh, `409 pin_limit`/403 copy in running UI, desktop jump/`pinned_by`
+   polish, web hardcoded English; deploy + mobile OTA pending at doc time);
+   Snapchat mobile/web/desktop device QA (mobile WebView
    Snapchat login+cookies on Android/iOS, browser cookie paste, yellow badges,
    send/receive, live bundle discovery, Fidelius text/send, snap media
    decrypt/peek, no Opened on a second device, rate limits); fresh WhatsApp
@@ -249,32 +264,34 @@ web+mobile) shipped on the relevant clients. Remaining:
 
 ## 4. Verification notes
 
-- Client status was checked against the `beta` tree at `e8f224e` and the
-  commits named in the matrix. Tests: server **674 passed / 1 ignored** after
-  `2ff6614` (rule-forward pending receipts + forward-only status promotion;
-  was 673 after `72142a7`, 661 passed / 1 ignored after `3048b13`);
-  snapchat-bridge **13 files / 140 tests** after `f28685a` (logout drains
-  dispatcher; emit propagates queue rejection; hermetic `npx vitest run`);
-  bridge-meta **282**; whatsapp-bridge
-  **315** after `9e1f5a8` (+1 hardening test on top of **314** after `1de2d66`,
-  +11 `test/browser-pairing.test.ts` for Android companion config/payloads;
-  baseline 303); bridge-chat unchanged; mobile **192 files / 2538 tests** after
-  `e8f224e`/`be6d903` (camera black-preview + heart/reaction-chip fixes, +10
-  tests, independent verify PASS, `tsc` clean; was **191 files / 2528 tests**
-  after `8e4cefc` epoch-zero cookie expiry fix, no count change from `93ddd80`,
-  Snapchat login/source) and **190 files / 2497 tests**
-  after `0bba3e2` (reaction-details sheet on reaction-chip long-press, +6
-  tests; JS-only, shipped in 2026-12-26 OTA `90091c39-3e1e-588c-a3ac-3a0edcbbe917`)
+- Client status was checked against the `beta` tree at `e46d8e5` and the
+  commits named in the matrix. Tests after the pin batch: server **685 passed /
+  1 ignored** (was **674 passed / 1 ignored** after `2ff6614`; was 673 after
+  `72142a7`, 661 passed / 1 ignored after `3048b13`); snapchat-bridge **13
+  files / 140 tests** after `f28685a` (logout drains dispatcher; emit propagates
+  queue rejection; hermetic `npx vitest run`); bridge-meta **282**;
+  whatsapp-bridge **332 tests / 27 files** after `f17be75`/`f87fa8d` (pin/unpin
+  + 403 forbidden; was **315** after `9e1f5a8`, +1 hardening test on top of
+  **314** after `1de2d66`, +11 `test/browser-pairing.test.ts` for Android
+  companion config/payloads; baseline 303); bridge-chat unchanged; mobile
+  **193 files / 2555 tests** after `d9909e8` (pin + flat action sheet; was
+  **192 files / 2538 tests** after `e8f224e`/`be6d903`, camera black-preview +
+  heart/reaction-chip fixes, +10 tests, independent verify PASS, `tsc` clean;
+  was **191 files / 2528 tests** after `8e4cefc` epoch-zero cookie expiry fix,
+  no count change from `93ddd80`, Snapchat login/source) and **190 files / 2497
+  tests** after `0bba3e2` (reaction-details sheet on reaction-chip long-press,
+  +6 tests; JS-only, shipped in 2026-12-26 OTA `90091c39-3e1e-588c-a3ac-3a0edcbbe917`)
   and **189 files / 2491
   tests** after `72ca15d` (Edit primary message action; JS-only, shipped in the
   same OTA); mobile **188 files / 2486 tests** at 0.9.2/0.9.3 APK baseline (no
-  JS changes vs 0.9.2 at APK publish); web **29 files / 347 tests** after
-  `6cc7aec` + Next build (was
-  333 tests); desktop app **29** / core **127** (+21 `api_mock`, +6
-  `update_fixture`) / ffi **22** (was app 26 / +20 `api_mock`). License files
-  unchanged (FSL-1.1-Apache-2.0; WhatsApp bridge AGPL-3.0-or-later;
-  `docs/legal/THIRD-PARTY.md` already lists `expo-camera` 58.0.15 MIT). No
-  failures.
+  JS changes vs 0.9.2 at APK publish); web **30 files / 353 tests** after
+  `78c9b4a` + Next build (was **29 files / 347 tests** after `6cc7aec`, 333
+  tests before Snapchat); desktop app **30** / core **132** (+21 `api_mock`, +6
+  `update_fixture`) / ffi **22** after `78c9b4a`, fmt clean (was app 29 / core
+  127 (+21 `api_mock`, +6 `update_fixture`) before pin; app 26 / +20 `api_mock`
+  earlier). License files unchanged (FSL-1.1-Apache-2.0; WhatsApp bridge
+  AGPL-3.0-or-later; `docs/legal/THIRD-PARTY.md` already lists `expo-camera`
+  58.0.15 MIT). No failures.
 - Mobile releases: 0.9.3 (`320d4ca`, tag `mobile-v0.9.3-beta`, APK 46,399,658 B
   sha `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`, OTA
   runtime 0.9.3 `5d509f61-c67f-536d-a7f9-150d3a0ef43a`, createdAt
@@ -326,7 +343,8 @@ web+mobile) shipped on the relevant clients. Remaining:
 - Device-only checks (restored YORD appearance, 0.9.3 camera-open crash fix +
   camera/ultra-wide Android+iOS lenses/system fallback/4096 downscale, camera
   black-preview fix `e8f224e` preview/capture resolution, flying heart clipping
-  at edges and reaction chip at larger font scale `be6d903`, 1280px
+  at edges and reaction chip at larger font scale `be6d903`, pin-to-chat live
+  WhatsApp validation and running-UI checks, 1280px
   previews/data saver, notification icons/avatars, Stories profile pics/swipe/
   reduced motion, Reels hold-to-2x, Drive backup UI, Slack/Discord hideable
   login, IG send collapse/voice/auto-resume/call events, WhatsApp group

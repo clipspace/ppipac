@@ -6,6 +6,89 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Pin messages to chat + flat mobile message actions (`8670f47`, `bc494cd`, `f17be75`, `f87fa8d`, `d9909e8`, `78c9b4a`, `e46d8e5`, 2026-12-26)
+
+- **Status:** code complete on `beta`; deploy and mobile OTA are scheduled
+  (pending at doc time — a follow-up docs commit records the deploy/OTA state).
+  Real WhatsApp validation is still open (see below).
+- **Flat message action sheet, no More/Less (`8670f47`, mobile):** removed the
+  `moreOpen`/`canMore`/`overflowOpen`/`"more"` toggle state and
+  `hasOverflowActions` helper; every row is shown flat in order: Try again,
+  Reply, Reply privately, Copy, Edit, Save/Saved, Pin/Unpin (new in `d9909e8`),
+  Thread, Remind, Reveal, Delete for me, Delete for everyone. Order/gating tests
+  updated. `chat.action.more` / `chat.action.less` i18n keys are kept (`Less`
+  is still used by Reels).
+- **Contract/API (`bc494cd`, hardened in `e46d8e5`):** `Capabilities.pin`
+  (WhatsApp only); `Message.pinned_at`/`pinned_until`/`pinned_by`
+  (`RFC3339 | null`); `Chat.pinned_messages` with
+  `PinnedMessageSummary { id, sender_id?, sender_name?, snippet, kind,
+  pinned_at, pinned_until, pinned_by? }` — at most 3 newest active pins, `[]`
+  when empty. Snippets truncate text (~120 chars) and never expose view-once
+  captions (generic "View-once photo/video/audio/media" labels). Pin columns
+  are additive via `ensure_column`. `POST /api/v1/messages/{id}/pin` takes
+  `{pinned?: bool = true, duration_seconds?: 86400|604800|2592000}` (default
+  604800; JSON body required even for `{}`), and `DELETE
+  /api/v1/messages/{id}/pin` is an unpin alias; both return the updated
+  `Message`. Errors: `409 pin_limit` (max 3 active pins, per-chat serialized
+  gate), `409 unsupported_capability`, `400 bad_request`, bridge `403
+  forbidden`/`pin_failed`, `401 unauthorized`. The server-to-bridge pin request
+  is `{remote_id, message_remote_id, pinned, duration_seconds,
+  sender_remote_id?, from_me}`; the inbound `message_pin` event is
+  `{chat_remote_id, message_remote_id, pinned, pinned_at, duration_seconds?,
+  expires_at?, actor_remote_id?, actor_name?, from_me?}` with `425
+  retry_later` when the target message is not stored yet, `event_id` dedupe,
+  >3 pins still kept for WhatsApp accuracy, duration clamped at 2592000 with
+  604800 fallback, and LID duplicate merge that unions pin fields. Pin changes
+  broadcast `message.updated` + `chat.updated`; expiry runs from the scheduler
+  tick plus bootstrap/sync/chat reads (clears `pinned_until <= now`, bumps
+  `updated_at`, broadcasts); compact sync keeps pin fields. Tests: server **685
+  passed / 1 ignored**.
+- **WhatsApp bridge (`f17be75`, `f87fa8d`):** routes `POST
+  /sessions/:userId/messages/pin`, `POST /accounts/:accountId/messages/pin`
+  and alias `POST /accounts/:accountId/pin`; validation covers JIDs, boolean
+  and durations (default 7 d); response `{status:"ok", remote_id,
+  message_remote_id, pinned}`. Sends through Baileys `sock.sendMessage(jid,
+  {pin: key, type: 1|2, time})` (`pinInChatMessage` +
+  `messageAddOnDurationInSecs`; unpin type 2 carries no time) with target key
+  `{remoteJid, id, fromMe, participant?}` and LID→PN resolution. Inbound
+  `extractPinInfo` runs on `messages.upsert` before the system-message drop
+  (unwraps ephemeral wrappers, skips history outer `pinInChat`). Permission
+  refusal maps to HTTP 403 `{"error":{"code":"forbidden","message":"Only group
+  admins can pin messages in this group."}}`; bridge 401 → `401 unauthorized`,
+  bad input → `400`. Mock echo implemented; tests **332 tests / 27 files**.
+- **Mobile (`d9909e8`):** Pin/Unpin action after Save gated by capability and
+  eligibility; `PinDurationSheet` offers 24 h / 7 d (default) / 30 d; API
+  helpers; optimistic update with rollback and error mapping. Pinned banner
+  above messages: active-pin filter + local expiry timer, author/snippet, 1/3
+  counter with prev/next cycling, tap jump via `messageContext` + centered
+  scroll + highlight, missing-target notice, close button unpins. Realtime
+  `message.updated`/`chat.updated` patches pins and chat summaries; small pin
+  indicator in the message row; 24+1 i18n keys × 19 locales. Tests: mobile
+  **193 files / 2555 tests**.
+- **Web + desktop (`78c9b4a`):** web `Capabilities.pin` fallback, pin/unpin
+  API helpers, `lib/pinned.ts` helpers/tests, menu Pin/Unpin with 24 h / 7 d
+  (30 d) chooser + inline errors, conversation pinned banner (active filter,
+  1/3 cycling, jump, unpin), workspace refresh + WS sync; **30 files / 353
+  tests** + Next build. Desktop core pinned fields/summary/helpers,
+  `Capabilities.pin` + `Capability::Pin`, API methods, action-row Pin/Unpin +
+  duration picker (7 d default), header pinned banner cycling/unpin, inline
+  errors + toast, highlight/context jump (no pixel scroll offset in iced —
+  documented limitation), WS/cache refresh; core **132** (+21 `api_mock`, +6
+  `update_fixture`) / app **30** / ffi **22**, `cargo fmt` clean. Web/desktop
+  labels are English (consistent with the existing UI); the desktop banner
+  does not show the `pinned_by` display name.
+- **Docs:** [API.md](docs/API.md) (pin endpoint/body/errors/message+chat
+  fields/`message_pin` event), [BETA-CONTRACT.md](docs/BETA-CONTRACT.md)
+  (WhatsApp bridge pin route/JSON + `message_pin` event),
+  [CHAT-PARITY.md](docs/CHAT-PARITY.md) (row 10 implemented), and
+  [CLIENT-PARITY.md](docs/CLIENT-PARITY.md) (pin matrix + flat sheet note)
+  updated in this docs commit.
+- **Remaining live validation:** real WhatsApp group pin/unpin (admin vs member
+  permission/error, key `participant`/LID, another member sees the pin banner,
+  history pin state), cross-device WS banner refresh, `409 pin_limit`/403 copy
+  in the running UI, desktop jump/`pinned_by` polish, web hardcoded-English
+  labels.
+
 ### Heart/reaction-chip clipping and camera black-preview fixes + OTA 0.9.3 update (`be6d903`, `e8f224e`, 2026-12-26)
 
 - **Camera black-preview-on-open fix (`e8f224e`, mobile JS only):** in 0.9.2/
