@@ -291,7 +291,7 @@ export class SnapchatSessionManager {
     const entryRef: EntryRef = { current: null };
     const emit: SessionEmit = (type, data, options) => {
       const entry = entryRef.current;
-      if (entry === null) return;
+      if (entry === null) return false;
       const envelope = createEventEnvelope({
         userId: entry.userId,
         accountId,
@@ -301,7 +301,7 @@ export class SnapchatSessionManager {
         ...(options?.eventId === undefined ? {} : { eventId: options.eventId }),
         ...(options?.timestamp === undefined ? {} : { timestamp: options.timestamp }),
       });
-      entry.dispatcher.enqueue(entry.eventUrl, envelope);
+      return entry.dispatcher.enqueue(entry.eventUrl, envelope);
     };
     const accountMedia =
       token === this.config.bridgeToken
@@ -394,6 +394,9 @@ export class SnapchatSessionManager {
       } catch (error) {
         failure = error;
       } finally {
+        // session.logout() may flush a pending local sent receipt into the
+        // dispatcher queue; drain before closing so it is not dropped.
+        await entry.dispatcher.drain(500, 2_500);
         entry.dispatcher.close();
         if (this.accounts.get(accountId) === entry) {
           this.accounts.delete(accountId);

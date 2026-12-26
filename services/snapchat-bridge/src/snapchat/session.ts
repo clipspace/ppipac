@@ -65,7 +65,7 @@ export type SessionEmit = <T extends BridgeEventType>(
   type: T,
   data: BridgeEventDataMap[T],
   options?: SessionEmitOptions,
-) => void;
+) => boolean | void;
 
 export interface SnapchatWebSessionOptions {
   accountId: string;
@@ -888,13 +888,18 @@ export class SnapchatWebSession implements SnapchatSession {
     message: RawSnapMessage,
     data: BridgeEventDataMap["message"],
   ): void {
-    this.emit("message", data, {
+    const accepted = this.emit("message", data, {
       eventId: snapchatMessageEventId(
         this.accountId,
         conversation.id,
         message.id,
       ),
     });
+    if (accepted === false) {
+      throw new BridgeUnavailableError(
+        "Snapchat bridge event queue rejected the message; retrying later",
+      );
+    }
   }
 
   private createObserver(): SnapchatObserver {

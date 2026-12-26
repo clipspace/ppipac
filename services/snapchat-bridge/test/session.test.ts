@@ -57,6 +57,7 @@ function makeSession(
         data: data as BridgeEventDataMap[BridgeEventType],
         options,
       });
+      return true;
     },
   });
   return { session, driver, media, events, config };
@@ -833,6 +834,80 @@ describe("SnapchatWebSession send / read / typing", () => {
       raw_metadata: {
         snapchat: { content_type: 2, from_me: true },
       },
+    });
+    await session.stop();
+  });
+
+  it("retries a message instead of marking it seen when the event queue rejects it", async () => {
+    const driver = new FakeBrowserDriver();
+    let snapshot = defaultSnapshot();
+    routePageScripts(driver, { snapshot: () => snapshot });
+    let rejectMessages = true;
+    const events: EmittedEvent[] = [];
+    const logger = testLogger();
+    const session = new SnapchatWebSession({
+      accountId: ACCOUNT_ID,
+      internalBaseUrl: "http://127.0.0.1:9",
+      credentials: parseCredentials(sampleCredentials()),
+      config: testConfig(),
+      logger,
+      media: new FakeMediaClient(),
+      driver,
+      emit: (type, data, options) => {
+        if (type === "message" && rejectMessages) return false;
+        events.push({
+          type,
+          data: data as BridgeEventDataMap[BridgeEventType],
+          options,
+        });
+        return true;
+      },
+    });
+    await session.start();
+    snapshot = defaultSnapshot({
+      conversations: [
+        {
+          id: "conv-1",
+          title: "Alice",
+          kind: "direct",
+          participants: [
+            { id: "11111111-1111-4111-8111-111111111111", name: "Me", username: "me" },
+            { id: "friend-1", name: "Alice", username: "alice" },
+          ],
+          messages: [
+            {
+              id: "950",
+              senderId: "friend-1",
+              senderName: "Alice",
+              createdAt: Date.now(),
+              contentType: 2,
+              text: "must not be lost",
+              hasMedia: false,
+              remoteMediaCount: 0,
+              quotedId: "",
+              quotedSenderId: "",
+            },
+          ],
+          lastAt: Date.now(),
+        },
+      ],
+    });
+    await waitFor(() =>
+      logger.entries.some(
+        (entry) =>
+          entry.level === "warn" &&
+          entry.message === "Snapchat message handling failed",
+      ),
+    );
+    const observer = (session as unknown as { observer: { seenCount: number } | null })
+      .observer;
+    expect(observer?.seenCount).toBe(0);
+    expect(events.some((event) => event.type === "message")).toBe(false);
+
+    rejectMessages = false;
+    await waitFor(() => events.some((event) => event.type === "message"), 2_000);
+    expect(events.find((event) => event.type === "message")?.data).toMatchObject({
+      message: { remote_id: "950", text: "must not be lost" },
     });
     await session.stop();
   });

@@ -645,6 +645,58 @@ describe("SnapchatSessionManager", () => {
     await manager2.shutdown();
   });
 
+  it("drains before closing the dispatcher on logout so flushed receipts deliver", async () => {
+    const collector = await startEventCollector();
+    const manager = new SnapchatSessionManager({
+      config: testConfig(),
+      logger: testLogger(),
+      media: new FakeMediaClient(),
+      driver: {
+        async launch() {
+          throw new Error("unused");
+        },
+      },
+      sessionFactory: (sessionOptions) => {
+        const session = new FakeSession(sessionOptions.accountId);
+        session.emit = sessionOptions.emit;
+        const originalLogout = session.logout.bind(session);
+        session.logout = async () => {
+          await originalLogout();
+          // Mirrors SnapchatWebSession.logout() flushing a pending receipt.
+          session.emit?.("receipt", {
+            chat_remote_id: "conv-1",
+            message_remote_ids: ["flushed-receipt-1"],
+            status: "sent",
+            timestamp: new Date().toISOString(),
+          });
+        };
+        return session;
+      },
+    });
+    try {
+      await manager.start(ACCOUNT_ID, {
+        ...startRequest(),
+        event_url: collector.url,
+      });
+      await waitFor(() => collector.events.length >= 1);
+      const status = await manager.logout(ACCOUNT_ID);
+      expect(status.state).toBe("disconnected");
+      expect(
+        collector.events.some(
+          (event) =>
+            typeof event === "object" &&
+            event !== null &&
+            (event as { type?: string }).type === "receipt" &&
+            (event as { data?: { message_remote_ids?: string[] } }).data
+              ?.message_remote_ids?.[0] === "flushed-receipt-1",
+        ),
+      ).toBe(true);
+    } finally {
+      await manager.shutdown();
+      await collector.close();
+    }
+  });
+
   it("shutdown waits for in-progress account operations instead of clearing locks early", async () => {
     const sessions: FakeSession[] = [];
     let releaseStart!: () => void;
