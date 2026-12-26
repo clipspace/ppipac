@@ -1,19 +1,22 @@
 # ppipac project status
 
-Last updated: 2026-12-26 (after `e46d8e5`; WhatsApp "Pin to chat" feature
-across contracts/server/bridge/mobile/web/desktop + flat mobile message action
-sheet with More/Less removed `8670f47`; code complete, deploy + mobile OTA
-scheduled and live WhatsApp validation pending; test baselines server 685/1
-ignored, whatsapp-bridge 332, mobile 193 files / 2555 tests, web 30 files / 353
-tests, desktop core 132 (+21 `api_mock`, +6 `update_fixture`) / app 30 / ffi 22.
-Earlier state: camera black-preview-on-open fix `e8f224e` + clipped
-heart/reaction-chip fixes `be6d903`; mobile 192 files / 2538 tests; current
-live OTA runtime 0.9.3 `5d509f61-c67f-536d-a7f9-150d3a0ef43a` republished with
-heart/reaction-chip/camera fixes, no APK/latest.json change; Snapchat live
-deploy 2026-12-26 ~01:32 CET with all six listeners and WA `WA_BROWSER=android`;
-vault locked pending PIN unlock; Snapchat real-account validation + WA re-pair
-pending)
-Branch: `beta` at `e46d8e5` + docs. Shipped batches and test/deploy records
+Last updated: 2026-12-26 (after `6fa861b`; WhatsApp "Pin to chat" feature
+deployed live 2026-12-26 22:57 CET and OTA runtime 0.9.3 republished with Pin
+to chat + flat mobile action sheet; final guards mobile `1c61ad4` / desktop
+`34765b3`; desktop 0.2.2 released `6fa861b`. Remaining open: vault PIN unlock +
+per-user lazy DB migration verification, real WhatsApp group pin/unpin live
+test, running-UI 409 pin_limit/403 copy, desktop `pinned_by`/pixel-scroll
+polish, web/desktop English labels, and prior Snapchat/WA re-pair/Drive OAuth/
+Resend/host offline items. Test baselines: server 685/1 ignored,
+whatsapp-bridge 332, mobile 193 files / 2556 tests, web 30 files / 353 tests,
+desktop core 132 (+21 `api_mock`, +6 `update_fixture`) / app 31 / ffi 22.
+Current OTA runtime 0.9.3 `95d7355e-3f04-57bb-a465-6435dc0cdd7c`; current
+latest.json 0.9.3 / 63 unchanged, APK sha `087ff2df…`. Earlier state: camera
+black-preview-on-open fix `e8f224e` + clipped heart/reaction-chip fixes
+`be6d903`; Snapchat live deploy 2026-12-26 ~01:32 CET with all six listeners
+and WA `WA_BROWSER=android`; vault locked pending PIN unlock; Snapchat
+real-account validation + WA re-pair pending)
+Branch: `beta` at `6fa861b` + docs. Shipped batches and test/deploy records
 live in [DONE.md](DONE.md); per-client feature parity lives in
 [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 
@@ -31,7 +34,7 @@ A free, self-hosted Beeper-like messaging hub.
   (Fastify + Playwright Chromium, loopback `18103`; text/media/replies only,
   no read/view receipts).
 - `apps/web` — Next.js web client (YORD appearance restored).
-- `apps/desktop` — pure-Rust iced desktop client (0.2.1, YORD appearance restored).
+- `apps/desktop` — pure-Rust iced desktop client (0.2.2, YORD appearance restored).
 - `apps/mobile` — Expo / React Native client (primary surface; Android SMS
   gateway module; 0.9.3 / versionCode 63 / runtime 0.9.3).
 - `packages/contracts` — shared TypeScript types + OpenAPI.
@@ -114,12 +117,19 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      `latest.json` change: 0.9.3 / 63, APK 46,399,658 B sha
      `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`,
      `latest.json` sha prefix `8b99d15f…`): current OTA id
-     `5d509f61-c67f-536d-a7f9-150d3a0ef43a`, createdAt
-     `2026-12-26T14:15:14.692Z`, bundle 11,156,113 B sha256-b64url
-     `OohD8V0GfPP4mw-DToD2ugiWdvl3LZNFQv5YNW5IKvk`, 42 assets, contains heart
-     clamp helpers and no `pickCameraPictureSize`; old OTA backup
-     `/tmp/opencode/ota-0.9.3-android-backup-pre-heart-camera`. Supersedes
-     `90091c39-3e1e-588c-a3ac-3a0edcbbe917` (Snapchat UI, createdAt
+     `95d7355e-3f04-57bb-a465-6435dc0cdd7c`, createdAt
+     `2026-12-26T21:52:06.172Z`, bundle 11,205,657 B sha256-b64url
+     `Mo-1BGuloKyA0Tfqg6a55ek8D6Tj2MsIVgCUGgGAKLI`, 42 assets, contains Pin to
+     chat + flat action sheet (`PinDurationSheet`/`pinMessage`/`pin_limit`/
+     `pinned_messages`/`pinned_until`, no `moreOpen`/`overflowOpen`/
+     `hasOverflowActions`/`canMore`); old OTA backup
+     `/tmp/opencode/ota-0.9.3-android-backup-pre-pin`. Supersedes
+     `5d509f61-c67f-536d-a7f9-150d3a0ef43a` (createdAt
+     `2026-12-26T14:15:14.692Z`, 42 assets, bundle 11,156,113 B sha256-b64url
+     `OohD8V0GfPP4mw-DToD2ugiWdvl3LZNFQv5YNW5IKvk`, heart clamp helpers and no
+     `pickCameraPictureSize`; old backup
+     `/tmp/opencode/ota-0.9.3-android-backup-pre-heart-camera`), which
+     superseded `90091c39-3e1e-588c-a3ac-3a0edcbbe917` (Snapchat UI, createdAt
      2026-12-26T00:43:09.338Z, 42 assets, bundle 11,157,091 B sha256-b64url
      `epv-TRuatN7AtOuogtS9A7-PlhaKZPGezm7Vzy9ZRr0`; contained
      `snapchat-login` / `snapchat-session` / `signInWithSnapchat`; old
@@ -171,13 +181,18 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      bypass needed due SMS permissions), then Wi-Fi OTA; 0.8.0 OTA
      `40d08070-6970-5840-a486-883b2ee42619` stays untouched; 0.9.0–0.9.2 are
      intermediate builds superseded by 0.9.3.
-4. **Desktop release 0.2.1 (YORD) published — host update pending.**
-   Commit `ded8d68`, tag `desktop-v0.2.1`, GitHub release published
-   2026-12-24T12:37:48Z with 5 platform archives (Linux aarch64/x86_64, macOS
-   arm64/x86_64, Windows x86_64) plus `.sha256` sidecars (10 assets). 0.2.0
-   (`f12f9df`) was the M3 release; 0.1.4 (`71a0032`) is older. Tests: app 26 /
-   core 127 (+20 `api_mock`, +6 `update_fixture`) / ffi 22. Tailscale host
-   `jachym-desktop` offline: run `ppipac-desktop --self-update` when online.
+4. **Desktop release 0.2.2 published (Pin to chat parity + stale guard +
+   Snapchat source) — host self-update pending.**
+   Commit `6fa861b` (`chore(desktop): 0.2.2`), tag `desktop-v0.2.2`, GitHub
+   release with 10 assets (5 platform archives + `.sha256` sidecars); workflow
+   run `52014189826` succeeded (attempt 4 after macOS runner waits), sha256
+   checks OK, Linux binary `--help` reports 0.2.2 (sha `3d033c3b…`). Notes:
+   Pin to chat parity, stale pin/jump completion guard, Snapchat source. Tests:
+   core **132** (+21 `api_mock`, +6 `update_fixture`) / app **31** / ffi **22**.
+   Supersedes 0.2.1 (`ded8d68`, tag `desktop-v0.2.1`, published
+   2026-12-24T12:37:48Z, YORD restore); 0.2.0 (`f12f9df`) was the M3 release;
+   0.1.4 (`71a0032`) older. Tailscale host `jachym-desktop` is offline: run
+   `ppipac-desktop --self-update` when online.
 5. **Server/bridge reliability + media/camera batch deployed 2026-12-24 23:23
    CET.** Stack active (backup `/tmp/opencode/ppipac-deploy-20261224-231840/`);
    hotfix units `ppipac-bridge-meta-hotfix.service` and
@@ -283,13 +298,19 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      decrypt/peek/no-Opened on a second device, rate-limit/ban tolerance.
 
 7. **Remaining user actions / ops.**
-   - **Unlock vault with PIN after the 2026-12-26 restart** (vault is locked;
-     IG auto-resume pending; WhatsApp live `disconnected` until unlock then the
-     old web-paired session reconnects; watchdog detected WA disconnected), then
-     re-add/verify Instagram; verify Meta session auto-resume/self-heal and IG
-     voice duration/MIME live; verify IG call events on the next real call;
-     verify Slack/Discord WebView logins live (including hideable chrome/
-     floating controls/error Reload).
+   - **Unlock vault with PIN after the 2026-12-26 22:57 CET restart** (vault is
+     locked post-restart; per-user `messages.db` migrations run lazily from
+     `open_messages_pool` on unlock — `clippal` and `jachymsolta` already have
+     the pin columns (38 cols), `ockotajny` migrates on unlock; IG auto-resume
+     pending; WhatsApp live `disconnected` until unlock then the old web-paired
+     session reconnects; watchdog detected WA disconnected), then verify the
+     lazy per-user DB migration on unlock, re-add/verify Instagram; verify Meta
+     session auto-resume/self-heal and IG voice duration/MIME live; verify IG
+     call events on the next real call; verify Slack/Discord WebView logins live
+     (including hideable chrome/floating controls/error Reload). Note: user DB
+     files are not SQLCipher at file level (field-level app encryption), so file
+     inspection alone does not verify migration; only `open_messages_pool` runs
+     migrations on unlock.
    - Provide Google OAuth client ID/secret (redirect + scopes in item 2) —
      blocking Drive backups (`drive_not_configured` 503).
    - Device QA on 0.9.3 (0.9.2 camera-open crash was found by the user and
@@ -304,13 +325,12 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      Drive backup UI, Slack/Discord hideable login chrome, WhatsApp group
      avatars, IG send collapse + voice notes, plus earlier native modules (SMS
      gateway import/send/receive, inline reply, image manipulator).
-   - Device QA of the current 0.9.3 OTA `5d509f61-c67f-536d-a7f9-150d3a0ef43a`
-     (Snapchat UI + heart/reaction-chip/camera fixes; no APK bump; includes
-     message actions `72ca15d` and reaction details `0bba3e2`): flying heart
-     clipping at screen edges and reaction chip at larger font scale
-     (`be6d903`), camera preview/capture resolution (`e8f224e`). Pin-to-chat
-     and the flat action sheet are **not** in that OTA yet — pending OTA +
-     live validation listed in item 10.
+   - Device QA of the current 0.9.3 OTA `95d7355e-3f04-57bb-a465-6435dc0cdd7c`
+     (Pin to chat + flat action sheet + Snapchat UI + heart/reaction-chip/
+     camera fixes; no APK bump; includes message actions `72ca15d` and reaction
+     details `0bba3e2`): flying heart clipping at screen edges and reaction
+     chip at larger font scale (`be6d903`), camera preview/capture resolution
+     (`e8f224e`), and pin-to-chat live validation listed in item 10.
    - WhatsApp incoming view-once (bridge `1de2d66`, hardened `9e1f5a8`): the
      rebuilt bridge is deployed 2026-12-26 with `WA_BROWSER=android` in
      `deploy/.env` (alias `WA_PAIRED_AS`; `WA_ANDROID_VERSION` defaults to 13
@@ -331,8 +351,8 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      bundle discovery, Fidelius text/send, snap media decrypt/peek/no-Opened on
      a second device, rate-limit/ban tolerance; plus device QA on mobile/web/
      desktop.
-   - Desktop host update to 0.2.1 (`ppipac-desktop --self-update` on
-     `jachym-desktop` when online).
+   - Desktop host update to 0.2.2 (`ppipac-desktop --self-update` on
+     `jachym-desktop` when online; 0.2.1 was superseded).
    - Resend mail channel is broken (Resend 550, `bot.solta.tech` unverified);
      needs domain verification or a new key/channel. Watchdog tolerates it.
    - Real release keystore (debug signing caveat remains); release signing/EAS.
@@ -349,12 +369,15 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      user` are `None` for rules-engine callers, so rule forwards/caption rows
      skip lazy session self-heal (`send_account_with_self_heal`); API and
      scheduler paths self-heal.
-   - Deploy cleanup verified: latest full stack deployed 2026-12-26 ~01:32 CET
-     (backup `/tmp/opencode/ppipac-deploy-20261226-013238/`); all six listeners
-     health 200 (18090/18091/18092/18101/18102/18103); Snapchat bridge log
-     clean/listening; vault locked pending PIN unlock. Earlier 2026-12-24 23:23
-     CET deploy backup `/tmp/opencode/ppipac-deploy-20261224-231840/` remains;
-     hotfix units `ppipac-bridge-meta-hotfix.service` +
+   - Deploy cleanup verified: latest full stack deployed 2026-12-26 22:57 CET
+     (backup `/tmp/opencode/ppipac-deploy-20261226-225136`, 1023M; built from
+     `1c61ad4`); all six listeners health 200 (18090/18091/18092/18101/18102/
+     18103), logs clean, Caddy unchanged, public HTTPS health 200, Snapchat
+     bridge healthy; vault locked pending PIN unlock. Earlier 2026-12-26 ~01:32
+     CET deploy backup `/tmp/opencode/ppipac-deploy-20261226-013238/` and
+     2026-12-24 23:23 CET deploy backup
+     `/tmp/opencode/ppipac-deploy-20261224-231840/` remain; hotfix units
+     `ppipac-bridge-meta-hotfix.service` +
      `ppipac-web-hotfix-20261224-18094.service` inactive/removed and port
      18094 closed at check; stack on 18092.
    - `system.auto_lock_minutes=0` disables idle auto-lock for that account
@@ -440,7 +463,12 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      serves 1280 (contracts sync follow-up; docs/API.md documents 1280).
 
 10. **WhatsApp "Pin to chat" feature + flat mobile message action sheet
-    (code complete; deploy/OTA scheduled; live validation pending).**
+    (deployed live 2026-12-26 22:57 CET, OTA 0.9.3 republished, desktop 0.2.2
+    released; live validation pending).**
+    - **Final guard fixes:** mobile `1c61ad4` filters deleted pinned messages
+      from the banner and `pinsAfterMessageUpdate` won't resurrect them; tests
+      **193 files / 2556 tests**. Desktop `34765b3` ignores stale pin/jump
+      completions from other chats; tests app **31**.
     - **Flat action sheet (`8670f47`, mobile):** removed More/Less toggle
       state/helpers `moreOpen`/`canMore`/`overflowOpen`/`"more"`/
       `hasOverflowActions`; rows are flat in order: Try again, Reply, Reply
@@ -490,7 +518,7 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
       scroll + highlight, missing-target notice, close unpins); realtime
       `message.updated`/`chat.updated` patches pins + chat summaries; small pin
       indicator in message row; 24+1 i18n keys × 19 locales; tests **193 files /
-      2555 tests**.
+      2555 tests** (now 2556 with `1c61ad4`).
     - **Web+desktop (`78c9b4a`):** web `Capabilities.pin` fallback, pin/unpin
       API helpers, `lib/pinned.ts` helpers/tests, menu Pin/Unpin + 24 h/7 d
       (30 d) chooser + inline errors, conversation pinned banner (active
@@ -500,18 +528,32 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
       + duration picker (7 d default), header pinned banner cycling/unpin,
       inline errors + toast, highlight/context jump (no pixel scroll offset in
       iced — documented limitation), WS/cache refresh; core **132** (+21
-      `api_mock`, +6 `update_fixture`) / app **30** / ffi **22**, fmt clean.
+      `api_mock`, +6 `update_fixture`) / app **30** / ffi **22**, fmt clean
+      (now app 31 with `34765b3`).
       Web/desktop labels English (consistent with existing UI); desktop banner
       doesn't show `pinned_by` display name.
     - **Docs updated:** `docs/API.md`, `docs/BETA-CONTRACT.md`,
       `docs/CHAT-PARITY.md` (row 10), `docs/CLIENT-PARITY.md` (pin matrix +
-      flat sheet note), this TODO and DONE. Deploy + mobile OTA are scheduled
-      (pending at doc time; a follow-up docs commit records deploy/OTA state).
-    - **Open live validation:** real WhatsApp group pin/unpin (admin vs member
-      permission/error, key `participant`/LID, another member sees the pin
-      banner, history pin state), cross-device WS banner refresh, `409
-      pin_limit`/403 copy in the running UI, desktop jump/`pinned_by` polish,
-      web hardcoded English labels.
+      flat sheet note), this TODO and DONE. Deployed live 2026-12-26 22:57 CET
+      (backup `/tmp/opencode/ppipac-deploy-20261226-225136`, built from
+      `1c61ad4`; all six listeners health 200, logs clean, Caddy unchanged,
+      web BUILD_ID `SfgN3FmqkKidMrR0yvs5t`, chunk `1h6yba_-hhcq3.js` with Pin to
+      chat/Unpin/Pinned, YORD; `clippal` + `jachymsolta` pin-column migration
+      applied (38 cols), `ockotajny` migrates on unlock; public HTTPS health
+      200, `latest.json` 0.9.3/63 unchanged APK sha `087ff2df…`, `/dl`
+      302→200; independent verification PASS; vault locked post-restart). OTA
+      runtime 0.9.3 republished `95d7355e-3f04-57bb-a465-6435dc0cdd7c` (created
+      2026-12-26T21:52:06.172Z, 42 assets, bundle 11,205,657 B, sha256-b64url
+      `Mo-1BGuloKyA0Tfqg6a55ek8D6Tj2MsIVgCUGgGAKLI`; backup
+      `/tmp/opencode/ota-0.9.3-android-backup-pre-pin`; old 0.9.2/0.9.1
+      manifests 200). Desktop 0.2.2 released (`6fa861b`, tag
+      `desktop-v0.2.2`, 10 assets; host self-update pending).
+    - **Open live validation:** vault PIN unlock + per-user DB lazy migration
+      verification; real WhatsApp group pin/unpin live test (admin vs member
+      error copy, other member sees the pin banner, pin from another device
+      syncs, LID/participant key, history pin state); `409 pin_limit`/403 copy
+      in the running UI; desktop banner `pinned_by` display name + pixel scroll
+      offset polish (documented limitations); web/desktop English labels.
 
 ### Skipped platforms recorded (same-batch rule)
 
@@ -550,11 +592,14 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   `/dl` serve 0.9.3 / 63 (`required: false`, APK 46,399,658 B, SHA-256
   `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`), GitHub
   release `mobile-v0.9.3-beta`. Current OTA runtime 0.9.3
-  `5d509f61-c67f-536d-a7f9-150d3a0ef43a` (42 assets, bundle 11,156,113 B,
-  sha256-b64url `OohD8V0GfPP4mw-DToD2ugiWdvl3LZNFQv5YNW5IKvk`, createdAt
-  2026-12-26T14:15:14.692Z; heart clamp helpers + no `pickCameraPictureSize`;
-  no APK/`latest.json` change; `latest.json` sha prefix `8b99d15f…`; old OTA
-  backup `/tmp/opencode/ota-0.9.3-android-backup-pre-heart-camera`; supersedes
+  `95d7355e-3f04-57bb-a465-6435dc0cdd7c` (42 assets, bundle 11,205,657 B,
+  sha256-b64url `Mo-1BGuloKyA0Tfqg6a55ek8D6Tj2MsIVgCUGgGAKLI`, createdAt
+  2026-12-26T21:52:06.172Z; Pin to chat + flat action sheet: `PinDurationSheet`/
+  `pinMessage`/`pin_limit`/`pinned_messages`/`pinned_until`, no `moreOpen`/
+  `overflowOpen`/`hasOverflowActions`/`canMore`; no APK/`latest.json` change;
+  `latest.json` sha prefix `8b99d15f…`; old OTA backup
+  `/tmp/opencode/ota-0.9.3-android-backup-pre-pin`; supersedes
+  `5d509f61-c67f-536d-a7f9-150d3a0ef43a` heart/camera and
   `90091c39-3e1e-588c-a3ac-3a0edcbbe917` Snapchat UI and
   `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90`), runtime 0.9.2
   `8dfcb3a7-222f-58c8-a5f9-65de2a32402e`
@@ -571,34 +616,47 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   sends no-store for `latest.json`, no-cache for OTA manifests (APK ~4 h
   cache). Devices on 0.9.2/62 or older need manual APK 63 install (Play
   Protect bypass for SMS permissions) then Wi-Fi OTA. Latest full stack
-  deployed 2026-12-26 ~01:32 CET (backup
+  deployed 2026-12-26 22:57 CET (backup
+  `/tmp/opencode/ppipac-deploy-20261226-225136`, 1023M; built from `1c61ad4`):
+  server 18090 PID 1630190, WA 18091 PID 1630198, chat 18101 PID 1630202, Meta
+  18102 PID 1630206, Snapchat 18103 PID 1630208, web 18092 PID 1630211 (BUILD_ID
+  `SfgN3FmqkKidMrR0yvs5t`, chunk `1h6yba_-hhcq3.js` with Pin to chat/Unpin/
+  Pinned, YORD), stack MainPID 1630183; all health 200, logs clean, Caddy
+  unchanged; per-user `messages.db` migration applied pin columns for `clippal`
+  + `jachymsolta` (38 cols), `ockotajny` migrates on unlock; public HTTPS health
+  200, `latest.json` 0.9.3/63 unchanged (APK sha `087ff2df…`), `/dl` 302→200,
+  Snapchat bridge healthy; independent verification PASS; vault locked
+  post-restart (user PIN unlock pending). User DB files are not SQLCipher at
+  file level (field-level app encryption); only `open_messages_pool` runs
+  migrations on unlock. Earlier 2026-12-26 ~01:32 CET deploy (backup
   `/tmp/opencode/ppipac-deploy-20261226-013238/`): server `2ff6614`, contracts,
   WhatsApp bridge (`WA_BROWSER=android` config option), Meta/chat bridges, new
-  `services/snapchat-bridge`, web YORD + Snapchat source, clip pal agent; all
-  six listeners health 200 (18090 server, 18091 WA, 18092 web, 18101 chat,
-  18102 Meta, 18103 Snapchat; Snapchat log clean/listening); Playwright 1.66.1
-  chromium-headless-shell rev 1260 installed at `.run/playwright-browsers`
-  (gitignored) with `PLAYWRIGHT_BROWSERS_PATH`; `deploy/.env` (0600) gained
-  `BRIDGE_TOKEN_SNAPCHAT`, `BRIDGE_SNAPCHAT_URL`, `WA_BROWSER=android`,
-  `PLAYWRIGHT_BROWSERS_PATH`; vault locked pending PIN unlock; IG auto-resume
-  pending; WA live `disconnected` until unlock then old web-paired session
-  reconnects (`WA_BROWSER=android` applies only after fresh re-pair; watchdog
-  detected WA disconnected); no Snapchat account exists yet; rollback notes in
-  backup dir. Independent verification caveat: root `node_modules/playwright`
-  1.65.2 vs bridge-local 1.66.1 (bridge-local correct). `GOOGLE_CLIENT_ID/SECRET`
-  missing (Drive UI `drive_not_configured`). Previous 2026-12-24 23:23 CET
-  deploy backup `/tmp/opencode/ppipac-deploy-20261224-231840/` remains; its
-  hotfix units stayed stopped and port 18094 closed.
-- Desktop releases: version 0.2.1 (`ded8d68`, tag `desktop-v0.2.1`, GitHub
-  release published 2026-12-24T12:37:48Z, 5 platform archives + `.sha256`
-  sidecars = 10 assets; YORD restored). 0.2.0 (`f12f9df`, tag `desktop-v0.2.0`,
-  published 2026-12-24T01:40:53Z) was the M3 release; 0.1.4 was `71a0032`.
+  `services/snapchat-bridge`, web YORD + Snapchat source, clip pal agent;
+  Playwright 1.66.1 chromium-headless-shell rev 1260 installed at
+  `.run/playwright-browsers` (gitignored) with `PLAYWRIGHT_BROWSERS_PATH`;
+  `deploy/.env` (0600) gained `BRIDGE_TOKEN_SNAPCHAT`, `BRIDGE_SNAPCHAT_URL`,
+  `WA_BROWSER=android`, `PLAYWRIGHT_BROWSERS_PATH`; all six listeners health
+  200; Snapchat log clean/listening; no Snapchat account exists yet; rollback
+  notes in backup dir. Independent verification caveat: root
+  `node_modules/playwright` 1.65.2 vs bridge-local 1.66.1 (bridge-local
+  correct). `GOOGLE_CLIENT_ID/SECRET` missing (Drive UI
+  `drive_not_configured`). Previous 2026-12-24 23:23 CET deploy backup
+  `/tmp/opencode/ppipac-deploy-20261224-231840/` remains; its hotfix units
+  stayed stopped and port 18094 closed.
+- Desktop releases: version 0.2.2 (`6fa861b`, tag `desktop-v0.2.2`, GitHub
+  release with 10 assets: 5 platform archives + `.sha256` sidecars; workflow
+  run `52014189826` success, attempt 4 after macOS runner waits; sha256 checks
+  OK, linux binary `--help` 0.2.2 sha `3d033c3b…`; Pin to chat parity + stale
+  guard + Snapchat source). 0.2.1 (`ded8d68`, tag `desktop-v0.2.1`, published
+  2026-12-24T12:37:48Z, YORD restored) superseded. 0.2.0 (`f12f9df`, tag
+  `desktop-v0.2.0`, published 2026-12-24T01:40:53Z) was the M3 release; 0.1.4
+  was `71a0032`.
   Install once with `curl -fsSL https://ppipac.solta.tech/i | sh` (macOS +
   Linux) or `irm https://ppipac.solta.tech/i.ps1 | iex` (Windows PowerShell);
   the app updates itself from GitHub when its binary lives in a writable
   directory. Not in `/downloads`; workflow refuses to publish when
   `apps/desktop/Cargo.toml` does not match the pushed tag. Host
-  `jachym-desktop` offline pending 0.2.1 self-update: run
+  `jachym-desktop` offline pending 0.2.2 self-update: run
   `ppipac-desktop --self-update` when online.
 - `deploy/run.sh` builds/starts release server binary; matching systemd units in
   `deploy/systemd/ppipac-stack.sh`. Full deploy 23:23 CET removed the

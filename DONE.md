@@ -6,11 +6,56 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Pin feature live deploy, OTA 0.9.3 republish and desktop 0.2.2 release (`1c61ad4`, `34765b3`, `6fa861b`, 2026-12-26)
+
+- **Final guard fixes:** mobile `1c61ad4` filters deleted pinned messages out of
+  the pinned banner and `pinsAfterMessageUpdate` no longer resurrects them;
+  mobile tests **193 files / 2556 tests**. Desktop `34765b3` ignores stale
+  pin/jump completions from other chats; desktop app tests **31**.
+- **Live deploy completed 2026-12-26 22:57 CET** (backup
+  `/tmp/opencode/ppipac-deploy-20261226-225136`, 1023M): built from `1c61ad4`.
+  Running PIDs: server `18090` = 1630190, WhatsApp `18091` = 1630198, chat
+  `18101` = 1630202, Meta `18102` = 1630206, Snapchat `18103` = 1630208, web
+  `18092` = 1630211 (BUILD_ID `SfgN3FmqkKidMrR0yvs5t`, chunk
+  `1h6yba_-hhcq3.js` with Pin to chat/Unpin/Pinned, YORD), stack MainPID
+  1630183. All health 200, logs clean, Caddy unchanged. Per-user `messages.db`
+  migration applied pin columns to `clippal` and `jachymsolta` (38 cols);
+  `ockotajny` migrates lazily on unlock (`open_messages_pool`). Public HTTPS
+  health 200, `latest.json` 0.9.3/63 unchanged (APK sha `087ff2df…`), `/dl`
+  302→200, Snapchat bridge healthy. Independent verification PASS. Vault is
+  locked post-restart (user PIN unlock pending). Note: user DB files are not
+  SQLCipher at file level (field-level app encryption); only
+  `open_messages_pool` runs migrations on unlock.
+- **OTA runtime 0.9.3 republished with Pin to chat + flat action sheet:** id
+  `95d7355e-3f04-57bb-a465-6435dc0cdd7c`, createdAt
+  `2026-12-26T21:52:06.172Z`, bundle 11,205,657 B, sha256-b64url
+  `Mo-1BGuloKyA0Tfqg6a55ek8D6Tj2MsIVgCUGgGAKLI`, 42 assets; bundle contains
+  `PinDurationSheet`/`pinMessage`/`pin_limit`/`pinned_messages`/`pinned_until`
+  and no `moreOpen`/`overflowOpen`/`hasOverflowActions`/`canMore`. APK and
+  `latest.json` unchanged (0.9.3/63); old 0.9.2/0.9.1 manifests still 200; backup
+  `/tmp/opencode/ota-0.9.3-android-backup-pre-pin`. Supersedes
+  `5d509f61-c67f-536d-a7f9-150d3a0ef43a`.
+- **Desktop 0.2.2 released:** commit `6fa861b` (`chore(desktop): 0.2.2`), tag
+  `desktop-v0.2.2`, GitHub release with 10 assets (5 platform archives +
+  `.sha256` sidecars); workflow run `52014189826` succeeded (attempt 4 after
+  macOS runner waits), sha256 checks OK, Linux binary `--help` reports 0.2.2
+  (sha `3d033c3b…`). Release notes: Pin to chat parity, stale pin/jump guard,
+  Snapchat source. Tests: core **132** (+21 `api_mock`, +6 `update_fixture`) /
+  app **31** / ffi **22**. Host `jachym-desktop` is offline; 0.2.2 self-update
+  pending.
+- **Remaining validation (moved from the code-complete section):** vault PIN
+  unlock + per-user DB lazy migration verification; real WhatsApp group
+  pin/unpin live test (admin vs member error copy, another member sees the pin
+  banner, pin from another device syncs, LID/participant key, history pin
+  state); `409 pin_limit`/403 copy in the running UI; desktop banner
+  `pinned_by` display name + pixel scroll offset polish (documented
+  limitations); web/desktop English labels.
+
 ### Pin messages to chat + flat mobile message actions (`8670f47`, `bc494cd`, `f17be75`, `f87fa8d`, `d9909e8`, `78c9b4a`, `e46d8e5`, 2026-12-26)
 
-- **Status:** code complete on `beta`; deploy and mobile OTA are scheduled
-  (pending at doc time — a follow-up docs commit records the deploy/OTA state).
-  Real WhatsApp validation is still open (see below).
+- **Status:** code complete on `beta`; live deploy, mobile OTA republish and
+  desktop 0.2.2 release are recorded in the top section. Real WhatsApp
+  validation is still open (see below).
 - **Flat message action sheet, no More/Less (`8670f47`, mobile):** removed the
   `moreOpen`/`canMore`/`overflowOpen`/`"more"` toggle state and
   `hasOverflowActions` helper; every row is shown flat in order: Try again,
@@ -83,11 +128,11 @@ that stood when they were closed.
   [CHAT-PARITY.md](docs/CHAT-PARITY.md) (row 10 implemented), and
   [CLIENT-PARITY.md](docs/CLIENT-PARITY.md) (pin matrix + flat sheet note)
   updated in this docs commit.
-- **Remaining live validation:** real WhatsApp group pin/unpin (admin vs member
-  permission/error, key `participant`/LID, another member sees the pin banner,
-  history pin state), cross-device WS banner refresh, `409 pin_limit`/403 copy
-  in the running UI, desktop jump/`pinned_by` polish, web hardcoded-English
-  labels.
+- **Remaining live validation (now tracked in the top section):** real WhatsApp
+  group pin/unpin (admin vs member permission/error, key `participant`/LID,
+  another member sees the pin banner, history pin state), cross-device WS
+  banner refresh, `409 pin_limit`/403 copy in the running UI, desktop
+  jump/`pinned_by` polish, web hardcoded-English labels.
 
 ### Heart/reaction-chip clipping and camera black-preview fixes + OTA 0.9.3 update (`be6d903`, `e8f224e`, 2026-12-26)
 
