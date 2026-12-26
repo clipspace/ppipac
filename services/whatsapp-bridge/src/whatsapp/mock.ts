@@ -36,6 +36,7 @@ import type {
   MessageEventData,
   MuteRequest,
   MuteResult,
+  PinRequest,
   PollCloseRequest,
   QrEventData,
   ReactRequest,
@@ -268,6 +269,34 @@ class MockSession implements WhatsAppSession {
           timestamp: nowRfc3339(),
           from_me: true,
           ...(remove ? { remove: true } : {}),
+        },
+      });
+    }, ECHO_DELAY_MS);
+  }
+
+  async pin(request: PinRequest): Promise<void> {
+    if (!this.running) {
+      throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
+    }
+    const pinnedAt = nowRfc3339();
+    const duration =
+      request.pinned ? (request.duration_seconds ?? 86400 * 7) : undefined;
+    const expiresAt =
+      duration === undefined
+        ? null
+        : new Date(Date.parse(pinnedAt) + duration * 1000).toISOString();
+    this.later(() => {
+      if (!this.running) return;
+      this.emit({
+        type: "message_pin",
+        data: {
+          chat_remote_id: request.remote_id,
+          message_remote_id: request.message_remote_id,
+          pinned: request.pinned,
+          pinned_at: pinnedAt,
+          ...(duration === undefined ? {} : { duration_seconds: duration }),
+          expires_at: expiresAt,
+          from_me: true,
         },
       });
     }, ECHO_DELAY_MS);

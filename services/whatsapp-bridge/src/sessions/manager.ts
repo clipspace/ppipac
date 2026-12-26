@@ -23,6 +23,7 @@ import type {
   GroupSubjectRequest,
   MuteRequest,
   MuteResult,
+  PinRequest,
   PollCloseRequest,
   PairingCodeEventData,
   QrEventData,
@@ -387,6 +388,14 @@ export class SessionManager {
 
   async react(userId: string, request: ReactRequest): Promise<void> {
     await this.requireActive(userId).session.react(request);
+  }
+
+  async pin(userId: string, request: PinRequest): Promise<void> {
+    await this.requireActive(userId).session.pin(request);
+  }
+
+  async pinAccount(accountId: string, request: PinRequest): Promise<void> {
+    await this.resolveAccountEntry(accountId).session.pin(request);
   }
 
   async vote(userId: string, request: VoteRequest): Promise<void> {

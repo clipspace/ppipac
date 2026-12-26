@@ -28,6 +28,7 @@ import {
   type MediaKind,
   type MuteMode,
   type MuteRequest,
+  type PinRequest,
   type PollCloseRequest,
   type PollInputOption,
   type ReactRequest,
@@ -411,6 +412,51 @@ export function buildServer(
   );
 
   app.post<{ Params: SessionParams }>(
+    "/sessions/:userId/messages/pin",
+    async (request, reply) => {
+      const userId = requireUuid(request.params.userId, "userId");
+      const body = parsePinRequest(request.body);
+      await manager.pin(userId, body);
+      await reply.send({
+        status: "ok",
+        remote_id: body.remote_id,
+        message_remote_id: body.message_remote_id,
+        pinned: body.pinned,
+      });
+    },
+  );
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/messages/pin",
+    async (request, reply) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parsePinRequest(request.body);
+      await manager.pinAccount(accountId, body);
+      await reply.send({
+        status: "ok",
+        remote_id: body.remote_id,
+        message_remote_id: body.message_remote_id,
+        pinned: body.pinned,
+      });
+    },
+  );
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/pin",
+    async (request, reply) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parsePinRequest(request.body);
+      await manager.pinAccount(accountId, body);
+      await reply.send({
+        status: "ok",
+        remote_id: body.remote_id,
+        message_remote_id: body.message_remote_id,
+        pinned: body.pinned,
+      });
+    },
+  );
+
+  app.post<{ Params: SessionParams }>(
     "/sessions/:userId/messages/vote",
     async (request, reply) => {
       const userId = requireUuid(request.params.userId, "userId");
@@ -642,6 +688,70 @@ function parseReactRequest(body: unknown): ReactRequest {
     emoji,
     // The server sends `remove` for an un-react; older servers omit it.
     remove: optionalBoolean(record, "remove", false),
+  };
+}
+
+const PIN_DURATIONS = [86400, 604800, 2592000] as const;
+
+export function parsePinRequest(body: unknown): PinRequest {
+  const record = requireRecord(body);
+  const remoteId = requireString(record, "remote_id", 256);
+  if (!isWhatsAppJid(remoteId)) {
+    throw new BadRequestError("remote_id must be a WhatsApp JID");
+  }
+  const messageRemoteId = requireString(record, "message_remote_id", 256);
+  const pinned = requireBoolean(record, "pinned");
+
+  let duration: PinRequest["duration_seconds"];
+  const rawDuration = record["duration_seconds"];
+  if (rawDuration !== undefined && rawDuration !== null) {
+    if (
+      typeof rawDuration !== "number" ||
+      !(PIN_DURATIONS as readonly number[]).includes(rawDuration)
+    ) {
+      throw new BadRequestError(
+        "duration_seconds must be one of 86400, 604800, or 2592000",
+      );
+    }
+    duration = rawDuration as 86400 | 604800 | 2592000;
+  } else if (pinned) {
+    duration = 604800;
+  }
+
+  let senderRemoteId: string | undefined;
+  const rawSender = record["sender_remote_id"];
+  if (rawSender !== undefined && rawSender !== null) {
+    if (
+      typeof rawSender !== "string" ||
+      rawSender.trim() === "" ||
+      rawSender.length > 256 ||
+      !isWhatsAppJid(rawSender)
+    ) {
+      throw new BadRequestError(
+        "sender_remote_id must be a WhatsApp JID",
+      );
+    }
+    senderRemoteId = rawSender;
+  }
+
+  let fromMe: boolean | undefined;
+  const rawFromMe = record["from_me"];
+  if (rawFromMe !== undefined && rawFromMe !== null) {
+    if (typeof rawFromMe !== "boolean") {
+      throw new BadRequestError("from_me must be a boolean");
+    }
+    fromMe = rawFromMe;
+  }
+
+  return {
+    remote_id: remoteId,
+    message_remote_id: messageRemoteId,
+    pinned,
+    ...(duration === undefined ? {} : { duration_seconds: duration }),
+    ...(senderRemoteId === undefined
+      ? {}
+      : { sender_remote_id: senderRemoteId }),
+    ...(fromMe === undefined ? {} : { from_me: fromMe }),
   };
 }
 

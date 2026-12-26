@@ -416,6 +416,167 @@ export function extractProtocolInfo(content: unknown): ProtocolInfo | null {
   };
 }
 
+export interface PinOuterKey {
+  remoteJid?: string | null;
+  remoteJidAlt?: string | null;
+  fromMe?: boolean | null;
+  participant?: string | null;
+  participantAlt?: string | null;
+}
+
+export interface ExtractedPinInfo {
+  /** Target message id the pin addon refers to. */
+  targetId: string;
+  targetRemoteJid: string | null;
+  targetFromMe: boolean | null;
+  targetParticipant: string | null;
+  /** `PIN_FOR_ALL` (1) or `UNPIN_FOR_ALL` (2). */
+  type: 1 | 2;
+  pinned: boolean;
+  senderTimestampMs: number | null;
+  durationSeconds: number | null;
+  /** Who sent the pin addon when the outer message key was supplied. */
+  actorRemoteId: string | null;
+  fromMe: boolean;
+}
+
+function pinDurationAt(record: AnyRecord): number | null {
+  const context = record["messageContextInfo"];
+  if (!isRecord(context)) return null;
+  const raw = context["messageAddOnDurationInSecs"];
+  const value =
+    typeof raw === "number" && Number.isFinite(raw)
+      ? raw
+      : typeof raw === "string" && /^\d+$/.test(raw.trim())
+        ? Number(raw.trim())
+        : null;
+  return value !== null && value > 0 ? value : null;
+}
+
+/** Duration on the outer envelope or any wrapper around the addon. */
+function extractPinDuration(content: unknown): number | null {
+  let current = isRecord(content) ? content : undefined;
+  for (let index = 0; index < 5 && current !== undefined; index += 1) {
+    const direct = pinDurationAt(current);
+    if (direct !== null) return direct;
+    let wrapper: AnyRecord | undefined;
+    for (const key of WRAPPER_KEYS) {
+      const candidate = current[key];
+      if (isRecord(candidate)) {
+        wrapper = candidate;
+        break;
+      }
+    }
+    if (wrapper === undefined) break;
+    const fromWrapper = pinDurationAt(wrapper);
+    if (fromWrapper !== null) return fromWrapper;
+    if (!isRecord(wrapper["message"])) break;
+    current = wrapper["message"];
+  }
+  return null;
+}
+
+/**
+ * Read a WhatsApp pin/unpin addon (`message.pinInChatMessage`).
+ *
+ * Accepts either raw message content plus the outer message key, or a whole
+ * `WAMessage` (the key is taken from `message.key`). The target id comes from
+ * `pinInChatMessage.key.id`; the pin's duration lives on the outer
+ * `messageContextInfo.messageAddOnDurationInSecs` (or a wrapper around it).
+ */
+export function extractPinInfo(
+  message: unknown,
+  key?: PinOuterKey | null,
+): ExtractedPinInfo | null {
+  let content: unknown = message;
+  let outerKey: PinOuterKey | null = key ?? null;
+  if (
+    isRecord(message) &&
+    isRecord(message["key"]) &&
+    "message" in message &&
+    !isRecord(message["pinInChatMessage"])
+  ) {
+    const rawKey = message["key"];
+    if (outerKey === null) {
+      outerKey = {
+        remoteJid:
+          typeof rawKey["remoteJid"] === "string" ? rawKey["remoteJid"] : null,
+        fromMe:
+          typeof rawKey["fromMe"] === "boolean" ? rawKey["fromMe"] : null,
+        participant:
+          typeof rawKey["participant"] === "string"
+            ? rawKey["participant"]
+            : null,
+        participantAlt:
+          typeof rawKey["participantAlt"] === "string"
+            ? rawKey["participantAlt"]
+            : null,
+        remoteJidAlt:
+          typeof rawKey["remoteJidAlt"] === "string"
+            ? rawKey["remoteJidAlt"]
+            : null,
+      };
+    }
+    content = message["message"];
+  }
+
+  const normalized = normalizeContent(content);
+  const pin = normalized?.["pinInChatMessage"];
+  if (!isRecord(pin)) return null;
+  const targetKey = isRecord(pin["key"]) ? pin["key"] : undefined;
+  const targetId =
+    typeof targetKey?.["id"] === "string" && targetKey["id"].length > 0
+      ? targetKey["id"]
+      : null;
+  if (targetId === null) return null;
+
+  const rawType = pin["type"];
+  const type: 1 | 2 | null =
+    rawType === 1 || rawType === "1"
+      ? 1
+      : rawType === 2 || rawType === "2"
+        ? 2
+        : null;
+  if (type === null) return null;
+
+  const rawTimestamp = pin["senderTimestampMs"];
+  const senderTimestampMs =
+    rawTimestamp === null || rawTimestamp === undefined
+      ? null
+      : timestampToMs(rawTimestamp);
+  const actorSource =
+    typeof outerKey?.participant === "string" &&
+    outerKey.participant.trim() !== ""
+      ? outerKey.participant
+      : typeof outerKey?.remoteJid === "string" &&
+          outerKey.remoteJid.trim() !== ""
+        ? outerKey.remoteJid
+        : null;
+
+  return {
+    targetId,
+    targetRemoteJid:
+      typeof targetKey?.["remoteJid"] === "string"
+        ? targetKey["remoteJid"]
+        : null,
+    targetFromMe:
+      typeof targetKey?.["fromMe"] === "boolean"
+        ? targetKey["fromMe"]
+        : null,
+    targetParticipant:
+      typeof targetKey?.["participant"] === "string"
+        ? targetKey["participant"]
+        : null,
+    type,
+    pinned: type === 1,
+    senderTimestampMs,
+    durationSeconds: extractPinDuration(content),
+    actorRemoteId:
+      actorSource === null ? null : canonicalUserId(actorSource),
+    fromMe: outerKey?.fromMe === true,
+  };
+}
+
 export function isProtocolOnly(content: unknown): boolean {
   const normalized = normalizeContent(content);
   if (normalized === undefined) return true;

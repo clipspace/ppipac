@@ -45,6 +45,7 @@ function fakeSession(): WhatsAppSession {
     typing: async () => {},
     mute: async () => ({ applied: true, platform_mode: "all" }),
     react: async () => {},
+    pin: async () => {},
     vote: async () => {},
     closePoll: async () => {},
     profilePicture: async () => null,

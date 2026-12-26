@@ -89,6 +89,7 @@ import type {
   MuteRequest,
   MuteResult,
   NewsletterEventData,
+  PinRequest,
   PollCloseRequest,
   QrEventData,
   ReactRequest,
@@ -171,6 +172,7 @@ import {
   extractEphemeralInfo,
   extractMediaInfo,
   extractMessageAssociation,
+  extractPinInfo,
   extractPoll,
   extractPollSecret,
   extractPollUpdate,
@@ -199,6 +201,7 @@ import {
   timestampToMs,
   timestampToRfc3339,
   toE164,
+  type ExtractedPinInfo,
   type LidResolver,
   type ResolvedChatId,
   type SelfIdentity,
@@ -206,6 +209,8 @@ import {
 
 const QR_TTL_MS = 60_000;
 const MESSAGE_CACHE_LIMIT = 2_000;
+const SEEN_PIN_EVENTS_LIMIT = 2_000;
+const DEFAULT_PIN_DURATION_SECONDS = 604800;
 
 /**
  * Poll creation message fields that can carry `hideParticipantName`.
@@ -476,6 +481,8 @@ class BaileysSession implements WhatsAppSession {
   /** Group JIDs we are currently asking WhatsApp about, so one fetch per group. */
   private readonly groupSubjectRequests = new Set<string>();
   private readonly messageCache = new Map<string, WAMessage>();
+  /** Pin addon message ids already emitted, so redelivery does not duplicate. */
+  private readonly seenPinEvents = new Set<string>();
   private readonly sendIdempotency = new SendIdempotency();
   private readonly polls = new Map<string, PollSessionState>();
   private pollFileStore: PollStateFileStore | null = null;
@@ -957,6 +964,65 @@ class BaileysSession implements WhatsAppSession {
         key: this.messageKey(jid, request.message_remote_id),
       },
     });
+  }
+
+  async pin(request: PinRequest): Promise<void> {
+    const sock = this.requireSocket();
+    const { remoteId: jid } = await this.resolveChat(request.remote_id);
+    const key = await this.pinMessageKey(jid, request);
+    const type = request.pinned
+      ? proto.PinInChat.Type.PIN_FOR_ALL
+      : proto.PinInChat.Type.UNPIN_FOR_ALL;
+    try {
+      if (request.pinned) {
+        await sock.sendMessage(jid, {
+          pin: key,
+          type,
+          time: request.duration_seconds ?? DEFAULT_PIN_DURATION_SECONDS,
+        });
+      } else {
+        // Baileys derives messageAddOnDurationInSecs from the type: 0 for
+        // UNPIN_FOR_ALL, so an unpin must not carry a duration.
+        await sock.sendMessage(jid, { pin: key, type });
+      }
+    } catch (error) {
+      throw mapPinError(error);
+    }
+  }
+
+  /**
+   * Target key for a pin addon. WhatsApp pins a specific message key; in a
+   * group an incoming target also needs its sender as `participant`, and
+   * `from_me` decides whether `participant` is omitted. Explicit request
+   * fields win over the cached message key (the cache may not hold old
+   * messages after a restart).
+   */
+  private async pinMessageKey(
+    jid: string,
+    request: PinRequest,
+  ): Promise<WAMessageKey> {
+    const cached = this.messageCache.get(request.message_remote_id);
+    const fromMe = request.from_me ?? cached?.key.fromMe ?? false;
+    const isGroup = isGroupJid(jid);
+    const rawParticipant =
+      request.sender_remote_id ??
+      (isGroup ? (cached?.key.participant ?? undefined) : undefined);
+    let participant: string | undefined;
+    if (
+      isGroup &&
+      !fromMe &&
+      typeof rawParticipant === "string" &&
+      rawParticipant.trim() !== ""
+    ) {
+      const resolved = await this.resolveChat(rawParticipant);
+      participant = resolved.remoteId;
+    }
+    return {
+      remoteJid: jid,
+      fromMe,
+      id: request.message_remote_id,
+      ...(participant === undefined ? {} : { participant }),
+    };
   }
 
   /**
@@ -2220,6 +2286,12 @@ class BaileysSession implements WhatsAppSession {
           continue;
         }
 
+        const pin = extractPinInfo(message.message, message.key);
+        if (pin !== null) {
+          this.handlePinMessage(chatId, message, pin);
+          continue;
+        }
+
         const protocol = extractProtocolInfo(content);
         if (protocol !== null) {
           this.handleProtocol(chatId, protocol);
@@ -3216,6 +3288,61 @@ class BaileysSession implements WhatsAppSession {
         },
       });
     }
+  }
+
+  private handlePinMessage(
+    chatId: string,
+    message: WAMessage,
+    pin: ExtractedPinInfo,
+  ): void {
+    const dedupeKey =
+      typeof message.key.id === "string" && message.key.id !== ""
+        ? `${message.key.id}:${pin.targetId}:${pin.type}`
+        : `${pin.targetId}:${pin.type}:${pin.senderTimestampMs ?? ""}`;
+    if (!this.rememberPinEvent(dedupeKey)) return;
+
+    const sender = resolveMessageSender({
+      chatId,
+      participant: message.key.participant,
+      participantAlt: message.key.participantAlt,
+      pushName: message.pushName,
+      nameFor: (id) => this.contactNames.get(id),
+    });
+    const pinnedAt = timestampToRfc3339(pin.senderTimestampMs ?? Date.now());
+    const durationSeconds =
+      pin.pinned && pin.durationSeconds !== null && pin.durationSeconds > 0
+        ? pin.durationSeconds
+        : undefined;
+    const expiresAt =
+      pin.pinned && durationSeconds !== undefined
+        ? new Date(Date.parse(pinnedAt) + durationSeconds * 1000).toISOString()
+        : null;
+    this.emit({
+      type: "message_pin",
+      data: {
+        chat_remote_id: chatId,
+        message_remote_id: pin.targetId,
+        pinned: pin.pinned,
+        pinned_at: pinnedAt,
+        ...(durationSeconds === undefined
+          ? {}
+          : { duration_seconds: durationSeconds }),
+        expires_at: expiresAt,
+        ...(sender.id === "" ? {} : { actor_remote_id: sender.id }),
+        ...(sender.name === "" ? {} : { actor_name: sender.name }),
+        from_me: message.key.fromMe === true,
+      },
+    });
+  }
+
+  private rememberPinEvent(key: string): boolean {
+    if (this.seenPinEvents.has(key)) return false;
+    this.seenPinEvents.add(key);
+    if (this.seenPinEvents.size > SEEN_PIN_EVENTS_LIMIT) {
+      const oldest = this.seenPinEvents.values().next();
+      if (!oldest.done) this.seenPinEvents.delete(oldest.value);
+    }
+    return true;
   }
 
   private async handleReactions(
@@ -5357,6 +5484,40 @@ function groupLeaveErrorText(error: unknown): string {
     }
   }
   return parts.join(" ");
+}
+
+/** Map a WhatsApp pin refusal onto an honest 4xx bridge error. */
+function mapPinError(error: unknown): unknown {
+  if (
+    error instanceof BadRequestError ||
+    error instanceof NotFoundError ||
+    error instanceof BridgeUnavailableError
+  ) {
+    return error;
+  }
+  const status = errorStatusCode(error);
+  const detail = groupLeaveErrorText(error).toLowerCase();
+  if (
+    status === 403 ||
+    status === 401 ||
+    /forbidden|not[-\s]?(a[-\s])?(participant|member|admin)|not[-\s]?authorized|admin[-\s]?required|permission|403/.test(
+      detail,
+    )
+  ) {
+    return new BadRequestError(
+      "You must be a group admin to pin messages in this group.",
+    );
+  }
+  if (
+    status === 404 ||
+    /not[-\s]?found|item[-\s]?not[-\s]?found|404/.test(detail)
+  ) {
+    return new NotFoundError("WhatsApp could not find that message.");
+  }
+  if (status === 400 || /bad[-\s]?request|invalid|400/.test(detail)) {
+    return new BadRequestError("WhatsApp refused to pin this message.");
+  }
+  return error;
 }
 
 /**

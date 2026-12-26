@@ -17,6 +17,7 @@ import type {
   GroupSubjectRequest,
   MuteRequest,
   MuteResult,
+  PinRequest,
   PollCloseRequest,
   PairingCodeEventData,
   QrEventData,
@@ -87,6 +88,8 @@ export interface WhatsAppSession {
   leaveGroup(request: GroupLeaveRequest): Promise<void>;
   /** Send or remove (empty emoji) a reaction. */
   react(request: ReactRequest): Promise<void>;
+  /** Pin or unpin a message in its chat. */
+  pin(request: PinRequest): Promise<void>;
   /**
    * Vote in a native poll. WhatsApp can cast a real ballot as the linked
    * account (an encrypted `pollUpdateMessage`); adapters for networks without

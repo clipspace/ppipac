@@ -124,6 +124,18 @@ export interface ReactRequest {
   remove?: boolean;
 }
 
+export interface PinRequest {
+  remote_id: string;
+  message_remote_id: string;
+  pinned: boolean;
+  /** How long WhatsApp should keep the pin; defaults to 7 days on pin. */
+  duration_seconds?: 86400 | 604800 | 2592000;
+  /** Sender (participant) JID of the target message in a group. */
+  sender_remote_id?: string;
+  /** Whether the linked account sent the target message. */
+  from_me?: boolean;
+}
+
 export interface VoteRequest {
   remote_id: string;
   message_remote_id: string;
@@ -524,6 +536,19 @@ export interface MessageDeleteEventData {
   reason?: string;
 }
 
+/** A message was pinned or unpinned in the chat (WhatsApp pin-in-chat addon). */
+export interface MessagePinEventData {
+  chat_remote_id: string;
+  message_remote_id: string;
+  pinned: boolean;
+  pinned_at: string;
+  duration_seconds?: number;
+  expires_at?: string | null;
+  actor_remote_id?: string;
+  actor_name?: string;
+  from_me: boolean;
+}
+
 export interface ReactionEventData {
   chat_remote_id: string;
   message_remote_id: string;
@@ -673,6 +698,7 @@ export interface BridgeEventDataMap {
   message_media: MessageMediaEventData;
   message_update: MessageUpdateEventData;
   message_delete: MessageDeleteEventData;
+  message_pin: MessagePinEventData;
   reaction: ReactionEventData;
   poll: PollEventData;
   poll_update: PollEventData;
