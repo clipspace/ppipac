@@ -16,7 +16,7 @@ use ppipac_desktop_core::models::{
     find_media_for_caption, preference_is_pending, shows_mode_selector, source_label, source_short,
     supports_qr_login, Capabilities, Capability, DirectoryContact, LoginPhase, LoginQrPhase,
     MediaRef, Message as WireMessage, NotificationLevel, Poll, SourceInfo, StorageMode,
-    SIGN_IN_MODES,
+    PIN_DEFAULT_DURATION_SECONDS, PIN_DURATIONS, SIGN_IN_MODES,
 };
 use ppipac_desktop_core::sync;
 use ppipac_desktop_core::update;
@@ -145,6 +145,57 @@ fn glyph(symbol: &'static str, color: Color) -> Element<'static, Message> {
 /// marks it sits next to. Kept inline so it needs no asset bundle.
 fn bell_off(color: Color) -> Element<'static, Message> {
     const ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.1c-1.9 0-3.4 1.5-3.4 3.4v3.1L3.2 11h9.6l-1.4-2.4V5.5c0-1.9-1.5-3.4-3.4-3.4Z"/><path d="M6.5 13.1a1.6 1.6 0 0 0 3 0"/><path d="M2.4 2.4l11.2 11.2"/></svg>"##;
+    svg::Svg::new(svg::Handle::from_memory(ICON))
+        .width(Length::Fixed(12.0))
+        .height(Length::Fixed(12.0))
+        .style(move |_theme, _status| svg::Style { color: Some(color) })
+        .into()
+}
+
+fn pinned_banner_parts(
+    pin: &ppipac_desktop_core::models::PinnedMessageSummary,
+    chat_kind: &str,
+    chat_title: &str,
+    current_user_id: Option<&str>,
+) -> (String, String) {
+    let sender = if pin
+        .sender_id
+        .as_deref()
+        .is_some_and(|id| Some(id) == current_user_id)
+    {
+        "You".to_owned()
+    } else {
+        pin.sender_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if chat_kind == "group" || chat_kind == "channel" {
+                    "Someone".to_owned()
+                } else {
+                    chat_title.to_owned()
+                }
+            })
+    };
+    let snippet = pin
+        .snippet
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if pin.kind.trim().is_empty() {
+                "Pinned message".to_owned()
+            } else {
+                pin.kind.clone()
+            }
+        });
+    (sender, snippet)
+}
+
+fn pin_icon(color: Color) -> Element<'static, Message> {
+    const ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5h4l-.7 4 2.4 2.4H4.3l2.4-2.4z"/><path d="M8 8.9v4.6"/></svg>"##;
     svg::Svg::new(svg::Handle::from_memory(ICON))
         .width(Length::Fixed(12.0))
         .height(Length::Fixed(12.0))
@@ -1452,6 +1503,11 @@ impl App {
                 .push(space().height(Length::Fixed(4.0)))
                 .push(label(error.clone(), 10, theme::danger_color()));
         }
+        if let Some(error) = &self.pin_error {
+            header_column = header_column
+                .push(space().height(Length::Fixed(4.0)))
+                .push(label(error.clone(), 10, theme::danger_color()));
+        }
 
         let header = container(header_column)
             .width(Length::Fill)
@@ -1462,10 +1518,76 @@ impl App {
                 ..iced::widget::container::Style::default()
             });
 
+        let pins = chat.active_pinned_messages(Utc::now());
+        let pinned_banner: Option<Element<'_, Message>> = if pins.is_empty() {
+            None
+        } else {
+            let index = self.pinned_index.min(pins.len() - 1);
+            let pin = pins[index];
+            let current_user_id = self.user.as_ref().map(|user| user.id.as_str());
+            let (sender, snippet) =
+                pinned_banner_parts(pin, &chat.kind, &chat.title, current_user_id);
+            let pinned_label = truncate(&format!("{sender}: {snippet}"), 90);
+            let mut bar = row![pin_icon(theme::signal_text()), gap(6)]
+                .align_y(Alignment::Center)
+                .spacing(2);
+            if pins.len() > 1 {
+                bar = bar
+                    .push(
+                        button(label("‹", 13, theme::moss()))
+                            .padding(Padding::from([2, 5]))
+                            .style(theme::ghost)
+                            .on_press(Message::CyclePinned(-1)),
+                    )
+                    .push(label(
+                        format!("{}/{}", index + 1, pins.len()),
+                        10,
+                        theme::moss(),
+                    ))
+                    .push(
+                        button(label("›", 13, theme::moss()))
+                            .padding(Padding::from([2, 5]))
+                            .style(theme::ghost)
+                            .on_press(Message::CyclePinned(1)),
+                    );
+            }
+            bar = bar
+                .push(
+                    button(label(pinned_label, 11, theme::ink()))
+                        .width(Length::Fill)
+                        .padding(Padding::from([4, 6]))
+                        .style(theme::ghost)
+                        .on_press(Message::JumpToPinned(pin.id.clone())),
+                )
+                .push(
+                    button(label("Unpin", 10, theme::moss()))
+                        .padding(Padding::from([4, 6]))
+                        .style(theme::ghost)
+                        .on_press(Message::UnpinMessage(pin.id.clone())),
+                );
+            Some(
+                container(bar)
+                    .width(Length::Fill)
+                    .padding(Padding::from([6, 22]))
+                    .style(|_theme| iced::widget::container::Style {
+                        background: Some(theme::sunk_color().into()),
+                        border: iced::Border::default().color(theme::rule()).width(1.0),
+                        ..iced::widget::container::Style::default()
+                    })
+                    .into(),
+            )
+        };
+
         let body = self.message_list();
         let composer = self.composer_view();
 
-        container(column![header, hr(), body, composer].height(Length::Fill))
+        let mut screen = column![header];
+        if let Some(banner) = pinned_banner {
+            screen = screen.push(banner);
+        }
+        screen = screen.push(hr()).push(body).push(composer);
+
+        container(screen.height(Length::Fill))
             .width(Length::Fill)
             .height(Length::Fill)
             .style(theme::paper)
@@ -1909,6 +2031,24 @@ impl App {
                 Message::ToggleStar(message.id.clone()),
             ));
         }
+        let pinned = message.is_pinned_at(Utc::now());
+        if caps.pin && message.can_pin() && !sync::is_optimistic(message) {
+            if pinned {
+                actions = actions.push(quiet_action(
+                    "Unpin",
+                    bubble_muted,
+                    outgoing,
+                    Message::UnpinMessage(message.id.clone()),
+                ));
+            } else {
+                actions = actions.push(quiet_action(
+                    "Pin to chat",
+                    bubble_muted,
+                    outgoing,
+                    Message::TogglePinPicker(message.id.clone()),
+                ));
+            }
+        }
         if caps.reactions && !message.deleted {
             actions = actions.push(quiet_action(
                 "React",
@@ -1944,6 +2084,33 @@ impl App {
             }
             body = body.push(picker);
         }
+        if !pinned
+            && caps.pin
+            && message.can_pin()
+            && !sync::is_optimistic(message)
+            && self.pin_picker.as_deref() == Some(message.id.as_str())
+        {
+            let mut picker = row![label("Pin for", 10, bubble_muted)]
+                .spacing(3)
+                .align_y(Alignment::Center);
+            for (seconds, name) in PIN_DURATIONS {
+                let label_text = if seconds == PIN_DEFAULT_DURATION_SECONDS {
+                    format!("{name} (default)")
+                } else {
+                    name.to_owned()
+                };
+                picker = picker.push(
+                    button(label(label_text, 10, bubble_ink))
+                        .padding(Padding::from([2, 5]))
+                        .style(bubble_ghost(outgoing))
+                        .on_press(Message::PinMessage {
+                            message_id: message.id.clone(),
+                            duration_seconds: seconds,
+                        }),
+                );
+            }
+            body = body.push(picker);
+        }
 
         let background = if outgoing {
             Some(theme::bubble_out())
@@ -1952,7 +2119,13 @@ impl App {
         };
         let text_color = bubble_ink;
         let mentions_me = !outgoing && self.message_mentions_me(message);
-        let bubble_border = if mentions_me {
+        let highlighted = self.highlight_message_id.as_deref() == Some(message.id.as_str());
+        let bubble_border = if highlighted {
+            iced::Border::default()
+                .color(theme::signal())
+                .width(2)
+                .rounded(4)
+        } else if mentions_me {
             iced::Border::default()
                 .color(theme::signal())
                 .width(1)
@@ -6526,5 +6699,42 @@ mod tests {
         assert_eq!(disappearing_label(7 * 86_400), "Disappearing · 7d");
         assert_eq!(disappearing_label(3_600), "Disappearing · 1h");
         assert_eq!(disappearing_label(90), "Disappearing · 1m");
+    }
+
+    #[test]
+    fn pinned_banner_parts_pick_sender_and_fallbacks() {
+        let pin = ppipac_desktop_core::models::PinnedMessageSummary {
+            id: "m1".to_owned(),
+            sender_id: Some("u1".to_owned()),
+            sender_name: Some("  Alice  ".to_owned()),
+            snippet: None,
+            kind: "image".to_owned(),
+            pinned_at: "2026-12-26T11:00:00Z".to_owned(),
+            pinned_until: None,
+            pinned_by: None,
+        };
+        assert_eq!(
+            pinned_banner_parts(&pin, "direct", "Alice", Some("me")),
+            ("Alice".to_owned(), "image".to_owned())
+        );
+        assert_eq!(
+            pinned_banner_parts(&pin, "direct", "Alice", Some("u1")),
+            ("You".to_owned(), "image".to_owned())
+        );
+        let mut unnamed = pin.clone();
+        unnamed.sender_name = None;
+        assert_eq!(
+            pinned_banner_parts(&unnamed, "group", "Studio", None).0,
+            "Someone"
+        );
+        assert_eq!(
+            pinned_banner_parts(&unnamed, "direct", "Alice", None).0,
+            "Alice"
+        );
+        unnamed.kind = "  ".to_owned();
+        assert_eq!(
+            pinned_banner_parts(&unnamed, "direct", "Alice", None).1,
+            "Pinned message"
+        );
     }
 }

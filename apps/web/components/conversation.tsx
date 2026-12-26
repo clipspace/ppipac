@@ -13,6 +13,8 @@ import { Button } from "@/components/ui/button";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
+  CloseIcon,
+  PinIcon,
   RetryIcon,
   SearchIcon,
 } from "@/components/ui/icons";
@@ -35,6 +37,7 @@ import type {
 } from "@/lib/beta";
 import { messageThreadId } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
+import { activePinnedMessages, cyclePinIndex } from "@/lib/pinned";
 
 interface ConversationProps {
   chat: Chat | null;
@@ -72,6 +75,9 @@ interface ConversationProps {
   onOpenSources: () => void;
   onReact: (message: Message, emoji: string) => Promise<void>;
   onStar: (message: Message, starred: boolean) => Promise<void>;
+  onPinMessage?: (message: Message, durationSeconds: number) => Promise<void>;
+  onUnpinMessage?: (messageId: string) => Promise<void>;
+  onJumpToMessage?: (messageId: string) => void;
   onVotePoll: (message: Message, optionIds: string[]) => Promise<void>;
   onClosePoll: (message: Message) => Promise<void>;
   onOpenThread: (message: Message) => void;
@@ -123,6 +129,9 @@ export function Conversation({
   onOpenSources,
   onReact,
   onStar,
+  onPinMessage,
+  onUnpinMessage,
+  onJumpToMessage,
   onVotePoll,
   onClosePoll,
   onOpenThread,
@@ -136,13 +145,34 @@ export function Conversation({
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [participants, setParticipants] = useState<ChatParticipant[]>([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [pinIndex, setPinIndex] = useState(0);
+  const [pinError, setPinError] = useState<string | null>(null);
 
   useEffect(() => {
     setReplyTo(null);
     setEditing(null);
     setSearchOpen(false);
     setQuery("");
+    setPinIndex(0);
+    setPinError(null);
   }, [chatId]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const pinnedMessages = useMemo(
+    () => activePinnedMessages(chat?.pinned_messages, nowMs),
+    [chat?.pinned_messages, nowMs],
+  );
+  useEffect(() => {
+    setPinIndex((current) => {
+      if (pinnedMessages.length === 0) return 0;
+      return Math.min(current, pinnedMessages.length - 1);
+    });
+  }, [pinnedMessages.length]);
 
   useEffect(() => {
     let active = true;
@@ -370,6 +400,95 @@ export function Conversation({
         </button>
       </header>
 
+      {pinnedMessages.length > 0 && chat ? (
+        (() => {
+          const activePin =
+            pinnedMessages[Math.min(pinIndex, pinnedMessages.length - 1)];
+          if (!activePin) return null;
+          const sender =
+            activePin.sender_id && activePin.sender_id === currentUserId
+              ? "You"
+              : activePin.sender_name?.trim() ||
+                (chat.kind === "group" || chat.kind === "channel"
+                  ? "Someone"
+                  : chat.title);
+          const snippet = activePin.snippet?.trim() || activePin.kind;
+          return (
+            <div className="shrink-0 border-b border-rule bg-paper-sunk px-3 py-1.5 text-xs sm:px-4">
+              <div className="flex items-center gap-1.5">
+                <PinIcon className="h-3.5 w-3.5 shrink-0 text-signal" />
+                {pinnedMessages.length > 1 ? (
+                  <>
+                    <span className="shrink-0 text-2xs tabular-nums text-moss">
+                      {Math.min(pinIndex, pinnedMessages.length - 1) + 1}/
+                      {pinnedMessages.length}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Previous pinned message"
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink"
+                      onClick={() =>
+                        setPinIndex((current) =>
+                          cyclePinIndex(current, pinnedMessages.length, -1),
+                        )
+                      }
+                    >
+                      <ChevronLeftIcon className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Next pinned message"
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink"
+                      onClick={() =>
+                        setPinIndex((current) =>
+                          cyclePinIndex(current, pinnedMessages.length, 1),
+                        )
+                      }
+                    >
+                      <ChevronRightIcon className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => onJumpToMessage?.(activePin.id)}
+                  className="flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-control px-1.5 text-left hover:bg-paper"
+                  title={`Jump to pinned message from ${sender}`}
+                >
+                  <span className="shrink-0 font-medium text-ink">{sender}</span>
+                  <span className="truncate text-moss">{snippet}</span>
+                </button>
+                {onUnpinMessage ? (
+                  <button
+                    type="button"
+                    aria-label="Unpin message"
+                    title="Unpin message"
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink"
+                    onClick={() => {
+                      setPinError(null);
+                      void onUnpinMessage(activePin.id).catch((cause: unknown) => {
+                        setPinError(
+                          cause instanceof Error
+                            ? cause.message
+                            : "The message could not be unpinned.",
+                        );
+                      });
+                    }}
+                  >
+                    <CloseIcon className="h-3.5 w-3.5" />
+                  </button>
+                ) : null}
+              </div>
+              {pinError ? (
+                <p role="alert" className="mt-1 pl-5 text-2xs text-danger">
+                  {pinError}
+                </p>
+              ) : null}
+            </div>
+          );
+        })()
+      ) : null}
+
       {source === "local" ? (
         <div className="shrink-0 border-b border-rule bg-paper-sunk px-4 py-2 text-2xs leading-5 text-moss">
           <p>
@@ -584,6 +703,12 @@ export function Conversation({
                                 onUpdated={onUpdated}
                                 onReact={onReact}
                                 onStar={onStar}
+                                onPin={onPinMessage}
+                                onUnpin={
+                                  onUnpinMessage
+                                    ? (target) => onUnpinMessage(target.id)
+                                    : undefined
+                                }
                                 onRemind={onRemind}
                                 onVotePoll={onVotePoll}
                                 onClosePoll={onClosePoll}

@@ -23,6 +23,26 @@ pub use crate::sources::{
 /// Message kind used for polls. The poll payload is in `Message::poll`.
 pub const KIND_POLL: &str = "poll";
 
+/// Durations the server accepts for pinning a message, in seconds.
+pub const PIN_DURATIONS: [(u32, &str); 3] = [
+    (86_400, "24 hours"),
+    (604_800, "7 days"),
+    (2_592_000, "30 days"),
+];
+
+/// Default pin duration (7 days), matching the server.
+pub const PIN_DEFAULT_DURATION_SECONDS: u32 = 604_800;
+
+/// Wrap a pinned-banner index when stepping forward or backward.
+#[must_use]
+pub fn cycle_pin_index(current: usize, count: usize, delta: isize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let count = count as isize;
+    (((current as isize + delta) % count) + count) as usize % count as usize
+}
+
 /* ------------------------------------------------------------------------- */
 /* Interactive sign-in                                                       */
 /* ------------------------------------------------------------------------- */
@@ -420,6 +440,40 @@ impl MuteResult {
     }
 }
 
+/// One active pinned message summarized on the chat DTO (newest first, max 3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedMessageSummary {
+    pub id: String,
+    #[serde(default)]
+    pub sender_id: Option<String>,
+    #[serde(default)]
+    pub sender_name: Option<String>,
+    #[serde(default)]
+    pub snippet: Option<String>,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub pinned_at: String,
+    #[serde(default)]
+    pub pinned_until: Option<String>,
+    #[serde(default)]
+    pub pinned_by: Option<String>,
+}
+
+impl PinnedMessageSummary {
+    /// Whether this pin has not expired at `now`. A missing/invalid expiry is
+    /// treated as inactive for consistency with the web client.
+    #[must_use]
+    pub fn is_active_at(&self, now: DateTime<Utc>) -> bool {
+        match self.pinned_until.as_deref() {
+            None => true,
+            Some(value) => DateTime::parse_from_rfc3339(value)
+                .map(|until| until.with_timezone(&Utc) > now)
+                .unwrap_or(false),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chat {
     pub id: String,
@@ -455,6 +509,9 @@ pub struct Chat {
     pub last_message_preview: Option<String>,
     #[serde(default)]
     pub disappearing_seconds: Option<u64>,
+    /// Active pinned messages in this chat, newest first (at most 3).
+    #[serde(default)]
+    pub pinned_messages: Vec<PinnedMessageSummary>,
 }
 
 impl Chat {
@@ -512,6 +569,16 @@ impl Chat {
             .as_deref()
             .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
             .is_some_and(|until| until.with_timezone(&Utc) > now)
+    }
+
+    /// Active pinned messages in this chat, newest first, capped at three.
+    #[must_use]
+    pub fn active_pinned_messages(&self, now: DateTime<Utc>) -> Vec<&PinnedMessageSummary> {
+        self.pinned_messages
+            .iter()
+            .filter(|pin| pin.is_active_at(now))
+            .take(3)
+            .collect()
     }
 }
 
@@ -734,6 +801,15 @@ pub struct Message {
     /// Local saved flag managed by `/messages/{id}/star`. Older servers omit it.
     #[serde(default)]
     pub starred: bool,
+    /// RFC 3339 time this message was pinned, or `None` when not pinned.
+    #[serde(default)]
+    pub pinned_at: Option<String>,
+    /// RFC 3339 instant the pin expires; `None` when unpinned.
+    #[serde(default)]
+    pub pinned_until: Option<String>,
+    /// Local user id or network actor id that pinned the message.
+    #[serde(default)]
+    pub pinned_by: Option<String>,
     #[serde(default)]
     pub raw_metadata: Option<Value>,
 }
@@ -746,6 +822,26 @@ impl Message {
     #[must_use]
     pub fn is_outgoing(&self) -> bool {
         self.direction == "outgoing"
+    }
+
+    /// Whether the message carries an active pin at `now`.
+    #[must_use]
+    pub fn is_pinned_at(&self, now: DateTime<Utc>) -> bool {
+        if self.pinned_at.is_none() {
+            return false;
+        }
+        match self.pinned_until.as_deref() {
+            None => true,
+            Some(value) => DateTime::parse_from_rfc3339(value)
+                .map(|until| until.with_timezone(&Utc) > now)
+                .unwrap_or(false),
+        }
+    }
+
+    /// Deleted and system messages cannot be pinned.
+    #[must_use]
+    pub fn can_pin(&self) -> bool {
+        !self.deleted && self.kind != "system"
     }
 
     #[must_use]
@@ -1081,6 +1177,28 @@ pub struct SavedMessages {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct StarRequest {
     pub starred: bool,
+}
+
+/// `POST /messages/{id}/pin`. Omit the duration to use the server default (7 days).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PinRequest {
+    pub pinned: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<u32>,
+}
+
+/// `GET /messages/{id}/context`: neighbouring messages around a jump target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageContext {
+    pub message: Message,
+    #[serde(default)]
+    pub before: Vec<Message>,
+    #[serde(default)]
+    pub after: Vec<Message>,
+    #[serde(default)]
+    pub has_more_before: bool,
+    #[serde(default)]
+    pub has_more_after: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -2130,6 +2248,9 @@ mod tests {
             account_id: None,
             status: "failed".to_owned(),
             starred: false,
+            pinned_at: None,
+            pinned_until: None,
+            pinned_by: None,
             raw_metadata: Some(serde_json::json!({
                 "send_error": {
                     "code": "unsupported_capability",
@@ -2173,6 +2294,7 @@ mod tests {
             account_id: None,
             last_message_preview: None,
             disappearing_seconds: None,
+            pinned_messages: Vec::new(),
         };
         assert_eq!(chat.effective_level_at(now), NotificationLevel::None);
         chat.muted_until = Some("2026-12-03T11:00:00Z".to_owned());
@@ -2273,6 +2395,9 @@ mod tests {
             account_id: None,
             status: "failed".to_owned(),
             starred: false,
+            pinned_at: None,
+            pinned_until: None,
+            pinned_by: None,
             raw_metadata: Some(serde_json::json!({
                 "send_error": {
                     "code": "media_upload_failed",
@@ -2574,5 +2699,121 @@ mod tests {
         )
         .expect("event");
         assert!(matches!(event, WsEvent::AccountUpdated(_)));
+    }
+
+    #[test]
+    fn pinned_message_fields_parse_and_default_to_none() {
+        let message: Message = serde_json::from_value(serde_json::json!({
+            "id": "m1",
+            "chat_id": "c1",
+            "sender_id": "alice",
+            "direction": "incoming",
+            "kind": "text",
+            "timestamp": "2026-12-26T10:00:00Z",
+            "pinned_at": "2026-12-26T11:00:00Z",
+            "pinned_until": "2026-12-27T11:00:00Z",
+            "pinned_by": "me"
+        }))
+        .expect("pinned message");
+        assert_eq!(message.pinned_at.as_deref(), Some("2026-12-26T11:00:00Z"));
+        assert_eq!(
+            message.pinned_until.as_deref(),
+            Some("2026-12-27T11:00:00Z")
+        );
+        assert_eq!(message.pinned_by.as_deref(), Some("me"));
+        assert!(message.can_pin());
+
+        let now = DateTime::parse_from_rfc3339("2026-12-26T12:00:00Z")
+            .expect("time")
+            .with_timezone(&Utc);
+        assert!(message.is_pinned_at(now));
+
+        let older: Message = serde_json::from_value(serde_json::json!({
+            "id": "m2", "chat_id": "c1", "sender_id": "alice",
+            "direction": "incoming", "kind": "text",
+            "timestamp": "2026-12-26T10:00:00Z"
+        }))
+        .expect("older message");
+        assert_eq!(older.pinned_at, None);
+        assert_eq!(older.pinned_until, None);
+        assert_eq!(older.pinned_by, None);
+        assert!(!older.is_pinned_at(now));
+
+        let mut deleted = message.clone();
+        deleted.deleted = true;
+        assert!(!deleted.can_pin());
+        let mut system = message.clone();
+        system.kind = "system".to_owned();
+        assert!(!system.can_pin());
+
+        let mut expired = message.clone();
+        expired.pinned_until = Some("2026-12-26T11:59:00Z".to_owned());
+        assert!(!expired.is_pinned_at(now));
+        expired.pinned_until = None;
+        assert!(expired.is_pinned_at(now));
+    }
+
+    #[test]
+    fn chat_pinned_summaries_parse_filter_and_cap_at_three() {
+        let chat: Chat = serde_json::from_value(serde_json::json!({
+            "id": "c1", "title": "Alice", "kind": "direct", "source": "whatsapp",
+            "pinned_messages": [
+                {"id": "m1", "sender_id": "alice", "sender_name": "Alice",
+                 "snippet": "First", "kind": "text",
+                 "pinned_at": "2026-12-26T11:00:00Z",
+                 "pinned_until": "2026-12-27T11:00:00Z", "pinned_by": "me"},
+                {"id": "m2", "snippet": "Expired", "kind": "text",
+                 "pinned_at": "2026-12-26T10:00:00Z",
+                 "pinned_until": "2026-12-26T11:59:00Z"},
+                {"id": "m3", "snippet": "No expiry", "kind": "image",
+                 "pinned_at": "2026-12-26T09:00:00Z", "pinned_until": null},
+                {"id": "m4", "snippet": "Three", "kind": "text",
+                 "pinned_at": "2026-12-26T08:00:00Z"},
+                {"id": "m5", "snippet": "Four", "kind": "text",
+                 "pinned_at": "2026-12-26T07:00:00Z"}
+            ]
+        }))
+        .expect("chat with pins");
+        let now = DateTime::parse_from_rfc3339("2026-12-26T12:00:00Z")
+            .expect("time")
+            .with_timezone(&Utc);
+        let active = chat.active_pinned_messages(now);
+        assert_eq!(
+            active.iter().map(|pin| pin.id.as_str()).collect::<Vec<_>>(),
+            vec!["m1", "m3", "m4"]
+        );
+        assert_eq!(active[0].sender_name.as_deref(), Some("Alice"));
+        assert_eq!(active[0].pinned_by.as_deref(), Some("me"));
+
+        let legacy: Chat = serde_json::from_value(serde_json::json!({
+            "id": "c2", "title": "Legacy", "kind": "direct"
+        }))
+        .expect("legacy chat");
+        assert!(legacy.pinned_messages.is_empty());
+    }
+
+    #[test]
+    fn pin_request_and_cycle_helpers_match_contract() {
+        let body = PinRequest {
+            pinned: true,
+            duration_seconds: None,
+        };
+        assert_eq!(
+            serde_json::to_value(body).expect("json"),
+            serde_json::json!({ "pinned": true })
+        );
+        let timed = PinRequest {
+            pinned: true,
+            duration_seconds: Some(PIN_DEFAULT_DURATION_SECONDS),
+        };
+        assert_eq!(
+            serde_json::to_value(timed).expect("json"),
+            serde_json::json!({ "pinned": true, "duration_seconds": 604800 })
+        );
+        assert_eq!(PIN_DURATIONS[1], (604_800, "7 days"));
+        assert_eq!(cycle_pin_index(0, 3, 1), 1);
+        assert_eq!(cycle_pin_index(2, 3, 1), 0);
+        assert_eq!(cycle_pin_index(0, 3, -1), 2);
+        assert_eq!(cycle_pin_index(0, 0, 1), 0);
     }
 }

@@ -19,6 +19,7 @@ import {
   EyeIcon,
   MoreIcon,
   PencilIcon,
+  PinIcon,
   ReplyIcon,
   RetryIcon,
   StarIcon,
@@ -27,11 +28,12 @@ import {
 } from "@/components/ui/icons";
 import type { Capabilities, ChatSource } from "@/lib/beta";
 import { messagePoll, messageThreadId, type BetaMessage } from "@/lib/beta";
-import { SOURCE_LABELS } from "@/lib/capabilities";
+import { SOURCE_LABELS, supports } from "@/lib/capabilities";
 import { formatFullTimestamp, formatTime, linkify, messageSnippet, splitMentions } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { captionRetryTarget } from "@/lib/media-group";
 import { isOptimisticId } from "@/lib/message-store";
+import { isMessagePinnedAt, PIN_DURATIONS } from "@/lib/pinned";
 import { canRetryMessage } from "@/lib/send-resilience";
 import { sendErrorTranslationKey } from "@/lib/send-error";
 import { usePreferences } from "@/lib/use-preferences";
@@ -57,6 +59,8 @@ interface MessageItemProps {
   onUpdated: (message: Message) => void;
   onReact?: (message: Message, emoji: string) => Promise<void>;
   onStar?: (message: Message, starred: boolean) => Promise<void>;
+  onPin?: (message: Message, durationSeconds: number) => Promise<void>;
+  onUnpin?: (message: Message) => Promise<void>;
   onRemind?: (message: Message, at: Date) => Promise<void>;
   onVotePoll?: (message: Message, optionIds: string[]) => Promise<void>;
   onClosePoll?: (message: Message) => Promise<void>;
@@ -93,6 +97,8 @@ export function MessageItem({
   onUpdated,
   onReact,
   onStar,
+  onPin,
+  onUnpin,
   onRemind,
   onVotePoll,
   onClosePoll,
@@ -105,12 +111,18 @@ export function MessageItem({
   const confirmReveal = preferences["archive.confirm_reveal"] !== false;
   const [menuOpen, setMenuOpen] = useState(false);
   const [remindOpen, setRemindOpen] = useState(false);
+  const [pinOpen, setPinOpen] = useState(false);
+  const [pinBusy, setPinBusy] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [revealConfirmOpen, setRevealConfirmOpen] = useState(false);
   const [deleting, setDeleting] = useState<"me" | "everyone" | null>(null);
   const [revealing, setRevealing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) setPinOpen(false);
+  }, [menuOpen]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -179,6 +191,47 @@ export function MessageItem({
   // creation on arbitrary messages (bridges do not support it).
   const canThread =
     capabilities.threads && !message.deleted && Boolean(threadId);
+  const canPin =
+    supports(capabilities, "pin") &&
+    !message.deleted &&
+    !isOptimisticId(message.id);
+  const pinned = isMessagePinnedAt(message);
+
+  async function pinFor(durationSeconds: number) {
+    if (!onPin || pinBusy) return;
+    setPinBusy(true);
+    setError(null);
+    setPinOpen(false);
+    setMenuOpen(false);
+    try {
+      await onPin(message, durationSeconds);
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "The message could not be pinned.",
+      );
+    } finally {
+      setPinBusy(false);
+    }
+  }
+
+  async function unpin() {
+    if (!onUnpin || pinBusy) return;
+    setPinBusy(true);
+    setError(null);
+    setPinOpen(false);
+    setMenuOpen(false);
+    try {
+      await onUnpin(message);
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "The message could not be unpinned.",
+      );
+    } finally {
+      setPinBusy(false);
+    }
+  }
 
   async function copyText() {
     if (!displayText) return;
@@ -546,6 +599,60 @@ export function MessageItem({
                     />
                     {message.starred ? "Remove from saved" : "Save message"}
                   </button>
+                ) : null}
+                {canPin && (onPin || onUnpin) ? (
+                  pinned ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={pinBusy}
+                      className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk disabled:opacity-50 max-md:min-h-11"
+                      onClick={() => void unpin()}
+                    >
+                      <PinIcon className="h-3.5 w-3.5 text-signal" />
+                      Unpin
+                    </button>
+                  ) : onPin ? (
+                    <div>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={pinBusy}
+                        className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk disabled:opacity-50 max-md:min-h-11"
+                        onClick={() => setPinOpen((value) => !value)}
+                        aria-expanded={pinOpen}
+                      >
+                        <PinIcon className="h-3.5 w-3.5" />
+                        Pin to chat
+                      </button>
+                      {pinOpen ? (
+                        <div
+                          role="menu"
+                          aria-label="Pin duration"
+                          className="border-t border-rule bg-paper-sunk/50 py-1"
+                        >
+                          <p className="px-3 py-1 text-2xs font-semibold tracking-wide text-moss uppercase">
+                            Pin for
+                          </p>
+                          {PIN_DURATIONS.map((option) => (
+                            <button
+                              key={option.seconds}
+                              type="button"
+                              role="menuitem"
+                              disabled={pinBusy}
+                              className="flex min-h-8 w-full items-center justify-between gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk disabled:opacity-50 max-md:min-h-10"
+                              onClick={() => void pinFor(option.seconds)}
+                            >
+                              <span>{option.label}</span>
+                              {"isDefault" in option && option.isDefault ? (
+                                <span className="text-2xs text-moss">default</span>
+                              ) : null}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null
                 ) : null}
                 {onRemind && !message.deleted ? (
                   <div className="relative">

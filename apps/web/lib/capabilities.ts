@@ -30,6 +30,7 @@ export const CAPABILITY_KEYS: CapabilityKey[] = [
   "stickers",
   "mentions",
   "private_reply",
+  "pin",
 ];
 
 export const CAPABILITY_LABELS: Record<CapabilityKey, string> = {
@@ -50,6 +51,7 @@ export const CAPABILITY_LABELS: Record<CapabilityKey, string> = {
   stickers: "Stickers",
   mentions: "Mentions",
   private_reply: "Private replies",
+  pin: "Pin messages",
 };
 
 const ALL: Capabilities = {
@@ -72,6 +74,7 @@ const ALL: Capabilities = {
   stickers: true,
   mentions: true,
   private_reply: true,
+  pin: true,
 };
 
 const OPTIONAL_CAPABILITY_KEYS = [
@@ -93,16 +96,18 @@ export const FALLBACK_CAPABILITIES: Record<SourceId, Capabilities> = {
     read_receipts: false,
     presence: false,
     private_reply: false,
+    pin: false,
   }),
-  discord: capabilities({ private_reply: false }),
+  discord: capabilities({ private_reply: false, pin: false }),
   slack: capabilities({
     native_polls: false,
     native_poll_create: false,
     stickers: false,
     typing: false,
     private_reply: false,
+    pin: false,
   }),
-  matrix: capabilities({ private_reply: false }),
+  matrix: capabilities({ private_reply: false, pin: false }),
   instagram: capabilities({
     threads: false,
     edits: false,
@@ -111,6 +116,7 @@ export const FALLBACK_CAPABILITIES: Record<SourceId, Capabilities> = {
     presence: false,
     stickers: false,
     private_reply: false,
+    pin: false,
   }),
   facebook: capabilities({
     threads: false,
@@ -120,6 +126,7 @@ export const FALLBACK_CAPABILITIES: Record<SourceId, Capabilities> = {
     presence: false,
     stickers: false,
     private_reply: false,
+    pin: false,
   }),
   snapchat: capabilities({
     attachments: false,
@@ -137,6 +144,7 @@ export const FALLBACK_CAPABILITIES: Record<SourceId, Capabilities> = {
     stickers: false,
     mentions: false,
     private_reply: false,
+    pin: false,
   }),
   // SMS chats are relayed by the server's phone gateway and are text-only.
   sms: {

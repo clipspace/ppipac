@@ -21,10 +21,10 @@ use crate::models::{
     ChatParticipant, ChatParticipantsResponse, ChatPatchResponse, ChatUpdateRequest,
     ChatWithLastMessage, ChatsResponse, ContactsResponse, DirectStartRequest, DirectStartResponse,
     DirectorySearchResponse, Health, LoginQrStart, LoginQrStatus, LoginRequest, LoginResponse,
-    MediaResponse, Message, MessageCreate, MessagePage, MessagePatch, PollActionResult,
-    PollCreateRequest, PollVoteRequest, ReactionCreate, RegisterRequest, SavedMessages,
-    SessionResponse, SourcesResponse, StarRequest, SyncResponse, UnlockRequest, UserPreferences,
-    UsernameCheck, WhatsAppStatus,
+    MediaResponse, Message, MessageContext, MessageCreate, MessagePage, MessagePatch, PinRequest,
+    PollActionResult, PollCreateRequest, PollVoteRequest, ReactionCreate, RegisterRequest,
+    SavedMessages, SessionResponse, SourcesResponse, StarRequest, SyncResponse, UnlockRequest,
+    UserPreferences, UsernameCheck, WhatsAppStatus,
 };
 
 const API_PREFIX: &str = "api/v1";
@@ -577,6 +577,42 @@ impl ApiClient {
         self.execute(request).await
     }
 
+    /// Pin a message to the chat with a timed expiry. The server returns the
+    /// updated message; other clients receive `message.updated`/`chat.updated`.
+    pub async fn pin_message(
+        &self,
+        message_id: &str,
+        duration_seconds: Option<u32>,
+    ) -> Result<Message> {
+        let body = PinRequest {
+            pinned: true,
+            duration_seconds,
+        };
+        let request = self
+            .request(Method::POST, &format!("messages/{message_id}/pin"))?
+            .json(&body);
+        self.execute(request).await
+    }
+
+    /// Remove a pin via the DELETE alias.
+    pub async fn unpin_message(&self, message_id: &str) -> Result<Message> {
+        self.execute(self.request(Method::DELETE, &format!("messages/{message_id}/pin"))?)
+            .await
+    }
+
+    /// Load a window of messages around a specific message for a jump.
+    pub async fn message_context(
+        &self,
+        message_id: &str,
+        before: u32,
+        after: u32,
+    ) -> Result<MessageContext> {
+        let request = self
+            .request(Method::GET, &format!("messages/{message_id}/context"))?
+            .query(&[("before", before.to_string()), ("after", after.to_string())]);
+        self.execute(request).await
+    }
+
     pub async fn typing(&self, chat_id: &str, is_typing: bool) -> Result<()> {
         let body = TypingBody { is_typing };
         let request = self
@@ -879,5 +915,85 @@ mod tests {
         assert_eq!(url, "ws://127.0.0.1:8080/api/v1/ws?token=pp_abc");
         let url = websocket_url("https://example.com", "pp_abc").expect("url");
         assert_eq!(url, "wss://example.com/api/v1/ws?token=pp_abc");
+    }
+
+    #[tokio::test]
+    async fn pin_unpin_and_context_use_documented_routes() {
+        use wiremock::matchers::{body_json, method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let pinned = serde_json::json!({
+            "id": "m1", "chat_id": "c1", "sender_id": "alice",
+            "direction": "outgoing", "kind": "text", "text": "hello",
+            "timestamp": "2026-12-26T10:00:00Z",
+            "pinned_at": "2026-12-26T11:00:00Z",
+            "pinned_until": "2027-01-02T11:00:00Z",
+            "pinned_by": "me"
+        });
+        Mock::given(method("POST"))
+            .and(path("/api/v1/messages/m1/pin"))
+            .and(body_json(serde_json::json!({
+                "pinned": true, "duration_seconds": 604800
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(pinned.clone()))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/v1/messages/m1/pin"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "m1", "chat_id": "c1", "sender_id": "alice",
+                "direction": "outgoing", "kind": "text", "text": "hello",
+                "timestamp": "2026-12-26T10:00:00Z"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/messages/m1/context"))
+            .and(query_param("before", "25"))
+            .and(query_param("after", "25"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message": pinned,
+                "before": [],
+                "after": [],
+                "has_more_before": false,
+                "has_more_after": true
+            })))
+            .mount(&server)
+            .await;
+
+        let client = ApiClient::new(&server.uri()).expect("client");
+        let message = client.pin_message("m1", Some(604_800)).await.expect("pin");
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-26T12:00:00Z")
+            .expect("time")
+            .with_timezone(&chrono::Utc);
+        assert!(message.is_pinned_at(now));
+        let unpinned = client.unpin_message("m1").await.expect("unpin");
+        assert_eq!(unpinned.pinned_at, None);
+        let context = client.message_context("m1", 25, 25).await.expect("context");
+        assert_eq!(context.message.id, "m1");
+        assert!(context.has_more_after);
+    }
+
+    #[tokio::test]
+    async fn pin_limit_conflict_surfaces_server_message() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/messages/m1/pin"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(serde_json::json!({
+                "error": {
+                    "code": "pin_limit",
+                    "message": "a chat can have at most 3 pinned messages"
+                }
+            })))
+            .mount(&server)
+            .await;
+        let client = ApiClient::new(&server.uri()).expect("client");
+        let error = client.pin_message("m1", None).await.expect_err("limit");
+        assert!(matches!(error, CoreError::Conflict(_)));
+        assert!(error.user_message().contains("at most 3"));
     }
 }

@@ -714,6 +714,7 @@ mod tests {
             account_id: None,
             last_message_preview: None,
             disappearing_seconds: None,
+            pinned_messages: Vec::new(),
         }
     }
 
@@ -752,6 +753,9 @@ mod tests {
             account_id: None,
             status: status.to_owned(),
             starred: false,
+            pinned_at: None,
+            pinned_until: None,
+            pinned_by: None,
             raw_metadata: None,
         }
     }

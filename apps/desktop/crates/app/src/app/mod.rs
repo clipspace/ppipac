@@ -22,19 +22,20 @@ use ppipac_desktop_core::directory::{
 };
 use ppipac_desktop_core::emoji_palette::CustomEmojiPalette;
 use ppipac_desktop_core::models::{
-    build_credentials_for_mode, can_create_poll_in_chat, default_credential_fields,
-    default_preferences, default_sign_in_mode, default_sources, find_caption_for_media,
-    find_media_for_caption, merge_sources, poll_expiry, poll_options, poll_question,
-    qr_credentials, source_label, supports_browser_login, supports_interactive_login,
-    supports_qr_login, supports_user_mode, validate_display_name, AccountCreateRequest,
-    AccountLoginResult, AccountLoginVerifyRequest, AccountUpdateRequest, AccountsResponse,
-    AuthResponse, BootstrapResponse, BridgeAccount, Capabilities, Chat, ChatMeta, ChatParticipant,
-    ChatPatchResponse, ChatUpdateRequest, ChatWithLastMessage, Contact, CredentialField,
-    DirectoryContact, DirectorySearchResponse, Health, LoginPhase, LoginQrPhase, LoginQrStart,
-    LoginQrStatus, LoginResponse, MediaRef, MediaResponse, MentionRef, Message as WireMessage,
-    MessageCreate, MessagePage, NotificationLevel, Poll, PollActionResult, PollCreateRequest,
-    SavedMessages, SessionResponse, SourceInfo, SourcesResponse, StorageMode, SyncResponse, User,
-    UserPreferences, Vault, WhatsAppStatus, WsEvent,
+    build_credentials_for_mode, can_create_poll_in_chat, cycle_pin_index,
+    default_credential_fields, default_preferences, default_sign_in_mode, default_sources,
+    find_caption_for_media, find_media_for_caption, merge_sources, poll_expiry, poll_options,
+    poll_question, qr_credentials, source_label, supports_browser_login,
+    supports_interactive_login, supports_qr_login, supports_user_mode, validate_display_name,
+    AccountCreateRequest, AccountLoginResult, AccountLoginVerifyRequest, AccountUpdateRequest,
+    AccountsResponse, AuthResponse, BootstrapResponse, BridgeAccount, Capabilities, Chat, ChatMeta,
+    ChatParticipant, ChatPatchResponse, ChatUpdateRequest, ChatWithLastMessage, Contact,
+    CredentialField, DirectoryContact, DirectorySearchResponse, Health, LoginPhase, LoginQrPhase,
+    LoginQrStart, LoginQrStatus, LoginResponse, MediaRef, MediaResponse, MentionRef,
+    Message as WireMessage, MessageContext, MessageCreate, MessagePage, NotificationLevel, Poll,
+    PollActionResult, PollCreateRequest, SavedMessages, SessionResponse, SourceInfo,
+    SourcesResponse, StorageMode, SyncResponse, User, UserPreferences, Vault, WhatsAppStatus,
+    WsEvent,
 };
 use ppipac_desktop_core::realtime::{RealtimeEvent, RealtimeHandle};
 use ppipac_desktop_core::sync;
@@ -730,6 +731,24 @@ pub enum Message {
         message_id: String,
         result: Result<WireMessage, String>,
     },
+    TogglePinPicker(String),
+    PinMessage {
+        message_id: String,
+        duration_seconds: u32,
+    },
+    UnpinMessage(String),
+    PinDone {
+        result: Result<WireMessage, String>,
+    },
+    PinnedChatRefreshed {
+        result: Result<Chat, String>,
+    },
+    JumpToPinned(String),
+    PinnedContextLoaded {
+        message_id: String,
+        result: Result<MessageContext, String>,
+    },
+    CyclePinned(isize),
     TogglePollForm,
     PollQuestionChanged(String),
     PollOptionChanged {
@@ -903,6 +922,17 @@ pub struct App {
     pub search_results: Vec<WireMessage>,
     pub thread_root: Option<String>,
     pub reaction_picker: Option<String>,
+    /// Message whose pin duration chooser is open, if any.
+    pub pin_picker: Option<String>,
+    /// Message with a pin/unpin request in flight.
+    pub pin_busy: Option<String>,
+    /// Failure from the last pin change, shown under the chat header.
+    pub pin_error: Option<String>,
+    /// Selected item in the conversation's pinned-message banner.
+    pub pinned_index: usize,
+    /// Pinned-message jump target, highlighted briefly after a jump.
+    pub highlight_message_id: Option<String>,
+    pub highlight_until: Option<Instant>,
     pub voice_downloads: HashMap<String, String>,
     pub transcripts: HashSet<String>,
 
@@ -1088,6 +1118,12 @@ impl App {
             search_results: Vec::new(),
             thread_root: None,
             reaction_picker: None,
+            pin_picker: None,
+            pin_busy: None,
+            pin_error: None,
+            pinned_index: 0,
+            highlight_message_id: None,
+            highlight_until: None,
             voice_downloads: HashMap::new(),
             transcripts: HashSet::new(),
             new_chat_query: String::new(),
@@ -3066,6 +3102,157 @@ impl App {
                     }
                 }
             }
+            Message::TogglePinPicker(message_id) => {
+                self.pin_picker = if self.pin_picker.as_deref() == Some(message_id.as_str()) {
+                    None
+                } else {
+                    Some(message_id)
+                };
+                Task::none()
+            }
+            Message::PinMessage {
+                message_id,
+                duration_seconds,
+            } => {
+                if self.pin_busy.is_some() {
+                    return Task::none();
+                }
+                let Some(api) = self.api.clone() else {
+                    self.pin_error = Some("Connect to the server to pin messages.".to_owned());
+                    return Task::none();
+                };
+                self.pin_busy = Some(message_id.clone());
+                self.pin_picker = None;
+                self.pin_error = None;
+                Task::perform(
+                    async move {
+                        api.pin_message(&message_id, Some(duration_seconds))
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    |result| Message::PinDone { result },
+                )
+            }
+            Message::UnpinMessage(message_id) => {
+                if self.pin_busy.is_some() {
+                    return Task::none();
+                }
+                let Some(api) = self.api.clone() else {
+                    self.pin_error = Some("Connect to the server to unpin messages.".to_owned());
+                    return Task::none();
+                };
+                self.pin_busy = Some(message_id.clone());
+                self.pin_picker = None;
+                self.pin_error = None;
+                Task::perform(
+                    async move {
+                        api.unpin_message(&message_id)
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    |result| Message::PinDone { result },
+                )
+            }
+            Message::PinDone { result } => {
+                self.pin_busy = None;
+                match result {
+                    Ok(message) => {
+                        self.pin_error = None;
+                        let pinned = message.pinned_at.is_some();
+                        let chat_id = message.chat_id.clone();
+                        let _ = self.cache.upsert_message(&message);
+                        self.reload_selected_messages();
+                        self.toast(
+                            if pinned {
+                                "Pinned to chat."
+                            } else {
+                                "Unpinned from chat."
+                            },
+                            ToastTone::Success,
+                        );
+                        let Some(api) = self.api.clone() else {
+                            return Task::none();
+                        };
+                        let requested_chat = chat_id.clone();
+                        Task::perform(
+                            async move {
+                                api.chat(&requested_chat)
+                                    .await
+                                    .map_err(|error| error.user_message())
+                            },
+                            |result| Message::PinnedChatRefreshed { result },
+                        )
+                    }
+                    Err(error) => {
+                        self.pin_error = Some(error.clone());
+                        self.report_error(error);
+                        Task::none()
+                    }
+                }
+            }
+            Message::PinnedChatRefreshed { result } => {
+                if let Ok(chat) = result {
+                    let _ = self.cache.upsert_chat(&chat);
+                    self.reload_chats();
+                }
+                Task::none()
+            }
+            Message::JumpToPinned(message_id) => {
+                if self.selected_chat.is_none() {
+                    return Task::none();
+                }
+                self.pin_error = None;
+                self.pin_picker = None;
+                self.highlight_message_id = Some(message_id.clone());
+                self.highlight_until = Some(Instant::now() + Duration::from_millis(3200));
+                if self.messages.iter().any(|message| message.id == message_id) {
+                    return Task::none();
+                }
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                let target = message_id.clone();
+                Task::perform(
+                    async move {
+                        api.message_context(&target, 25, 25)
+                            .await
+                            .map_err(|error| error.user_message())
+                    },
+                    move |result| Message::PinnedContextLoaded { message_id, result },
+                )
+            }
+            Message::PinnedContextLoaded { message_id, result } => {
+                match result {
+                    Ok(context) => {
+                        let _ = self.cache.upsert_message(&context.message);
+                        let _ = self.cache.upsert_messages(&context.before);
+                        let _ = self.cache.upsert_messages(&context.after);
+                        self.reload_selected_messages();
+                        if !self.messages.iter().any(|message| message.id == message_id) {
+                            self.pin_error = Some(
+                                "This pinned message is not available in this conversation."
+                                    .to_owned(),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        self.pin_error = Some(error.clone());
+                        self.report_error(error);
+                    }
+                }
+                Task::none()
+            }
+            Message::CyclePinned(delta) => {
+                let count = self
+                    .selected_chat()
+                    .map(|chat| chat.active_pinned_messages(Utc::now()).len())
+                    .unwrap_or(0);
+                if count > 0 {
+                    let current = self.pinned_index.min(count - 1);
+                    self.pinned_index = cycle_pin_index(current, count, delta);
+                }
+                Task::none()
+            }
             Message::ExportConversation => self.export_conversation(),
             Message::ExportDone(result) => {
                 match result {
@@ -4261,6 +4448,10 @@ impl App {
 
     fn prune_ephemeral(&mut self) {
         self.remote_typing.retain(|_, at| at.elapsed() < TYPING_TTL);
+        if self.highlight_until.is_some_and(|until| self.now >= until) {
+            self.highlight_message_id = None;
+            self.highlight_until = None;
+        }
         if let Some(toast) = &self.toast {
             if toast.at.elapsed() > TOAST_TTL {
                 self.toast = None;
@@ -5455,6 +5646,11 @@ impl App {
         self.mute_error = None;
         self.mute_notice = None;
         self.reaction_picker = None;
+        self.pin_picker = None;
+        self.pin_error = None;
+        self.pinned_index = 0;
+        self.highlight_message_id = None;
+        self.highlight_until = None;
         self.mention_picker_open = false;
         self.participants_loading = false;
         self.participants_chat = None;
@@ -6946,6 +7142,9 @@ mod tests {
             account_id: None,
             status: "sent".to_owned(),
             starred: true,
+            pinned_at: None,
+            pinned_until: None,
+            pinned_by: None,
             raw_metadata: None,
         }
     }

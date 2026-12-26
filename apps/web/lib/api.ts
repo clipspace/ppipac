@@ -934,6 +934,32 @@ export const api = {
     return requireMessage(response, "The saved-message response was empty.");
   },
 
+  /** Pin a message to the chat with a timed expiry (WhatsApp only). */
+  async pinMessage(
+    messageId: string,
+    options: { pinned?: boolean; durationSeconds?: number } = {},
+  ): Promise<BetaMessage> {
+    const body: { pinned: boolean; duration_seconds?: number } = {
+      pinned: options.pinned ?? true,
+    };
+    if (options.durationSeconds !== undefined) {
+      body.duration_seconds = options.durationSeconds;
+    }
+    const response = await request<unknown>(
+      `/messages/${encodeURIComponent(messageId)}/pin`,
+      { method: "POST", body },
+    );
+    return requireMessage(response, "The pin response was empty.");
+  },
+
+  async unpinMessage(messageId: string): Promise<BetaMessage> {
+    const response = await request<unknown>(
+      `/messages/${encodeURIComponent(messageId)}/pin`,
+      { method: "DELETE" },
+    );
+    return requireMessage(response, "The unpin response was empty.");
+  },
+
   /** Starred messages across every chat, newest save first. */
   savedMessages(limit = 50, offset = 0): Promise<SavedMessages> {
     const params = new URLSearchParams({

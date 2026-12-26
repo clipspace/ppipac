@@ -57,6 +57,8 @@ pub struct Capabilities {
     pub stickers: bool,
     pub mentions: bool,
     pub private_reply: bool,
+    /// Pin a message to the chat with a timed expiry. Only WhatsApp.
+    pub pin: bool,
 }
 
 /// A single capability, used for gating individual controls.
@@ -79,6 +81,7 @@ pub enum Capability {
     Stickers,
     Mentions,
     PrivateReply,
+    Pin,
 }
 
 impl Capabilities {
@@ -106,6 +109,7 @@ impl Capabilities {
                 caps.stickers = true;
                 caps.mentions = true;
                 caps.private_reply = true;
+                caps.pin = true;
             }
             "telegram" => {
                 caps.text = true;
@@ -246,6 +250,7 @@ impl Capabilities {
             Capability::Stickers => self.stickers,
             Capability::Mentions => self.mentions,
             Capability::PrivateReply => self.private_reply,
+            Capability::Pin => self.pin,
         }
     }
 
@@ -1014,6 +1019,7 @@ mod tests {
         assert!(!sms.stickers);
         assert!(!sms.mentions);
         assert!(!sms.private_reply);
+        assert!(!sms.pin);
         assert!(!sms.polls());
     }
 
@@ -1125,6 +1131,21 @@ mod tests {
         assert!(!facebook.allows(Capability::Threads));
         assert!(!facebook.allows(Capability::Edits));
         assert!(facebook.allows(Capability::Deletes));
+
+        assert!(Capabilities::for_source("whatsapp").allows(Capability::Pin));
+        for source in [
+            "telegram",
+            "discord",
+            "slack",
+            "matrix",
+            "instagram",
+            "facebook",
+            "snapchat",
+            "sms",
+            "local",
+        ] {
+            assert!(!Capabilities::for_source(source).pin, "{source}");
+        }
     }
 
     #[test]

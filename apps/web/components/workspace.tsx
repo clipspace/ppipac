@@ -927,6 +927,52 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     setThreadMessages((current) => upsertMessage(current, message));
   }, []);
 
+  const refreshChatSummary = useCallback(async (targetChatId: string) => {
+    try {
+      const updated = await api.getChat(targetChatId);
+      setChats((current) =>
+        current.map((item) =>
+          item.id === updated.id ? { ...item, ...updated } : item,
+        ),
+      );
+    } catch {
+      // The WS chat.updated event is the primary path; a failed refresh can
+      // wait for the next event or reconnect sync.
+    }
+  }, []);
+
+  const jumpToMessage = useCallback(
+    (targetId: string) => {
+      if (!chatId) return;
+      setHighlightMessageId(targetId);
+      if (messagesRef.current.some((message) => message.id === targetId)) return;
+      if (jumpAttemptRef.current === targetId) return;
+      jumpAttemptRef.current = targetId;
+      const requestedChat = chatId;
+      api
+        .messageContext(targetId, 25, 25)
+        .then((context) => {
+          if (activeChatIdRef.current !== requestedChat) return;
+          setMessages((current) =>
+            mergeOlderMessages(current, [
+              ...context.before,
+              context.message,
+              ...context.after,
+            ]),
+          );
+        })
+        .catch((error: unknown) => {
+          pushToast({ message: describeError(error), tone: "error" });
+        })
+        .finally(() => {
+          if (jumpAttemptRef.current === targetId) {
+            jumpAttemptRef.current = null;
+          }
+        });
+    },
+    [chatId, pushToast],
+  );
+
   const reactToMessage = useCallback(
     async (message: Message, emoji: string) => {
       if (isOptimisticId(message.id)) {
@@ -989,6 +1035,40 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       }
     },
     [pushToast, updateMessage],
+  );
+
+  const pinMessage = useCallback(
+    async (message: Message, durationSeconds: number) => {
+      if (isOptimisticId(message.id)) {
+        throw new Error("Wait for the message to send before pinning it.");
+      }
+      try {
+        const updated = await api.pinMessage(message.id, {
+          pinned: true,
+          durationSeconds,
+        });
+        updateMessage(updated);
+        await refreshChatSummary(updated.chat_id);
+        pushToast({ message: "Pinned to chat.", tone: "success" });
+      } catch (error) {
+        throw new Error(describeError(error));
+      }
+    },
+    [pushToast, refreshChatSummary, updateMessage],
+  );
+
+  const unpinMessage = useCallback(
+    async (messageId: string) => {
+      try {
+        const updated = await api.unpinMessage(messageId);
+        updateMessage(updated);
+        await refreshChatSummary(updated.chat_id);
+        pushToast({ message: "Unpinned from chat.", tone: "success" });
+      } catch (error) {
+        throw new Error(describeError(error));
+      }
+    },
+    [pushToast, refreshChatSummary, updateMessage],
   );
 
   const applyPoll = useCallback(
@@ -1364,6 +1444,17 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
               [message.chat_id]: messageSnippet(message),
             }));
           }
+          const currentChat = chatsRef.current.find(
+            (item) => item.id === message.chat_id,
+          );
+          const touchesPin =
+            message.pinned_at != null ||
+            (currentChat?.pinned_messages ?? []).some(
+              (pin) => pin.id === message.id,
+            );
+          if (touchesPin) {
+            void refreshChatSummary(message.chat_id);
+          }
           break;
         }
         case "message.deleted": {
@@ -1496,6 +1587,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     applyPoll,
     router,
     preferences,
+    refreshChatSummary,
   ]);
 
   useEffect(() => {
@@ -1587,6 +1679,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             onOpenSources={() => router.push("/app/sources")}
             onReact={reactToMessage}
             onStar={starMessage}
+            onPinMessage={pinMessage}
+            onUnpinMessage={unpinMessage}
+            onJumpToMessage={jumpToMessage}
             onVotePoll={votePoll}
             onClosePoll={closePoll}
             onOpenThread={(message) => void openThread(message)}

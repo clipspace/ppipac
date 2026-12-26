@@ -265,6 +265,9 @@ pub fn optimistic_message(
         account_id: None,
         status: "pending".to_owned(),
         starred: false,
+        pinned_at: None,
+        pinned_until: None,
+        pinned_by: None,
         raw_metadata: Some(serde_json::json!({ "optimistic": true })),
     }
 }
@@ -442,6 +445,7 @@ mod tests {
             account_id: None,
             last_message_preview: None,
             disappearing_seconds: None,
+            pinned_messages: Vec::new(),
         }
     }
 
@@ -472,6 +476,9 @@ mod tests {
             account_id: None,
             status: "sent".to_owned(),
             starred: false,
+            pinned_at: None,
+            pinned_until: None,
+            pinned_by: None,
             raw_metadata: None,
         }
     }

@@ -57,6 +57,22 @@ describe("source capability fallback", () => {
     expect(supports(FALLBACK_CAPABILITIES.whatsapp, "edits")).toBe(true);
   });
 
+  it("offers pin only on WhatsApp", () => {
+    expect(supports(FALLBACK_CAPABILITIES.whatsapp, "pin")).toBe(true);
+    for (const source of [
+      "telegram",
+      "discord",
+      "slack",
+      "matrix",
+      "instagram",
+      "facebook",
+      "snapchat",
+      "sms",
+    ] as const) {
+      expect(supports(FALLBACK_CAPABILITIES[source], "pin"), source).toBe(false);
+    }
+  });
+
   it("keeps SMS text-only with no polls or other optional actions", () => {
     const sms = FALLBACK_CAPABILITIES.sms;
     expect(sms.text).toBe(true);
