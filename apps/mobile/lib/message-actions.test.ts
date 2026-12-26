@@ -6,6 +6,7 @@ import {
   PRIMARY_MESSAGE_ACTIONS,
   primaryMessageActions,
 } from "./message-actions";
+import { canPinMessage, isMessagePinned } from "./pinned-message";
 
 function capabilities(overrides: Partial<Capabilities> = {}): Capabilities {
   return {
@@ -26,6 +27,7 @@ function capabilities(overrides: Partial<Capabilities> = {}): Capabilities {
     stickers: true,
     mentions: true,
     private_reply: true,
+    pin: true,
     ...overrides,
   };
 }
@@ -69,6 +71,7 @@ describe("message action layout", () => {
     copy: true,
     edit: true,
     star: true,
+    pin: true,
     thread: true,
     remind: true,
     reveal: true,
@@ -82,12 +85,33 @@ describe("message action layout", () => {
       "copy",
       "edit",
       "star",
+      "pin",
       "thread",
       "remind",
       "reveal",
     ]);
     expect(PRIMARY_MESSAGE_ACTIONS).not.toContain("more");
     expect(primaryMessageActions(allActions)).toEqual([
+      "retry",
+      "reply",
+      "privateReply",
+      "copy",
+      "edit",
+      "star",
+      "pin",
+      "thread",
+      "remind",
+      "reveal",
+    ]);
+  });
+
+  it("places Pin directly after Star and gates it independently", () => {
+    const starIndex = PRIMARY_MESSAGE_ACTIONS.indexOf("star");
+    expect(PRIMARY_MESSAGE_ACTIONS[starIndex + 1]).toBe("pin");
+    expect(
+      primaryMessageActions({ ...allActions, pin: false }),
+    ).not.toContain("pin");
+    expect(primaryMessageActions({ ...allActions, pin: false })).toEqual([
       "retry",
       "reply",
       "privateReply",
@@ -109,6 +133,7 @@ describe("message action layout", () => {
         copy: true,
         edit: true,
         star: true,
+        pin: false,
         thread: false,
         remind: true,
         reveal: false,
@@ -122,16 +147,69 @@ describe("message action layout", () => {
         copy: true,
         edit: true,
         star: true,
+        pin: true,
         thread: true,
         remind: false,
         reveal: true,
       }),
-    ).toEqual(["reply", "copy", "edit", "star", "thread", "reveal"]);
+    ).toEqual([
+      "reply",
+      "copy",
+      "edit",
+      "star",
+      "pin",
+      "thread",
+      "reveal",
+    ]);
   });
 
   it("never returns a More or Less action", () => {
     const actions = primaryMessageActions(allActions) as readonly string[];
     expect(actions).not.toContain("more");
     expect(actions).not.toContain("less");
+  });
+});
+
+describe("canPinMessage", () => {
+  const base = {
+    id: "m1",
+    kind: "text" as const,
+    deleted: false,
+    status: "sent" as const,
+  };
+
+  it("allows incoming and outgoing live messages on a pin-capable chat", () => {
+    expect(canPinMessage(capabilities(), base)).toBe(true);
+    expect(
+      canPinMessage(capabilities(), { ...base, status: "delivered" }),
+    ).toBe(true);
+  });
+
+  it("requires the pin capability and hides deleted/system/failed/optimistic rows", () => {
+    expect(canPinMessage(capabilities({ pin: false }), base)).toBe(false);
+    expect(canPinMessage(null, base)).toBe(false);
+    expect(canPinMessage(capabilities(), { ...base, deleted: true })).toBe(
+      false,
+    );
+    expect(
+      canPinMessage(capabilities(), { ...base, kind: "system" }),
+    ).toBe(false);
+    expect(
+      canPinMessage(capabilities(), { ...base, status: "failed" }),
+    ).toBe(false);
+    expect(canPinMessage(capabilities(), { ...base, id: "local:1" })).toBe(
+      false,
+    );
+  });
+
+  it("uses the active pinned state for the Pin vs Unpin label", () => {
+    expect(isMessagePinned({ pinned_at: "2026-12-20T10:00:00Z" })).toBe(true);
+    expect(
+      isMessagePinned({
+        pinned_at: "2026-12-20T10:00:00Z",
+        pinned_until: "2026-12-21T10:00:00Z",
+      }, Date.parse("2026-12-21T10:00:01Z")),
+    ).toBe(false);
+    expect(isMessagePinned(null)).toBe(false);
   });
 });

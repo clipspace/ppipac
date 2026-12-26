@@ -1591,6 +1591,36 @@ export const api = {
     return normalizeMessage(messageEnvelope(raw)) ?? (raw as BetaMessage);
   },
 
+  /**
+   * Pin a message to the top of its chat (WhatsApp only). The server enforces
+   * the three-pin limit per chat and the allowed durations; `pinned: false`
+   * unpins through the same route.
+   */
+  pinMessage: async (
+    messageId: string,
+    options: { pinned?: boolean; durationSeconds?: number } = {},
+  ): Promise<BetaMessage> => {
+    const pinned = options.pinned ?? true;
+    const durationSeconds = options.durationSeconds ?? 604_800;
+    const raw = await guarded(() =>
+      requireClient().post<Message>(
+        `${API}/messages/${encodeURIComponent(messageId)}/pin`,
+        pinned ? { pinned: true, duration_seconds: durationSeconds } : { pinned: false },
+      ),
+    );
+    return normalizeMessage(messageEnvelope(raw)) ?? (raw as BetaMessage);
+  },
+
+  /** Unpin a message through the DELETE alias of the pin route. */
+  unpinMessage: async (messageId: string): Promise<BetaMessage> => {
+    const raw = await guarded(() =>
+      requireClient().delete<Message>(
+        `${API}/messages/${encodeURIComponent(messageId)}/pin`,
+      ),
+    );
+    return normalizeMessage(messageEnvelope(raw)) ?? (raw as BetaMessage);
+  },
+
   savedMessages: async (
     limit = 100,
     offset = 0,

@@ -158,6 +158,7 @@ describe("source metadata and gating", () => {
       typing: false,
       presence: false,
       private_reply: false,
+      pin: false,
     });
     const caps = capabilitiesForChat(
       chat({ source: "snapchat", account_id: null }),

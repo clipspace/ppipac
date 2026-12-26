@@ -34,7 +34,12 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import type { ChatParticipant, Contact, MessagePage } from "@ppipac/contracts";
+import type {
+  ChatParticipant,
+  Contact,
+  MessagePage,
+  PinnedMessageSummary,
+} from "@ppipac/contracts";
 import * as Clipboard from "expo-clipboard";
 
 import { Composer } from "@/components/composer";
@@ -43,6 +48,7 @@ import { ContactProfileSheet } from "@/components/contact-profile-sheet";
 import { DetailsSheet } from "@/components/details-sheet";
 import { ChatAvatar } from "@/components/chat-avatar";
 import { MessageActionsSheet } from "@/components/message-actions-sheet";
+import { PinDurationSheet } from "@/components/pin-duration-sheet";
 import { AlbumRow, MessageRow } from "@/components/message-row";
 import { PollComposer } from "@/components/poll-composer";
 import { ScheduleSheet } from "@/components/schedule-sheet";
@@ -69,6 +75,19 @@ import { sourceHasProfilePhotos } from "@/lib/avatars";
 import { cachedDeviceContacts } from "@/lib/device-contacts";
 import { displayChatTitle } from "@/lib/sms-display";
 import { mergeReactionEcho, rollbackOwnReaction } from "@/lib/reaction-feedback";
+import {
+  activePins,
+  clampPinIndex,
+  isMessagePinned,
+  isPinActive,
+  pinAuthorName,
+  pinErrorMessage,
+  pinSnippet,
+  pinnedSummaryForMessage,
+  removePinnedSummary,
+  stepPinIndex,
+  upsertPinnedSummary,
+} from "@/lib/pinned-message";
 import { ReactionToggleMachine, type ReactionStep } from "@/lib/reaction-toggle";
 import { isClipPalChat } from "@/lib/app-dock";
 import { useAuth } from "@/lib/auth";
@@ -548,6 +567,12 @@ export default function ConversationScreen() {
   const quoteNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [scheduledFor, setScheduledFor] = useState<string | null>(null);
   const [remindTarget, setRemindTarget] = useState<BetaMessage | null>(null);
+  const [pinTarget, setPinTarget] = useState<BetaMessage | null>(null);
+  const [pinIndex, setPinIndex] = useState(0);
+  const [pinClock, setPinClock] = useState(() => Date.now());
+  /** One in-flight pin/unpin per message, so a double tap cannot race. */
+  const pinBusyRef = useRef<Set<string>>(new Set());
+  const pinJumpAttempt = useRef<string | null>(null);
   /** Guards the "Reply privately" request against a double tap. */
   const privateReplyPending = useRef(false);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -738,6 +763,38 @@ export default function ConversationScreen() {
     }
     return { names, phones };
   }, [contacts, participantNames, participantPhoneLabels]);
+  // Active pinned messages for the banner, filtered locally so an expiry hides
+  // immediately even if the server's expiry broadcast is still on its way.
+  const pinAuthorContext = useMemo(
+    () => ({
+      chatTitle,
+      direct: directChat,
+      selfId: auth.user?.id ?? null,
+      names: readerLookup.names,
+      phones: readerLookup.phones,
+    }),
+    [auth.user?.id, chatTitle, directChat, readerLookup],
+  );
+  const activePinned = useMemo(
+    () => activePins(chat?.pinned_messages, pinClock),
+    [chat?.pinned_messages, pinClock],
+  );
+  const safePinIndex = clampPinIndex(pinIndex, activePinned.length);
+  const currentPin = activePinned[safePinIndex] ?? null;
+  useEffect(() => {
+    const upcoming = (chat?.pinned_messages ?? [])
+      .map((pin) =>
+        pin.pinned_until ? Date.parse(pin.pinned_until) : Number.NaN,
+      )
+      .filter((at) => Number.isFinite(at) && at > Date.now());
+    if (upcoming.length === 0) return;
+    const next = Math.min(...upcoming);
+    const handle = setTimeout(
+      () => setPinClock(Date.now()),
+      Math.min(Math.max(0, next - Date.now()) + 100, 2_147_483_647),
+    );
+    return () => clearTimeout(handle);
+  }, [chat?.pinned_messages, pinClock]);
   /**
    * One author identity per bubble. In a group it is the resolved name, because
    * rows written by the older bridge carry the group JID as their sender and
@@ -1431,6 +1488,57 @@ export default function ConversationScreen() {
         });
     },
     [chatId, search, showQuoteNotice, stopTailPin, t],
+  );
+
+  /**
+   * Tapping the pinned banner: reuse the search-jump pipeline. A loaded row is
+   * scrolled into the middle and highlighted; an older row pulls its context
+   * window once, then highlights. A missing/deleted target says so instead of
+   * failing silently.
+   */
+  const jumpToPinnedMessage = useCallback(
+    (messageId: string) => {
+      if (!messageId) return;
+      tapLight();
+      setQuoteNotice(null);
+      if (search.trim()) setSearch("");
+      if (
+        mergedMessagesRef.current.some((message) => message.id === messageId)
+      ) {
+        stopTailPin();
+        setHighlightId(messageId);
+        setHighlightTick((tick) => tick + 1);
+        return;
+      }
+      if (pinJumpAttempt.current === messageId) return;
+      pinJumpAttempt.current = messageId;
+      stopTailPin();
+      api
+        .messageContext(messageId, 25, 25)
+        .then((context) => {
+          pinJumpAttempt.current = null;
+          setJumpMessages((current) => {
+            const merged = new Map<string, BetaMessage>();
+            for (const message of [
+              ...current,
+              ...context.before,
+              context.message,
+              ...context.after,
+            ]) {
+              merged.set(message.id, message);
+            }
+            return [...merged.values()];
+          });
+          setHighlightId(messageId);
+          setHighlightTick((tick) => tick + 1);
+        })
+        .catch(() => {
+          pinJumpAttempt.current = null;
+          setHighlightId(null);
+          showQuoteNotice(t("chat.pinGone"));
+        });
+    },
+    [search, showQuoteNotice, stopTailPin, t],
   );
 
   /**
@@ -2346,6 +2454,81 @@ export default function ConversationScreen() {
     [chatId],
   );
 
+  const readChatPinned = useCallback((): PinnedMessageSummary[] => {
+    const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats);
+    const rowPins = rows?.find((item) => item.chat.id === chatId)?.chat
+      .pinned_messages;
+    if (Array.isArray(rowPins)) return rowPins;
+    const cached = queryClient.getQueryData<BetaChat>(queryKeys.chat(chatId));
+    return Array.isArray(cached?.pinned_messages) ? cached.pinned_messages : [];
+  }, [chatId]);
+
+  const setChatPins = useCallback(
+    (
+      updater: (pins: PinnedMessageSummary[]) => PinnedMessageSummary[],
+    ) => {
+      const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats);
+      if (rows) {
+        let changed = false;
+        const nextRows = rows.map((row) => {
+          if (row.chat.id !== chatId) return row;
+          const previous = Array.isArray(row.chat.pinned_messages)
+            ? row.chat.pinned_messages
+            : [];
+          const next = updater(previous);
+          if (next === previous) return row;
+          changed = true;
+          return {
+            ...row,
+            chat: { ...row.chat, pinned_messages: next },
+          };
+        });
+        if (changed) queryClient.setQueryData(queryKeys.chats, nextRows);
+      }
+      const cachedChat = queryClient.getQueryData<BetaChat>(
+        queryKeys.chat(chatId),
+      );
+      if (cachedChat) {
+        const previous = Array.isArray(cachedChat.pinned_messages)
+          ? cachedChat.pinned_messages
+          : [];
+        const next = updater(previous);
+        if (next !== previous) {
+          queryClient.setQueryData(queryKeys.chat(chatId), {
+            ...cachedChat,
+            pinned_messages: next,
+          });
+        }
+      }
+    },
+    [chatId],
+  );
+
+  const patchPinFieldsLocal = useCallback(
+    (
+      messageId: string,
+      fields: Pick<BetaMessage, "pinned_at" | "pinned_until" | "pinned_by">,
+      replacement?: BetaMessage,
+    ) => {
+      const cached = findCachedMessage(messageId);
+      if (replacement) {
+        patchInCache(replacement);
+      } else if (cached) {
+        patchInCache({ ...cached, ...fields });
+      }
+      setJumpMessages((current) => {
+        let changed = false;
+        const next = current.map((item) => {
+          if (item.id !== messageId) return item;
+          changed = true;
+          return replacement ?? { ...item, ...fields };
+        });
+        return changed ? next : current;
+      });
+    },
+    [findCachedMessage, patchInCache],
+  );
+
   const createPoll = useCallback(
     async (poll: PollCreate) => {
       const saved = await api.createPoll(chatId, poll);
@@ -2642,6 +2825,144 @@ export default function ConversationScreen() {
       }
     },
     [patchInCache, t],
+  );
+
+  /**
+   * Pin or unpin one message with an optimistic cache + banner update. A
+   * refused request reverts both, then rethrows friendly copy for the action
+   * sheet or the screen notice. The server's chat.updated/message.updated
+   * broadcasts reconcile the same caches for other devices.
+   */
+  const applyPinChange = useCallback(
+    async (
+      messageId: string,
+      durationSeconds: number | null,
+      knownMessage?: BetaMessage | null,
+      knownSummary?: PinnedMessageSummary | null,
+    ) => {
+      if (pinBusyRef.current.has(messageId)) return;
+      pinBusyRef.current.add(messageId);
+      const pinning = durationSeconds !== null;
+      setError(null);
+      try {
+        if (offline) throw new Error(offlineCopy("pin"));
+        const base = knownMessage ?? findCachedMessage(messageId);
+        const cachedBase = base
+          ? findCachedMessage(messageId) ?? base
+          : null;
+        const previousSummary =
+          readChatPinned().find((pin) => pin.id === messageId) ??
+          knownSummary ??
+          null;
+        const previousFields = {
+          pinned_at: cachedBase?.pinned_at ?? null,
+          pinned_until: cachedBase?.pinned_until ?? null,
+          pinned_by: cachedBase?.pinned_by ?? null,
+        };
+        const now = Date.now();
+        let optimisticFields: Pick<
+          BetaMessage,
+          "pinned_at" | "pinned_until" | "pinned_by"
+        >;
+        let optimisticSummary: PinnedMessageSummary | null = null;
+        if (pinning) {
+          if (!cachedBase) throw new Error(t("chat.pinBadRequest"));
+          const pinnedAt = new Date(now).toISOString();
+          const pinnedUntil = new Date(
+            now + durationSeconds * 1000,
+          ).toISOString();
+          const pinnedBy = auth.user?.id ?? null;
+          optimisticFields = {
+            pinned_at: pinnedAt,
+            pinned_until: pinnedUntil,
+            pinned_by: pinnedBy,
+          };
+          optimisticSummary = pinnedSummaryForMessage(
+            { ...cachedBase, ...optimisticFields },
+            now,
+          );
+        } else {
+          optimisticFields = {
+            pinned_at: null,
+            pinned_until: null,
+            pinned_by: null,
+          };
+        }
+        if (cachedBase) patchPinFieldsLocal(messageId, optimisticFields);
+        if (pinning && optimisticSummary) {
+          const summary = optimisticSummary;
+          setChatPins((pins) => upsertPinnedSummary(pins, summary, now));
+        } else {
+          setChatPins((pins) => removePinnedSummary(pins, messageId));
+        }
+        try {
+          const saved =
+            pinning && durationSeconds !== null
+              ? await api.pinMessage(messageId, { durationSeconds })
+              : await api.unpinMessage(messageId);
+          patchPinFieldsLocal(messageId, {}, saved);
+          const savedAt = Date.now();
+          const savedSummary = isMessagePinned(saved, savedAt)
+            ? pinnedSummaryForMessage(saved, savedAt)
+            : null;
+          setChatPins((pins) => {
+            const cleaned = removePinnedSummary(pins, messageId);
+            return savedSummary
+              ? upsertPinnedSummary(cleaned, savedSummary, savedAt)
+              : cleaned;
+          });
+        } catch (cause) {
+          if (cachedBase) patchPinFieldsLocal(messageId, previousFields);
+          const createdAt = Date.now();
+          setChatPins((pins) => {
+            const cleaned = removePinnedSummary(pins, messageId);
+            if (previousSummary && isPinActive(previousSummary.pinned_until, createdAt)) {
+              return upsertPinnedSummary(cleaned, previousSummary, createdAt);
+            }
+            return cleaned;
+          });
+          throw new Error(
+            pinErrorMessage(
+              cause,
+              pinning ? "chat.pinFailed" : "chat.pinUnpinFailed",
+            ),
+          );
+        }
+      } finally {
+        pinBusyRef.current.delete(messageId);
+      }
+    },
+    [
+      auth.user?.id,
+      findCachedMessage,
+      offline,
+      patchPinFieldsLocal,
+      readChatPinned,
+      setChatPins,
+      t,
+    ],
+  );
+
+  const pinMessageFor = useCallback(
+    async (message: BetaMessage, durationSeconds?: number | null) => {
+      if (durationSeconds === undefined) {
+        setPinTarget(message);
+        return;
+      }
+      await applyPinChange(message.id, durationSeconds, message);
+    },
+    [applyPinChange],
+  );
+
+  const unpinPinned = useCallback(
+    (pin: PinnedMessageSummary) => {
+      void applyPinChange(pin.id, null, null, pin).catch((cause: unknown) => {
+        setError(
+          cause instanceof Error ? cause.message : t("chat.pinUnpinFailed"),
+        );
+      });
+    },
+    [applyPinChange, t],
   );
 
   const exportConversation = useCallback(async () => {
@@ -3193,6 +3514,96 @@ export default function ConversationScreen() {
         </View>
       ) : null}
 
+      {currentPin ? (
+        <View style={styles.pinnedBanner}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("chat.pinnedJumpA11y", {
+              snippet: pinSnippet(currentPin),
+            })}
+            onPress={() => jumpToPinnedMessage(currentPin.id)}
+            style={({ pressed }) => [
+              styles.pinnedMain,
+              pressed ? { opacity: 0.72 } : null,
+            ]}
+          >
+            <Icon name="pin" size={16} color={colors.moss} />
+            <View style={styles.pinnedText}>
+              <AppText
+                variant="micro"
+                color={colors.moss}
+                numberOfLines={1}
+              >
+                {t("chat.pinnedBy", {
+                  name: pinAuthorName(currentPin, pinAuthorContext),
+                })}
+              </AppText>
+              <AppText variant="body" numberOfLines={1}>
+                {pinSnippet(currentPin)}
+              </AppText>
+            </View>
+          </Pressable>
+          {activePinned.length > 1 ? (
+            <View style={styles.pinnedNav}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("chat.pinnedPrev")}
+                hitSlop={6}
+                onPress={() =>
+                  setPinIndex(
+                    stepPinIndex(safePinIndex, activePinned.length, -1),
+                  )
+                }
+                style={({ pressed }) => [
+                  styles.pinnedNavButton,
+                  pressed ? { opacity: 0.6 } : null,
+                ]}
+              >
+                <AppText variant="body" color={colors.moss}>
+                  ‹
+                </AppText>
+              </Pressable>
+              <AppText
+                variant="micro"
+                color={colors.moss}
+                style={styles.pinnedCounter}
+                accessibilityLabel={t("chat.pinnedCounterA11y", {
+                  index: safePinIndex + 1,
+                  count: activePinned.length,
+                })}
+              >
+                {`${safePinIndex + 1}/${activePinned.length}`}
+              </AppText>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("chat.pinnedNext")}
+                hitSlop={6}
+                onPress={() =>
+                  setPinIndex(
+                    stepPinIndex(safePinIndex, activePinned.length, 1),
+                  )
+                }
+                style={({ pressed }) => [
+                  styles.pinnedNavButton,
+                  pressed ? { opacity: 0.6 } : null,
+                ]}
+              >
+                <AppText variant="body" color={colors.moss}>
+                  ›
+                </AppText>
+              </Pressable>
+            </View>
+          ) : null}
+          <IconButton
+            icon="close"
+            label={t("chat.pinnedUnpin")}
+            size={16}
+            color={colors.moss}
+            onPress={() => unpinPinned(currentPin)}
+          />
+        </View>
+      ) : null}
+
       <Animated.View style={[styles.flex, keyboardPad]}>
         {/*
          * One stage for the list and the dock. The stage is what the keyboard
@@ -3367,7 +3778,24 @@ export default function ConversationScreen() {
         onThread={openThread}
         onReact={toggleReactionFor}
         onStar={starMessageFor}
+        onPin={pinMessageFor}
         onRemind={setRemindTarget}
+      />
+      <PinDurationSheet
+        visible={Boolean(pinTarget)}
+        onClose={() => setPinTarget(null)}
+        subtitle={pinTarget ? messageSnippet(pinTarget) : undefined}
+        onPick={(seconds) => {
+          const target = pinTarget;
+          if (!target) return;
+          void applyPinChange(target.id, seconds, target).catch(
+            (cause: unknown) => {
+              setError(
+                cause instanceof Error ? cause.message : t("chat.pinFailed"),
+              );
+            },
+          );
+        }}
       />
       <ScheduleSheet
         visible={Boolean(remindTarget)}
@@ -3479,6 +3907,38 @@ const styles = StyleSheet.create({
     backgroundColor: colors.paperSunk,
   },
   localBannerTitle: { fontFamily: fonts.uiMedium },
+  pinnedBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingLeft: 14,
+    paddingRight: 6,
+    paddingVertical: 5,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.rule,
+    backgroundColor: colors.paperSunk,
+  },
+  pinnedMain: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    minHeight: 38,
+    paddingVertical: 2,
+  },
+  pinnedText: { flex: 1, gap: 1 },
+  pinnedNav: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+  },
+  pinnedNavButton: {
+    minWidth: 26,
+    minHeight: 34,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  pinnedCounter: { minWidth: 26, textAlign: "center" },
   searchRow: {
     flexDirection: "row",
     alignItems: "center",

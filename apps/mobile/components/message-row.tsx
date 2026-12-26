@@ -133,6 +133,7 @@ import {
   messageSnippet,
 } from "@/lib/format";
 import { mentionSnippet } from "@/lib/mentions";
+import { isMessagePinned } from "@/lib/pinned-message";
 import {
   isLocalSend,
   MESSAGE_ENTRANCE_MS,
@@ -1688,6 +1689,7 @@ export const MessageRow = memo(function MessageRow({
         ? messageSnippet(message)
         : t("message.messageDeleted")),
     message.edited_at || caption?.edited_at ? t("message.edited") : "",
+    isMessagePinned(message) ? t("chat.pinnedIndicator") : "",
     deliveryLabel(message.status),
     captionFailed ? t("message.notSent") : "",
     seenByLine ?? "",
@@ -1743,6 +1745,7 @@ export const MessageRow = memo(function MessageRow({
     ? colors.mutedStrong
     : bubbleMetaInk(bubbleTokens, outgoing);
   const readTick = tickInk(variant, colors.accent);
+  const pinnedActive = isMessagePinned(message);
   // A latched single line reserves the meta box before it joins the line, so
   // the text is not laid out twice.
   const reservedMeta =
@@ -1796,6 +1799,7 @@ export const MessageRow = memo(function MessageRow({
       ]}
       onLayout={measureMeta}
     >
+      {pinnedActive ? <Icon name="pin" size={11} color={metaInk} /> : null}
       {message.edited_at || caption?.edited_at ? (
         <AppText variant="micro" color={metaInk}>
           {t("message.edited")}
@@ -2639,6 +2643,7 @@ export function AlbumRow({
   const metaInk = bubbleMetaInk(bubbleTokens, outgoing);
   const readTick = tickInk(variant, colors.accent);
   const stamp = showTime || variant["meta.everyBubble"];
+  const albumPinned = messages.some((item) => isMessagePinned(item));
 
   return (
     <View
@@ -2726,6 +2731,9 @@ export function AlbumRow({
               </View>
               {stamp ? (
                 <View style={styles.albumMeta}>
+                  {albumPinned ? (
+                    <Icon name="pin" size={11} color={metaInk} />
+                  ) : null}
                   <AppText
                     variant="micro"
                     color={metaInk}

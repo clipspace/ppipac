@@ -111,6 +111,7 @@ export const OFFLINE_ACTIONS = [
   "create-chat",
   "update-check",
   "edit-message",
+  "pin",
   "unlock",
   "mark-read",
 ] as const;
@@ -134,6 +135,7 @@ const ACTION_KEYS: Record<OfflineAction, TranslationKey | null> = {
   "create-chat": "offline.createChat",
   "update-check": "offline.updateCheck",
   "edit-message": "offline.editMessage",
+  pin: "offline.pin",
   unlock: "offline.unlock",
   "mark-read": null,
 };

@@ -37,6 +37,7 @@ import {
   SOURCE_META,
 } from "./beta";
 import { messageSnippet } from "./format";
+import { pinsAfterMessageUpdate } from "./pinned-message";
 import {
   effectiveNotificationLevel,
   shouldNotifyInApp,
@@ -367,6 +368,52 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
               queryKeys.messages(nextMessage.chat_id),
               insertMessage(cache, nextMessage),
             );
+            scheduleQueryCacheSave();
+          }
+          // Pin/unpin (and edits of a pinned message) carry fresh pin fields
+          // and a summary snippet. Apply them to the chat cache immediately;
+          // the server's `chat.updated` that follows reconciles the full row.
+          if (message.pinned_at !== undefined) {
+            const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats);
+            if (rows) {
+              let changed = false;
+              const nextRows = rows.map((row) => {
+                if (row.chat.id !== message.chat_id) return row;
+                const nextPins = pinsAfterMessageUpdate(
+                  row.chat.pinned_messages,
+                  message,
+                );
+                if (nextPins === row.chat.pinned_messages) return row;
+                changed = true;
+                return {
+                  ...row,
+                  chat: {
+                    ...row.chat,
+                    pinned_messages: nextPins ? [...nextPins] : [],
+                  },
+                };
+              });
+              if (changed) {
+                queryClient.setQueryData(queryKeys.chats, nextRows);
+                scheduleQueryCacheSave();
+              }
+            }
+            const cachedChat = queryClient.getQueryData<BetaChat>(
+              queryKeys.chat(message.chat_id),
+            );
+            if (cachedChat) {
+              const nextPins = pinsAfterMessageUpdate(
+                cachedChat.pinned_messages,
+                message,
+              );
+              if (nextPins !== cachedChat.pinned_messages) {
+                queryClient.setQueryData(queryKeys.chat(message.chat_id), {
+                  ...cachedChat,
+                  pinned_messages: nextPins ? [...nextPins] : [],
+                });
+                scheduleQueryCacheSave();
+              }
+            }
           }
           return;
         }

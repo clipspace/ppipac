@@ -48,6 +48,7 @@ function account(overrides: Partial<BridgeAccount> = {}): BridgeAccount {
       stickers: true,
       mentions: true,
       private_reply: false,
+      pin: false,
     },
     created_at: "2026-01-01T00:00:00.000Z",
     updated_at: "2026-01-01T00:00:00.000Z",

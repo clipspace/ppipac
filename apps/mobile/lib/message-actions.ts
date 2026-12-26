@@ -9,6 +9,7 @@ export type PrimaryMessageAction =
   | "copy"
   | "edit"
   | "star"
+  | "pin"
   | "thread"
   | "remind"
   | "reveal";
@@ -24,6 +25,7 @@ export const PRIMARY_MESSAGE_ACTIONS: readonly PrimaryMessageAction[] = [
   "copy",
   "edit",
   "star",
+  "pin",
   "thread",
   "remind",
   "reveal",

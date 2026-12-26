@@ -56,6 +56,7 @@ export type IconName =
   | "bell"
   | "bellOff"
   | "pin"
+  | "pinOff"
   | "star"
   | "heart"
   | "fingerprint"
@@ -403,6 +404,13 @@ export function Icon({
         <>
           <Path d="M9 4h6l-1 6 4 3H6l4-3-1-6Z" {...stroke} />
           <Path d="M12 13v7" {...stroke} />
+        </>
+      ) : null}
+      {name === "pinOff" ? (
+        <>
+          <Path d="M9 4h6l-1 6 4 3H6l4-3-1-6Z" {...stroke} />
+          <Path d="M12 13v7" {...stroke} />
+          <Line x1="4" y1="4" x2="20" y2="20" {...stroke} />
         </>
       ) : null}
       {name === "fingerprint" ? (

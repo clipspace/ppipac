@@ -86,6 +86,7 @@ const CAPABILITY_DEFAULTS: Capabilities = {
   stickers: false,
   mentions: false,
   private_reply: false,
+  pin: false,
 };
 
 export const CAPABILITY_KEYS: CapabilityKey[] = [
@@ -108,6 +109,7 @@ export const CAPABILITY_KEYS: CapabilityKey[] = [
   "stickers",
   "mentions",
   "private_reply",
+  "pin",
 ];
 
 /**
@@ -168,6 +170,7 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       stickers: true,
       mentions: true,
       private_reply: true,
+      pin: true,
     }),
     credential_fields: [],
     docs_url: null,

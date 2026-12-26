@@ -22,6 +22,7 @@ import { useGenZMode } from "@/lib/gen-z";
 import { useCustomEmojiPalette } from "@/lib/custom-emoji-palette-store";
 import { useI18n } from "@/lib/i18n";
 import { canReplyPrivately } from "@/lib/private-reply";
+import { canPinMessage, isMessagePinned } from "@/lib/pinned-message";
 import { canEditMessage, primaryMessageActions } from "@/lib/message-actions";
 import {
   canReactToMessage,
@@ -196,6 +197,7 @@ export function MessageActionsSheet({
   onThread,
   onReact,
   onStar,
+  onPin,
   onRemind,
 }: {
   message: BetaMessage | null;
@@ -223,6 +225,14 @@ export function MessageActionsSheet({
     emoji: string,
   ) => Promise<boolean> | boolean | void;
   onStar?: (message: BetaMessage, starred: boolean) => Promise<void>;
+  /**
+   * Pin action. With no duration the caller opens the duration picker; with
+   * `null` it unpins the message directly (and may reject with copy to show).
+   */
+  onPin?: (
+    message: BetaMessage,
+    durationSeconds?: number | null,
+  ) => Promise<void> | void;
   /** Opens the time picker; the caller owns reminder creation. */
   onRemind?: (message: BetaMessage) => void;
 }) {
@@ -301,6 +311,8 @@ export function MessageActionsSheet({
   const ownReaction = ownReactionEmoji(active.reactions, userId);
   const canThread = supports(capabilities, "threads") && Boolean(onThread) && Boolean(active.thread_id);
   const canRemind = Boolean(onRemind) && !active.deleted;
+  const canPin = Boolean(onPin) && canPinMessage(capabilities, active);
+  const pinned = isMessagePinned(active);
 
   async function copy() {
     if (active?.text) {
@@ -387,6 +399,23 @@ export function MessageActionsSheet({
     }
   }
 
+  async function unpin() {
+    if (!active || !onPin) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onPin(active, null);
+      tapLight();
+      onClose();
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : t("chat.pinUnpinFailed"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function react(emoji: string) {
     if (!active || !onReact) return;
     const target = active;
@@ -430,6 +459,7 @@ export function MessageActionsSheet({
     copy: Boolean(active.text),
     edit: canEdit,
     star: Boolean(onStar),
+    pin: canPin,
     thread: canThread,
     remind: canRemind,
     reveal: canReveal,
@@ -610,6 +640,26 @@ export function MessageActionsSheet({
                   }
                   index={index}
                   onPress={() => void star()}
+                />
+              );
+            case "pin":
+              return (
+                <ActionRow
+                  key={action}
+                  icon={pinned ? "pinOff" : "pin"}
+                  label={
+                    pinned ? t("chat.action.unpin") : t("chat.action.pin")
+                  }
+                  index={index}
+                  onPress={() => {
+                    if (busy) return;
+                    if (pinned) {
+                      void unpin();
+                      return;
+                    }
+                    onPin?.(active);
+                    onClose();
+                  }}
                 />
               );
             case "thread":

@@ -62,6 +62,8 @@ export interface Capabilities {
   mentions: boolean;
   /** Open a 1:1 direct chat with a group message's sender (WhatsApp only). */
   private_reply: boolean;
+  /** Pin a message to the top of the chat with a timed expiry (WhatsApp only). */
+  pin: boolean;
 }
 
 export type CapabilityKey = keyof Capabilities;
