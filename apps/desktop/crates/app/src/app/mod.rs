@@ -738,6 +738,8 @@ pub enum Message {
     },
     UnpinMessage(String),
     PinDone {
+        chat_id: String,
+        message_id: String,
         result: Result<WireMessage, String>,
     },
     PinnedChatRefreshed {
@@ -745,6 +747,7 @@ pub enum Message {
     },
     JumpToPinned(String),
     PinnedContextLoaded {
+        chat_id: String,
         message_id: String,
         result: Result<MessageContext, String>,
     },
@@ -3121,16 +3124,25 @@ impl App {
                     self.pin_error = Some("Connect to the server to pin messages.".to_owned());
                     return Task::none();
                 };
+                let Some(chat_id) = self.selected_chat.clone() else {
+                    return Task::none();
+                };
                 self.pin_busy = Some(message_id.clone());
                 self.pin_picker = None;
                 self.pin_error = None;
+                let request_message = message_id.clone();
+                let request_chat = chat_id.clone();
                 Task::perform(
                     async move {
                         api.pin_message(&message_id, Some(duration_seconds))
                             .await
                             .map_err(|error| error.user_message())
                     },
-                    |result| Message::PinDone { result },
+                    move |result| Message::PinDone {
+                        chat_id: request_chat,
+                        message_id: request_message,
+                        result,
+                    },
                 )
             }
             Message::UnpinMessage(message_id) => {
@@ -3141,35 +3153,58 @@ impl App {
                     self.pin_error = Some("Connect to the server to unpin messages.".to_owned());
                     return Task::none();
                 };
+                let Some(chat_id) = self.selected_chat.clone() else {
+                    return Task::none();
+                };
                 self.pin_busy = Some(message_id.clone());
                 self.pin_picker = None;
                 self.pin_error = None;
+                let request_message = message_id.clone();
+                let request_chat = chat_id.clone();
                 Task::perform(
                     async move {
                         api.unpin_message(&message_id)
                             .await
                             .map_err(|error| error.user_message())
                     },
-                    |result| Message::PinDone { result },
+                    move |result| Message::PinDone {
+                        chat_id: request_chat,
+                        message_id: request_message,
+                        result,
+                    },
                 )
             }
-            Message::PinDone { result } => {
-                self.pin_busy = None;
+            Message::PinDone {
+                chat_id,
+                message_id,
+                result,
+            } => {
+                let applies = pin_completion_applies(
+                    self.selected_chat.as_deref(),
+                    self.pin_busy.as_deref(),
+                    &chat_id,
+                    &message_id,
+                );
+                if self.pin_busy.as_deref() == Some(message_id.as_str()) {
+                    self.pin_busy = None;
+                }
                 match result {
                     Ok(message) => {
-                        self.pin_error = None;
                         let pinned = message.pinned_at.is_some();
                         let chat_id = message.chat_id.clone();
                         let _ = self.cache.upsert_message(&message);
-                        self.reload_selected_messages();
-                        self.toast(
-                            if pinned {
-                                "Pinned to chat."
-                            } else {
-                                "Unpinned from chat."
-                            },
-                            ToastTone::Success,
-                        );
+                        if applies {
+                            self.pin_error = None;
+                            self.reload_selected_messages();
+                            self.toast(
+                                if pinned {
+                                    "Pinned to chat."
+                                } else {
+                                    "Unpinned from chat."
+                                },
+                                ToastTone::Success,
+                            );
+                        }
                         let Some(api) = self.api.clone() else {
                             return Task::none();
                         };
@@ -3184,8 +3219,10 @@ impl App {
                         )
                     }
                     Err(error) => {
-                        self.pin_error = Some(error.clone());
-                        self.report_error(error);
+                        if applies {
+                            self.pin_error = Some(error.clone());
+                            self.report_error(error);
+                        }
                         Task::none()
                     }
                 }
@@ -3198,9 +3235,9 @@ impl App {
                 Task::none()
             }
             Message::JumpToPinned(message_id) => {
-                if self.selected_chat.is_none() {
+                let Some(chat_id) = self.selected_chat.clone() else {
                     return Task::none();
-                }
+                };
                 self.pin_error = None;
                 self.pin_picker = None;
                 self.highlight_message_id = Some(message_id.clone());
@@ -3212,16 +3249,33 @@ impl App {
                     return Task::none();
                 };
                 let target = message_id.clone();
+                let request_chat = chat_id.clone();
                 Task::perform(
                     async move {
                         api.message_context(&target, 25, 25)
                             .await
                             .map_err(|error| error.user_message())
                     },
-                    move |result| Message::PinnedContextLoaded { message_id, result },
+                    move |result| Message::PinnedContextLoaded {
+                        chat_id: request_chat,
+                        message_id,
+                        result,
+                    },
                 )
             }
-            Message::PinnedContextLoaded { message_id, result } => {
+            Message::PinnedContextLoaded {
+                chat_id,
+                message_id,
+                result,
+            } => {
+                if !pinned_jump_completion_applies(
+                    self.selected_chat.as_deref(),
+                    self.highlight_message_id.as_deref(),
+                    &chat_id,
+                    &message_id,
+                ) {
+                    return Task::none();
+                }
                 match result {
                     Ok(context) => {
                         let _ = self.cache.upsert_message(&context.message);
@@ -5647,6 +5701,7 @@ impl App {
         self.mute_notice = None;
         self.reaction_picker = None;
         self.pin_picker = None;
+        self.pin_busy = None;
         self.pin_error = None;
         self.pinned_index = 0;
         self.highlight_message_id = None;
@@ -7103,6 +7158,28 @@ fn same_notification_fields(left: &Chat, right: &Chat) -> bool {
         && left.muted_until == right.muted_until
 }
 
+/// A late pin completion may only touch UI state when its chat is still open
+/// and the in-flight request is still the one this app is tracking.
+fn pin_completion_applies(
+    selected_chat: Option<&str>,
+    pin_busy: Option<&str>,
+    request_chat: &str,
+    message_id: &str,
+) -> bool {
+    selected_chat == Some(request_chat) && pin_busy == Some(message_id)
+}
+
+/// A late pinned-context fetch may only update the UI when the chat and jump
+/// target are still current.
+fn pinned_jump_completion_applies(
+    selected_chat: Option<&str>,
+    highlight_message_id: Option<&str>,
+    request_chat: &str,
+    message_id: &str,
+) -> bool {
+    selected_chat == Some(request_chat) && highlight_message_id == Some(message_id)
+}
+
 /// Idle-lock arithmetic, split from `App` so the boundary is testable.
 ///
 /// `0` disables the idle lock, an unencrypted vault has nothing to lock, and
@@ -7289,6 +7366,39 @@ mod tests {
         let mut newer = optimistic.clone();
         newer.notification_level = NotificationLevel::Mentions;
         assert!(!same_notification_fields(&newer, &optimistic));
+    }
+
+    #[test]
+    fn late_pin_and_jump_completions_only_apply_to_the_current_chat() {
+        assert!(pin_completion_applies(Some("c1"), Some("m1"), "c1", "m1"));
+        assert!(!pin_completion_applies(Some("c2"), Some("m1"), "c1", "m1"));
+        assert!(!pin_completion_applies(Some("c1"), Some("m2"), "c1", "m1"));
+        assert!(!pin_completion_applies(None, None, "c1", "m1"));
+
+        assert!(pinned_jump_completion_applies(
+            Some("c1"),
+            Some("m1"),
+            "c1",
+            "m1"
+        ));
+        assert!(!pinned_jump_completion_applies(
+            Some("c2"),
+            Some("m1"),
+            "c1",
+            "m1"
+        ));
+        assert!(!pinned_jump_completion_applies(
+            Some("c1"),
+            Some("m9"),
+            "c1",
+            "m1"
+        ));
+        assert!(!pinned_jump_completion_applies(
+            Some("c1"),
+            None,
+            "c1",
+            "m1"
+        ));
     }
 
     #[test]
