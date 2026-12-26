@@ -19,6 +19,14 @@ export class BadRequestError extends BridgeError {
   }
 }
 
+/** The network refused the operation because the account lacks permission. */
+export class ForbiddenError extends BridgeError {
+  constructor(message = "permission denied") {
+    super("forbidden", message, 403);
+    this.name = "ForbiddenError";
+  }
+}
+
 export class InvalidRequestError extends BridgeError {
   constructor(message = "invalid request") {
     super("invalid_request", message, 400);

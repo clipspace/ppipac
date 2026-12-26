@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { ForbiddenError, UnauthorizedError } from "../src/errors.js";
 import { buildServer, parsePinRequest } from "../src/server.js";
 import type { ServerClient } from "../src/server-client.js";
 import type {
@@ -615,7 +616,7 @@ describe("baileys pin/unpin", () => {
     }
   });
 
-  it("maps group-admin refusals to a 400 bad_request error", async () => {
+  it("maps group-admin refusals to 403 forbidden", async () => {
     const session = await startedSession([]);
     try {
       const socket = state.socket;
@@ -630,12 +631,113 @@ describe("baileys pin/unpin", () => {
           pinned: true,
         }),
       ).rejects.toMatchObject({
-        code: "bad_request",
-        statusCode: 400,
-        message: expect.stringMatching(/admin/),
+        code: "forbidden",
+        statusCode: 403,
+        message: "Only group admins can pin messages in this group.",
+      });
+
+      socket.sendMessage.mockRejectedValueOnce(
+        new Error("not authorized to pin"),
+      );
+      await expect(
+        session.pin({
+          remote_id: GROUP_JID,
+          message_remote_id: "target-1",
+          pinned: true,
+        }),
+      ).rejects.toMatchObject({
+        code: "forbidden",
+        statusCode: 403,
       });
     } finally {
       await session.stop();
+    }
+  });
+
+  it("keeps 401 unauthorized distinct from permission and bad request", async () => {
+    const session = await startedSession([]);
+    try {
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+      socket.sendMessage.mockRejectedValueOnce(
+        Object.assign(new Error("connection closed"), {
+          output: { statusCode: 401 },
+        }),
+      );
+      await expect(
+        session.pin({
+          remote_id: GROUP_JID,
+          message_remote_id: "target-1",
+          pinned: true,
+        }),
+      ).rejects.toMatchObject({
+        code: "unauthorized",
+        statusCode: 401,
+        message: expect.not.stringMatching(/admin/),
+      });
+
+      socket.sendMessage.mockRejectedValueOnce(
+        Object.assign(new Error("bad-request"), {
+          output: { statusCode: 400 },
+        }),
+      );
+      await expect(
+        session.pin({
+          remote_id: GROUP_JID,
+          message_remote_id: "target-1",
+          pinned: true,
+        }),
+      ).rejects.toMatchObject({
+        code: "bad_request",
+        statusCode: 400,
+      });
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("returns the bridge error envelope for forbidden, unauthorized and bad-request pin failures", async () => {
+    const errors = [
+      new ForbiddenError("Only group admins can pin messages in this group."),
+      new UnauthorizedError("WhatsApp rejected the session while pinning this message."),
+    ];
+    for (const failure of errors) {
+      const seen: PinRequest[] = [];
+      const session: WhatsAppSession = {
+        ...fakeSession(seen),
+        pin: async () => {
+          throw failure;
+        },
+      };
+      const app = buildServer(testConfig(), {
+        server: fakeServer,
+        adapter: { name: "baileys", createSession: () => session },
+      });
+      try {
+        const start = await app.inject({
+          method: "POST",
+          url: `/sessions/${USER_ID}/start`,
+          headers: { "x-bridge-token": TOKEN },
+          payload: START_BODY,
+        });
+        expect(start.statusCode).toBe(200);
+        const response = await app.inject({
+          method: "POST",
+          url: `/sessions/${USER_ID}/messages/pin`,
+          headers: { "x-bridge-token": TOKEN },
+          payload: {
+            remote_id: GROUP_JID,
+            message_remote_id: "target-1",
+            pinned: true,
+          },
+        });
+        expect(response.statusCode).toBe(failure.statusCode);
+        expect(response.json()).toEqual({
+          error: { code: failure.code, message: failure.message },
+        });
+      } finally {
+        await app.close();
+      }
     }
   });
 

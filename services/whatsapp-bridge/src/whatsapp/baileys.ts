@@ -38,11 +38,13 @@ import type { LoggerLike } from "../events.js";
 import {
   BadRequestError,
   BridgeUnavailableError,
+  ForbiddenError,
   InvalidRequestError,
   NotFoundError,
   PollSecretUnavailableError,
   PollTooOldError,
   RateLimitedError,
+  UnauthorizedError,
   UnsupportedCapabilityError,
   safeErrorMessage,
 } from "../errors.js";
@@ -5490,6 +5492,8 @@ function groupLeaveErrorText(error: unknown): string {
 function mapPinError(error: unknown): unknown {
   if (
     error instanceof BadRequestError ||
+    error instanceof ForbiddenError ||
+    error instanceof UnauthorizedError ||
     error instanceof NotFoundError ||
     error instanceof BridgeUnavailableError
   ) {
@@ -5497,15 +5501,19 @@ function mapPinError(error: unknown): unknown {
   }
   const status = errorStatusCode(error);
   const detail = groupLeaveErrorText(error).toLowerCase();
+  if (status === 401 || /unauthori[sz]ed|unauthenticated/.test(detail)) {
+    return new UnauthorizedError(
+      "WhatsApp rejected the session while pinning this message.",
+    );
+  }
   if (
     status === 403 ||
-    status === 401 ||
-    /forbidden|not[-\s]?(a[-\s])?(participant|member|admin)|not[-\s]?authorized|admin[-\s]?required|permission|403/.test(
+    /forbidden|permission|not[-\s]?(a[-\s])?(participant|member|admin)|not[-\s]?authorized|admin[-\s]?required|only.*admin/.test(
       detail,
     )
   ) {
-    return new BadRequestError(
-      "You must be a group admin to pin messages in this group.",
+    return new ForbiddenError(
+      "Only group admins can pin messages in this group.",
     );
   }
   if (

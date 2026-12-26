@@ -747,6 +747,7 @@ export interface EventEnvelope<T extends BridgeEventType = BridgeEventType> {
 
 export type BridgeErrorCode =
   | "unauthorized"
+  | "forbidden"
   | "bad_request"
   | "invalid_request"
   | "not_found"
