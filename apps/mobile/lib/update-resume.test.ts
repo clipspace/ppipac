@@ -237,13 +237,51 @@ describe("recognising a connection failure", () => {
     }
   });
 
-  it("does not call a server answer a network failure", () => {
+  it("accepts wrapped ExpoUpdates/fetch/DNS failures from the OTA path", () => {
+    for (const message of [
+      "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected. → Caused by: Unable to resolve host \"ppipac.solta.tech\": No address associated with hostname.",
+      "java.net.UnknownHostException: Unable to resolve host \"ppipac.solta.tech\"",
+      "Failed to download remote update",
+      "fetch failed: java.net.UnknownHostException: ppipac.solta.tech",
+      "TypeError: Network request failed",
+      "checkForUpdateAsync",
+      "java.net.ConnectException: Connection refused",
+      "ENOTFOUND ppipac.solta.tech",
+      "EAI_AGAIN",
+      "Request timed out",
+      "The device is offline",
+    ]) {
+      expect(looksLikeNetworkError(new Error(message))).toBe(true);
+    }
+    const wrapped = new Error(
+      "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.",
+      { cause: new Error("fetch failed") },
+    );
+    expect(looksLikeNetworkError(wrapped)).toBe(true);
+  });
+
+  it("does not call a server answer, checksum or apply failure a network failure", () => {
     expect(looksLikeNetworkError({ status: 500, code: "internal" })).toBe(false);
     expect(looksLikeNetworkError({ status: 404, code: "not_found" })).toBe(false);
     expect(looksLikeNetworkError(new Error("The update server answered 404."))).toBe(
       false,
     );
     expect(looksLikeNetworkError(new Error("Update canceled."))).toBe(false);
+    expect(
+      looksLikeNetworkError(
+        new Error(
+          "Call to function 'ExpoUpdates.fetchUpdateAsync' has been rejected. → Caused by: Checksum mismatch for asset bundle.",
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      looksLikeNetworkError(
+        new Error("Apply failed: Android refused to reload the downloaded update."),
+      ),
+    ).toBe(false);
+    expect(
+      looksLikeNetworkError(new Error("Installer failed: no activity found")),
+    ).toBe(false);
     expect(looksLikeNetworkError(null)).toBe(false);
     expect(looksLikeNetworkError(undefined)).toBe(false);
   });

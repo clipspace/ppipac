@@ -6,6 +6,22 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Mobile self-update ignores transient network/DNS fallback (2026-12-27)
+
+- Mobile-only self-update UX fix (JS-only OTA; no backend/web/desktop change;
+  no version bump/OTA/APK): a transient DNS/offline error from
+  `ExpoUpdates.checkForUpdateAsync`/fetch or `latest.json` no longer opens the
+  blocking "Update interrupted — update fallback" screen. `looksLikeNetworkError`
+  now recognises wrapped ExpoUpdates/fetch/DNS/timeout messages (including
+  nested causes); `lib/ota.ts` returns `offline` for transient check/fetch
+  failures; `lib/update-fallback.ts` gates the blocking fallback (network never
+  blocks, checksum/apply/installer and required releases still surface, manual
+  Settings failures stay inline). Automatic checks remain Wi-Fi/ethernet-only
+  and retry on foreground, reconnect, or hourly poll; Settings manual check
+  shows an offline dialog with OK only instead of "Download & install".
+- Remaining validation: real-device airplane-mode/DNS-failure check (no
+  version bump, OTA or APK published in this batch).
+
 ### Pin feature live deploy, OTA 0.9.3 republish and desktop 0.2.2 release (`1c61ad4`, `34765b3`, `6fa861b`, 2026-12-26)
 
 - **Final guard fixes:** mobile `1c61ad4` filters deleted pinned messages out of

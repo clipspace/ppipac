@@ -11,6 +11,7 @@ import {
 } from "./update-install";
 import { canDownloadOnCurrentNetwork } from "./update-network";
 import { refreshUpdateNetwork } from "./update-network-state";
+import { isTransientUpdateNetworkError } from "./update-fallback";
 import {
   EMPTY_OTA_HISTORY,
   parseOtaHistory,
@@ -47,7 +48,9 @@ export type JsUpdateResult =
   | "downloaded"
   | "none"
   | "unavailable"
-  | "wifi-only";
+  | "wifi-only"
+  /** The server could not be reached (DNS/network); not a fatal update error. */
+  | "offline";
 
 /** Persisted so the next screenshot can say when the last check ran. */
 const HISTORY_KEY = "ppipac.ota.history";
@@ -199,6 +202,9 @@ export async function downloadJsUpdate(
         ? cause.message
         : translateCurrent("updates.manifestReadFailed");
     await rememberCheck(null, message);
+    // A DNS/connection blip is not a broken update: report it as transient so
+    // the gate stays quiet instead of blocking the app with a fallback screen.
+    if (isTransientUpdateNetworkError(cause)) return "offline";
     throw new UpdateFailureError("manifest", message);
   }
   const decision = decideJsUpdate({
@@ -223,6 +229,7 @@ export async function downloadJsUpdate(
         ? cause.message
         : translateCurrent("updates.jsDownloadFailed");
     await rememberCheck(null, message);
+    if (isTransientUpdateNetworkError(cause)) return "offline";
     throw new UpdateFailureError("download", message);
   }
   await rememberCheck(null, null);
@@ -237,6 +244,8 @@ export type OtaCheckOutcome =
   | { status: "unavailable" }
   /** Not on Wi-Fi and no manual override; nothing was fetched or downloaded. */
   | { status: "wifi-only" }
+  /** Transient network/DNS failure; the person can retry when back online. */
+  | { status: "offline"; message: string; stage: UpdateFailureStage }
   | { status: "error"; message: string; stage: UpdateFailureStage };
 
 /**
@@ -261,6 +270,9 @@ export async function manualOtaCheck(
         ? cause.message
         : translateCurrent("updates.manifestReadFailed");
     await rememberCheck(null, message);
+    if (isTransientUpdateNetworkError(cause)) {
+      return { status: "offline", message, stage: "manifest" };
+    }
     return { status: "error", message, stage: "manifest" };
   }
   if (!check.isAvailable) {
@@ -278,6 +290,9 @@ export async function manualOtaCheck(
         ? cause.message
         : translateCurrent("updates.jsDownloadFailed");
     await rememberCheck(null, message);
+    if (isTransientUpdateNetworkError(cause)) {
+      return { status: "offline", message, stage: "download" };
+    }
     return { status: "error", message, stage: "download" };
   }
 }

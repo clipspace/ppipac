@@ -1,6 +1,11 @@
 # ppipac project status
 
-Last updated: 2026-12-26 (after `6fa861b`; WhatsApp "Pin to chat" feature
+Last updated: 2026-12-27 (mobile self-update fallback now ignores transient
+network/DNS errors instead of blocking the app; automatic OTA checks stay
+Wi-Fi/ethernet-only and retry on foreground/network recovery, manual Settings
+checks report offline inline; remaining device validation: airplane-mode/DNS
+failure on a real phone. Branch `beta`)
+Earlier: 2026-12-26 (after `6fa861b`; WhatsApp "Pin to chat" feature
 deployed live 2026-12-26 22:57 CET and OTA runtime 0.9.3 republished with Pin
 to chat + flat mobile action sheet; final guards mobile `1c61ad4` / desktop
 `34765b3`; desktop 0.2.2 released `6fa861b`. Remaining open: vault PIN unlock +

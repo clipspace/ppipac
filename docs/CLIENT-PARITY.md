@@ -1,6 +1,15 @@
 # Client parity matrix — mobile · web · desktop
 
-Status: refreshed 2026-12-26 on `beta` @ `6fa861b` + docs.
+Status: refreshed 2026-12-27 on `beta`.
+2026-12-27 mobile-only self-update note: transient DNS/network failures while
+checking/fetching a JavaScript update or `latest.json` no longer trigger the
+blocking "Update interrupted — update fallback" screen; automatic checks stay
+Wi-Fi/ethernet-only (`expo-network`; unknown/cellular blocked) and retry on
+foreground/reconnect/hourly, while Settings manual checks show an inline/dialog
+offline error. Real failures (checksum/apply/installer), required releases and
+the APK download/installer error screen are unchanged. Remaining validation:
+real-device airplane-mode/DNS-failure test; no version bump, OTA or APK was
+published in this batch. Earlier baseline 2026-12-26:
 2026-12-26 latest batch: WhatsApp "Pin to chat" across contract/server
 (`bc494cd`, `e46d8e5`), WhatsApp bridge (`f17be75`, `f87fa8d`), mobile
 (`d9909e8`) and web+desktop (`78c9b4a`), plus the flat mobile message action
