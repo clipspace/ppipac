@@ -53,9 +53,34 @@ pub fn classify_failure_code(code: Option<&str>, status: Option<u16>) -> SendFai
         "locked" | "http_423" => return SendFailureKind::Locked,
         "network_error" | "offline" | "timeout" | "econnrefused" | "server_unreachable"
         | "upload_aborted" => return SendFailureKind::Network,
-        "rate_limited" | "rate_limit" | "too_many_requests" | "throttled" | "http_429"
-        | "http_408" | "bridge_unavailable" | "bridge_config" | "http_502" | "http_503"
-        | "http_504" => return SendFailureKind::Transient,
+        "rate_limited"
+        | "rate_limit"
+        | "too_many_requests"
+        | "throttled"
+        | "http_429"
+        | "http_408"
+        | "http_502"
+        | "http_503"
+        | "http_504"
+        | "bridge_unavailable"
+        | "bridge_error"
+        | "bridge_down"
+        | "bridge_timeout"
+        | "not_connected"
+        | "unconfirmed"
+        | "connection_error"
+        | "econnreset"
+        | "econnaborted"
+        | "internal_error"
+        | "internal"
+        | "server_error"
+        | "overloaded"
+        | "temporarily_unavailable"
+        | "retry_later"
+        | "service_unavailable"
+        | "bad_gateway"
+        | "gateway_timeout" => return SendFailureKind::Transient,
+        "bridge_config" => return SendFailureKind::Permanent,
         _ => {}
     }
     if code.starts_with("http_5") {
@@ -381,6 +406,22 @@ mod tests {
         assert_eq!(
             classify_failure_code(Some("locked"), None),
             SendFailureKind::Locked
+        );
+        assert_eq!(
+            classify_failure_code(Some("internal_error"), None),
+            SendFailureKind::Transient
+        );
+        assert_eq!(
+            classify_failure_code(Some("server_error"), None),
+            SendFailureKind::Transient
+        );
+        assert_eq!(
+            classify_failure_code(Some("bridge_config"), None),
+            SendFailureKind::Permanent
+        );
+        assert_eq!(
+            classify_failure_code(Some("bridge_config"), Some(502)),
+            SendFailureKind::Permanent
         );
     }
 

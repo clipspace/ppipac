@@ -28,6 +28,7 @@ import {
   parseOutboxEntries,
   parseServerSendError,
   recoverOutboxEntries,
+  rekeyOutboxEntry,
   removeOutboxEntry,
   requestOutboxFlush,
   resumePausedOutboxEntries,
@@ -176,16 +177,25 @@ describe("outbox ordering and backoff", () => {
     expect(nextOutboxEntry(cross, parseTime + 500)?.client_id).toBe("c3");
   });
 
-  it("skips failed rows and paused chat heads block their chat", () => {
+  it("failed and paused chat heads block their chat while other chats proceed", () => {
     const failed = entry({ client_id: "c1", temporary_id: "local:1", chat_id: "chat-1" });
     const next = entry({ client_id: "c2", temporary_id: "local:2", chat_id: "chat-1" });
     let entries = upsertOutboxEntry(upsertOutboxEntry([], failed), next);
     entries = markOutboxFailed(entries, "c1", "http_400", 1_000);
-    expect(nextOutboxEntry(entries, 2_000)?.client_id).toBe("c2");
+    expect(nextOutboxEntry(entries, 2_000)).toBeNull();
+
+    const other = entry({ client_id: "c4", temporary_id: "local:4", chat_id: "chat-2" });
+    expect(nextOutboxEntry(upsertOutboxEntry(entries, other), 2_000)?.client_id).toBe("c4");
+
+    // Retrying or deleting the failed head unblocks the chat.
+    expect(
+      nextOutboxEntry(retryOutboxEntry(entries, "c1", 2_000), 2_000)?.client_id,
+    ).toBe("c1");
+    expect(nextOutboxEntry(removeOutboxEntry(entries, "c1"), 2_000)?.client_id).toBe("c2");
 
     entries = markOutboxPaused(entries, "c2", "locked", 2_000);
     const behind = entry({ client_id: "c3", temporary_id: "local:3", chat_id: "chat-1" });
-    const blocked = upsertOutboxEntry(entries, behind);
+    const blocked = upsertOutboxEntry(removeOutboxEntry(entries, "c1"), behind);
     expect(nextOutboxEntry(blocked, 99_000)).toBeNull();
     expect(nextOutboxRetryAt(blocked)).toBeNull();
   });
@@ -217,6 +227,10 @@ describe("failure classification", () => {
     expect(classifySendFailure({ status: 429, code: "rate_limited" })).toBe("transient");
     expect(classifySendFailure({ status: 502, code: "http_502" })).toBe("transient");
     expect(classifySendFailure({ status: 500, code: "internal_error" })).toBe("transient");
+    expect(classifySendFailure({ code: "internal_error" })).toBe("transient");
+    expect(classifySendFailure({ code: "server_error" })).toBe("transient");
+    expect(classifySendFailure({ code: "bridge_config" })).toBe("permanent");
+    expect(classifySendFailure({ code: "bridge_config", status: 502 })).toBe("permanent");
     expect(classifySendFailure({ status: 401, code: "unauthorized" })).toBe("auth");
     expect(classifySendFailure({ status: 423, code: "locked" })).toBe("locked");
     expect(classifySendFailure({ status: 400, code: "bad_request" })).toBe("permanent");
@@ -398,6 +412,7 @@ describe("201 failed row decisions", () => {
       "not_connected",
       "timeout",
       "internal_error",
+      "server_error",
     ]) {
       const decision = decideServerFailedMessage(
         { raw_metadata: { send_error: { code, message: "down", at: "x" } } },
@@ -438,6 +453,12 @@ describe("201 failed row decisions", () => {
         1,
       ).action,
     ).toBe("fail");
+    expect(
+      decideServerFailedMessage(
+        { raw_metadata: { send_error: { code: "bridge_config", message: "", at: "x" } } },
+        1,
+      ).action,
+    ).toBe("fail");
   });
 
   it("bounds unknown 201 failed codes", () => {
@@ -466,7 +487,7 @@ describe("outbox flush gate", () => {
 });
 
 describe("confirmed outbox ids with 201 failed rows", () => {
-  it("keeps an active queued entry confirmed only by a non-failed server row", () => {
+  it("keeps queued and failed entries alive beside a failed server row", () => {
     const queued = entry({ client_id: "c1", temporary_id: "local:1" });
     const failedServer = {
       ...(optimisticMessageFromEntry(queued, "user-1") as Message),
@@ -474,9 +495,18 @@ describe("confirmed outbox ids with 201 failed rows", () => {
       status: "failed" as const,
     };
     expect(confirmedOutboxIds([failedServer], [queued])).toEqual([]);
+    const failedEntry = markOutboxFailed([queued], "c1", "http_400", 1_000)[0]!;
+    expect(confirmedOutboxIds([failedServer], [failedEntry])).toEqual([]);
     const sentServer = { ...failedServer, id: "server-sent", status: "sent" as const };
     expect(confirmedOutboxIds([sentServer], [queued])).toEqual(["c1"]);
-    const failedEntry = markOutboxFailed([queued], "c1", "http_400", 1_000)[0]!;
-    expect(confirmedOutboxIds([failedServer], [failedEntry])).toEqual(["c1"]);
+    expect(confirmedOutboxIds([sentServer], [failedEntry])).toEqual(["c1"]);
+  });
+
+  it("rekeys an entry from the temp id to the reconciled server row id", () => {
+    const temp = entry({ client_id: "c1", temporary_id: "local:1" });
+    const rekeyed = rekeyOutboxEntry([temp], "c1", "server-x")[0]!;
+    expect(rekeyed.temporary_id).toBe("server-x");
+    expect(findOutboxEntry([rekeyed], "server-x")?.client_id).toBe("c1");
+    expect(findOutboxEntry([rekeyed], "local:1")).toBeNull();
   });
 });

@@ -189,6 +189,34 @@ describe("message store", () => {
     ).toEqual(["server-sent"]);
   });
 
+  it("updates a same-id 201 failed row to sent instead of keeping stale data", () => {
+    const failed = message({
+      id: "server-x",
+      client_id: "client-1",
+      status: "failed",
+      text: "hello",
+      raw_metadata: {
+        send_error: { code: "bridge_unavailable", message: "down", at: "x" },
+      },
+    });
+    const sent = message({
+      id: "server-x",
+      client_id: "client-1",
+      status: "sent",
+      text: "hello updated",
+      raw_metadata: null,
+    });
+    // The temporary id was already replaced by the 201 failed server row.
+    const replaced = replaceOptimistic([failed], "local:gone", sent);
+    expect(replaced).toHaveLength(1);
+    expect(replaced[0]).toMatchObject({
+      id: "server-x",
+      status: "sent",
+      text: "hello updated",
+      raw_metadata: null,
+    });
+  });
+
   it("drops tombstoned chats from the inbox", () => {
     const chats = [{ id: "a" }, { id: "b" }, { id: "c" }];
     expect(withoutDeletedChats(chats, ["b", "c"]).map((chat) => chat.id)).toEqual([

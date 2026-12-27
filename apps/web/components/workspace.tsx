@@ -83,6 +83,7 @@ import {
   outboxFailureDisposition,
   queuedMetadata,
   recoverOutboxEntries,
+  rekeyOutboxEntry,
   removeOutboxEntry,
   requestOutboxFlush,
   resumePausedOutboxEntries,
@@ -151,7 +152,7 @@ export function Workspace({ chatId, messageId = null }: WorkspaceProps) {
 }
 
 function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
-  const { user, locked, lock } = useAuth();
+  const { user, locked, lock, status: authStatus } = useAuth();
   const { subscribe, readyCount, bridgeStatus } = useRealtime();
   const { accountForChat, capabilitiesForChat } = useConnections();
   const { pushToast } = useToast();
@@ -807,14 +808,18 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
                 continue;
               }
               if (decision.action === "retry") {
-                commitOutbox(
-                  markOutboxRetry(
-                    outboxRef.current,
-                    clientId,
-                    decision.code,
-                    Date.now(),
-                  ),
+                let nextEntries = rekeyOutboxEntry(
+                  outboxRef.current,
+                  clientId,
+                  saved.id,
                 );
+                nextEntries = markOutboxRetry(
+                  nextEntries,
+                  clientId,
+                  decision.code,
+                  Date.now(),
+                );
+                commitOutbox(nextEntries);
                 reconcileSavedRow(entry, saved);
                 if (entry.attempts <= 1) {
                   pushToastRef.current({
@@ -839,14 +844,18 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
                 );
                 break;
               }
-              commitOutbox(
-                markOutboxFailed(
-                  outboxRef.current,
-                  clientId,
-                  decision.code,
-                  Date.now(),
-                ),
+              let nextEntries = rekeyOutboxEntry(
+                outboxRef.current,
+                clientId,
+                saved.id,
               );
+              nextEntries = markOutboxFailed(
+                nextEntries,
+                clientId,
+                decision.code,
+                Date.now(),
+              );
+              commitOutbox(nextEntries);
               reconcileSavedRow(entry, saved);
               setPreviews((current) => ({
                 ...current,
@@ -1191,6 +1200,17 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     updateOutboxRows,
     user?.id,
   ]);
+
+  const authUnlockedRef = useRef(false);
+  useEffect(() => {
+    const unlocked =
+      authStatus === "unlocked" && !locked && Boolean(user?.id);
+    const wasUnlocked = authUnlockedRef.current;
+    authUnlockedRef.current = unlocked;
+    if (unlocked && !wasUnlocked) {
+      void flushOutboxRef.current?.({ resumePaused: true });
+    }
+  }, [authStatus, locked, user?.id]);
 
   useEffect(() => {
     const counts = outboxCounts(outboxEntries);

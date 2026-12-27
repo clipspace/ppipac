@@ -59,17 +59,37 @@ export function replaceOptimistic(
 ): Message[] {
   const temp = messages.find((item) => item.id === temporaryId);
   const clientId = saved.client_id ?? temp?.client_id ?? null;
-  const prior = messages.find((item) => item.id === temporaryId);
+  const prior =
+    temp ??
+    (clientId
+      ? messages.find((item) => item.client_id === clientId)
+      : undefined) ??
+    messages.find((item) => item.id === saved.id);
   const incoming = preserveLocalMediaCaption(saved, prior);
-  const withoutTemp = messages.filter((item) => {
-    if (item.id === temporaryId) return false;
-    if (clientId && item.client_id === clientId && item.id !== incoming.id) {
-      return false;
+  let inserted = false;
+  const next: Message[] = [];
+  for (const item of messages) {
+    if (item.id === temporaryId) continue;
+    if (clientId && item.client_id === clientId) {
+      if (item.id === incoming.id) {
+        if (!inserted) {
+          next.push(incoming);
+          inserted = true;
+        }
+      }
+      continue;
     }
-    return true;
-  });
-  if (withoutTemp.some((item) => item.id === incoming.id)) return withoutTemp;
-  return sortMessages([...withoutTemp, incoming]);
+    if (item.id === incoming.id) {
+      if (!inserted) {
+        next.push(incoming);
+        inserted = true;
+      }
+      continue;
+    }
+    next.push(item);
+  }
+  if (!inserted) next.push(incoming);
+  return sortMessages(next);
 }
 
 /** Remove chats the server tombstoned (merged LID aliases, deleted accounts). */

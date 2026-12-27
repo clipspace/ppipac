@@ -312,16 +312,15 @@ export function removeOutboxEntry(
 }
 
 /**
- * Strict FIFO per chat: the first non-failed row is the chat's head and no
- * later row in the same chat may overtake it (including while the head is
- * paused or backing off). Different chats are independent, so a ready head of
- * another chat can proceed while one chat waits.
+ * Strict FIFO per chat: the first row is the chat's head and no later row in
+ * the same chat may overtake it (including failed, paused, sending or backing
+ * off heads). Different chats are independent, so a ready head of another
+ * chat can proceed while one chat waits.
  */
 function outboxChatHeads(entries: readonly OutboxEntry[]): OutboxEntry[] {
   const blockedChats = new Set<string>();
   const heads: OutboxEntry[] = [];
   for (const entry of entries) {
-    if (entry.status === "failed") continue;
     if (blockedChats.has(entry.chat_id)) continue;
     blockedChats.add(entry.chat_id);
     heads.push(entry);
@@ -508,6 +507,18 @@ export function updateOutboxAfterUpload(
   );
 }
 
+/** Move an entry's optimistic row id to the server row id after a 201 failed
+ * response reconciles the temp row in place, so later updates hit the row. */
+export function rekeyOutboxEntry(
+  entries: readonly OutboxEntry[],
+  id: string,
+  temporaryId: string,
+): OutboxEntry[] {
+  return entries.map((entry) =>
+    matches(entry, id) ? { ...entry, temporary_id: temporaryId } : entry,
+  );
+}
+
 export function outboxCounts(entries: readonly OutboxEntry[]): {
   queued: number;
   sending: number;
@@ -561,6 +572,7 @@ const NETWORK_CODES = new Set([
 ]);
 
 const PERMANENT_CODES = new Set([
+  "bridge_config",
   "unsupported_capability",
   "unsupported",
   "bad_request",
@@ -592,7 +604,6 @@ const TRANSIENT_CODES = new Set([
   "http_429",
   "http_408",
   "bridge_unavailable",
-  "bridge_config",
   "bridge_error",
   "bridge_down",
   "bridge_timeout",
@@ -600,12 +611,16 @@ const TRANSIENT_CODES = new Set([
   "unconfirmed",
   "connection_error",
   "econnreset",
+  "econnaborted",
   "temporarily_unavailable",
   "retry_later",
   "service_unavailable",
   "bad_gateway",
   "gateway_timeout",
   "internal_error",
+  "internal",
+  "server_error",
+  "overloaded",
   "http_502",
   "http_503",
   "http_504",
@@ -653,7 +668,11 @@ export function classifySendFailure(
     if (status >= 500) return "transient";
     if (status >= 400) return "permanent";
   }
-  if (kind === "bridge_unavailable" || kind === "internal_error") {
+  if (
+    kind === "bridge_unavailable" ||
+    kind === "internal_error" ||
+    kind === "server_error"
+  ) {
     return "transient";
   }
   if (code.startsWith("http_5")) return "transient";
@@ -967,9 +986,9 @@ export function finishOutboxFlush(gate: OutboxFlushGate): {
 }
 
 /**
- * Entries already represented by a server-owned row with the same client_id.
- * A failed server row returned by a retryable 201 does not confirm an active
- * queued entry; it is reconciled in place while the entry keeps retrying.
+ * Entries already represented by a non-failed server-owned row with the same
+ * client_id. Failed server rows stay visible while their outbox entry remains
+ * as the chat's FIFO head until retry or delete.
  */
 export function confirmedOutboxIds(
   messages: readonly Message[],
@@ -981,7 +1000,7 @@ export function confirmedOutboxIds(
       (message) =>
         message.client_id === entry.client_id &&
         !isOptimisticId(message.id) &&
-        !(message.status === "failed" && entry.status !== "failed"),
+        message.status !== "failed",
     );
     if (found) confirmed.push(entry.client_id);
   }
