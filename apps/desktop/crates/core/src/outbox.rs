@@ -1,0 +1,406 @@
+//! Offline outbox classification and retry scheduling for the desktop client.
+//!
+//! The pure helpers here decide whether a failed send should be queued for an
+//! automatic retry, how long to wait before trying again, and how cached
+//! server errors map to network/transient/auth/locked/permanent buckets.
+
+use serde_json::Value;
+
+use crate::error::CoreError;
+use crate::models::Message;
+
+pub const RETRY_BASE_BACKOFF_MS: u64 = 2_000;
+pub const RETRY_MAX_BACKOFF_MS: u64 = 60_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendFailureKind {
+    Network,
+    Transient,
+    Auth,
+    Locked,
+    Permanent,
+}
+
+impl SendFailureKind {
+    #[must_use]
+    pub fn is_retryable(self) -> bool {
+        matches!(self, Self::Network | Self::Transient)
+    }
+
+    #[must_use]
+    pub fn is_paused(self) -> bool {
+        matches!(self, Self::Auth | Self::Locked)
+    }
+
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Network => "network_error",
+            Self::Transient => "rate_limited",
+            Self::Auth => "unauthorized",
+            Self::Locked => "locked",
+            Self::Permanent => "send_failed",
+        }
+    }
+}
+
+/// Classify a cached or wire `send_error.code` (plus optional HTTP status).
+#[must_use]
+pub fn classify_failure_code(code: Option<&str>, status: Option<u16>) -> SendFailureKind {
+    let code = code.unwrap_or("").trim().to_ascii_lowercase();
+    match code.as_str() {
+        "unauthorized" | "http_401" => return SendFailureKind::Auth,
+        "locked" | "http_423" => return SendFailureKind::Locked,
+        "network_error" | "offline" | "timeout" | "econnrefused" | "server_unreachable"
+        | "upload_aborted" => return SendFailureKind::Network,
+        "rate_limited" | "rate_limit" | "too_many_requests" | "throttled" | "http_429"
+        | "http_408" | "bridge_unavailable" | "bridge_config" | "http_502" | "http_503"
+        | "http_504" => return SendFailureKind::Transient,
+        _ => {}
+    }
+    if code.starts_with("http_5") {
+        return SendFailureKind::Transient;
+    }
+    if code.starts_with("http_4") {
+        return SendFailureKind::Permanent;
+    }
+    if let Some(status) = status {
+        if status == 401 {
+            return SendFailureKind::Auth;
+        }
+        if status == 423 {
+            return SendFailureKind::Locked;
+        }
+        if status == 408 || status == 429 {
+            return SendFailureKind::Transient;
+        }
+        if status >= 500 {
+            return SendFailureKind::Transient;
+        }
+        if status >= 400 {
+            return SendFailureKind::Permanent;
+        }
+    }
+    SendFailureKind::Permanent
+}
+
+#[must_use]
+pub fn classify_core_error(error: &CoreError) -> SendFailureKind {
+    match error {
+        CoreError::Network(_) | CoreError::Io(_) => SendFailureKind::Network,
+        CoreError::Unauthorized => SendFailureKind::Auth,
+        CoreError::Locked => SendFailureKind::Locked,
+        CoreError::BridgeUnavailable => SendFailureKind::Transient,
+        CoreError::Http { status, code, .. } => classify_failure_code(Some(code), Some(*status)),
+        _ => SendFailureKind::Permanent,
+    }
+}
+
+#[must_use]
+pub fn failure_code(error: &CoreError) -> String {
+    match error {
+        CoreError::Network(_) | CoreError::Io(_) => "network_error".to_owned(),
+        CoreError::Unauthorized => "unauthorized".to_owned(),
+        CoreError::Locked => "locked".to_owned(),
+        CoreError::BridgeUnavailable => "bridge_unavailable".to_owned(),
+        CoreError::Http { status, code, .. } => {
+            let code = code.trim().to_ascii_lowercase();
+            if code.is_empty() {
+                format!("http_{status}")
+            } else {
+                code
+            }
+        }
+        _ => "send_failed".to_owned(),
+    }
+}
+
+/// Exponential backoff: 2s, 4s, 8s … capped at 60s.
+#[must_use]
+pub fn retry_backoff(attempts: u32) -> std::time::Duration {
+    let exponent = attempts.saturating_sub(1).min(10);
+    let delay = RETRY_BASE_BACKOFF_MS
+        .saturating_mul(1u64 << exponent)
+        .min(RETRY_MAX_BACKOFF_MS);
+    std::time::Duration::from_millis(delay)
+}
+
+fn metadata_object(message: &Message) -> Option<&serde_json::Map<String, Value>> {
+    message.raw_metadata.as_ref().and_then(Value::as_object)
+}
+
+/// True when the row is an outgoing optimistic message waiting in the outbox.
+#[must_use]
+pub fn is_queued(message: &Message) -> bool {
+    if message.status != "pending" {
+        return false;
+    }
+    metadata_object(message)
+        .and_then(|metadata| metadata.get("outbox"))
+        .and_then(Value::as_object)
+        .and_then(|outbox| outbox.get("queued"))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+/// True when a failed outgoing message carries a retryable error code.
+#[must_use]
+pub fn message_auto_retryable(message: &Message) -> bool {
+    if message.direction != "outgoing" || message.deleted || message.status != "failed" {
+        return false;
+    }
+    if message
+        .client_id
+        .as_deref()
+        .is_none_or(|id| id.trim().is_empty())
+    {
+        return false;
+    }
+    let Some(metadata) = message.raw_metadata.as_ref().and_then(Value::as_object) else {
+        return false;
+    };
+    if let Some(retryable) = metadata
+        .get("outbox")
+        .and_then(Value::as_object)
+        .and_then(|outbox| outbox.get("retryable"))
+        .and_then(Value::as_bool)
+    {
+        return retryable;
+    }
+    let Some(error) = metadata.get("send_error").and_then(Value::as_object) else {
+        return false;
+    };
+    let code = error.get("code").and_then(Value::as_str);
+    if code.is_none_or(|code| code.trim().is_empty()) {
+        return false;
+    }
+    classify_failure_code(code, None).is_retryable()
+}
+
+/// Whether a cached row should be picked up by the automatic outbox worker.
+#[must_use]
+pub fn should_auto_retry(message: &Message) -> bool {
+    if message.direction != "outgoing" || message.deleted {
+        return false;
+    }
+    if message
+        .client_id
+        .as_deref()
+        .is_none_or(|id| id.trim().is_empty())
+    {
+        return false;
+    }
+    if is_queued(message) {
+        return true;
+    }
+    if message.status == "pending" {
+        // An optimistic pending row with a client_id that survived a restart
+        // or a crash was never settled; resend it idempotently.
+        return crate::sync::is_optimistic(message);
+    }
+    message_auto_retryable(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::Message;
+    use serde_json::json;
+
+    fn message() -> Message {
+        Message {
+            id: "local-1".to_owned(),
+            chat_id: "c1".to_owned(),
+            client_id: Some("client-1".to_owned()),
+            sender_id: "you".to_owned(),
+            direction: "outgoing".to_owned(),
+            kind: "text".to_owned(),
+            text: Some("hi".to_owned()),
+            mentions: Vec::new(),
+            media: None,
+            timestamp: "2026-12-27T10:00:00Z".to_owned(),
+            edited_at: None,
+            deleted: false,
+            deleted_at: None,
+            deleted_reason: None,
+            view_once: false,
+            viewed_at: None,
+            expires_at: None,
+            reply_to: None,
+            reactions: Vec::new(),
+            poll: None,
+            thread_id: None,
+            source: "local".to_owned(),
+            account_id: None,
+            status: "pending".to_owned(),
+            starred: false,
+            pinned_at: None,
+            pinned_until: None,
+            pinned_by: None,
+            raw_metadata: Some(json!({ "optimistic": true })),
+        }
+    }
+
+    #[test]
+    fn classifies_core_errors_into_retry_buckets() {
+        assert_eq!(
+            classify_core_error(&CoreError::Network("down".to_owned())),
+            SendFailureKind::Network
+        );
+        assert_eq!(
+            classify_core_error(&CoreError::Unauthorized),
+            SendFailureKind::Auth
+        );
+        assert_eq!(
+            classify_core_error(&CoreError::Locked),
+            SendFailureKind::Locked
+        );
+        assert_eq!(
+            classify_core_error(&CoreError::BridgeUnavailable),
+            SendFailureKind::Transient
+        );
+        assert_eq!(
+            classify_core_error(&CoreError::Http {
+                status: 500,
+                code: "internal_error".to_owned(),
+                message: String::new(),
+            }),
+            SendFailureKind::Transient
+        );
+        assert_eq!(
+            classify_core_error(&CoreError::Http {
+                status: 400,
+                code: "bad_request".to_owned(),
+                message: String::new(),
+            }),
+            SendFailureKind::Permanent
+        );
+        assert_eq!(
+            classify_core_error(&CoreError::Http {
+                status: 413,
+                code: "file_too_large".to_owned(),
+                message: String::new(),
+            }),
+            SendFailureKind::Permanent
+        );
+    }
+
+    #[test]
+    fn classifies_cached_error_codes() {
+        assert_eq!(
+            classify_failure_code(Some("timeout"), None),
+            SendFailureKind::Network
+        );
+        assert_eq!(
+            classify_failure_code(Some("http_503"), Some(503)),
+            SendFailureKind::Transient
+        );
+        assert_eq!(
+            classify_failure_code(Some("forbidden"), Some(403)),
+            SendFailureKind::Permanent
+        );
+        assert_eq!(
+            classify_failure_code(Some("http_429"), None),
+            SendFailureKind::Transient
+        );
+        assert_eq!(
+            classify_failure_code(Some("unauthorized"), None),
+            SendFailureKind::Auth
+        );
+        assert_eq!(
+            classify_failure_code(Some("locked"), None),
+            SendFailureKind::Locked
+        );
+    }
+
+    #[test]
+    fn failure_codes_are_stable() {
+        assert_eq!(
+            failure_code(&CoreError::Network("x".to_owned())),
+            "network_error"
+        );
+        assert_eq!(failure_code(&CoreError::Unauthorized), "unauthorized");
+        assert_eq!(
+            failure_code(&CoreError::Http {
+                status: 502,
+                code: String::new(),
+                message: String::new(),
+            }),
+            "http_502"
+        );
+    }
+
+    #[test]
+    fn backoff_grows_exponentially_and_caps() {
+        assert_eq!(retry_backoff(1).as_millis(), 2_000);
+        assert_eq!(retry_backoff(2).as_millis(), 4_000);
+        assert_eq!(retry_backoff(3).as_millis(), 8_000);
+        assert_eq!(retry_backoff(6).as_millis(), 60_000);
+        assert_eq!(retry_backoff(50).as_millis(), 60_000);
+    }
+
+    #[test]
+    fn queued_pending_rows_are_candidates() {
+        let mut queued = message();
+        queued.raw_metadata = Some(json!({
+            "optimistic": true,
+            "outbox": { "queued": true, "retryable": true, "code": "network_error" }
+        }));
+        assert!(is_queued(&queued));
+        assert!(should_auto_retry(&queued));
+
+        let mut interrupted = message();
+        interrupted.raw_metadata = Some(json!({ "optimistic": true }));
+        assert!(should_auto_retry(&interrupted));
+
+        let mut server_pending = message();
+        server_pending.id = "m1".to_owned();
+        server_pending.raw_metadata = None;
+        assert!(!should_auto_retry(&server_pending));
+    }
+
+    #[test]
+    fn failed_rows_auto_retry_only_for_retryable_errors() {
+        let mut network_failed = message();
+        network_failed.id = "m1".to_owned();
+        network_failed.status = "failed".to_owned();
+        network_failed.raw_metadata = Some(json!({
+            "send_error": { "code": "timeout", "message": "", "at": "2026-12-27T10:00:00Z" }
+        }));
+        assert!(should_auto_retry(&network_failed));
+
+        let mut permanent_failed = network_failed.clone();
+        permanent_failed.raw_metadata = Some(json!({
+            "send_error": { "code": "http_400", "message": "", "at": "2026-12-27T10:00:00Z" }
+        }));
+        assert!(!should_auto_retry(&permanent_failed));
+
+        let mut flagged = network_failed.clone();
+        flagged.raw_metadata = Some(json!({
+            "outbox": { "retryable": true, "queued": false }
+        }));
+        assert!(should_auto_retry(&flagged));
+
+        let mut disabled = network_failed.clone();
+        disabled.raw_metadata = Some(json!({
+            "outbox": { "retryable": false }
+        }));
+        assert!(!should_auto_retry(&disabled));
+    }
+
+    #[test]
+    fn incoming_deleted_and_keyless_rows_are_never_retried() {
+        let mut incoming = message();
+        incoming.direction = "incoming".to_owned();
+        assert!(!should_auto_retry(&incoming));
+
+        let mut deleted = message();
+        deleted.deleted = true;
+        deleted.status = "failed".to_owned();
+        assert!(!should_auto_retry(&deleted));
+
+        let mut keyless = message();
+        keyless.client_id = None;
+        assert!(!should_auto_retry(&keyless));
+    }
+}

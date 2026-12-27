@@ -7,6 +7,7 @@ pub mod directory;
 pub mod emoji_palette;
 pub mod error;
 pub mod models;
+pub mod outbox;
 pub mod realtime;
 pub mod sources;
 pub mod sync;

@@ -21,6 +21,7 @@ use ppipac_desktop_core::directory::{
     resolve_contact_action, DIRECTORY_DEBOUNCE_MS,
 };
 use ppipac_desktop_core::emoji_palette::CustomEmojiPalette;
+use ppipac_desktop_core::error::CoreError;
 use ppipac_desktop_core::models::{
     build_credentials_for_mode, can_create_poll_in_chat, cycle_pin_index,
     default_credential_fields, default_preferences, default_sign_in_mode, default_sources,
@@ -37,6 +38,7 @@ use ppipac_desktop_core::models::{
     SourcesResponse, StorageMode, SyncResponse, User, UserPreferences, Vault, WhatsAppStatus,
     WsEvent,
 };
+use ppipac_desktop_core::outbox;
 use ppipac_desktop_core::realtime::{RealtimeEvent, RealtimeHandle};
 use ppipac_desktop_core::sync;
 use ppipac_desktop_core::update;
@@ -448,6 +450,25 @@ pub struct Toast {
     pub at: Instant,
 }
 
+/// Structured send failure so the outbox can decide between automatic retry,
+/// pause for unlock/sign-in, and a permanent failed row.
+#[derive(Debug, Clone)]
+pub struct SendFailure {
+    pub message: String,
+    pub kind: outbox::SendFailureKind,
+    pub code: String,
+}
+
+impl SendFailure {
+    fn from_error(error: &CoreError) -> Self {
+        Self {
+            message: error.user_message(),
+            kind: outbox::classify_core_error(error),
+            code: outbox::failure_code(error),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirm {
     Lock,
@@ -569,7 +590,7 @@ pub enum Message {
     InsertMentionAll,
     SendDone {
         local_id: String,
-        result: Result<WireMessage, String>,
+        result: Result<WireMessage, SendFailure>,
     },
     RetrySend(String),
     Reply(String),
@@ -968,6 +989,14 @@ pub struct App {
     pub failed_retry_errors: HashMap<String, String>,
     /// One outgoing send/retry in flight; blocks double-send from Enter + button.
     pub send_in_flight: bool,
+    /// Cached outgoing rows waiting for automatic retry (queued or network failed).
+    pub outbox_queued_count: usize,
+    /// True while an automatic outbox retry is in flight.
+    pub outbox_retrying: bool,
+    /// Earliest time the next automatic outbox retry may run (backoff gate).
+    pub outbox_retry_at: Option<Instant>,
+    /// Per-row retry attempt counters for exponential backoff.
+    pub outbox_attempts: HashMap<String, u32>,
     /// Client ids of failed rows the user deleted, so a late failed echo is
     /// suppressed instead of resurrecting the bubble.
     pub failed_tombstones: HashSet<String>,
@@ -1150,6 +1179,10 @@ impl App {
             upload_epoch: 0,
             failed_retry_errors: HashMap::new(),
             send_in_flight: false,
+            outbox_queued_count: 0,
+            outbox_retrying: false,
+            outbox_retry_at: None,
+            outbox_attempts: HashMap::new(),
             failed_tombstones: HashSet::new(),
             mention_picker_open: false,
             participants_loading: false,
@@ -1718,15 +1751,22 @@ impl App {
                     self.reload_accounts();
                     self.reload_chats();
                     self.sync_state = SyncState::Live;
-                    if self.selected_chat.is_none() {
+                    let select_task = if self.selected_chat.is_none() {
                         if let Some(first) = self.filtered_chats().first() {
-                            return self.select_chat(first.chat.id.clone());
+                            let id = first.chat.id.clone();
+                            self.select_chat(id)
+                        } else {
+                            Task::none()
                         }
                     } else {
                         self.reload_selected_messages();
-                    }
+                        Task::none()
+                    };
                     let _ = self.store.save(&self.config);
-                    Task::none()
+                    self.outbox_retry_at = None;
+                    self.refresh_outbox_status();
+                    let retry = self.maybe_auto_retry();
+                    Task::batch([select_task, retry])
                 }
                 Err(error) => {
                     self.sync_state = SyncState::Offline;
@@ -1789,6 +1829,7 @@ impl App {
                         Task::none()
                     };
                     self.sync_state = SyncState::Live;
+                    self.refresh_outbox_status();
                     if page.has_more {
                         if let Some(api) = self.api.clone() {
                             let since = self.cursor.clone();
@@ -1803,7 +1844,8 @@ impl App {
                             return Task::batch([select_task, more]);
                         }
                     }
-                    select_task
+                    let retry = self.maybe_auto_retry();
+                    Task::batch([select_task, retry])
                 }
                 Err(error) => {
                     self.sync_state = SyncState::Offline;
@@ -2021,32 +2063,87 @@ impl App {
             }
             Message::SendDone { local_id, result } => {
                 self.send_in_flight = false;
+                let was_auto = self.outbox_retrying;
+                self.outbox_retrying = false;
                 match result {
                     Ok(message) => {
                         let failed = message.is_failed();
                         let detail = message.safe_send_error_detail();
                         let _ = sync::reconcile_optimistic(&self.cache, &local_id, &message);
                         self.failed_retry_errors.remove(&local_id);
+                        self.outbox_attempts.remove(&local_id);
+                        if !failed {
+                            self.outbox_attempts.remove(&message.id);
+                            self.outbox_retry_at = None;
+                        }
                         self.reload_selected_messages();
                         self.reload_chats();
                         self.typing_sent_at = None;
+                        let media_task = self.ensure_media();
                         if failed {
+                            if outbox::message_auto_retryable(&message) {
+                                let attempts = self.next_outbox_attempt(&message.id);
+                                self.outbox_retry_at =
+                                    Some(Instant::now() + outbox::retry_backoff(attempts));
+                            }
                             if let Some(detail) = detail {
                                 self.report_error(format!(
                                     "{detail} Retry it from the conversation."
                                 ));
                             }
                         }
-                        self.ensure_media()
+                        self.refresh_outbox_status();
+                        let follow_up = if was_auto {
+                            self.maybe_auto_retry()
+                        } else {
+                            Task::none()
+                        };
+                        Task::batch([media_task, follow_up])
                     }
                     Err(error) => {
-                        let _ = sync::mark_optimistic_failed(&self.cache, &local_id);
-                        self.reload_selected_messages();
-                        self.reload_chats();
-                        let message =
-                            format!("{error} The message is marked failed; retry from the row.");
-                        self.report_error(message);
-                        Task::none()
+                        let mut follow_up = Task::none();
+                        match error.kind {
+                            kind if kind.is_retryable() => {
+                                let _ =
+                                    sync::mark_outbox_queued(&self.cache, &local_id, &error.code);
+                                let attempts = self.next_outbox_attempt(&local_id);
+                                self.outbox_retry_at =
+                                    Some(Instant::now() + outbox::retry_backoff(attempts));
+                                self.reload_selected_messages();
+                                self.reload_chats();
+                                if !was_auto {
+                                    self.toast(
+                                        "No connection. Message queued; it will send when online.",
+                                        ToastTone::Info,
+                                    );
+                                }
+                            }
+                            kind if kind.is_paused() => {
+                                self.outbox_retry_at = None;
+                                let _ =
+                                    sync::mark_outbox_queued(&self.cache, &local_id, &error.code);
+                                self.reload_selected_messages();
+                                self.reload_chats();
+                                self.report_error(error.message);
+                            }
+                            _ => {
+                                let _ =
+                                    sync::mark_outbox_failed(&self.cache, &local_id, &error.code);
+                                self.outbox_attempts.remove(&local_id);
+                                self.failed_retry_errors.remove(&local_id);
+                                self.reload_selected_messages();
+                                self.reload_chats();
+                                self.report_error(format!(
+                                    "{} Retry it from the conversation.",
+                                    error.message
+                                ));
+                                if was_auto {
+                                    follow_up = self.maybe_auto_retry();
+                                }
+                            }
+                        }
+                        self.refresh_outbox_status();
+                        follow_up
                     }
                 }
             }
@@ -4141,7 +4238,9 @@ impl App {
                     mark_input();
                     return self.update(Message::LockNow);
                 }
-                self.typing_stop_task()
+                let typing = self.typing_stop_task();
+                let retry = self.maybe_auto_retry();
+                Task::batch([typing, retry])
             }
             Message::KeyPressed { key, modifiers } => {
                 mark_input();
@@ -4575,6 +4674,10 @@ impl App {
         self.mute_error = None;
         self.mute_notice = None;
         self.send_in_flight = false;
+        self.outbox_queued_count = 0;
+        self.outbox_retrying = false;
+        self.outbox_retry_at = None;
+        self.outbox_attempts.clear();
         self.failed_tombstones.clear();
         self.mention_picker_open = false;
         self.participants_loading = false;
@@ -4614,6 +4717,10 @@ impl App {
     fn enter_workspace(&mut self) -> Task<Message> {
         self.screen = Screen::Workspace;
         mark_input();
+        self.outbox_retrying = false;
+        self.outbox_retry_at = None;
+        self.outbox_attempts.clear();
+        self.refresh_outbox_status();
         self.details_open = false;
         self.drawer = Animation::new(0.0);
         self.workspace_view = WorkspaceView::Conversation;
@@ -5781,6 +5888,94 @@ impl App {
         self.screen == Screen::Workspace && idle_lock_due(minutes, encrypted, idle_for())
     }
 
+    /// The desktop equivalent of `navigator.onLine`: only auto-flush while
+    /// signed in, unlocked for encrypted vaults, and connected to the server.
+    fn outbox_can_auto_send(&self) -> bool {
+        let unlocked = self
+            .user
+            .as_ref()
+            .is_some_and(|user| user.storage_mode == StorageMode::Plain)
+            || self.dek.is_some();
+        self.screen == Screen::Workspace
+            && self.user.is_some()
+            && unlocked
+            && self
+                .config
+                .token
+                .as_deref()
+                .is_some_and(|token| !token.trim().is_empty())
+            && self.api.is_some()
+            && (matches!(self.sync_state, SyncState::Live)
+                || matches!(self.ws_state, WsState::Live))
+    }
+
+    fn refresh_outbox_status(&mut self) {
+        self.outbox_queued_count = self
+            .cache
+            .load_outgoing_unsettled_messages()
+            .map(|messages| {
+                messages
+                    .iter()
+                    .filter(|message| auto_retry_eligible(message))
+                    .count()
+            })
+            .unwrap_or(0);
+    }
+
+    fn next_outbox_attempt(&mut self, key: &str) -> u32 {
+        let attempts = self.outbox_attempts.entry(key.to_owned()).or_insert(0);
+        *attempts = attempts.saturating_add(1);
+        *attempts
+    }
+
+    /// Single sequential worker: pick the oldest retryable row and resend it
+    /// with its original client_id via `retry_failed`. Network failures set a
+    /// backoff gate; reconnects clear it.
+    fn maybe_auto_retry(&mut self) -> Task<Message> {
+        if self.send_in_flight || self.outbox_retrying || !self.outbox_can_auto_send() {
+            return Task::none();
+        }
+        let now = Instant::now();
+        if let Some(at) = self.outbox_retry_at {
+            if now < at {
+                return Task::none();
+            }
+            self.outbox_retry_at = None;
+        }
+        let candidates: Vec<WireMessage> = self
+            .cache
+            .load_outgoing_unsettled_messages()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|message| auto_retry_eligible(message))
+            .filter(|message| {
+                !self.failed_tombstones.contains(&message.id)
+                    && message
+                        .client_id
+                        .as_deref()
+                        .is_none_or(|id| !self.failed_tombstones.contains(id))
+            })
+            .collect();
+        let Some(candidate) = candidates.into_iter().next() else {
+            self.refresh_outbox_status();
+            return Task::none();
+        };
+        let message_id = candidate.id.clone();
+        self.failed_retry_errors.remove(&message_id);
+        let task = self.retry_failed(&message_id);
+        if self.send_in_flight {
+            self.outbox_retrying = true;
+            self.refresh_outbox_status();
+            task
+        } else {
+            // `retry_failed` rejected the candidate (e.g. missing companion).
+            // Back off instead of spinning on the same row.
+            self.failed_retry_errors.remove(&message_id);
+            self.outbox_retry_at = Some(Instant::now() + outbox::retry_backoff(1));
+            Task::none()
+        }
+    }
+
     fn mark_read_if_needed(&mut self) -> Task<Message> {
         let (Some(chat_id), Some(api)) = (self.selected_chat.clone(), self.api.clone()) else {
             return Task::none();
@@ -5955,7 +6150,7 @@ impl App {
             async move {
                 api.send_message(&chat_id, &input)
                     .await
-                    .map_err(|error| error.user_message())
+                    .map_err(|error| SendFailure::from_error(&error))
             },
             move |result| Message::SendDone { local_id, result },
         );
@@ -5993,8 +6188,11 @@ impl App {
         else {
             return self.retry_error(message_id, "That message is no longer available.");
         };
-        if !local.is_failed() || !local.is_outgoing() {
-            return self.retry_error(message_id, "Only failed outgoing messages can be retried.");
+        if !(local.is_failed() || outbox::is_queued(&local)) || !local.is_outgoing() {
+            return self.retry_error(
+                message_id,
+                "Only failed or queued outgoing messages can be retried.",
+            );
         }
         let optimistic = sync::is_optimistic(&local);
         let (mentions, mention_all) = retry_mentions(&local, &self.participants);
@@ -6164,6 +6362,7 @@ impl App {
         if let Some(metadata) = pending.raw_metadata.as_mut() {
             if let Some(object) = metadata.as_object_mut() {
                 object.remove("send_error");
+                object.remove("outbox");
             }
         }
         let _ = self.cache.upsert_message(&pending);
@@ -6175,7 +6374,7 @@ impl App {
             async move {
                 api.send_message(&chat_id, &input)
                     .await
-                    .map_err(|error| error.user_message())
+                    .map_err(|error| SendFailure::from_error(&error))
             },
             move |result| Message::SendDone { local_id, result },
         );
@@ -6211,9 +6410,10 @@ impl App {
         let Some(local) = self.cache.get_message(message_id).ok().flatten() else {
             return Task::none();
         };
-        if local.direction != "outgoing" || !local.is_failed() {
+        if local.direction != "outgoing" || !(local.is_failed() || outbox::is_queued(&local)) {
             return Task::none();
         }
+        self.outbox_attempts.remove(message_id);
         if let Some(client_id) = local.client_id.clone() {
             self.failed_tombstones.insert(client_id);
         }
@@ -6223,6 +6423,7 @@ impl App {
         let _ = self.cache.refresh_chat_last(&local.chat_id);
         self.reload_selected_messages();
         self.reload_chats();
+        self.refresh_outbox_status();
         if optimistic {
             Task::none()
         } else if let Some(api) = self.api.clone() {
@@ -6446,6 +6647,9 @@ impl App {
             RealtimeEvent::Connected => {
                 self.ws_state = WsState::Live;
                 self.sync_state = SyncState::Syncing;
+                // Reconnected: clear the backoff gate so queued sends flush as
+                // soon as the sync pass finishes.
+                self.outbox_retry_at = None;
                 let Some(api) = self.api.clone() else {
                     return Task::none();
                 };
@@ -6497,6 +6701,16 @@ impl App {
         }
         if let Err(error) = sync::apply_ws_event(&self.cache, &event) {
             self.toast(format!("Cache update failed: {error}"), ToastTone::Error);
+        }
+        if matches!(
+            &event,
+            WsEvent::MessageNew(_)
+                | WsEvent::MessageUpdated(_)
+                | WsEvent::MessageDeleted { .. }
+                | WsEvent::Receipt { .. }
+                | WsEvent::ChatDeleted { .. }
+        ) {
+            self.refresh_outbox_status();
         }
 
         match event {
@@ -7098,6 +7312,30 @@ fn is_reserved_client_id(client_id: &str) -> bool {
     trimmed.starts_with("ppipac:") || trimmed.starts_with("caption:")
 }
 
+/// Auto-retry only plain text/media rows with a reusable client id. Linked
+/// caption pairs, polls and reserved client ids stay manual-retry only.
+fn auto_retry_eligible(message: &WireMessage) -> bool {
+    if !outbox::should_auto_retry(message) {
+        return false;
+    }
+    if message.is_linked_caption() || message.is_linked_media() || message.is_poll() {
+        return false;
+    }
+    let client_id = message.client_id.as_deref().map(str::trim).unwrap_or("");
+    if client_id.is_empty() || is_reserved_client_id(client_id) {
+        return false;
+    }
+    let has_text = message
+        .text
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty());
+    let has_media = message
+        .media
+        .as_ref()
+        .is_some_and(|media| !media.id.trim().is_empty());
+    has_text || has_media
+}
+
 fn retry_mentions(local: &WireMessage, participants: &[ChatParticipant]) -> (Vec<String>, bool) {
     let mut mentions = local.pending_mentions();
     if mentions.is_empty() {
@@ -7224,6 +7462,87 @@ mod tests {
             pinned_by: None,
             raw_metadata: None,
         }
+    }
+
+    #[test]
+    fn auto_retry_eligible_filters_rows_and_keeps_reusable_client_ids() {
+        let mut pending = saved("local-1");
+        pending.direction = "outgoing".to_owned();
+        pending.status = "pending".to_owned();
+        pending.client_id = Some("client-1".to_owned());
+        pending.raw_metadata = Some(serde_json::json!({ "optimistic": true }));
+        assert!(auto_retry_eligible(&pending));
+
+        let mut failed = pending.clone();
+        failed.status = "failed".to_owned();
+        failed.raw_metadata = Some(serde_json::json!({
+            "outbox": { "queued": false, "retryable": true }
+        }));
+        assert!(auto_retry_eligible(&failed));
+
+        let mut permanent = failed.clone();
+        permanent.raw_metadata = Some(serde_json::json!({
+            "send_error": { "code": "http_400", "message": "", "at": "2026-12-27T10:00:00Z" }
+        }));
+        assert!(!auto_retry_eligible(&permanent));
+
+        let mut caption = failed.clone();
+        caption.client_id = Some("caption:1".to_owned());
+        assert!(!auto_retry_eligible(&caption));
+
+        let mut poll = failed.clone();
+        poll.kind = "poll".to_owned();
+        poll.text = None;
+        poll.poll = Some(Poll {
+            id: "p1".to_owned(),
+            question: "Q?".to_owned(),
+            options: Vec::new(),
+            multiple: false,
+            anonymous: false,
+            expires_at: None,
+            closed: false,
+            native: true,
+            votes: Vec::new(),
+            voters: Vec::new(),
+            totals: Vec::new(),
+            counts_partial: false,
+        });
+        assert!(!auto_retry_eligible(&poll));
+
+        let mut media = failed.clone();
+        media.text = None;
+        media.media = Some(MediaRef {
+            id: "media-1".to_owned(),
+            kind: "image".to_owned(),
+            mime_type: "image/png".to_owned(),
+            file_name: None,
+            size_bytes: 10,
+            width: None,
+            height: None,
+            duration_ms: None,
+            thumbnail_available: false,
+        });
+        assert!(auto_retry_eligible(&media));
+    }
+
+    #[test]
+    fn send_failure_keeps_retry_classification_and_safe_message() {
+        let network = SendFailure::from_error(&CoreError::Network("boom".to_owned()));
+        assert!(network.kind.is_retryable());
+        assert_eq!(network.code, "network_error");
+        assert!(network.message.contains("Could not reach"));
+
+        let locked = SendFailure::from_error(&CoreError::Locked);
+        assert!(locked.kind.is_paused());
+        assert_eq!(locked.code, "locked");
+
+        let permanent = SendFailure::from_error(&CoreError::Http {
+            status: 413,
+            code: "file_too_large".to_owned(),
+            message: "too big".to_owned(),
+        });
+        assert_eq!(permanent.kind, outbox::SendFailureKind::Permanent);
+        assert!(!permanent.kind.is_retryable());
     }
 
     #[test]

@@ -332,6 +332,64 @@ pub fn mark_optimistic_failed(cache: &Cache, local_id: &str) -> Result<Option<Me
     Ok(Some(message))
 }
 
+/// Queue an outgoing row for automatic retry after a network/transient
+/// failure. The row stays pending with an `outbox` marker so a reload keeps
+/// showing it as queued instead of hard failed.
+pub fn mark_outbox_queued(cache: &Cache, local_id: &str, code: &str) -> Result<Option<Message>> {
+    let Some(mut message) = cache.get_message(local_id)? else {
+        return Ok(None);
+    };
+    message.status = "pending".to_owned();
+    let mut metadata = message
+        .raw_metadata
+        .clone()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(object) = metadata.as_object_mut() {
+        object.remove("send_error");
+        object.insert(
+            "outbox".to_owned(),
+            serde_json::json!({
+                "queued": true,
+                "retryable": true,
+                "code": code,
+                "at": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            }),
+        );
+    }
+    message.raw_metadata = Some(metadata);
+    cache.upsert_message(&message)?;
+    Ok(Some(message))
+}
+
+/// Mark an outgoing row permanently failed with a structured `send_error` so
+/// the row shows a safe detail and stays available for manual retry/delete.
+pub fn mark_outbox_failed(cache: &Cache, local_id: &str, code: &str) -> Result<Option<Message>> {
+    let Some(mut message) = cache.get_message(local_id)? else {
+        return Ok(None);
+    };
+    message.status = "failed".to_owned();
+    let mut metadata = message
+        .raw_metadata
+        .clone()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(object) = metadata.as_object_mut() {
+        object.remove("outbox");
+        if !object.contains_key("send_error") {
+            object.insert(
+                "send_error".to_owned(),
+                serde_json::json!({
+                    "code": code,
+                    "message": "",
+                    "at": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+                }),
+            );
+        }
+    }
+    message.raw_metadata = Some(metadata);
+    cache.upsert_message(&message)?;
+    Ok(Some(message))
+}
+
 /// Merge a page of messages (newest-first from the API) into the cache.
 pub fn merge_page(cache: &Cache, messages: &[Message]) -> Result<usize> {
     cache.upsert_messages(messages)?;
@@ -756,5 +814,45 @@ mod tests {
         assert_eq!(stored.pending_mentions(), vec!["p1"]);
         assert!(stored.pending_mention_all());
         assert!(stored.is_failed());
+    }
+
+    #[test]
+    fn queued_and_permanent_outbox_transitions_persist_metadata() {
+        let cache = Cache::open_in_memory().expect("cache");
+        let mut local = optimistic_message_in("c1", "hi", None, false, "local", None, None);
+        local.client_id = Some("client-1".to_owned());
+        local.raw_metadata = Some(serde_json::json!({
+            "optimistic": true,
+            "pending_mentions": ["p1"]
+        }));
+        cache.upsert_message(&local).expect("local");
+
+        let queued = mark_outbox_queued(&cache, &local.id, "network_error")
+            .expect("queue")
+            .expect("row");
+        assert_eq!(queued.status, "pending");
+        assert!(crate::outbox::is_queued(&queued));
+        assert!(crate::outbox::should_auto_retry(&queued));
+        let stored = cache.get_message(&local.id).expect("get").expect("row");
+        assert_eq!(stored.pending_mentions(), vec!["p1"]);
+        assert!(stored.raw_metadata.as_ref().is_some_and(|m| m
+            .get("outbox")
+            .and_then(|o| o.get("queued"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)));
+
+        let failed = mark_outbox_failed(&cache, &local.id, "http_400")
+            .expect("fail")
+            .expect("row");
+        assert_eq!(failed.status, "failed");
+        assert!(!crate::outbox::is_queued(&failed));
+        assert!(!crate::outbox::should_auto_retry(&failed));
+        assert!(failed.raw_metadata.as_ref().is_some_and(|m| m
+            .get("send_error")
+            .and_then(|e| e.get("code"))
+            .and_then(serde_json::Value::as_str)
+            == Some("http_400")));
+        let unsettled = cache.load_outgoing_unsettled_messages().expect("list");
+        assert_eq!(unsettled.len(), 1);
     }
 }

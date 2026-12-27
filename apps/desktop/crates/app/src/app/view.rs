@@ -18,6 +18,7 @@ use ppipac_desktop_core::models::{
     MediaRef, Message as WireMessage, NotificationLevel, Poll, SourceInfo, StorageMode,
     PIN_DEFAULT_DURATION_SECONDS, PIN_DURATIONS, SIGN_IN_MODES,
 };
+use ppipac_desktop_core::outbox;
 use ppipac_desktop_core::sync;
 use ppipac_desktop_core::update;
 
@@ -1508,6 +1509,31 @@ impl App {
                 .push(space().height(Length::Fixed(4.0)))
                 .push(label(error.clone(), 10, theme::danger_color()));
         }
+        if self.outbox_queued_count > 0 || self.outbox_retrying {
+            let outbox_text = if self.outbox_retrying {
+                if self.outbox_queued_count > 0 {
+                    format!(
+                        "Retrying queued sends… ({} queued)",
+                        self.outbox_queued_count
+                    )
+                } else {
+                    "Retrying queued send…".to_owned()
+                }
+            } else {
+                format!(
+                    "{} queued {}. Sends automatically when online.",
+                    self.outbox_queued_count,
+                    if self.outbox_queued_count == 1 {
+                        "message"
+                    } else {
+                        "messages"
+                    }
+                )
+            };
+            header_column = header_column
+                .push(space().height(Length::Fixed(4.0)))
+                .push(label(outbox_text, 10, theme::moss()));
+        }
 
         let header = container(header_column)
             .width(Length::Fill)
@@ -1822,6 +1848,8 @@ impl App {
                 let failed_caption = caption.is_some_and(|caption| caption.is_failed());
                 if failed_caption && !message.is_failed() {
                     " · caption failed".to_owned()
+                } else if outbox::is_queued(message) {
+                    " · Queued".to_owned()
                 } else {
                     format!(" · {}", status_label(&message.status))
                 }
@@ -1911,6 +1939,27 @@ impl App {
         if message.is_failed() {
             failed_rows.push((message, message.safe_send_error_detail()));
         }
+        if outbox::is_queued(message) {
+            body = body.push(label("Queued · sends when online", 11, bubble_muted));
+            body = body.push(
+                row![
+                    quiet_action(
+                        "Send now",
+                        bubble_muted,
+                        outgoing,
+                        Message::RetrySend(message.id.clone()),
+                    ),
+                    quiet_action(
+                        "Delete",
+                        bubble_muted,
+                        outgoing,
+                        Message::DeleteFailed(message.id.clone()),
+                    ),
+                ]
+                .spacing(2)
+                .align_y(Alignment::Center),
+            );
+        }
         if let Some(caption) = caption {
             if caption.is_failed() {
                 failed_rows.push((caption, caption.safe_send_error_detail()));
@@ -1996,6 +2045,7 @@ impl App {
             && message.text.is_some()
             && caps.edits
             && !message.is_failed()
+            && !outbox::is_queued(message)
         {
             actions = actions.push(quiet_action(
                 "Edit",
@@ -2004,7 +2054,12 @@ impl App {
                 Message::Edit(message.id.clone()),
             ));
         }
-        if outgoing && !message.deleted && caps.deletes && !message.is_failed() {
+        if outgoing
+            && !message.deleted
+            && caps.deletes
+            && !message.is_failed()
+            && !outbox::is_queued(message)
+        {
             actions = actions.push(quiet_action(
                 "Delete",
                 bubble_muted,

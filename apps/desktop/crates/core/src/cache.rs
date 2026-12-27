@@ -505,6 +505,28 @@ impl Cache {
             .collect())
     }
 
+    /// All cached outgoing rows that are not settled yet (pending or failed).
+    /// Used by the desktop outbox worker to auto-retry queued/failed sends on
+    /// reconnect and startup.
+    pub fn load_outgoing_unsettled_messages(&self) -> Result<Vec<Message>> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT json FROM messages ORDER BY timestamp ASC, id ASC")
+            .map_err(cache_error)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(cache_error)?;
+        Ok(rows
+            .filter_map(std::result::Result::ok)
+            .filter_map(|json| serde_json::from_str::<Message>(&json).ok())
+            .filter(|message| {
+                message.direction == "outgoing"
+                    && !message.deleted
+                    && (message.status == "pending" || message.status == "failed")
+            })
+            .collect())
+    }
+
     /// All cached messages for a chat, oldest first. Used by tests and by the
     /// in-memory conversation model after hydration.
     pub fn load_all_messages(&self, chat_id: &str) -> Result<Vec<Message>> {
