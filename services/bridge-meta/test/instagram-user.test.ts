@@ -5798,6 +5798,37 @@ describe("Instagram numeric broadcast tokens", () => {
 
       expect(tokens).toHaveLength(5);
       expect(new Set(tokens).size).toBe(tokens.length);
+
+      await session.react({
+        remote_id: "t1",
+        message_remote_id: "m1",
+        emoji: "❤️",
+        remove: false,
+        client_id: "stable-action",
+      });
+      const stableReaction = expectNumericTokenFields(
+        client.reactionRequests.at(-1)?.form,
+      );
+      await session.react({
+        remote_id: "t1",
+        message_remote_id: "m1",
+        emoji: "❤️",
+        remove: true,
+        client_id: "stable-action",
+      });
+      expect(
+        expectNumericTokenFields(client.reactionRequests.at(-1)?.form),
+      ).toBe(stableReaction);
+      await session.vote({
+        remote_id: "t1",
+        message_remote_id: "poll-msg-1",
+        option_ids: ["1"],
+        option_texts: ["Pizza"],
+        client_id: "stable-action",
+      });
+      expect(
+        expectNumericTokenFields(client.reactionRequests.at(-1)?.form),
+      ).toBe(stableReaction);
     } finally {
       vi.unstubAllGlobals();
       await session.stop();
