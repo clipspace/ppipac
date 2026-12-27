@@ -14300,8 +14300,10 @@ async fn resolve_sender_avatar(
     let gate = sender_avatar_gate(sender);
     let _guard = gate.lock.lock().await;
     let sender_removed = sender_avatar_is_removed(storage, chat, sender).await?;
-    let refresh_fallback = if refresh && !sender_removed {
-        storage.cached_sender_avatar(sender)
+    let refresh_fallback = if !sender_removed {
+        storage
+            .cached_sender_avatar(sender)
+            .or_else(|| storage.sender_avatar_backoff_fallback(sender))
     } else {
         None
     };
@@ -62001,8 +62003,55 @@ mod tests {
             "backoff must suppress a tight refresh retry loop"
         );
 
-        // Once the 90s backoff expires, the next request retries and stores
-        // the fresh photo (removing the short-TTL sidecar).
+        // Once the 90s backoff expires while the bridge is still failing, the
+        // retry keeps serving the stale bytes and starts a fresh backoff
+        // instead of turning the avatar into a miss.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&base_path)
+            .expect("open base")
+            .set_modified(
+                std::time::SystemTime::now()
+                    - Duration::from_secs(crate::storage::AVATAR_TRANSIENT_MISS_TTL.as_secs() + 5),
+            )
+            .expect("expire backoff");
+        assert!(storage.cached_sender_avatar(sender).is_none());
+        let (status, _headers, bytes) = server.raw(get_request(&uri, &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, old_photo);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "expired backoff must retry the bridge once"
+        );
+        assert_eq!(
+            storage.cached_sender_avatar_with_freshness(sender),
+            Some((old_photo.clone(), SenderAvatarFreshness::Fresh)),
+            "second failed refresh must restart the backoff around stale bytes"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&ttl_path).expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string()
+        );
+        assert!(!storage.sender_avatar_known_missing(sender));
+        let (status, _headers, bytes) = tokio::time::timeout(
+            Duration::from_secs(1),
+            server.raw(get_request(&uri, &token)),
+        )
+        .await
+        .expect("fresh second backoff must answer immediately");
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, old_photo);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "second backoff must also suppress tight retries"
+        );
+
+        // After that backoff expires a successful refresh replaces the stale
+        // bytes and removes the short-TTL sidecar.
         std::fs::OpenOptions::new()
             .write(true)
             .open(&base_path)
@@ -62019,7 +62068,7 @@ mod tests {
         assert_eq!(bytes, new_photo);
         assert_eq!(
             calls.load(std::sync::atomic::Ordering::SeqCst),
-            2,
+            3,
             "expired backoff must retry the bridge once"
         );
         assert_eq!(storage.cached_sender_avatar(sender), Some(new_photo));
