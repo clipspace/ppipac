@@ -4,6 +4,8 @@ import type { LoggerLike } from "../events.js";
 import {
   BadRequestError,
   BridgeUnavailableError,
+  InvalidRequestError,
+  NotFoundError,
   UnsupportedCapabilityError,
   safeErrorMessage,
 } from "../errors.js";
@@ -13,12 +15,16 @@ import {
   pollWithTotals,
 } from "../polls.js";
 import { PAIRING_CODE_TTL_MS } from "./pairing.js";
+import { SendIdempotency } from "../send-idempotency.js";
 import type { BackfillReport } from "./media-backfill.js";
 import type {
   BridgeEventPayload,
   BridgeMessage,
   BridgePoll,
   DeleteRequest,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
   EditRequest,
   GroupDescriptionRequest,
   GroupEventData,
@@ -29,6 +35,8 @@ import type {
   MediaRef,
   MessageEventData,
   MuteRequest,
+  MuteResult,
+  PinRequest,
   PollCloseRequest,
   QrEventData,
   ReactRequest,
@@ -46,6 +54,7 @@ import type {
   WhatsAppSession,
 } from "./adapter.js";
 import { chatKindFromJid, nowRfc3339 } from "./normalize.js";
+import { planMute } from "./mute.js";
 
 /** How long the fake adapter pretends to take to pair. */
 const CONNECT_DELAY_MS = 1_000;
@@ -73,6 +82,7 @@ export { MockWhatsAppAdapter as MockAdapter };
 class MockSession implements WhatsAppSession {
   private readonly logger: LoggerLike;
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly sendIdempotency = new SendIdempotency();
   private statusValue: WhatsAppStatus = {
     state: "disconnected",
     connected: false,
@@ -156,6 +166,14 @@ class MockSession implements WhatsAppSession {
   }
 
   async send(request: SendRequest): Promise<SendResult> {
+    return this.sendIdempotency.run(
+      request.remote_id,
+      request.client_id ?? null,
+      () => this.performSend(request),
+    );
+  }
+
+  private async performSend(request: SendRequest): Promise<SendResult> {
     if (!this.running) {
       throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
     }
@@ -256,6 +274,34 @@ class MockSession implements WhatsAppSession {
     }, ECHO_DELAY_MS);
   }
 
+  async pin(request: PinRequest): Promise<void> {
+    if (!this.running) {
+      throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
+    }
+    const pinnedAt = nowRfc3339();
+    const duration =
+      request.pinned ? (request.duration_seconds ?? 86400 * 7) : undefined;
+    const expiresAt =
+      duration === undefined
+        ? null
+        : new Date(Date.parse(pinnedAt) + duration * 1000).toISOString();
+    this.later(() => {
+      if (!this.running) return;
+      this.emit({
+        type: "message_pin",
+        data: {
+          chat_remote_id: request.remote_id,
+          message_remote_id: request.message_remote_id,
+          pinned: request.pinned,
+          pinned_at: pinnedAt,
+          ...(duration === undefined ? {} : { duration_seconds: duration }),
+          expires_at: expiresAt,
+          from_me: true,
+        },
+      });
+    }, ECHO_DELAY_MS);
+  }
+
   async vote(_request: VoteRequest): Promise<void> {
     throw new UnsupportedCapabilityError(
       "WhatsApp does not allow the linked device to vote in native polls",
@@ -273,6 +319,128 @@ class MockSession implements WhatsAppSession {
       throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
     }
     return null;
+  }
+
+  async searchDirectory(
+    query: string,
+    limit: number,
+  ): Promise<DirectoryContact[]> {
+    if (!this.running) {
+      throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
+    }
+    const mockJid = `${MOCK_PHONE_NUMBER.replace(/\D/g, "")}@s.whatsapp.net`;
+    const contacts: DirectoryContact[] = [
+      {
+        remote_id: mockJid,
+        user_id: mockJid,
+        title: "Mock contact",
+        username: "mock",
+        phone: MOCK_PHONE_NUMBER,
+        existing_chat: true,
+      },
+    ];
+    const needle = query.trim().toLowerCase();
+    if (needle === "") return contacts.slice(0, limit);
+    const bare = needle.startsWith("@") ? needle.slice(1) : needle;
+    if (bare === "") return [];
+    const digits = needle.replace(/\D/g, "");
+    return contacts
+      .filter(
+        (contact) =>
+          contact.title.toLowerCase().includes(needle) ||
+          (contact.username ?? "").toLowerCase().includes(bare) ||
+          contact.remote_id.toLowerCase().includes(needle) ||
+          (digits.length >= 2 &&
+            (contact.phone ?? "").replace(/\D/g, "").includes(digits)),
+      )
+      .slice(0, limit);
+  }
+
+  async resolveDirectChat(
+    request: DirectChatRequest,
+  ): Promise<DirectChatResult> {
+    if (!this.running) {
+      throw new BridgeUnavailableError("WhatsApp session is not connected", 503);
+    }
+    const remoteId =
+      request.remote_id?.trim() ?? request.user_id?.trim() ?? "";
+    const phone = request.phone?.trim() ?? "";
+    const username = request.username?.trim() ?? "";
+    if (remoteId !== "") {
+      const id = mockParseDirectId(remoteId);
+      if (id === null) {
+        throw new InvalidRequestError(
+          "remote_id/user_id must be a direct WhatsApp id or phone number",
+        );
+      }
+      const contacts = await this.searchDirectory(id, 50);
+      const known = contacts.find((contact) => contact.remote_id === id);
+      const phoneDigits = id.endsWith("@s.whatsapp.net")
+        ? id.split("@")[0] ?? ""
+        : "";
+      return {
+        chat: {
+          remote_id: id,
+          title:
+            request.title?.trim() ||
+            known?.title ||
+            (phoneDigits === "" ? id : `+${phoneDigits}`),
+          ...(known?.username === undefined
+            ? {}
+            : { username: known.username }),
+          ...(phoneDigits === "" ? {} : { phone: `+${phoneDigits}` }),
+        },
+        created: !(known?.existing_chat ?? false),
+      };
+    }
+    if (phone !== "") {
+      if (!/^[+\d\s().-]+$/.test(phone)) {
+        throw new InvalidRequestError(
+          "phone must contain only phone-number characters",
+        );
+      }
+      const digits = phone.replace(/\D/g, "");
+      if (digits.length < 7 || digits.length > 15) {
+        throw new InvalidRequestError(
+          "phone must be a full international number, 7-15 digits",
+        );
+      }
+      return {
+        chat: {
+          remote_id: `${digits}@s.whatsapp.net`,
+          title: request.title?.trim() || `+${digits}`,
+          phone: `+${digits}`,
+        },
+        created: true,
+      };
+    }
+    if (username !== "") {
+      const target = username.replace(/^@/, "").trim().toLowerCase();
+      if (target === "") {
+        throw new InvalidRequestError("username must not be empty");
+      }
+      const matches = await this.searchDirectory(target, 20);
+      const found = matches.find(
+        (contact) =>
+          contact.username !== undefined &&
+          contact.username.toLowerCase() === target,
+      );
+      if (found === undefined) {
+        throw new NotFoundError("WhatsApp username not found in contacts");
+      }
+      return {
+        chat: {
+          remote_id: found.remote_id,
+          title: found.title,
+          ...(found.username === undefined ? {} : { username: found.username }),
+          ...(found.phone === undefined ? {} : { phone: found.phone }),
+        },
+        created: !(found.existing_chat ?? false),
+      };
+    }
+    throw new InvalidRequestError(
+      "one of remote_id, user_id, username, or phone is required",
+    );
   }
 
   async backfillMedia(
@@ -310,8 +478,14 @@ class MockSession implements WhatsAppSession {
     // Presence is not simulated.
   }
 
-  async mute(_request: MuteRequest): Promise<void> {
-    // The fake adapter has no app-state store to write a mute into.
+  async mute(request: MuteRequest): Promise<MuteResult> {
+    // The fake adapter has no app-state store to write a mute into, but it
+    // reports the same propagation result as the real adapter.
+    const plan = planMute(request);
+    if (!plan.applied) {
+      return { applied: false, reason: plan.reason };
+    }
+    return { applied: true, platform_mode: plan.platform_mode };
   }
 
   /** In-memory group metadata so the admin routes are exercisable. */
@@ -475,12 +649,43 @@ class MockSession implements WhatsAppSession {
   }
 }
 
+function mockParseDirectId(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  if (trimmed.includes("@")) {
+    const at = trimmed.indexOf("@");
+    const userRaw = trimmed.slice(0, at).split(":")[0] ?? "";
+    const user = userRaw.startsWith("+") ? userRaw.slice(1) : userRaw;
+    let domain = trimmed.slice(at + 1).toLowerCase();
+    if (domain === "c.us") domain = "s.whatsapp.net";
+    if (
+      !["s.whatsapp.net", "lid", "hosted.lid", "hosted"].includes(domain) ||
+      !/^\d+$/.test(user) ||
+      user.length > 32
+    ) {
+      return null;
+    }
+    return `${user}@${domain}`;
+  }
+  if (!/^[+\d\s().-]+$/.test(trimmed)) return null;
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length < 7 || digits.length > 15) return null;
+  return `${digits}@s.whatsapp.net`;
+}
+
+function echoClientId(request: SendRequest): string | undefined {
+  return typeof request.client_id === "string" && request.client_id.trim() !== ""
+    ? request.client_id.trim()
+    : undefined;
+}
+
 function buildEcho(
   request: SendRequest,
   remoteMessageId: string,
   timestamp: string,
 ): MessageEventData {
   const media = request.media === null ? undefined : mockMediaRef(request);
+  const clientId = echoClientId(request);
   const message: BridgeMessage = {
     remote_id: remoteMessageId,
     sender_remote_id: request.remote_id,
@@ -488,13 +693,14 @@ function buildEcho(
     timestamp,
     direction: "incoming",
     kind: request.media?.kind ?? "text",
-    view_once: request.view_once || (request.media?.view_once ?? false),
+    view_once: request.view_once,
     ...(request.text !== null ? { text: request.text } : {}),
     ...(media !== undefined ? { media } : {}),
     ...(request.reply_to_remote_id !== null
       ? { reply_to_remote_id: request.reply_to_remote_id }
       : {}),
     status: "delivered",
+    ...(clientId !== undefined ? { client_id: clientId } : {}),
   };
 
   return {
@@ -504,7 +710,10 @@ function buildEcho(
       kind: chatKindFromJid(request.remote_id),
     },
     message,
-    raw_metadata: { source: "mock" },
+    raw_metadata: {
+      source: "mock",
+      ...(clientId !== undefined ? { client_id: clientId } : {}),
+    },
   };
 }
 
@@ -514,6 +723,7 @@ function buildPollEcho(
   remoteMessageId: string,
   timestamp: string,
 ): MessageEventData {
+  const clientId = echoClientId(request);
   const message: BridgeMessage = {
     remote_id: remoteMessageId,
     sender_remote_id: request.remote_id,
@@ -525,6 +735,7 @@ function buildPollEcho(
     poll,
     view_once: false,
     status: "delivered",
+    ...(clientId !== undefined ? { client_id: clientId } : {}),
   };
 
   return {
@@ -534,7 +745,11 @@ function buildPollEcho(
       kind: chatKindFromJid(request.remote_id),
     },
     message,
-    raw_metadata: { source: "mock", poll: true },
+    raw_metadata: {
+      source: "mock",
+      poll: true,
+      ...(clientId !== undefined ? { client_id: clientId } : {}),
+    },
   };
 }
 
@@ -555,7 +770,7 @@ function mockMediaRef(request: SendRequest): MediaRef {
     thumbnail_available: false,
     // Required by the server's MediaRef deserializer (serde has no implicit
     // default for bools); the mock must match the upload response shape.
-    view_once: media.view_once,
+    view_once: request.view_once,
     ephemeral: false,
     ...(media.kind === "audio"
       ? {

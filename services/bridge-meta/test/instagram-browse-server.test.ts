@@ -45,6 +45,9 @@ class FakeInstagram {
 
   readonly request = {
     send: vi.fn(async (options: { url?: string; form?: Record<string, unknown> }) => {
+      if (options.url === "/api/v1/direct_v2/inbox/") {
+        return { statusCode: 200, body: { status: "ok" } };
+      }
       this.requestCalls.push(options);
       const result = await this.handler(options);
       if (result instanceof Error) throw result;
@@ -297,6 +300,7 @@ describe("bridge-meta Instagram browsing HTTP routes", () => {
 
     // Restart so the previous request's honest session error does not mask
     // the endpoint-unavailable mapping below.
+    fake.handler = () => ({ feed_items: [], more_available: false });
     const restarted = await app.inject({
       method: "POST",
       url: `/accounts/${INSTAGRAM_ACCOUNT_ID}/start`,
@@ -330,6 +334,66 @@ describe("bridge-meta Instagram browsing HTTP routes", () => {
     expect(unavailable.json().error).toMatchObject({
       code: "bridge_unavailable",
       message: "Instagram feed is unavailable right now.",
+    });
+  });
+
+  it("passes carousel post media fields through the media route", async () => {
+    fake.media.info.mockResolvedValueOnce({
+      items: [
+        {
+          id: "8101_42",
+          media_type: 8,
+          taken_at: 1_700_010_000,
+          caption: { text: "carousel" },
+          user: { pk: 42, username: "alice", full_name: "Alice" },
+          carousel_media: [
+            {
+              id: "8101_1",
+              media_type: 1,
+              image_versions2: {
+                candidates: [
+                  { url: "https://cdn.example/a.jpg", width: 1080, height: 1080 },
+                ],
+              },
+            },
+            {
+              id: "8101_2",
+              media_type: 2,
+              video_duration: 4,
+              video_versions: [
+                { url: "https://cdn.example/b.mp4", width: 720, height: 1280 },
+              ],
+              image_versions2: {
+                candidates: [
+                  { url: "https://cdn.example/b.jpg", width: 720, height: 1280 },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: `/accounts/${INSTAGRAM_ACCOUNT_ID}/instagram/media?shortcode=Ceyjk2WuKsZ`,
+      headers: { "x-bridge-token": TOKEN },
+    });
+    expect(response.statusCode).toBe(200);
+    const item = response.json().items[0];
+    expect(item).toMatchObject({
+      id: "8101_42",
+      kind: "post",
+      shortcode: "Ceyjk2WuKsZ",
+      media_id: "8101_42",
+      video_url: "https://cdn.example/b.mp4",
+    });
+    expect(item.media).toHaveLength(2);
+    expect(item.media[1]).toMatchObject({
+      type: "video",
+      url: "https://cdn.example/b.mp4",
+      width: 720,
+      height: 1280,
+      duration_ms: 4_000,
     });
   });
 });

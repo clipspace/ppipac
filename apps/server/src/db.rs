@@ -27,6 +27,10 @@ use crate::models::{
 /// Fallback public URL used by `connect_path` (tests and local tooling).
 const DEFAULT_PUBLIC_URL: &str = "http://127.0.0.1:8080";
 
+/// A rotated SMS device token keeps authenticating this long so a late ack for
+/// a command the old phone already sent is not lost. Matches the command TTL.
+const SMS_DEVICE_ROTATION_GRACE_MS: i64 = 10 * 60 * 1000;
+
 /// Handle to the server database.
 #[derive(Clone)]
 pub struct Database {
@@ -126,6 +130,11 @@ impl Database {
             sqlx::query(statement).execute(&self.pool).await?;
         }
         self.ensure_user_role_column().await?;
+        self.ensure_bridge_account_error_code_column().await?;
+        self.ensure_bridge_account_credentials_version_column()
+            .await?;
+        self.ensure_bridge_account_user_disconnected_column()
+            .await?;
         self.ensure_bridge_event_scope().await?;
         self.ensure_owner().await?;
         self.initialize_instance(public_url, max_users).await?;
@@ -148,6 +157,73 @@ impl Database {
             sqlx::query("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
                 .execute(&self.pool)
                 .await?;
+        }
+        Ok(())
+    }
+
+    /// Existing account rows predate the `last_error_code` column; add it in
+    /// place so resume can tell permanent logout from transient failures.
+    async fn ensure_bridge_account_error_code_column(&self) -> Result<(), sqlx::Error> {
+        let columns = sqlx::query("PRAGMA table_info(bridge_accounts)")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut has_code = false;
+        for column in columns {
+            let name: String = column.try_get("name")?;
+            if name == "last_error_code" {
+                has_code = true;
+            }
+        }
+        if !has_code {
+            sqlx::query("ALTER TABLE bridge_accounts ADD COLUMN last_error_code TEXT")
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Existing account rows also predate the credentials generation mirror.
+    async fn ensure_bridge_account_credentials_version_column(&self) -> Result<(), sqlx::Error> {
+        let columns = sqlx::query("PRAGMA table_info(bridge_accounts)")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut has_version = false;
+        for column in columns {
+            let name: String = column.try_get("name")?;
+            if name == "credentials_version" {
+                has_version = true;
+            }
+        }
+        if !has_version {
+            sqlx::query(
+                "ALTER TABLE bridge_accounts ADD COLUMN credentials_version INTEGER NOT NULL DEFAULT 0",
+            )
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Existing account rows predate the explicit user-disconnect marker:
+    /// add it with a false default so historical `disconnected` rows (for
+    /// example a bridge restart/shutdown) resume on the next unlock.
+    async fn ensure_bridge_account_user_disconnected_column(&self) -> Result<(), sqlx::Error> {
+        let columns = sqlx::query("PRAGMA table_info(bridge_accounts)")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut has_flag = false;
+        for column in columns {
+            let name: String = column.try_get("name")?;
+            if name == "user_disconnected" {
+                has_flag = true;
+            }
+        }
+        if !has_flag {
+            sqlx::query(
+                "ALTER TABLE bridge_accounts ADD COLUMN user_disconnected INTEGER NOT NULL DEFAULT 0",
+            )
+            .execute(&self.pool)
+            .await?;
         }
         Ok(())
     }
@@ -437,6 +513,129 @@ impl Database {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Register (or rotate) an SMS gateway device token. The account has one
+    /// active phone lease: every older token of this user stops working in the
+    /// same transaction.
+    ///
+    /// Rotation keeps the old token valid for a short grace window instead of
+    /// revoking it at once. A command claimed by the old phone may already be
+    /// in the radio; its late sent/delivered ack must still authenticate or the
+    /// outcome is lost (and the message looks unsent). Explicit revoke
+    /// (unlink/logout) stays immediate.
+    pub async fn register_sms_device_token(
+        &self,
+        user_id: Uuid,
+        device_id: &str,
+        token_hash: &[u8; 32],
+        label: Option<&str>,
+    ) -> Result<(), AppError> {
+        let user = user_id.to_string();
+        let now = now_ms();
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE sms_devices SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+        )
+        .bind(now + SMS_DEVICE_ROTATION_GRACE_MS)
+        .bind(&user)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO sms_devices \
+             (token_hash, user_id, device_id, label, created_at, last_seen_at, revoked_at) \
+             VALUES (?, ?, ?, ?, ?, NULL, NULL)",
+        )
+        .bind(token_hash.as_slice())
+        .bind(&user)
+        .bind(device_id)
+        .bind(label)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Look up an SMS gateway token without opening the encrypted vault. A
+    /// missing row and a revoked row both authenticate as `None`; the caller
+    /// returns 401 either way. `revoked_at` in the future is the rotation
+    /// grace window and still authenticates until it passes.
+    pub async fn find_sms_device_auth(
+        &self,
+        token_hash: &[u8; 32],
+    ) -> Result<Option<(Uuid, String)>, AppError> {
+        let row = sqlx::query(
+            "SELECT user_id, device_id, revoked_at FROM sms_devices WHERE token_hash = ?",
+        )
+        .bind(token_hash.as_slice())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let revoked_at: Option<i64> = row.try_get("revoked_at")?;
+        if revoked_at.is_some_and(|at| at <= now_ms()) {
+            return Ok(None);
+        }
+        let user_id: String = row.try_get("user_id")?;
+        let user_id = Uuid::parse_str(&user_id)
+            .map_err(|error| AppError::internal(format_args!("invalid user id: {error}")))?;
+        let device_id: String = row.try_get("device_id")?;
+        Ok(Some((user_id, device_id)))
+    }
+
+    pub async fn touch_sms_device_token(
+        &self,
+        token_hash: &[u8; 32],
+        at_ms: i64,
+    ) -> Result<(), AppError> {
+        sqlx::query("UPDATE sms_devices SET last_seen_at = ? WHERE token_hash = ?")
+            .bind(at_ms)
+            .bind(token_hash.as_slice())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Newest heartbeat for an active device, used by `/sms/status` to include
+    /// heartbeats that happened while the encrypted vault was locked.
+    pub async fn sms_device_last_seen(
+        &self,
+        user_id: Uuid,
+        device_id: &str,
+    ) -> Result<Option<i64>, AppError> {
+        let row: Option<Option<i64>> = sqlx::query_scalar(
+            "SELECT last_seen_at FROM sms_devices \
+             WHERE user_id = ? AND device_id = ? AND revoked_at IS NULL \
+             ORDER BY COALESCE(last_seen_at, created_at) DESC LIMIT 1",
+        )
+        .bind(user_id.to_string())
+        .bind(device_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.flatten())
+    }
+
+    pub async fn revoke_sms_device_tokens(
+        &self,
+        user_id: Uuid,
+        device_id: &str,
+    ) -> Result<u64, AppError> {
+        // Overwrite a future rotation-grace timestamp too: an explicit revoke
+        // must win over the grace window.
+        let result = sqlx::query(
+            "UPDATE sms_devices SET revoked_at = ? \
+             WHERE user_id = ? AND device_id = ? \
+               AND (revoked_at IS NULL OR revoked_at > ?)",
+        )
+        .bind(now_ms())
+        .bind(user_id.to_string())
+        .bind(device_id)
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
     }
 
     /// Upsert a validated batch in one transaction, so a partial write can
@@ -805,10 +1004,31 @@ impl Database {
             remote_account_id: remote_account_id.map(str::to_owned),
             status,
             last_error: last_error.map(str::to_owned),
+            last_error_code: None,
+            credentials_version: 0,
+            user_disconnected: false,
             capabilities,
             created_at: from_ms(now),
             updated_at: from_ms(now),
         })
+    }
+
+    /// Mirror the stored credentials generation on the account row so API
+    /// clients and the bridge start flow agree on the same monotonic version.
+    pub async fn set_bridge_account_credentials_version(
+        &self,
+        id: Uuid,
+        version: u64,
+    ) -> Result<(), AppError> {
+        let result = sqlx::query("UPDATE bridge_accounts SET credentials_version = ? WHERE id = ?")
+            .bind(i64::try_from(version).unwrap_or(i64::MAX))
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::account_not_found("account not found"));
+        }
+        Ok(())
     }
 
     pub async fn list_bridge_accounts(
@@ -817,7 +1037,8 @@ impl Database {
     ) -> Result<Vec<BridgeAccount>, AppError> {
         let rows = sqlx::query(
             "SELECT id, source, display_name, remote_account_id, status, capabilities, \
-             last_error, created_at, updated_at \
+             last_error, last_error_code, credentials_version, user_disconnected, \
+             created_at, updated_at \
              FROM bridge_accounts WHERE user_id = ? ORDER BY created_at ASC, id ASC",
         )
         .bind(user_id.to_string())
@@ -833,7 +1054,8 @@ impl Database {
     ) -> Result<Option<BridgeAccount>, AppError> {
         let row = sqlx::query(
             "SELECT id, source, display_name, remote_account_id, status, capabilities, \
-             last_error, created_at, updated_at \
+             last_error, last_error_code, credentials_version, user_disconnected, \
+             created_at, updated_at \
              FROM bridge_accounts WHERE user_id = ? AND id = ?",
         )
         .bind(user_id.to_string())
@@ -843,6 +1065,28 @@ impl Database {
         row.as_ref().map(bridge_account_from_row).transpose()
     }
 
+    /// Raw stored capability JSON for an account, before default fields are
+    /// filled. Startup reconciliation uses it to merge defaults into keys an
+    /// older row never had without overwriting explicit values.
+    pub async fn bridge_account_capabilities_raw(
+        &self,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<serde_json::Value>, AppError> {
+        let raw: Option<String> = sqlx::query_scalar(
+            "SELECT capabilities FROM bridge_accounts WHERE user_id = ? AND id = ?",
+        )
+        .bind(user_id.to_string())
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        raw.map(|value| {
+            serde_json::from_str(&value)
+                .map_err(|error| AppError::internal(format_args!("invalid capabilities: {error}")))
+        })
+        .transpose()
+    }
+
     /// Look up an account and its owner for internal, account-scoped requests.
     pub async fn find_bridge_account(
         &self,
@@ -850,7 +1094,8 @@ impl Database {
     ) -> Result<Option<(Uuid, BridgeAccount)>, AppError> {
         let row = sqlx::query(
             "SELECT user_id, id, source, display_name, remote_account_id, status, capabilities, \
-             last_error, created_at, updated_at \
+             last_error, last_error_code, credentials_version, user_disconnected, \
+             created_at, updated_at \
              FROM bridge_accounts WHERE id = ?",
         )
         .bind(id.to_string())
@@ -882,6 +1127,10 @@ impl Database {
             .unwrap_or(existing.remote_account_id);
         let status = update.status.unwrap_or(existing.status);
         let last_error = update.last_error.unwrap_or(existing.last_error);
+        let last_error_code = update.last_error_code.unwrap_or(existing.last_error_code);
+        let user_disconnected = update
+            .user_disconnected
+            .unwrap_or(existing.user_disconnected);
         let capabilities = update.capabilities.unwrap_or(existing.capabilities);
         let capabilities_json = serde_json::to_string(&capabilities)
             .map_err(|error| AppError::internal(format_args!("invalid capabilities: {error}")))?;
@@ -889,13 +1138,16 @@ impl Database {
 
         let result = sqlx::query(
             "UPDATE bridge_accounts SET display_name = ?, remote_account_id = ?, status = ?, \
-             capabilities = ?, last_error = ?, updated_at = ? WHERE user_id = ? AND id = ?",
+             capabilities = ?, last_error = ?, last_error_code = ?, user_disconnected = ?, \
+             updated_at = ? WHERE user_id = ? AND id = ?",
         )
         .bind(&display_name)
         .bind(remote_account_id.as_deref())
         .bind(status.as_str())
         .bind(&capabilities_json)
         .bind(last_error.as_deref())
+        .bind(last_error_code.as_deref())
+        .bind(i64::from(user_disconnected))
         .bind(now)
         .bind(user_id.to_string())
         .bind(id.to_string())
@@ -912,6 +1164,9 @@ impl Database {
             remote_account_id,
             status,
             last_error,
+            last_error_code,
+            credentials_version: existing.credentials_version,
+            user_disconnected,
             capabilities,
             created_at: existing.created_at,
             updated_at: from_ms(now),
@@ -1601,6 +1856,387 @@ impl Database {
         .await?;
         u32::try_from(count).map_err(|_| AppError::internal("scheduled count overflows u32"))
     }
+
+    /* --------------------------------------------------------------------- */
+    /* Google Drive vault backups                                            */
+    /* --------------------------------------------------------------------- */
+
+    pub async fn upsert_drive_account(
+        &self,
+        user_id: Uuid,
+        google_email: Option<&str>,
+        refresh_token_enc: &[u8],
+        folder_id: Option<&str>,
+        now: i64,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "INSERT INTO drive_accounts \
+                (user_id, google_email, refresh_token_enc, folder_id, connected_at, dirty_since) \
+             VALUES (?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(user_id) DO UPDATE SET \
+                google_email = excluded.google_email, \
+                refresh_token_enc = excluded.refresh_token_enc, \
+                folder_id = COALESCE(excluded.folder_id, drive_accounts.folder_id), \
+                connected_at = excluded.connected_at, \
+                last_error_code = NULL, \
+                dirty_since = COALESCE(drive_accounts.dirty_since, excluded.dirty_since)",
+        )
+        .bind(user_id.to_string())
+        .bind(google_email)
+        .bind(refresh_token_enc)
+        .bind(folder_id)
+        .bind(now)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_drive_account(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Option<DriveAccountRow>, AppError> {
+        let row = sqlx::query(
+            "SELECT user_id, google_email, refresh_token_enc, folder_id, connected_at, \
+                last_backup_at, last_attempt_at, last_error_code, dirty_since, \
+                auto_enabled, include_media, retention_keep \
+             FROM drive_accounts WHERE user_id = ?",
+        )
+        .bind(user_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(drive_account_from_row).transpose()
+    }
+
+    pub async fn list_drive_accounts(&self) -> Result<Vec<DriveAccountRow>, AppError> {
+        let rows = sqlx::query(
+            "SELECT user_id, google_email, refresh_token_enc, folder_id, connected_at, \
+                last_backup_at, last_attempt_at, last_error_code, dirty_since, \
+                auto_enabled, include_media, retention_keep \
+             FROM drive_accounts ORDER BY connected_at ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(drive_account_from_row).collect()
+    }
+
+    pub async fn update_drive_folder(
+        &self,
+        user_id: Uuid,
+        folder_id: Option<&str>,
+    ) -> Result<(), AppError> {
+        sqlx::query("UPDATE drive_accounts SET folder_id = ? WHERE user_id = ?")
+            .bind(folder_id)
+            .bind(user_id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn mark_drive_dirty(&self, user_id: Uuid, now: i64) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE drive_accounts SET dirty_since = COALESCE(dirty_since, ?) WHERE user_id = ?",
+        )
+        .bind(now)
+        .bind(user_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn record_drive_attempt_error(
+        &self,
+        user_id: Uuid,
+        now: i64,
+        error_code: &str,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE drive_accounts SET last_attempt_at = ?, last_error_code = ? WHERE user_id = ?",
+        )
+        .bind(now)
+        .bind(error_code)
+        .bind(user_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The refresh token failed permanently (`invalid_grant`). Keep the row
+    /// settings/dirty marker but empty the token so the UI asks to reconnect.
+    pub async fn clear_drive_token_invalid(&self, user_id: Uuid, now: i64) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE drive_accounts SET refresh_token_enc = X'', last_attempt_at = ?, \
+                last_error_code = 'reconnect_required' WHERE user_id = ?",
+        )
+        .bind(now)
+        .bind(user_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn record_drive_backup_success(
+        &self,
+        user_id: Uuid,
+        drive_file_id: &str,
+        name: &str,
+        size: i64,
+        sha256: &str,
+        now: i64,
+    ) -> Result<(), AppError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE drive_accounts SET last_backup_at = ?, last_attempt_at = ?, \
+                last_error_code = NULL, dirty_since = NULL WHERE user_id = ?",
+        )
+        .bind(now)
+        .bind(now)
+        .bind(user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO drive_backups \
+                (id, user_id, drive_file_id, name, size, sha256, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(user_id.to_string())
+        .bind(drive_file_id)
+        .bind(name)
+        .bind(size)
+        .bind(sha256)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn delete_drive_backup_record(
+        &self,
+        user_id: Uuid,
+        drive_file_id: &str,
+    ) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM drive_backups WHERE user_id = ? AND drive_file_id = ?")
+            .bind(user_id.to_string())
+            .bind(drive_file_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_drive_backup_records(
+        &self,
+        user_id: Uuid,
+    ) -> Result<Vec<DriveBackupRow>, AppError> {
+        let rows = sqlx::query(
+            "SELECT id, user_id, drive_file_id, name, size, sha256, created_at \
+             FROM drive_backups WHERE user_id = ? ORDER BY created_at DESC, rowid DESC",
+        )
+        .bind(user_id.to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(drive_backup_from_row).collect()
+    }
+
+    pub async fn drive_backup_summary(
+        &self,
+        user_id: Uuid,
+    ) -> Result<(u32, Option<i64>), AppError> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM drive_backups WHERE user_id = ?")
+            .bind(user_id.to_string())
+            .fetch_one(&self.pool)
+            .await?;
+        let last_size: Option<i64> = sqlx::query_scalar(
+            "SELECT size FROM drive_backups WHERE user_id = ? \
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        )
+        .bind(user_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        let count =
+            u32::try_from(count).map_err(|_| AppError::internal("backup count overflow"))?;
+        Ok((count, last_size))
+    }
+
+    pub async fn set_drive_settings(
+        &self,
+        user_id: Uuid,
+        auto_enabled: Option<bool>,
+        include_media: Option<bool>,
+        retention_keep: Option<i64>,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE drive_accounts SET \
+                auto_enabled = COALESCE(?, auto_enabled), \
+                include_media = COALESCE(?, include_media), \
+                retention_keep = COALESCE(?, retention_keep) \
+             WHERE user_id = ?",
+        )
+        .bind(auto_enabled.map(i64::from))
+        .bind(include_media.map(i64::from))
+        .bind(retention_keep)
+        .bind(user_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn delete_drive_account(&self, user_id: Uuid) -> Result<(), AppError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM drive_backups WHERE user_id = ?")
+            .bind(user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM drive_accounts WHERE user_id = ?")
+            .bind(user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM drive_oauth_states WHERE user_id = ?")
+            .bind(user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn create_drive_oauth_state(
+        &self,
+        state_hash: &[u8],
+        user_id: Uuid,
+        return_to: &str,
+        expires_at: i64,
+        now: i64,
+    ) -> Result<(), AppError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM drive_oauth_states WHERE expires_at <= ?")
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT OR REPLACE INTO drive_oauth_states (state_hash, user_id, return_to, expires_at) \
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(state_hash)
+        .bind(user_id.to_string())
+        .bind(return_to)
+        .bind(expires_at)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Atomically consume a one-time OAuth state. Expired or unknown states
+    /// return `None`; a replay of the same state also returns `None`.
+    pub async fn consume_drive_oauth_state(
+        &self,
+        state_hash: &[u8],
+        now: i64,
+    ) -> Result<Option<DriveOAuthStateRow>, AppError> {
+        let row = sqlx::query(
+            "DELETE FROM drive_oauth_states WHERE state_hash = ? \
+             RETURNING user_id, return_to, expires_at",
+        )
+        .bind(state_hash)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let user_id: String = row.try_get("user_id")?;
+        let return_to: String = row.try_get("return_to")?;
+        let expires_at: i64 = row.try_get("expires_at")?;
+        if expires_at <= now {
+            return Ok(None);
+        }
+        let user_id = Uuid::parse_str(&user_id)
+            .map_err(|_| AppError::internal("invalid user id in oauth state"))?;
+        Ok(Some(DriveOAuthStateRow { user_id, return_to }))
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Google Drive backup rows                                                  */
+/* ------------------------------------------------------------------------- */
+
+/// Stored Drive backup link/settings row. `refresh_token_enc` is empty after
+/// `invalid_grant` forced a reconnect.
+#[derive(Debug, Clone)]
+pub struct DriveAccountRow {
+    pub user_id: Uuid,
+    pub google_email: Option<String>,
+    pub refresh_token_enc: Vec<u8>,
+    pub folder_id: Option<String>,
+    pub connected_at: i64,
+    pub last_backup_at: Option<i64>,
+    pub last_attempt_at: Option<i64>,
+    pub last_error_code: Option<String>,
+    pub dirty_since: Option<i64>,
+    pub auto_enabled: bool,
+    pub include_media: bool,
+    pub retention_keep: i64,
+}
+
+impl DriveAccountRow {
+    #[must_use]
+    pub fn token_present(&self) -> bool {
+        !self.refresh_token_enc.is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DriveBackupRow {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub drive_file_id: String,
+    pub name: String,
+    pub size: i64,
+    pub sha256: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct DriveOAuthStateRow {
+    pub user_id: Uuid,
+    pub return_to: String,
+}
+
+fn drive_account_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<DriveAccountRow, AppError> {
+    let user_id: String = row.try_get("user_id")?;
+    let user_id = Uuid::parse_str(&user_id)
+        .map_err(|_| AppError::internal("invalid user id in drive_accounts"))?;
+    Ok(DriveAccountRow {
+        user_id,
+        google_email: row.try_get("google_email")?,
+        refresh_token_enc: row.try_get("refresh_token_enc")?,
+        folder_id: row.try_get("folder_id")?,
+        connected_at: row.try_get("connected_at")?,
+        last_backup_at: row.try_get("last_backup_at")?,
+        last_attempt_at: row.try_get("last_attempt_at")?,
+        last_error_code: row.try_get("last_error_code")?,
+        dirty_since: row.try_get("dirty_since")?,
+        auto_enabled: row.try_get::<i64, _>("auto_enabled")? != 0,
+        include_media: row.try_get::<i64, _>("include_media")? != 0,
+        retention_keep: row.try_get("retention_keep")?,
+    })
+}
+
+fn drive_backup_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<DriveBackupRow, AppError> {
+    let id: String = row.try_get("id")?;
+    let id = Uuid::parse_str(&id).map_err(|_| AppError::internal("invalid backup id"))?;
+    let user_id: String = row.try_get("user_id")?;
+    let user_id = Uuid::parse_str(&user_id)
+        .map_err(|_| AppError::internal("invalid user id in drive_backups"))?;
+    Ok(DriveBackupRow {
+        id,
+        user_id,
+        drive_file_id: row.try_get("drive_file_id")?,
+        name: row.try_get("name")?,
+        size: row.try_get("size")?,
+        sha256: row.try_get("sha256")?,
+        created_at: row.try_get("created_at")?,
+    })
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1797,6 +2433,9 @@ pub struct BridgeAccountUpdate {
     pub status: Option<AccountStatus>,
     #[allow(clippy::option_option)]
     pub last_error: Option<Option<String>>,
+    #[allow(clippy::option_option)]
+    pub last_error_code: Option<Option<String>>,
+    pub user_disconnected: Option<bool>,
     pub capabilities: Option<Capabilities>,
 }
 
@@ -1834,11 +2473,39 @@ fn bridge_account_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<BridgeAccoun
     let mut raw_capabilities: serde_json::Value = serde_json::from_str(&capabilities)
         .map_err(|error| AppError::internal(format_args!("invalid capabilities: {error}")))?;
     // Older rows predate newly added capability fields. Fill only the missing
-    // keys from the source matrix so an explicit `false` reported by a bridge
-    // is never overwritten, while old WhatsApp accounts gain `private_reply`.
+    // keys from the right default matrix so an explicit `false` reported by a
+    // bridge is never overwritten, while old WhatsApp accounts gain
+    // `private_reply`.
+    //
+    // Instagram has two very different account kinds: a personal user session
+    // (private API, no caption in one send, native polls read/vote) and an
+    // official Graph professional account (caption in one send, no native
+    // polls). A stored user-session row predating the new fields still carries
+    // its old user-session fingerprint (`local_polls:false`, `typing:false` or
+    // `native_polls:true`), so use the user-session defaults for it instead of
+    // the Graph source matrix. Facebook and every other source keep their
+    // source matrix unchanged.
+    let is_instagram_user = source == Source::Instagram
+        && (raw_capabilities
+            .get("local_polls")
+            .and_then(serde_json::Value::as_bool)
+            == Some(false)
+            || raw_capabilities
+                .get("typing")
+                .and_then(serde_json::Value::as_bool)
+                == Some(false)
+            || raw_capabilities
+                .get("native_polls")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true));
+    let default_capabilities = if is_instagram_user {
+        Capabilities::instagram_user()
+    } else {
+        source.capabilities()
+    };
     if let (Some(object), Ok(serde_json::Value::Object(defaults))) = (
         raw_capabilities.as_object_mut(),
-        serde_json::to_value(source.capabilities()),
+        serde_json::to_value(default_capabilities),
     ) {
         for (key, value) in defaults {
             object.entry(key).or_insert(value);
@@ -1855,6 +2522,10 @@ fn bridge_account_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<BridgeAccoun
         remote_account_id: row.try_get("remote_account_id")?,
         status,
         last_error: row.try_get("last_error")?,
+        last_error_code: row.try_get("last_error_code")?,
+        credentials_version: u64::try_from(row.try_get::<i64, _>("credentials_version")?)
+            .unwrap_or(0),
+        user_disconnected: row.try_get::<i64, _>("user_disconnected")? != 0,
         capabilities,
         created_at: from_ms(created_at),
         updated_at: from_ms(updated_at),
@@ -1946,6 +2617,9 @@ const SERVER_SCHEMA: &[&str] = &[
         status TEXT NOT NULL,
         capabilities TEXT NOT NULL DEFAULT '{}',
         last_error TEXT,
+        last_error_code TEXT,
+        credentials_version INTEGER NOT NULL DEFAULT 0,
+        user_disconnected INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
     )",
@@ -1971,6 +2645,20 @@ const SERVER_SCHEMA: &[&str] = &[
         PRIMARY KEY(user_id, token)
     )",
     "CREATE INDEX IF NOT EXISTS idx_push_tokens_token ON push_tokens(token)",
+    // SMS gateway device-token auth lives in the global DB for the same reason
+    // as push tokens: the phone must authenticate and heartbeat while the vault
+    // is locked. The per-user messages.db mirrors the device list for status.
+    "CREATE TABLE IF NOT EXISTS sms_devices (
+        token_hash BLOB PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        device_id TEXT NOT NULL,
+        label TEXT,
+        created_at INTEGER NOT NULL,
+        last_seen_at INTEGER,
+        revoked_at INTEGER
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_sms_devices_user \
+        ON sms_devices(user_id, revoked_at)",
     "CREATE TABLE IF NOT EXISTS scheduled_messages (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -2013,6 +2701,41 @@ const SERVER_SCHEMA: &[&str] = &[
         ON reminders(due_at) WHERE fired_at IS NULL AND done_at IS NULL",
     "CREATE INDEX IF NOT EXISTS idx_reminders_user \
         ON reminders(user_id, done_at, due_at)",
+    // Per-user Google Drive backup link. The refresh token is AEAD-encrypted
+    // with BACKUP_TOKEN_KEY; an empty token means the user must reconnect.
+    "CREATE TABLE IF NOT EXISTS drive_accounts (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        google_email TEXT,
+        refresh_token_enc BLOB NOT NULL,
+        folder_id TEXT,
+        connected_at INTEGER NOT NULL,
+        last_backup_at INTEGER,
+        last_attempt_at INTEGER,
+        last_error_code TEXT,
+        dirty_since INTEGER,
+        auto_enabled INTEGER NOT NULL DEFAULT 1,
+        include_media INTEGER NOT NULL DEFAULT 0,
+        retention_keep INTEGER NOT NULL DEFAULT 10
+    )",
+    "CREATE TABLE IF NOT EXISTS drive_oauth_states (
+        state_hash BLOB PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        return_to TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_drive_oauth_states_expires \
+        ON drive_oauth_states(expires_at)",
+    "CREATE TABLE IF NOT EXISTS drive_backups (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        drive_file_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_drive_backups_user \
+        ON drive_backups(user_id, created_at DESC)",
 ];
 
 #[cfg(test)]
@@ -2147,6 +2870,102 @@ mod tests {
             .expect("telegram row");
         assert!(!loaded_telegram.capabilities.private_reply);
         assert!(!loaded_telegram.capabilities.read_receipts);
+    }
+
+    #[tokio::test]
+    async fn stored_instagram_user_accounts_get_user_session_defaults_not_graph_matrix() {
+        let (_dir, db) = database().await;
+        let user = db
+            .create_user(
+                "ig-caps",
+                "phc-hash",
+                StorageMode::Plain,
+                UserRole::Owner,
+                1,
+            )
+            .await
+            .expect("user");
+        let make = |source: Source, display: &'static str| {
+            let db = &db;
+            let user_id = user.id;
+            async move {
+                db.create_bridge_account(
+                    user_id,
+                    source,
+                    display,
+                    None,
+                    AccountStatus::Connected,
+                    source.capabilities(),
+                    None,
+                )
+                .await
+                .expect("account")
+            }
+        };
+        let ig_user = make(Source::Instagram, "IG user").await;
+        let ig_graph = make(Source::Instagram, "IG graph").await;
+        let facebook = make(Source::Facebook, "FB").await;
+        // Pre-3698be0 rows: the old user-session fingerprint (`local_polls` and
+        // `typing` false, `native_polls` true) lacks the new capability keys.
+        sqlx::query("UPDATE bridge_accounts SET capabilities = ? WHERE id = ?")
+            .bind(
+                r#"{"text":true,"media":true,"attachments":true,"reactions":true,"replies":true,"threads":false,"edits":false,"deletes":true,"native_polls":true,"local_polls":false,"read_receipts":true,"typing":false,"presence":false,"voice":true,"stickers":false,"mentions":false,"private_reply":false}"#,
+            )
+            .bind(ig_user.id.to_string())
+            .execute(db.pool())
+            .await
+            .expect("update ig user");
+        // Graph/Page Instagram row has its own fingerprint (local_polls true).
+        sqlx::query("UPDATE bridge_accounts SET capabilities = ? WHERE id = ?")
+            .bind(
+                r#"{"text":true,"media":true,"attachments":true,"reactions":true,"replies":true,"threads":false,"edits":false,"deletes":true,"native_polls":false,"local_polls":true,"read_receipts":true,"typing":true,"presence":false,"voice":true,"stickers":false,"mentions":false,"private_reply":false}"#,
+            )
+            .bind(ig_graph.id.to_string())
+            .execute(db.pool())
+            .await
+            .expect("update ig graph");
+        sqlx::query("UPDATE bridge_accounts SET capabilities = ? WHERE id = ?")
+            .bind(r#"{"native_polls":false,"typing":true}"#)
+            .bind(facebook.id.to_string())
+            .execute(db.pool())
+            .await
+            .expect("update fb");
+
+        let user_caps = db
+            .get_bridge_account(user.id, ig_user.id)
+            .await
+            .expect("get")
+            .expect("row")
+            .capabilities;
+        assert!(
+            user_caps.native_polls,
+            "user session can vote in native polls"
+        );
+        assert!(!user_caps.native_poll_create);
+        assert!(
+            !user_caps.media_captions,
+            "user session cannot attach captions"
+        );
+        assert!(!user_caps.local_polls);
+        let graph_caps = db
+            .get_bridge_account(user.id, ig_graph.id)
+            .await
+            .expect("get")
+            .expect("row")
+            .capabilities;
+        assert!(!graph_caps.native_polls);
+        assert!(!graph_caps.native_poll_create);
+        assert!(graph_caps.media_captions);
+        assert!(graph_caps.local_polls);
+        let fb_caps = db
+            .get_bridge_account(user.id, facebook.id)
+            .await
+            .expect("get")
+            .expect("row")
+            .capabilities;
+        assert!(!fb_caps.native_polls);
+        assert!(fb_caps.media_captions);
+        assert!(fb_caps.local_polls);
     }
 
     #[tokio::test]

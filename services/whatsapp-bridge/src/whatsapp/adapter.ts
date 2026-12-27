@@ -5,6 +5,9 @@ import type { BackfillReport } from "./media-backfill.js";
 import type {
   BridgeEventPayload,
   DeleteRequest,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
   EditRequest,
   GroupDescriptionRequest,
   GroupEventData,
@@ -13,6 +16,8 @@ import type {
   GroupSettingsRequest,
   GroupSubjectRequest,
   MuteRequest,
+  MuteResult,
+  PinRequest,
   PollCloseRequest,
   PairingCodeEventData,
   QrEventData,
@@ -66,8 +71,8 @@ export interface WhatsAppSession {
   delete(request: DeleteRequest): Promise<void>;
   read(request: ReadRequest): Promise<void>;
   typing(request: TypingRequest): Promise<void>;
-  /** Mute or unmute a chat on the network. */
-  mute(request: MuteRequest): Promise<void>;
+  /** Mute or unmute a chat on the network, or report why a mode is unsupported. */
+  mute(request: MuteRequest): Promise<MuteResult>;
   /** Current group metadata (subject, description, settings, members). */
   groupMetadata(groupId: string): Promise<GroupEventData>;
   /** Rename the group and return the metadata WhatsApp reported back. */
@@ -83,6 +88,8 @@ export interface WhatsAppSession {
   leaveGroup(request: GroupLeaveRequest): Promise<void>;
   /** Send or remove (empty emoji) a reaction. */
   react(request: ReactRequest): Promise<void>;
+  /** Pin or unpin a message in its chat. */
+  pin(request: PinRequest): Promise<void>;
   /**
    * Vote in a native poll. WhatsApp can cast a real ballot as the linked
    * account (an encrypted `pollUpdateMessage`); adapters for networks without
@@ -93,6 +100,16 @@ export interface WhatsAppSession {
   closePoll(request: PollCloseRequest): Promise<void>;
   /** Profile picture URL for a contact/group, or null when unset. */
   profilePicture(remoteId: string): Promise<string | null>;
+  /**
+   * Search cached contacts and direct chats by name, username, phone or JID.
+   * No network call is made; an empty query returns recent direct peers.
+   */
+  searchDirectory(query: string, limit: number): Promise<DirectoryContact[]>;
+  /**
+   * Resolve a person to a direct chat peer without sending a message. Phone
+   * lookups validate existence through WhatsApp; explicit JIDs are trusted.
+   */
+  resolveDirectChat(request: DirectChatRequest): Promise<DirectChatResult>;
   /**
    * Archive media for messages the server stored without bytes. Bounded and
    * resumable; throws when the network session is not connected.

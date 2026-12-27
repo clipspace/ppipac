@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Chat, Message } from "@ppipac/contracts";
 
 import { Composer, type ComposerSendInput } from "@/components/composer";
@@ -10,6 +10,10 @@ import { Button } from "@/components/ui/button";
 import { CloseIcon, ThreadIcon } from "@/components/ui/icons";
 import { messageThreadId, type Capabilities, type ChatSource } from "@/lib/beta";
 import { messageSnippet } from "@/lib/format";
+import {
+  groupedMediaForDisplay,
+  pairMediaCaptions,
+} from "@/lib/media-group";
 
 interface ThreadPanelProps {
   chat: Chat;
@@ -58,6 +62,14 @@ export function ThreadPanel({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const threadId = messageThreadId(parent);
+  const { pairs: mediaPairs, hiddenCaptionIds } = useMemo(
+    () => pairMediaCaptions(messages),
+    [messages],
+  );
+  const displayMessages = useMemo(
+    () => messages.filter((message) => !hiddenCaptionIds.has(message.id)),
+    [messages, hiddenCaptionIds],
+  );
 
   useEffect(() => {
     setReplyTo(null);
@@ -97,7 +109,7 @@ export function ThreadPanel({
           </h2>
           <p className="truncate text-2xs text-moss">
             <SourceBadge source={source} className="mr-1.5" />
-            {messages.length} {messages.length === 1 ? "reply" : "replies"}
+            {displayMessages.length} {displayMessages.length === 1 ? "reply" : "replies"}
           </p>
         </div>
         <button
@@ -134,7 +146,7 @@ export function ThreadPanel({
               Replies already received in this tab remain below.
             </p>
           </div>
-        ) : messages.length === 0 ? (
+        ) : displayMessages.length === 0 ? (
           <div className="py-8 text-center">
             <p className="font-serif text-md text-ink">No replies yet.</p>
             <p className="mt-1 text-xs leading-5 text-moss">
@@ -144,31 +156,38 @@ export function ThreadPanel({
           </div>
         ) : (
           <ul className="mt-3 space-y-1">
-            {messages.map((message) => (
-              <MessageItem
-                key={message.id}
-                message={message}
-                chatTitle={chat.title}
-                senderLabel={
-                  message.direction === "outgoing" ? "You" : chat.title
-                }
-                replyMessage={null}
-                showDelivery={message.direction === "outgoing"}
-                capabilities={capabilities}
-                source={source}
-                currentUserId={currentUserId}
-                onReply={setReplyTo}
-                onEdit={(target) => {
-                  setEditing(target);
-                  setReplyTo(null);
-                }}
-                onDelete={onDelete}
-                onReveal={onReveal}
-                onRetry={onRetry}
-                onUpdated={onUpdated}
-                onReact={onReact}
-              />
-            ))}
+            {displayMessages.map((message) => {
+              const caption = mediaPairs.get(message.id)?.caption ?? null;
+              const displayMessage = caption
+                ? groupedMediaForDisplay(message, caption)
+                : message;
+              return (
+                <MessageItem
+                  key={message.id}
+                  message={displayMessage}
+                  captionMessage={caption}
+                  chatTitle={chat.title}
+                  senderLabel={
+                    message.direction === "outgoing" ? "You" : chat.title
+                  }
+                  replyMessage={null}
+                  showDelivery={message.direction === "outgoing"}
+                  capabilities={capabilities}
+                  source={source}
+                  currentUserId={currentUserId}
+                  onReply={setReplyTo}
+                  onEdit={(target) => {
+                    setEditing(target);
+                    setReplyTo(null);
+                  }}
+                  onDelete={onDelete}
+                  onReveal={onReveal}
+                  onRetry={onRetry}
+                  onUpdated={onUpdated}
+                  onReact={onReact}
+                />
+              );
+            })}
           </ul>
         )}
       </div>

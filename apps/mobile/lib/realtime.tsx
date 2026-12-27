@@ -25,14 +25,24 @@ import type { ScheduledMessage, WhatsAppStatus } from "@ppipac/contracts";
 import { api } from "./api";
 import { translateCurrent } from "./i18n/locales";
 import { useAuth } from "./auth";
+import { clearAvatarFailures } from "./avatars";
+import { openChat } from "./chat-nav";
 import {
+  accountForChat,
   mergePollUpdate,
   normalizeAccount,
   normalizeChat,
   normalizeMessage,
   normalizePoll,
+  SOURCE_META,
 } from "./beta";
 import { messageSnippet } from "./format";
+import { pinsAfterMessageUpdate } from "./pinned-message";
+import {
+  effectiveNotificationLevel,
+  shouldNotifyInApp,
+  type SelfMentionIdentity,
+} from "./notification-level";
 import {
   applyDeleted,
   applyMessageToChats,
@@ -44,7 +54,23 @@ import {
   readMessagePages,
   removeMessage,
 } from "./message-cache";
-import { queryClient, queryKeys, scheduleQueryCacheSave } from "./query";
+import {
+  invalidateChatMedia,
+  queryClient,
+  queryKeys,
+  scheduleQueryCacheSave,
+} from "./query";
+import {
+  applyNoticeOps,
+  coalesceRealtimeEvents,
+  REALTIME_BATCH_MS,
+  runRealtimeEvents,
+  shouldFlushRealtimeEvent,
+  type NoticeOp,
+  type RealtimeEvent,
+} from "./realtime-batch";
+import { drainSmsCommands, drainSmsInbound, syncSmsOnOpen } from "./sms";
+import { subscribeSmsReceived } from "./sms-native";
 import { bootstrapAll, syncDelta, updateChat } from "./sync";
 import type {
   AccountStatus,
@@ -58,7 +84,7 @@ import type {
   Poll,
   SyncPhase,
 } from "./types";
-import { patchAccountCache, upsertAccountCache } from "./use-beta";
+import { patchAccountCache, readAccounts, upsertAccountCache } from "./use-beta";
 
 interface TypingState {
   user_id: string;
@@ -114,6 +140,8 @@ const SEEN_LIMIT = 1_000;
 export function RealtimeProvider({ children }: { children: ReactNode }) {
   const { status, sessionToken, serverUrl, lockFromServer, user } = useAuth();
   const enabled = status === "unlocked" && Boolean(sessionToken) && Boolean(serverUrl);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
 
   const [connection, setConnection] = useState<RealtimeStatus | "idle">("idle");
   const [phase, setPhase] = useState<SyncPhase>("idle");
@@ -191,9 +219,12 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const handleEvent = useCallback(
-    (type: string, data: unknown) => {
+    (type: string, data: unknown, notices: NoticeOp<MessageNotice>[]) => {
       switch (type) {
         case "ready": {
+          // A fresh connection may mean the bridge just came online and
+          // profile photos are available again.
+          clearAvatarFailures();
           readyRef.current += 1;
           setReadyCount(readyRef.current);
           setConnection("open");
@@ -203,6 +234,9 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           // The first connection follows the launch bootstrap. Only a
           // reconnect needs a delta.
           if (readyRef.current > 1) void runDelta();
+          // The socket may have been away while texts arrived: catch the
+          // gateway up (throttled, so ready + foreground collapse into one).
+          void syncSmsOnOpen();
           return;
         }
         case "sync": {
@@ -222,6 +256,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           if (!message?.id) return;
           const key = `new:${message.id}`;
           if (seenRef.current.has(key)) return;
+          invalidateChatMedia(message.chat_id);
 
           const cache = readMessagePages(
             queryClient.getQueryData(queryKeys.messages(message.chat_id)),
@@ -258,20 +293,55 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
               refetchType: "active",
             });
           }
-          // No foreground notice unless the chat is known to be unmuted: an
-          // unknown chat could be muted, and muted means no missed-message leak.
+          // No foreground notice unless the chat is known to allow it: an
+          // unknown chat could be muted, and muted means no missed-message
+          // leak. `mentions` mirrors the server's push gate (self mention,
+          // @all or a direct chat).
           if (
             message.direction === "incoming" &&
             message.chat_id !== activeChatRef.current &&
             AppState.currentState === "active" &&
-            Boolean(chat && !chat.muted)
+            chat
           ) {
-            setNotice({
-              chatId: message.chat_id,
-              title: chat?.title ?? translateCurrent("chat.newMessage"),
-              body: messageSnippet(message),
-              at: Date.now(),
-            });
+            const account = accountForChat(chat, readAccounts());
+            const displayName = account?.display_name?.trim() ?? "";
+            const sourceLabel = account ? SOURCE_META[account.source].label : "";
+            // Best-effort parity with the server's self-mention identity: the
+            // username is added by notification-level; here we add the bridge
+            // account's remote id/display name and the WhatsApp phone. The
+            // server also resolves stored WhatsApp LID/PN/canonical aliases via
+            // `whatsapp_identity_for`, but the public API does not expose that
+            // alias map to the client, so a mention addressed solely to an
+            // unknown own LID alias is still gated correctly for push on the
+            // server and only missed by this foreground banner check.
+            const identity: SelfMentionIdentity = {
+              username: user?.username ?? null,
+              ids: account?.remote_account_id
+                ? [account.remote_account_id]
+                : [],
+              names:
+                displayName &&
+                displayName.toLowerCase() !== sourceLabel.toLowerCase()
+                  ? [displayName]
+                  : [],
+            };
+            const whatsapp = queryClient.getQueryData<WhatsAppStatus>(
+              queryKeys.whatsapp,
+            );
+            if (whatsapp?.phone_number) {
+              identity.ids = [...(identity.ids ?? []), whatsapp.phone_number];
+            }
+            if (shouldNotifyInApp(chat, message, identity)) {
+              notices.push({
+                kind: "set",
+                notice: {
+                  chatId: message.chat_id,
+                  title: chat.title,
+                  body: messageSnippet(message),
+                  at: Date.now(),
+                },
+              });
+            }
           }
           if (cache || rows) scheduleQueryCacheSave();
           return;
@@ -298,6 +368,52 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
               queryKeys.messages(nextMessage.chat_id),
               insertMessage(cache, nextMessage),
             );
+            scheduleQueryCacheSave();
+          }
+          // Pin/unpin (and edits of a pinned message) carry fresh pin fields
+          // and a summary snippet. Apply them to the chat cache immediately;
+          // the server's `chat.updated` that follows reconciles the full row.
+          if (message.pinned_at !== undefined) {
+            const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats);
+            if (rows) {
+              let changed = false;
+              const nextRows = rows.map((row) => {
+                if (row.chat.id !== message.chat_id) return row;
+                const nextPins = pinsAfterMessageUpdate(
+                  row.chat.pinned_messages,
+                  message,
+                );
+                if (nextPins === row.chat.pinned_messages) return row;
+                changed = true;
+                return {
+                  ...row,
+                  chat: {
+                    ...row.chat,
+                    pinned_messages: nextPins ? [...nextPins] : [],
+                  },
+                };
+              });
+              if (changed) {
+                queryClient.setQueryData(queryKeys.chats, nextRows);
+                scheduleQueryCacheSave();
+              }
+            }
+            const cachedChat = queryClient.getQueryData<BetaChat>(
+              queryKeys.chat(message.chat_id),
+            );
+            if (cachedChat) {
+              const nextPins = pinsAfterMessageUpdate(
+                cachedChat.pinned_messages,
+                message,
+              );
+              if (nextPins !== cachedChat.pinned_messages) {
+                queryClient.setQueryData(queryKeys.chat(message.chat_id), {
+                  ...cachedChat,
+                  pinned_messages: nextPins ? [...nextPins] : [],
+                });
+                scheduleQueryCacheSave();
+              }
+            }
           }
           return;
         }
@@ -309,6 +425,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             deleted_reason: string | null;
           } | null;
           if (!event?.message_id) return;
+          invalidateChatMedia(event.chat_id);
           // A tombstone hidden for me is removed, not re-tombstoned: it must
           // not come back as "Message deleted" on the next render.
           const hidden = event.deleted_reason === "hidden_locally";
@@ -356,17 +473,21 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           );
           if (chat?.id) {
             updateChat(chat);
-            if (chat.muted) {
-              setNotice((current) =>
-                current?.chatId === chat.id ? null : current,
-              );
+            // Clear a foreground notice only for a full mute; a mentions-only
+            // chat still keeps an already visible mention notice.
+            if (effectiveNotificationLevel(chat) === "none") {
+              notices.push({ kind: "clear", chatId: chat.id });
             }
             scheduleQueryCacheSave();
           }
           return;
         }
         case "chat.deleted": {
-          const removedId = (data as { chat_id?: string } | null)?.chat_id;
+          const event = data as {
+            chat_id?: string;
+            canonical_chat_id?: string;
+          } | null;
+          const removedId = event?.chat_id;
           if (!removedId) return;
           const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
           queryClient.setQueryData(
@@ -376,8 +497,15 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           queryClient.removeQueries({ queryKey: queryKeys.messages(removedId) });
           scheduleQueryCacheSave();
           if (pathnameRef.current?.endsWith(`/chat/${removedId}`)) {
-            // The open conversation no longer exists; return to the inbox.
-            router.replace("/(app)");
+            const canonical = event?.canonical_chat_id;
+            if (canonical && canonical !== removedId) {
+              // The chat was merged into a surviving one (LID alias): follow
+              // the messages instead of dropping the reader in the inbox.
+              openChat(router, canonical);
+            } else {
+              // The open conversation no longer exists; return to the inbox.
+              router.replace("/(app)");
+            }
           }
           return;
         }
@@ -400,7 +528,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             );
             queryClient.setQueryData(
               queryKeys.messages(event.chat_id),
-              event.status === "read" && Array.isArray(event.reads)
+              Array.isArray(event.reads) && event.reads.length > 0
                 ? applyReceiptReaders(withStatus, event.reads)
                 : withStatus,
             );
@@ -511,6 +639,9 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           const account = normalizeAccount(raw);
           if (account) {
             upsertAccountCache(account);
+            // Account/source updates can turn a source connection live, so
+            // let previously failed avatars retry.
+            clearAvatarFailures();
             scheduleQueryCacheSave();
           }
           return;
@@ -559,11 +690,14 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           if (!event?.chat_id) return;
           const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
           const chat = rows.find((row) => row.chat.id === event.chat_id)?.chat;
-          setNotice({
-            chatId: event.chat_id,
-            title: chat?.title ?? translateCurrent("notices.reminderTitle"),
-            body: translateCurrent("notices.reminderBody"),
-            at: Date.now(),
+          notices.push({
+            kind: "set",
+            notice: {
+              chatId: event.chat_id,
+              title: chat?.title ?? translateCurrent("notices.reminderTitle"),
+              body: translateCurrent("notices.reminderBody"),
+              at: Date.now(),
+            },
           });
           return;
         }
@@ -695,6 +829,11 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           });
           return;
         }
+        case "sms.command": {
+          // The server queued a text for this phone: send it through the SIM.
+          void drainSmsCommands();
+          return;
+        }
         case "vault.locked": {
           lockFromServer();
           return;
@@ -708,7 +847,60 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           return;
       }
     },
-    [forgetTyping, lockFromServer, remember, runDelta, setWhatsapp],
+    [forgetTyping, lockFromServer, remember, runDelta, setWhatsapp, user],
+  );
+
+  /* -------------------------------------------------------- event batching */
+
+  const handleEventRef = useRef(handleEvent);
+  handleEventRef.current = handleEvent;
+  const eventQueue = useRef<RealtimeEvent[]>([]);
+  const eventTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushEvents = useCallback(() => {
+    if (eventTimer.current !== null) {
+      clearTimeout(eventTimer.current);
+      eventTimer.current = null;
+    }
+    if (eventQueue.current.length === 0) return;
+    const batch = coalesceRealtimeEvents(eventQueue.current);
+    eventQueue.current = [];
+    const notices: NoticeOp<MessageNotice>[] = [];
+    runRealtimeEvents(
+      batch,
+      (event) => handleEventRef.current(event.type, event.data, notices),
+      (error, event) => {
+        console.warn("realtime handler failed", event.type, error);
+      },
+    );
+    if (notices.length > 0) {
+      setNotice((current) => applyNoticeOps(current, notices));
+    }
+  }, []);
+
+  const discardEvents = useCallback(() => {
+    eventQueue.current = [];
+    if (eventTimer.current !== null) {
+      clearTimeout(eventTimer.current);
+      eventTimer.current = null;
+    }
+  }, []);
+
+  const enqueueEvent = useCallback(
+    (type: string, data: unknown) => {
+      eventQueue.current.push({ type, data });
+      if (shouldFlushRealtimeEvent(type, eventQueue.current.length)) {
+        flushEvents();
+        return;
+      }
+      if (eventTimer.current === null) {
+        eventTimer.current = setTimeout(() => {
+          eventTimer.current = null;
+          flushEvents();
+        }, REALTIME_BATCH_MS);
+      }
+    },
+    [flushEvents],
   );
 
   /* ------------------------------------------------------------ bootstrap */
@@ -752,7 +944,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     const client = new RealtimeClient({
       baseUrl: serverUrl,
       getToken: () => sessionToken,
-      onEvent: (event) => handleEvent(event.type, event.data),
+      onEvent: (event) => enqueueEvent(event.type, event.data),
       onStatus: (next) => {
         setConnection(next);
         if (next === "open") {
@@ -768,11 +960,23 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     client.connect();
 
     return () => {
+      // Keep events already received across a reconnect; only drop them when
+      // the vault/session is leaving the unlocked state.
+      if (enabledRef.current) flushEvents();
+      else discardEvents();
       client.close();
       if (clientRef.current === client) clientRef.current = null;
       setConnection("idle");
     };
-  }, [enabled, serverUrl, sessionToken, handleEvent, reconnectNonce]);
+  }, [
+    enabled,
+    serverUrl,
+    sessionToken,
+    enqueueEvent,
+    flushEvents,
+    discardEvents,
+    reconnectNonce,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -786,6 +990,17 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   /* ------------------------------------------------------------- app state */
+
+  useEffect(() => {
+    if (!enabled) return;
+    // A text that arrived while the app was open: upload it, then pull it into
+    // the caches with one delta instead of waiting for the next foreground.
+    return subscribeSmsReceived(() => {
+      void drainSmsInbound().then((uploaded) => {
+        if (uploaded > 0) void runDelta();
+      });
+    });
+  }, [enabled, runDelta]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -808,6 +1023,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           setReconnectNonce((value) => value + 1);
         }
       }
+      void syncSmsOnOpen();
     };
 
     const subscription = AppState.addEventListener("change", onChange);

@@ -1,6 +1,6 @@
 #!/bin/sh
 #Co-created by ai DeepSeek V4.1 Flash 1017
-# ppipac desktop installer for Linux.
+# ppipac desktop installer for Linux and macOS.
 #
 #   curl -fsSL https://ppipac.solta.tech/i | sh
 #
@@ -16,14 +16,23 @@ FEED="https://github.com/$REPO/releases.atom"
 say() { printf 'ppipac: %s\n' "$*" >&2; }
 die() { printf 'ppipac: %s\n' "$*" >&2; exit 1; }
 
-case "$(uname -s)" in
-    Linux) ;;
-    *) die "only Linux is supported, this machine is $(uname -s)" ;;
-esac
-case "$(uname -m)" in
-    x86_64 | amd64) platform=linux-x86_64 ;;
-    aarch64 | arm64) platform=linux-aarch64 ;;
-    *) die "unsupported architecture $(uname -m), need x86_64 or aarch64" ;;
+os=$(uname -s)
+case "$os" in
+    Linux)
+        case "$(uname -m)" in
+            x86_64 | amd64) platform=linux-x86_64 ;;
+            aarch64 | arm64) platform=linux-aarch64 ;;
+            *) die "unsupported architecture $(uname -m) on Linux, need x86_64 or aarch64" ;;
+        esac
+        ;;
+    Darwin)
+        case "$(uname -m)" in
+            arm64) platform=macos-arm64 ;;
+            x86_64) platform=macos-x86_64 ;;
+            *) die "unsupported architecture $(uname -m) on macOS, need arm64 or x86_64" ;;
+        esac
+        ;;
+    *) die "only Linux and macOS are supported, this machine is $os" ;;
 esac
 
 for tool in curl tar install; do
@@ -80,7 +89,8 @@ fi
 [ -n "$tag" ] || die "no desktop-v* release found at https://github.com/$REPO/releases"
 
 base="https://github.com/$REPO/releases/download/$tag/ppipac-desktop-$platform"
-tmp=$(mktemp -d) || die "cannot create a temporary directory"
+# POSIX mktemp on macOS needs an explicit template; the GNU form accepts one too.
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/ppipac.XXXXXX") || die "cannot create a temporary directory"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 curl -fsSL -o "$tmp/dl.tar.gz" "$base.tar.gz" 2>/dev/null ||
@@ -100,13 +110,19 @@ tar -xzOf "$tmp/dl.tar.gz" "$member" > "$tmp/ppipac-desktop" ||
     die "cannot extract $member"
 [ -s "$tmp/ppipac-desktop" ] || die "extracting $member produced an empty file"
 
-install -d -m 0755 "$bin_dir" || die "cannot create $bin_dir"
+mkdir -p "$bin_dir" || die "cannot create $bin_dir"
 # Write beside the target and move it in, so an already running ppipac keeps
 # its old inode instead of failing with "text file busy".
 install -m 0755 "$tmp/ppipac-desktop" "$bin_dir/.ppipac-desktop.$$" ||
     die "cannot install into $bin_dir"
 mv -f "$bin_dir/.ppipac-desktop.$$" "$bin_dir/ppipac-desktop" ||
     die "cannot install into $bin_dir"
+
+# Binaries are unsigned. A fresh curl download usually has no quarantine flag,
+# but clear one if it is there so Gatekeeper does not block the first launch.
+if [ "$os" = Darwin ] && command -v xattr >/dev/null 2>&1; then
+    xattr -dr com.apple.quarantine "$bin_dir/ppipac-desktop" 2>/dev/null || true
+fi
 
 case ":$PATH:" in
     *":$bin_dir:"*) launch=ppipac-desktop ;;
@@ -123,3 +139,6 @@ esac
 
 printf 'installed %s (%s)\n' "$bin_dir/ppipac-desktop" "$tag"
 printf 'launch it with: %s\n' "$launch"
+if [ "$os" = Darwin ]; then
+    say "the binary is unsigned; if macOS blocks it, allow it in System Settings > Privacy & Security"
+fi

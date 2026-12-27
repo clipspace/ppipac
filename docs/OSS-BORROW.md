@@ -3,6 +3,11 @@
 Status: research, December 2026. Working document — act on §3, read §1 before adding
 any dependency. Nothing here is committed to a manifest.
 
+**Update 2026-12-24:** pure Material Design 3 baseline is now adopted across
+all clients (`docs/M3-DESIGN.md`); the earlier "do not copy Material's palette
+or type scale" rule is withdrawn (see §4). Provenance/licence policy below
+still applies to any new borrowing or dependency.
+
 #Co-created by ai DeepSeek V4.1 Flash 1017
 
 ## 0. The verdict in three lines
@@ -30,15 +35,19 @@ different looks unless the shared source of truth is tokens and maths, not packa
 | Tier | Licences | Use |
 | --- | --- | --- |
 | **A — usable** | Apache-2.0, MIT, BSD-2/3, ISC, CC0, Unlicense | Yes, with the provenance header below. Apache-2.0 requires keeping `NOTICE`. |
-| **B — never in-tree** | GPL-2.0/3.0, AGPL-3.0, SSPL, BUSL, Commons-Clause, "non-commercial", "free for personal use" | No. Not as a dependency, not as copied source. |
+| **B — never in-tree** | GPL-2.0/3.0, AGPL-3.0, SSPL, BUSL, Commons-Clause, "non-commercial", "free for personal use" | No. Not as a dependency, not as copied source. Sole exception: the GPL-3.0 deps already inside `services/whatsapp-bridge`, which stays AGPL-3.0-or-later. |
 | **C — LGPL** | LGPL-2.1/3.0 | Only via dynamic linking. We have no such case; treat as "no". |
 | **D — no licence file** | — | Assume proprietary. Do not use. A `license` field in `package.json`/`Cargo.toml` counts as a declaration but prefer a real `LICENSE` file; if both are absent, walk away. |
 
 **Our own licence.** Root `package.json`, both Cargo workspaces and `LICENSE` are
-AGPL-3.0-or-later, so GPL-3.0 is *legally* combinable with us today (AGPL-3.0 §13 /
-GPLv3 §13). Tier B is a **policy** choice, not a legal wall: it keeps relicensing
-open, and upstream GPL UI code is Compose/Android, so it would arrive dead. Do not
-let anyone reopen tier B on the grounds that "we're AGPL too".
+FSL-1.1-Apache-2.0 (source-available; each release converts to Apache-2.0 after
+two years), except `services/whatsapp-bridge`, which stays AGPL-3.0-or-later so it
+is compatible with its GPL-3.0 dependencies (`@cryptography/aes`
+GPL-3.0-or-later; `libsignal` 6.x was GPL-3.0, current 7.0.1 is MIT) under GPLv3
+§13. The FSL is not GPL-compatible, so Tier B is a hard wall for all
+new code: do not add GPL/AGPL dependencies outside that isolated bridge exception,
+and do not let anyone reopen tier B on the grounds that "we're source-available
+too".
 
 ### 1.2 Preference order (strongest first)
 
@@ -86,7 +95,7 @@ Licences below were read from repo metadata / `LICENSE` / registry fields on
 | `material3` `MaterialShapes` (35 normalised polygons) + `LoadingIndicator` | Apache-2.0 | boot/typing/sync spinners | **Take the polygon table** (0..1 box). The indicator sequence is material3 1.5.0 *beta*; read `LoadingIndicatorAnimatorDelegate` for the 650 ms cycle and rotation formula. |
 | `Aler1x/m3-loading-indicator` (JS port of the above) | Apache-2.0 | — | **Reference only**: 9 stars, one author, 2026. "Read it, don't depend on it." |
 | `LinearProgressIndicatorTokens` / `CircularProgressIndicatorTokens` | Apache-2.0 | `progress-bar.tsx` (121 L) | **Take.** stroke 4dp; linear λ 40dp determinate, 20dp indeterminate; stop 4dp; circular λ 15/48/40dp; amplitude 0..1 of height, waveSpeed = one λ/s. |
-| `material-color-utilities` (HCT, tonal palettes) | Apache-2.0 | source-port hues chosen by eye | **Take the maths** for accessible per-port accents; not Material's palette. |
+| `material-color-utilities` (HCT, tonal palettes) | Apache-2.0 | source-port hues chosen by eye | **Take the maths** for accessible per-port accents if source hues return; the clients now ship the fixed M3 baseline palette (`docs/M3-DESIGN.md`). |
 | Lucide | ISC (`LICENSE` is ISC; GitHub reports `NOASSERTION`) | `web/components/ui/icons.tsx` (398 L) + `mobile/.../icons.tsx` (333 L) | **Copy ≤20 generic paths** (chevron, mic, play, search, paperclip, x) with header, keep our 1.5 px stroke and API. No package, no wholesale swap. |
 | Phosphor / Material Symbols | MIT / Apache-2.0 | — | Second reference for missing glyphs. **Do not ship the Symbols font**: weight drift and bundle cost. |
 | Radix Primitives (`dialog`, `popover`, `menu`) | MIT | `web/components/ui/dialog.tsx` (142 L hand-rolled focus trap + restore) | **Adopt** these three; unstyled, so the palette is safe. ~6 call sites. |
@@ -169,16 +178,21 @@ tax. `matrix-sdk` is worth it eventually but is a project, not a batch.
   derivative work.
 - **`amansxcalibur/expressive-shapes`** — GPL-3.0, and the most convenient shape-morph
   maths on the internet. Take the algorithm from `androidx` instead.
-- **Whole design systems:** `react-native-paper`, `nativebase`, `tamagui`, `gluestack`,
-  shadcn theme packs. They own the palette, type scale and radius — exactly what the
-  desk depends on across four surfaces.
+- **Third-party design-system packages:** the visual system is now the pure M3
+  baseline (`docs/M3-DESIGN.md`), adopted across all clients — still don't add
+  `react-native-paper`, `nativebase`, `tamagui`, `gluestack` or shadcn theme
+  packs to replace it; they would own palette/type scale/radius outside our M3
+  token modules.
 - **"Free UI kit" repos with no `LICENSE`** or "free for personal use" assets. If the
   licence is only a README sentence, it is not a licence.
 - **Native modules added to save ~30 lines** (a blur for one scrim, a haptics wrapper,
   a duplicate sheet) and **packages whose `postinstall` we have not read**, or single
   maintainer + no release in 18 months.
-- **Copying Material's palette or type scale.** We take physics and geometry, not
-  identity — `docs/DESIGN-LANGUAGE.md` owns the look.
+- **Material Design 3 is adopted** (2026-12-24): pure M3 baseline palette, type
+  scale, shapes, state layers and motion are the single visual system on all
+  clients — see `docs/M3-DESIGN.md`. The old rule against copying Material's
+  palette/type scale is withdrawn; the policy above still applies to third-party
+  design-system packages and non-M3 branding.
 
 ## 5. Verification
 

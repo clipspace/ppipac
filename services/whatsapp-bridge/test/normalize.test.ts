@@ -4,6 +4,7 @@ import {
   canonicalChatId,
   canonicalChatIdForKey,
   isLidJid,
+  isMediaDualUploadChild,
   isWhatsAppPlaceholder,
   lidLookupJid,
   resolveChatId,
@@ -13,7 +14,9 @@ import {
   chatKindFromJid,
   chatTitleFallback,
   detectViewOnce,
+  extractEphemeralInfo,
   extractMediaInfo,
+  extractMessageAssociation,
   extractProtocolInfo,
   extractReplyTo,
   extractText,
@@ -26,6 +29,7 @@ import {
   normalizeContent,
   normalizeUserJid,
   phoneFromJid,
+  pnJidFromPhone,
   timestampToMs,
   timestampToRfc3339,
   toE164,
@@ -109,6 +113,98 @@ describe("content normalization", () => {
     });
   });
 
+  it("handles viewOnceMessageV2Extension wrappers", () => {
+    const content = {
+      viewOnceMessageV2Extension: {
+        message: {
+          videoMessage: {
+            mimetype: "video/mp4",
+            viewOnce: true,
+            width: 720,
+            height: 1280,
+            seconds: 4,
+          },
+        },
+      },
+    };
+    expect(detectViewOnce(content)).toBe(true);
+    expect(normalizeContent(content)).toEqual({
+      videoMessage: {
+        mimetype: "video/mp4",
+        viewOnce: true,
+        width: 720,
+        height: 1280,
+        seconds: 4,
+      },
+    });
+    expect(extractMediaInfo(content)).toMatchObject({
+      kind: "video",
+      mimeType: "video/mp4",
+      width: 720,
+      height: 1280,
+    });
+    expect(messageKindFromContent(content)).toBe("video");
+  });
+
+  it("detects view-once nested inside an ephemeral wrapper", () => {
+    const content = {
+      ephemeralMessage: {
+        message: {
+          viewOnceMessageV2: {
+            message: {
+              imageMessage: {
+                mimetype: "image/jpeg",
+                viewOnce: true,
+              },
+            },
+          },
+        },
+      },
+    };
+    expect(detectViewOnce(content)).toBe(true);
+    expect(extractEphemeralInfo(content, 86_400)).toMatchObject({
+      ephemeral: true,
+      durationSeconds: 86_400,
+    });
+    expect(messageKindFromContent(content)).toBe("image");
+  });
+
+  it("unwraps documentWithCaptionMessage without marking it view-once", () => {
+    const content = {
+      documentWithCaptionMessage: {
+        message: {
+          documentMessage: {
+            mimetype: "application/pdf",
+            fileName: "invoice.pdf",
+            caption: "March invoice",
+            fileLength: 4321,
+          },
+        },
+      },
+    };
+    expect(detectViewOnce(content)).toBe(false);
+    expect(extractText(content)).toBe("March invoice");
+    expect(extractMediaInfo(content)).toMatchObject({
+      kind: "document",
+      fileName: "invoice.pdf",
+      fileLength: 4321,
+    });
+    expect(messageKindFromContent(content)).toBe("document");
+  });
+
+  it("keeps an ordinary image message not view-once", () => {
+    const content = {
+      imageMessage: {
+        mimetype: "image/jpeg",
+        width: 800,
+        height: 600,
+      },
+    };
+    expect(detectViewOnce(content)).toBe(false);
+    expect(extractMediaInfo(content)).toMatchObject({ kind: "image" });
+    expect(messageKindFromContent(content)).toBe("image");
+  });
+
   it("keeps the stanza file length for the missing-media placeholder", () => {
     expect(
       extractMediaInfo({
@@ -183,6 +279,158 @@ describe("content normalization", () => {
   });
 });
 
+describe("media dual-upload associations", () => {
+  const hdImageCompanion = {
+    associatedChildMessage: {
+      message: {
+        imageMessage: {
+          mimetype: "image/jpeg",
+          caption: "same caption",
+          width: 2160,
+          height: 3840,
+          fileLength: 1_970_000,
+        },
+      },
+    },
+    messageContextInfo: {
+      messageAssociation: {
+        associationType: 10, // HD_IMAGE_DUAL_UPLOAD
+        parentMessageKey: { id: "parent-image", remoteJid: "1203630@g.us" },
+      },
+    },
+  };
+
+  it("recognises a wrapped HD image companion before unwrapping", () => {
+    expect(extractMessageAssociation(hdImageCompanion)).toEqual({
+      associationType: 10,
+      parentMessageId: "parent-image",
+    });
+    expect(isMediaDualUploadChild(hdImageCompanion)).toBe(true);
+    // The wrapper still unwraps to media for callers that need the payload.
+    expect(normalizeContent(hdImageCompanion)).toMatchObject({
+      imageMessage: { width: 2160, height: 3840 },
+    });
+  });
+
+  it("recognises an unwrapped HD video companion", () => {
+    const content = {
+      videoMessage: { mimetype: "video/mp4", caption: "same caption" },
+      messageContextInfo: {
+        messageAssociation: {
+          associationType: 5, // HD_VIDEO_DUAL_UPLOAD
+          parentMessageKey: { id: "parent-video" },
+        },
+      },
+    };
+    expect(extractMessageAssociation(content)).toEqual({
+      associationType: 5,
+      parentMessageId: "parent-video",
+    });
+    expect(isMediaDualUploadChild(content)).toBe(true);
+  });
+
+  it("covers every media dual-upload association type", () => {
+    // HD video, HD image, HEVC, AV1, streamed HD, original video/image,
+    // streamed HEVC.
+    for (const associationType of [5, 10, 19, 21, 22, 23, 24, 25]) {
+      expect(
+        isMediaDualUploadChild({
+          videoMessage: { mimetype: "video/mp4" },
+          messageContextInfo: {
+            messageAssociation: {
+              associationType,
+              parentMessageKey: { id: `parent-${associationType}` },
+            },
+          },
+        }),
+      ).toBe(true);
+    }
+  });
+
+  it("finds the association on a wrapper or nested payload context", () => {
+    expect(
+      isMediaDualUploadChild({
+        associatedChildMessage: {
+          message: { imageMessage: { mimetype: "image/jpeg" } },
+          messageContextInfo: {
+            messageAssociation: { associationType: 10 },
+          },
+        },
+      }),
+    ).toBe(true);
+    expect(
+      isMediaDualUploadChild({
+        ephemeralMessage: {
+          message: {
+            associatedChildMessage: {
+              message: {
+                imageMessage: { mimetype: "image/jpeg" },
+                messageContextInfo: {
+                  messageAssociation: { associationType: 24 },
+                },
+              },
+            },
+          },
+        },
+      }),
+    ).toBe(true);
+  });
+
+  it("leaves normal media, albums, polls, replies and other associations alone", () => {
+    expect(extractMessageAssociation(undefined)).toBeNull();
+    expect(isMediaDualUploadChild(undefined)).toBe(false);
+    expect(
+      isMediaDualUploadChild({
+        imageMessage: { mimetype: "image/jpeg", caption: "plain photo" },
+      }),
+    ).toBe(false);
+    // Album children (1) have their own separate images and must be emitted.
+    expect(
+      isMediaDualUploadChild({
+        imageMessage: { mimetype: "image/jpeg" },
+        messageContextInfo: {
+          messageAssociation: {
+            associationType: 1, // MEDIA_ALBUM
+            parentMessageKey: { id: "album-parent" },
+          },
+        },
+      }),
+    ).toBe(false);
+    // Poll media (7) and poll option additions (20) are not duplicate uploads.
+    expect(
+      isMediaDualUploadChild({
+        imageMessage: { mimetype: "image/jpeg" },
+        messageContextInfo: { messageAssociation: { associationType: 7 } },
+      }),
+    ).toBe(false);
+    expect(
+      isMediaDualUploadChild({
+        pollCreationMessage: { name: "poll" },
+        messageContextInfo: { messageAssociation: { associationType: 20 } },
+      }),
+    ).toBe(false);
+    // Quoted reply context without an association is untouched.
+    expect(
+      isMediaDualUploadChild({
+        imageMessage: {
+          mimetype: "image/jpeg",
+          contextInfo: {
+            stanzaId: "quoted-id",
+            quotedMessage: { imageMessage: { mimetype: "image/jpeg" } },
+          },
+        },
+      }),
+    ).toBe(false);
+    // A status poll association is not a media dual upload either.
+    expect(
+      isMediaDualUploadChild({
+        pollCreationMessage: { name: "poll" },
+        messageContextInfo: { messageAssociation: { associationType: 4 } },
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("timestamp and JID helpers", () => {
   it("normalizes seconds and milliseconds", () => {
     expect(timestampToMs(1_700_000_000)).toBe(1_700_000_000_000);
@@ -197,10 +445,28 @@ describe("timestamp and JID helpers", () => {
     expect(toE164("15551234567@s.whatsapp.net")).toBe("+15551234567");
     expect(toE164("1203630@g.us")).toBe("+1203630");
     expect(toE164(undefined)).toBeNull();
+    // A LID is an opaque identity, not a phone number; both LID domains count.
+    expect(phoneFromJid("28183659290703@lid")).toBe("");
+    expect(phoneFromJid("28183659290703:4@hosted.lid")).toBe("");
+    expect(toE164("28183659290703@lid")).toBeNull();
+    expect(toE164("28183659290703@hosted.lid")).toBeNull();
     expect(chatKindFromJid("15551234567@s.whatsapp.net")).toBe("direct");
     expect(chatKindFromJid("1203630@g.us")).toBe("group");
     expect(chatKindFromJid("1203630@newsletter")).toBe("channel");
     expect(chatKindFromJid("status@broadcast")).toBe("unknown");
+  });
+
+  it("never turns a LID into a phone JID", () => {
+    expect(pnJidFromPhone("28183659290703@lid")).toBeNull();
+    expect(pnJidFromPhone("28183659290703:4@lid")).toBeNull();
+    expect(pnJidFromPhone("28183659290703@hosted.lid")).toBeNull();
+    expect(pnJidFromPhone("+420735232768")).toBe(
+      "420735232768@s.whatsapp.net",
+    );
+    expect(pnJidFromPhone("420735232768:3@s.whatsapp.net")).toBe(
+      "420735232768@s.whatsapp.net",
+    );
+    expect(pnJidFromPhone(null)).toBeNull();
   });
 
   it("keeps group JIDs out of the title fallback", () => {
@@ -209,6 +475,20 @@ describe("timestamp and JID helpers", () => {
     expect(chatTitleFallback("1203630@g.us", "group", "Rodina")).toBe("Rodina");
     expect(chatTitleFallback("15551234567@s.whatsapp.net", "direct")).toBe(
       "+15551234567",
+    );
+    // A LID has no display name or phone number; its bare user part keeps the
+    // direct chat titled without pretending to be a phone.
+    expect(chatTitleFallback("28183659290703@lid", "direct")).toBe(
+      "28183659290703",
+    );
+    expect(chatTitleFallback("28183659290703@hosted.lid", "direct")).toBe(
+      "28183659290703",
+    );
+    expect(chatTitleFallback("28183659290703:4@lid", "direct")).toBe(
+      "28183659290703",
+    );
+    expect(chatTitleFallback("28183659290703@lid", "direct", "Daniel")).toBe(
+      "Daniel",
     );
     // A direct chat without a phone keeps a stable label instead of going blank.
     expect(chatTitleFallback("abc@s.whatsapp.net", "direct")).toBe(

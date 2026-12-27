@@ -279,9 +279,77 @@ Routes:
 | POST | `/accounts/:accountId/react` | Add/remove reaction |
 | POST | `/accounts/:accountId/vote` | Local poll no-op (`synced_to_meta:false`) |
 | POST | `/accounts/:accountId/poll/close` | Close the local bridge poll |
+| GET | `/accounts/:accountId/directory/search` | Search cached direct peers/contacts |
+| POST | `/accounts/:accountId/chats/direct` | Resolve or create a direct chat |
 | POST | `/accounts/:accountId/login/start` | Start an Instagram user sign-in |
 | POST | `/accounts/:accountId/login/verify` | Submit a 2FA code or checkpoint code |
 | POST | `/accounts/:accountId/logout` | Stop and drop in-memory credentials |
+| GET | `/accounts/:accountId/instagram/stories` | Read-only followed-user story tray (or one user with `?user_pk=<numeric>`) |
+
+### Instagram browsing and stories
+
+Read-only Instagram browse routes (`/instagram/feed`, `/instagram/reels`,
+`/instagram/media`, `/instagram/stories`) require a personal Instagram user
+session; Facebook and Graph `mode: "bot"` accounts answer `409
+unsupported_capability`. They never call `media.seen` or mark stories as seen.
+
+`GET /accounts/:accountId/instagram/stories` fetches the private
+`POST /api/v1/feed/reels_tray/` tray and returns:
+
+```json
+{
+  "status": "ok",
+  "tray": [
+    {
+      "user": { "pk": "77", "username": "erin", "full_name": "Erin E", "avatar_url": "https://…" },
+      "latest_taken_at": 1700002000,
+      "expiring_at": 1700088400,
+      "media_count": 1,
+      "seen_count": 0,
+      "items": [
+        {
+          "id": "6001_77",
+          "pk": "6001",
+          "media_type": "video",
+          "url": "https://…/clip.mp4",
+          "thumbnail_url": "https://…/thumb.jpg",
+          "width": 1080,
+          "height": 1920,
+          "duration_ms": 3400,
+          "taken_at": 1700002000,
+          "expiring_at": 1700088400,
+          "has_audio": true
+        }
+      ]
+    }
+  ],
+  "fetched_at": "2026-12-23T20:00:00.000Z"
+}
+```
+
+Tray order follows Instagram's ranking; duplicate user pks are merged. Entries
+whose `items` were omitted get a bounded per-user fallback
+(`GET /api/v1/feed/user/<pk>/story/`, max 12 users, concurrency 2, 5 s
+timeout); entries with no usable items are dropped. Media URLs must be
+`https://`. Story CDN URLs and the tray are short-lived and expire.
+
+`?user_pk=<numeric>` fetches one user's active story reel and returns
+`{ "status": "ok", "reel": <same shape as a tray item>, "fetched_at": "…" }`,
+or `404 not_found` when there is no active story; a malformed `user_pk` is
+`400 bad_request`. Errors map like the other browse routes: expired session
+`401 unauthorized`, rate limit `429 bridge_unavailable`, other failures
+`502 bridge_unavailable` (`Instagram stories are unavailable right now.`).
+
+### Directory and direct chats
+
+Only Instagram user sessions implement directory search today; Graph sources
+return `contacts: []` and `501 unsupported_source` for `/chats/direct`.
+`DirectoryContact.remote_id` is the peer pk. When `existing_chat` is true and
+the thread id is known, `thread_id` carries the real Instagram thread id;
+otherwise call `POST /chats/direct` to obtain the canonical `chat.remote_id`
+for sending. `POST /chats/direct` requires one of `remote_id`, `user_id`,
+`username`, or `phone`; `phone` cannot be combined with the other three
+identifiers (`400 invalid_request`), while `title` may accompany any of them.
 
 The `login/*` routes take `{ "source": "instagram", "credentials": {…} }` and
 reply with `{ "state": "code_sent" | "connected" | "code_invalid" | "error",
@@ -449,6 +517,7 @@ an official feature.
 | `MEDIA_ALLOWED_HOSTS` | `fbsbx.com`, `fbcdn.net`, `cdninstagram.com` | Hostname suffixes allowed for incoming attachment downloads |
 | `META_APP_SECRET` | empty | Optional instance-level app secret; avoids per-account secrets |
 | `MOCK_BRIDGES` | `0` | Use in-process mock adapters |
+| `BRIDGE_META_STATE_DIR` | `.run` | Directory for durable per-account Instagram sync state and locked-session pending files (0600); empty keeps it in memory only |
 
 Additional hardening:
 
@@ -491,7 +560,9 @@ Optional tuning: `EVENT_RETRY_ATTEMPTS`, `EVENT_CONCURRENCY`,
 `EVENT_QUEUE_LIMIT`, `SERVER_REQUEST_TIMEOUT_MS`, `EVENT_REQUEST_TIMEOUT_MS`,
 `GRAPH_REQUEST_TIMEOUT_MS`, `MEDIA_DOWNLOAD_TIMEOUT_MS`, `MAX_MEDIA_BYTES`,
 `PROFILE_CACHE_TTL_MS`, `RESOLVE_PROFILES`, `INSTAGRAM_POLL_INTERVAL_MS`
-(user-mode inbox poll, default 5 000 ms).
+(user-mode inbox poll, default 5 000 ms), `BRIDGE_META_STATE_DIR`
+(per-account Instagram sync cursors/reply contexts on disk, default `.run`;
+set to empty to keep state in memory only).
 
 ---
 

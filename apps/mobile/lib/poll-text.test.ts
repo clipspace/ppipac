@@ -9,6 +9,8 @@ import {
   pollPrompt,
   pollTally,
   pollVoteAffordance,
+  pollVoterLabel,
+  pollVoterSummary,
 } from "./poll-text";
 import type { Poll } from "./types";
 
@@ -246,9 +248,14 @@ describe("poll copy", () => {
         now,
       ),
     ).toBe("read_only");
-    // A native poll whose bridge cannot cast a ballot.
+    // A native poll whose capabilities cannot cast a ballot.
     expect(
-      pollVoteAffordance(poll({ native: true }), TELEGRAM, "u1", "telegram"),
+      pollVoteAffordance(
+        poll({ native: true }),
+        { ...TELEGRAM, native_polls: false },
+        "u1",
+        "telegram",
+      ),
     ).toBe("read_only");
     // A local ballot without the capability.
     expect(
@@ -266,6 +273,36 @@ describe("poll copy", () => {
     expect(pollVoteAffordance(poll({ native: true }), WHATSAPP, "u1", "whatsapp")).toBe(
       "vote",
     );
+    // Instagram user sessions advertise native_polls and can vote with an
+    // owning account, even though they cannot create polls.
+    const instagram = SOURCE_META.instagram.capabilities;
+    expect(
+      pollVoteAffordance(
+        poll({ native: true }),
+        instagram,
+        "u1",
+        "instagram",
+        undefined,
+        true,
+      ),
+    ).toBe("vote");
+    // Without an account the server refuses the native vote.
+    expect(
+      pollVoteAffordance(poll({ native: true }), instagram, "u1", "instagram"),
+    ).toBe("read_only");
+    // Bot sources advertising native_polls have no vote transport.
+    for (const source of ["telegram", "discord", "matrix"] as const) {
+      expect(
+        pollVoteAffordance(
+          poll({ native: true }),
+          SOURCE_META[source].capabilities,
+          "u1",
+          source,
+          undefined,
+          true,
+        ),
+      ).toBe("read_only");
+    }
   });
 
   it("keeps a settled ballot tappable, because a vote can move or be taken back", () => {
@@ -286,6 +323,74 @@ describe("poll copy", () => {
         "whatsapp",
       ),
     ).toBe("read_only");
+  });
+
+  it("labels voters with a fallback instead of dropping the nameless", () => {
+    expect(
+      pollVoterLabel({ id: "u1", name: " Ada ", options: ["a"] }, "Unknown voter"),
+    ).toBe("Ada");
+    expect(
+      pollVoterLabel({ id: "u1", name: "  ", options: ["a"] }, "Unknown voter"),
+    ).toBe("Unknown voter");
+    expect(
+      pollVoterLabel({ id: "u1", options: ["a"] }, "Unknown voter"),
+    ).toBe("Unknown voter");
+  });
+
+  it("summarizes voters inline, capping the labels", () => {
+    const voters = [
+      { id: "u1", name: "Ada", options: ["a"] },
+      { id: "u2", options: ["a"] },
+      { id: "u3", name: "Cy", options: ["a"] },
+      { id: "u4", name: "Dee", options: ["a"] },
+      { id: "u5", name: "Eve", options: ["a"] },
+    ];
+    expect(pollVoterSummary(voters, "Unknown voter")).toEqual({
+      // Named voters first; the unnamed one is left to the +1.
+      labels: ["Ada", "Cy", "Dee", "Eve"],
+      extra: 1,
+    });
+    expect(pollVoterSummary(voters.slice(0, 2), "Unknown voter")).toEqual({
+      labels: ["Ada", "Unknown voter"],
+      extra: 0,
+    });
+    expect(pollVoterSummary([], "Unknown voter")).toEqual({
+      labels: [],
+      extra: 0,
+    });
+  });
+
+  it("collapses repeated unnamed voters into one counted fallback", () => {
+    expect(
+      pollVoterSummary(
+        [
+          { id: "u1", options: ["a"] },
+          { id: "u2", options: ["a"] },
+          { id: "u3", options: ["a"] },
+        ],
+        "Unknown voter",
+      ),
+    ).toEqual({ labels: ["Unknown voter ×3"], extra: 0 });
+    expect(
+      pollVoterSummary(
+        [
+          { id: "u1", name: "Ada", options: ["a"] },
+          { id: "u2", options: ["a"] },
+          { id: "u3", options: ["a"] },
+        ],
+        "Unknown voter",
+      ),
+    ).toEqual({ labels: ["Ada", "Unknown voter ×2"], extra: 0 });
+    // A repeated display name is one label, and the duplicate is counted.
+    expect(
+      pollVoterSummary(
+        [
+          { id: "u1", name: "Ada", options: ["a"] },
+          { id: "u2", name: "Ada", options: ["a"] },
+        ],
+        "Unknown voter",
+      ),
+    ).toEqual({ labels: ["Ada"], extra: 1 });
   });
 
   it("notes a past vote and explains an open read-only ballot", () => {

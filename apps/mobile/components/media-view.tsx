@@ -30,6 +30,18 @@ import type { BetaMessage } from "@/lib/types";
 import { ephemeralLabel } from "@/lib/beta";
 import { afterGesture, closeAction, closeDecision } from "@/lib/close-guard";
 import {
+  saveIncomingMediaToDevice,
+  shouldPrepareAutoSave,
+} from "@/lib/auto-save";
+import {
+  useAutoDownloadAllowed,
+  useAutoDownloadPolicy,
+  useNetworkSnapshot,
+  useSaveToDeviceEnabled,
+} from "@/lib/use-auto-download";
+import { chatPhotoThumbnailWidth } from "@/lib/data-saver";
+import { useVideoInViewport } from "@/components/video-visibility";
+import {
   discardMediaDownload,
   downloadMedia,
   fetchMediaObjectUrl,
@@ -74,7 +86,9 @@ import { ProgressBar } from "./ui/progress-bar";
 import { ZoomableImage } from "./ui/zoomable-image";
 import { ViewerSwipeSurface } from "./ui/viewer-swipe-surface";
 import { FullscreenVideo, inlineVideoAvailable } from "./video-player";
+import { InstagramPostViewer } from "./instagram-post-viewer";
 import { VoiceNote } from "./voice-note";
+import { instagramPostUrlFromMetadata } from "@/lib/instagram-reel-link";
 
 function mediaKindKey(kind: string): TranslationKey {
   switch (kind) {
@@ -209,6 +223,7 @@ function ViewerMediaSurface({
   const media = message.media!;
   const isVideo = media.kind === "video";
   const keepViewOnce = usePreferences()["archive.keep_view_once"] !== false;
+  const saveToDevice = useSaveToDeviceEnabled();
 
   const viewOnce = Boolean(message.view_once || media.view_once);
   const alreadyViewed = Boolean(message.viewed_at || media.viewed_at);
@@ -400,6 +415,14 @@ function ViewerMediaSurface({
       },
     })
       .then((uri) => {
+        // A neighbour video downloaded by swiping is received media too:
+        // copy it to the gallery in the background without delaying playback.
+        void saveIncomingMediaToDevice({
+          message,
+          media,
+          uri,
+          enabled: saveToDevice,
+        });
         if (!alive) return;
         // Swapping the loading surface for the player mid-gesture would tear
         // down the gesture detector under the finger; wait for rest instead.
@@ -438,9 +461,39 @@ function ViewerMediaSurface({
     isCurrent,
     isVideo,
     media,
+    message,
     revealArchived,
+    saveToDevice,
     videoUri,
     t,
+  ]);
+
+  // A photo opened in the viewer (including one swiped to from the queue) is
+  // streamed by expo-image, so with save-to-device on we fetch the original
+  // bytes in the background and copy them to the gallery. The viewer opens
+  // immediately; nothing here blocks the render.
+  useEffect(() => {
+    if (isVideo || !isCurrent || !active) return;
+    if (!shouldPrepareAutoSave(saveToDevice, message, media)) return;
+    void downloadMedia(media, { reveal: request.reveal, open: request.open })
+      .then((uri) => {
+        void saveIncomingMediaToDevice({
+          message,
+          media,
+          uri,
+          enabled: saveToDevice,
+        });
+      })
+      .catch(() => undefined);
+  }, [
+    active,
+    isCurrent,
+    isVideo,
+    media,
+    message,
+    request.open,
+    request.reveal,
+    saveToDevice,
   ]);
 
   const poster = viewOnce
@@ -613,6 +666,8 @@ interface MediaViewProps {
   fixedHeight?: number;
   /** Avatar gutter the row leaves; group incoming rows reserve 36 dp. */
   gutter?: number;
+  /** Bubble long-press handler: the poster's Pressable must forward it. */
+  onLongPress?: () => void;
 }
 
 /**
@@ -631,14 +686,35 @@ function MediaViewBody({
   width,
   fixedHeight,
   gutter = 0,
+  onLongPress,
 }: MediaViewProps) {
   const { t } = useI18n();
   const media = message.media;
+  const visible = useVideoInViewport(message.id);
+  const autoDownloadAllowed = useAutoDownloadAllowed();
+  const autoDownloadPolicy = useAutoDownloadPolicy();
+  const network = useNetworkSnapshot();
+  const saveToDevice = useSaveToDeviceEnabled();
+  const [manualLoad, setManualLoad] = useState(false);
+  const [thumbFailed, setThumbFailed] = useState(false);
+  /** A large `?w=1280` preview failed (e.g. older server): fall back to 512 px. */
+  const [largeThumbFailed, setLargeThumbFailed] = useState(false);
+  useEffect(() => {
+    setLargeThumbFailed(false);
+  }, [media?.id]);
+  const inlineAllowed = manualLoad || (autoDownloadAllowed && visible);
   const posterIsVideo = media?.kind === "video";
   const { width: screenWidth } = useWindowDimensions();
   const dialog = useDialog();
   const [opened, setOpened] = useState(false);
   const [fullOpen, setFullOpen] = useState(false);
+  const [instagramViewerOpen, setInstagramViewerOpen] = useState(false);
+  // Shared Instagram posts arrive with a preview image plus ingest metadata;
+  // tapping them opens the post's own carousel viewer, never the chat queue.
+  const instagramPostUrl = useMemo(
+    () => instagramPostUrlFromMetadata(message.raw_metadata),
+    [message.raw_metadata],
+  );
   // The request options for the currently opened viewer, frozen at tap time:
   // the first view-once open is a single `open=1` commit and must not change
   // into a reveal (or drop `open=1` and refetch with 410) when `viewed_at`
@@ -1074,6 +1150,15 @@ function MediaViewBody({
    * before the view is spent. */
   const mayFallBackToFull = previewState === "normal" && !viewOnce;
   const thumbMode = useThumb && !preferFull;
+  /** Larger sharp preview for chat bubbles on Wi-Fi; 512 px in data saver. */
+  const chatThumbWidth = chatPhotoThumbnailWidth({
+    policy: autoDownloadPolicy,
+    network,
+  });
+  const largeThumbWidth =
+    thumbMode && !largeThumbFailed && chatThumbWidth > 512
+      ? chatThumbWidth
+      : undefined;
   // Stickers get no JPEG thumbnail (that would flatten their transparency),
   // so the webp itself is the preview — but only for ordinary stickers, never
   // for a view-once message that has not been opened.
@@ -1082,37 +1167,75 @@ function MediaViewBody({
     (useThumb || (isSticker && previewState === "normal"));
 
   useEffect(() => {
-    if (Platform.OS !== "web" || !media || !thumbSource) return;
-    if (previewState !== "normal") return;
+    if (
+      Platform.OS !== "web" ||
+      !media ||
+      !thumbSource ||
+      !inlineAllowed ||
+      previewState !== "normal"
+    ) {
+      return;
+    }
     let active = true;
     let objectUrl: string | null = null;
-    void fetchMediaObjectUrl(media.id, {
-      thumbnail: thumbMode,
-      reveal: revealArchived,
-    })
-      .then((uri) => {
+    const load = async () => {
+      const baseOptions = {
+        thumbnail: thumbMode,
+        reveal: revealArchived,
+      };
+      try {
+        const uri = await fetchMediaObjectUrl(
+          media.id,
+          largeThumbWidth
+            ? { ...baseOptions, width: largeThumbWidth }
+            : baseOptions,
+        );
+        if (!active) {
+          URL.revokeObjectURL(uri);
+          return;
+        }
         objectUrl = uri;
-        if (active) {
+        setThumbUri(uri);
+        setImageState("loaded");
+        return;
+      } catch {
+        if (!active) return;
+      }
+      if (largeThumbWidth) {
+        // An older server answers 400 for an unknown width; keep the bubble
+        // usable with the default 512 px thumbnail instead of showing an error.
+        try {
+          const uri = await fetchMediaObjectUrl(media.id, baseOptions);
+          if (!active) {
+            URL.revokeObjectURL(uri);
+            return;
+          }
+          objectUrl = uri;
           setThumbUri(uri);
           setImageState("loaded");
+          return;
+        } catch {
+          if (!active) return;
         }
-      })
-      .catch(() => {
-        if (!active) return;
-        if (thumbMode && mayFallBackToFull) {
-          // The poster is missing or corrupt; the full photo usually is not.
-          setImageState("loading-full");
-          setPreferFull(true);
-        } else {
-          setImageState("error");
-        }
-      });
+      }
+      if (thumbMode && mayFallBackToFull) {
+        // Do not silently fetch the full original for a list preview; the
+        // retry card lets the person choose to escalate.
+        setThumbFailed(true);
+        setImageState("error");
+      } else {
+        setImageState("error");
+      }
+    };
+    void load();
     return () => {
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [
     imageRetry,
+    inlineAllowed,
+    largeThumbWidth,
     media,
     message.deleted,
     mayFallBackToFull,
@@ -1243,6 +1366,13 @@ function MediaViewBody({
           if (request.open) void discardMediaDownload(uri);
           return;
         }
+        // An opt-in background copy must not block opening the media.
+        void saveIncomingMediaToDevice({
+          message,
+          media: media!,
+          uri,
+          enabled: saveToDevice,
+        });
         if (request.open) {
           oneShotUris.current.add(uri);
           oneShotUri = uri;
@@ -1306,6 +1436,11 @@ function MediaViewBody({
   }
 
   function openPoster() {
+    if (instagramPostUrl) {
+      setError(null);
+      setInstagramViewerOpen(true);
+      return;
+    }
     if (posterIsVideo) {
       // Already downloaded once: reopen the viewer without touching the disk.
       if (videoUri) {
@@ -1346,7 +1481,10 @@ function MediaViewBody({
 
   function retryImage() {
     setError(null);
-    setImageState(preferFull ? "loading-full" : "loading");
+    setManualLoad(true);
+    const escalate = thumbFailed && mayFallBackToFull;
+    if (escalate) setPreferFull(true);
+    setImageState(escalate || preferFull ? "loading-full" : "loading");
     setImageRetry((count) => count + 1);
   }
 
@@ -1409,6 +1547,8 @@ function MediaViewBody({
         if (outcome === "gallery") setNotice(t("media.savedToPhotos"));
         else if (outcome === "opened")
           setNotice(t("media.openedInNewTab", { kind }));
+        else if (outcome === "denied")
+          setExportError(t("experimental.actions.savePermissionDenied"));
       } else {
         await shareFile(uri, {
           dialogTitle: t("media.shareKind", { kind }),
@@ -1453,6 +1593,8 @@ function MediaViewBody({
             if (thumbSource && !posterIsVideo) openImage();
             else void openFile();
           }}
+          onLongPress={onLongPress}
+          delayLongPress={350}
           accessibilityRole="button"
           accessibilityLabel={t("media.viewOnceLabel", {
             kind: label.toLowerCase(),
@@ -1468,12 +1610,46 @@ function MediaViewBody({
           </AppText>
         </Pressable>
       ) : thumbSource && canPreview ? (
-        imageState === "error" ? (
+        !inlineAllowed ? (
+          <Pressable
+            onPress={openPoster}
+            onLongPress={onLongPress}
+            delayLongPress={350}
+            accessibilityRole="button"
+            accessibilityLabel={`${t("media.posterLabel", {
+              label,
+              sender: senderLabel,
+              size: formatBytes(media.size_bytes),
+            })}`}
+            accessibilityHint={
+              posterIsVideo
+                ? inlineVideoAvailable
+                  ? t("media.hint.downloadOpenFullscreenVideo")
+                  : Platform.OS === "android"
+                    ? t("media.hint.downloadPlayVideo")
+                    : t("media.hint.downloadOpenVideo")
+                : t("media.hint.openPhoto")
+            }
+            style={({ pressed }) => [
+              styles.image,
+              styles.mediaDeferred,
+              { width: boxWidth, height: boxHeight, backgroundColor: bubbleFill },
+              pressed ? { opacity: 0.85 } : null,
+            ]}
+          >
+            <Icon name={kindIcon(media.kind)} size={26} color={colors.muted} />
+            <AppText variant="micro" color={colors.muted}>
+              {t("media.open")}
+            </AppText>
+          </Pressable>
+        ) : imageState === "error" ? (
           isSticker ? (
             // A sticker that cannot load is not worth a photo-sized frame: it
             // gets the same compact retry card as any other unreadable file.
             <Pressable
               onPress={retryImage}
+              onLongPress={onLongPress}
+              delayLongPress={350}
               accessibilityRole="button"
               accessibilityLabel={t("media.stickerLoadFailedRetry")}
               style={({ pressed }) => [
@@ -1494,6 +1670,8 @@ function MediaViewBody({
             // gets, so a broken thumbnail reads as a failed file.
             <Pressable
               onPress={retryImage}
+              onLongPress={onLongPress}
+              delayLongPress={350}
               accessibilityRole="button"
               accessibilityLabel={t("media.kindLoadFailedRetry", { label })}
               style={({ pressed }) => [
@@ -1513,6 +1691,8 @@ function MediaViewBody({
         ) : (
           <Pressable
             onPress={openPoster}
+            onLongPress={onLongPress}
+            delayLongPress={350}
             accessibilityRole="button"
             accessibilityLabel={`${t("media.posterLabel", {
               label,
@@ -1533,7 +1713,7 @@ function MediaViewBody({
             style={({ pressed }) => [pressed ? { opacity: 0.9 } : null]}
           >
             <Image
-              key={`${media.id}:${thumbMode ? "thumb" : "full"}:${imageRetry}`}
+              key={`${media.id}:${thumbMode ? "thumb" : "full"}:${imageRetry}:${largeThumbWidth ?? 0}`}
               source={
                 Platform.OS === "web"
                   ? thumbUri
@@ -1542,6 +1722,7 @@ function MediaViewBody({
                   : imageSource(media.id, {
                       thumbnail: thumbMode,
                       reveal: revealArchived,
+                      ...(largeThumbWidth ? { width: largeThumbWidth } : {}),
                     })
               }
               style={[
@@ -1551,17 +1732,24 @@ function MediaViewBody({
               ]}
               contentFit={isSticker ? "contain" : "cover"}
               transition={120}
+              recyclingKey={`${media.id}:${thumbMode ? "thumb" : "full"}:${largeThumbWidth ?? 0}`}
               cachePolicy={viewOnce || imageRetry > 0 ? "memory" : "memory-disk"}
               onLoadStart={() =>
                 setImageState(thumbMode ? "loading" : "loading-full")
               }
               onLoad={() => setImageState("loaded")}
               onError={() => {
+                if (thumbMode && largeThumbWidth) {
+                  // Larger preview unavailable (old server or missing
+                  // variant): retry once with the standard thumbnail.
+                  setLargeThumbFailed(true);
+                  return;
+                }
                 if (thumbMode && mayFallBackToFull) {
-                  // Thumbnails are derived files; if one is missing, the full
-                  // upload is often still readable.
-                  setImageState("loading-full");
-                  setPreferFull(true);
+                  // Do not silently fetch the full original in the list; the
+                  // retry card lets a tap escalate instead.
+                  setThumbFailed(true);
+                  setImageState("error");
                   return;
                 }
                 setImageState("error");
@@ -1615,6 +1803,7 @@ function MediaViewBody({
           message={message}
           downloading={downloading}
           onOpen={() => void openFile()}
+          onLongPress={onLongPress}
           // Inline playback needs the authenticated bytes on disk first. A
           // view-once clip keeps the existing open flow: playing it inline
           // would spend the one view behind the confirmation.
@@ -1623,6 +1812,8 @@ function MediaViewBody({
       ) : (
         <Pressable
           onPress={() => void openFile()}
+          onLongPress={onLongPress}
+          delayLongPress={350}
           accessibilityRole="button"
           accessibilityLabel={t("media.attachmentLabel", {
             label,
@@ -1901,6 +2092,13 @@ function MediaViewBody({
           </GestureHandlerRootView>
         </Modal>
       ) : null}
+      {instagramViewerOpen && instagramPostUrl ? (
+        <InstagramPostViewer
+          visible
+          url={instagramPostUrl}
+          onClose={() => setInstagramViewerOpen(false)}
+        />
+      ) : null}
     </>
   );
 }
@@ -1917,6 +2115,11 @@ const styles = StyleSheet.create({
   onceTitle: { fontFamily: fonts.uiMedium },
   image: {
     borderRadius: 14,
+  },
+  mediaDeferred: {
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
   },
   // A sticker keeps its own transparency and corners, like WhatsApp.
   stickerImage: { borderRadius: 0, backgroundColor: "transparent" },

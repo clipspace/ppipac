@@ -12,6 +12,7 @@ import {
   replaceOptimistic,
   sortMessages,
   upsertMessage,
+  withoutDeletedChats,
 } from "@/lib/message-store";
 
 export function message(overrides: Partial<Message> = {}): Message {
@@ -111,6 +112,118 @@ describe("message store", () => {
     // A resend that WhatsApp accepted recovers the bubble.
     const failed = message({ id: "failed", status: "failed" });
     expect(applyReceipt([failed], ["failed"], "delivered")[0]?.status).toBe("delivered");
+  });
+
+  it("keeps the local caption on a failed split media row", () => {
+    const mediaRef = {
+      id: "media-1",
+      kind: "image" as const,
+      file_name: "photo.jpg",
+      mime_type: "image/jpeg",
+      size_bytes: 10,
+      width: 1,
+      height: 1,
+      duration_ms: null,
+      thumbnail_available: false,
+    };
+    const temp = message({
+      id: "local:1",
+      client_id: "cid-fail",
+      text: "caption text",
+      media: mediaRef,
+      status: "pending",
+    });
+    const failed = message({
+      id: "server-fail",
+      client_id: "cid-fail",
+      kind: "image",
+      text: null,
+      media: mediaRef,
+      status: "failed",
+      raw_metadata: {
+        media_group_id: "g1",
+        media_group_role: "media",
+      },
+    });
+    const replaced = replaceOptimistic([temp], temp.id, failed);
+    expect(replaced).toHaveLength(1);
+    expect(replaced[0]?.text).toBe("caption text");
+    expect(replaced[0]?.status).toBe("failed");
+    const upserted = upsertMessage([temp], failed);
+    expect(upserted[0]?.text).toBe("caption text");
+  });
+
+  it("reconciles optimistic rows by client_id", () => {
+    const temp = message({
+      id: "local:abc",
+      client_id: "client-1",
+      status: "pending",
+    });
+    const saved = message({ id: "saved", client_id: "client-1", status: "sent" });
+    expect(upsertMessage([temp], saved).map((item) => item.id)).toEqual(["saved"]);
+    expect(
+      replaceOptimistic([temp], "local:abc", saved).map((item) => item.id),
+    ).toEqual(["saved"]);
+  });
+
+  it("replaces a 201 failed server row with a later sent row by client_id", () => {
+    const failed = message({
+      id: "server-failed",
+      client_id: "client-1",
+      status: "failed",
+    });
+    const optimistic = message({
+      id: "local:abc",
+      client_id: "client-1",
+      status: "pending",
+    });
+    const sent = message({
+      id: "server-sent",
+      client_id: "client-1",
+      status: "sent",
+    });
+    expect(
+      replaceOptimistic([optimistic, failed], "local:abc", sent).map(
+        (item) => item.id,
+      ),
+    ).toEqual(["server-sent"]);
+  });
+
+  it("updates a same-id 201 failed row to sent instead of keeping stale data", () => {
+    const failed = message({
+      id: "server-x",
+      client_id: "client-1",
+      status: "failed",
+      text: "hello",
+      raw_metadata: {
+        send_error: { code: "bridge_unavailable", message: "down", at: "x" },
+      },
+    });
+    const sent = message({
+      id: "server-x",
+      client_id: "client-1",
+      status: "sent",
+      text: "hello updated",
+      raw_metadata: null,
+    });
+    // The temporary id was already replaced by the 201 failed server row.
+    const replaced = replaceOptimistic([failed], "local:gone", sent);
+    expect(replaced).toHaveLength(1);
+    expect(replaced[0]).toMatchObject({
+      id: "server-x",
+      status: "sent",
+      text: "hello updated",
+      raw_metadata: null,
+    });
+  });
+
+  it("drops tombstoned chats from the inbox", () => {
+    const chats = [{ id: "a" }, { id: "b" }, { id: "c" }];
+    expect(withoutDeletedChats(chats, ["b", "c"]).map((chat) => chat.id)).toEqual([
+      "a",
+    ]);
+    expect(withoutDeletedChats(chats, [])).toBe(chats);
+    expect(withoutDeletedChats(chats, undefined)).toBe(chats);
   });
 
   it("merges an older page without overwriting loaded messages", () => {

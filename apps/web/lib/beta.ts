@@ -16,6 +16,8 @@ export const SOURCE_IDS = [
   "matrix",
   "instagram",
   "facebook",
+  "snapchat",
+  "sms",
 ] as const;
 
 export type SourceId = (typeof SOURCE_IDS)[number];
@@ -32,6 +34,8 @@ export const ACCOUNT_STATUSES = [
 
 export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];
 
+export const NOTIFICATION_LEVELS = ["all", "mentions", "none"] as const;
+
 export interface Capabilities {
   text: boolean;
   media: boolean;
@@ -42,7 +46,19 @@ export interface Capabilities {
   edits: boolean;
   deletes: boolean;
   native_polls: boolean;
+  /**
+   * Whether the network accepts creating a native poll. Absent on older
+   * servers; clients then fall back to `native_polls`. Instagram user sessions
+   * can read/vote in native polls but return false here.
+   */
+  native_poll_create?: boolean;
   local_polls: boolean;
+  /**
+   * Whether media and text travel in one message. `false` (Instagram user
+   * sessions) means the server splits a caption into a linked text row.
+   * Absent from older servers is treated as true.
+   */
+  media_captions?: boolean;
   read_receipts: boolean;
   typing: boolean;
   presence: boolean;
@@ -51,9 +67,29 @@ export interface Capabilities {
   mentions: boolean;
   /** Open a 1:1 direct chat with a group message's sender (WhatsApp only). */
   private_reply: boolean;
+  /** Pin a message to the top of a chat with a timed expiry (WhatsApp only). */
+  pin: boolean;
 }
 
-export type CapabilityKey = keyof Capabilities;
+export type CapabilityKey =
+  | "text"
+  | "media"
+  | "attachments"
+  | "reactions"
+  | "replies"
+  | "threads"
+  | "edits"
+  | "deletes"
+  | "native_polls"
+  | "local_polls"
+  | "read_receipts"
+  | "typing"
+  | "presence"
+  | "voice"
+  | "stickers"
+  | "mentions"
+  | "private_reply"
+  | "pin";
 
 export interface CredentialOption {
   value: string;
@@ -114,6 +150,7 @@ export interface AccountsResponse {
 export const ACCOUNT_LOGIN_STATES = [
   "code_sent",
   "password_required",
+  "browser_required",
   "connected",
   "code_invalid",
   "error",
@@ -125,11 +162,23 @@ export type AccountLoginState = (typeof ACCOUNT_LOGIN_STATES)[number];
 export interface AccountLoginResult {
   state: AccountLoginState;
   detail: string | null;
+  /** Browser sign-in URL while `state == "browser_required"` (Snapchat). */
+  login_url?: string;
+  /** User agent the WebView should present while signing in. */
+  user_agent?: string;
+  /** Cookie domains the WebView should harvest after sign-in. */
+  cookie_domains?: string[];
 }
 
 export interface AccountLoginVerifyRequest {
   code?: string;
   password?: string;
+  /** Snapchat: Cookie header string, cookie map/array, or a storage state. */
+  cookies?: unknown;
+  /** Snapchat: user agent of the browser that produced the cookies. */
+  user_agent?: string;
+  /** Snapchat: optional Playwright-style browser storage state. */
+  storage_state?: Record<string, unknown>;
 }
 
 /** State of a QR sign-in from `POST|GET /accounts/{id}/login/qr`. */
@@ -183,6 +232,17 @@ export interface PollTotal {
   count: number;
 }
 
+/**
+ * One person's ballot on a native poll. `id` is a network id (a WhatsApp JID),
+ * not a ppipac user id; `name` may be missing when nothing knows the voter.
+ * Anonymous polls carry these too, and the UI decides how to label them.
+ */
+export interface PollVoter {
+  id: string;
+  name?: string | null;
+  options: string[];
+}
+
 export interface Poll {
   id: string;
   question: string;
@@ -199,6 +259,8 @@ export interface Poll {
    */
   counts_partial?: boolean;
   votes?: PollVote[];
+  /** Who voted for what, named when the bridge or server knows a name. */
+  voters?: PollVoter[];
   totals?: PollTotal[];
 }
 
@@ -214,6 +276,7 @@ export interface ChatActionPatch {
   archived?: boolean;
   pinned?: boolean;
   muted?: boolean;
+  notification_level?: import("@ppipac/contracts").NotificationLevel;
   starred?: boolean;
   labels?: string[];
 }
@@ -230,15 +293,21 @@ export type BetaMessage = Message & {
   thread_reply_count?: number | null;
   source?: ChatSource;
   account_id?: string | null;
+  pending_mentions?: string[];
+  pending_mention_all?: boolean;
+  pending_media_id?: string | null;
 };
 
 export type BetaMessageCreate = {
+  client_id?: string;
   text?: string;
   media_ids?: string[];
   reply_to?: string;
   view_once?: boolean;
   thread_id?: string | null;
   poll?: PollCreateRequest;
+  mentions?: string[];
+  mention_all?: boolean;
 };
 
 export type BetaChat = Chat & {
@@ -272,6 +341,28 @@ export function isSourceId(value: unknown): value is SourceId {
     typeof value === "string" &&
     (SOURCE_IDS as readonly string[]).includes(value)
   );
+}
+
+/**
+ * Only HTTPS pages under snapchat.com are ever rendered as a sign-in link.
+ * The server currently returns accounts.snapchat.com; the guard also protects
+ * against a misconfigured or hostile server sending another URL.
+ */
+export function trustedSnapchatLoginUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:") return null;
+    const host = url.hostname.toLowerCase();
+    if (host !== "snapchat.com" && !host.endsWith(".snapchat.com")) {
+      return null;
+    }
+    return url.toString();
+  } catch {
+    return null;
+  }
 }
 
 export function isChatSource(value: unknown): value is ChatSource {

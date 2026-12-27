@@ -23,9 +23,15 @@ import { Screen } from "@/components/ui/screen";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { decideAuthRoute } from "@/lib/auth-route";
+import { dismissToChat } from "@/lib/chat-nav";
 import { formatBytes } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
-import { queryClient, queryKeys, useCachedData } from "@/lib/query";
+import {
+  invalidateChatMedia,
+  queryClient,
+  queryKeys,
+  useCachedData,
+} from "@/lib/query";
 import { shareIntentAvailable, materializeSharedAssets, useShareIntentValue } from "@/lib/share-intent-native";
 import {
   clearSharedAssets,
@@ -121,6 +127,7 @@ export default function ShareScreen() {
             queryKey: queryKeys.messages(chatId),
           });
           void queryClient.invalidateQueries({ queryKey: queryKeys.chats });
+          invalidateChatMedia(chatId);
         }
         if (prepared.length > 0) {
           stashSharedAssets(chatId, prepared);
@@ -128,10 +135,10 @@ export default function ShareScreen() {
           clearSharedAssets();
         }
         resetShareIntent();
-        router.replace({
-          pathname: "/(app)/chat/[id]",
-          params: { id: chatId },
-        });
+        // Reuse a conversation already below the share screen instead of
+        // stacking a second copy; if there is none, this replaces the share
+        // screen with the chat.
+        dismissToChat(router, chatId);
       } catch (cause) {
         setPickError(
           cause instanceof Error

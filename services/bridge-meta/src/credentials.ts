@@ -18,6 +18,26 @@ import {
 const GRAPH_VERSION_RE = /^v\d+\.\d+$/;
 const SESSION_MAX_CHARS = 256 * 1024;
 
+/**
+ * Monotonic server-side generation of an account's stored credentials. Older
+ * blobs and non-Instagram sources omit it and are treated as version 0.
+ */
+function optionalCredentialsVersion(record: Record<string, unknown>): number {
+  const raw = record["credentials_version"];
+  if (raw === undefined || raw === null) return 0;
+  if (
+    typeof raw !== "number" ||
+    !Number.isInteger(raw) ||
+    raw < 0 ||
+    !Number.isSafeInteger(raw)
+  ) {
+    throw new BadRequestError(
+      "credentials_version must be a non-negative integer",
+    );
+  }
+  return raw;
+}
+
 export function credentialMode(record: Record<string, unknown>): "bot" | "user" {
   const raw = record["mode"];
   if (raw === undefined || raw === null || raw === "") return "bot";
@@ -44,6 +64,7 @@ export function parseCredentials(
   if (mode === "user") {
     const password = optionalString(record, "password", 512);
     const session = optionalString(record, "session", SESSION_MAX_CHARS);
+    const credentialsVersion = optionalCredentialsVersion(record);
     // A browser sign-in hands over cookies instead of a password; the login
     // manager verifies them and replaces them with the serialized session.
     const webSession = hasWebSession(record) ? readWebSession(record) : null;
@@ -66,6 +87,7 @@ export function parseCredentials(
       username: username === "" ? null : username,
       password,
       session,
+      credentials_version: credentialsVersion,
       app_id: optionalString(record, "app_id", 128),
       app_secret: "",
       verify_token: "",
@@ -109,6 +131,7 @@ export function parseCredentials(
     username: null,
     password: null,
     session: null,
+    credentials_version: 0,
     app_id: optionalString(record, "app_id", 128),
     app_secret: appSecret,
     verify_token: verifyToken,

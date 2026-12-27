@@ -5,6 +5,8 @@ import type {
   ReceiptEvent,
 } from "@ppipac/contracts";
 
+import { preserveLocalMediaCaption } from "@/lib/media-group";
+
 export const OPTIMISTIC_PREFIX = "local:";
 
 export function isOptimisticId(id: string): boolean {
@@ -25,36 +27,90 @@ export function sortMessages(messages: Message[]): Message[] {
   });
 }
 
-/** Replace a message by id, or insert it in timestamp order. */
+/**
+ * Replace a message by id, or by `client_id` when it matches the optimistic
+ * row (HTTP response and WS echo carry the same client_id under a server id).
+ * Insert otherwise in timestamp order.
+ */
 export function upsertMessage(messages: Message[], message: Message): Message[] {
-  const index = messages.findIndex((item) => item.id === message.id);
+  let index = messages.findIndex((item) => item.id === message.id);
+  if (index === -1 && message.client_id) {
+    index = messages.findIndex(
+      (item) => item.client_id === message.client_id,
+    );
+  }
   if (index === -1) return sortMessages([...messages, message]);
   const next = [...messages];
-  next[index] = message;
+  next[index] = preserveLocalMediaCaption(message, messages[index]);
   return next;
 }
 
 /**
  * Swap a local optimistic message for the stored one. If the WebSocket beat
  * the HTTP response, the stored message is already present, so the temp row is
- * simply dropped.
+ * simply dropped. Matching also uses `client_id` so the temp row cannot linger
+ * beside its saved echo, and a retried server failed row is replaced by the
+ * later sent row with the same client_id.
  */
 export function replaceOptimistic(
   messages: Message[],
   temporaryId: string,
   saved: Message,
 ): Message[] {
-  const withoutTemp = messages.filter((item) => item.id !== temporaryId);
-  if (withoutTemp.some((item) => item.id === saved.id)) return withoutTemp;
-  return sortMessages([...withoutTemp, saved]);
+  const temp = messages.find((item) => item.id === temporaryId);
+  const clientId = saved.client_id ?? temp?.client_id ?? null;
+  const prior =
+    temp ??
+    (clientId
+      ? messages.find((item) => item.client_id === clientId)
+      : undefined) ??
+    messages.find((item) => item.id === saved.id);
+  const incoming = preserveLocalMediaCaption(saved, prior);
+  let inserted = false;
+  const next: Message[] = [];
+  for (const item of messages) {
+    if (item.id === temporaryId) continue;
+    if (clientId && item.client_id === clientId) {
+      if (item.id === incoming.id) {
+        if (!inserted) {
+          next.push(incoming);
+          inserted = true;
+        }
+      }
+      continue;
+    }
+    if (item.id === incoming.id) {
+      if (!inserted) {
+        next.push(incoming);
+        inserted = true;
+      }
+      continue;
+    }
+    next.push(item);
+  }
+  if (!inserted) next.push(incoming);
+  return sortMessages(next);
+}
+
+/** Remove chats the server tombstoned (merged LID aliases, deleted accounts). */
+export function withoutDeletedChats<T extends { id: string }>(
+  chats: T[],
+  deletedIds: readonly string[] | null | undefined,
+): T[] {
+  if (!deletedIds || deletedIds.length === 0) return chats;
+  const removed = new Set(deletedIds);
+  return chats.filter((chat) => !removed.has(chat.id));
 }
 
 export function markOptimisticFailed(
   messages: Message[],
   temporaryId: string,
+  rawMetadata: Message["raw_metadata"] = null,
 ): Message[] {
   return messages.map((message) =>
-    message.id === temporaryId ? { ...message, status: "failed" } : message,
+    message.id === temporaryId
+      ? { ...message, status: "failed", raw_metadata: rawMetadata }
+      : message,
   );
 }
 

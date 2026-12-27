@@ -129,13 +129,35 @@ export function captchaPendingGone(detail: string | null | undefined): boolean {
  * feedback and can tap "Solve captcha" again.
  */
 export function captchaSubmitFeedback(
-  result: { state: string; detail?: string | null },
+  result: { state: string; detail?: string | null; code?: string | null },
   nextPhase: CaptchaSubmitPhase,
   fallback: { failed: string; codeInvalid: string },
 ): CaptchaSubmitFeedback {
   const detail = result.detail?.trim() || null;
+  const code = typeof result.code === "string" ? result.code.trim().toLowerCase() : "";
   if (nextPhase === "connected") {
     return { error: null, restart: false, clearCode: false };
+  }
+  if (code === "verification_required") {
+    return {
+      error: translateCurrent("discord.verificationRequired"),
+      restart: false,
+      clearCode: false,
+    };
+  }
+  if (code === "login_rejected") {
+    return {
+      error: translateCurrent("discord.loginRejected"),
+      restart: false,
+      clearCode: false,
+    };
+  }
+  if (code === "captcha_rejected") {
+    return {
+      error: translateCurrent("captcha.rejected"),
+      restart: false,
+      clearCode: false,
+    };
   }
   if (result.state === "code_invalid") {
     return {

@@ -1,160 +1,948 @@
 # ppipac project status
 
-Last updated: 2026-12-21
-Branch: `beta` (0.6.28: emoji gallery, link previews, poll persistence, Instagram feed/reels, media tab, notification previews, update fallback, unlimited users, Gboard paste, private replies, typing, local photos, clip pal, APK 57; post-0.6.28 batch deployed 2026-12-20 ~23:23 at `e6e6db4` + OTA `12be2921`, send follow-ups, WhatsApp calls backend + mobile call button (`4073b37`), Instagram reels backend and delta `call.*` translation; reels mobile `8de97b9` + `57d0c02` + `reels.*` delta translations `02689a6` deployed via JS-only OTA `c82840a2`; final JS-only OTA `190bb6f6` (createdAt `2026-12-20T22:58:56.793Z`) supersedes `c82840a2` and ships `55654d4` French translations — all 18 non-English mobile locales are now translated and deployed (in-app hooks/services were not restarted); OTA manifest deep-link scheme fix `749e761` + JS-only OTA `96326b8b` (createdAt `2026-12-21T06:42:02.389Z`) carry `scheme`/`android.package`/`ios.bundleIdentifier` in `extra.expoClient`; device OTA pickup + Diagnostics check remain pending)
+Last updated: 2026-12-28 (offline mode outbox + residual fixes deployed live
+2026-12-28 00:01 CET; OTA runtime 0.9.3 republished `dddf7521-6a53-5b4a-ae24-
+582d510c4460` with offline mode/avatars/update fallback; desktop 0.2.3 released
+`a7815b4`; WhatsApp unlinked for fresh Android-companion re-pair pending user.
+Current test baselines: server 696/1 ignored, whatsapp-bridge 332, bridge-meta
+291, bridge-chat 214, mobile 200 files / 2668 tests, web 33 files / 384 tests +
+build, desktop core 145 (+21 `api_mock`, +6 `update_fixture`) / app 37 / ffi
+22; fmt/tsc clean. `latest.json` 0.9.3 / 63 unchanged, APK sha `087ff2df…`;
+vault locked post-restart. Branch `beta`)
+Earlier: 2026-12-27 (offline mode "WhatsApp-like queued send" on mobile/web/
+desktop, `client_id` idempotency across bridge-meta/bridge-chat/server,
+WhatsApp/sender avatar prewarm + mobile photo retry, and mobile self-update
+transient network/DNS fallback; code complete on `beta`, backend deploy +
+mobile OTA 0.9.3 republish pending at that time. Test baselines then: server
+693/1 ignored, whatsapp-bridge 332, bridge-meta 291, bridge-chat 214, mobile
+200 files / 2653 tests, web 32 files / 373 tests, desktop core 143 (+21
+`api_mock`, +6 `update_fixture`) / app 35 / ffi 22. OTA runtime then 0.9.3
+`95d7355e-3f04-57bb-a465-6435dc0cdd7c`; `latest.json` 0.9.3 / 63 unchanged)
+Earlier: 2026-12-26 (after `6fa861b`; WhatsApp "Pin to chat" feature
+deployed live 2026-12-26 22:57 CET and OTA runtime 0.9.3 republished with Pin
+to chat + flat mobile action sheet; final guards mobile `1c61ad4` / desktop
+`34765b3`; desktop 0.2.2 released `6fa861b`. Remaining open: vault PIN unlock +
+per-user lazy DB migration verification, real WhatsApp group pin/unpin live
+test, running-UI 409 pin_limit/403 copy, desktop `pinned_by`/pixel-scroll
+polish, web/desktop English labels, and prior Snapchat/WA re-pair/Drive OAuth/
+Resend/host offline items. Test baselines then: server 685/1 ignored,
+whatsapp-bridge 332, mobile 193 files / 2556 tests, web 30 files / 353 tests,
+desktop core 132 (+21 `api_mock`, +6 `update_fixture`) / app 31 / ffi 22.
+OTA runtime 0.9.3 `95d7355e-3f04-57bb-a465-6435dc0cdd7c`; latest.json 0.9.3 /
+63 unchanged, APK sha `087ff2df…`. Earlier state: camera black-preview-on-open
+fix `e8f224e` + clipped heart/reaction-chip fixes `be6d903`; Snapchat live
+deploy 2026-12-26 ~01:32 CET with all six listeners and WA `WA_BROWSER=android`;
+vault locked pending PIN unlock; Snapchat real-account validation + WA re-pair
+pending)
+Branch: `beta` at `a7815b4` + docs (offline/idempotency/avatar/update batch
+deployed; OTA 0.9.3 republished; desktop 0.2.3 released). Shipped batches and
+test/deploy records live in [DONE.md](DONE.md); per-client feature parity lives
+in [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 
 ## What ppipac is
 
 A free, self-hosted Beeper-like messaging hub.
 
-- `apps/server` — Rust (axum + SQLite) API, storage, encryption, bridge protocol.
-- `services/whatsapp-bridge` — Baileys WhatsApp bridge.
+- `apps/server` — Rust (axum + SQLite) API, storage, encryption, bridge protocol,
+  SMS gateway queue, directory search, notification levels, Drive backups.
+- `services/whatsapp-bridge` — Baileys WhatsApp bridge (AGPL-3.0-or-later,
+  unchanged; license files unchanged).
 - `services/bridge-chat` — Telegram, Discord, Slack, Matrix.
-- `services/bridge-meta` — Instagram, Facebook (Graph API).
-- `apps/web` — Next.js web client.
-- `apps/desktop` — pure-Rust iced desktop client.
-- `apps/mobile` — Expo / React Native client.
+- `services/bridge-meta` — Instagram, Facebook (Graph API) + Instagram user mode.
+- `services/snapchat-bridge` — experimental opt-in Snapchat Web sidecar
+  (Fastify + Playwright Chromium, loopback `18103`; text/media/replies only,
+  no read/view receipts).
+- `apps/web` — Next.js web client (YORD appearance restored).
+- `apps/desktop` — pure-Rust iced desktop client (0.2.3, YORD appearance restored).
+- `apps/mobile` — Expo / React Native client (primary surface; Android SMS
+  gateway module; 0.9.3 / versionCode 63 / runtime 0.9.3).
 - `packages/contracts` — shared TypeScript types + OpenAPI.
-- `brand/` — canonical logo, icons, tokens and design handoff.
+- `brand/` — project logo, icons, tokens (YORD appearance restored; YORD logo
+  concepts in untracked `docs/branding/yord/` are undecided).
 
-License: AGPL-3.0. Public repo: <https://github.com/clipspace/ppipac>.
+Sources: WhatsApp, Telegram, Discord, Slack, Matrix, Instagram, Facebook,
+Snapchat (experimental, opt-in) and SMS (server-owned, text-only Android phone
+gateway).
+License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
+<https://github.com/clipspace/ppipac>.
 
-## Current state
+## Current state — active items
 
-Shipped batches live in [DONE.md](DONE.md). Only real remainders:
+1. **YORD appearance restored (M3 reverted) across all clients.**
+   `docs/M3-DESIGN.md` remains the canonical M3 specification only if M3 is
+   revisited — it is **not** the current visual system.
+   - Mobile `47c3da8` + `d05ac07` restore YORD appearance modes/palettes
+     (including custom)/wallpapers/avatar shapes/emoji-only backgrounds/Gen-Z
+     prompt/appearance galleries/fonts and the YORD native splash/icon canvas
+     via `sync-android-icons.mjs`, while keeping Drive backup UI/copy/callback,
+     Stories profile pictures/swipe, call events, retry fixes and translations;
+     Stories tray stays visible during refresh/does not overwrite persisted
+     state on empty refresh, reaction chips stay unclipped, and
+     `d05ac07` restores Stories reduced-motion and interrupted-swipe reset.
+   - Web `8662768` + `3d6dd7b` + `3989963` restore YORD appearance (default
+     look, modes/palettes/custom palettes, wallpaper, avatar shape, emoji-only
+     background, picker/provider, fonts, boot script, 19 locale keys), remove
+     M3-only theme files/Roboto and port the Google Drive backup UI to YORD.
+   - Desktop `3c55924` + `ded8d68` restore YORD theme/fonts/config as 0.2.1.
+   - Mobile additions carried into 0.9.0: Stories profile pictures + horizontal
+     swipe navigation (`9d64038`), Reels hold-to-2x playback (`486dafd`).
+   - Verified: desktop app 26 / core 127 (+20 `api_mock`, +6 `update_fixture`) /
+     ffi 22; web 333 tests + build; mobile 188 files / 2486 tests at 0.9.2/0.9.3
+     (no JS changes in 0.9.3).
+     M3-only visual residuals (desktop ripple/focus/hover/reduced-motion/
+     typography tracking; web drawer/thread motion) are obsolete unless M3 is
+     revisited; web still lacks browser E2E.
+2. **Google Drive encrypted per-user backups live — still blocked on OAuth
+   credentials.** Server `7af7925`: `PPIPACBK` archive (gzip + streaming
+   XChaCha20-Poly1305 under user DEK, plaintext header with KDF/wrapped DEK;
+   `vault.json` without verifier, consistent `messages.db` `VACUUM INTO`,
+   WA/account credentials, media optional off; temp 0700/0600 cleaned; manual
+   restore in `apps/server/src/backup/archive.rs`). Endpoints
+   `/api/v1/backup/drive/{status,connect,callback,disconnect,run,backups,settings}`;
+   OAuth `drive.file`; encrypted refresh token with `BACKUP_TOKEN_KEY`; worker
+   5 s mtime+digest scan, dirty debounce 60 s / max 5 min, skip locked/resume
+   unlock, per-user mutex; Drive folder `ppipac-backups`, multipart/resumable
+   upload, retention default 10, retries, `reconnect_required`; env
+   `GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI/BACKUP_TOKEN_KEY`; plain mode `403`,
+   missing config `503 drive_not_configured`. No backup archives stored on the
+   server (DB keeps encrypted refresh token, Drive settings and backup metadata;
+   transient temp only); each user connects their own Drive (auto on change +
+   manual); restore is manual.
+   - UI/fixes: web UI `09c6403` + translations `d928fa6`; mobile UI `55be8cb` +
+     translations `2393920`; copy/privacy/deep-link fixes `3b1309d` (accurate
+     setup/privacy copy + web `invalid_grant` reconnect parity, 18 locales),
+     `a37a494` (contracts `return_to` allowlist docs), `fa003a4` (mobile locked
+     Drive callback deep link + clearing one-shot params + copy), `249789e`
+     (translations mobile/web). All in 23:23 CET full deploy / mobile 0.9.x.
+   - Live deploy: `BACKUP_TOKEN_KEY` added to `deploy/.env` (value not
+     recorded); `GOOGLE_CLIENT_ID/SECRET` still missing → Drive UI shows
+     `drive_not_configured` (503) until the user creates a Google Cloud OAuth
+     client (redirect `https://ppipac.solta.tech/api/v1/backup/drive/callback`,
+     scopes `openid email drive.file`). **Blocks end-to-end Drive backups.**
+   - Desktop Drive backup settings UI not added (skipped in 0.2.0/0.2.1;
+     server endpoints shared; tracked in CLIENT-PARITY §3).
+3. **Mobile release 0.9.3 published — fixes 0.9.2 camera-open crash; OTA
+   republished with Snapchat UI, then heart/reaction-chip and camera
+   black-preview fixes.**
+   - `320d4ca`, tag `mobile-v0.9.3-beta`, release published
+     2026-12-25T09:30:09Z; APK `ppipac-mobile-0.9.3-beta.apk` 46,399,658 B,
+     SHA-256 `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`
+     (arm64-v8a, debug cert `fac61745…`); public `latest.json` + `/dl` serve
+     0.9.3 / 63 (`required: false`); DM sent. Only `apps/mobile/app.json`
+     changed; no JS changes vs 0.9.2 (runtime bumped per convention). Keeps
+     0.9.2 ultra-wide/1280px previews/system camera/framing and 0.9.1
+     notification avatars/hideable login chrome. Native change requires APK 63.
+   - **Final OTA runtime 0.9.3 republished** (2026-12-26; no APK or
+     `latest.json` change: 0.9.3 / 63, APK 46,399,658 B sha
+     `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`,
+     `latest.json` sha prefix `8b99d15f…`): current OTA id
+     `95d7355e-3f04-57bb-a465-6435dc0cdd7c`, createdAt
+     `2026-12-26T21:52:06.172Z`, bundle 11,205,657 B sha256-b64url
+     `Mo-1BGuloKyA0Tfqg6a55ek8D6Tj2MsIVgCUGgGAKLI`, 42 assets, contains Pin to
+     chat + flat action sheet (`PinDurationSheet`/`pinMessage`/`pin_limit`/
+     `pinned_messages`/`pinned_until`, no `moreOpen`/`overflowOpen`/
+     `hasOverflowActions`/`canMore`); old OTA backup
+     `/tmp/opencode/ota-0.9.3-android-backup-pre-pin`. Supersedes
+     `5d509f61-c67f-536d-a7f9-150d3a0ef43a` (createdAt
+     `2026-12-26T14:15:14.692Z`, 42 assets, bundle 11,156,113 B sha256-b64url
+     `OohD8V0GfPP4mw-DToD2ugiWdvl3LZNFQv5YNW5IKvk`, heart clamp helpers and no
+     `pickCameraPictureSize`; old backup
+     `/tmp/opencode/ota-0.9.3-android-backup-pre-heart-camera`), which
+     superseded `90091c39-3e1e-588c-a3ac-3a0edcbbe917` (Snapchat UI, createdAt
+     2026-12-26T00:43:09.338Z, 42 assets, bundle 11,157,091 B sha256-b64url
+     `epv-TRuatN7AtOuogtS9A7-PlhaKZPGezm7Vzy9ZRr0`; contained
+     `snapchat-login` / `snapchat-session` / `signInWithSnapchat`; old
+     0.9.2/0.9.1 manifests still serve 200) and the earlier 0.9.3 manifest
+     `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90`.
+   - **Camera black-preview-on-open fix (`e8f224e`, JS only):** in 0.9.2/0.9.3
+     a JS effect auto-selected Android `pictureSize` after `onCameraReady` and
+     immediately bumped `cameraKey`/remounted `CameraView` (`unbindAll` +
+     immediate rebind during the screen animation) → black preview until flip.
+     Removed `pictureSize` auto-selection/prop/helper (`pickCameraPictureSize`);
+     single mount/bind on open; `cameraKey` only changes on mode switch/manual
+     flip/mount-error retry; `selectedLens` stays undefined until chip tap. Kept
+     3:4 frame / `ratio="4:3"` / lens chips / flip / `shrinkCapturedPhoto`
+     4096. 28 camera tests including source regression test.
+   - **Clipped reaction/like heart fixes (`be6d903`, JS only):** flying-heart
+     overlay clamp `flyingLikeVisualRadius` (56.64 dp peak inset) /
+     `clampFlyingLikePoint` / `clampFlyingLikePath` (from/to/Bezier control
+     inside overlay bounds, narrow-axis centering, timing unchanged) so heart is
+     not clipped at screen edges/picker bubble-corner; static `ReactionChip`
+     emoji raw `Text` `allowFontScaling={false}` 13/18 (no `AppText` fontFamily),
+     chip `minHeight` 26 / padding 3, band `paddingBottom` 4 / `marginBottom` −2,
+     `ReactionsSheet` emoji `allowFontScaling={false}`; `lib/reaction-chip.ts`
+     metrics + tests. Independent verify PASS; mobile **192 files / 2538 tests**,
+     `tsc --noEmit` clean.
+   - Crash history: APK 0.9.2 (`86b00eb`) camera-open crash reported by user —
+     patched expo-camera Android lens discovery (`findUltraWidePhysicalCameraId`/
+     `getAvailableLenses` called from the camera OPEN observer) plus uncaught
+     fallback `bindToLifecycle` CameraX exceptions (e.g.
+     `IllegalArgumentException`). Fixed in `63d9d62` by hardening
+     `patches/expo-camera+58.0.15.patch`: try/catch `Throwable` around
+     physical-camera/zoom/FOV lookups and focal-length/FOV math,
+     `getAvailableLenses` → `emptyList()` on failure, wrapped OPEN observer/
+     event emission, fallback bind → `CameraOpenExceptions.CameraOpenFailed`/
+     `onMountError`, `createCamera` Throwable cleanup, `setCameraZoom`
+     NaN/non-positive/inverted min-max guards. Kotlin compile + independent
+     verify PASS.
+   - Superseded 0.9.2 (`86b00eb`, tag `mobile-v0.9.2-beta`, APK 46,399,658 B sha
+     `2fd5a2b6af58278229047afaa8701f952c9fa6b4bac3b28482af7140fda42c82`, OTA
+     runtime 0.9.2 `8dfcb3a7-222f-58c8-a5f9-65de2a32402e`; `barcodeScannerEnabled=false`
+     applied → ML Kit barcode runtime dropped, no in-app QR scanning), 0.9.1
+     (`d21bf11`, tag `mobile-v0.9.1-beta`, APK 52,443,323 B sha
+     `0783efa6e43b9903e8111916f0c39f6978a653ee4a71bda10b310268398410d0`, OTA
+     runtime 0.9.1 `6bce6741-cac2-5443-a762-b8ca1162c09f`), 0.9.0 (`81fb6fd`,
+     tag `mobile-v0.9.0-beta`, APK 52,440,535 B sha
+     `945654be2f2d9d2196ab24745339f13202ba248cc8cd96126604d99a2d684f20`, OTA
+     runtime 0.9.0 `ab1e32bb-f601-5941-a947-87810d191219`) remain published
+     but superseded.
+   - Users on 0.9.2/62 or older must install APK 63 manually (Play Protect
+     bypass needed due SMS permissions), then Wi-Fi OTA; 0.8.0 OTA
+     `40d08070-6970-5840-a486-883b2ee42619` stays untouched; 0.9.0–0.9.2 are
+     intermediate builds superseded by 0.9.3.
+4. **Desktop release 0.2.2 published (Pin to chat parity + stale guard +
+   Snapchat source) — host self-update pending.**
+   Commit `6fa861b` (`chore(desktop): 0.2.2`), tag `desktop-v0.2.2`, GitHub
+   release with 10 assets (5 platform archives + `.sha256` sidecars); workflow
+   run `52014189826` succeeded (attempt 4 after macOS runner waits), sha256
+   checks OK, Linux binary `--help` reports 0.2.2 (sha `3d033c3b…`). Notes:
+   Pin to chat parity, stale pin/jump completion guard, Snapchat source. Tests:
+   core **132** (+21 `api_mock`, +6 `update_fixture`) / app **31** / ffi **22**.
+   Supersedes 0.2.1 (`ded8d68`, tag `desktop-v0.2.1`, published
+   2026-12-24T12:37:48Z, YORD restore); 0.2.0 (`f12f9df`) was the M3 release;
+   0.1.4 (`71a0032`) older. Tailscale host `jachym-desktop` is offline: run
+   `ppipac-desktop --self-update` when online.
+5. **Server/bridge reliability + media/camera batch deployed 2026-12-24 23:23
+   CET.** Stack active (backup `/tmp/opencode/ppipac-deploy-20261224-231840/`);
+   hotfix units `ppipac-bridge-meta-hotfix.service` and
+   `ppipac-web-hotfix-20261224-18094.service` inactive and port 18094 closed at
+   check (Caddy back on 18092). Included:
+   - Instagram send collapse fix `d795a42` (numeric 19-digit monotonic
+     `client_context`/`offline_threading_id`/`mutation_token`).
+   - Instagram session reliability `4058bd1` + server `0fd303b` + `cd79b6e` +
+     `3048b13` + bridge-meta `9dbfec2`: graceful shutdown no longer reports
+     disconnect; `bridge_accounts.user_disconnected` migration;
+     Meta auto-resume unless user-disconnected; send self-heal single-flight +
+     one bounded retry (`SEND_SELF_HEAL_TIMEOUT_MS`, default 15 s, range
+     100..19000 ms); transient vs permanent start classification with
+     `last_error_code`; stop/logout lock ordering.
+   - Instagram voice notes `0ff6831` + `cde1b28`: incoming `audio.duration` in
+     ms, voice MIME sniffing; affected live `duration_ms` row repaired.
+   - 1280px media previews (`?w=128|256|512|1280`) server `0fd303b`+`cd79b6e`+
+     `3048b13`; mobile request `ce7e15c`; Android expo-camera patch
+     `patches/expo-camera+58.0.15.patch` + `9154ea4` (+
+     `expo.autolinking.buildFromSource: ["expo-camera"]`).
+   - WhatsApp group composite notification avatars + transient/no-photo
+     contract: server `9cacc95`, WhatsApp bridge `81b85e7`; Android async
+     notification avatars `b7031ba`.
+   - Tests: server **661 passed / 1 ignored**; bridge-meta **282**;
+     whatsapp-bridge **303**; bridge-chat unchanged; mobile **188 files / 2486
+     tests**; web **333 tests** + build; desktop app 26 / core 127 (+20
+     `api_mock`, +6 `update_fixture`) / ffi 22.
+6. **Experimental Snapchat Web bridge wired across sidecar, server, deploy and
+   clients (deployed live 2026-12-26; real-account validation pending).**
+   - Sidecar `services/snapchat-bridge` (`4e15751`, `54bd090`, `fc09804`,
+     `f2b5b85`, `f28685a`): Fastify 5 + Playwright Chromium, loopback port `18103`
+     (`BRIDGE_SNAPCHAT_PORT`), standard account-scoped protocol with
+     `BRIDGE_TOKEN_SNAPCHAT`/`BRIDGE_SNAPCHAT_URL`; interactive browser login
+     (`login/start` → `browser_required` with `accounts.snapchat.com/v2/login`,
+     desktop UA, cookie domains; `login/verify` validates cookies in a throwaway
+     Chromium context and returns vaulted `{mode:"user", cookies, user_agent,
+     storage_state}`); vaulted cookies/user_agent/storage_state with host-only
+     `__Host-sc-a-auth-session` on `accounts.snapchat.com`; page-context
+     webpack source-string discovery + store observer; inbound text/chat
+     media/snaps mapped to image/video (snaps `view_once:true` via
+     `downloadAndDecrypt`/`unzipSnap`, overlay compositing); payload-less
+     mobile-only snaps/decrypt failures become placeholders; `sendTextMessage`/
+     `sendMediaMessage` FIFO throttle (`SNAPCHAT_SEND_MIN_INTERVAL_MS` 1000 ms,
+     queue 32) + in-memory `client_id` idempotency (10 min); local `receipt`
+     `sent` only after a confirmed remote id; self-authored messages from other
+     devices sync as outgoing `message` events (`direction:"outgoing"`). **Default
+     NO read/view receipts**: no `displayedMessages`/`mark_viewed`/readreceipt
+     `viewhistory`/screenshot/replay/`UpdateContentMessage`; `/read` and
+     `/typing` are no-ops and `read_receipts=false`. Snaps/peek are not marked
+     viewed per Cloakchat tests, but Snapchat may server-block or deliver
+     payload-less mobile-only snaps → placeholders. v1 limits: no stories,
+     reactions/edits/deletes/polls/typing/presence, audio/voice/document/sticker/
+     view-once sends or new conversations; messages while the bridge is offline
+     are missed (restart re-baselines, no persistent cursor). `f28685a`: logout
+     drains the event dispatcher and emit propagates queue rejection so the
+     store observer retries; sidecar **13 files / 140 tests**.
+   - Contracts/server/deploy (`e0f9d29`, `9c2d019`, `72142a7`, `2ff6614`): `snapchat` in
+     `Source`/`BRIDGE_SOURCES`/`SOURCE_METADATA`/OpenAPI; caps text/media/replies
+     only; credentials vault + normalization (empty account allowed for login);
+     login start/verify pass-through with 30 s start / 75 s verify timeouts;
+     events ingest incl outgoing self events `direction:"outgoing"` (no
+     duplicate/unread/notification); unmatched receipts buffered TTL 120 s / 512
+     per account and applied when the remote id/row appears (send response, self
+     echo, scheduler, caption split, and rule-forward via the shared registry
+     `2ff6614`; status promotion is forward-only); deploy env/port/run/systemd/
+     compose/dev/CI (`BRIDGE_SNAPCHAT_URL`, `BRIDGE_TOKEN_SNAPCHAT`,
+     `BRIDGE_SNAPCHAT_PORT=18103`); server **674 passed / 1 ignored**.
+   - Clients: mobile `462531c`+`93ddd80`+`8e4cefc` (source/brand `#FFFC00` ghost/`SC` tile,
+     desktop-UA WebView login sheet at `accounts.snapchat.com/v2/login`,
+     `CookieManager` harvest with expiry parsing/auth-cookie detection
+     `__Host-sc-a-auth-session`/`sc-a-auth-session` not `sc-a-nonce`, Android
+     parent-scope mapping, hide chrome, 21 i18n keys × 19 locales, verify
+     timeout 90 s; **191 files / 2528 tests**); web `03d640d`+`6cc7aec`
+     (source/caps/yellow badge, connect flow creates account, opens login tab +
+     paste `Cookie` header/JSON/storage-state → verify, trusted HTTPS Snapchat
+     link guard; **29 files / 347 tests** + next build); desktop
+     `03d640d`+`6cc7aec` (`KNOWN_SOURCES`/caps/labels `SC`, `browser_required`
+     login phase + open/copy link + cookie paste, yellow chips; core 127 (+21
+     `api_mock`, +6 `update_fixture`) / app 29 / ffi 22). No warning UI per user
+     decision. Mobile `8e4cefc` treats epoch-zero cookie expiry as expired;
+     **191 files / 2528 tests**.
+   - **Live deploy completed 2026-12-26 ~01:32 CET** (backup
+     `/tmp/opencode/ppipac-deploy-20261226-013238/`): `origin/beta` pushed to
+     `2ff6614`; server release + web YORD (Snapchat source) + WA bridge
+     (`WA_BROWSER=android` config option) + Meta/chat bridges + new
+     `services/snapchat-bridge` built; Playwright 1.66.1
+     chromium-headless-shell rev 1260 installed at `.run/playwright-browsers`
+     (gitignored) with `PLAYWRIGHT_BROWSERS_PATH`; `deploy/.env` (0600) gained
+     `BRIDGE_TOKEN_SNAPCHAT`, `BRIDGE_SNAPCHAT_URL`, `WA_BROWSER=android`,
+     `PLAYWRIGHT_BROWSERS_PATH`; all six listeners health 200 (18090 server,
+     18091 WA, 18092 web, 18101 chat, 18102 Meta, 18103 Snapchat bridge;
+     Snapchat bridge log clean/listening). Caveat from independent verification:
+     root `node_modules/playwright` 1.65.2 vs bridge-local 1.66.1 (bridge-local
+     correct). Vault is locked after restart (user must unlock PIN; IG
+     auto-resume pending; WA live `disconnected` until unlock then old
+     web-paired session reconnects — `WA_BROWSER=android` applies only after
+     fresh re-pair; watchdog detected WA disconnected). No Snapchat account
+     exists yet (user adds via mobile WebView or web/desktop paste). Rollback
+     notes are in the backup dir.
+   - **Pending real-account validation:** no live Snapchat account exists yet;
+     5 blockers: mobile WebView Snapchat login+cookies on Android/iOS, live
+     bundle string/export-key discovery, Fidelius text/send, snap media
+     decrypt/peek/no-Opened on a second device, rate-limit/ban tolerance.
 
-1. **Raw Instagram cookie import.** A lone pasted `sessionid` cookie is still
-   not supported; the in-app browser sign-in imports the `ds_user_id` +
-   `sessionid` web session and derives the `IGT:2` authorization header from it.
-2. **SMS source.** Blocked on a real number and gateway; reading the SMS OTP
-   would additionally need a native module.
-3. **The remaining parity batches** in `docs/PARITY.md` §10 (B1–B15), in rank
-   order; most wait for one reference screenshot each.
-4. **`autoResumedRef` re-arm.** `components/update-gate.tsx` sets it once and
-   never clears it, so a second update in the same session does not auto-resume.
-5. **Review the "fix soon" items** in `docs/REVIEW-3-VERDICT.md` (#2, #4 and
-   the rest of the list).
-6. **Device-check 0.6.28 (APK 57 / OTA `423490c0`).** Gboard image paste,
-   picker send bar, notification previews, Instagram login, typing indicator,
-   local photo fan-out, and view-once playback/share cleanup are unit- and
-   server-tested only and need a real phone. Also still device-only from
-   earlier batches: the notification service (inline reply, stacking, 1:1
-   group layout, Instagram icon, history cleared on mute, MIUI contextual Open),
-   clipboard paste, device-contact mentions, share-intent text, fullscreen
-   Instagram WebView/password login, gallery pick/save, Wi-Fi-only updates,
-   inline expo-video, pinch-zoom/swipe-down, upload progress ring, leave group,
-   group admin sheet, chat keyboard gap, Discord captcha, view-once end to end,
-   seen-by timing, viewer swipe, share-screen search, poll votes and the
-   "sent a poll" notification, send-later end-to-end, and the first real clip pal coder job from a
-   phone DM.
-7. **Device-check 0.6.24+ visuals.** Instagram avatars after the server
-   rebuild/unlock, reaction gallery, Gen Z prompt/toggle/palette and clip pal
-   voice, smooth send animation, settings search.
-8. **WhatsApp LID-only DM sends.** Private reply prefers the PN; a chat that
-   only exposes a LID may fail to send, documented as a limitation.
-9. **Local room media limits.** Albums/multiple attachments and voice/stickers
-   are unsupported in local rooms; local view-once is unsupported; the lobby
-   stays text-only.
-10. **Provider "open DM" APIs for other bridges.** Telegram, Discord, Slack,
-    Matrix and Instagram need bridge create-DM calls before enabling
-    `private_reply` beyond WhatsApp.
-11. **Direct Discord password re-login.** Re-logging in an existing dead Discord
-    account with a password without deleting it first is not wired through the
-    API.
-12. **Clippy baseline.** 177 pre-existing clippy lints remain (0 new in 0.6.28
-    batch code).
-13. **iOS/TestFlight blocked.** No macOS/signing pipeline; desktop-app crate
-    tests are skipped here because of disk space.
-14. **Real-device checks for the post-0.6.28 batch.** Instagram reel inline
-    playback + Reels entry (OTA `190bb6f6`, supersedes `c82840a2`), live
-    WhatsApp call event and notification, and OTA pickup on the phone are not
-    device-verified yet.
-15. [x] **`fr` locale deployed.** Finished French translations merged in
-    `55654d4` and shipped in final JS-only OTA `190bb6f6` (supersedes
-    `c82840a2`); all 18 non-English mobile locales are translated and deployed.
-16. **Full WhatsApp protocol calls (`baileys-voip`).** The quick fallback
-    (Call button deep-link + call rows/notifications) is shipped; real
-    protocol calls remain a future option awaiting Jáchym's decision.
+7. **Remaining user actions / ops.**
+   - **Unlock vault with PIN after the 2026-12-28 00:01 CET restart** (vault is
+     locked post-restart; per-user `messages.db` migrations run lazily from
+     `open_messages_pool` on unlock — `clippal` and `jachymsolta` already have
+     the pin columns (38 cols), `ockotajny` migrates on unlock; IG auto-resume
+     pending; WhatsApp is unlinked since 2026-12-28 and `whatsapp_status`
+     is `disconnected`, watchdog detects it), then verify the
+     lazy per-user DB migration on unlock, re-add/verify Instagram; verify Meta
+     session auto-resume/self-heal and IG voice duration/MIME live; verify IG
+     call events on the next real call; verify Slack/Discord WebView logins live
+     (including hideable chrome/floating controls/error Reload). Note: user DB
+     files are not SQLCipher at file level (field-level app encryption), so file
+     inspection alone does not verify migration; only `open_messages_pool` runs
+     migrations on unlock.
+   - Provide Google OAuth client ID/secret (redirect + scopes in item 2) —
+     blocking Drive backups (`drive_not_configured` 503; `BACKUP_TOKEN_KEY` set,
+     `GOOGLE_REDIRECT_URI` optional default callback). Reminder sent to the
+     user via ppipac inbox DM after msmtp failed
+     (`550 API key not authorized for bot.solta.tech`).
+   - Device QA on 0.9.3 (0.9.2 camera-open crash was found by the user and
+     fixed in 0.9.3; verify): camera open + ultra-wide (Android 0.5×/1× chips
+     via hardened patched expo-camera + failure fallback to onMountError, iOS
+     0.5×/1× chips, system camera ultra-wide fallback, 3:4 framing, 4096 px
+     cap/downscale) plus device confirmation of the camera black-preview fix
+     (`e8f224e`: preview opens immediately, not black; capture resolution
+     correct), 1280px chat photo previews + data-saver/metered 512 fallback,
+     notification icons/avatars (async cache/last-good/shortcut icon/silent
+     repost), Stories profile pics/swipe/reduced motion, Reels hold-to-2x,
+     Drive backup UI, Slack/Discord hideable login chrome, WhatsApp group
+     avatars, IG send collapse + voice notes, plus earlier native modules (SMS
+     gateway import/send/receive, inline reply, image manipulator).
+   - Device QA of the current 0.9.3 OTA `dddf7521-6a53-5b4a-ae24-582d510c4460`
+     (offline mode + avatars + update fallback fix + Pin to chat + flat action
+     sheet + Snapchat UI + heart/reaction-chip/camera fixes; no APK bump):
+     airplane-mode offline sends, app kill mid-queue, background limits, real
+     `expo-network` reconnect, OTA download, flying heart clipping at screen
+     edges and reaction chip at larger font scale (`be6d903`), camera preview/
+     capture resolution (`e8f224e`), pin-to-chat live validation (item 10), and
+     avatar retry/stale-refresh behavior.
+   - WhatsApp incoming view-once / Android-companion re-pair: WhatsApp is
+     **unlinked** as of 2026-12-28 00:10 CET for a fresh pairing (see item 12);
+     `WA_BROWSER=android` is active in the running bridge. **Re-pair pending by
+     user:** on a **personal** account do Accounts → WhatsApp → Pair WhatsApp
+     (phone number via phone Linked devices → Link with phone number instead,
+     or QR fallback if the phone code is refused). Old web-paired session is
+     gone, so verify the fresh pairing and incoming view-once media; if still a
+     stub, document fallback "open on phone". Business accounts stay
+     `WA_BROWSER=web` (Android pairing is rejected per reports). Old
+     placeholders cannot be recovered.
+   - Snapchat deploy is done (2026-12-26 ~01:32 CET; backup
+     `/tmp/opencode/ppipac-deploy-20261226-013238/`): add a real Snapchat
+     account via mobile WebView or web/desktop cookie paste, then validate the
+     5 blockers: mobile WebView Snapchat login+cookies on Android/iOS, live
+     bundle discovery, Fidelius text/send, snap media decrypt/peek/no-Opened on
+     a second device, rate-limit/ban tolerance; plus device QA on mobile/web/
+     desktop.
+   - Desktop host update to 0.2.3 (`ppipac-desktop --self-update` on
+     `jachym-desktop` when online; 0.2.2 was superseded).
+   - Mail channel broken: msmtp/Resend returns
+     `550 API key not authorized for bot.solta.tech` (different from earlier
+     unverified-domain error; fix API key/domain). Watchdog tolerates it.
+   - Real release keystore (debug signing caveat remains); release signing/EAS.
+   - PNG logo/icon refresh for YORD; `docs/branding/yord/` untracked logo
+     concepts are undecided (keep untracked). Native/raster PNG assets under
+     `apps/mobile/assets/` need refresh if a new logo/icon lands;
+     `scripts/sync-android-icons.mjs` currently syncs YORD splash/icon XML
+     canvas colors.
+   - Check the direct `expo-font` dependency: YORD restore added
+     `@expo-google-fonts/*` packages and the `expo-font` config plugin, so
+     confirm whether the direct dependency is still needed or remove it if
+     unused.
+   - Rules-engine forward/caption self-heal follow-up: `CaptionContext.state/
+     user` are `None` for rules-engine callers, so rule forwards/caption rows
+     skip lazy session self-heal (`send_account_with_self_heal`); API and
+     scheduler paths self-heal.
+   - Deploy cleanup verified: latest full stack deployed 2026-12-28 00:01 CET
+     (backup `/tmp/opencode/ppipac-deploy-20261228-000148`; old 2026-12-24
+     backups cleaned); PIDs server 2412043, WA 2412049, chat 2412054, meta
+     2412057, snapchat 2412064, web 2412067, clip-pal 2412080; web BUILD_ID
+     `Gn7e4SJy06sKL4NU3Fswg` (YORD + `outbox`/`Send now`/`Paused`); server
+     binary contains sender avatar prewarm/stale refresh strings; meta+chat
+     dists idempotency; all six listeners health 200 (18090/18091/18092/18101/
+     18102/18103), logs clean, Caddy unchanged, public HTTPS health 200,
+     `latest.json` 0.9.3/63 unchanged, Snapchat bridge healthy; vault locked
+     pending PIN unlock; watchdog wa=disconnected (WhatsApp unlinked). Static
+     web build can show stale chunks from an earlier build on cached tabs
+     (unrelated existing behavior; refresh to load new bundle). Note `/tmp`
+     tmpfs hit 100% during a test run (used `/var/tmp`); `/tmp/opencode` uses
+     ~7.3 GB. Earlier 2026-12-26 22:57 CET deploy backup
+     `/tmp/opencode/ppipac-deploy-20261226-225136`, 2026-12-26 ~01:32 CET
+     backup `/tmp/opencode/ppipac-deploy-20261226-013238/` and 2026-12-24
+     23:23 CET backup `/tmp/opencode/ppipac-deploy-20261224-231840/` remain;
+     hotfix units `ppipac-bridge-meta-hotfix.service` +
+     `ppipac-web-hotfix-20261224-18094.service` inactive/removed and port
+     18094 closed at check; stack on 18092.
+   - `system.auto_lock_minutes=0` disables idle auto-lock for that account
+     (server-enforced `auto_lock_idle` returns `None`; manual lock still works;
+     documented in API auth example). No action unless UI copy needs a note.
+   - Optional cleanup of historical duplicate WhatsApp media rows (item 9).
+8. **Remaining web/desktop parity gaps** (see CLIENT-PARITY §3):
+   desktop lacks avatars, inline Instagram carousel viewer, partial group
+   "Seen by" names, reaction details (count-only chips, no tooltip; also no
+   seen-by sheet), data-saver/sync params, Drive backup UI and `?w=1280`
+   preview requests; web lacks partial "Seen by" names, reaction details
+   (count-only chip title, no long-press people list), data-saver/sync params,
+   IG carousel and `?w=1280` preview requests, and has no browser E2E.
+   Notification avatars are Android-specific (server composite avatars/group
+   cache and thumbnail variants are shared); camera/ultra-wide native capture
+   is mobile-only (web/desktop use file pickers); mobile-only feeds/native
+   SMS/inline reply remain intentionally skipped.
+9. **Known limits / follow-ups.**
+   - Saved failed rows without `client_id` are not retryable; needs server
+     message-id retry/backfill or `remote_id`/`has_remote_id` exposure.
+   - Old duplicate rows with different `remote_id`s are not hidden; historical
+     duplicate-media cleanup optional.
+   - Bridge `client_id` dedupe is in-memory and per bridge process (10 min
+     TTL / 2000 entries): WhatsApp, Snapchat, bridge-meta and bridge-chat now
+     dedupe sends; bridge-meta's session layer uses the stable token for
+     reactions/votes, but server `ReactInput`/`VoteInput` +
+     `ReactRequest`/`VoteRequest` don't carry `client_id` to the bridge, and
+     scheduled/poll creation pass `client_id: None`. Meta derives a stable IG
+     numeric token from `client_id` (same token across chats if the same
+     `client_id` is reused; server key is unique per chat, live IG dedupe
+     unverified).
+   - Offline outbox limits: mobile has no background/headless task,
+     in-flight cancel may still deliver, cold kill before cache flush may hide
+     the optimistic row; web caption-retry is not queued (direct API, web
+     IndexedDB `media_storage_failed` handling exists); desktop offline
+     attachments are not queued (uploaded `media_ids` retry) and linked-
+     caption/poll rows are manual retry. Flaky tests observed under load:
+     server `rule_forward_caption_failure_is_reported_and_retry_sends_only_caption`,
+     `legacy_whatsapp_group_action_invalidates_and_prewarms_composite`, backup
+     `auto_tick` flake, web `appearance.test.ts` contrast timeout (run with
+     `--testTimeout=0`).
+   - Instagram Stories don't call the IG seen API (local seen only).
+   - Error row "Sent an attachment" existing won't self-heal.
+   - Old Instagram voice-note fallback placeholder rows cannot be backfilled
+     (affected live duration row was repaired); see `0ff6831`/`cde1b28`.
+   - Raw Instagram cookie import: a lone pasted `sessionid` cookie is still not
+     supported; the in-app browser sign-in imports `ds_user_id` + `sessionid`.
+   - WhatsApp incoming view-once on the default web companion arrives only as
+     an unavailable stub (`<unavailable type="view_once">` /
+     `view_once_unavailable_fanout`; WhatsApp Nov 2026 policy, Baileys #2930 /
+     whatsmeow #1362; placeholder row emitted). Optional experimental
+     `WA_BROWSER=android` companion (alias `WA_PAIRED_AS`;
+     `WA_ANDROID_VERSION=13`) receives media after a fresh pairing (bridge
+     `1de2d66` + `9e1f5a8`, default deployment now sets `WA_BROWSER=android` but
+     Business accounts still reject Android pairing and upstream pairing
+     failures are reported); old placeholders cannot be recovered; bridge
+     deployed 2026-12-26 ~01:32 CET, live fresh re-pair/view-once verification
+     pending; 332 whatsapp-bridge tests after the pin batch
+     (`f17be75`/`f87fa8d`; 315 after `9e1f5a8`). Outgoing view-once works.
+   - Experimental Snapchat bridge v1 limits: no stories; no reactions, edits,
+     deletes, polls, typing, presence, mentions, voice/stickers/attachments; no
+     view-once sending; no new conversations; messages while the bridge is
+     offline are missed (restart re-baselines, no persistent cursor);
+     `client_id` idempotency is in-memory only (10 min TTL, lost on restart);
+     outgoing media replies carry the quote only via a non-empty caption
+     follow-up (`sendMediaMessage` has no quote argument); snaps/peek are not
+     marked viewed per Cloakchat tests but may be server-blocked or
+     payload-less (placeholders). Live deploy done 2026-12-26 ~01:32 CET;
+     real-account validation pending (no Snapchat account yet); no warning UI
+     per user decision.
+   - WhatsApp LID-only DM sends: private reply prefers PN; a chat with only a
+     LID may fail to send.
+   - Local room media limits: albums/multiple attachments and voice/stickers
+     are unsupported in local rooms; local view-once unsupported; lobby
+     text-only.
+   - Provider "open DM" APIs for other bridges: `private_reply` stays
+     WhatsApp-only until Telegram/Discord/Slack/Matrix/Instagram expose a safe
+     provider-specific route.
+   - Direct Discord password re-login: re-logging in an existing dead Discord
+     account with a password without deleting it first is not wired through
+     the API.
+   - Clippy baseline: 177 pre-existing lints remain (check for new lints each
+     batch).
+   - iOS/TestFlight blocked (no macOS/signing pipeline).
+   - Full WhatsApp protocol calls (`baileys-voip`): quick fallback (Call
+     deep-link + call rows/notifications) shipped; real protocol calls await
+     the user's decision.
+   - Review the "fix soon" items in `docs/REVIEW-3-VERDICT.md`.
+   - Optional view-once archive setting/UI note (`archive.keep_view_once`
+     defaults `true`).
+   - `docs/legal/THIRD-PARTY.md` already lists `expo-camera` 58.0.15 (MIT);
+     license files unchanged, WhatsApp bridge stays AGPL-3.0-or-later. The
+     `expo-camera` patch is applied by root `patch-package` postinstall.
+   - Old APK ≤49 passkey spinner: WebAuthn `FOR_APP` patch needed impossible
+     Instagram `assetlinks`; APK 57+ (including 59–63) removed it. On 5G auto
+     Wi-Fi update checks are skipped — use Settings → This device → Check for
+     updates or `/dl`. If APK 63 still spins, collect device logs.
+   - OpenAPI `thumbnail` `w` enum still lists 128/256/512 while the server
+     serves 1280 (contracts sync follow-up; docs/API.md documents 1280).
 
-## Post-0.6.28 — Jáchym's requests checklist (2026-12-20)
+10. **WhatsApp "Pin to chat" feature + flat mobile message action sheet
+    (deployed live 2026-12-26 22:57 CET, OTA 0.9.3 republished, desktop 0.2.2
+    released; live validation pending).**
+    - **Final guard fixes:** mobile `1c61ad4` filters deleted pinned messages
+      from the banner and `pinsAfterMessageUpdate` won't resurrect them; tests
+      **193 files / 2556 tests**. Desktop `34765b3` ignores stale pin/jump
+      completions from other chats; tests app **31**.
+    - **Flat action sheet (`8670f47`, mobile):** removed More/Less toggle
+      state/helpers `moreOpen`/`canMore`/`overflowOpen`/`"more"`/
+      `hasOverflowActions`; rows are flat in order: Try again, Reply, Reply
+      privately, Copy, Edit, Save/Saved, Pin/Unpin (new, `d9909e8`), Thread,
+      Remind, Reveal, Delete for me, Delete for everyone; order/gating tests
+      updated; `chat.action.more`/`chat.action.less` keys kept (`Less` used by
+      Reels).
+    - **Contract/API (`bc494cd`, hardened `e46d8e5`):** `Capabilities.pin`
+      (WhatsApp only); `Message.pinned_at`/`pinned_until`/`pinned_by`
+      (RFC3339|null); `Chat.pinned_messages` (`PinnedMessageSummary {id,
+      sender_id?, sender_name?, snippet, kind, pinned_at, pinned_until,
+      pinned_by?}`), ≤3 newest active, `[]` empty; snippets never expose
+      view-once captions (generic "View-once photo/video" labels); additive DB
+      columns via `ensure_column`. `POST /api/v1/messages/{id}/pin`
+      `{pinned?: bool=true, duration_seconds?: 86400|604800|2592000 (default
+      604800)}` (JSON body required even `{}`; `DELETE` alias unpin) returns
+      updated `Message`; errors `409 pin_limit` (max 3 active, per-chat
+      serialized gate), `409 unsupported_capability`, `400 bad_request`, bridge
+      `403 forbidden`/`pin_failed`, `401 unauthorized`. Bridge request
+      `{remote_id, message_remote_id, pinned, duration_seconds,
+      sender_remote_id?, from_me}`; inbound `message_pin` event `{chat_remote_id,
+      message_remote_id, pinned, pinned_at, duration_seconds?, expires_at?,
+      actor_remote_id?, actor_name?, from_me?}` with `425 retry_later` if target
+      not stored, `event_id` dedupe, >3 pins kept for WA accuracy, duration
+      clamped max 2592000 / fallback 604800, LID duplicate merge unions pin
+      fields; broadcasts `message.updated` + `chat.updated`; expiry via
+      scheduler tick + bootstrap/sync/chat reads (clears `pinned_until <= now`,
+      bumps `updated_at`, broadcasts); compact sync keeps pin fields; server
+      **685 passed / 1 ignored**.
+    - **WhatsApp bridge (`f17be75`, `f87fa8d`):** routes `POST
+      /sessions/:userId/messages/pin`, `POST /accounts/:accountId/pin` (+ alias
+      `/messages/pin`); JID/bool/duration validation (default 7 d); response
+      `{status:"ok", remote_id, message_remote_id, pinned}`; Baileys
+      `sock.sendMessage(jid, {pin: key, type: 1|2, time})`
+      (`pinInChatMessage` + `messageAddOnDurationInSecs`; unpin type 2 no
+      time), key `{remoteJid, id, fromMe, participant?}` with LID→PN; inbound
+      `extractPinInfo` from `messages.upsert` before system drop (ephemeral
+      wrappers; history outer pinInChat skipped); forbidden/403 → HTTP 403
+      `{"error":{"code":"forbidden","message":"Only group admins can pin
+      messages in this group."}}`, 401 → 401 unauthorized, bad input 400; mock
+      echo; tests **332 / 27 files**.
+    - **Mobile (`d9909e8`):** Pin/Unpin action after Save gated by capability/
+      eligibility; `PinDurationSheet` 24 h/7 d/30 d default 7 d; API helpers;
+      optimistic update + rollback + error mapping; pinned banner above
+      messages (active-pin filter + local expiry timer, author/snippet, 1/3
+      counter + prev/next cycle, tap jump via `messageContext` + centered
+      scroll + highlight, missing-target notice, close unpins); realtime
+      `message.updated`/`chat.updated` patches pins + chat summaries; small pin
+      indicator in message row; 24+1 i18n keys × 19 locales; tests **193 files /
+      2555 tests** (now 2556 with `1c61ad4`).
+    - **Web+desktop (`78c9b4a`):** web `Capabilities.pin` fallback, pin/unpin
+      API helpers, `lib/pinned.ts` helpers/tests, menu Pin/Unpin + 24 h/7 d
+      (30 d) chooser + inline errors, conversation pinned banner (active
+      filter, 1/3 cycle, jump, unpin), workspace refresh + WS sync; **30 files /
+      353 tests** + Next build. Desktop core pinned fields/summary/helpers,
+      `Capabilities.pin` + `Capability::Pin`, API methods, action-row Pin/Unpin
+      + duration picker (7 d default), header pinned banner cycling/unpin,
+      inline errors + toast, highlight/context jump (no pixel scroll offset in
+      iced — documented limitation), WS/cache refresh; core **132** (+21
+      `api_mock`, +6 `update_fixture`) / app **30** / ffi **22**, fmt clean
+      (now app 31 with `34765b3`).
+      Web/desktop labels English (consistent with existing UI); desktop banner
+      doesn't show `pinned_by` display name.
+    - **Docs updated:** `docs/API.md`, `docs/BETA-CONTRACT.md`,
+      `docs/CHAT-PARITY.md` (row 10), `docs/CLIENT-PARITY.md` (pin matrix +
+      flat sheet note), this TODO and DONE. Deployed live 2026-12-26 22:57 CET
+      (backup `/tmp/opencode/ppipac-deploy-20261226-225136`, built from
+      `1c61ad4`; all six listeners health 200, logs clean, Caddy unchanged,
+      web BUILD_ID `SfgN3FmqkKidMrR0yvs5t`, chunk `1h6yba_-hhcq3.js` with Pin to
+      chat/Unpin/Pinned, YORD; `clippal` + `jachymsolta` pin-column migration
+      applied (38 cols), `ockotajny` migrates on unlock; public HTTPS health
+      200, `latest.json` 0.9.3/63 unchanged APK sha `087ff2df…`, `/dl`
+      302→200; independent verification PASS; vault locked post-restart). OTA
+      runtime 0.9.3 republished `95d7355e-3f04-57bb-a465-6435dc0cdd7c` (created
+      2026-12-26T21:52:06.172Z, 42 assets, bundle 11,205,657 B, sha256-b64url
+      `Mo-1BGuloKyA0Tfqg6a55ek8D6Tj2MsIVgCUGgGAKLI`; backup
+      `/tmp/opencode/ota-0.9.3-android-backup-pre-pin`; old 0.9.2/0.9.1
+      manifests 200). Desktop 0.2.2 released (`6fa861b`, tag
+      `desktop-v0.2.2`, 10 assets; host self-update pending).
+    - **Open live validation:** vault PIN unlock + per-user DB lazy migration
+      verification; real WhatsApp group pin/unpin live test (admin vs member
+      error copy, other member sees the pin banner, pin from another device
+      syncs, LID/participant key, history pin state); `409 pin_limit`/403 copy
+      in the running UI; desktop banner `pinned_by` display name + pixel scroll
+      offset polish (documented limitations); web/desktop English labels.
 
-Status snapshot for the in-flight batch after 0.6.28 (APK 57 / OTA `423490c0`).
-Every request Jáchym made is listed with its status; this checklist must be
-kept updated as each item completes.
+11. **Offline mode, `client_id` idempotency, avatar prewarm and update fallback
+    (deployed live 2026-12-28 00:01 CET, OTA 0.9.3 republished, desktop 0.2.3
+    released; device validation still open).**
+    - **Deploy/OTA/desktop state:** backend live 2026-12-28 00:01 CET (backup
+      `/tmp/opencode/ppipac-deploy-20261228-000148`; PIDs server 2412043, WA
+      2412049, chat 2412054, meta 2412057, snapchat 2412064, web 2412067,
+      clip-pal 2412080; web BUILD_ID `Gn7e4SJy06sKL4NU3Fswg` with YORD +
+      `outbox`/`Send now`/`Paused`; server binary contains sender avatar
+      prewarm/stale refresh strings; meta+chat dists idempotency; all 6 ports
+      health 200; public HTTPS health 200; `latest.json` 0.9.3/63 unchanged;
+      Caddy unchanged; vault locked post-restart; watchdog wa=disconnected;
+      independent verifications PASS). OTA runtime 0.9.3 republished id
+      `dddf7521-6a53-5b4a-ae24-582d510c4460`, createdAt
+      `2026-12-27T23:01:12.132Z`, bundle 11,344,412 B, sha256-b64url
+      `wOBJNvGdXWGVCbOYDfkRlR_v_AhZ5aTT9ziAjQmJuzo`, 42 assets, contains
+      `ppipac.outbox`/`offline.outbox`/`outbox`/`PinDurationSheet`/
+      `AvatarLoadTracker`/`looksLikeNetworkError`/
+      `shouldShowBlockingUpdateError`; no APK/latest.json change (0.9.3/63,
+      APK 46,399,658 B sha `087ff2df…`); old 0.9.2/0.9.1 manifests 200; backup
+      `/tmp/opencode/ota-0.9.3-android-backup-pre-offline`. Desktop 0.2.3
+      released `a7815b4` (tag `desktop-v0.2.3`, 10 assets, workflow run
+      52185162147, linux binary `--help` 0.2.3; notes offline queued auto-send
+      parity + FIFO + paused auth/locked + classifier); host
+      `jachym-desktop` offline self-update pending. Note `/tmp` tmpfs hit 100%
+      during a test run (used `/var/tmp`); `/tmp/opencode` uses ~7.3 GB.
+    - **Residual fixes:** mobile `7ecca2a` (avatar onLoad success/streak TTL
+      escalation/logout reset/dead URI; update `unexpected end of file` not
+      transient unless nested network cause), `2748f1e` (outbox failed media
+      retention, `internal_error` retryable vs `bridge_config` permanent,
+      paused 201 resume, strict per-chat FIFO, store read/write failure
+      rollback/no media wipe, friendly thread errors, metadata refresh),
+      `dbd79a7` (persist failure no FIFO head wedge, paused 201/401/423 wait
+      for unlock/auth-change/manual retry no 2 s loop), `5d7db89` (classifier
+      precedence permanent codes before status>=500, resume keeps paused on
+      failed persist); server `3b73043` (stale sender avatar servable during
+      90 s refresh backoff), `7ef5820` (sidecar written before mtime touch;
+      stale bytes recovered/served across failed refresh windows, backoff
+      restarts), `7944de0` (backoff clock via sidecar mtime; >30-day base never
+      resurrected/extended); web+desktop `967507e` (web IndexedDB media save
+      failure marks failed + toast; paused entries separate banner + resume;
+      strict FIFO; unknown failures max 3 attempts; desktop paused persisted/
+      excluded auto-retry/resumed; `send_in_flight` guard), `ae50b92` (web
+      `resumePaused` during flush queued; 201 failed rows
+      parsed/retried/reconciled/paused/permanent; `replaceOptimistic` failed
+      rows; quota failures keep memory copy; desktop per-chat FIFO, paused
+      preserved across sync/bootstrap, SQLite write failures toast/log),
+      `d004037` (web 201-failed retry rekeys to server id + replaces same-id
+      row; strict FIFO failed heads; classifiers aligned; auth unlocked
+      transition resumes paused; desktop classifier aligned).
+    - **Offline mode ("WhatsApp-like queued send").**
+      - Mobile `211b079` + `7fd7801` (+ residual fixes): persistent per-user
+        outbox kv-store `ppipac.outbox.v1:<userId>` (atomic serialized writes,
+        epochs, orphan GC, cleanup on sent/fail/cancel/delete/logout, quota 200
+        entries / 512 MiB); media copied to `document/outbox/<entryId>/` and
+        prepared via `prepareUploadAsset`/`uploadAsset` persisted (JPEG convert/
+        resize once, `view_once`/voice flags preserved, retries never re-upload,
+        failed media retention); runner single-flight strict per-chat FIFO
+        (global serialized), uploads media once storing `media_id`, same
+        `client_id` on retries; triggers connectivity/`expo-network`/AppState/
+        enqueue/banner/boot-after-hydrate+unlock; backoff 2/5/15/60 s;
+        classification retryable network/timeout/5xx/`bridge_unavailable`/
+        `not_connected`/`internal_error` vs paused 401/423/201-failed (locked
+        vault pause/resume, waits for unlock/auth-change/manual retry) vs
+        permanent 4xx/413/`bridge_config` (permanent codes checked before >=500);
+        store read/write failure rollback/no media wipe; paused 201 resume;
+        `201` with `status:failed` kept queued retryable via
+        `parseServerSendError`/reconciled (no duplicate); failed-with-remote-id
+        reconciled; failed-bubble retry re-enqueues local asset (no
+        `local-media:` media_id); composer waits for durable persist before
+        clearing draft; offline attach/capture/record via local staging;
+        text/photo/video/voice/file/caption/reply/mentions/view-once/thread
+        paths; `OfflineBanner` queued/locked counts + Send now; 7
+        `offline.outbox*` keys × 19 locales; tests **200 files / 2668 tests**.
+        Limits: no background/headless task (foreground/backoff/on-resume
+        only); cancel while HTTP send is in flight can still deliver; cold kill
+        before cache flush may hide optimistic row until send/chat reopen;
+        permanent 4xx bubble after vault-lock cache purge may need refetch.
+      - Web `607d715` + `967507e` + `ae50b92` + `d004037`: per-user persisted
+        outbox (localStorage entries + IndexedDB blobs for not-yet-uploaded
+        media), strict per-chat FIFO (failed heads block), exponential backoff,
+        classification network/transient/auth-locked (paused shown separately,
+        resumes on unlock/sign-in/online/visibility/reconnect/manual; auth
+        unlocked transition resumes paused)/unknown (max 3 attempts then
+        failed)/permanent; optimistic queued rows, 201-failed rows parsed/
+        retried/reconciled/paused/permanent (retry rekeys to server id and
+        replaces same-id row), `replaceOptimistic` failed rows, quota failures
+        keep memory copy, retry/delete cleanup, banner counts/"Paused · unlock
+        or sign in"/"Send now"; IndexedDB save failure marks failed + toast
+        (`media_storage_failed`); caption-retry remains direct immediate API
+        (limitation). Tests **33 files / 384 tests** with `--testTimeout=0`
+        (unrelated `appearance.test.ts` contrast test flaked ~20 s under load
+        with default timeout), Next build pass.
+      - Desktop `170cfd2` + `967507e` + `ae50b92` + `d004037`: core outbox
+        classification/backoff/candidates (classifier aligned); queued metadata
+        persisted in SQLite `raw_metadata` (no schema migration); auto
+        sequential retry of pending/queued/network-failed rows with same
+        `client_id`, per-chat FIFO, `send_in_flight` guard; paused auth/locked
+        rows stored `paused:true` excluded from auto-retry (no 1 s 401 loop),
+        preserved across sync/bootstrap, resumed on unlock/sign-in/sync/
+        reconnect; permanent failed manual retry; SQLite write failures
+        toast/log; UI Queued actions Send now/Delete + banner queued/paused
+        counts. Tests core **145** (+21 `api_mock`, +6 `update_fixture`) / app
+        **37** / ffi **22**. Limits: attachments upload before compose (offline
+        attach not queued; uploaded `media_ids` retry); linked-caption/poll
+        rows manual retry.
+    - **`client_id` idempotency for safe retries:** bridge-meta `78bac86` +
+      `9b7dd8e` (optional `client_id` ≤200 codepoints, stable IG token
+      `10^15 + (first8BytesBE(sha256(client_id)) & (2^63-1)) mod (2^63-10^15)`
+      used for `client_context`/`mutation_token`/`offline_threading_id` across
+      text/reply/first-contact/photo/video/voice, and reactions/votes at
+      session layer; missing → random numeric token; per-account
+      `SendIdempotency` key `JSON([remote_id, client_id])` TTL 10 min / 2000,
+      in-flight coalesce, rejections not cached; tests **291 / 21 files**);
+      bridge-chat `58ab64d` + `51a53a0` (`client_id` + `SendIdempotency` in
+      `AccountManager.send`; tests **214 / 13 files**); server `f94a720`
+      (serializes `client_id` for API send/forwards/poll/caption split/rule
+      engine/scheduler; payload tests meta+chat + split caption ids; **696
+      passed / 1 ignored**); `docs/BETA-CONTRACT.md` documents optional
+      `client_id` + idempotency + stable token note. Wording fix: server
+      `ReactInput`/`VoteInput` + `ReactRequest`/`VoteRequest` don't carry
+      `client_id` to the bridge (bridge-meta's session layer already supports
+      stable token for reactions/votes); scheduled/poll creation use
+      `client_id: None`; same `client_id` across chats shares IG token (server
+      unique per chat; IG behavior untested); provider-side IG stable-token
+      dedupe unverified live; maps per bridge process.
+    - **Avatar fixes (user report WA group initials):** root cause on-demand WA
+      bridge profile-picture lookups ~1 s per sender. Mobile `fb7df57` +
+      `a948fe1` + `7ecca2a` initials placeholder + bounded 3 retries 1 s/3 s
+      backoff with cache-bust `&r=N` preserving `?v=&s=`, module-level
+      `AvatarLoadTracker` across remounts/scroll (no burst restart), `mark()`
+      timestamp refresh, onLoad success/streak TTL escalation, logout reset, dead
+      URI handling, reset on URL change/foreground (`clearAvatarFailures`);
+      avatar tests **29**. Server `f027dfd` + `1c3095e` + `3b73043` + `7ef5820` +
+      `7944de0` prewarm on `GET /chats/:id/messages` and `GET /chats/:id` for
+      last 20 distinct incoming senders (bounded 4 concurrent per user/source/
+      account, in-flight dedupe, 20 s batch / 8 s per-sender timeout), legacy WA
+      groups (`account_id=None`), fresh 7 d, stale served immediately +
+      background refresh up to 30 d, transient TTL 90 s, variants s64/s128/s256,
+      negative markers unchanged; stale sender avatar servable during 90 s
+      refresh backoff, sidecar written before mtime touch, stale bytes
+      recovered/served across failed refresh windows with backoff restarts,
+      backoff clock via sidecar mtime, >30-day base never resurrected/extended;
+      server **696 passed / 1 ignored**.
+    - **Update fallback fix** `dcd1224` + `f715246` + `7ecca2a` (mobile-only
+      JS/OTA; no version bump/OTA/APK): transient classification only on real
+      DNS/offline/timeout/connection causes (not bare `checkForUpdateAsync`/
+      `Failed to download remote update` wrappers; `unexpected end of file`
+      not transient unless nested network cause; manifest signature/parse/
+      checksum still fatal); transient errors no longer block app (quiet retry
+      on foreground/reconnect/hourly; manual Settings inline dialog); required
+      releases still block via `requiredRef` from `checkForMobileUpdate`/
+      `latest.json`; targeted tests **7 files / 82**.
+    - **Open follow-ups / validation:** device validation on OTA `dddf7521`:
+      airplane-mode offline sends, app kill mid-queue, background limits, real
+      `expo-network` reconnect, OTA download; optional background task for
+      outbox; server reactions/votes request `client_id` + scheduled/poll
+      creation follow-up; web caption retry queue; desktop attachment offline
+      queue; flaky tests to watch: server
+      `rule_forward_caption_failure_is_reported_and_retry_sends_only_caption`,
+      `legacy_whatsapp_group_action_invalidates_and_prewarms_composite`, backup
+      `auto_tick` flake, web `appearance.test.ts` timeout under load; desktop
+      host `jachym-desktop` offline self-update to 0.2.3.
 
-### DONE (committed on `beta`, tested, deployed / OTA where applicable)
+12. **WhatsApp unlinked (2026-12-28 00:10 CET) for fresh Android-companion
+    re-pair; view-once validation pending.**
+    - User asked "odpoj ten Wa" to re-pair with the Android companion for
+      view-once media. Backup `/tmp/opencode/ppipac-unlink-backup-20261228-001052/`
+      (`server.db`/`messages.db`/`vault.json`, 0700/0600). Called official
+      `POST /api/v1/whatsapp/logout` via a temporary short-lived local session
+      row (deleted after; session count unchanged 14); Baileys
+      `Intentional Logout` → `WhatsApp session logged out`, `creds.enc`/poll
+      state deleted, DB `whatsapp_status=disconnected`, phone NULL; chats
+      preserved 368 total / 305 WA chats unchanged, messages 8687→8690 (3
+      synced during brief auto-reconnect before logout, none deleted);
+      `WA_BROWSER=android` active in running bridge.
+    - **Pending by user:** Accounts → WhatsApp → Pair WhatsApp (phone number
+      via phone Linked devices → Link with phone number instead, or QR
+      fallback); verify incoming view-once media; if still a stub document
+      fallback "open on phone".
 
-1. [x] **IG login timeout after „hotovo" — fixed** (mobile 60 s timeouts + honest still-connecting + refetch `7d394f2`; bridge-meta async start/background sync + IG request timeout + events concurrency 1/425 retry `553783b`; server detached login start + 30/60 s timeouts + race-safe upsert `c87090e`).
-2. [x] **Clip pal avatar same as clipspace-web** — `6ab091f` + OTA `eaa493e0…` (server-served avatar).
-3. [x] **Attach sheet: removed „Paste photo from clipboard" tile** — `708494b`.
-4. [x] **Send later tile enabled on empty composer + inline `composer.nothingToSchedule`** (`0919502`); actual scheduled send still device-check.
-5. [x] **Attach sheet: removed „Voice note" tile, mic stays only in composer bar** — `708494b`.
-6. [x] **Gen Z locale: Chats → „DMs 💬", lots of emoji (mobile + web)** — `329a3c5`.
-7. [x] **Quick PIN allowed to be 4 digits (4–12)** — `3925c10`.
-8. [x] **Settings search finds „language" (indexes section rows, translated labels, synonyms)** — `404631c` + `f753d5c`.
-10. [x] **Voice recording bar — icons + pause/resume** — trash/pause-play/stop icons, real pause via `recorder.pause()`, timer freeze, `voice_note=true` on uploads incl. staged uploads, new keys `composer.pauseRecording`/`composer.resumeRecording` (`1cb3678`; mobile 1660 tests).
-11. [x] **Voice notes sent as real voice notes** — `voice_note` carried end-to-end: contracts `MediaRef.voice_note`, server DB column+migration, upload parse, send/forward/scheduler/local fan-out, `kind:"voice"` + `voice_note:true` + `duration_ms`; WhatsApp PTT, bridge-chat voice, bridge-meta `broadcastVoice` (`1cb3678` + `ff8cd9c`; server 409, WA 211, bridge-chat 125, bridge-meta 136 tests).
-12. [x] **Experimental settings crash — fixed** — gate capabilities guard + connected IG account passes gate, empty-page hop cap + repeated-cursor stop in feed/reels, local error boundary, kind-aware reels error copy; `bridge-meta` dist rebuilt on deploy (`48d403a`, independently verified; mobile 1667 tests).
-15. [x] **Contact search + full chat-history search** — server metadata search (phone, username, nickname, name) + nickname + `sender_name` match, `SearchResponse.chats` hits; mobile `lib/contact-search.ts` wired into inbox filter + share picker, global search chat hits, in-chat debounced server search merged with local (`d065b6a`; server 412, mobile 1697, clippy 0 new).
-17. [x] **Deploy + OTA done (2026-12-20 ~18:49–18:54)** — stack rebuilt & restarted at `d065b6a`: server binary sha256 `da1847a9…61ae`, contracts/client-core, web, WhatsApp bridge, bridge-chat, bridge-meta (dist rebuilt); DB backup `/tmp/opencode/server.db.pre-deploy-20261220-184959.bak`; health ok; migrations `media.voice_note` + `messages.client_id` applied on unlock; vault locked until Jáchym unlocks. OTA runtime 0.6.0 published on top of `eaa493e0`: id `1ec16399-765e-5c54-aff2-590ddca4e125`, createdAt `2026-12-20T17:54:38.450Z`, launch `_expo/static/js/android/index-960feec431a9b1eea989e80ead158148.hbc` (8,024,187 B), 49 assets, 9.93 MB; backup manifest `/tmp/opencode/ota-0.6.0-manifest-pre-deploy-20261220-185324.json`; `latest.json` unchanged (0.6.28/57).
-19. [x] **Deploy + OTA `12be2921` done (2026-12-20 ~23:23)** — released from clean worktree commit `e6e6db4` (Jáchym asked to release the current batch without the in-progress reels mobile work). Rebuilt & installed: server binary sha256 `a50d9946…97ea6`, contracts `index.js` `0173aae6…545`, bridge-meta `server.js` `f5386f30…8191e`, bridge-chat `4380ccff…57d6`, whatsapp-bridge `670ee9de…231a`, web BUILD_ID `70037d28…6e4` (`next build --webpack`), client-core rebuilt. DB backup `/tmp/opencode/server.db.pre-deploy-20261220-232313.bak` (+ consistent copy, integrity ok 1857 pages); restart `ppipac-stack.service` 23:23:32 CET active; `/api/v1/health` ok (0.4.27); web/bridge/chat/meta health 200; logs clean; new route `/api/v1/accounts/x/instagram/media?url=` → 401 unauth (exists); schema `media.voice_note` + `messages.client_id` present in clippal & jachymsolta (ockotajny migrates on next unlock). OTA 0.6.0 published on top of `1ec16399`: id `12be2921-30ec-5ba3-ab88-a9b96eb298b3`, createdAt `2026-12-20T22:24:29.479Z`, launch `_expo/static/js/android/index-489d33c28ef353517e19d728732f47c9.hbc` (9,338,971 B), 49 assets, 11.26 MB, 51 files; backup manifest `/tmp/opencode/ota-0.6.0-manifest-pre-deploy-20261220-232356.json`; `latest.json` untouched (0.6.28/57); verified local/public HTTP 200. Delta translation of 7 `call.*` keys into 18 locales in `e6e6db4`. Vault locked after restart until Jáchym unlocks (PIN) and accepts OTA.
+### Skipped platforms recorded (same-batch rule)
 
-20. [x] **OTA `c82840a2` published (JS-only, 2026-12-20 ~23:42)** — on top of OTA `12be2921`: id `c82840a2-2ed2-5d99-afc3-6a6ca03720c2`, createdAt `2026-12-20T22:42:15.050Z`, launch `_expo/static/js/android/index-08cdea64e8503940da9aa7cf03e9ad7e.hbc` (9,346,256 B), 49 assets, 51 files, 11.25 MB; backup manifest `/tmp/opencode/ota-0.6.0-manifest-pre-deploy-20261220-234127.json` (contains `12be2921`); `latest.json` untouched (0.6.28/57); services not restarted (`ppipac-stack.service` active since 23:23:32 CET); manifest on disk verified. Ships `8de97b9` + `57d0c02` inline Instagram reel playback/Reels entry + `02689a6` reels translations. Device OTA pickup pending.
-
-21. [x] **Final OTA `190bb6f6` published (JS-only, 2026-12-20 ~23:58)** — published from `6d7add4`, supersedes OTA `c82840a2`, includes `55654d4` French translations: id `190bb6f6-edf5-568d-af07-4a9aa6c84e9e`, createdAt `2026-12-20T22:58:56.793Z`, launch `_expo/static/js/android/index-a3323d3cb7dc639c9416894855896a7b.hbc` (9,450,441 B), 49 assets, 11.37 MB, 51 files; backup manifest `/tmp/opencode/ota-0.6.0-manifest-pre-deploy-20261220-235746.json` (+ assets backup); `latest.json` unchanged (0.6.28/57, sha256 `68dc8264…a5fe5`); services not restarted (`ppipac-stack.service` active since 23:23:32 CET); verified local + public HTTP 200 / hashes 50/50; updates endpoint serves the new id; readback manifest on disk matches `190bb6f6…` / `index-a3323d…hbc`. Full test matrix after `fr`: server 420 passed/1 ignored, mobile 131 files/1739 tests, bridge-meta 149, bridge-chat 125, whatsapp-bridge 212, contracts build+tsc, web tsc, locales 19×2029 keys parity, smoke 200/401. Device OTA pickup pending.
-
-22. [x] **OTA manifest deep-link scheme fix (`749e761`) + JS-only OTA `96326b8b` published (2026-12-21 ~07:42)** — Jáchym's device Diagnostics → "Last app error" showed `Cannot make a deep link into a standalone app with no custom scheme defined`. Root cause: the OTA manifest `extra.expoClient` written by `apps/mobile/scripts/publish-ota.mjs` had only `{name, slug, version, sdkVersion}`; on OTA-launched bundles `expo-constants` returns that manifest's `extra.expoClient` as `Constants.expoConfig`, so `expo-linking`'s `resolveScheme` throws (build config `apps/mobile/app.json:5` already had `"scheme": "ppipac"` and the AndroidManifest intent filter already existed). Consumers: `expo-router` `link/linking.js` `createURL('/')` (try/catch) and `Unmatched.js` (unguarded), `expo-share-intent` `getScheme`; recorded by `apps/mobile/lib/crash-report.ts` `installCrashHandler` via `ErrorUtils.setGlobalHandler` → kv `ppipac.lastCrash.v1` → shown in `components/settings/device-section.tsx`. Fix `749e761` (`fix(ota): carry scheme and android/ios ids in OTA manifest expoClient`): `publish-ota.mjs` loads the resolved public Expo config via `npx expo config --type public --json`; new `apps/mobile/scripts/ota-manifest.mjs` with whitelisted `buildExpoClient` + `validateExpoClient` (throws if scheme / android.package / ios.bundleIdentifier mismatch app config); emitted `extra.expoClient`: name, slug, version, sdkVersion, runtimeVersion, scheme, orientation, platforms, android {package, versionCode, permissions, blockedPermissions, predictiveBackGestureEnabled}, ios {bundleIdentifier, supportsTablet, infoPlist}; deliberately excludes `hostUri`, `googleServicesFile`, full `extra`/`eas`, `plugins`, secrets; tests `apps/mobile/lib/ota-manifest.test.ts` (11 tests). No native rebuild / no version bump. Independent audit: required fields were `scheme` (missing, highest risk), `android.package`/`ios.bundleIdentifier` (missing), `runtimeVersion` (missing, used by device diagnostics `device-section.tsx:155-156`); `hostUri` must stay absent; `expo-updates` reads top-level manifest keys (unchanged shape). New OTA runtime 0.6.0: id `96326b8b-0ab8-5cd7-affe-3037bcadebdb`, createdAt `2026-12-21T06:42:02.389Z` (published from clean worktree at `749e761`; supersedes `190bb6f6…`), launch `_expo/static/js/android/index-11e6de1b7f74b06dace49e93a5d42846.hbc` (9,471,785 B), 49 assets / 50 entries, 51 files / 11.39 MB; all modes 664; hashes 50/50 local; verified live manifest `extra.expoClient.scheme == "ppipac"`, `runtimeVersion "0.6.0"`, `android.package`/`ios.bundleIdentifier` `dev.ppipac.mobile`, forbidden-key grep none; `/api/v1/updates/manifest` (local + public 200 multipart) serves the new id + scheme + runtime + ids; `latest.json` unchanged (0.6.28/57, sha256 `68dc8264…`); services not restarted (active since 23:23:32); backups `/tmp/opencode/ota-0.6.0-manifest-pre-deploy-20261221-073110.json` + `/tmp/opencode/ota-0.6.0-android-pre-deploy-20261221-073110/`. Pending: device check — accept OTA `96326b8b`, restart, confirm Diagnostics no longer logs the deep-link error.
-
-9. [x] **Translations — all 18 non-English mobile locales translated** (~1600–1660 English-placeholder keys replaced per locale; 2007 keys per locale, parity tests passing): `f7d9ac3` ru, `882420b` sk, `e41aa62` pl, `320f698` uk, `ddb9a04` de, `5393e22` cs, `29c9466` es, `ab89a6a` tr, `9bfc5a9` pt, `75ddc02` it, `5579be5` nl, `1392466` ja, `e2a872a` vi, `7c75f43` ko, `ee93623` zh, `e21cc0c` id, `7ef8952` genz, `55654d4` fr (2022 keys, 75 equal to English, merged 2026-12-20 23:54 CET). Builds on `ef95be1`/`31ede01`, `dc90444`, `dad669e`, `c97fc11`. Delta `call.*` (`e6e6db4`) and `reels.*` (`02689a6`) keys were translated in all 18 locales including `fr`. **Done/deployed:** `fr` (`55654d4`) shipped in final JS-only OTA `190bb6f6` (supersedes `c82840a2`); all 18 locales are translated and deployed.
-
-### PENDING / IN PROGRESS
-13. [x] **Send glitch — fixed (`8db7700`), review follow-ups all shipped:** idempotent sends via `client_id` (contracts/server/DB/echo), optimistic reconcile by `client_id`, stable row key, Reanimated send animation, typing-bar ghost fix (mobile 1683, server 410; independent review passed). Follow-ups: `4699d8b` atomic `client_id` claim + failed-row retry (server 416→420 tests, clippy 0 new), `2f62763` reconcile row preservation on page refetch, `7c9c8c8` send entrance only for local sends. Remaining: real-phone device-check.
-14. [ ] **Instagram Reels — shipped and deployed; real-device check pending:** gate/loop hardening `48d403a`; bridge-meta `GET /accounts/:id/instagram/media?shortcode=` (shortcode→pk, 149 tests, `be1f662`); server `GET /api/v1/accounts/{id}/instagram/media?url=` + contract wrapper (420 tests, clippy 0 new, `7a0a236`) deployed in `e6e6db4`; mobile inline Instagram reel playback in chat (`8de97b9`, `expo-video` in `LinkPreviewCard`) + Reels entry from home action stack + follow-up `57d0c02` + 15 `reels.*` keys translated in 18 locales (`02689a6`) deployed via OTA `c82840a2` and still shipped in final OTA `190bb6f6`. No written independent review recorded; real-device inline playback + Reels entry check pending. Note: OTA `96326b8b` (2026-12-21, `749e761`) supersedes `190bb6f6` to fix the OTA-manifest deep-link crash; device pickup + Diagnostics confirmation pending (see DONE item 22).
-16. [x] **WhatsApp calls through ppipac — backend + mobile shipped and deployed in `e6e6db4`:** bridge call events → `kind:"call"` message per call (missed/declined/answered, video flag, dedupe by `call_id`, unknown caller chat upsert, locked-vault replay silent, call notification copy; server 419 tests, WA bridge 212 tests, `7157e90`). Mobile Call button (`4073b37`: chat header, details sheet, contact profile sheet → `https://wa.me/<digits>` fallback `tel:`) + call message rows + 7 `call.*` i18n keys translated into 18 locales (`e6e6db4`) deployed 2026-12-20 ~23:23. Remaining: real-phone device-check (live call event/notification); full protocol calls via `baileys-voip` are not shipped and await Jáchym's decision.
-18. [x] **Documentation rule:** every request + progress documented in TODO.md/DONE.md and verified against git log + on-disk OTA manifests at the end of the batch — checklist updated (`ff479ed`, `abe82b1`, `5edc98a`, this final audit), deploy `e6e6db4`/OTA `12be2921`, OTA `c82840a2`, and final OTA `190bb6f6` (with `fr`) recorded, real-device checks listed honestly. APK only if native changes.
+- Notification inline reply, custom in-app camera (including Android/iOS lens
+  chips and ultra-wide), SMS gateway pairing/import and experimental feed /
+  TikTok chats are mobile-only by design (native/phone surfaces); web push
+  notification actions are n/a (no OS action surface). Notification avatar
+  bitmaps/cache/shortcut icons are Android-specific; server composite group
+  avatars and media thumbnail variants are shared. Rationale is in
+  [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md) §2. Server APIs for SMS and
+  feed actions are shared so web/desktop can adopt them later.
+- Reaction/like animation polish is mobile-only visual polish, not chat
+  semantics.
+- Reaction details on chip long-press shipped mobile-first (`0bba3e2`); web
+  and desktop count-only reaction chips are a functional gap tracked in
+  CLIENT-PARITY §3, not a deliberate skip.
+- Desktop Google Drive backup settings UI is skipped in 0.2.0/0.2.1 (YORD
+  restore scope; server endpoints shared) — tracked in CLIENT-PARITY §3.
+- `docs/M3-DESIGN.md` is retained only as the M3 specification if M3 is ever
+  revisited; current clients use restored YORD appearance.
+- Do not mark a batch done without updating TODO.md, DONE.md and
+  docs/CLIENT-PARITY.md together.
 
 ## Deployment notes
 
 - Public hostname: `ppipac.solta.tech` (IPv6 works; IPv4 blocked by CGNAT).
-- Temporary quick tunnel (IPv4): the hostname changes on restart; read it from
+- Temporary quick tunnel (IPv4): hostname changes on restart; read it from
   `docker logs ppipac-tunnel | grep trycloudflare`.
 - Server `127.0.0.1:18090`, WhatsApp bridge `18091`, web `18092`,
-  chat bridge `18101`, Meta bridge `18102`.
-- Downloads: `/home/jachym/web/site/downloads`; the API serves the same
-  folder at `/downloads/*` (`DOWNLOAD_DIR`), so self-update does not depend on
-  Caddy. `/dl` redirects to `/downloads/ppipac-mobile-latest.apk`.
-- Desktop releases: `desktop-v0.1.1` is the first tag built entirely by
-  `.github/workflows/desktop-release.yml` — linux-x86_64 (ubuntu-22.04, glibc
-  2.35), linux-aarch64, macOS arm64/x86_64 and windows-x86_64 natively, each
-  with a `.sha256` attached to the release. `desktop-v0.1.0` still carries only
-  the locally built linux-x86_64 (glibc 2.39). Install once with
-  `curl -fsSL https://ppipac.solta.tech/i | sh`; the app updates itself from
-  GitHub when its binary lives in a writable directory. The desktop app is not
-  in the `/downloads` self-update flow. The workflow refuses to publish when
+  chat bridge `18101`, Meta bridge `18102`; experimental opt-in Snapchat
+  bridge `18103` — all six active as of 2026-12-26 ~01:32 CET.
+- Downloads: `/home/jachym/web/site/downloads`; API serves the same folder at
+  `/downloads/*` (`DOWNLOAD_DIR`), `/dl` redirects to
+  `/downloads/ppipac-mobile-latest.apk`. Mobile release 0.9.3 (commit
+  `320d4ca`, versionCode 63, runtime 0.9.3) published: public `latest.json` +
+  `/dl` serve 0.9.3 / 63 (`required: false`, APK 46,399,658 B, SHA-256
+  `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`), GitHub
+  release `mobile-v0.9.3-beta`. Current OTA runtime 0.9.3
+  `dddf7521-6a53-5b4a-ae24-582d510c4460` (42 assets, bundle 11,344,412 B,
+  sha256-b64url `wOBJNvGdXWGVCbOYDfkRlR_v_AhZ5aTT9ziAjQmJuzo`, createdAt
+  2026-12-27T23:01:12.132Z; offline mode + avatars + update fallback fix +
+  Pin to chat + flat action sheet: contains `ppipac.outbox`/`offline.outbox`/
+  `outbox`/`PinDurationSheet`/`AvatarLoadTracker`/`looksLikeNetworkError`/
+  `shouldShowBlockingUpdateError`; no APK/`latest.json` change;
+  `latest.json` sha prefix `8b99d15f…`; old OTA backup
+  `/tmp/opencode/ota-0.9.3-android-backup-pre-offline`; supersedes
+  `95d7355e-3f04-57bb-a465-6435dc0cdd7c` pin/action sheet,
+  `5d509f61-c67f-536d-a7f9-150d3a0ef43a` heart/camera and
+  `90091c39-3e1e-588c-a3ac-3a0edcbbe917` Snapchat UI and
+  `a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90`), runtime 0.9.2
+  `8dfcb3a7-222f-58c8-a5f9-65de2a32402e`
+  (created 2026-12-24T17:49:22Z), runtime 0.9.1
+  `6bce6741-cac2-5443-a762-b8ca1162c09f`, runtime 0.9.0
+  `ab1e32bb-f601-5941-a947-87810d191219`; 0.8.0 OTA
+  `40d08070-6970-5840-a486-883b2ee42619` untouched. 0.9.0–0.9.2 APKs
+  (`81fb6fd`/`d21bf11`/`86b00eb`) remain published but superseded (0.9.2
+  camera-open crash fixed in 0.9.3 `320d4ca`/`63d9d62`; 0.9.3 APK had no JS
+  changes vs 0.9.2 and runtime was bumped per convention; JS-only Snapchat UI,
+  action/reaction, heart-clipping, camera black-preview, offline mode, avatar
+  and update-fallback fixes shipped via the 0.9.3 OTA republishes). Caddy
+  `/downloads/*`
+  sends no-store for `latest.json`, no-cache for OTA manifests (APK ~4 h
+  cache). Devices on 0.9.2/62 or older need manual APK 63 install (Play
+  Protect bypass for SMS permissions) then Wi-Fi OTA. Latest full stack
+  deployed 2026-12-28 00:01 CET (backup
+  `/tmp/opencode/ppipac-deploy-20261228-000148`, old 2026-12-24 backups
+  cleaned; stack restart ~00:01/00:07): server 18090 PID 2412043, WA 18091 PID
+  2412049, chat 18101 PID 2412054, Meta 18102 PID 2412057, Snapchat 18103 PID
+  2412064, web 18092 PID 2412067 (BUILD_ID `Gn7e4SJy06sKL4NU3Fswg`, YORD +
+  `outbox`/`Send now`/`Paused`), clip-pal 2412080; server binary contains
+  sender avatar prewarm/stale refresh strings; meta+chat dists idempotency;
+  all six ports health 200, logs clean, Caddy unchanged, public HTTPS health
+  200, `latest.json` 0.9.3/63 unchanged (APK sha `087ff2df…`), Snapchat bridge
+  healthy; independent verification PASS; vault locked post-restart (user PIN
+  unlock pending); WA unlinked 2026-12-28 00:10 CET for fresh Android-companion
+  re-pair (backup `/tmp/opencode/ppipac-unlink-backup-20261228-001052/`,
+  watchdog wa=disconnected). Note `/tmp` tmpfs hit 100% during a test run
+  (used `/var/tmp`); `/tmp/opencode` uses ~7.3 GB. User DB files are not
+  SQLCipher at file level (field-level app encryption); only
+  `open_messages_pool` runs migrations on unlock. Earlier 2026-12-26 22:57 CET
+  deploy (backup `/tmp/opencode/ppipac-deploy-20261226-225136`, built from
+  `1c61ad4`) applied pin columns for `clippal` + `jachymsolta` (38 cols),
+  `ockotajny` migrates on unlock. Earlier 2026-12-26 ~01:32 CET deploy (backup
+  `/tmp/opencode/ppipac-deploy-20261226-013238/`): server `2ff6614`, contracts,
+  WhatsApp bridge (`WA_BROWSER=android` config option), Meta/chat bridges, new
+  `services/snapchat-bridge`, web YORD + Snapchat source, clip pal agent;
+  Playwright 1.66.1 chromium-headless-shell rev 1260 installed at
+  `.run/playwright-browsers` (gitignored) with `PLAYWRIGHT_BROWSERS_PATH`;
+  `deploy/.env` (0600) gained `BRIDGE_TOKEN_SNAPCHAT`, `BRIDGE_SNAPCHAT_URL`,
+  `WA_BROWSER=android`, `PLAYWRIGHT_BROWSERS_PATH`; all six listeners health
+  200; Snapchat log clean/listening; no Snapchat account exists yet; rollback
+  notes in backup dir. Independent verification caveat: root
+  `node_modules/playwright` 1.65.2 vs bridge-local 1.66.1 (bridge-local
+  correct). `GOOGLE_CLIENT_ID/SECRET` missing (Drive UI
+  `drive_not_configured`). Previous 2026-12-24 23:23 CET deploy backup
+  `/tmp/opencode/ppipac-deploy-20261224-231840/` remains; its hotfix units
+  stayed stopped and port 18094 closed.
+- Desktop releases: version 0.2.3 (`a7815b4`, `chore(desktop): 0.2.3`,
+  annotated tag `desktop-v0.2.3`, GitHub release 10 assets: 5 platforms +
+  `.sha256` sidecars; workflow run 52185162147 success; linux binary `--help`
+  reports 0.2.3; notes offline queued auto-send parity + FIFO + paused auth/
+  locked + classifier). Host `jachym-desktop` offline pending 0.2.3
+  self-update: run `ppipac-desktop --self-update` when online. 0.2.2
+  (`6fa861b`, tag `desktop-v0.2.2`, Pin to chat parity + stale guard +
+  Snapchat source; workflow run `52014189826` success attempt 4, linux binary
+  sha `3d033c3b…`) superseded. 0.2.1 (`ded8d68`, tag `desktop-v0.2.1`, published
+  2026-12-24T12:37:48Z, YORD restored) superseded. 0.2.0 (`f12f9df`, tag
+  `desktop-v0.2.0`, published 2026-12-24T01:40:53Z) was the M3 release; 0.1.4
+  was `71a0032`.
+  Install once with `curl -fsSL https://ppipac.solta.tech/i | sh` (macOS +
+  Linux) or `irm https://ppipac.solta.tech/i.ps1 | iex` (Windows PowerShell);
+  the app updates itself from GitHub when its binary lives in a writable
+  directory. Not in `/downloads`; workflow refuses to publish when
   `apps/desktop/Cargo.toml` does not match the pushed tag.
-- `deploy/run.sh` builds and starts the release server binary
-  (`target/release/ppipac-server`), matching `deploy/systemd/ppipac-stack.sh`.
-- `deploy/.env` is mode `0600`; never commit it.
-- Clip pal coder mode (`scripts/clip-pal-agent.mjs` + `scripts/clip-pal-coder.mjs`):
-  a DM to clip pal that is not a greeting/question runs one non-interactive
-  `opencode run --standalone --agent general --auto --archived` job in this
-  repo on `beta`, commits/pushes, and replies with the summary and commit hash.
-  `CLIP_PAL_CODER=0` disables it; `CLIP_PAL_CODER_TIMEOUT_MS` defaults to
-  20 min. One job at a time; releases/APK/OTA are never shipped by it.
-- Clip pal Gen Z voice: the mobile Gen Z toggle (`lib/gen-z.ts`) also syncs
-  `messaging.gen_z_mode` to `/api/v1/preferences`; the worker reads the
-  recipient's row from `data/server.db` on every message and appends the Gen Z
-  tone block to the chat system prompt and coder summary when it is `true`.
-  Off (or missing) keeps the normal tone; facts, paths, hashes and errors stay
-  exact.
+- `deploy/run.sh` builds/starts release server binary; matching systemd units in
+  `deploy/systemd/ppipac-stack.sh`. Full deploy 23:23 CET removed the
+  temporary hotfix units (`ppipac-bridge-meta-hotfix.service`,
+  `ppipac-web-hotfix-20261224-18094.service`); Caddy upstream back on 18092.
+- `deploy/.env` is mode `0600`; never commit it. Drive backup env:
+  `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`,
+  `BACKUP_TOKEN_KEY` (32-byte base64 key; value never recorded in docs).
+  Optional server env `SEND_SELF_HEAL_TIMEOUT_MS` (default 15000, allowed
+  100..19000 ms) bounds lazy account-session self-heal on send. Snapchat env:
+  `BRIDGE_SNAPCHAT_URL` (default `http://127.0.0.1:18103`),
+  `BRIDGE_TOKEN_SNAPCHAT`, `BRIDGE_SNAPCHAT_PORT=18103`,
+  `PLAYWRIGHT_BROWSERS_PATH=.run/playwright-browsers`; WhatsApp Android
+  companion env: `WA_BROWSER=android` (alias `WA_PAIRED_AS`),
+  `WA_ANDROID_VERSION=13`.
+- Health watchdog (`0b36efc`): `scripts/ppipac-watchdog.mjs` +
+  `deploy/systemd/ppipac-watchdog.{service,timer}` every 30 s; alerts via
+  ntfy + mail + ppipac inbox DM with 6 h dedup and recovery; mail currently
+  fails (`550 API key not authorized for bot.solta.tech`); details in
+  `docs/DEPLOYMENT.md` §9.
+- Clip pal coder mode (`scripts/clip-pal-agent.mjs` +
+  `scripts/clip-pal-coder.mjs`): a non-greeting/question DM to clip pal runs
+  one non-interactive `opencode run --standalone --agent general --auto
+  --archived` job in this repo on `beta`, commits/pushes, replies with summary
+  and commit hash. `CLIP_PAL_CODER=0` disables it;
+  `CLIP_PAL_CODER_TIMEOUT_MS` defaults to 20 min. One job at a time;
+  releases/APK/OTA are never shipped by it.
+- Mobile build/update reminders: bump `runtimeVersion` together with
+  `versionCode` when native code changes; run `node scripts/preflight-release.mjs`
+  before every mobile release; OTA publisher requires matching manifest
+  `extra.expoClient` scheme/package ids (`749e761`) and validates exported
+  routes (`511376d`).
 
 ## Useful docs
 
+- `docs/M3-DESIGN.md` — M3 specification retained only if M3 is revisited
+  (currently reverted to YORD appearance on all clients).
+- `docs/CLIENT-PARITY.md` — per-client feature matrix (mobile/web/desktop) +
+  skipped-platform rationale and parity backlog.
 - `docs/BETA-CONTRACT.md` — multi-source/account/poll contract.
-- `docs/API.md` — public API and WS events.
-- `docs/FEATURE-PARITY.md` — Beeper comparison.
-- `docs/PARITY.md` — per-surface, per-mode parity matrix + the batch queue.
+- `docs/API.md` — public API and WS events (includes Drive backups, thumbnail
+  `?w=1280`, Snapchat source/login/events and internal bridge notes).
+- `services/snapchat-bridge/README.md` — experimental Snapchat Web sidecar
+  protocol, login handshake, env vars, v1 limits and real-account checks.
+- `docs/DEPLOYMENT.md` — production stack, releases, health watchdog.
+- `docs/FEATURE-PARITY.md` — Beeper/source comparison and bridge limits.
+- `docs/PARITY.md` — visual per-surface parity matrix + screenshot queue.
+- `docs/CHAT-PARITY.md` — WhatsApp chat parity research and current gaps.
 - `docs/FEATURE-IDEAS.md` — ranked feature backlog.
 - `docs/SECURITY-REVIEW.md` — security findings.
-- `docs/DESIGN-LANGUAGE.md` — visual system.
-- `brand/INTEGRATION.md` — per-platform brand handoff.
+- `brand/INTEGRATION.md` — per-platform brand handoff (legacy; YORD is the
+  restored client visual system).

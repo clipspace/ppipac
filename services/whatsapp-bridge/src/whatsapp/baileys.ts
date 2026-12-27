@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 
 import makeWASocket, {
-  Browsers,
   BufferJSON,
   delay,
   downloadMediaMessage,
@@ -39,11 +38,24 @@ import type { LoggerLike } from "../events.js";
 import {
   BadRequestError,
   BridgeUnavailableError,
+  ForbiddenError,
+  InvalidRequestError,
+  NotFoundError,
   PollSecretUnavailableError,
   PollTooOldError,
+  RateLimitedError,
+  UnauthorizedError,
   UnsupportedCapabilityError,
   safeErrorMessage,
 } from "../errors.js";
+import { SlidingWindowRateLimiter } from "../rate-limit.js";
+import { SendIdempotency } from "../send-idempotency.js";
+import {
+  storedPlatformIsBusiness,
+  storedPlatformLooksAndroid,
+  storedPlatformLooksWeb,
+  whatsAppBrowserTuple,
+} from "./browser.js";
 import {
   applyDecryptedBallot,
   normalizePollInput,
@@ -52,6 +64,7 @@ import {
   pollWithBallots,
   withCountsPartial,
   withKnownOptionIds,
+  withVoterNames,
 } from "../polls.js";
 import { chunk } from "../validation.js";
 import type {
@@ -62,6 +75,9 @@ import type {
   ChatEventData,
   ContactEventData,
   DeleteRequest,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
   EditRequest,
   GroupDescriptionRequest,
   GroupEventData,
@@ -73,7 +89,9 @@ import type {
   MediaRef,
   MessageEventData,
   MuteRequest,
+  MuteResult,
   NewsletterEventData,
+  PinRequest,
   PollCloseRequest,
   QrEventData,
   ReactRequest,
@@ -109,13 +127,19 @@ import {
   mediaSource,
   type MediaFailure,
 } from "./media-failure.js";
-import { muteEndTimestamp } from "./mute.js";
+import { muteEndTimestamp, planMute } from "./mute.js";
 import {
   PAIRING_CODE_TTL_MS,
   pairingCloseOutcome,
   pairingHandshakeTimeout,
   pairingRequestFailure,
 } from "./pairing.js";
+import {
+  PROFILE_PICTURE_TIMEOUT_MS,
+  normalizeProfilePictureUrl,
+  profilePictureError,
+  withProfilePictureTimeout,
+} from "./profile-picture.js";
 import {
   derivePollStateKey,
   pollStateFilePath,
@@ -149,6 +173,8 @@ import {
   detectViewOnce,
   extractEphemeralInfo,
   extractMediaInfo,
+  extractMessageAssociation,
+  extractPinInfo,
   extractPoll,
   extractPollSecret,
   extractPollUpdate,
@@ -157,9 +183,11 @@ import {
   extractReplyTo,
   extractText,
   isLidJid,
+  isMediaDualUploadChild,
   isNewsletterJid,
   isReactionContent,
   isStatusBroadcast,
+  isUnavailableViewOnceStub,
   isWhatsAppPlaceholder,
   lidLookupJid,
   mapMessageStatus,
@@ -175,6 +203,7 @@ import {
   timestampToMs,
   timestampToRfc3339,
   toE164,
+  type ExtractedPinInfo,
   type LidResolver,
   type ResolvedChatId,
   type SelfIdentity,
@@ -182,6 +211,8 @@ import {
 
 const QR_TTL_MS = 60_000;
 const MESSAGE_CACHE_LIMIT = 2_000;
+const SEEN_PIN_EVENTS_LIMIT = 2_000;
+const DEFAULT_PIN_DURATION_SECONDS = 604800;
 
 /**
  * Poll creation message fields that can carry `hideParticipantName`.
@@ -357,14 +388,104 @@ export class BaileysWhatsAppAdapter implements WhatsAppAdapter {
 
 export { BaileysWhatsAppAdapter as BaileysAdapter };
 
+interface DirectoryCacheEntry {
+  remote_id: string;
+  title: string;
+  username?: string;
+  phone?: string;
+  avatar_url?: string;
+  lastActivityMs: number;
+  existingChat: boolean;
+}
+
+function directoryContact(entry: DirectoryCacheEntry): DirectoryContact {
+  return {
+    remote_id: entry.remote_id,
+    user_id: entry.remote_id,
+    title: entry.title,
+    ...(entry.username === undefined ? {} : { username: entry.username }),
+    ...(entry.phone === undefined ? {} : { phone: entry.phone }),
+    ...(entry.avatar_url === undefined ? {} : { avatar_url: entry.avatar_url }),
+    ...(entry.existingChat ? { existing_chat: true } : {}),
+  };
+}
+
+/** Normalize a contact/chat id into a valid direct WhatsApp JID or null. */
+function sanitizeDirectoryId(raw: string): string | null {
+  const trimmed = raw.trim();
+  const at = trimmed.indexOf("@");
+  if (at < 0) return null;
+  const userRaw = trimmed.slice(0, at).split(":")[0] ?? "";
+  const user = userRaw.startsWith("+") ? userRaw.slice(1) : userRaw;
+  let domain = trimmed.slice(at + 1).toLowerCase();
+  if (domain === "c.us") domain = "s.whatsapp.net";
+  if (
+    !["s.whatsapp.net", "lid", "hosted.lid", "hosted"].includes(domain) ||
+    !/^\d+$/.test(user) ||
+    user.length > 32
+  ) {
+    return null;
+  }
+  return `${user}@${domain}`;
+}
+
+function foldSearch(value: string): string {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+function isFallbackTitle(title: string, remoteId: string): boolean {
+  const normalizedTitle = title.trim().toLowerCase();
+  const id = normalizeUserJid(remoteId);
+  const lidUser = id.split("@")[0]?.split(":")[0]?.toLowerCase() ?? "";
+  return (
+    normalizedTitle === id.toLowerCase() ||
+    normalizedTitle === (toE164(id) ?? "").toLowerCase() ||
+    (lidUser !== "" && normalizedTitle === lidUser)
+  );
+}
+
+function parseDirectRemoteId(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed === "") return null;
+  if (trimmed.includes("@")) {
+    const lower = trimmed.toLowerCase();
+    const normalized = lower.endsWith("@c.us")
+      ? `${trimmed.slice(0, -"@c.us".length)}@c.us`
+      : trimmed;
+    return sanitizeDirectoryId(normalized);
+  }
+  if (!/^[+\d\s().-]+$/.test(trimmed)) return null;
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length < 7 || digits.length > 15) return null;
+  return `${digits}@s.whatsapp.net`;
+}
+
 class BaileysSession implements WhatsAppSession {
   private readonly logger: LoggerLike;
   private readonly contactNames = new Map<string, string>();
   private readonly chatTitles = new Map<string, string>();
   private readonly groupSubjects = new Map<string, string>();
+  /**
+   * Cached direct-chat directory. Keyed by canonical remote id; every entry
+   * is a person (groups, broadcasts and channels are never added). Filled
+   * from contacts events, chats events and history sync. The WhatsApp socket
+   * no longer keeps a contact store in Baileys v7, so the bridge owns this
+   * bounded view of who the user can message.
+   */
+  private readonly directory = new Map<string, DirectoryCacheEntry>();
+  /** Alternate spellings (LID twin / phone) -> canonical directory key. */
+  private readonly directoryAliases = new Map<string, string>();
+  /** Direct phone lookups hit WhatsApp's USync endpoint; keep them bounded. */
+  private readonly lookupLimiter = new SlidingWindowRateLimiter({
+    limit: 10,
+    windowMs: 60_000,
+  });
   /** Group JIDs we are currently asking WhatsApp about, so one fetch per group. */
   private readonly groupSubjectRequests = new Set<string>();
   private readonly messageCache = new Map<string, WAMessage>();
+  /** Pin addon message ids already emitted, so redelivery does not duplicate. */
+  private readonly seenPinEvents = new Set<string>();
+  private readonly sendIdempotency = new SendIdempotency();
   private readonly polls = new Map<string, PollSessionState>();
   private pollFileStore: PollStateFileStore | null = null;
   private pollStateKey: Uint8Array | null = null;
@@ -462,15 +583,30 @@ class BaileysSession implements WhatsAppSession {
     const version = await fetchLatestBaileysVersion()
       .then((result) => result.version)
       .catch(() => undefined);
+    const { whatsappBrowser, whatsappAndroidVersion } = this.context.config;
+    const browser = whatsAppBrowserTuple(
+      whatsappBrowser,
+      whatsappAndroidVersion,
+    );
+    if (whatsappBrowser === "android") {
+      this.logger.warn(
+        {
+          env: "WA_BROWSER",
+          androidVersion: whatsappAndroidVersion,
+        },
+        "pairing as an experimental Android companion: view-once media may be delivered, but WhatsApp Business accounts reject this identity and an already-paired session keeps its old identity until it is unlinked and paired again",
+      );
+    }
+    this.logStoredBrowserHint(auth.creds);
 
     const sock = makeWASocket({
       auth,
       printQRInTerminal: false,
-      // `companion_platform_id` is derived from `browser[1]` by Baileys and
-      // must be a real browser type (Chrome=1 … Safari=6). A brand name such
-      // as "ppipac" maps to OTHER_WEB_CLIENT (9) and WhatsApp refuses the
-      // pairing request.
-      browser: Browsers.ubuntu("Chrome"),
+      // Companion identity: Web Chrome by default; the experimental Android
+      // companion (`WA_BROWSER=android`) is the only identity that still
+      // receives view-once media. Built in `whatsapp/browser.ts`, which also
+      // keeps `companion_platform_id` on Chrome (1) so pairing is accepted.
+      browser,
       syncFullHistory: true,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
@@ -559,6 +695,43 @@ class BaileysSession implements WhatsAppSession {
     this.startPendingMediaRetry();
   }
 
+  /**
+   * The companion identity is fixed by the initial pairing; changing
+   * `WA_BROWSER` afterwards does not migrate an existing linked device (and
+   * never wipes it). Say so when the stored platform makes the mismatch clear.
+   */
+  private logStoredBrowserHint(creds: AuthenticationCreds): void {
+    if (!creds.registered && creds.account === undefined) return;
+    const configured = this.context.config.whatsappBrowser;
+    const storedPlatform = creds.platform;
+    if (configured === "android") {
+      if (storedPlatformIsBusiness(storedPlatform)) {
+        this.logger.warn(
+          { storedPlatform: storedPlatform ?? null, env: "WA_BROWSER" },
+          "this WhatsApp Business pairing usually cannot link as an Android companion; keep WA_BROWSER=web for Business accounts",
+        );
+        return;
+      }
+      if (storedPlatformLooksAndroid(storedPlatform)) return;
+      if (storedPlatformLooksWeb(storedPlatform)) {
+        this.logger.warn(
+          { storedPlatform: storedPlatform ?? null, env: "WA_BROWSER" },
+          "stored WhatsApp pairing was linked as a web companion; WA_BROWSER=android only takes effect on a fresh pairing — unlink and pair again to receive view-once media",
+        );
+      } else {
+        this.logger.info(
+          { storedPlatform: storedPlatform ?? null, env: "WA_BROWSER" },
+          "stored WhatsApp pairing keeps its original companion identity; unlink and pair again to apply WA_BROWSER=android",
+        );
+      }
+    } else if (storedPlatformLooksAndroid(storedPlatform)) {
+      this.logger.info(
+        { storedPlatform: storedPlatform ?? null, env: "WA_BROWSER" },
+        "stored WhatsApp pairing is an Android companion; WA_BROWSER=web only applies to future pairings",
+      );
+    }
+  }
+
   async stop(): Promise<void> {
     this.manualStop = true;
     this.backfillAborted = true;
@@ -622,8 +795,18 @@ class BaileysSession implements WhatsAppSession {
   }
 
   async send(request: SendRequest): Promise<SendResult> {
+    return this.sendIdempotency.run(
+      request.remote_id,
+      request.client_id ?? null,
+      () => this.performSend(request),
+    );
+  }
+
+  private async performSend(request: SendRequest): Promise<SendResult> {
     const sock = this.requireSocket();
-    const jid = request.remote_id;
+    // Address the phone-number twin when the LID mapping knows it; an unknown
+    // LID stays a LID (never invent a PN).
+    const { remoteId: jid } = await this.resolveChat(request.remote_id);
 
     if (request.poll !== null) {
       return this.sendPoll(sock, jid, request);
@@ -641,7 +824,10 @@ class BaileysSession implements WhatsAppSession {
       );
       const caption =
         request.text !== null && request.text !== "" ? request.text : undefined;
-      const viewOnce = request.view_once || request.media.view_once;
+      // The message flag is authoritative: a gallery photo can be sent as
+      // view-once without having been uploaded with `view_once`, and a normal
+      // forward of kept view-once media must not stay view-once on the wire.
+      const viewOnce = request.view_once;
       content = buildMediaContent(
         request.media.kind,
         fetched.buffer,
@@ -652,6 +838,7 @@ class BaileysSession implements WhatsAppSession {
         request.media.voice_note === true,
         request.media.duration_ms ?? null,
         mentions,
+        request.mention_all === true,
       );
     } else {
       if (request.text === null || request.text === "") {
@@ -660,6 +847,7 @@ class BaileysSession implements WhatsAppSession {
       content = {
         text: request.text,
         ...(mentions.length > 0 ? { mentions } : {}),
+        ...(request.mention_all === true ? { mentionAll: true } : {}),
       };
     }
 
@@ -770,13 +958,73 @@ class BaileysSession implements WhatsAppSession {
 
   async react(request: ReactRequest): Promise<void> {
     const sock = this.requireSocket();
-    await sock.sendMessage(request.remote_id, {
+    const { remoteId: jid } = await this.resolveChat(request.remote_id);
+    await sock.sendMessage(jid, {
       react: {
         // WhatsApp removes a reaction when the text is empty.
         text: request.remove === true ? "" : request.emoji,
-        key: this.messageKey(request.remote_id, request.message_remote_id),
+        key: this.messageKey(jid, request.message_remote_id),
       },
     });
+  }
+
+  async pin(request: PinRequest): Promise<void> {
+    const sock = this.requireSocket();
+    const { remoteId: jid } = await this.resolveChat(request.remote_id);
+    const key = await this.pinMessageKey(jid, request);
+    const type = request.pinned
+      ? proto.PinInChat.Type.PIN_FOR_ALL
+      : proto.PinInChat.Type.UNPIN_FOR_ALL;
+    try {
+      if (request.pinned) {
+        await sock.sendMessage(jid, {
+          pin: key,
+          type,
+          time: request.duration_seconds ?? DEFAULT_PIN_DURATION_SECONDS,
+        });
+      } else {
+        // Baileys derives messageAddOnDurationInSecs from the type: 0 for
+        // UNPIN_FOR_ALL, so an unpin must not carry a duration.
+        await sock.sendMessage(jid, { pin: key, type });
+      }
+    } catch (error) {
+      throw mapPinError(error);
+    }
+  }
+
+  /**
+   * Target key for a pin addon. WhatsApp pins a specific message key; in a
+   * group an incoming target also needs its sender as `participant`, and
+   * `from_me` decides whether `participant` is omitted. Explicit request
+   * fields win over the cached message key (the cache may not hold old
+   * messages after a restart).
+   */
+  private async pinMessageKey(
+    jid: string,
+    request: PinRequest,
+  ): Promise<WAMessageKey> {
+    const cached = this.messageCache.get(request.message_remote_id);
+    const fromMe = request.from_me ?? cached?.key.fromMe ?? false;
+    const isGroup = isGroupJid(jid);
+    const rawParticipant =
+      request.sender_remote_id ??
+      (isGroup ? (cached?.key.participant ?? undefined) : undefined);
+    let participant: string | undefined;
+    if (
+      isGroup &&
+      !fromMe &&
+      typeof rawParticipant === "string" &&
+      rawParticipant.trim() !== ""
+    ) {
+      const resolved = await this.resolveChat(rawParticipant);
+      participant = resolved.remoteId;
+    }
+    return {
+      remoteJid: jid,
+      fromMe,
+      id: request.message_remote_id,
+      ...(participant === undefined ? {} : { participant }),
+    };
   }
 
   /**
@@ -903,24 +1151,457 @@ class BaileysSession implements WhatsAppSession {
   }
 
   async profilePicture(remoteId: string): Promise<string | null> {
-    const sock = this.requireSocket();
     try {
-      return (await sock.profilePictureUrl(remoteId, "image")) ?? null;
-    } catch (error) {
-      this.logger.debug(
-        { error: safeErrorMessage(error) },
-        "profile picture unavailable",
+      const sock = this.requireSocket();
+      const url = await withProfilePictureTimeout(
+        sock.profilePictureUrl(remoteId, "image", PROFILE_PICTURE_TIMEOUT_MS),
+        PROFILE_PICTURE_TIMEOUT_MS,
       );
-      return null;
+      return normalizeProfilePictureUrl(url);
+    } catch (error) {
+      const mapped = profilePictureError(error);
+      if (mapped === null) {
+        this.logger.debug(
+          { error: safeErrorMessage(error) },
+          "profile picture unavailable",
+        );
+        return null;
+      }
+      this.logger.debug(
+        {
+          error: safeErrorMessage(error),
+          code: mapped.code,
+          statusCode: mapped.statusCode,
+        },
+        "profile picture lookup failed",
+      );
+      throw mapped;
+    }
+  }
+
+  /* ----------------------------------------------------------------------- */
+  /* Directory search and direct chat resolution                             */
+  /* ----------------------------------------------------------------------- */
+
+  async searchDirectory(
+    query: string,
+    limit: number,
+  ): Promise<DirectoryContact[]> {
+    const bounded = Math.min(Math.max(Math.trunc(limit), 1), 50);
+    const rawNeedle = query.trim();
+    const needle = foldSearch(rawNeedle);
+    const entries = [...this.directory.values()].filter(
+      (entry) => chatKindFromJid(entry.remote_id) === "direct",
+    );
+    if (needle === "") {
+      return [...entries]
+        .sort((left, right) => right.lastActivityMs - left.lastActivityMs)
+        .slice(0, bounded)
+        .map(directoryContact);
+    }
+    const bareNeedle = needle.startsWith("@") ? needle.slice(1) : needle;
+    if (bareNeedle === "") return [];
+    const digits = rawNeedle.replace(/\D/g, "");
+    const phoneQuery =
+      digits.length >= 2 && /^[+\d\s().-]+$/.test(rawNeedle);
+    const aliasesByKey = new Map<string, string[]>();
+    for (const [alias, target] of this.directoryAliases) {
+      const list = aliasesByKey.get(target) ?? [];
+      list.push(alias);
+      aliasesByKey.set(target, list);
+    }
+    const matches = entries.filter((entry) => {
+      const title = foldSearch(entry.title);
+      const username = foldSearch(entry.username ?? "");
+      const remoteId = entry.remote_id.toLowerCase();
+      const localPart = remoteId.split("@")[0] ?? "";
+      if (
+        title.includes(needle) ||
+        (username !== "" && username.includes(bareNeedle)) ||
+        remoteId.includes(needle) ||
+        localPart.includes(bareNeedle)
+      ) {
+        return true;
+      }
+      const aliases = aliasesByKey.get(entry.remote_id) ?? [];
+      if (
+        aliases.some((alias) => {
+          const lower = alias.toLowerCase();
+          const aliasLocal = lower.split("@")[0] ?? "";
+          return (
+            lower.includes(needle) ||
+            aliasLocal.includes(bareNeedle) ||
+            (phoneQuery && aliasLocal.includes(digits))
+          );
+        })
+      ) {
+        return true;
+      }
+      if (!phoneQuery) return false;
+      const phoneDigits = (entry.phone ?? "").replace(/\D/g, "");
+      if (phoneDigits.includes(digits)) return true;
+      if (isLidJid(entry.remote_id)) return false;
+      const idDigits = localPart.replace(/\D/g, "");
+      return idDigits.includes(digits);
+    });
+    return [...matches]
+      .sort((left, right) => right.lastActivityMs - left.lastActivityMs)
+      .slice(0, bounded)
+      .map(directoryContact);
+  }
+
+  async resolveDirectChat(
+    request: DirectChatRequest,
+  ): Promise<DirectChatResult> {
+    const rawRemoteId =
+      request.remote_id?.trim() ?? request.user_id?.trim() ?? "";
+    const rawPhone = request.phone?.trim() ?? "";
+    const rawUsername = request.username?.trim() ?? "";
+    const fallbackTitle = request.title?.trim() ?? "";
+
+    if (rawRemoteId !== "") {
+      const jid = parseDirectRemoteId(rawRemoteId);
+      if (jid === null) {
+        throw new InvalidRequestError(
+          "remote_id/user_id must be a direct WhatsApp JID or phone number",
+        );
+      }
+      let entry = await this.findDirectoryEntry(jid);
+      let remoteId = entry?.remote_id ?? jid;
+      let lidAlias: string | undefined = isLidJid(jid) ? jid : undefined;
+      if (entry === undefined) {
+        const resolved = await this.resolveChat(jid);
+        remoteId = resolved.remoteId;
+        if (resolved.lidRemoteId !== undefined) {
+          lidAlias = resolved.lidRemoteId;
+        } else if (remoteId !== jid && isLidJid(jid)) {
+          lidAlias = jid;
+        }
+        entry = await this.findDirectoryEntry(remoteId);
+        if (entry !== undefined) remoteId = entry.remote_id;
+      }
+      const phone = entry?.phone ?? toE164(remoteId) ?? undefined;
+      const title =
+        entry?.title ??
+        (fallbackTitle !== ""
+          ? fallbackTitle
+          : chatTitleFallback(remoteId, "direct"));
+      if (entry === undefined) {
+        this.rememberDirectoryEntry({
+          remote_id: remoteId,
+          ...(fallbackTitle !== "" ? { title: fallbackTitle } : {}),
+          ...(phone === undefined ? {} : { phone }),
+          ...(lidAlias === undefined ? {} : { lid_remote_id: lidAlias }),
+        });
+        entry = this.directory.get(remoteId);
+      }
+      return {
+        chat: {
+          remote_id: remoteId,
+          title,
+          ...(entry?.username === undefined
+            ? {}
+            : { username: entry.username }),
+          ...(phone === undefined ? {} : { phone }),
+          ...(entry?.avatar_url === undefined
+            ? {}
+            : { avatar_url: entry.avatar_url }),
+        },
+        created: !(entry?.existingChat ?? false),
+      };
+    }
+
+    if (rawPhone !== "") {
+      if (!/^[+\d\s().-]+$/.test(rawPhone)) {
+        throw new InvalidRequestError(
+          "phone must contain only phone-number characters",
+        );
+      }
+      const digits = rawPhone.replace(/\D/g, "");
+      if (digits.length < 7 || digits.length > 15) {
+        throw new InvalidRequestError(
+          "phone must be a full international number, 7-15 digits",
+        );
+      }
+      const sock = this.requireSocket();
+      if (!this.lookupLimiter.tryAcquire()) {
+        throw new RateLimitedError(
+          "WhatsApp contact lookups are rate limited; try again shortly",
+        );
+      }
+      const lookup = (sock as unknown as {
+        onWhatsApp?: (
+          ...phoneNumber: string[]
+        ) => Promise<Array<{ jid?: unknown; lid?: unknown; exists?: unknown }> | undefined>;
+      }).onWhatsApp;
+      if (typeof lookup !== "function") {
+        throw new BridgeUnavailableError(
+          "WhatsApp contact lookup is unavailable",
+          502,
+        );
+      }
+      let results: Array<{ jid?: unknown; lid?: unknown; exists?: unknown }> | undefined;
+      try {
+        results = await lookup.call(sock, digits);
+      } catch (error) {
+        this.logger.debug(
+          { error: safeErrorMessage(error) },
+          "WhatsApp onWhatsApp lookup failed",
+        );
+        throw new BridgeUnavailableError(
+          "WhatsApp contact lookup failed",
+          502,
+        );
+      }
+      if (!Array.isArray(results)) {
+        this.logger.debug(
+          { lookup: results === undefined ? "undefined" : typeof results },
+          "WhatsApp onWhatsApp lookup returned no array",
+        );
+        throw new BridgeUnavailableError(
+          "WhatsApp contact lookup failed",
+          502,
+        );
+      }
+      const found =
+        results.find((entry) => entry?.exists === true) ??
+        results.find((entry) => entry?.exists !== false && entry?.jid !== undefined);
+      if (found === undefined) {
+        throw new NotFoundError("WhatsApp user not found");
+      }
+      const returnedJid =
+        typeof found.jid === "string" && found.jid !== ""
+          ? found.jid
+          : typeof found.lid === "string" && found.lid !== ""
+            ? found.lid
+            : `${digits}@s.whatsapp.net`;
+      const jid = sanitizeDirectoryId(returnedJid) ?? `${digits}@s.whatsapp.net`;
+      const resolved = await this.resolveChat(jid);
+      const entry =
+        (await this.findDirectoryEntry(jid)) ??
+        (await this.findDirectoryEntry(resolved.remoteId));
+      const remoteId = entry?.remote_id ?? resolved.remoteId ?? jid;
+      const phone = entry?.phone ?? `+${digits}`;
+      const title =
+        entry?.title ??
+        (fallbackTitle !== "" ? fallbackTitle : chatTitleFallback(remoteId, "direct"));
+      const created = !(entry?.existingChat ?? false);
+      const resultLid =
+        typeof found.lid === "string" && found.lid !== ""
+          ? sanitizeDirectoryId(found.lid) ?? undefined
+          : undefined;
+      // Always write the verified phone (and LID twin) back onto the cached
+      // contact; a LID-only contact had no phone before this lookup.
+      this.rememberDirectoryEntry({
+        remote_id: remoteId,
+        title,
+        phone,
+        ...(resolved.lidRemoteId === undefined
+          ? {}
+          : { lid_remote_id: resolved.lidRemoteId }),
+        ...(resolved.lidRemoteId === undefined && resultLid !== undefined
+          ? { lid_remote_id: resultLid }
+          : {}),
+      });
+      const updated = this.directory.get(remoteId) ?? entry;
+      return {
+        chat: {
+          remote_id: remoteId,
+          title: updated?.title ?? title,
+          ...(updated?.username === undefined
+            ? {}
+            : { username: updated.username }),
+          phone,
+          ...(updated?.avatar_url === undefined
+            ? {}
+            : { avatar_url: updated.avatar_url }),
+        },
+        created,
+      };
+    }
+
+    if (rawUsername !== "") {
+      const target = rawUsername.replace(/^@/, "").trim().toLowerCase();
+      if (target === "") {
+        throw new InvalidRequestError("username must not be empty");
+      }
+      const entry = [...this.directory.values()].find(
+        (candidate) =>
+          candidate.username !== undefined &&
+          candidate.username !== "" &&
+          candidate.username.toLowerCase() === target,
+      );
+      if (entry === undefined) {
+        throw new NotFoundError("WhatsApp username not found in contacts");
+      }
+      return {
+        chat: {
+          remote_id: entry.remote_id,
+          title: entry.title,
+          ...(entry.username === undefined
+            ? {}
+            : { username: entry.username }),
+          ...(entry.phone === undefined ? {} : { phone: entry.phone }),
+          ...(entry.avatar_url === undefined
+            ? {}
+            : { avatar_url: entry.avatar_url }),
+        },
+        created: !entry.existingChat,
+      };
+    }
+
+    throw new InvalidRequestError(
+      "one of remote_id, user_id, username, or phone is required",
+    );
+  }
+
+  private async findDirectoryEntry(
+    rawId: string,
+  ): Promise<DirectoryCacheEntry | undefined> {
+    const normalized = sanitizeDirectoryId(rawId) ?? normalizeUserJid(rawId);
+    const direct =
+      this.directory.get(normalized) ??
+      this.directory.get(this.directoryAliases.get(normalized) ?? "");
+    if (direct !== undefined) return direct;
+    const resolved = await this.resolveChat(normalized);
+    for (const candidate of [
+      resolved.remoteId,
+      resolved.lidRemoteId ?? "",
+    ]) {
+      if (candidate === "") continue;
+      const entry =
+        this.directory.get(candidate) ??
+        this.directory.get(this.directoryAliases.get(candidate) ?? "");
+      if (entry !== undefined) return entry;
+    }
+    return undefined;
+  }
+
+  private rememberDirectoryEntry(input: {
+    remote_id: string;
+    title?: string;
+    username?: string;
+    phone?: string;
+    avatar_url?: string;
+    lid_remote_id?: string;
+    lastActivityMs?: number;
+    existing_chat?: boolean;
+  }): void {
+    const id = sanitizeDirectoryId(input.remote_id);
+    if (id === null) return;
+    const rawAlias =
+      typeof input.lid_remote_id === "string"
+        ? sanitizeDirectoryId(input.lid_remote_id)
+        : null;
+    const aliasId = rawAlias !== null && rawAlias !== id ? rawAlias : null;
+    let key = this.directoryAliases.get(id) ?? id;
+    if (!this.directory.has(key)) {
+      this.directoryAliases.delete(id);
+      key = id;
+    }
+    const existing = this.directory.get(key);
+    const fallback = chatTitleFallback(key, "direct");
+    const incomingTitle =
+      typeof input.title === "string" && input.title.trim() !== ""
+        ? input.title.trim()
+        : undefined;
+    const existingTitleIsFallback =
+      existing === undefined || isFallbackTitle(existing.title, key);
+    const nextTitle =
+      existing === undefined
+        ? incomingTitle ?? fallback
+        : incomingTitle === undefined
+          ? existing.title
+          : isFallbackTitle(incomingTitle, key) && !existingTitleIsFallback
+            ? existing.title
+            : incomingTitle;
+    const phone =
+      input.phone !== undefined && input.phone !== ""
+        ? input.phone
+        : existing?.phone ??
+          (isLidJid(key) ? undefined : toE164(key) ?? undefined);
+    const next: DirectoryCacheEntry = {
+      remote_id: key,
+      title: nextTitle,
+      ...(input.username !== undefined && input.username !== ""
+        ? { username: input.username }
+        : existing?.username === undefined
+          ? {}
+          : { username: existing.username }),
+      ...(phone === undefined ? {} : { phone }),
+      ...(input.avatar_url !== undefined && input.avatar_url !== ""
+        ? { avatar_url: input.avatar_url }
+        : existing?.avatar_url === undefined
+          ? {}
+          : { avatar_url: existing.avatar_url }),
+      lastActivityMs: Math.max(
+        existing?.lastActivityMs ?? 0,
+        input.lastActivityMs ?? 0,
+      ),
+      existingChat:
+        (existing?.existingChat ?? false) || input.existing_chat === true,
+    };
+    // Re-insert so actively updated entries move to the end of the eviction
+    // order instead of being dropped while stale entries survive.
+    this.directory.delete(key);
+    this.directory.set(key, next);
+    if (aliasId !== null && aliasId !== key) {
+      const oldAliasEntry = this.directory.get(aliasId);
+      if (oldAliasEntry !== undefined && oldAliasEntry !== next) {
+        this.directory.delete(aliasId);
+        const oldIsFallback =
+          isFallbackTitle(oldAliasEntry.title, key) ||
+          isFallbackTitle(oldAliasEntry.title, aliasId);
+        const merged: DirectoryCacheEntry = {
+          ...next,
+          title:
+            isFallbackTitle(next.title, key) && !oldIsFallback
+              ? oldAliasEntry.title
+              : next.title,
+          ...(next.username === undefined && oldAliasEntry.username !== undefined
+            ? { username: oldAliasEntry.username }
+            : {}),
+          ...(next.phone === undefined && oldAliasEntry.phone !== undefined
+            ? { phone: oldAliasEntry.phone }
+            : {}),
+          ...(next.avatar_url === undefined &&
+          oldAliasEntry.avatar_url !== undefined
+            ? { avatar_url: oldAliasEntry.avatar_url }
+            : {}),
+          existingChat: next.existingChat || oldAliasEntry.existingChat,
+          lastActivityMs: Math.max(
+            next.lastActivityMs,
+            oldAliasEntry.lastActivityMs,
+          ),
+        };
+        this.directory.delete(key);
+        this.directory.set(key, merged);
+        for (const [alias, target] of this.directoryAliases) {
+          if (target === aliasId) this.directoryAliases.set(alias, key);
+        }
+      }
+      this.directoryAliases.set(aliasId, key);
+    }
+    if (this.directory.size > 5_000) {
+      const evicted = new Set(
+        [...this.directory.keys()].slice(0, 1_000),
+      );
+      for (const oldKey of evicted) this.directory.delete(oldKey);
+      for (const [alias, target] of this.directoryAliases) {
+        if (evicted.has(target) || evicted.has(alias)) {
+          this.directoryAliases.delete(alias);
+        }
+      }
     }
   }
 
   async edit(request: EditRequest): Promise<void> {
     const sock = this.requireSocket();
-    await sock.sendMessage(request.remote_id, {
+    const { remoteId: jid } = await this.resolveChat(request.remote_id);
+    await sock.sendMessage(jid, {
       text: request.text,
       edit: {
-        remoteJid: request.remote_id,
+        remoteJid: jid,
         fromMe: true,
         id: request.message_remote_id,
       },
@@ -930,9 +1611,10 @@ class BaileysSession implements WhatsAppSession {
   async delete(request: DeleteRequest): Promise<void> {
     if (!request.for_everyone) return;
     const sock = this.requireSocket();
-    await sock.sendMessage(request.remote_id, {
+    const { remoteId: jid } = await this.resolveChat(request.remote_id);
+    await sock.sendMessage(jid, {
       delete: {
-        remoteJid: request.remote_id,
+        remoteJid: jid,
         fromMe: true,
         id: request.message_remote_id,
       },
@@ -941,9 +1623,10 @@ class BaileysSession implements WhatsAppSession {
 
   async read(request: ReadRequest): Promise<void> {
     const sock = this.requireSocket();
+    const { remoteId: jid } = await this.resolveChat(request.remote_id);
     await sock.readMessages(
       request.message_remote_ids.map((id) => ({
-        remoteJid: request.remote_id,
+        remoteJid: jid,
         id,
       })),
     );
@@ -951,9 +1634,10 @@ class BaileysSession implements WhatsAppSession {
 
   async typing(request: TypingRequest): Promise<void> {
     const sock = this.requireSocket();
+    const { remoteId: jid } = await this.resolveChat(request.remote_id);
     await sock.sendPresenceUpdate(
       request.is_typing ? "composing" : "paused",
-      request.remote_id,
+      jid,
     );
   }
 
@@ -962,12 +1646,17 @@ class BaileysSession implements WhatsAppSession {
    * `muteEndTimestamp` in `./mute.js` for the units and the "indefinite"
    * caveat.
    */
-  async mute(request: MuteRequest): Promise<void> {
+  async mute(request: MuteRequest): Promise<MuteResult> {
+    const plan = planMute(request);
+    if (!plan.applied) {
+      return { applied: false, reason: plan.reason };
+    }
     const sock = this.requireSocket();
     await sock.chatModify(
-      { mute: muteEndTimestamp(request.muted, request.seconds, Date.now()) },
+      { mute: muteEndTimestamp(plan.muted, request.seconds, Date.now()) },
       request.chat_id,
     );
+    return { applied: true, platform_mode: plan.platform_mode };
   }
 
   /* ----------------------------------------------------------------------- */
@@ -1187,6 +1876,7 @@ class BaileysSession implements WhatsAppSession {
         this.logHandlerError("messages.upsert", error),
       );
     });
+    this.attachViewOnceUnavailableListener(sock);
     sock.ev.on("messages.update", (updates) => {
       void this.handleMessagesUpdate(updates).catch((error) =>
         this.logHandlerError("messages.update", error),
@@ -1317,6 +2007,47 @@ class BaileysSession implements WhatsAppSession {
       void this.handleHistory(history).catch((error) =>
         this.logHandlerError("messaging-history.set", error),
       );
+    });
+  }
+
+  /**
+   * Baileys drops a `view_once_unavailable_fanout` companion stanza before it
+   * reaches `messages.upsert` (it is excluded from the placeholder-resend
+   * path and has no ciphertext). Listen on the raw socket only for that exact
+   * stanza with no decryptable payload so a view-once message still surfaces
+   * as an honest placeholder instead of vanishing. Ordinary `view_once` stubs
+   * carry `key.isViewOnce` and do reach `messages.upsert`, so they are left to
+   * the normal path and cannot be emitted twice here.
+   */
+  private attachViewOnceUnavailableListener(sock: WASocket): void {
+    const ws = (sock as unknown as {
+      ws?: { on?: (event: string, handler: (node: unknown) => void) => void };
+    }).ws;
+    if (typeof ws?.on !== "function") return;
+    ws.on("CB:message", (node) => {
+      try {
+        const synthetic = unavailableViewOnceMessageFromNode(
+          node,
+          this.selfIdentity(),
+        );
+        if (synthetic === null) return;
+        this.logger.warn(
+          {
+            messageId: synthetic.key.id,
+            chatId: synthetic.key.remoteJid,
+            unavailableType: "view_once_unavailable_fanout",
+          },
+          "surfacing WhatsApp view-once unavailable stanza as a placeholder",
+        );
+        void this.handleMessagesUpsert({
+          messages: [synthetic],
+          type: "notify",
+        }).catch((error) =>
+          this.logHandlerError("view-once unavailable stanza", error),
+        );
+      } catch (error) {
+        this.logHandlerError("view-once unavailable stanza", error);
+      }
     });
   }
 
@@ -1539,6 +2270,7 @@ class BaileysSession implements WhatsAppSession {
   }): Promise<void> {
     for (const message of event.messages) {
       try {
+        if (this.skipMediaDualUploadCompanion(message)) continue;
         this.cacheMessage(message);
         const { remoteId: chatId } = await this.resolveChatForKey(message.key);
         if (chatId === "") continue;
@@ -1553,6 +2285,12 @@ class BaileysSession implements WhatsAppSession {
         const pollUpdate = extractPollUpdate(content);
         if (pollUpdate !== null) {
           await this.handlePollVote(message, pollUpdate);
+          continue;
+        }
+
+        const pin = extractPinInfo(message.message, message.key);
+        if (pin !== null) {
+          this.handlePinMessage(chatId, message, pin);
           continue;
         }
 
@@ -1733,6 +2471,9 @@ class BaileysSession implements WhatsAppSession {
           "recovered the poll message secret from a ballot",
         );
       }
+      // The ballot carries the voter's own profile name; keep it before the
+      // ballot is published so the voter list can show a person, not a JID.
+      this.rememberVoterName(state, voterJid, message.pushName);
       this.applyBallotHashes(state, voterJid, hashes);
       return true;
     }
@@ -2040,6 +2781,8 @@ class BaileysSession implements WhatsAppSession {
     optionIds: string[],
   ): void {
     if (voterJid === "") return;
+    // Our own ballot: the linked account's profile name is the best label.
+    this.rememberVoterName(state, voterJid, this.sock?.user?.name);
     const ballots = new Map(state.ballots);
     if (optionIds.length === 0) {
       ballots.delete(voterJid);
@@ -2054,7 +2797,10 @@ class BaileysSession implements WhatsAppSession {
     ballots: Map<string, string[]>,
   ): void {
     state.ballots = ballots;
-    const poll = pollWithBallots(state.poll, ballots);
+    const poll = withVoterNames(
+      pollWithBallots(state.poll, ballots),
+      (voterId) => this.voterName(state, voterId),
+    );
     state.poll = poll;
     this.persistPoll(state);
     this.emit({
@@ -2065,6 +2811,62 @@ class BaileysSession implements WhatsAppSession {
         poll,
       },
     });
+  }
+
+  /** Remember a voter's display name; false when there was nothing new. */
+  private rememberVoterName(
+    state: PollSessionState,
+    voterJid: string,
+    name: string | null | undefined,
+  ): boolean {
+    const cleaned = sanitizeVoterName(name);
+    if (voterJid === "" || cleaned === undefined) return false;
+    const names = (state.voterNames ??= new Map<string, string>());
+    if (names.get(voterJid) === cleaned) return false;
+    names.set(voterJid, cleaned);
+    return true;
+  }
+
+  /**
+   * Best display name for a voter this session can produce.
+   *
+   * Contact names under the JID and its normalized form first (a saved contact
+   * is more trustworthy than a self-asserted push name), then our own profile
+   * name for our ballot (matched by both PN and LID), then a direct chat's
+   * title, which is the peer's name, and finally the ballot's stored push
+   * name. A group title is never a voter name, a raw JID is never returned,
+   * and every name is trimmed/sanitized.
+   */
+  private voterName(
+    state: PollSessionState,
+    voterJid: string,
+  ): string | undefined {
+    const normalized = jidNormalizedUser(voterJid);
+    const contact =
+      sanitizeVoterName(this.contactNames.get(voterJid)) ??
+      sanitizeVoterName(this.contactNames.get(normalized));
+    if (contact !== undefined) return contact;
+
+    const user = this.sock?.user;
+    const normalizedVoter = normalized === "" ? voterJid : normalized;
+    const selfIds = [user?.id, user?.lid, this.meId()]
+      .filter((id): id is string => typeof id === "string" && id !== "")
+      .map((id) => jidNormalizedUser(id));
+    const isSelf =
+      voterJid === this.meId() || selfIds.includes(normalizedVoter);
+    if (isSelf) {
+      // Our own ballot: the profile name wins over any push name, and never
+      // fall through to the chat title, which names the peer in a direct chat.
+      const own = sanitizeVoterName(user?.name);
+      if (own !== undefined) return own;
+      return sanitizeVoterName(state.voterNames?.get(voterJid));
+    }
+
+    if (chatKindFromJid(state.chatId) === "direct") {
+      const title = sanitizeVoterName(this.chatTitles.get(state.chatId));
+      if (title !== undefined) return title;
+    }
+    return sanitizeVoterName(state.voterNames?.get(voterJid));
   }
 
   private registerPoll(state: PollSessionState): void {
@@ -2078,9 +2880,29 @@ class BaileysSession implements WhatsAppSession {
         ? new Map(state.ballots)
         : new Map([...state.ballots, ...existing.ballots]);
     const partial = state.partial || existing?.partial === true;
+    // `pollWithBallots` rebuilds the voter list from ballots and drops names,
+    // so fold every copy's names into one map first: the incoming copy wins,
+    // the existing one fills gaps.
+    const voterNames = new Map<string, string>();
+    for (const voter of existing?.poll.voters ?? []) {
+      const name = voter.name?.trim();
+      if (name !== undefined && name !== "") voterNames.set(voter.id, name);
+    }
+    for (const [id, name] of existing?.voterNames ?? []) {
+      const trimmed = name.trim();
+      if (trimmed !== "") voterNames.set(id, trimmed);
+    }
+    for (const voter of state.poll.voters) {
+      const name = voter.name?.trim();
+      if (name !== undefined && name !== "") voterNames.set(voter.id, name);
+    }
+    for (const [id, name] of state.voterNames ?? []) {
+      const trimmed = name.trim();
+      if (trimmed !== "") voterNames.set(id, trimmed);
+    }
     const merged: PollSessionState =
       existing === undefined
-        ? state
+        ? { ...state, voterNames }
         : {
             ...state,
             poll: {
@@ -2090,9 +2912,13 @@ class BaileysSession implements WhatsAppSession {
             encKey: state.encKey ?? existing.encKey,
             partial,
             ballots,
+            voterNames,
           };
     merged.poll = withCountsPartial(
-      pollWithBallots(merged.poll, merged.ballots),
+      withVoterNames(
+        pollWithBallots(merged.poll, merged.ballots),
+        (voterId) => this.voterName(merged, voterId),
+      ),
       partial,
     );
     this.polls.set(state.messageId, merged);
@@ -2195,7 +3021,10 @@ class BaileysSession implements WhatsAppSession {
       }
       this.polls.set(
         messageId,
-        mergePollStates(this.polls.get(messageId), state),
+        mergePollStates(
+          this.polls.get(messageId),
+          this.restoredPollPartial(state),
+        ),
       );
     }
   }
@@ -2208,12 +3037,27 @@ class BaileysSession implements WhatsAppSession {
     for (const [messageId, state] of states) {
       this.polls.set(
         messageId,
-        mergePollStates(this.polls.get(messageId), state),
+        mergePollStates(
+          this.polls.get(messageId),
+          this.restoredPollPartial(state),
+        ),
       );
     }
     if (states.size > 0) {
       this.logger.debug({ count: states.size }, "loaded persisted poll state");
     }
+  }
+
+  /**
+   * Ballots that arrived while the bridge was down are never resent, so a
+   * poll restored from persistence can never carry a complete tally.
+   */
+  private restoredPollPartial(state: PollSessionState): PollSessionState {
+    return {
+      ...state,
+      partial: true,
+      poll: withCountsPartial(state.poll, true),
+    };
   }
 
   private pollStateStore(): PollStateFileStore | null {
@@ -2448,6 +3292,61 @@ class BaileysSession implements WhatsAppSession {
     }
   }
 
+  private handlePinMessage(
+    chatId: string,
+    message: WAMessage,
+    pin: ExtractedPinInfo,
+  ): void {
+    const dedupeKey =
+      typeof message.key.id === "string" && message.key.id !== ""
+        ? `${message.key.id}:${pin.targetId}:${pin.type}`
+        : `${pin.targetId}:${pin.type}:${pin.senderTimestampMs ?? ""}`;
+    if (!this.rememberPinEvent(dedupeKey)) return;
+
+    const sender = resolveMessageSender({
+      chatId,
+      participant: message.key.participant,
+      participantAlt: message.key.participantAlt,
+      pushName: message.pushName,
+      nameFor: (id) => this.contactNames.get(id),
+    });
+    const pinnedAt = timestampToRfc3339(pin.senderTimestampMs ?? Date.now());
+    const durationSeconds =
+      pin.pinned && pin.durationSeconds !== null && pin.durationSeconds > 0
+        ? pin.durationSeconds
+        : undefined;
+    const expiresAt =
+      pin.pinned && durationSeconds !== undefined
+        ? new Date(Date.parse(pinnedAt) + durationSeconds * 1000).toISOString()
+        : null;
+    this.emit({
+      type: "message_pin",
+      data: {
+        chat_remote_id: chatId,
+        message_remote_id: pin.targetId,
+        pinned: pin.pinned,
+        pinned_at: pinnedAt,
+        ...(durationSeconds === undefined
+          ? {}
+          : { duration_seconds: durationSeconds }),
+        expires_at: expiresAt,
+        ...(sender.id === "" ? {} : { actor_remote_id: sender.id }),
+        ...(sender.name === "" ? {} : { actor_name: sender.name }),
+        from_me: message.key.fromMe === true,
+      },
+    });
+  }
+
+  private rememberPinEvent(key: string): boolean {
+    if (this.seenPinEvents.has(key)) return false;
+    this.seenPinEvents.add(key);
+    if (this.seenPinEvents.size > SEEN_PIN_EVENTS_LIMIT) {
+      const oldest = this.seenPinEvents.values().next();
+      if (!oldest.done) this.seenPinEvents.delete(oldest.value);
+    }
+    return true;
+  }
+
   private async handleReactions(
     reactions: Array<{ key: WAMessageKey; reaction: proto.IReaction }>,
   ): Promise<void> {
@@ -2602,6 +3501,20 @@ class BaileysSession implements WhatsAppSession {
         lid === null ? null : (pns.get(lid) ?? null),
       );
       if (data === null) continue;
+      this.rememberDirectoryEntry({
+        remote_id: data.remote_id,
+        ...(data.name === undefined ? {} : { title: data.name }),
+        ...(typeof contact.username === "string" && contact.username !== ""
+          ? { username: contact.username }
+          : {}),
+        ...(data.phone_number === undefined ? {} : { phone: data.phone_number }),
+        ...(typeof data.avatar_url === "string" && data.avatar_url !== ""
+          ? { avatar_url: data.avatar_url }
+          : {}),
+        ...(data.lid_remote_id === undefined
+          ? {}
+          : { lid_remote_id: data.lid_remote_id }),
+      });
       // A group or channel is a chat, not a person. A history sync lists every
       // conversation under `contacts`, so without this filter a group subject
       // would land in the name map a group message looks its sender up in.
@@ -2803,6 +3716,7 @@ class BaileysSession implements WhatsAppSession {
         }
         for (const message of history.messages ?? []) {
           try {
+            if (this.skipMediaDualUploadCompanion(message)) continue;
             this.cacheMessage(message);
             const { remoteId: chatId } = await this.resolveChatForKey(
               message.key,
@@ -2841,6 +3755,84 @@ class BaileysSession implements WhatsAppSession {
   /* Normalization                                                           */
   /* ----------------------------------------------------------------------- */
 
+  /**
+   * Skip the second message WhatsApp uploads for HD/original media. It shares
+   * the parent's caption and carries `messageContextInfo.messageAssociation`;
+   * storing it makes every HD photo/video appear twice. Log only identifiers,
+   * never content.
+   */
+  private skipMediaDualUploadCompanion(message: WAMessage): boolean {
+    if (!isMediaDualUploadChild(message.message)) return false;
+    const association = extractMessageAssociation(message.message);
+    this.logger.debug(
+      {
+        messageId: message.key.id ?? null,
+        associationType: association?.associationType ?? null,
+        parentKey: association?.parentMessageId ?? null,
+      },
+      "skipping media dual-upload companion message",
+    );
+    return true;
+  }
+
+  /**
+   * A view-once message whose media was withheld arrives as an unavailable
+   * stub, not as content. Emit an honest placeholder row tied to the stanza
+   * key instead of dropping it: no bytes were archived, the sender/group
+   * attribution is the normal one, and the reason is kept for the app.
+   */
+  private async buildViewOnceUnavailableEvent(
+    message: WAMessage,
+    chatId: string,
+    lidRemoteId: string | undefined,
+    messageId: string,
+  ): Promise<MessageEventData> {
+    const sender = resolveMessageSender({
+      chatId,
+      participant: message.key.participant,
+      participantAlt: message.key.participantAlt,
+      pushName: message.pushName,
+      nameFor: (id) => this.contactNames.get(id),
+    });
+    const chat = this.chatRef(
+      chatId,
+      message.key.fromMe === true ? null : (message.pushName ?? null),
+      lidRemoteId,
+    );
+    const stubParameters = Array.isArray(message.messageStubParameters)
+      ? message.messageStubParameters.filter(
+          (value): value is string => typeof value === "string",
+        )
+      : [];
+    const stubType =
+      typeof message.messageStubType === "number"
+        ? message.messageStubType
+        : null;
+    return {
+      chat,
+      message: {
+        remote_id: messageId,
+        sender_remote_id: sender.id,
+        sender_name: sender.name,
+        timestamp: timestampToRfc3339(message.messageTimestamp),
+        direction: message.key.fromMe === true ? "outgoing" : "incoming",
+        kind: "image",
+        view_once: true,
+        text: "View-once photo",
+      },
+      raw_metadata: {
+        source: "baileys",
+        content_type: "view_once_unavailable",
+        media_unavailable: true,
+        media_unavailable_reason: "view_once_unavailable",
+        ...(stubType !== null ? { stub_type: stubType } : {}),
+        ...(stubParameters.length > 0
+          ? { stub_parameters: stubParameters }
+          : {}),
+      },
+    };
+  }
+
   private async buildMessageEvent(
     message: WAMessage,
     options: { historical: boolean; forceMedia?: boolean },
@@ -2854,9 +3846,53 @@ class BaileysSession implements WhatsAppSession {
     }
 
     const rawContent = message.message;
-    if (rawContent === undefined || rawContent === null) return null;
+    if (this.skipMediaDualUploadCompanion(message)) return null;
+    const viewOnceStub = isUnavailableViewOnceStub(message);
+    const stubType =
+      typeof message.messageStubType === "number"
+        ? message.messageStubType
+        : null;
+    const stubParameters = Array.isArray(message.messageStubParameters)
+      ? message.messageStubParameters.filter(
+          (value): value is string => typeof value === "string",
+        )
+      : [];
+    if (rawContent === undefined || rawContent === null) {
+      if (viewOnceStub) {
+        this.logger.warn(
+          {
+            chatId,
+            messageId,
+            isViewOnce: message.key.isViewOnce === true,
+            stubType,
+            stubParameters,
+          },
+          "emitting a placeholder for an unavailable view-once stub",
+        );
+        return this.buildViewOnceUnavailableEvent(
+          message,
+          chatId,
+          lidRemoteId,
+          messageId,
+        );
+      }
+      if (stubType !== null || stubParameters.length > 0) {
+        this.logger.warn(
+          {
+            chatId,
+            messageId,
+            isViewOnce: message.key.isViewOnce === true,
+            stubType,
+            stubParameters,
+          },
+          "dropping a WhatsApp stub with no content",
+        );
+      }
+      return null;
+    }
 
-    const viewOnce = detectViewOnce(rawContent);
+    const viewOnce =
+      detectViewOnce(rawContent) || message.key.isViewOnce === true;
     const ephemeral = extractEphemeralInfo(
       rawContent,
       typeof message.ephemeralDuration === "number"
@@ -2864,13 +3900,41 @@ class BaileysSession implements WhatsAppSession {
         : null,
     );
     const content = normalizeMessageContent(rawContent);
-    if (content === undefined) return null;
+    if (content === undefined || content === null) {
+      if (viewOnceStub) {
+        this.logger.warn(
+          {
+            chatId,
+            messageId,
+            isViewOnce: message.key.isViewOnce === true,
+            stubType,
+            stubParameters,
+          },
+          "emitting a placeholder for an unavailable view-once stub",
+        );
+        return this.buildViewOnceUnavailableEvent(
+          message,
+          chatId,
+          lidRemoteId,
+          messageId,
+        );
+      }
+      return null;
+    }
     const contentType = getContentType(content);
     if (
       contentType === undefined ||
       contentType === "protocolMessage" ||
       isReactionContent(rawContent)
     ) {
+      if (contentType === undefined && viewOnceStub) {
+        return this.buildViewOnceUnavailableEvent(
+          message,
+          chatId,
+          lidRemoteId,
+          messageId,
+        );
+      }
       return null;
     }
 
@@ -3037,16 +4101,17 @@ class BaileysSession implements WhatsAppSession {
         }
       }
       // WhatsApp never hands a device a tally it did not count itself. Only a
-      // poll this session created has a complete count; a poll first seen here
-      // (history replay, or one made by someone else) may already carry votes
-      // this bridge never received, and with no secret not even the next
-      // ballot can be counted. Both cases are a lower bound, never a confident
-      // zero.
+      // poll this account created via `sendPoll` (registered with
+      // `partial: false`) starts complete; a poll first seen here, live or in
+      // history, may already carry votes this bridge never received, and with
+      // no secret not even the next ballot can be counted. Incoming polls are
+      // therefore always a lower bound, never a confident zero.
+      const pollCreatedAtMs = timestampToMs(message.messageTimestamp);
       const partial =
         options.historical ||
-        known === undefined ||
-        known.partial ||
-        secret === null;
+        known?.partial === true ||
+        secret === null ||
+        known === undefined;
       pollState = withCountsPartial(
         pollWithBallots(poll, ballots),
         partial,
@@ -3060,7 +4125,7 @@ class BaileysSession implements WhatsAppSession {
         encKey: secret,
         // A replayed poll may predate votes this device never received.
         partial,
-        createdAtMs: timestampToMs(message.messageTimestamp),
+        createdAtMs: pollCreatedAtMs,
         ballots,
       });
     }
@@ -3086,6 +4151,10 @@ class BaileysSession implements WhatsAppSession {
           ).toISOString()
         : undefined;
     const status = mapMessageStatus(message.status);
+    const echoedClientId =
+      message.key.fromMe === true
+        ? this.sendIdempotency.clientIdForRemote(messageId)
+        : undefined;
     const bridgeMessage: BridgeMessage = {
       remote_id: messageId,
       sender_remote_id: sender.id,
@@ -3103,6 +4172,7 @@ class BaileysSession implements WhatsAppSession {
       ...(ephemeral.ephemeral ? { ephemeral: true } : {}),
       ...(expiresAt !== undefined ? { expires_at: expiresAt } : {}),
       ...(message.starred === true ? { starred: true } : {}),
+      ...(echoedClientId !== undefined ? { client_id: echoedClientId } : {}),
     };
 
     return {
@@ -3111,6 +4181,7 @@ class BaileysSession implements WhatsAppSession {
       raw_metadata: {
         source: "baileys",
         content_type: contentType,
+        ...(echoedClientId !== undefined ? { client_id: echoedClientId } : {}),
         ...(mediaUnavailable ? { media_unavailable: true } : {}),
         ...(mediaUnavailableReason !== null
           ? { media_unavailable_reason: mediaUnavailableReason }
@@ -3263,6 +4334,20 @@ class BaileysSession implements WhatsAppSession {
       chat.conversationTimestamp ??
       (chat as Chat & { lastMessageRecvTimestamp?: number | null })
         .lastMessageRecvTimestamp;
+    if (kind === "direct" && !isStatusBroadcast(id)) {
+      const phone = toE164(id);
+      this.rememberDirectoryEntry({
+        remote_id: id,
+        ...(title === "" ? {} : { title }),
+        ...(lidRemoteId === undefined ? {} : { lid_remote_id: lidRemoteId }),
+        ...(phone === null ? {} : { phone }),
+        existing_chat: true,
+        lastActivityMs:
+          lastTimestamp !== undefined && lastTimestamp !== null
+            ? timestampToMs(lastTimestamp)
+            : 0,
+      });
+    }
     return {
       remote_id: id,
       title,
@@ -3938,11 +5023,52 @@ class BaileysSession implements WhatsAppSession {
 
   private quotedMessage(jid: string, id: string): WAMessage {
     const cached = this.messageCache.get(id);
-    if (cached !== undefined) return cached;
-    return {
-      key: { remoteJid: jid, fromMe: false, id },
-      message: { conversation: "" },
-    };
+    if (cached === undefined) {
+      return {
+        key: { remoteJid: jid, fromMe: false, id },
+        message: { conversation: "" },
+      };
+    }
+    const normalized = normalizeMessageContent(cached.message);
+    const contentType =
+      normalized === undefined || normalized === null
+        ? undefined
+        : getContentType(normalized);
+    // A cached entry can be a content-less WhatsApp stub (unavailable
+    // view-once placeholder, stub with `message: undefined`/null/empty
+    // wrapper). Handing that to Baileys crashes `generateWAMessageFromContent`
+    // synchronously at `getContentType(normalizeMessageContent(quoted.message))`
+    // before anything hits the network. Keep the original key and quote a safe
+    // synthetic conversation instead.
+    const hasUsableContent =
+      normalized !== undefined &&
+      normalized !== null &&
+      contentType !== undefined &&
+      (normalized as Record<string, unknown>)[contentType] !== undefined &&
+      (normalized as Record<string, unknown>)[contentType] !== null;
+    if (!hasUsableContent) {
+      const viewOnce =
+        cached.key.isViewOnce === true ||
+        detectViewOnce(cached.message) ||
+        isUnavailableViewOnceStub(cached);
+      const key: WAMessageKey = {
+        ...cached.key,
+        remoteJid:
+          cached.key.remoteJid === undefined || cached.key.remoteJid === null
+            ? jid
+            : cached.key.remoteJid,
+        fromMe: cached.key.fromMe ?? false,
+        id:
+          cached.key.id === undefined || cached.key.id === null
+            ? id
+            : cached.key.id,
+      };
+      return {
+        key,
+        message: { conversation: viewOnce ? "View-once photo" : "" },
+      };
+    }
+    return cached;
   }
 
   private requireSocket(): WASocket {
@@ -3970,6 +5096,136 @@ class BaileysSession implements WhatsAppSession {
 /* Module helpers                                                            */
 /* ------------------------------------------------------------------------- */
 
+const VOTER_NAME_MAX_CHARS = 100;
+
+/**
+ * Clean a voter label: strip control characters, trim, reject empty strings
+ * and keep it within a bounded length so a malicious or broken push name
+ * cannot smuggle control codes into the UI.
+ */
+function sanitizeVoterName(
+  value: string | null | undefined,
+): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = value.replace(/\p{Cc}/gu, "").trim();
+  if (cleaned === "") return undefined;
+  const chars = Array.from(cleaned);
+  const limited =
+    chars.length > VOTER_NAME_MAX_CHARS
+      ? chars.slice(0, VOTER_NAME_MAX_CHARS).join("").trim()
+      : cleaned;
+  return limited === "" ? undefined : limited;
+}
+
+function rawRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function rawString(
+  record: Record<string, unknown> | null,
+  key: string,
+): string | null {
+  const value = record?.[key];
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
+/**
+ * Reconstruct the minimal WAMessage Baileys would have upserted for a
+ * `view_once_unavailable_fanout` stanza it drops before message handling.
+ * Only the unavailable marker with no decryptable payload qualifies, so a
+ * message Baileys can decrypt is never replaced by a placeholder.
+ */
+function unavailableViewOnceMessageFromNode(
+  node: unknown,
+  self: SelfIdentity | null,
+): WAMessage | null {
+  const record = rawRecord(node);
+  if (record === null) return null;
+  if (record["tag"] !== undefined && record["tag"] !== "message") return null;
+  const attrs = rawRecord(record["attrs"]);
+  const id = rawString(attrs, "id");
+  const from = rawString(attrs, "from");
+  if (id === null || from === null) return null;
+  const children = Array.isArray(record["content"])
+    ? record["content"]
+        .map(rawRecord)
+        .filter((child): child is Record<string, unknown> => child !== null)
+    : [];
+  const unavailable = children.find((child) => child["tag"] === "unavailable");
+  if (unavailable === undefined) return null;
+  const unavailableAttrs = rawRecord(unavailable["attrs"]);
+  const unavailableType = rawString(unavailableAttrs, "type")?.toLowerCase();
+  if (unavailableType !== "view_once_unavailable_fanout") return null;
+  if (children.some((child) => child["tag"] === "enc" || child["tag"] === "plaintext")) {
+    return null;
+  }
+
+  const selfIds = [self?.pn, self?.lid].filter(
+    (value): value is string => typeof value === "string" && value !== "",
+  );
+  const userPart = (jid: string): string =>
+    normalizeUserJid(jid).split("@")[0] ?? "";
+  const isMe = (jid: string): boolean => {
+    const user = userPart(jid);
+    return user !== "" && selfIds.some((candidate) => userPart(candidate) === user);
+  };
+
+  const participant = rawString(attrs, "participant") ?? undefined;
+  const recipient = rawString(attrs, "recipient") ?? undefined;
+  let remoteJid = from;
+  let fromMe = false;
+  const isGroupish =
+    from.endsWith("@g.us") ||
+    from.endsWith("@broadcast") ||
+    from.endsWith("@newsletter");
+  if (isGroupish) {
+    if (!from.endsWith("@newsletter") && participant === undefined) return null;
+    fromMe = participant === undefined ? false : isMe(participant);
+  } else if (isMe(from)) {
+    fromMe = true;
+    remoteJid = recipient !== undefined && !recipient.endsWith("@bot")
+      ? recipient
+      : from;
+  }
+
+  const addressingTarget = participant ?? from;
+  const addressingMode =
+    rawString(attrs, "addressing_mode") ??
+    (addressingTarget.endsWith("@lid") ? "lid" : "pn");
+  const alt =
+    addressingMode === "lid"
+      ? rawString(attrs, "participant_pn") ??
+        rawString(attrs, "sender_pn") ??
+        rawString(attrs, "peer_recipient_pn")
+      : rawString(attrs, "participant_lid") ??
+        rawString(attrs, "sender_lid") ??
+        rawString(attrs, "peer_recipient_lid");
+  const timestampValue = Number(rawString(attrs, "t") ?? "");
+  const key: WAMessageKey & { isViewOnce?: boolean } = {
+    remoteJid,
+    fromMe,
+    id,
+    ...(participant === undefined ? {} : { participant }),
+    ...(participant !== undefined && alt !== null ? { participantAlt: alt } : {}),
+    ...(participant === undefined && alt !== null ? { remoteJidAlt: alt } : {}),
+    isViewOnce: true,
+  };
+  const pushName = rawString(attrs, "notify");
+  const synthetic = {
+    key,
+    messageTimestamp:
+      Number.isFinite(timestampValue) && timestampValue > 0
+        ? timestampValue
+        : undefined,
+    ...(pushName === null ? {} : { pushName }),
+    messageStubType: proto.WebMessageInfo.StubType.CIPHERTEXT,
+    messageStubParameters: ["Message absent from node", unavailableType],
+  };
+  return synthetic as unknown as WAMessage;
+}
+
 function buildMediaContent(
   kind: SendRequest["media"] extends null ? never : NonNullable<SendRequest["media"]>["kind"],
   buffer: Buffer,
@@ -3980,10 +5236,14 @@ function buildMediaContent(
   voiceNote: boolean,
   durationMs: number | null,
   mentions: string[] = [],
+  mentionAll = false,
 ): AnyMessageContent {
   const captionPart = caption === undefined ? {} : { caption };
   const viewOncePart = viewOnce ? { viewOnce: true } : {};
-  const mentionPart = mentions.length > 0 ? { mentions } : {};
+  const mentionPart = {
+    ...(mentions.length > 0 ? { mentions } : {}),
+    ...(mentionAll ? { mentionAll: true } : {}),
+  };
 
   switch (kind) {
     case "image":
@@ -4019,6 +5279,7 @@ function buildMediaContent(
         mimetype: mimeType,
         fileName: fileName ?? "file",
         ...captionPart,
+        ...mentionPart,
       };
     case "sticker":
       return {
@@ -4225,6 +5486,46 @@ function groupLeaveErrorText(error: unknown): string {
     }
   }
   return parts.join(" ");
+}
+
+/** Map a WhatsApp pin refusal onto an honest 4xx bridge error. */
+function mapPinError(error: unknown): unknown {
+  if (
+    error instanceof BadRequestError ||
+    error instanceof ForbiddenError ||
+    error instanceof UnauthorizedError ||
+    error instanceof NotFoundError ||
+    error instanceof BridgeUnavailableError
+  ) {
+    return error;
+  }
+  const status = errorStatusCode(error);
+  const detail = groupLeaveErrorText(error).toLowerCase();
+  if (status === 401 || /unauthori[sz]ed|unauthenticated/.test(detail)) {
+    return new UnauthorizedError(
+      "WhatsApp rejected the session while pinning this message.",
+    );
+  }
+  if (
+    status === 403 ||
+    /forbidden|permission|not[-\s]?(a[-\s])?(participant|member|admin)|not[-\s]?authorized|admin[-\s]?required|only.*admin/.test(
+      detail,
+    )
+  ) {
+    return new ForbiddenError(
+      "Only group admins can pin messages in this group.",
+    );
+  }
+  if (
+    status === 404 ||
+    /not[-\s]?found|item[-\s]?not[-\s]?found|404/.test(detail)
+  ) {
+    return new NotFoundError("WhatsApp could not find that message.");
+  }
+  if (status === 400 || /bad[-\s]?request|invalid|400/.test(detail)) {
+    return new BadRequestError("WhatsApp refused to pin this message.");
+  }
+  return error;
 }
 
 /**

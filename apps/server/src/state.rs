@@ -1,8 +1,10 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde_json::json;
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{broadcast, Mutex as AsyncMutex, RwLock};
 
 use crate::auth::{AuthService, UnlockEvent, UnlockRegistry};
 use crate::bridge::BridgeClient;
@@ -10,10 +12,163 @@ use crate::config::Config;
 use crate::db::Database;
 use crate::engine::{OwnedServices, RuleEngine};
 use crate::error::AppError;
-use crate::models::{InstanceSettings, Source, StorageMode, User};
+use crate::models::{DeliveryStatus, InstanceSettings, Source, StorageMode, User};
 use crate::search::SearchIndexRegistry;
 use crate::storage::{StorageManager, UserStorage};
 use crate::ws::WsHub;
+
+/// How long a receipt that arrives before its message row (or before the send
+/// response assigns the remote id) waits for that row to appear.
+pub const PENDING_RECEIPT_TTL: Duration = Duration::from_secs(120);
+/// Bound on remembered unmatched receipts per bridge account (and for the
+/// legacy account-less WhatsApp scope). Oldest entries are evicted first.
+const PENDING_RECEIPTS_PER_ACCOUNT: usize = 512;
+
+/// One unmatched receipt waiting for its remote message id to be stored.
+#[derive(Debug, Clone)]
+pub struct PendingReceipt {
+    pub chat_remote_id: String,
+    pub status: DeliveryStatus,
+    pub timestamp: String,
+    /// Reader identities for this remote id: `(user_remote_id, timestamp)`.
+    pub readers: Vec<(String, Option<String>)>,
+    expires_at: Instant,
+}
+
+/// Bounded, TTL-scoped pending receipt registry keyed by
+/// `(account_id, remote_message_id)`.
+#[derive(Debug, Default)]
+pub struct PendingReceiptRegistry {
+    entries: HashMap<(Option<uuid::Uuid>, String), PendingReceipt>,
+}
+
+impl PendingReceiptRegistry {
+    fn prune(&mut self, now: Instant) {
+        self.entries.retain(|_, entry| entry.expires_at > now);
+    }
+
+    pub fn remember(
+        &mut self,
+        account_id: Option<uuid::Uuid>,
+        remote_id: String,
+        chat_remote_id: String,
+        status: DeliveryStatus,
+        timestamp: String,
+        readers: Vec<(String, Option<String>)>,
+        now: Instant,
+    ) {
+        self.prune(now);
+        let expires_at = now + PENDING_RECEIPT_TTL;
+        let key = (account_id, remote_id);
+        if let Some(existing) = self.entries.get_mut(&key) {
+            // Keep the furthest status for out-of-order receipts; a lower
+            // status arriving later never downgrades a pending receipt.
+            if status.rank() > existing.status.rank() {
+                existing.status = status;
+                existing.timestamp = timestamp;
+            }
+            if status == DeliveryStatus::Read {
+                for reader in readers {
+                    if !existing.readers.iter().any(|(id, _)| id == &reader.0) {
+                        existing.readers.push(reader);
+                    }
+                }
+            }
+            existing.chat_remote_id = chat_remote_id;
+            existing.expires_at = expires_at;
+            return;
+        }
+        let per_account = self
+            .entries
+            .keys()
+            .filter(|(id, _)| *id == account_id)
+            .count();
+        if per_account >= PENDING_RECEIPTS_PER_ACCOUNT {
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|((id, _), _)| *id == account_id)
+                .min_by_key(|(_, entry)| entry.expires_at)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(
+            key,
+            PendingReceipt {
+                chat_remote_id,
+                status,
+                timestamp,
+                readers,
+                expires_at,
+            },
+        );
+    }
+
+    pub fn take(
+        &mut self,
+        account_id: Option<uuid::Uuid>,
+        remote_id: &str,
+        now: Instant,
+    ) -> Option<PendingReceipt> {
+        self.prune(now);
+        self.entries.remove(&(account_id, remote_id.to_owned()))
+    }
+
+    #[cfg(test)]
+    fn len_for(&mut self, account_id: Option<uuid::Uuid>, now: Instant) -> usize {
+        self.prune(now);
+        self.entries
+            .keys()
+            .filter(|(id, _)| *id == account_id)
+            .count()
+    }
+}
+
+pub(crate) fn remember_pending_receipt_entry(
+    pending: &Mutex<PendingReceiptRegistry>,
+    account_id: Option<uuid::Uuid>,
+    remote_id: String,
+    chat_remote_id: String,
+    status: DeliveryStatus,
+    timestamp: String,
+    readers: Vec<(String, Option<String>)>,
+) {
+    let now = Instant::now();
+    match pending.lock() {
+        Ok(mut guard) => guard.remember(
+            account_id,
+            remote_id,
+            chat_remote_id,
+            status,
+            timestamp,
+            readers,
+            now,
+        ),
+        Err(poisoned) => poisoned.into_inner().remember(
+            account_id,
+            remote_id,
+            chat_remote_id,
+            status,
+            timestamp,
+            readers,
+            now,
+        ),
+    }
+}
+
+pub(crate) fn take_pending_receipt_entry(
+    pending: &Mutex<PendingReceiptRegistry>,
+    account_id: Option<uuid::Uuid>,
+    remote_id: &str,
+) -> Option<PendingReceipt> {
+    let now = Instant::now();
+    match pending.lock() {
+        Ok(mut guard) => guard.take(account_id, remote_id, now),
+        Err(poisoned) => poisoned.into_inner().take(account_id, remote_id, now),
+    }
+}
 
 /// Shared application state. Cloned as an `Arc`, so individual handles are
 /// cheap to move into Axum handlers.
@@ -28,6 +183,7 @@ pub struct AppState {
     pub bridge: BridgeClient,
     pub bridge_chat: BridgeClient,
     pub bridge_meta: BridgeClient,
+    pub bridge_snapchat: BridgeClient,
     pub ws: WsHub,
     /// Decrypted rule cache and bounded action retry queue.
     pub rules: Arc<RuleEngine>,
@@ -39,6 +195,30 @@ pub struct AppState {
     pub local: Arc<crate::local::LocalQueue>,
     /// Firebase Cloud Messaging sender, when a service account is configured.
     pub fcm: Option<Arc<crate::push::Fcm>>,
+    /// Coalesced push delivery (ntfy + FCM) with per-chat rate limiting.
+    pub push: crate::push::PushDispatcher,
+    /// Short-lived per-bridge directory-search results for "New chat".
+    pub directory_cache: Arc<std::sync::Mutex<crate::directory::DirectoryCache>>,
+    /// Short-lived per-user local direct-chat snapshots for "New chat".
+    pub local_directory_cache: Arc<std::sync::Mutex<crate::directory::LocalDirectoryCache>>,
+    /// Per-account locks covering credentials read-modify-write (login persist
+    /// vs. rotated-session update), so version CAS cannot race itself.
+    pub account_credentials_locks: Arc<Mutex<HashMap<uuid::Uuid, Arc<AsyncMutex<()>>>>>,
+    /// Per-account single-flight gates for lazy session self-heal on send.
+    /// Concurrent sends that hit an inactive bridge session serialize here so
+    /// only one start request reaches the bridge.
+    pub account_session_locks: Arc<Mutex<HashMap<uuid::Uuid, Arc<AsyncMutex<()>>>>>,
+    /// Last self-heal start attempt per account and whether it made the
+    /// session ready, so a burst of concurrent sends shares one start result.
+    pub account_session_attempts: Arc<Mutex<HashMap<uuid::Uuid, (Instant, bool)>>>,
+    /// Per-(media, width) single-flight gates for thumbnail variant generation,
+    /// so concurrent image requests do not decode the original repeatedly.
+    pub thumbnail_variant_locks: Arc<Mutex<HashMap<(uuid::Uuid, u32), Arc<AsyncMutex<()>>>>>,
+    /// Per-user vault backup runtime: upload locks, change watches and cached
+    /// Google access tokens (never persisted).
+    pub backup: Arc<crate::backup::BackupRuntime>,
+    /// Bounded TTL receipts that arrived before their message row / remote id.
+    pending_receipts: Arc<Mutex<PendingReceiptRegistry>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -53,9 +233,11 @@ impl std::fmt::Debug for AppState {
             .field("bridge", &self.bridge)
             .field("bridge_chat", &self.bridge_chat)
             .field("bridge_meta", &self.bridge_meta)
+            .field("bridge_snapchat", &self.bridge_snapchat)
             .field("ws", &self.ws)
             .field("rules", &self.rules)
             .field("instance", &"<instance>")
+            .field("pending_receipts", &"<pending>")
             .finish()
     }
 }
@@ -63,6 +245,7 @@ impl std::fmt::Debug for AppState {
 impl AppState {
     pub async fn new(config: Config) -> Result<Self> {
         config.ensure_data_dirs()?;
+        crate::backup::cleanup_stale_temp(&config.data_dir);
 
         let db = Arc::new(Database::connect(&config).await?);
         let instance = Arc::new(RwLock::new(db.get_instance().await?));
@@ -75,6 +258,8 @@ impl AppState {
         let bridge = BridgeClient::new(&config.bridge_url, &config.bridge_token)?;
         let bridge_chat = BridgeClient::new(&config.bridge_chat_url, &config.bridge_token_chat)?;
         let bridge_meta = BridgeClient::new(&config.bridge_meta_url, &config.bridge_token_meta)?;
+        let bridge_snapchat =
+            BridgeClient::new(&config.bridge_snapchat_url, &config.bridge_token_snapchat)?;
         let auth = Arc::new(AuthService::new(
             Arc::clone(&db),
             config.clone(),
@@ -83,6 +268,7 @@ impl AppState {
         ));
         let ws = WsHub::new(1024);
         let search = Arc::new(SearchIndexRegistry::new(config.search_index_max_messages));
+        let pending_receipts = Arc::new(Mutex::new(PendingReceiptRegistry::default()));
         let rules = Arc::new(RuleEngine::new(config.rules_timeout_ms));
         rules.spawn_retry_worker(
             Arc::clone(&db),
@@ -95,6 +281,8 @@ impl AppState {
                 bridge.clone(),
                 bridge_chat.clone(),
                 bridge_meta.clone(),
+                bridge_snapchat.clone(),
+                Arc::clone(&pending_receipts),
             ),
         );
         let scheduler_enabled = config.scheduler_enabled;
@@ -112,6 +300,7 @@ impl AppState {
             None => None,
         };
 
+        let push = crate::push::PushDispatcher::new(config.clone(), Arc::clone(&db), fcm.clone());
         let state = Self {
             config,
             db,
@@ -122,16 +311,33 @@ impl AppState {
             bridge,
             bridge_chat,
             bridge_meta,
+            bridge_snapchat,
             ws,
             rules,
             instance,
             scheduler_wake: Arc::new(tokio::sync::Notify::new()),
             local: Arc::new(crate::local::LocalQueue::default()),
             fcm,
+            push,
+            directory_cache: Arc::new(std::sync::Mutex::new(
+                crate::directory::DirectoryCache::new(),
+            )),
+            local_directory_cache: Arc::new(std::sync::Mutex::new(
+                crate::directory::LocalDirectoryCache::new(),
+            )),
+            account_credentials_locks: Arc::new(Mutex::new(HashMap::new())),
+            account_session_locks: Arc::new(Mutex::new(HashMap::new())),
+            account_session_attempts: Arc::new(Mutex::new(HashMap::new())),
+            thumbnail_variant_locks: Arc::new(Mutex::new(HashMap::new())),
+            backup: Arc::new(crate::backup::BackupRuntime::new()),
+            pending_receipts,
         };
         state.spawn_unlock_listener();
         if scheduler_enabled {
             crate::scheduler::spawn(&state);
+        }
+        if state.config.backup_worker_enabled {
+            crate::backup::spawn(&state);
         }
         Ok(state)
     }
@@ -151,12 +357,147 @@ impl AppState {
             bridge: self.bridge.clone(),
             bridge_chat: self.bridge_chat.clone(),
             bridge_meta: self.bridge_meta.clone(),
+            bridge_snapchat: self.bridge_snapchat.clone(),
             ws: self.ws.clone(),
             rules: Arc::clone(&self.rules),
             instance: Arc::clone(&self.instance),
             scheduler_wake: Arc::clone(&self.scheduler_wake),
             local: Arc::clone(&self.local),
             fcm: self.fcm.clone(),
+            push: self.push.clone(),
+            directory_cache: Arc::clone(&self.directory_cache),
+            local_directory_cache: Arc::clone(&self.local_directory_cache),
+            account_credentials_locks: Arc::clone(&self.account_credentials_locks),
+            account_session_locks: Arc::clone(&self.account_session_locks),
+            account_session_attempts: Arc::clone(&self.account_session_attempts),
+            thumbnail_variant_locks: Arc::clone(&self.thumbnail_variant_locks),
+            backup: Arc::clone(&self.backup),
+            pending_receipts: Arc::clone(&self.pending_receipts),
+        }
+    }
+
+    /// Shared pending-receipt registry for receipt handlers and rule-forward
+    /// sends without holding full `AppState`.
+    pub(crate) fn pending_receipts(&self) -> &Mutex<PendingReceiptRegistry> {
+        self.pending_receipts.as_ref()
+    }
+
+    #[cfg(test)]
+    pub fn pending_receipt_count(&self, account_id: Option<uuid::Uuid>) -> usize {
+        let now = Instant::now();
+        match self.pending_receipts.lock() {
+            Ok(mut guard) => guard.len_for(account_id, now),
+            Err(poisoned) => poisoned.into_inner().len_for(account_id, now),
+        }
+    }
+
+    /// Serialize credentials read-modify-write for one account. The returned
+    /// handle is shared for the process lifetime; callers hold its async lock
+    /// across the read, version check and write. Entries are intentionally not
+    /// evicted: removing one while another caller holds its clone would hand a
+    /// second mutex for the same account, breaking mutual exclusion. The map is
+    /// bounded by the number of accounts created/seen by this process.
+    pub async fn account_credentials_lock(&self, account_id: uuid::Uuid) -> Arc<AsyncMutex<()>> {
+        let mut locks = match self.account_credentials_locks.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        locks
+            .entry(account_id)
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
+    }
+
+    /// Single-flight gate for one account's lazy session self-heal. Same
+    /// lifetime rule as [`Self::account_credentials_lock`]: entries are never
+    /// evicted while a caller may hold a clone, bounded by seen accounts.
+    pub async fn account_session_lock(&self, account_id: uuid::Uuid) -> Arc<AsyncMutex<()>> {
+        let mut locks = match self.account_session_locks.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        locks
+            .entry(account_id)
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
+    }
+
+    /// Recent self-heal result for this account: `Some(true)` means a start
+    /// just succeeded (retry the send), `Some(false)` means a start just
+    /// failed (surface the error without hammering the bridge). `None` means
+    /// expired or never attempted.
+    pub fn account_session_recent_attempt(&self, account_id: uuid::Uuid) -> Option<bool> {
+        let attempts = match self.account_session_attempts.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        attempts.get(&account_id).and_then(|(at, ready)| {
+            (at.elapsed() < std::time::Duration::from_secs(3)).then_some(*ready)
+        })
+    }
+
+    pub fn record_account_session_attempt(&self, account_id: uuid::Uuid, ready: bool) {
+        let mut attempts = match self.account_session_attempts.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        attempts.insert(account_id, (Instant::now(), ready));
+    }
+
+    /// Forget a cached self-heal result after an explicit user stop/logout/
+    /// delete/start or a bridge disconnect, so the next send re-evaluates.
+    pub fn clear_account_session_attempt(&self, account_id: uuid::Uuid) {
+        let mut attempts = match self.account_session_attempts.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        attempts.remove(&account_id);
+    }
+
+    /// Single-flight gate for generating one `(media, width)` thumbnail
+    /// variant. Callers take a clone and call [`Self::release_thumbnail_variant_lock`]
+    /// after the generation guard is dropped so idle entries do not accumulate.
+    pub async fn thumbnail_variant_lock(
+        &self,
+        media_id: uuid::Uuid,
+        width: u32,
+    ) -> Arc<AsyncMutex<()>> {
+        let mut locks = match self.thumbnail_variant_locks.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        locks
+            .entry((media_id, width))
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
+    }
+
+    /// Drop the map entry once the last caller for this `(media, width)` is
+    /// done. Strong count `2` means only the map and this finishing caller
+    /// remain (no waiters / concurrent lock holders).
+    pub fn release_thumbnail_variant_lock(
+        &self,
+        media_id: uuid::Uuid,
+        width: u32,
+        lock: &Arc<AsyncMutex<()>>,
+    ) {
+        let key = (media_id, width);
+        let mut locks = match self.thumbnail_variant_locks.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let remove = locks.get(&key).is_some_and(|existing| {
+            Arc::ptr_eq(existing, lock) && Arc::strong_count(existing) == 2
+        });
+        if remove {
+            locks.remove(&key);
+        }
+    }
+
+    /// Drop one user's cached local directory snapshot after creating a chat.
+    pub fn invalidate_local_directory(&self, user_id: uuid::Uuid) {
+        if let Ok(mut cache) = self.local_directory_cache.lock() {
+            cache.invalidate(user_id);
         }
     }
 
@@ -169,8 +510,9 @@ impl AppState {
                 &self.bridge_chat
             }
             Source::Instagram | Source::Facebook => &self.bridge_meta,
-            // Local rooms never route through a bridge.
-            Source::Local => &self.bridge_chat,
+            Source::Snapchat => &self.bridge_snapchat,
+            // SMS and local rooms never route through a bridge.
+            Source::Sms | Source::Local => &self.bridge_chat,
         }
     }
 
@@ -197,6 +539,9 @@ impl AppState {
                         search.drop_user(user_id).await;
                         storage.invalidate(user_id).await;
                         rules.invalidate(user_id).await;
+                        if let Ok(mut cache) = app.local_directory_cache.lock() {
+                            cache.invalidate(user_id);
+                        }
                         if let Err(error) = bridge.stop_session(user_id).await {
                             tracing::debug!(
                                 kind = %bridge_error_kind(&error),
@@ -206,6 +551,7 @@ impl AppState {
                         ws.broadcast(user_id, json!({"type": "vault.locked", "data": {}}));
                     }
                     Ok(UnlockEvent::Unlocked(user_id)) => {
+                        app.backup.wake_worker();
                         if let Err(error) = db.requeue_blocked_scheduled(user_id).await {
                             tracing::debug!(
                                 error = %error,
@@ -288,5 +634,103 @@ fn bridge_error_kind(error: &crate::bridge::BridgeError) -> &'static str {
         crate::bridge::BridgeError::Transport(_) => "transport",
         crate::bridge::BridgeError::Status { .. } => "status",
         crate::bridge::BridgeError::Rejected { .. } => "rejected",
+    }
+}
+
+#[cfg(test)]
+mod pending_receipt_tests {
+    use super::*;
+
+    #[test]
+    fn pending_receipts_merge_out_of_order_expire_and_stay_bounded() {
+        let now = Instant::now();
+        let mut registry = PendingReceiptRegistry::default();
+        let account = Some(uuid::Uuid::new_v4());
+
+        registry.remember(
+            account,
+            "m1".to_owned(),
+            "chat".to_owned(),
+            DeliveryStatus::Sent,
+            "t1".to_owned(),
+            Vec::new(),
+            now,
+        );
+        registry.remember(
+            account,
+            "m1".to_owned(),
+            "chat".to_owned(),
+            DeliveryStatus::Delivered,
+            "t2".to_owned(),
+            Vec::new(),
+            now,
+        );
+        // A late lower status must not downgrade the remembered receipt.
+        registry.remember(
+            account,
+            "m1".to_owned(),
+            "chat".to_owned(),
+            DeliveryStatus::Sent,
+            "t3".to_owned(),
+            Vec::new(),
+            now,
+        );
+        let taken = registry.take(account, "m1", now).expect("pending receipt");
+        assert_eq!(taken.status, DeliveryStatus::Delivered);
+        assert_eq!(taken.timestamp, "t2");
+        assert_eq!(taken.chat_remote_id, "chat");
+        assert!(registry.take(account, "m1", now).is_none());
+
+        registry.remember(
+            account,
+            "expired".to_owned(),
+            "chat".to_owned(),
+            DeliveryStatus::Sent,
+            "t".to_owned(),
+            Vec::new(),
+            now,
+        );
+        assert!(registry
+            .take(
+                account,
+                "expired",
+                now + PENDING_RECEIPT_TTL + Duration::from_secs(1)
+            )
+            .is_none());
+
+        for index in 0..=PENDING_RECEIPTS_PER_ACCOUNT {
+            registry.remember(
+                account,
+                format!("bounded-{index}"),
+                "chat".to_owned(),
+                DeliveryStatus::Sent,
+                "t".to_owned(),
+                Vec::new(),
+                now + Duration::from_millis(u64::try_from(index).unwrap_or(0)),
+            );
+        }
+        assert_eq!(
+            registry.len_for(account, now + Duration::from_secs(1)),
+            PENDING_RECEIPTS_PER_ACCOUNT
+        );
+        assert!(registry
+            .take(account, "bounded-0", now + Duration::from_secs(1))
+            .is_none());
+        assert!(registry
+            .take(account, "bounded-1", now + Duration::from_secs(1))
+            .is_some());
+
+        let other = Some(uuid::Uuid::new_v4());
+        registry.remember(
+            other,
+            "scoped".to_owned(),
+            "chat".to_owned(),
+            DeliveryStatus::Delivered,
+            "t".to_owned(),
+            Vec::new(),
+            now,
+        );
+        assert!(registry.take(account, "scoped", now).is_none());
+        assert!(registry.take(other, "scoped", now).is_some());
     }
 }

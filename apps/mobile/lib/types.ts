@@ -24,7 +24,9 @@ export type Source =
   | "slack"
   | "matrix"
   | "instagram"
-  | "facebook";
+  | "facebook"
+  | "snapchat"
+  | "sms";
 
 /** Chat.source in the beta contract plus the pre-beta `local` value. */
 export type ChatSource = Source | "local";
@@ -39,7 +41,19 @@ export interface Capabilities {
   edits: boolean;
   deletes: boolean;
   native_polls: boolean;
+  /**
+   * Whether the network accepts creating a native poll from this account.
+   * Absent on older servers and treated as `true` when `native_polls` is set
+   * (Instagram user sessions advertise `native_polls: true` with this false).
+   */
+  native_poll_create?: boolean;
   local_polls: boolean;
+  /**
+   * Whether media and text travel in one network message. When false the
+   * server splits a media+caption send into two linked rows; absent on older
+   * servers and treated as `true`.
+   */
+  media_captions?: boolean;
   read_receipts: boolean;
   typing: boolean;
   presence: boolean;
@@ -48,6 +62,8 @@ export interface Capabilities {
   mentions: boolean;
   /** Open a 1:1 direct chat with a group message's sender (WhatsApp only). */
   private_reply: boolean;
+  /** Pin a message to the top of the chat with a timed expiry (WhatsApp only). */
+  pin: boolean;
 }
 
 export type CapabilityKey = keyof Capabilities;
@@ -129,9 +145,16 @@ export interface PollTotal {
 }
 
 /**
- * One person's visible ballot on a native poll. Only non-anonymous polls carry
- * these; `name` is resolved by the server and may be missing for a voter the
- * chat knows nothing about.
+ * One person's visible ballot on a poll. Native polls carry these as far as the
+ * bridge could see them, anonymous ones included; `name` is resolved by the
+ * server and may be missing for a voter the chat knows nothing about.
+ *
+ * The contract sends `null` for an unknown name. `normalizeVoters` (and the
+ * votes fallback in `votersForOption`) normalize that to `undefined`, but a
+ * voter object passed straight through may still carry `null`, so consumers
+ * must treat both `null` and `undefined` as unnamed (read it through
+ * `pollVoterLabel` or `name?.trim()`). Narrowing this field to `string` alone
+ * would make the contract's `Message` no longer assignable to `BetaMessage`.
  */
 export interface PollVoter {
   id: string;
@@ -159,8 +182,9 @@ export interface Poll {
   counts_partial?: boolean;
   votes: PollVote[];
   /**
-   * Who voted for what on a native, non-anonymous poll, as far as the bridge
-   * could see. Empty on anonymous polls: WhatsApp never sends those names.
+   * Who voted for what on a native poll, as far as the bridge could see —
+   * anonymous polls included. A voter may lack a name; the card shows an
+   * unknown-voter fallback instead of hiding them.
    */
   voters?: PollVoter[];
   totals: PollTotal[];
@@ -184,6 +208,12 @@ export type BetaChat = Omit<Chat, "source"> & {
   account_id?: string | null;
   /** Server-resolved: a poll created here goes native (older servers omit it). */
   native_polls?: boolean;
+  /**
+   * The network's peer id when the server exposes it: a JID for WhatsApp, the
+   * E.164 phone for an SMS chat. Optional because the public chat DTO does not
+   * always include it; SMS display falls back to the title.
+   */
+  remote_id?: string | null;
 };
 
 /** One person who read an outgoing group message. */
@@ -221,6 +251,13 @@ export type BetaMessage = Omit<Message, "source"> & {
   /** Local-only: media id of an optimistic pending send before the saved
    *  MediaRef arrives. Never serialized by the server. */
   pending_media_id?: string | null;
+  /** Local-only: participant mention ids of an optimistic send, kept for retry. */
+  pending_mentions?: string[];
+  /** Local-only: mention-everyone flag of an optimistic send, kept for retry. */
+  pending_mention_all?: boolean;
+  /** Optional network id when a server snapshot exposes it. Used to reconcile
+   *  duplicate echoes; older servers omit it and the app never requires it. */
+  remote_id?: string | null;
 };
 
 export type BetaMessageCreate = MessageCreate & {
@@ -333,6 +370,8 @@ export interface SyncPayload {
   accounts?: BridgeAccount[];
   cursor: string | null;
   has_more: boolean;
+  /** Chats merged/deleted since the cursor; drop them from every cache. */
+  deleted_chat_ids?: string[];
 }
 
 export interface SourcesResponse {
@@ -383,12 +422,20 @@ export type AccountLoginMethod =
 export interface AccountLoginResult {
   state: string;
   detail: string | null;
+  /** Stable machine-readable outcome code, e.g. `login_rejected`. */
+  code?: string | null;
   /** Present when `state` is `captcha_required` and the challenge is usable. */
   captcha?: AccountLoginCaptcha | null;
   /** How the next code is delivered, when the network says. */
   method?: AccountLoginMethod | null;
   /** Masked delivery target (e.g. `j***@gmail.com`), never a full address. */
   destination?: string | null;
+  /** Present when `state` is `browser_required` (Snapchat browser sign-in). */
+  login_url?: string | null;
+  /** Browser/WebView UA to present for browser sign-in. */
+  user_agent?: string | null;
+  /** Cookie domains to harvest after browser sign-in. */
+  cookie_domains?: string[] | null;
 }
 
 export interface AccountLoginVerifyRequest {
@@ -396,6 +443,21 @@ export interface AccountLoginVerifyRequest {
   password?: string;
   /** Token from the captcha widget; relayed once to the network. */
   captcha?: string;
+  /** Snapchat WebView cookies, sent once to `/login/verify`. */
+  cookies?: Array<{
+    name: string;
+    value: string;
+    domain?: string;
+    path?: string;
+    secure?: boolean;
+    httpOnly?: boolean;
+    sameSite?: string;
+    expirationDate?: number;
+  }>;
+  /** Desktop UA used for the WebView that produced `cookies`. */
+  user_agent?: string;
+  /** Optional Playwright storage state from a browser capture. */
+  storage_state?: Record<string, unknown>;
 }
 
 /**
@@ -421,6 +483,22 @@ export interface PairingQr {
   expires_at: string;
 }
 
+/* ------------------------------------------------------------ SMS gateway */
+
+/** `POST /sms/devices`: this phone is now the account's SMS gateway. */
+export interface SmsDeviceRegistration {
+  device_token: string;
+  device_id: string;
+}
+
+/** `GET /sms/status`: whether an SMS gateway is registered for the account. */
+export interface SmsStatus {
+  enabled: boolean;
+  device_id?: string;
+  label?: string;
+  last_seen_at?: string | null;
+}
+
 /** An 8-character code the phone enters under "Link with phone number". */
 export interface PairingCode {
   code: string;
@@ -437,7 +515,58 @@ export interface UploadAsset {
   name: string;
   type: string;
   size?: number;
+  /** Pixel dimensions when known (camera captures, some pickers). */
+  width?: number;
+  height?: number;
+  /** Clip length in milliseconds when known (camera recordings). */
+  durationMs?: number;
   file?: File;
+}
+
+/* ------------------------------------------------- unified directory / direct */
+
+export type DirectoryAction = "open" | "create" | "existing_only";
+
+/** One result from `GET /api/v1/directory/search` (contracts-aligned). */
+export interface DirectoryContact {
+  source: Source;
+  account_id?: string;
+  remote_id?: string;
+  user_id?: string;
+  thread_id?: string;
+  title: string;
+  username?: string;
+  phone?: string;
+  avatar_url?: string;
+  existing_chat?: boolean;
+  action?: DirectoryAction;
+  chat_id?: string;
+}
+
+/** Normalized response of `GET /api/v1/directory/search`. */
+export interface DirectorySearchResult {
+  query: string;
+  partial: boolean;
+  contacts: DirectoryContact[];
+}
+
+/** Body for `POST /api/v1/chats/direct/start` (contracts-aligned). */
+export interface DirectStartRequest {
+  source: Source;
+  account_id?: string;
+  remote_id?: string;
+  user_id?: string;
+  username?: string;
+  phone?: string;
+  title?: string;
+}
+
+/** Normalized response of `POST /api/v1/chats/direct/start`. */
+export interface DirectStartResult {
+  chat: BetaChat;
+  chat_id: string;
+  created: boolean;
+  needs_send?: boolean;
 }
 
 /* ------------------------------------------------------- experimental feeds */
@@ -470,6 +599,9 @@ export interface InstagramFeedItem {
   like_count: number;
   comment_count: number;
   media: InstagramFeedMedia[];
+  /** Optional public fields; older servers omit them. */
+  shortcode?: string | null;
+  permalink?: string | null;
 }
 
 export interface InstagramReelItem {
@@ -484,6 +616,10 @@ export interface InstagramReelItem {
   width: number | null;
   height: number | null;
   duration_ms: number | null;
+  /** Optional public fields; older bridges omit them. */
+  shortcode?: string | null;
+  permalink?: string | null;
+  media_id?: string | null;
 }
 
 export interface InstagramFeedPage {
@@ -494,4 +630,60 @@ export interface InstagramFeedPage {
 export interface InstagramReelsPage {
   items: InstagramReelItem[];
   next_cursor: string | null;
+}
+
+export type InstagramStoryMediaType = "image" | "video";
+
+export interface InstagramStoryItem {
+  id: string;
+  pk: string | null;
+  media_type: InstagramStoryMediaType;
+  url: string;
+  thumbnail_url: string | null;
+  width: number | null;
+  height: number | null;
+  duration_ms: number | null;
+  /** Epoch seconds, matching the bridge's story timestamps. */
+  taken_at: number | null;
+  expiring_at: number | null;
+  has_audio: boolean;
+}
+
+export interface InstagramStoriesTrayItem {
+  user: InstagramAuthor;
+  latest_taken_at: number | null;
+  expiring_at: number | null;
+  media_count: number;
+  seen_count: number;
+  items: InstagramStoryItem[];
+}
+
+export interface InstagramStoriesPage {
+  tray: InstagramStoriesTrayItem[];
+  fetched_at: string | null;
+}
+
+export interface InstagramMediaLikeResult {
+  status: "ok";
+  mediaId: string;
+  liked: boolean;
+}
+
+/* ------------------------------------------------------------- TikTok feed */
+
+/**
+ * Response of `GET /api/v1/tiktok/oembed?url=...`.
+ * Optional fields are omitted by the server when TikTok does not supply them.
+ */
+export interface TikTokOEmbedResponse {
+  status: "ok";
+  /** Normalized validated TikTok video URL (query kept, fragment stripped). */
+  url: string;
+  title: string;
+  author_name?: string;
+  author_url?: string;
+  thumbnail_url?: string;
+  width?: number;
+  height?: number;
+  html?: string;
 }

@@ -2,6 +2,15 @@
 
 #Co-created by ai DeepSeek V4.1 Flash 1017
 
+> **Update (2026-12-23, `beta` @ `a2a4670`).** This is the 2026-12-13 research
+> snapshot; see [CLIENT-PARITY.md](CLIENT-PARITY.md) for the current
+> mobile/web/desktop matrix. Shipped since: directory/mute routes and Telegram
+> entity filtering/FloodWait + Matrix direct-room dedupe (`42f4963`, `a42b5b5`),
+> Instagram DM polls read/vote, replies/quotes, reactions and mute
+> (`3698be0`, `bbbbfd6`, `8f875bf`), plus the 2026-12-22/23 global directory
+> search/direct-start endpoints. The narrow per-network gaps below remain
+> research notes where they still match the tree.
+
 Status: research snapshot, 2026-12-13, `beta` @ `e790ddd`. This is the
 per-network detail for item 1 of `TODO.md` ("chat parity with the real
 clients"); the cross-network summary belongs in `docs/CHAT-PARITY.md`.

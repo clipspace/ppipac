@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import {
+  loadDictionary,
   translate,
   TRANSLATION_KEYS,
   type TranslationKey,
@@ -15,6 +16,10 @@ import {
   sections,
   type SettingsSectionState,
 } from "./settings-sections";
+
+beforeAll(async () => {
+  await loadDictionary("cs");
+});
 
 function state(
   overrides: Partial<SettingsSectionState> = {},
@@ -74,6 +79,7 @@ describe("settings search", () => {
     for (const query of ["emoji", "jumbo", "meme", "sticker"]) {
       expect(ids(query), query).toEqual(["appearance"]);
     }
+    expect(ids("custom emoji palette")).toEqual(["appearance"]);
     expect(ids("incognito")).toEqual(["preferences"]);
     expect(ids("logout")).toEqual(["danger"]);
     expect(ids("export")).toEqual(["backup"]);

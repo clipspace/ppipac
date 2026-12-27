@@ -5,7 +5,9 @@ small, reviewable changes, honest security language, and a design that does not
 look like a generic dashboard.
 
 By contributing you agree that your work is licensed under the
-[AGPL-3.0-or-later](LICENSE).
+[FSL-1.1-Apache-2.0](LICENSE), except changes under `services/whatsapp-bridge`,
+which are licensed under AGPL-3.0-or-later (see
+`services/whatsapp-bridge/LICENSE`).
 
 ## Development setup
 

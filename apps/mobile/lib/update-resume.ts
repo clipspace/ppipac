@@ -243,31 +243,85 @@ export function pausedCopy(reason: PauseReason): string {
  */
 const NETWORK_HINTS = [
   /unable to resolve host/i,
+  /no address associated with hostname/i,
+  /unknownhostexception/i,
   /failed to connect/i,
   /connection (?:reset|refused|closed|aborted)/i,
   /network is unreachable/i,
-  /no address associated with hostname/i,
+  /no internet/i,
+  /\b(?:device is )?offline\b/i,
   /software caused connection abort/i,
   /\btimed? ?out\b/i,
   /\btimeout\b/i,
   /broken pipe/i,
   /econn(reset|refused|aborted)/i,
   /en(etunreach|etdown)/i,
+  /enotfound/i,
+  /ehostunreach/i,
   /etimedout/i,
   /eai_again/i,
+  /fetch failed/i,
+  /failed to fetch/i,
+  /network request failed/i,
   /socket.*closed/i,
   /stream (?:reset|closed)/i,
-  /unexpected end of (?:stream|file)/i,
 ];
 
+/**
+ * EOF/truncation errors are ambiguous: a manifest or JSON parse can fail with
+ * "unexpected end of file" while the connection itself was fine. Treat them
+ * as transport failures only when a nested cause is clearly a network error.
+ */
+const EOF_HINTS = [
+  /unexpected end of (?:(?:file|input)\b|stream\b)/i,
+  /unexpected eof/i,
+  /\btruncated\b/i,
+];
+
+function errorMessage(error: unknown): string | null {
+  return error instanceof Error
+    ? error.message
+    : typeof error === "string"
+      ? error
+      : null;
+}
+
+/** Look through wrapped causes for an unambiguous network failure. */
+function hasClearNetworkCause(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 6 && current !== null && current !== undefined; depth += 1) {
+    if (isNetworkFailure(current)) return true;
+    const message = errorMessage(current);
+    if (message && NETWORK_HINTS.some((pattern) => pattern.test(message))) {
+      return true;
+    }
+    if (current instanceof Error && "cause" in current) {
+      current = (current as Error & { cause?: unknown }).cause;
+    } else {
+      break;
+    }
+  }
+  return false;
+}
+
 export function looksLikeNetworkError(error: unknown): boolean {
-  if (isNetworkFailure(error)) return true;
-  const message =
-    error instanceof Error
-      ? error.message
-      : typeof error === "string"
-        ? error
-        : null;
-  if (!message) return false;
-  return NETWORK_HINTS.some((pattern) => pattern.test(message));
+  let current: unknown = error;
+  for (let depth = 0; depth < 6 && current !== null && current !== undefined; depth += 1) {
+    if (isNetworkFailure(current)) return true;
+    const message = errorMessage(current);
+    if (message) {
+      if (NETWORK_HINTS.some((pattern) => pattern.test(message))) {
+        return true;
+      }
+      if (EOF_HINTS.some((pattern) => pattern.test(message))) {
+        return hasClearNetworkCause(current);
+      }
+    }
+    if (current instanceof Error && "cause" in current) {
+      current = (current as Error & { cause?: unknown }).cause;
+    } else {
+      break;
+    }
+  }
+  return false;
 }

@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  inlineReplyClientId,
   NOTIFICATION_ACTIONS,
+  notificationResponseKey,
   planNotificationResponse,
   planReplySendOutcome,
+  rememberHandledResponse,
   type NotificationResponseInput,
   type NotificationStep,
 } from "./notification-actions";
@@ -82,6 +85,37 @@ describe("notification response plan", () => {
     ]);
     expect(
       types(planNotificationResponse({ ...base, unlocked: false })),
+    ).toEqual(["dismiss", "queue-open-chat"]);
+  });
+
+  it("only dismisses a tap for the chat already visible on screen", () => {
+    expect(
+      planNotificationResponse({ ...base, activeChatId: "chat-1" }),
+    ).toEqual([{ type: "dismiss" }]);
+    // A locked screen shows no chat, so the same tap still queues the open.
+    expect(
+      types(
+        planNotificationResponse({
+          ...base,
+          unlocked: false,
+          activeChatId: "chat-1",
+        }),
+      ),
+    ).toEqual(["dismiss", "queue-open-chat"]);
+  });
+
+  it("still opens a different chat while another is on screen", () => {
+    expect(
+      types(planNotificationResponse({ ...base, activeChatId: "chat-2" })),
+    ).toEqual(["dismiss", "open-chat"]);
+    expect(
+      types(
+        planNotificationResponse({
+          ...base,
+          unlocked: false,
+          activeChatId: "chat-2",
+        }),
+      ),
     ).toEqual(["dismiss", "queue-open-chat"]);
   });
 
@@ -173,6 +207,126 @@ describe("notification response plan", () => {
       chatId: "chat-1",
       action: NOTIFICATION_ACTIONS.mute,
     });
+  });
+});
+
+describe("notification response keys", () => {
+  it("builds the same key for the live listener and the headless task", () => {
+    expect(
+      notificationResponseKey({
+        identifier: "chat-1",
+        date: 1765000000000,
+        action: NOTIFICATION_ACTIONS.reply,
+        userText: "hello",
+      }),
+    ).toBe("chat-1:1765000000000:ppipac-reply:hello");
+    expect(
+      notificationResponseKey({
+        identifier: "chat-1",
+        date: "1765000000000",
+        action: NOTIFICATION_ACTIONS.reply,
+        userText: "hello",
+      }),
+    ).toBe("chat-1:1765000000000:ppipac-reply:hello");
+  });
+
+  it("separates replies that differ only in text or action", () => {
+    const base = {
+      identifier: "chat-1",
+      date: 1,
+      action: NOTIFICATION_ACTIONS.reply,
+      userText: "a",
+    };
+    expect(notificationResponseKey(base)).not.toBe(
+      notificationResponseKey({ ...base, userText: "b" }),
+    );
+    expect(notificationResponseKey(base)).not.toBe(
+      notificationResponseKey({ ...base, action: NOTIFICATION_ACTIONS.markRead }),
+    );
+  });
+});
+
+describe("handled response keys", () => {
+  it("keeps a re-seen key instead of evicting it by its first arrival", () => {
+    const handled = new Map<string, true>();
+    rememberHandledResponse(handled, "a", 3);
+    rememberHandledResponse(handled, "b", 3);
+    // The same response arrives again: it moves to the end, not stays oldest.
+    rememberHandledResponse(handled, "a", 3);
+    rememberHandledResponse(handled, "c", 3);
+    expect([...handled.keys()]).toEqual(["b", "a", "c"]);
+    rememberHandledResponse(handled, "d", 3);
+    // "b" is the oldest now - the still-arriving "a" survived.
+    expect([...handled.keys()]).toEqual(["a", "c", "d"]);
+  });
+
+  it("stays idempotent for the same key and never exceeds the bound", () => {
+    const handled = new Map<string, true>();
+    rememberHandledResponse(handled, "a");
+    rememberHandledResponse(handled, "a");
+    expect([...handled.keys()]).toEqual(["a"]);
+    for (let index = 0; index < 100; index++) {
+      rememberHandledResponse(handled, `k${index}`);
+    }
+    expect(handled.size).toBe(50);
+    expect(handled.has("k99")).toBe(true);
+    expect(handled.has("a")).toBe(false);
+  });
+});
+
+describe("inline reply idempotency", () => {
+  const input = {
+    notificationId: "chat-1",
+    notificationDate: 1765000000000,
+    messageId: "message-1",
+    action: NOTIFICATION_ACTIONS.reply,
+    chatId: "chat-1",
+    text: "hello",
+  };
+
+  it("derives a stable client_id from the response identity", () => {
+    const first = inlineReplyClientId(input);
+    const replay = inlineReplyClientId({ ...input });
+    expect(replay).toBe(first);
+    expect(first.startsWith("reply-")).toBe(true);
+    expect(first.length).toBeLessThanOrEqual(200);
+  });
+
+  it("changes the key when the reply or its source notification changes", () => {
+    const base = inlineReplyClientId(input);
+    expect(inlineReplyClientId({ ...input, text: "hello again" })).not.toBe(base);
+    expect(inlineReplyClientId({ ...input, messageId: "message-2" })).not.toBe(base);
+    expect(inlineReplyClientId({ ...input, notificationDate: 1765000000001 })).not.toBe(base);
+    expect(inlineReplyClientId({ ...input, notificationId: "chat-2", chatId: "chat-2" })).not.toBe(base);
+  });
+
+  it("puts the derived key into the send step and keeps it across replays", () => {
+    const steps = planNotificationResponse({
+      ...base,
+      action: NOTIFICATION_ACTIONS.reply,
+      isDefaultAction: false,
+      text: "hello",
+      notificationId: input.notificationId,
+      notificationDate: input.notificationDate,
+      messageId: input.messageId,
+    });
+    const send = steps.find((step) => step.type === "send");
+    expect(send).toEqual({
+      type: "send",
+      chatId: "chat-1",
+      text: "hello",
+      clientId: inlineReplyClientId(input),
+    });
+    const replay = planNotificationResponse({
+      ...base,
+      action: NOTIFICATION_ACTIONS.reply,
+      isDefaultAction: false,
+      text: "hello",
+      notificationId: input.notificationId,
+      notificationDate: input.notificationDate,
+      messageId: input.messageId,
+    });
+    expect(replay.find((step) => step.type === "send")).toEqual(send);
   });
 });
 

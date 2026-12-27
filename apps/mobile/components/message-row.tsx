@@ -7,20 +7,24 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentRef,
 } from "react";
 import {
   I18nManager,
   Linking,
   Pressable,
   StyleSheet,
+  Text,
   View,
   useWindowDimensions,
+  type GestureResponderEvent,
   type LayoutChangeEvent,
   type TextLayoutEvent,
 } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   Easing,
+  LayoutAnimationConfig,
   runOnJS,
   useAnimatedStyle,
   useReducedMotion,
@@ -31,7 +35,7 @@ import Animated, {
   withSequence,
   withSpring,
   withTiming,
-  ZoomIn,
+  ZoomOut,
   type SharedValue,
 } from "react-native-reanimated";
 import type { BetaMessage, Capabilities, ChatSource } from "@/lib/types";
@@ -41,9 +45,58 @@ import { useGenZState } from "@/lib/gen-z";
 import { singleEmojiMemesActive } from "@/lib/gen-z-mode";
 import { useChatWallpaper, useEmojiOnlyBackground } from "@/lib/appearance-extras";
 import { useVideoInViewport } from "@/components/video-visibility";
-import { callMessageInfo, callMessageLabelKey } from "@/lib/call-message";
-import { ephemeralLabel, groupReactions, mediaUnavailableText, supports } from "@/lib/beta";
-import { sameReactionEmoji } from "@/lib/reaction-emoji";
+import {
+  callMessageInfo,
+  callMessageLabelKey,
+  isCallUnanswered,
+} from "@/lib/call-message";
+import {
+  ephemeralLabel,
+  groupReactions,
+  mediaUnavailableText,
+  messageMissingMedia,
+  supports,
+} from "@/lib/beta";
+import {
+  canRetryMessage,
+  messageKey,
+  shouldPulseStatusChange,
+} from "@/lib/message-cache";
+import { reactionEmojiKey, sameReactionEmoji } from "@/lib/reaction-emoji";
+import {
+  newReactionKeys,
+  REACTION_CHIP_OVERLAP,
+  shouldPulseOwnHeart,
+} from "@/lib/reaction-feedback";
+import {
+  REACTION_BAND_MARGIN_BOTTOM,
+  REACTION_BAND_PADDING_BOTTOM,
+  REACTION_CHIP_EMOJI_FONT_SIZE,
+  REACTION_CHIP_EMOJI_LINE_HEIGHT,
+  REACTION_CHIP_MIN_HEIGHT,
+  REACTION_CHIP_PADDING_VERTICAL,
+  REACTION_CHIP_POP_PEAK,
+} from "@/lib/reaction-chip";
+import {
+  anchorFromRect,
+  forgetReactionBubbleRect,
+  rememberReactionBubbleRect,
+  type ReactionSide,
+} from "@/lib/reaction-burst";
+import {
+  centerOfFlyingLikeRect,
+  fireFlyingLike,
+  flyingLikeDistance,
+  FLYING_LIKE_MIN_DISTANCE,
+  forgetReactionChipRect,
+  isValidFlyingLikePoint,
+  pulseReactionChip,
+  rememberReactionChipRect,
+  subscribeReactionChipPulse,
+  subscribeReactionChipRects,
+  type FlyingLikePoint,
+} from "@/lib/flying-like";
+import { measureViewInWindow } from "@/lib/measure-view";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import {
   createMeasureCache,
@@ -80,12 +133,17 @@ import {
   messageSnippet,
 } from "@/lib/format";
 import { mentionSnippet } from "@/lib/mentions";
+import { isMessagePinned } from "@/lib/pinned-message";
 import {
   isLocalSend,
   MESSAGE_ENTRANCE_MS,
   MESSAGE_SEND_ENTRANCE_MS,
 } from "@/lib/message-entrance";
-import { seenBySummary } from "@/lib/seen-by";
+import {
+  canShowSeenBy,
+  seenBySummary,
+  type ReaderLookup,
+} from "@/lib/seen-by";
 import { hasSenderIdentity, senderLabel, type SenderContext } from "@/lib/sender-label";
 import { tapLight, tapMedium } from "@/lib/haptics";
 import { senderColor } from "@/lib/sender-color";
@@ -96,16 +154,24 @@ import { Icon } from "./ui/icons";
 import { TextButton } from "./ui/button";
 import { SenderAvatar } from "./chat-avatar";
 import { MediaView } from "./media-view";
-import {
-  fireReactionBurstFromView,
-  type ReactionBurstViewHandle,
-} from "@/components/reaction-burst";
+import { type ReactionBurstViewHandle } from "@/components/reaction-burst";
 import { PollCard } from "./poll-card";
 import { LinkPreviewCard } from "./link-preview-card";
+import { InstagramPostViewer } from "./instagram-post-viewer";
 import { previewUrlForMessage } from "@/lib/link-preview";
+import { isInstagramReelUrl } from "@/lib/instagram-reel-link";
+import { sendErrorDetail } from "@/lib/send-error";
+import { captionRetryTarget } from "@/lib/media-group";
 
 interface MessageRowProps {
   message: BetaMessage;
+  /**
+   * Linked caption row of an Instagram split media+caption send. Drawn inside
+   * the same bubble directly beneath the media; actions/reply swipe stay on the
+   * media row (primary) while long-pressing the caption targets the caption's
+   * own row (edit/delete/retry).
+   */
+  captionMessage?: BetaMessage | null;
   chatTitle: string;
   /** Oldest message of a group: sender name goes here. */
   showMeta: boolean;
@@ -119,6 +185,11 @@ interface MessageRowProps {
   participantNames?: ReadonlyMap<string, string>;
   /** Participant id to readable phone, the last label before "unknown". */
   participantPhones?: ReadonlyMap<string, string>;
+  /** Own account ids; never listed in "Seen by". */
+  selfIds?: readonly string[];
+  /** Contact/participant lookup for reader names and phone fallbacks. */
+  readerNames?: ReadonlyMap<string, string>;
+  readerPhones?: ReadonlyMap<string, string>;
   replyMessage: BetaMessage | null;
   capabilities: Capabilities;
   source: ChatSource;
@@ -143,8 +214,18 @@ interface MessageRowProps {
   onActions: (message: BetaMessage) => void;
   /** True only for the newest outgoing message with receipts in the thread. */
   showSeenBy?: boolean;
+  /** The chat has an account that can cast a native poll ballot. */
+  accountBacked?: boolean;
+  /** A failed linked caption whose companion media can resume its retry. */
+  captionRetryable?: boolean;
+  /** A retry request for this bubble is in flight; show pending and disable. */
+  retrying?: boolean;
+  /** A retry request for the linked caption is in flight. */
+  captionRetrying?: boolean;
   /** Tapping the ticks or the "Seen by" line opens the reader list. */
   onOpenSeenBy?: (message: BetaMessage) => void;
+  /** Long-pressing a reaction chip opens who reacted with that emoji. */
+  onOpenReactions?: (message: BetaMessage, emojiKey: string) => void;
   /** Tapping a group sender's avatar opens that person's profile. */
   onSenderPress?: (message: BetaMessage) => void;
   onRetry: (message: BetaMessage) => void;
@@ -156,13 +237,47 @@ interface MessageRowProps {
     optionIds: string[],
   ) => void | Promise<void>;
   onClosePoll?: (message: BetaMessage) => void;
-  onToggleReaction?: (message: BetaMessage, emoji: string) => void;
+  onToggleReaction?: (
+    message: BetaMessage,
+    emoji: string,
+  ) => boolean | Promise<boolean> | void;
 }
 
 const QUICK_REACTION_EMOJI = "❤️";
 
-/** A reaction chip pops in once when it is added, never on a re-render. */
-const REACTION_POP = ZoomIn.duration(motion.duration.quick);
+/** Bubble pulse when the user's own heart lands: a quick nudge, then settle. */
+const BUBBLE_PULSE_SCALE = 1.035;
+const BUBBLE_PULSE_OUT_MS = 90;
+const BUBBLE_PULSE_SPRING = { damping: 18, stiffness: 320, mass: 0.6 };
+/** New chip pop: 0.85 out to an 1.08 peak, then spring back to 1. */
+const CHIP_POP_SCALE = 0.85;
+const CHIP_POP_OUT_MS = 90;
+const CHIP_POP_SPRING = { damping: 14, stiffness: 320, mass: 0.6 };
+/** A removed chip shrinks and fades out instead of vanishing in one frame. */
+const REACTION_EXIT = ZoomOut.duration(motion.duration.press);
+/** Shared empty set, so mount/recycle renders allocate nothing. */
+const NO_NEW_REACTION_KEYS: ReadonlySet<string> = new Set();
+/** Extra bottom padding a text bubble reserves for the overlapping chip band. */
+const REACTION_BUBBLE_PADDING = 16;
+/** How long a pending flight waits for its chip to report a rect. */
+const CHIP_FLIGHT_FALLBACK_MS = 100;
+
+interface PendingLikeFlight {
+  messageId: string;
+  emojiKey: string;
+  emoji: string;
+  from: FlyingLikePoint | null;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+function pointFromPressEvent(
+  event?: GestureResponderEvent,
+): FlyingLikePoint | null {
+  const native = event?.nativeEvent;
+  if (!native) return null;
+  const point = { x: native.pageX, y: native.pageY };
+  return isValidFlyingLikePoint(point) ? point : null;
+}
 
 /** Where the time/tick row sits relative to the text. */
 type TimePlacement = BubbleTimePlacement;
@@ -360,9 +475,11 @@ interface StatusTickProps {
 }
 
 /**
- * The tick swaps pending → sent → delivered → read with a tiny fade/scale so
- * the status change lands instead of blinking. Mounting and a recycled row
- * switching to another message stay still.
+ * The tick swaps pending → sent → delivered → read in place. Routine delivery
+ * upgrades do not replay the old fade/scale pulse (that made a fresh send
+ * visibly blink through clock → check → checks as receipts arrived); only a
+ * non-routine transition pulses. Mounting and a recycled row switching to
+ * another message stay still.
  */
 function StatusTick({ messageId, status, metaInk, readInk }: StatusTickProps) {
   const reduced = useReducedMotion();
@@ -372,7 +489,8 @@ function StatusTick({ messageId, status, metaInk, readInk }: StatusTickProps) {
 
   useEffect(() => {
     const sameMessage = previousId.current === messageId;
-    const sameStatus = previousStatus.current === status;
+    const previous = previousStatus.current;
+    const sameStatus = previous === status;
     previousId.current = messageId;
     previousStatus.current = status;
     if (!sameMessage) {
@@ -381,7 +499,7 @@ function StatusTick({ messageId, status, metaInk, readInk }: StatusTickProps) {
       return;
     }
     if (sameStatus) return;
-    if (reduced) {
+    if (reduced || !shouldPulseStatusChange(previous, status)) {
       progress.value = 1;
       return;
     }
@@ -627,8 +745,197 @@ function GenZEmojiMemeSticker({
   );
 }
 
+/** One reaction chip with its own mount-only pop, keyed by emoji in the row. */
+function ReactionChip({
+  glyph,
+  count,
+  mine,
+  interactive,
+  label,
+  hint,
+  pop,
+  reduced,
+  messageId,
+  emojiKey,
+  onPress,
+  onLongPress,
+  peopleLabel,
+}: {
+  glyph: string;
+  count: number;
+  mine: boolean;
+  interactive: boolean;
+  label: string;
+  hint?: string;
+  pop: boolean;
+  reduced: boolean;
+  messageId: string;
+  emojiKey: string;
+  onPress: (event: GestureResponderEvent) => void;
+  /** Long-press opens the reaction people sheet when the chat wires it. */
+  onLongPress?: () => void;
+  /** Accessibility action label for opening the reaction people sheet. */
+  peopleLabel?: string;
+}) {
+  const scale = useSharedValue(pop ? CHIP_POP_SCALE : 1);
+  const chipRef = useRef<ComponentRef<typeof View>>(null);
+  const ownerRef = useRef({ messageId, emojiKey });
+  ownerRef.current = { messageId, emojiKey };
+  /** Identifies this chip instance in the shared rect registry. */
+  const rectOwner = useRef<object>({}).current;
+  const aliveRef = useRef(true);
+  const measureGenerationRef = useRef(0);
+  const measureChip = useCallback(() => {
+    if (!messageId || !emojiKey) return;
+    const ownerId = messageId;
+    const ownerKey = emojiKey;
+    measureGenerationRef.current += 1;
+    const generation = measureGenerationRef.current;
+    measureViewInWindow(chipRef.current, (rect) => {
+      if (!rect) return;
+      if (!aliveRef.current || measureGenerationRef.current !== generation) {
+        return;
+      }
+      // Ignore a late measure from a recycled row's previous message.
+      if (
+        ownerRef.current.messageId !== ownerId ||
+        ownerRef.current.emojiKey !== ownerKey
+      ) {
+        return;
+      }
+      rememberReactionChipRect(ownerId, ownerKey, rect, rectOwner);
+    });
+  }, [emojiKey, messageId, rectOwner]);
+  useEffect(() => {
+    if (!pop || reduced) {
+      scale.value = 1;
+      return;
+    }
+    scale.value = withSequence(
+      withTiming(REACTION_CHIP_POP_PEAK, {
+        duration: CHIP_POP_OUT_MS,
+        easing: Easing.out(Easing.cubic),
+      }),
+      withSpring(1, CHIP_POP_SPRING),
+    );
+    // Mount-only: a server echo or re-render keeps the settled chip still.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (!reduced) return;
+    cancelAnimation(scale);
+    scale.value = 1;
+  }, [reduced, scale]);
+  // Report the chip's window rect whenever it mounts or its contents change
+  // (count/mine), so a flying heart aimed at this chip can land on it.
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      measureGenerationRef.current += 1;
+      if (messageId && emojiKey) {
+        forgetReactionChipRect(messageId, emojiKey, rectOwner);
+      }
+    };
+  }, [emojiKey, messageId, rectOwner]);
+  useEffect(() => {
+    measureChip();
+  }, [count, glyph, measureChip, mine]);
+  // The overlay calls this when a flying heart reaches the chip.
+  useEffect(() => {
+    if (!messageId || !emojiKey) return;
+    return subscribeReactionChipPulse(messageId, emojiKey, () => {
+      if (reduced) {
+        cancelAnimation(scale);
+        scale.value = 1;
+        return;
+      }
+      cancelAnimation(scale);
+      scale.value = withSequence(
+        withTiming(REACTION_CHIP_POP_PEAK, {
+          duration: CHIP_POP_OUT_MS,
+          easing: Easing.out(Easing.cubic),
+        }),
+        withSpring(1, CHIP_POP_SPRING),
+      );
+    });
+  }, [emojiKey, messageId, reduced, scale]);
+  const popStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+  const canOpenPeople = onLongPress !== undefined;
+  /**
+   * RN Pressability cancels onPress when onLongPress fires, but keep a guard
+   * so a long press can never toggle the reaction even on a platform that
+   * delivers both callbacks. `onPressIn` clears it for the next gesture.
+   */
+  const longPressGuard = useRef(false);
+  return (
+    <Animated.View
+      ref={chipRef}
+      collapsable={false}
+      onLayout={measureChip}
+      exiting={reduced ? undefined : REACTION_EXIT}
+      style={popStyle}
+    >
+      <Pressable
+        // A chip without reaction toggling still opens the people sheet on
+        // long-press, so only disable it when neither gesture is available.
+        disabled={!interactive && !canOpenPeople}
+        onPressIn={() => {
+          longPressGuard.current = false;
+        }}
+        onPress={(event) => {
+          if (longPressGuard.current || !interactive) return;
+          onPress(event);
+        }}
+        onLongPress={
+          canOpenPeople
+            ? () => {
+                longPressGuard.current = true;
+                onLongPress?.();
+              }
+            : undefined
+        }
+        delayLongPress={350}
+        hitSlop={4}
+        accessibilityRole={interactive || canOpenPeople ? "button" : "text"}
+        accessibilityLabel={label}
+        accessibilityHint={hint}
+        accessibilityActions={
+          canOpenPeople && peopleLabel
+            ? [{ name: "people", label: peopleLabel }]
+            : undefined
+        }
+        onAccessibilityAction={
+          canOpenPeople
+            ? (event) => {
+                if (event.nativeEvent.actionName === "people") {
+                  onLongPress?.();
+                }
+              }
+            : undefined
+        }
+        style={({ pressed }) => [
+          styles.reaction,
+          mine ? styles.reactionMine : null,
+          pressed && (interactive || canOpenPeople) ? { opacity: 0.7 } : null,
+        ]}
+      >
+        <Text allowFontScaling={false} style={styles.reactionEmoji}>
+          {glyph}
+        </Text>
+        <AppText variant="micro" color={bubbleTokens.chipText}>
+          {count}
+        </AppText>
+      </Pressable>
+    </Animated.View>
+  );
+}
+
 export const MessageRow = memo(function MessageRow({
   message,
+  captionMessage = null,
   chatTitle,
   showMeta,
   showTime,
@@ -636,6 +943,9 @@ export const MessageRow = memo(function MessageRow({
   mentionNames,
   participantNames,
   participantPhones,
+  selfIds,
+  readerNames,
+  readerPhones,
   replyMessage,
   capabilities,
   source,
@@ -647,10 +957,15 @@ export const MessageRow = memo(function MessageRow({
   quoteHighlighted = false,
   animateEntrance = false,
   showSeenBy = false,
+  accountBacked = false,
+  captionRetryable = false,
+  retrying = false,
+  captionRetrying = false,
   onReply,
   onQuotePress,
   onActions,
   onOpenSeenBy,
+  onOpenReactions,
   onSenderPress,
   onRetry,
   onViewed,
@@ -667,7 +982,18 @@ export const MessageRow = memo(function MessageRow({
   const emojiOnlyEnabled = useEmojiOnlyBackground();
   const { state: genZState, loaded: genZLoaded } = useGenZState();
   const wallpaper = useChatWallpaper(message.chat_id);
+  const [instagramLink, setInstagramLink] = useState<string | null>(null);
   const outgoing = message.direction === "outgoing";
+  /** Linked caption half of a split media+caption send, when present. */
+  const caption = captionMessage ?? null;
+  const captionId = caption?.id ?? null;
+  const captionFailed = caption?.status === "failed";
+  const captionPending = caption?.status === "pending";
+  const captionCanRetry =
+    caption !== null &&
+    (captionRetryable || captionRetryTarget(caption, message) !== null);
+  const captionErrorDetail = caption ? sendErrorDetail(caption) : null;
+  const failedDetail = sendErrorDetail(message);
   const hidden = message.deleted && !message.text && !message.media;
   const canReply = supports(capabilities, "replies") && Boolean(onReply);
   const canQuickReact =
@@ -682,14 +1008,36 @@ export const MessageRow = memo(function MessageRow({
   );
   const doubleTapRef = useRef(createDoubleTapDetector());
   const bubbleRef = useRef<ReactionBurstViewHandle>(null);
+  const pendingLikeRef = useRef<PendingLikeFlight | null>(null);
+  const cancelPendingLikeFlight = useCallback(() => {
+    const pending = pendingLikeRef.current;
+    if (pending?.timer) clearTimeout(pending.timer);
+    pendingLikeRef.current = null;
+  }, []);
   /** The reply side mirrors with the layout; nothing below hard-codes "right". */
   const direction: TextDirection = I18nManager.isRTL ? "rtl" : "ltr";
   const side = replySide(direction);
+  /** Stable across the optimistic `local:*` → saved UUID reconcile. */
+  const measureKey = messageKey(message);
+  /** The bottom corner nearest the chip: outgoing right, incoming left. */
+  const burstSide: ReactionSide = outgoing ? "out" : "in";
+  useLayoutEffect(() => {
+    // A recycled cell must not inherit an armed first tap from its old message.
+    doubleTapRef.current.reset();
+    cancelPendingLikeFlight();
+  }, [cancelPendingLikeFlight, measureKey]);
+  useEffect(() => cancelPendingLikeFlight, [cancelPendingLikeFlight]);
   /** Physical px the row is drawn to the side of rest; always 0 off the reply side. */
   const replyOffset = useSharedValue(0);
   /** One buzz per gesture: crossing the threshold back and forth must not hum twice. */
   const armedBuzzed = useSharedValue(false);
   const clearDoubleTap = useCallback(() => doubleTapRef.current.reset(), []);
+  /**
+   * Swipe-reply always targets the media row (the primary message, which
+   * carries reply/thread metadata). Replying to the caption text itself is
+   * available from the caption's long-press action sheet, which targets the
+   * linked caption row.
+   */
   const fireReply = useCallback(() => onReply(message), [onReply, message]);
   /**
    * Where the time row goes. `stacked` keeps a line of its own under the text,
@@ -698,30 +1046,31 @@ export const MessageRow = memo(function MessageRow({
    *
    * The numbers come from `onTextLayout`/`onLayout`, which run after the first
    * layout, so a bubble starts stacked and settles once. They are kept for one
-   * message id because a virtualised list hands the same component a different
-   * message when it recycles a cell.
+   * stable message key (`client_id ?? id`) because a virtualised list hands
+   * the same component a different message when it recycles a cell, and the
+   * optimistic row's local id swaps to the server UUID on send.
    */
   const [measured, setMeasured] = useState<BubbleMeasure>(() => ({
-    messageId: message.id,
-    ...(measureCache.get(message.id) ?? EMPTY_MEASURE),
+    messageId: measureKey,
+    ...(measureCache.get(measureKey) ?? EMPTY_MEASURE),
   }));
   // A recycled cell may already have measured this message on an earlier pass.
-  const cached = measured.messageId === message.id ? null : measureCache.get(message.id);
+  const cached = measured.messageId === measureKey ? null : measureCache.get(measureKey);
   const measure =
-    measured.messageId === message.id ? measured : (cached ?? EMPTY_MEASURE);
+    measured.messageId === measureKey ? measured : (cached ?? EMPTY_MEASURE);
 
   // Write through only once the row has real geometry: the first render's
   // empty measure must not overwrite a good cached entry.
   useEffect(() => {
-    if (measured.messageId !== message.id || measured.textBoxWidth <= 0) return;
-    measureCache.set(message.id, {
+    if (measured.messageId !== measureKey || measured.textBoxWidth <= 0) return;
+    measureCache.set(measureKey, {
       lastLine: measured.lastLine,
       textBoxWidth: measured.textBoxWidth,
       metaWidth: measured.metaWidth,
       timeJoinsLine: measured.timeJoinsLine,
       timeRowWrapped: measured.timeRowWrapped,
     } satisfies CachedBubbleMeasure);
-  }, [measured, message.id]);
+  }, [measured, measureKey]);
 
   const measureText = useCallback(
     (event: TextLayoutEvent) => {
@@ -730,9 +1079,9 @@ export const MessageRow = memo(function MessageRow({
       if (!last) return;
       setMeasured((previous) => {
         // A recycled cell keeps the old message's numbers; start clean.
-        const recycled = previous.messageId !== message.id;
+        const recycled = previous.messageId !== measureKey;
         const base = recycled
-          ? (measureCache.get(message.id) ?? EMPTY_MEASURE)
+          ? (measureCache.get(measureKey) ?? EMPTY_MEASURE)
           : previous;
         const sameLine =
           base.lastLine !== null &&
@@ -758,7 +1107,7 @@ export const MessageRow = memo(function MessageRow({
         }
         const rejected = decision.timeRowWrapped && !decision.timeJoinsLine;
         return {
-          messageId: message.id,
+          messageId: measureKey,
           lastLine: rejected
             ? null
             : sameLine
@@ -770,51 +1119,58 @@ export const MessageRow = memo(function MessageRow({
         };
       });
     },
-    [message.id],
+    [measureKey],
   );
 
   const measureTextBox = useCallback(
     (event: LayoutChangeEvent) => {
       const width = event.nativeEvent.layout.width;
       setMeasured((previous) => {
-        const recycled = previous.messageId !== message.id;
+        const recycled = previous.messageId !== measureKey;
         const base = recycled
-          ? (measureCache.get(message.id) ?? EMPTY_MEASURE)
+          ? (measureCache.get(measureKey) ?? EMPTY_MEASURE)
           : previous;
         if (!recycled && base.textBoxWidth === width) return previous;
         // A cached measurement from another width (rotation, split screen) is
-        // not valid here: drop the line and the latch, keep the message id.
+        // not valid here: drop the line and the latch, keep the message key.
         const resized = base.textBoxWidth > 0 && base.textBoxWidth !== width;
         return {
           ...(resized ? EMPTY_MEASURE : base),
-          messageId: message.id,
+          messageId: measureKey,
           textBoxWidth: width,
         };
       });
     },
-    [message.id],
+    [measureKey],
   );
 
   const measureMeta = useCallback(
     (event: LayoutChangeEvent) => {
       const width = event.nativeEvent.layout.width;
       setMeasured((previous) => {
-        const recycled = previous.messageId !== message.id;
+        const recycled = previous.messageId !== measureKey;
         const base = recycled
-          ? (measureCache.get(message.id) ?? EMPTY_MEASURE)
+          ? (measureCache.get(measureKey) ?? EMPTY_MEASURE)
           : previous;
         if (!recycled && Math.abs(base.metaWidth - width) < 0.5) return previous;
-        return { ...base, messageId: message.id, metaWidth: width };
+        return { ...base, messageId: measureKey, metaWidth: width };
       });
     },
-    [message.id],
+    [measureKey],
   );
 
   const showPoll = Boolean(message.poll) && !message.deleted;
-  // First URL of an eligible text message, unless this chat stays quiet.
-  const linkPreviewUrl = previewUrlForMessage(message, {
+  // Shared Instagram metadata on the media row stays eligible; a linked
+  // caption row is preferred so its own links work too. Privacy-gated messages
+  // (deleted/view-once/ephemeral/poll) never get a preview from either source.
+  const mediaLinkPreviewUrl = previewUrlForMessage(message, {
     disabled: linkPreviewsDisabled,
   });
+  const captionLinkPreviewUrl = caption
+    ? previewUrlForMessage(caption, { disabled: linkPreviewsDisabled })
+    : null;
+  const linkPreviewUrl = captionLinkPreviewUrl ?? mediaLinkPreviewUrl;
+  const linkPreviewIsCaption = captionLinkPreviewUrl !== null;
   /**
    * A poll is a card, not a line of text: WhatsApp gives it the whole bubble
    * column. Same width as a media/text bubble gets from the mode's max-width
@@ -940,18 +1296,272 @@ export const MessageRow = memo(function MessageRow({
   const emojiAwaitingGenZ = bundledMeme !== null && !genZLoaded;
   // History imports deliberately skip media downloads, and a live download can
   // fail. Say so instead of leaving an empty bubble that reads as a grey bar.
-  const missingMedia =
-    !message.media &&
-    !message.deleted &&
-    message.status !== "pending" &&
-    ["image", "sticker", "video", "audio", "voice", "document"].includes(
-      message.kind,
-    );
+  // A view-once stub can also arrive with no media at all, regardless of kind.
+  const missingMedia = messageMissingMedia(message);
+  // The bridge stores a synthetic "View-once photo" line on an unavailable
+  // stub; the placeholder card below already says what it was, so do not draw
+  // that line again as a duplicate caption.
+  const unavailableViewOnce = missingMedia && Boolean(message.view_once);
   // The bridge stores why the file is missing; show that instead of a generic
   // "not archived" for every case.
   const unavailableMedia = missingMedia
-    ? mediaUnavailableText(message.kind, message.raw_metadata)
+    ? mediaUnavailableText(message.kind, message.raw_metadata, {
+        viewOnce: message.view_once,
+      })
     : null;
+
+  // Reaction chips hang over the bubble's bottom edge. A text bubble reserves a
+  // band for them so the last line and the time keep their distance; media and
+  // stickers without a time row let the chip sit on their own art instead.
+  const timeInside =
+    showTime ||
+    variant["meta.everyBubble"] ||
+    message.status === "failed" ||
+    captionFailed ||
+    retrying ||
+    captionRetrying;
+  const reserveChipBand =
+    message.reactions.length > 0 && (!hasMedia || timeInside);
+  /** The bubble's bottom padding before any reaction band is reserved. */
+  const baseBubblePaddingBottom = bareEmoji || bareSticker
+    ? 0
+    : hasMedia
+      ? 4
+      : frame.paddingBottom;
+  const reactionPadTarget = Math.max(
+    baseBubblePaddingBottom,
+    REACTION_BUBBLE_PADDING,
+  );
+
+  /**
+   * The reaction band animates only for newly added/removed emojis. The first
+   * render of a message (mount, scroll-in, recycle) has no previous keys, so
+   * existing chips never replay their pop.
+   */
+  const reactionGroups = useMemo(
+    () =>
+      message.reactions.length > 0
+        ? groupReactions(message.reactions, userId)
+        : [],
+    [message.reactions, userId],
+  );
+  const reactionChipKeys = useMemo(
+    () => reactionGroups.map((group) => reactionEmojiKey(group.emoji)),
+    [reactionGroups],
+  );
+  const committedReactionKeys = useRef<{
+    owner: string;
+    keys: readonly string[];
+  } | null>(null);
+  const previousReactionEntry = committedReactionKeys.current;
+  const addedReactionKeys =
+    previousReactionEntry !== null && previousReactionEntry.owner === measureKey
+      ? newReactionKeys(previousReactionEntry.keys, reactionChipKeys)
+      : NO_NEW_REACTION_KEYS;
+  useLayoutEffect(() => {
+    committedReactionKeys.current = {
+      owner: measureKey,
+      keys: reactionChipKeys,
+    };
+  }, [measureKey, reactionChipKeys]);
+
+  // Chips hang over the bubble's bottom edge. The band and the bubble padding
+  // are fixed layout values (no UI-thread height/padding timing): adding the
+  // first reaction is one FlashList reflow, with no double motion or overlap.
+  const bubblePadBottom = reserveChipBand
+    ? reactionPadTarget
+    : baseBubblePaddingBottom;
+
+  // Pulse the bubble when the user's own heart goes absent → present. The
+  // committed snapshot is keyed by measureKey, so mount/recycle/echo never
+  // replays it; reduced motion skips it entirely.
+  const bubblePulseScale = useSharedValue(1);
+  const committedHeart = useRef<{ owner: string; hearted: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const previous = committedHeart.current;
+    const pulse =
+      !reduced && shouldPulseOwnHeart(previous, measureKey, hearted);
+    committedHeart.current = { owner: measureKey, hearted };
+    if (previous && previous.owner !== measureKey) {
+      cancelAnimation(bubblePulseScale);
+      bubblePulseScale.value = 1;
+    }
+    if (!pulse) return;
+    cancelAnimation(bubblePulseScale);
+    bubblePulseScale.value = withSequence(
+      withTiming(BUBBLE_PULSE_SCALE, {
+        duration: BUBBLE_PULSE_OUT_MS,
+        easing: Easing.out(Easing.cubic),
+      }),
+      withSpring(1, BUBBLE_PULSE_SPRING),
+    );
+  }, [bubblePulseScale, hearted, measureKey, reduced]);
+  const bubblePulseStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: bubblePulseScale.value }],
+  }));
+
+  const messageIdRef = useRef(message.id);
+  messageIdRef.current = message.id;
+  /** Stable across the optimistic local:* → saved UUID reconcile. */
+  const flightKeyRef = useRef(measureKey);
+  flightKeyRef.current = measureKey;
+  const reducedRef = useRef(reduced);
+  reducedRef.current = reduced;
+
+  /** Fly from `from` (or the bubble centre) to `to`, pulsing the chip on arrival. */
+  const firePendingLike = useCallback((pending: PendingLikeFlight, to: FlyingLikePoint) => {
+    if (reducedRef.current) return;
+    if (flightKeyRef.current !== pending.messageId) return;
+    if (!isValidFlyingLikePoint(to)) return;
+    const launch = (from: FlyingLikePoint | null) => {
+      if (reducedRef.current) return;
+      if (flightKeyRef.current !== pending.messageId) return;
+      if (!from || flyingLikeDistance(from, to) < FLYING_LIKE_MIN_DISTANCE) {
+        pulseReactionChip(pending.messageId, pending.emojiKey);
+        return;
+      }
+      const reached = fireFlyingLike({
+        from,
+        to,
+        emoji: pending.emoji,
+        onArrive: () => pulseReactionChip(pending.messageId, pending.emojiKey),
+      });
+      if (!reached) pulseReactionChip(pending.messageId, pending.emojiKey);
+    };
+    if (pending.from) {
+      launch(pending.from);
+      return;
+    }
+    measureViewInWindow(bubbleRef.current, (rect) => {
+      launch(rect ? centerOfFlyingLikeRect(rect) : null);
+    });
+  }, []);
+
+  /** Arm a chip-targeted flight on an accepted own-reaction add. */
+  const scheduleLikeFlight = useCallback(
+    (emoji: string, from: FlyingLikePoint | null) => {
+      if (reducedRef.current) return;
+      const messageId = flightKeyRef.current;
+      if (!messageId) return;
+      cancelPendingLikeFlight();
+      const pending: PendingLikeFlight = {
+        messageId,
+        emojiKey: reactionEmojiKey(emoji),
+        emoji,
+        from: from && isValidFlyingLikePoint(from) ? from : null,
+        timer: null,
+      };
+      pending.timer = setTimeout(() => {
+        if (pendingLikeRef.current !== pending) return;
+        pendingLikeRef.current = null;
+        // The chip never reported a rect: land on the bubble's bottom corner.
+        measureViewInWindow(bubbleRef.current, (rect) => {
+          if (flightKeyRef.current !== pending.messageId) return;
+          if (!rect) {
+            pulseReactionChip(pending.messageId, pending.emojiKey);
+            return;
+          }
+          firePendingLike(pending, anchorFromRect(rect, burstSide));
+        });
+      }, CHIP_FLIGHT_FALLBACK_MS);
+      pendingLikeRef.current = pending;
+    },
+    [burstSide, cancelPendingLikeFlight, firePendingLike],
+  );
+
+  useEffect(
+    () =>
+      subscribeReactionChipRects((messageId, emojiKey, rect) => {
+        const pending = pendingLikeRef.current;
+        if (!pending) return;
+        if (
+          pending.messageId !== messageId ||
+          pending.emojiKey !== emojiKey ||
+          flightKeyRef.current !== messageId
+        ) {
+          return;
+        }
+        if (pending.timer) clearTimeout(pending.timer);
+        pendingLikeRef.current = null;
+        firePendingLike(pending, centerOfFlyingLikeRect(rect));
+      }),
+    [firePendingLike],
+  );
+
+  const rememberBubbleRect = useCallback(() => {
+    const view = bubbleRef.current;
+    const id = message.id;
+    if (!view || !id) return;
+    view.measureInWindow((x, y, width, height) => {
+      if (messageIdRef.current !== id) return;
+      if (width <= 0 || height <= 0) return;
+      rememberReactionBubbleRect(id, { x, y, width, height });
+    });
+  }, [message.id]);
+  useEffect(() => {
+    const id = message.id;
+    if (!id) return;
+    return () => {
+      forgetReactionBubbleRect(id);
+    };
+  }, [message.id]);
+  useEffect(() => {
+    if (!captionId) return;
+    return () => {
+      forgetReactionBubbleRect(captionId);
+    };
+  }, [captionId]);
+  const openActions = useCallback(() => {
+    rememberBubbleRect();
+    onActions(message);
+  }, [message, onActions, rememberBubbleRect]);
+  const openCaptionActions = useCallback(() => {
+    if (!caption) return;
+    const id = caption.id;
+    const view = bubbleRef.current;
+    if (view && id) {
+      view.measureInWindow((x, y, width, height) => {
+        if (width <= 0 || height <= 0) return;
+        rememberReactionBubbleRect(id, { x, y, width, height });
+      });
+    }
+    onActions(caption);
+  }, [caption, onActions]);
+
+  /**
+   * Run the toggle once and fire haptic/flight only when it was accepted. A
+   * synchronous `false` (offline, unsupported, signed out) means the parent
+   * never applied the optimistic reaction, so nothing celebrates. A Promise is
+   * the accepted optimistic path; a later network rollback restores the chip.
+   */
+  const applyReaction = useCallback(
+    (emoji: string, celebrate: boolean, from?: FlyingLikePoint | null): boolean => {
+      if (!onToggleReaction) return false;
+      let outcome: boolean | Promise<boolean> | void;
+      try {
+        outcome = onToggleReaction(message, emoji);
+      } catch {
+        return false;
+      }
+      if (outcome === false) return false;
+      if (
+        outcome &&
+        typeof outcome === "object" &&
+        typeof (outcome as Promise<boolean>).catch === "function"
+      ) {
+        void (outcome as Promise<boolean>).catch(() => {});
+      }
+      tapLight();
+      if (celebrate) {
+        scheduleLikeFlight(emoji, from ?? null);
+      } else {
+        cancelPendingLikeFlight();
+      }
+      return true;
+    },
+    [cancelPendingLikeFlight, message, onToggleReaction, scheduleLikeFlight],
+  );
+
   // Must run unconditionally: a system/placeholder row below returns early, and
   // FlashList recycles the same MessageRow instance into a normal bubble.
   const rowStyle = useAnimatedStyle(() => ({
@@ -967,7 +1577,7 @@ export const MessageRow = memo(function MessageRow({
       <CallNotice
         text={`${head} · ${formatTime(message.timestamp)}`}
         video={info.isVideo}
-        unanswered={info.status !== "answered"}
+        unanswered={isCallUnanswered(info)}
       />
     );
   }
@@ -1043,13 +1653,24 @@ export const MessageRow = memo(function MessageRow({
     bubbleTokens.senderNameColor,
   );
 
-  // Only our own group bubbles that were actually read get a reader line: a
-  // 1:1 keeps the ticks, an incoming bubble has nobody we could list, and a
-  // delivered-only bubble must never turn a delivery ack into "Seen by". With
-  // no readers the whole line disappears rather than claiming "Seen by 0".
+  // Our own group bubbles show a reader line whenever the readers are real:
+  // a full `read` or a partial delivered/sent group read. A 1:1 keeps the
+  // ticks, an incoming bubble has nobody we could list, and failed/pending
+  // sends never claim readers. With no visible readers the whole line
+  // disappears rather than claiming "Seen by 0".
+  const readerLookup: ReaderLookup = {
+    names: readerNames ?? participantNames,
+    phones: readerPhones ?? participantPhones,
+  };
+  const selfReaderIds = message.sender_id
+    ? [...(selfIds ?? []), message.sender_id]
+    : selfIds;
   const seenBy =
-    outgoing && !direct && message.status === "read"
-      ? seenBySummary(message.reads)
+    outgoing && !direct && canShowSeenBy(message.status)
+      ? seenBySummary(message.reads, {
+          ...readerLookup,
+          selfIds: selfReaderIds,
+        })
       : null;
   // The line itself belongs only to the latest own message with receipts;
   // every bubble keeps its ticks, and the ticks still open the reader list.
@@ -1063,11 +1684,14 @@ export const MessageRow = memo(function MessageRow({
     senderName,
     formatTime(message.timestamp),
     message.text ??
-      (message.media || message.poll
+      caption?.text ??
+      (message.media || message.poll || message.view_once
         ? messageSnippet(message)
         : t("message.messageDeleted")),
-    message.edited_at ? t("message.edited") : "",
+    message.edited_at || caption?.edited_at ? t("message.edited") : "",
+    isMessagePinned(message) ? t("chat.pinnedIndicator") : "",
     deliveryLabel(message.status),
+    captionFailed ? t("message.notSent") : "",
     seenByLine ?? "",
   ]
     .filter(Boolean)
@@ -1076,14 +1700,6 @@ export const MessageRow = memo(function MessageRow({
   // The last bubble of a group carries the tail corner; the others stay round
   // so a stack reads as one block.
   const tail = showTime;
-  // WhatsApp stamps every bubble; the default mode keeps one stamp per run.
-  const timeInside =
-    showTime || variant["meta.everyBubble"] || message.status === "failed";
-  // Reaction chips hang over the bubble's bottom edge. A text bubble reserves a
-  // band for them so the last line and the time keep their distance; media and
-  // stickers without a time row let the chip sit on their own art instead.
-  const reserveChipBand =
-    message.reactions.length > 0 && (!hasMedia || timeInside);
 
   const threadLink =
     supports(capabilities, "threads") && Boolean(message.thread_id);
@@ -1129,6 +1745,7 @@ export const MessageRow = memo(function MessageRow({
     ? colors.mutedStrong
     : bubbleMetaInk(bubbleTokens, outgoing);
   const readTick = tickInk(variant, colors.accent);
+  const pinnedActive = isMessagePinned(message);
   // A latched single line reserves the meta box before it joins the line, so
   // the text is not laid out twice.
   const reservedMeta =
@@ -1141,7 +1758,7 @@ export const MessageRow = memo(function MessageRow({
       importantForAccessibility="no-hide-descendants"
     >
       <StatusTick
-        messageId={message.id}
+        messageId={measureKey}
         status={message.status}
         metaInk={metaInk}
         readInk={readTick}
@@ -1182,7 +1799,8 @@ export const MessageRow = memo(function MessageRow({
       ]}
       onLayout={measureMeta}
     >
-      {message.edited_at ? (
+      {pinnedActive ? <Icon name="pin" size={11} color={metaInk} /> : null}
+      {message.edited_at || caption?.edited_at ? (
         <AppText variant="micro" color={metaInk}>
           {t("message.edited")}
         </AppText>
@@ -1192,13 +1810,20 @@ export const MessageRow = memo(function MessageRow({
           {t("message.archived")}
         </AppText>
       ) : null}
-      {message.status === "failed" ? (
+      {retrying ? (
+        <>
+          <Icon name="clock" size={11} color={metaInk} />
+          <TextButton disabled onPress={() => {}} color={metaInk}>
+            {t("message.retrying")}
+          </TextButton>
+        </>
+      ) : message.status === "failed" ? (
         <>
           <View style={styles.failedDot} />
           <AppText variant="micro" color={colors.danger}>
             {t("message.notSent")}
           </AppText>
-          {message.id.startsWith("local:") ? (
+          {canRetryMessage(message) || captionRetryable ? (
             <TextButton onPress={() => onRetry(message)} color={colors.danger}>
               {t("common.tryAgain")}
             </TextButton>
@@ -1219,7 +1844,7 @@ export const MessageRow = memo(function MessageRow({
     <Pressable
       onLongPress={() => {
         tapMedium();
-        onActions(message);
+        openActions();
       }}
       delayLongPress={350}
       accessibilityRole="text"
@@ -1262,10 +1887,10 @@ export const MessageRow = memo(function MessageRow({
       onAccessibilityAction={(event) => {
         if (event.nativeEvent.actionName === "activate" && canReply) onReply(message);
         if (event.nativeEvent.actionName === "react" && canQuickReact) {
-          tapLight();
-          onToggleReaction?.(message, QUICK_REACTION_EMOJI);
+          const adding = !hearted;
+          applyReaction(QUICK_REACTION_EMOJI, adding, null);
         }
-        if (event.nativeEvent.actionName === "actions") onActions(message);
+        if (event.nativeEvent.actionName === "actions") openActions();
       }}
       style={({ pressed }) => [
         styles.row,
@@ -1317,11 +1942,13 @@ export const MessageRow = memo(function MessageRow({
           // starts on the bubble cancels the press and never arms the heart.
           onPress={
             canQuickReact && !hearted
-              ? () => {
+              ? (event) => {
                   if (!doubleTapRef.current.register(Date.now())) return;
-                  tapLight();
-                  fireReactionBurstFromView(bubbleRef.current, QUICK_REACTION_EMOJI);
-                  onToggleReaction?.(message, QUICK_REACTION_EMOJI);
+                  applyReaction(
+                    QUICK_REACTION_EMOJI,
+                    true,
+                    pointFromPressEvent(event),
+                  );
                 }
               : undefined
           }
@@ -1329,12 +1956,13 @@ export const MessageRow = memo(function MessageRow({
             // A long press must not leave a stale first tap armed.
             doubleTapRef.current.reset();
             tapMedium();
-            onActions(message);
+            openActions();
           }}
           delayLongPress={350}
         >
-          <View
+          <Animated.View
             ref={bubbleRef}
+            collapsable={false}
             style={[
               styles.bubble,
               outgoing ? styles.bubbleOut : styles.bubbleIn,
@@ -1346,12 +1974,14 @@ export const MessageRow = memo(function MessageRow({
               hasMedia ? styles.bubbleMedia : null,
               bareSticker ? styles.bubbleSticker : null,
               bareEmoji ? styles.bubbleEmojiBare : null,
-              // Chips hang over the bottom edge, so the time needs breathing
-              // room above them to never share that band.
-              reserveChipBand ? styles.bubbleWithReactions : null,
               // A poll takes the full bubble column instead of hugging its
               // content: options, counts and the vote bar all get the width.
               showPoll ? { width: pollBubbleWidth } : null,
+              // Chips hang over the bottom edge, so the time needs breathing
+              // room above them. Plain padding (not UI-thread timing) makes the
+              // first like a single FlashList reflow.
+              { paddingBottom: bubblePadBottom },
+              bubblePulseStyle,
             ]}
           >
           {message.reply_to ? (
@@ -1364,7 +1994,7 @@ export const MessageRow = memo(function MessageRow({
               }}
               onLongPress={() => {
                 tapMedium();
-                onActions(message);
+                openActions();
               }}
               delayLongPress={350}
               style={({ pressed }) => [
@@ -1406,6 +2036,10 @@ export const MessageRow = memo(function MessageRow({
               senderLabel={senderName}
               onViewed={onViewed}
               gutter={!direct && !outgoing ? GROUP_GUTTER : 0}
+              onLongPress={() => {
+                tapMedium();
+                openActions();
+              }}
             />
           ) : null}
 
@@ -1439,6 +2073,118 @@ export const MessageRow = memo(function MessageRow({
             </View>
           ) : null}
 
+          {caption ? (
+            <View style={styles.groupCaption}>
+              <Pressable
+                accessible={false}
+                onLongPress={() => {
+                  doubleTapRef.current.reset();
+                  tapMedium();
+                  openCaptionActions();
+                }}
+                delayLongPress={350}
+              >
+                <AppText
+                  variant="reading"
+                  color={ink}
+                  style={styles.captionText}
+                >
+                  {linkify(caption.text ?? "", mentionNames).map((part, index) =>
+                    part.type === "link" ? (
+                      <AppText
+                        key={`caption-link-${part.value}-${index}`}
+                        variant="reading"
+                        color={linkInk}
+                        style={styles.link}
+                        onPress={() => {
+                          if (part.href && isInstagramReelUrl(part.href)) {
+                            setInstagramLink(part.href);
+                            return;
+                          }
+                          if (part.href) void Linking.openURL(part.href);
+                        }}
+                        accessibilityRole="link"
+                      >
+                        {part.value}
+                      </AppText>
+                    ) : part.type === "mention" ? (
+                      <AppText
+                        key={`caption-mention-${part.value}-${index}`}
+                        variant="reading"
+                        color={linkInk}
+                        style={styles.mention}
+                      >
+                        {part.value}
+                      </AppText>
+                    ) : (
+                      <AppText
+                        key={`caption-text-${index}`}
+                        variant="reading"
+                        color={ink}
+                        style={styles.captionText}
+                      >
+                        {part.value}
+                      </AppText>
+                    ),
+                  )}
+                </AppText>
+              </Pressable>
+              {captionRetrying ? (
+                <View style={styles.captionState}>
+                  <Icon name="clock" size={11} color={metaInk} />
+                  <AppText variant="micro" color={metaInk}>
+                    {t("message.retrying")}
+                  </AppText>
+                </View>
+              ) : captionPending ? (
+                <View style={styles.captionState}>
+                  <Icon name="clock" size={11} color={metaInk} />
+                  <AppText variant="micro" color={metaInk}>
+                    {t("format.sending")}
+                  </AppText>
+                </View>
+              ) : null}
+              {captionFailed && !captionRetrying ? (
+                <View style={styles.captionFailedRow}>
+                  <View style={styles.failedDot} />
+                  <AppText variant="micro" color={colors.danger}>
+                    {t("message.notSent")}
+                  </AppText>
+                  {captionCanRetry ? (
+                    <TextButton
+                      disabled={captionRetrying}
+                      onPress={() => onRetry(caption)}
+                      color={colors.danger}
+                    >
+                      {t("common.tryAgain")}
+                    </TextButton>
+                  ) : null}
+                </View>
+              ) : null}
+              {captionFailed && !captionRetrying && captionErrorDetail ? (
+                <AppText
+                  variant="micro"
+                  color={colors.danger}
+                  style={styles.failedDetail}
+                >
+                  {captionErrorDetail}
+                </AppText>
+              ) : null}
+              {captionFailed &&
+              !captionRetrying &&
+              !captionCanRetry &&
+              caption?.direction === "outgoing" ? (
+                <AppText
+                  variant="micro"
+                  color={metaInk}
+                  style={styles.failedDetail}
+                >
+                  {t("message.retryUnavailable")}
+                </AppText>
+              ) : null}
+            </View>
+          ) : null}
+
           {hidden ? (
             <View style={styles.deleted}>
               <AppText variant="body" color={colors.muted}>
@@ -1464,7 +2210,7 @@ export const MessageRow = memo(function MessageRow({
             <AppText variant="reading" color={colors.muted} style={styles.text}>
               {t("message.sendingAttachment")}
             </AppText>
-          ) : message.text && !showPoll && emojiAwaitingGenZ ? (
+          ) : unavailableViewOnce ? null : message.text && !showPoll && emojiAwaitingGenZ ? (
             // Gen Z preference read is in flight: reserve the single-emoji box
             // without painting a plain jumbo glyph that would swap to a meme.
             <View
@@ -1519,6 +2265,10 @@ export const MessageRow = memo(function MessageRow({
                       color={linkInk}
                       style={styles.link}
                       onPress={() => {
+                        if (part.href && isInstagramReelUrl(part.href)) {
+                          setInstagramLink(part.href);
+                          return;
+                        }
                         if (part.href) void Linking.openURL(part.href);
                       }}
                       accessibilityRole="link"
@@ -1553,11 +2303,14 @@ export const MessageRow = memo(function MessageRow({
           {linkPreviewUrl ? (
             <LinkPreviewCard
               url={linkPreviewUrl}
-              messageId={message.id}
+              messageId={
+                linkPreviewIsCaption && caption ? caption.id : message.id
+              }
               maxWidth={previewCardMaxWidth}
               onLongPress={() => {
                 tapMedium();
-                onActions(message);
+                if (linkPreviewIsCaption) openCaptionActions();
+                else openActions();
               }}
             />
           ) : null}
@@ -1568,6 +2321,7 @@ export const MessageRow = memo(function MessageRow({
               userId={userId}
               capabilities={capabilities}
               source={source}
+              accountBacked={accountBacked}
               isMine={outgoing}
               chatId={message.chat_id}
               busy={pollBusy}
@@ -1604,60 +2358,96 @@ export const MessageRow = memo(function MessageRow({
           ) : null}
 
           {timePlacement === "stacked" ? meta : null}
+          {message.status === "failed" && failedDetail ? (
+            <AppText
+              variant="micro"
+              color={colors.danger}
+              style={styles.failedDetail}
+            >
+              {failedDetail}
+            </AppText>
+          ) : null}
+          {message.status === "failed" &&
+          !canRetryMessage(message) &&
+          !captionRetryable &&
+          message.direction === "outgoing" ? (
+            <AppText
+              variant="micro"
+              color={metaInk}
+              style={styles.failedDetail}
+            >
+              {t("message.retryUnavailable")}
+            </AppText>
+          ) : null}
           <QuoteFlash active={quoteHighlighted} />
-        </View>
+        </Animated.View>
         </Pressable>
 
-        {message.reactions.length > 0 ? (
-          <View style={styles.reactions}>
-            {groupReactions(message.reactions, userId).map((group) => {
-              const interactive =
-                supports(capabilities, "reactions") && Boolean(onToggleReaction);
-              const reactionLabel =
-                group.names.length > 0
-                  ? t("message.reactionLabelFrom", {
-                      emoji: group.emoji,
-                      count: group.count,
-                      names: group.names.join(", "),
-                    })
-                  : t("message.reactionLabel", {
-                      emoji: group.emoji,
-                      count: group.count,
-                    });
-              return (
-                <Animated.View
-                  key={group.emoji}
-                  entering={reduced ? undefined : REACTION_POP}
-                >
-                  <Pressable
-                    disabled={!interactive}
-                    onPress={() => {
-                      tapLight();
-                      onToggleReaction?.(message, group.emoji);
-                    }}
-                    accessibilityRole={interactive ? "button" : "text"}
-                    accessibilityLabel={reactionLabel}
-                    accessibilityHint={
+        <View
+          style={[
+            styles.reactionBand,
+            reactionGroups.length > 0 ? styles.reactionBandOverlap : null,
+          ]}
+        >
+          {/* Keyed by row identity so recycling a cell into another message
+              skips the old chips' ZoomOut exits instead of ghosting them over
+              the new message's chips. Same-message removals still animate. */}
+          <LayoutAnimationConfig key={measureKey} skipExiting>
+            <View style={styles.reactions}>
+              {reactionGroups.map((group) => {
+                const chipKey = reactionEmojiKey(group.emoji);
+                const interactive =
+                  supports(capabilities, "reactions") &&
+                  Boolean(onToggleReaction);
+                const canOpenPeople = Boolean(onOpenReactions);
+                const reactionLabel =
+                  group.names.length > 0
+                    ? t("message.reactionLabelFrom", {
+                        emoji: group.emoji,
+                        count: group.count,
+                        names: group.names.join(", "),
+                      })
+                    : t("message.reactionLabel", {
+                        emoji: group.emoji,
+                        count: group.count,
+                      });
+                return (
+                  <ReactionChip
+                    key={chipKey}
+                    glyph={group.emoji}
+                    count={group.count}
+                    mine={group.mine}
+                    interactive={interactive}
+                    label={reactionLabel}
+                    hint={
                       interactive
-                        ? t("message.addsOrRemovesReaction")
+                        ? canOpenPeople
+                          ? t("reaction.chipHint")
+                          : t("message.addsOrRemovesReaction")
+                        : canOpenPeople
+                          ? t("reaction.longPressHint")
+                          : undefined
+                    }
+                    pop={!reduced && addedReactionKeys.has(chipKey)}
+                    reduced={reduced}
+                    messageId={measureKey}
+                    emojiKey={chipKey}
+                    onPress={(event) => {
+                      const anchor = pointFromPressEvent(event);
+                      applyReaction(group.emoji, !group.mine, anchor);
+                    }}
+                    onLongPress={
+                      onOpenReactions
+                        ? () => onOpenReactions(message, chipKey)
                         : undefined
                     }
-                    style={({ pressed }) => [
-                      styles.reaction,
-                      group.mine ? styles.reactionMine : null,
-                      pressed && interactive ? { opacity: 0.7 } : null,
-                    ]}
-                  >
-                    <AppText style={styles.reactionEmoji}>{group.emoji}</AppText>
-                    <AppText variant="micro" color={bubbleTokens.chipText}>
-                      {group.count}
-                    </AppText>
-                  </Pressable>
-                </Animated.View>
-              );
-            })}
-          </View>
-        ) : null}
+                    peopleLabel={t("reaction.showPeople")}
+                  />
+                );
+              })}
+            </View>
+          </LayoutAnimationConfig>
+        </View>
 
         {seenByLine ? (
           <Pressable
@@ -1771,6 +2561,13 @@ export const MessageRow = memo(function MessageRow({
           <Animated.View style={rowStyle}>{body}</Animated.View>
         </View>
       </GestureDetector>
+      {instagramLink ? (
+        <InstagramPostViewer
+          visible
+          url={instagramLink}
+          onClose={() => setInstagramLink(null)}
+        />
+      ) : null}
     </Animated.View>
   );
 });
@@ -1812,6 +2609,26 @@ export function AlbumRow({
   const { width: screenWidth } = useWindowDimensions();
   const oldest = messages[0]!;
   const newest = messages[messages.length - 1]!;
+  const bubbleRef = useRef<ReactionBurstViewHandle>(null);
+  const openAlbumActions = useCallback(
+    (target: BetaMessage) => {
+      const view = bubbleRef.current;
+      if (view) {
+        view.measureInWindow((x, y, width, height) => {
+          if (width <= 0 || height <= 0) return;
+          rememberReactionBubbleRect(target.id, { x, y, width, height });
+        });
+      }
+      onActions(target);
+    },
+    [onActions],
+  );
+  useEffect(
+    () => () => {
+      for (const item of messages) forgetReactionBubbleRect(item.id);
+    },
+    [messages],
+  );
   const outgoing = oldest.direction === "outgoing";
   const gutter = !direct && !outgoing ? GROUP_GUTTER : 0;
   const boxWidth = mediaBoxWidth(
@@ -1826,6 +2643,7 @@ export function AlbumRow({
   const metaInk = bubbleMetaInk(bubbleTokens, outgoing);
   const readTick = tickInk(variant, colors.accent);
   const stamp = showTime || variant["meta.everyBubble"];
+  const albumPinned = messages.some((item) => isMessagePinned(item));
 
   return (
     <View
@@ -1877,13 +2695,15 @@ export function AlbumRow({
             </AppText>
           ) : null}
           <Pressable
-            onLongPress={() => onActions(newest)}
+            onLongPress={() => openAlbumActions(newest)}
             delayLongPress={350}
             // Each photo keeps its own viewer and label; the wrapper is only
             // the long-press target for actions.
             accessible={false}
           >
             <View
+              ref={bubbleRef}
+              collapsable={false}
               style={[
                 styles.bubble,
                 outgoing ? styles.bubbleOut : styles.bubbleIn,
@@ -1904,12 +2724,16 @@ export function AlbumRow({
                       onViewed={onViewed}
                       width={cell}
                       fixedHeight={tileHeight}
+                      onLongPress={() => openAlbumActions(item)}
                     />
                   </View>
                 ))}
               </View>
               {stamp ? (
                 <View style={styles.albumMeta}>
+                  {albumPinned ? (
+                    <Icon name="pin" size={11} color={metaInk} />
+                  ) : null}
                   <AppText
                     variant="micro"
                     color={metaInk}
@@ -1989,9 +2813,8 @@ const styles = StyleSheet.create({
   },
   bubbleIn: { backgroundColor: bubbleTokens.incomingColor },
   bubbleOut: { backgroundColor: bubbleTokens.outgoingColor },
-  // A chip hangs 12 pt over the bottom edge; lifting the time out of that band
-  // keeps the two from ever touching, however narrow the bubble is.
-  bubbleWithReactions: { paddingBottom: 16 },
+  // A chip hangs 12 pt over the bottom edge; the fixed band margin pulls it up
+  // and the bubble's padding reserve keeps the time clear of it.
   bubbleMedia: { padding: 4, overflow: "hidden" },
   // Emoji-only: the fill is gone and the jumbo glyph sits on the wall itself.
   bubbleEmojiBare: {
@@ -2102,6 +2925,31 @@ const styles = StyleSheet.create({
     borderRadius: 3,
     backgroundColor: colors.danger,
   },
+  failedDetail: {
+    alignSelf: "flex-end",
+    textAlign: "right",
+    maxWidth: "100%",
+    paddingHorizontal: 2,
+  },
+  groupCaption: {
+    paddingHorizontal: 6,
+    paddingBottom: 4,
+    paddingTop: 2,
+    gap: 3,
+  },
+  captionText: { flexShrink: 1, lineHeight: frame.lineHeight },
+  captionState: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-end",
+    gap: 4,
+  },
+  captionFailedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-end",
+    gap: 4,
+  },
   replyQuote: {
     borderLeftWidth: 2,
     borderLeftColor: colors.accent,
@@ -2126,31 +2974,45 @@ const styles = StyleSheet.create({
   replyQuotePressed: { opacity: 0.6 },
   replyAuthor: { fontFamily: fonts.uiSemibold },
   deleted: { gap: 6, paddingVertical: 2 },
+  reactionBand: {
+    overflow: "visible",
+    paddingBottom: REACTION_BAND_PADDING_BOTTOM,
+    marginBottom: REACTION_BAND_MARGIN_BOTTOM,
+  },
   // The chip hangs below the bubble, over its bottom edge like WhatsApp, so it
   // lands in the same place for incoming and outgoing rows (the column already
-  // aligns its children to the bubble's leading edge).
+  // aligns its children to the bubble's leading edge). The overlap is a fixed
+  // margin, never an animated height, so FlashList sees one reflow.
+  reactionBandOverlap: { marginTop: -REACTION_CHIP_OVERLAP },
   reactions: {
     flexDirection: "row",
     flexWrap: "wrap",
     gap: 4,
-    marginTop: -12,
   },
   reaction: {
     flexDirection: "row",
     alignItems: "center",
     gap: 3,
-    height: 24,
+    minHeight: REACTION_CHIP_MIN_HEIGHT,
+    paddingVertical: REACTION_CHIP_PADDING_VERTICAL,
     paddingHorizontal: 7,
     borderRadius: 12,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: "transparent",
     backgroundColor: bubbleTokens.chipColor,
+    overflow: "visible",
   },
   // The mode accent marks your own reaction; no brass is hard-coded.
   reactionMine: {
     borderColor: colors.accent,
   },
-  reactionEmoji: { fontSize: 12 },
+  reactionEmoji: {
+    fontSize: REACTION_CHIP_EMOJI_FONT_SIZE,
+    lineHeight: REACTION_CHIP_EMOJI_LINE_HEIGHT,
+    includeFontPadding: false,
+    textAlign: "center",
+    textAlignVertical: "center",
+  },
   threadLink: { alignSelf: "flex-start", marginTop: 2 },
   systemRow: {
     flexDirection: "row",

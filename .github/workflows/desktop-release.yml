@@ -141,7 +141,7 @@ jobs:
             xattr -dr com.apple.quarantine ppipac-desktop
           The notification chime is not compiled into this build.
 
-          License: AGPL-3.0-or-later (see LICENSE). Bundled fonts: SIL OFL 1.1.
+          License: FSL-1.1-Apache-2.0 (see LICENSE). Bundled fonts: SIL OFL 1.1.
           Source: https://github.com/clipspace/ppipac
           EOF
           # YAML already stripped the block indentation, but trim defensively so
@@ -197,7 +197,7 @@ jobs:
 
           The notification chime is not compiled into this build.
 
-          License: AGPL-3.0-or-later (see LICENSE). Bundled fonts: SIL OFL 1.1.
+          License: FSL-1.1-Apache-2.0 (see LICENSE). Bundled fonts: SIL OFL 1.1.
           Source: https://github.com/clipspace/ppipac
           "@
           # Strip the YAML indentation that PowerShell keeps in the here-string.

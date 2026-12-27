@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  callEvent,
   contactEvent,
+  groupParticipant,
   receiptEntryFromBaileys,
   receiptEvents,
 } from "../src/whatsapp/extras.js";
@@ -28,6 +30,18 @@ describe("contact events", () => {
       name: "Daniel",
     });
     expect(event).not.toHaveProperty("phone_number");
+
+    // `phoneNumber` itself can be a LID; it is still not a number.
+    const lidPhone = contactEvent({
+      id: "28183659290703@lid",
+      name: "Daniel",
+      phoneNumber: "28183659290703@lid",
+    });
+    expect(lidPhone).toEqual({
+      remote_id: "28183659290703@lid",
+      name: "Daniel",
+    });
+    expect(lidPhone).not.toHaveProperty("phone_number");
   });
 
   it("prefers an explicit mapping answer over the raw LID", () => {
@@ -37,6 +51,20 @@ describe("contact events", () => {
     );
     expect(event?.remote_id).toBe("420735232768@s.whatsapp.net");
     expect(event?.lid_remote_id).toBe("28183659290703@lid");
+    // A real PN answer is also a valid phone number.
+    expect(event?.phone_number).toBe("+420735232768");
+  });
+
+  it("ignores a resolver answer that is itself a LID", () => {
+    const event = contactEvent(
+      { id: "28183659290703@lid", name: "Daniel" },
+      "28183659290703@lid",
+    );
+    expect(event).toEqual({
+      remote_id: "28183659290703@lid",
+      name: "Daniel",
+    });
+    expect(event).not.toHaveProperty("lid_remote_id");
     expect(event).not.toHaveProperty("phone_number");
   });
 
@@ -178,5 +206,51 @@ describe("receipt events", () => {
       timestampMs: 1_700_000_003_000,
       readerId: "111@s.whatsapp.net",
     });
+  });
+});
+
+describe("call events", () => {
+  const baseCall = {
+    chatId: "15551234567@s.whatsapp.net",
+    from: "15551234567@s.whatsapp.net",
+    id: "call-1",
+    date: new Date("2026-12-22T10:00:00.000Z"),
+    status: "offer" as const,
+    offline: false,
+  };
+
+  it("never turns a LID caller into a phone number", () => {
+    const event = callEvent({ ...baseCall, callerPn: "28183659290703@lid" });
+    expect(event).not.toHaveProperty("caller_phone_number");
+  });
+
+  it("formats a real PN caller as E.164 and keeps an already-formatted one", () => {
+    expect(
+      callEvent({ ...baseCall, callerPn: "420735232768@s.whatsapp.net" })
+        .caller_phone_number,
+    ).toBe("+420735232768");
+    expect(
+      callEvent({ ...baseCall, callerPn: "+420735232768" })
+        .caller_phone_number,
+    ).toBe("+420735232768");
+  });
+});
+
+describe("group participants", () => {
+  it("uses the normalized contact id so a device suffix or LID cannot fork a row", () => {
+    expect(
+      groupParticipant({ id: "420735232768:3@s.whatsapp.net" })?.remote_id,
+    ).toBe("420735232768@s.whatsapp.net");
+    // A LID with a phone number from WhatsApp resolves to its PN contact.
+    expect(
+      groupParticipant({
+        id: "28183659290703@lid",
+        phoneNumber: "+420735232768",
+      })?.remote_id,
+    ).toBe("420735232768@s.whatsapp.net");
+    // Without a mapping the LID stays the identity, never fake digits.
+    expect(
+      groupParticipant({ id: "28183659290703@lid" })?.remote_id,
+    ).toBe("28183659290703@lid");
   });
 });

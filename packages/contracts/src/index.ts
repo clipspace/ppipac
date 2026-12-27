@@ -28,7 +28,22 @@ export type ErrorCode =
   | "payload_too_large"
   | "not_implemented"
   | "bad_gateway"
-  | "internal_error";
+  | "internal_error"
+  | "plain_mode_unsupported"
+  | "drive_not_configured"
+  | "drive_not_connected"
+  | "invalid_oauth_state"
+  | "invalid_return_to"
+  | "drive_unavailable"
+  | "reconnect_required"
+  | "drive_auth_failed"
+  | "drive_rate_limited"
+  | "drive_folder_failed"
+  | "drive_upload_failed"
+  | "drive_delete_failed"
+  | "drive_list_failed"
+  | "drive_malformed_response"
+  | "archive_failed";
 
 export interface ApiError {
   code: ErrorCode | (string & {});
@@ -89,6 +104,7 @@ export const PREFERENCE_KEYS = [
   "messaging.scheduler",
   "messaging.rules",
   "messaging.gen_z_mode",
+  "messaging.custom_emoji_palette",
   "notifications.mode",
   "notifications.sound",
   "notifications.vibration",
@@ -117,6 +133,14 @@ export const PREFERENCE_DEFAULTS: UserPreferences = {
   "messaging.scheduler": true,
   "messaging.rules": true,
   "messaging.gen_z_mode": false,
+  /**
+   * Custom emoji reaction palette, stored as JSON text (a string on the wire):
+   * `{"enabled":boolean,"quick":string[],"emojis":string[]}` with at most
+   * 6 `quick` entries, 120 `emojis` entries, each entry non-empty and up to
+   * 64 bytes without control characters, and the whole string at most
+   * 8192 bytes. `""` means no custom palette.
+   */
+  "messaging.custom_emoji_palette": "",
   "notifications.mode": "all",
   "notifications.sound": true,
   "notifications.vibration": true,
@@ -309,10 +333,12 @@ export interface SessionResponse {
 export type ChatKind = "direct" | "group" | "channel" | "unknown";
 
 /**
- * Networks a bridge account can belong to.
+ * Networks a chat or bridge account can belong to.
  *
  * A bridge source is a remote network that ppipac connects to. It is *not* the
- * same thing as a chat source: a chat may also be server-local.
+ * same thing as a chat source: a chat may also be server-local or SMS, and
+ * `sms` is server-owned (the paired Android phone is the gateway, there is no
+ * bridge account).
  */
 export type Source =
   | "whatsapp"
@@ -321,7 +347,9 @@ export type Source =
   | "slack"
   | "matrix"
   | "instagram"
-  | "facebook";
+  | "facebook"
+  | "snapchat"
+  | "sms";
 
 /**
  * Where a chat or message originated.
@@ -330,10 +358,15 @@ export type Source =
  * public internet; the server fans copies out to accounts on this instance
  * only. The server identifies these chats by a null `account_id` and an
  * internal `remote_id` starting with `ppipac:`. See `docs/LOCAL-MESSAGING.md`.
+ * `sms` chats are relayed through the user's paired Android phone; they also
+ * have `account_id: null` and the peer E.164 phone as `remote_id`.
  */
 export type ChatSource = Source | "local";
 
-/** All bridge sources. `local` is deliberately absent: it cannot be connected. */
+/** Stable id of the server-owned SMS chat source. */
+export const SMS_SOURCE_ID = "sms" as const satisfies ChatSource;
+
+/** All bridge sources. `local` and server-owned `sms` are deliberately absent. */
 export const BRIDGE_SOURCES = [
   "whatsapp",
   "telegram",
@@ -342,6 +375,7 @@ export const BRIDGE_SOURCES = [
   "matrix",
   "instagram",
   "facebook",
+  "snapchat",
 ] as const satisfies readonly Source[];
 
 /** Stable id of the instance-local room source. */
@@ -379,10 +413,38 @@ export interface Capabilities {
   edits: boolean;
   /** Delete/revoke a message after it was delivered. */
   deletes: boolean;
-  /** Create a poll that the remote network owns. */
+  /**
+   * Whether the remote network exposes polls that clients can display and
+   * vote in (a native poll card). For Instagram user sessions this is true
+   * even though `native_poll_create` is false: the account can read and vote
+   * in existing Instagram DM polls. Instagram/Facebook Graph/Page accounts
+   * report `native_polls: false` and `native_poll_create: false` (they create
+   * `local_polls` instead); WhatsApp paired devices have `native_polls: true`
+   * and `native_poll_create: true`, while sources without a poll API keep it
+   * false and use `local_polls`.
+   */
   native_polls: boolean;
+  /**
+   * Whether the network accepts creating a native poll from this account.
+   * When absent, clients should fall back to `native_polls` (older servers).
+   * Instagram user sessions can read and vote in native polls but return
+   * `false` here; `POST /chats/:id/polls` rejects creation with
+   * `unsupported_capability` unless `local_polls` is also true.
+   */
+  native_poll_create?: boolean;
   /** Create a ppipac-owned poll card. */
   local_polls: boolean;
+  /**
+   * Whether media and text travel in one network message. When `false`
+   * (Instagram personal/user-session accounts, private mobile API), the
+   * server splits a media+caption send into two linked message rows: first the
+   * media row (`kind` image/video/voice, no text, `raw_metadata.media_group_role
+   * === "media"`), then a text row (`raw_metadata.media_group_role ===
+   * "caption"` and `caption_of` pointing at the media row id). Both share a
+   * `media_group_id`; the media row keeps reply/thread metadata and the caption
+   * row carries mentions. When absent from an older server, treat it as `true`.
+   */
+  media_captions?: boolean;
   /** Receive read receipts from other participants. */
   read_receipts: boolean;
   /** Send and receive live typing state. */
@@ -401,6 +463,11 @@ export interface Capabilities {
    * cannot address that peer as a direct chat, so clients must hide the action.
    */
   private_reply: boolean;
+  /**
+   * Pin a message to the top of the chat with a timed expiry. Only WhatsApp
+   * advertises this end to end; other sources and local rooms report false.
+   */
+  pin: boolean;
 }
 
 /** One field in a source's credential form; values are never returned. */
@@ -454,6 +521,7 @@ const NO_CAPABILITIES: Capabilities = {
   stickers: false,
   mentions: false,
   private_reply: false,
+  pin: false,
 };
 
 const FULL_CAPABILITIES: Capabilities = {
@@ -475,6 +543,7 @@ const FULL_CAPABILITIES: Capabilities = {
   stickers: true,
   mentions: true,
   private_reply: true,
+  pin: true,
 };
 
 function sourceCapabilities(
@@ -512,8 +581,20 @@ export const LOCAL_SOURCE_METADATA: SourceMetadata = {
  * includes `local`. Credential fields are intentionally empty here; clients
  * that need them must use the live response.
  */
+export const SMS_SOURCE_METADATA: SourceMetadata = {
+  id: "sms",
+  label: "SMS",
+  capabilities: {
+    ...NO_CAPABILITIES,
+    text: true,
+  },
+  credential_fields: [],
+  docs_url: "https://ppipac.dev/docs/sms",
+};
+
 export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
   local: LOCAL_SOURCE_METADATA,
+  sms: SMS_SOURCE_METADATA,
   whatsapp: {
     id: "whatsapp",
     label: "WhatsApp",
@@ -529,6 +610,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
       read_receipts: false,
       presence: false,
       private_reply: false,
+      pin: false,
     }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#telegram",
@@ -536,7 +618,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
   discord: {
     id: "discord",
     label: "Discord",
-    capabilities: sourceCapabilities({ private_reply: false }),
+    capabilities: sourceCapabilities({ private_reply: false, pin: false }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#discord",
   },
@@ -548,6 +630,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
       typing: false,
       stickers: false,
       private_reply: false,
+      pin: false,
     }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#slack",
@@ -555,7 +638,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
   matrix: {
     id: "matrix",
     label: "Matrix",
-    capabilities: sourceCapabilities({ private_reply: false }),
+    capabilities: sourceCapabilities({ private_reply: false, pin: false }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#matrix",
   },
@@ -569,6 +652,7 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
       presence: false,
       stickers: false,
       private_reply: false,
+      pin: false,
     }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#instagram",
@@ -583,9 +667,34 @@ export const SOURCE_METADATA: Readonly<Record<ChatSource, SourceMetadata>> = {
       presence: false,
       stickers: false,
       private_reply: false,
+      pin: false,
     }),
     credential_fields: [],
     docs_url: "https://ppipac.dev/docs/bridges#facebook",
+  },
+  snapchat: {
+    id: "snapchat",
+    label: "Snapchat",
+    capabilities: sourceCapabilities({
+      attachments: false,
+      reactions: false,
+      threads: false,
+      edits: false,
+      deletes: false,
+      native_polls: false,
+      native_poll_create: false,
+      local_polls: false,
+      read_receipts: false,
+      typing: false,
+      presence: false,
+      voice: false,
+      stickers: false,
+      mentions: false,
+      private_reply: false,
+      pin: false,
+    }),
+    credential_fields: [],
+    docs_url: "https://ppipac.dev/docs/bridges#snapchat",
   },
 };
 
@@ -597,6 +706,14 @@ export interface BridgeAccount {
   remote_account_id: string | null;
   status: AccountStatus;
   last_error: string | null;
+  /** Stable machine reason for `last_error` (`login_required`, `checkpoint_required`, ...). */
+  last_error_code?: string | null;
+  /**
+   * Monotonic generation of the account's stored credentials. Incremented on
+   * Instagram re-login and rotated session updates; 0/absent on older servers
+   * or sources without credentials versioning.
+   */
+  credentials_version?: number;
   capabilities: Capabilities;
   created_at: string;
   updated_at: string;
@@ -634,6 +751,56 @@ export interface UpdateAccountRequest {
   display_name?: string;
 }
 
+/** Per-chat notification level: every message, mentions only, or nothing. */
+export type NotificationLevel = "all" | "mentions" | "none";
+
+/**
+ * Result of propagating a chat's notification level to its source bridge.
+ * `applied: false` means ppipac kept the level locally (the bridge could not
+ * apply it or was unreachable); `reason` is a stable machine-readable code
+ * such as `unsupported_source`, `mentions_only_unsupported`, or `bridge_error`.
+ */
+export interface MuteResult {
+  applied: boolean;
+  /** What the platform actually applied; `none` is muted, `all` is unmuted. */
+  platform_mode?: NotificationLevel;
+  reason?: string;
+}
+
+/** Body for PATCH /chats/{id}. `notification_level` wins over legacy `muted`. */
+export interface ChatPatch {
+  title?: string;
+  archived?: boolean;
+  /**
+   * Legacy ppipac mute flag: `true` means `none`, `false` unmutes to `all`
+   * unless the chat is on `mentions` (which is not clobbered). Prefer
+   * `notification_level`.
+   */
+  muted?: boolean;
+  notification_level?: NotificationLevel;
+  pinned?: boolean;
+  labels?: string[];
+  draft?: string | null;
+}
+
+/** One active pinned message summarized on the chat DTO (newest first, max 3). */
+export interface PinnedMessageSummary {
+  id: string;
+  sender_id?: string | null;
+  sender_name?: string | null;
+  /** Text/caption truncated to ~120 characters, or a media kind label. */
+  snippet: string | null;
+  kind: MessageKind;
+  pinned_at: string;
+  pinned_until: string | null;
+  pinned_by?: string | null;
+}
+
+/** Response of PATCH /chats/{id}: the updated chat plus propagation result. */
+export interface PatchChatResponse extends Chat {
+  mute_result: MuteResult | null;
+}
+
 /**
  * Public chat shape. The server tracks an internal `updated_at` column for
  * `/sync`, but it is not part of this payload; use the sync `cursor`.
@@ -648,16 +815,25 @@ export interface Chat {
   archived: boolean;
   muted: boolean;
   /**
+   * Per-chat notification level. `none` is a full mute (`muted` is true);
+   * `mentions` only delivers pushes when the message mentions you, DMs you,
+   * or @all (it does NOT set `muted`, so unread/previews stay visible); `all`
+   * delivers everything. Older servers omit it; treat it as `all`.
+   */
+  notification_level?: NotificationLevel;
+  /**
    * The network's (WhatsApp) mute instant, or null when it has none. Separate
    * from `muted` on purpose: ppipac's own mute is the boolean above and the
    * bridge only ever writes this, so a sync from the phone cannot clear a mute
    * set here. `muted` is the effective mute of the two.
    */
   muted_until?: string | null;
-  /** Where the chat originated; `local` is a server-local room. */
+  /** Where the chat originated; `local` is a server-local room, `sms` is server-owned. */
   source: ChatSource;
-  /** Bridge account that owns the chat; null for legacy and local chats. */
+  /** Bridge account that owns the chat; null for legacy, local and SMS chats. */
   account_id?: string | null;
+  /** Peer network id when the server exposes it (E.164 phone for SMS chats). */
+  remote_id?: string | null;
   /**
    * True when a poll created here is sent to the network as a native poll.
    * The server already applies its account fallback, so clients should trust
@@ -685,6 +861,8 @@ export interface Chat {
    * `Audio`, `Document`, or `Sticker`.
    */
   last_message_preview: string | null;
+  /** Active pinned messages in this chat, newest first (at most 3). */
+  pinned_messages?: PinnedMessageSummary[];
 }
 
 /** Result of leaving a group chat; the chat is tombstoned locally. */
@@ -713,6 +891,10 @@ export interface ChatParticipantsResponse {
 
 export interface ChatsResponse {
   chats: Chat[];
+  /** Present when `limit` was supplied and more chats remain. */
+  has_more?: boolean;
+  /** Opaque cursor to pass as `cursor` with the same filters/limit. */
+  next_cursor?: string | null;
 }
 
 /** Open (or reuse) a 1:1 ppipac room with another account on this instance. */
@@ -731,6 +913,107 @@ export interface OpenDirectChatRequest {
  */
 export interface OpenDirectChatFromMessageRequest {
   message_id: string;
+}
+
+/**
+ * One result from `GET /api/v1/directory/search` ("New chat").
+ *
+ * `action` tells the client what a tap does:
+ * - `open`: a local direct chat already exists; open `chat_id` directly.
+ * - `create`: call `POST /api/v1/chats/direct/start` with `source`,
+ *   `account_id` (when present) and the contact's identifier.
+ * - `existing_only`: the source can open an existing chat but cannot create a
+ *   new one (for example Facebook Graph, a stored WhatsApp contact with no
+ *   connected WhatsApp route, or ambiguous/multiple WhatsApp accounts).
+ *
+ * Stored WhatsApp contacts carry `account_id` and `action: "create"` only
+ * when exactly one WhatsApp route is connected and unambiguous (one bridge
+ * account, or the legacy session alone). With no connection, multiple
+ * bridge accounts, or bridge + legacy both connected they stay
+ * `existing_only` without an `account_id`; existing local chats still merge
+ * into an `open` row with `chat_id`.
+ *
+ * `remote_id` is a send-ready chat target when the source knows one (WhatsApp
+ * JID, Discord/Slack DM channel id, Matrix room id, Telegram user id, Meta
+ * peer pk with `thread_id` when known, or the SMS E.164 number). `user_id`,
+ * `username`, and `phone` are alternative identifiers accepted by direct start.
+ */
+export interface DirectoryContact {
+  source: Source;
+  account_id?: string;
+  remote_id?: string;
+  user_id?: string;
+  thread_id?: string;
+  title: string;
+  username?: string;
+  phone?: string;
+  avatar_url?: string;
+  existing_chat: boolean;
+  action: "open" | "create" | "existing_only";
+  chat_id?: string;
+}
+
+/** Response of `GET /api/v1/directory/search`. */
+export interface DirectorySearchResponse {
+  status: "ok";
+  /** Echo of the trimmed query (`""` for the recent-chats view). */
+  query: string;
+  /**
+   * True when at least one bridge directory call failed or timed out and the
+   * response is a partial local/other-bridge result.
+   */
+  partial: boolean;
+  contacts: DirectoryContact[];
+}
+
+/** Query parameters for `GET /api/v1/directory/search`. */
+export interface DirectorySearchQuery {
+  /** Empty/omitted returns recent direct chats only and makes no bridge calls. */
+  q?: string;
+  source?: Source;
+  /** Default 20, clamped to 1..50. */
+  limit?: number;
+}
+
+/**
+ * Body for `POST /api/v1/chats/direct/start`.
+ *
+ * `source` is required. At least one of `thread_id`, `remote_id`, `user_id`,
+ * `username`, or `phone` is required, except for `sms` which requires `phone`
+ * only. `phone` cannot be combined with the other identifiers. For non-SMS
+ * sources `account_id` may be omitted only when exactly one account exists for
+ * the source; otherwise it must identify one of the caller's accounts.
+ *
+ * `thread_id` is a Meta thread id hint matched against existing local direct
+ * chats before any bridge call (together with `remote_id`/`user_id`). It is
+ * not forwarded to the bridge on its own; if it matches no chat, another
+ * identifier is required.
+ */
+export interface DirectStartRequest {
+  source: Source;
+  account_id?: string;
+  remote_id?: string;
+  user_id?: string;
+  thread_id?: string;
+  username?: string;
+  phone?: string;
+  title?: string;
+}
+
+/** Response of `POST /api/v1/chats/direct/start`. */
+export interface DirectStartResponse {
+  status: "ok";
+  chat: Chat;
+  chat_id: string;
+  /** True when this call created the local chat row. */
+  created: boolean;
+  /**
+   * Meta Instagram/Facebook only: the network thread does not exist yet and
+   * the first message send will create it. The chat's `remote_id` is the peer
+   * pk. Also returned when an existing pending pk chat (still without any
+   * message) is reused; omitted once a message exists or the thread is real.
+   */
+  needs_send?: boolean;
 }
 
 /**
@@ -810,7 +1093,7 @@ export interface RemindersResponse {
  */
 export type InternalUpdatedAt = string;
 
-/** One-request client bootstrap. `chats` holds at most the first 500 entries. */
+/** One-request client bootstrap. `chats` holds at most `chat_limit` entries (default/max 500). */
 export interface BootstrapResponse {
   user: User;
   chats: ChatWithLastMessage[];
@@ -819,28 +1102,80 @@ export interface BootstrapResponse {
   /** RFC 3339 with milliseconds; pass as `since` to `/sync`. */
   cursor: string;
   server_time: string;
+  /** True when more chats exist beyond `chat_limit`; page with `/chats`. */
+  has_more?: boolean;
+  /** True when more contacts exist beyond `contacts_limit`. */
+  contacts_has_more?: boolean;
+}
+
+/** Query parameters for `GET /api/v1/bootstrap`. */
+export interface BootstrapQuery {
+  /** Clamped to 1..500; default 500. */
+  chat_limit?: number;
+  /** Clamped to 1..5000; default 5000. */
+  contacts_limit?: number;
+  /**
+   * `1` strips provider-specific `raw_metadata` keys from each nested last
+   * message, keeping only {@link COMPACT_RAW_METADATA_KEYS} (`null` when none
+   * remain), and drops its `reads` and `reactions` (inbox preview fields stay).
+   */
+  compact?: boolean | 0 | 1 | "0" | "1";
 }
 
 /**
  * Delta sync result.
  *
- * Rows are selected with `updated_at >= since`, so updates that share the
- * cursor millisecond appear again. Merge idempotently by `id`.
+ * Each collection is ordered by `(updated_at, id)` and paginated with an
+ * opaque per-stream cursor, so rows sharing a millisecond timestamp cannot
+ * stall small limits. A legacy RFC 3339 `since` still uses
+ * `updated_at >= since` until rows advance that stream's cursor. Merge
+ * idempotently by `id`.
  */
 export interface SyncResponse {
   chats: Chat[];
   messages: Message[];
   contacts: Contact[];
   whatsapp: WhatsAppStatus;
-  /** Max `updated_at` among returned rows, or `since` when nothing changed. */
+  /**
+   * Opaque cursor for the next `/sync` page; pass it back as `since`. Also
+   * accepts a legacy RFC 3339 timestamp on input.
+   */
   cursor: string;
-  /** True when the 500-message cap was hit; page with `cursor`. */
+  /** True when any collection was truncated; page with `cursor`. */
   has_more: boolean;
+  /**
+   * Chats that no longer exist (merged LID aliases, deleted accounts). They
+   * cannot be represented as a row update, so clients drop them locally.
+   * Absent on older servers.
+   */
+  deleted_chat_ids?: string[];
 }
 
 export interface SyncQuery {
-  /** RFC 3339 timestamp, normally the previous response's `cursor`. */
+  /** Opaque cursor from the previous response, or an RFC 3339 timestamp. */
   since: string;
+  /** Max rows per collection per page; clamped to 1..500 (default 500). */
+  limit?: number;
+  /**
+   * `1` strips provider-specific `raw_metadata` keys, keeping only
+   * {@link COMPACT_RAW_METADATA_KEYS}; `raw_metadata` is `null` if none remain.
+   */
+  compact?: boolean | 0 | 1 | "0" | "1";
+  /** `messages=0` returns chats/contacts/deletions only. */
+  messages?: boolean | 0 | 1 | "0" | "1";
+  /** Comma-separated chat UUIDs (max 100) for targeted sync. */
+  chat_ids?: string;
+}
+
+/** Query parameters for `GET /api/v1/chats` pagination. */
+export interface ChatsQuery {
+  source?: string;
+  account_id?: string;
+  include_snoozed?: boolean | 0 | 1 | "0" | "1";
+  /** Clamped to 1..500; omit to keep the legacy full list. */
+  limit?: number;
+  /** Opaque cursor from a previous `next_cursor`. */
+  cursor?: string;
 }
 
 export type Direction = "incoming" | "outgoing";
@@ -856,6 +1191,18 @@ export type MessageKind =
   | "poll"
   | "voice"
   | "call";
+
+/**
+ * Lifecycle of a `kind: "call"` message's `raw_metadata.status`.
+ * WhatsApp emits `missed`/`declined`/`answered`; Instagram emits `started`
+ * and `ended` for its video-call log events alongside the shared states.
+ */
+export type CallMessageStatus =
+  | "started"
+  | "answered"
+  | "ended"
+  | "missed"
+  | "declined";
 
 export type MediaKind = "image" | "video" | "audio" | "document" | "sticker";
 
@@ -907,6 +1254,98 @@ export interface MentionRef {
   name: string;
 }
 
+/**
+ * Canonical allowlist of `Message.raw_metadata` keys kept by server
+ * `compact=1` responses and compact WebSocket events. Provider-specific keys
+ * are stripped; if none of these keys remain, `raw_metadata` is `null` (the
+ * key is still present). This list is canonical: the server constant in
+ * `apps/server/src/models/mod.rs` and the mobile reader whitelist mirror it.
+ */
+export const COMPACT_RAW_METADATA_KEYS = [
+  "transcript",
+  "ephemeral",
+  "expires_at",
+  "disappearing",
+  "media_group_id",
+  "media_group_role",
+  "caption_of",
+  "send_error",
+  "sms_error",
+  "media_unavailable_reason",
+  "media_unavailable_size",
+  "media_unavailable",
+  "forwarded_from",
+  "mention_jids",
+  "mention_all",
+  "mentions",
+  "view_once",
+  "call",
+  "call_id",
+  "status",
+  "is_video",
+  "is_group",
+  "caller_phone_number",
+  "instagram_post_url",
+  "instagram_shortcode",
+] as const;
+
+/**
+ * Known keys stored in `Message.raw_metadata`. Unknown keys remain opaque and
+ * must be preserved by clients; all fields are optional. Compact responses
+ * keep only {@link COMPACT_RAW_METADATA_KEYS}.
+ */
+export interface MessageRawMetadata {
+  [key: string]: unknown;
+  /**
+   * Groups the two linked rows of a split media+caption send. Present on both
+   * the media row and its caption row (Instagram user sessions where
+   * `Capabilities.media_captions === false`).
+   */
+  media_group_id?: string;
+  /**
+   * `"media"` on the visual row of a split send (has `media`, no caption text);
+   * `"caption"` on the linked text row.
+   */
+  media_group_role?: "media" | "caption";
+  /** Local message id of the media row this caption row belongs to. */
+  caption_of?: string;
+  /**
+   * Structured send failure detail. `code` is the bridge error code (or
+   * `http_<status>`), `unconfirmed` when the bridge never returned a response
+   * for the send, `message` is a short human-readable detail and `at` is an
+   * RFC 3339 timestamp. Cleared when an echo/receipt or retry reconciles it.
+   */
+  send_error?: {
+    code: string;
+    message: string;
+    at: string;
+  };
+  /** Canonical Instagram post URL when the message is a shared post. */
+  instagram_post_url?: string;
+  /** Instagram post shortcode for the same post media. */
+  instagram_shortcode?: string;
+  /** Local id of the message this row was forwarded from. */
+  forwarded_from?: string;
+  /** Mention JIDs forwarded with a caption send, kept for caption retries. */
+  mention_jids?: string[];
+  /** Whether the caption send mentioned every group member. */
+  mention_all?: boolean;
+  /** Call identifier for `kind: "call"` messages (WhatsApp and Instagram). */
+  call_id?: string;
+  /**
+   * Call lifecycle state for `kind: "call"` messages. Instagram emits
+   * `started`/`ended` log events; both bridges can report `missed`,
+   * `declined` and `answered`.
+   */
+  status?: CallMessageStatus | (string & {});
+  /** True for a video call, false for an audio/voice call. */
+  is_video?: boolean;
+  /** True when the call happened in a group thread. */
+  is_group?: boolean;
+  /** E.164 caller number when the bridge knows it (WhatsApp). */
+  caller_phone_number?: string;
+}
+
 export interface Message {
   id: string;
   chat_id: string;
@@ -943,11 +1382,23 @@ export interface Message {
   reply_to: string | null;
   reactions: Reaction[];
   status: DeliveryStatus;
-  /** Bridge-specific metadata. Opaque; do not rely on its shape. */
-  raw_metadata: Record<string, unknown> | null;
+  /**
+   * Bridge-specific metadata. Known keys (linked caption rows, send errors,
+   * Instagram post links, forwards) are typed on {@link MessageRawMetadata};
+   * unknown keys remain opaque. With `compact=1` only
+   * {@link COMPACT_RAW_METADATA_KEYS} survive and the field is `null` when
+   * none remain.
+   */
+  raw_metadata: MessageRawMetadata | null;
   /** Set when the owner explicitly reveals deleted or view-once content. */
   revealed_at?: string | null;
   starred?: boolean;
+  /** RFC 3339 time this message was pinned, or null when not pinned. */
+  pinned_at?: string | null;
+  /** RFC 3339 instant the pin expires; null when unpinned. */
+  pinned_until?: string | null;
+  /** Local user id or network actor id that pinned the message. */
+  pinned_by?: string | null;
   /** Poll state when `kind == "poll"`. */
   poll?: Poll | null;
   /** Network thread id (Discord/Slack/Matrix). */
@@ -975,6 +1426,21 @@ export interface PollTotal {
   count: number;
 }
 
+/**
+ * One person's ballot on a native poll, as far as the server could see.
+ *
+ * `id` is the network id (a WhatsApp JID, not a ppipac user id) and `options`
+ * are stable option ids. `name` is the bridge's push name/contact when known,
+ * otherwise a name the server resolved; it may be missing for a voter nothing
+ * knows. Anonymous polls carry these too: `anonymous` only changes what a UI
+ * chooses to show.
+ */
+export interface PollVoter {
+  id: string;
+  name?: string | null;
+  options: string[];
+}
+
 export interface Poll {
   id: string;
   question: string;
@@ -986,6 +1452,8 @@ export interface Poll {
   /** True when the network owns the poll; false for local ppipac polls. */
   native: boolean;
   votes: PollVote[];
+  /** Who voted for what on a native poll, named when a name is known. */
+  voters?: PollVoter[];
   totals: PollTotal[];
   /**
    * True when `totals` only cover votes this device has seen (native
@@ -1031,6 +1499,17 @@ export interface SavedMessages {
   has_more: boolean;
   /** Pass as `offset` for the next page. */
   next_offset: number | null;
+}
+
+export interface SavedMessagesQuery {
+  limit?: number;
+  offset?: number;
+  include_deleted?: boolean;
+  /**
+   * `1` strips provider-specific `raw_metadata` keys, keeping only
+   * {@link COMPACT_RAW_METADATA_KEYS}; `null` when none remain.
+   */
+  compact?: boolean | 0 | 1 | "0" | "1";
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1189,6 +1668,12 @@ interface MessageCreateBase {
    * `@Name` into the token each network understands.
    */
   mentions?: string[];
+  /**
+   * Mention every member of a WhatsApp group. The server resolves the member
+   * list and sends the mention ids; the text may also contain a literal `@all`.
+   * Only supported in WhatsApp groups.
+   */
+  mention_all?: boolean;
 }
 
 export type MessageCreate = MessageCreateBase &
@@ -1210,6 +1695,11 @@ export type MessageListQuery = {
   limit?: number;
   include_deleted?: "1";
   thread_id?: string;
+  /**
+   * `1` strips provider-specific `raw_metadata` keys, keeping only
+   * {@link COMPACT_RAW_METADATA_KEYS}; `null` when none remain.
+   */
+  compact?: boolean | 0 | 1 | "0" | "1";
 };
 
 /** Chat metadata attached to search results so they render without a chat list. */
@@ -1275,6 +1765,11 @@ export interface SearchQuery {
   limit?: number;
   offset?: number;
   include_deleted?: boolean;
+  /**
+   * `1` strips provider-specific `raw_metadata` keys, keeping only
+   * {@link COMPACT_RAW_METADATA_KEYS}; `null` when none remain.
+   */
+  compact?: boolean | 0 | 1 | "0" | "1";
 }
 
 /** A message plus its nearest neighbours in the same chat. */
@@ -1349,6 +1844,20 @@ export interface ChatMediaPage {
   counts: ChatMediaCounts;
 }
 
+/**
+ * Authenticated playback query for media byte routes. `w` on the thumbnail
+ * route is one of 128/256/512 (default 512).
+ */
+export interface ThumbnailQuery {
+  w?: 128 | 256 | 512;
+}
+
+/** Authenticated group-sender avatar route (`s` is 64/128/256). */
+export interface SenderAvatarQuery {
+  s?: 64 | 128 | 256;
+  refresh?: boolean | 0 | 1 | "0" | "1";
+}
+
 export interface ChatMediaQuery {
   kind?: ChatMediaFilter;
   /** Cursor from a previous page, a message id, or a timestamp. */
@@ -1415,18 +1924,34 @@ export interface InstagramFeedPage {
   next_cursor: string | null;
 }
 
+export interface InstagramPostMedia {
+  type: "image" | "video";
+  url: string;
+  thumbnail_url?: string | null;
+  width: number;
+  height: number;
+  duration_ms?: number | null;
+}
+
 export interface InstagramReelItem {
   id: string;
+  /** `reel` for video posts/reels, `post` for photos and carousels. */
+  kind?: "post" | "reel";
+  shortcode?: string;
+  media_id?: string;
   caption: string | null;
   author: InstagramAuthor;
   taken_at: number;
   play_count: number | null;
   like_count: number | null;
+  /** First video URL (or `""` for a photo-only post). */
   video_url: string;
   thumbnail_url: string | null;
   width: number;
   height: number;
   duration_ms: number;
+  /** Ordered photos/videos of a post or carousel. */
+  media?: InstagramPostMedia[];
 }
 
 export interface InstagramReelsPage {
@@ -1434,9 +1959,107 @@ export interface InstagramReelsPage {
   next_cursor: string | null;
 }
 
+export type InstagramStoryMediaType = "image" | "video";
+
+export interface InstagramStoryItem {
+  /** Full Instagram story id (`pk_owner`) when present, otherwise the pk. */
+  id: string;
+  /** Numeric story media pk as a decimal string. */
+  pk: string;
+  media_type: InstagramStoryMediaType;
+  /** Direct CDN URL (https only). */
+  url: string;
+  /** Poster frame for videos; null for images. */
+  thumbnail_url: string | null;
+  width: number;
+  height: number;
+  duration_ms: number | null;
+  /** Unix timestamp in seconds. */
+  taken_at: number;
+  /** Unix timestamp in seconds when the story expires. */
+  expiring_at: number | null;
+  has_audio: boolean;
+}
+
+export interface InstagramStoryTrayItem {
+  user: InstagramAuthor;
+  /** Unix timestamp in seconds of the newest story item. */
+  latest_taken_at: number;
+  /** Unix timestamp in seconds when the reel expires. */
+  expiring_at: number | null;
+  media_count: number;
+  /** Numeric `seen` state from Instagram (`reel.seen`). */
+  seen_count: number;
+  items: InstagramStoryItem[];
+}
+
+/** Response of `GET /api/v1/accounts/{id}/instagram/stories` (tray). */
+export interface InstagramStoriesPage {
+  status: "ok";
+  tray: InstagramStoryTrayItem[];
+  fetched_at: string;
+}
+
+/**
+ * Response of `GET /api/v1/accounts/{id}/instagram/stories?user_pk=...`
+ * (one user's active story reel).
+ */
+export interface InstagramUserStoryPage {
+  status: "ok";
+  reel: InstagramStoryTrayItem;
+  fetched_at: string;
+}
+
 /** A single resolved Instagram media item; `items` has exactly one entry. */
 export interface InstagramMediaResponse {
   items: InstagramReelItem[];
+}
+
+/** Body for `POST /api/v1/accounts/{id}/instagram/media/like`. */
+export interface InstagramMediaLikeRequest {
+  /** Media pk, full `pk_authorid` id, or URL shortcode; trimmed, 1..256 chars. */
+  media_id: string;
+  /** Defaults to true (like); false unlikes. */
+  liked?: boolean;
+}
+
+/** Response of `POST /api/v1/accounts/{id}/instagram/media/like`. */
+export interface InstagramMediaLikeResponse {
+  status: "ok";
+  /** Canonical numeric media pk resolved by the bridge. */
+  media_id: string;
+  liked: boolean;
+}
+
+/** Body for `POST /api/v1/accounts/{id}/instagram/media/save`. */
+export interface InstagramMediaSaveRequest {
+  /** Media pk, full `pk_authorid` id, or URL shortcode; trimmed, 1..256 chars. */
+  media_id: string;
+  /** Defaults to true (save); false unsaves. */
+  saved?: boolean;
+}
+
+/** Response of `POST /api/v1/accounts/{id}/instagram/media/save`. */
+export interface InstagramMediaSaveResponse {
+  status: "ok";
+  saved: boolean;
+}
+
+/**
+ * Response of `GET /api/v1/tiktok/oembed?url=...`. Undefined optional fields
+ * are omitted by the server.
+ */
+export interface TiktokOEmbedResponse {
+  status: "ok";
+  /** Normalized validated TikTok video URL (query kept, fragment stripped). */
+  url: string;
+  title: string;
+  author_name?: string;
+  author_url?: string;
+  thumbnail_url?: string;
+  width?: number;
+  height?: number;
+  html?: string;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1484,6 +2107,85 @@ export interface ContactNicknameResponse {
 
 export interface WhatsAppContactsResponse {
   contacts: Contact[];
+}
+
+/* ------------------------------------------------------------------------- */
+/* Backup                                                                    */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * Per-user encrypted Google Drive vault backup status.
+ *
+ * `GET /api/v1/backup/drive/status`, `POST /api/v1/backup/drive/disconnect`,
+ * `POST /api/v1/backup/drive/run` (202), and
+ * `PATCH /api/v1/backup/drive/settings`. Encrypted mode only; plain vaults
+ * return `403 plain_mode_unsupported`.
+ */
+export interface DriveBackupStatus {
+  /** True when the server has Google OAuth configured. */
+  configured: boolean;
+  /** True when this user has a stored, valid Drive refresh token. */
+  connected: boolean;
+  google_email: string | null;
+  folder_id: string | null;
+  last_backup_at: string | null;
+  last_attempt_at: string | null;
+  /** Stable error code from the last attempt, e.g. `reconnect_required`. */
+  last_error_code: string | null;
+  backup_count: number;
+  last_backup_size: number | null;
+  auto_enabled: boolean;
+  include_media: boolean;
+  retention_keep: number;
+  /** True when local vault changes have not been backed up yet. */
+  dirty: boolean;
+}
+
+/**
+ * Body for `POST /api/v1/backup/drive/connect`. `return_to` is optional and
+ * must be either the absolute settings URL `{PUBLIC_URL}/app/settings` or the
+ * deep link `ppipac://settings` (relative paths are rejected); invalid values
+ * return `400 invalid_return_to`. Omit it to return to the web settings page.
+ */
+export interface DriveConnectRequest {
+  return_to?: string;
+}
+
+/**
+ * Response of `POST /api/v1/backup/drive/connect`: Google OAuth URL to open.
+ * Errors: `503 drive_not_configured`.
+ */
+export interface DriveConnectResponse {
+  auth_url: string;
+}
+
+/** One encrypted vault backup file stored in the user's Drive folder. */
+export interface DriveBackupFile {
+  /** Google Drive file id. */
+  id: string;
+  name: string;
+  size: number;
+  sha256: string | null;
+  created_at: string;
+}
+
+/**
+ * Response of `GET /api/v1/backup/drive/backups`.
+ * Errors: `502 drive_unavailable`, `503 drive_not_configured`.
+ */
+export interface DriveBackupList {
+  backups: DriveBackupFile[];
+}
+
+/**
+ * Body for `PATCH /api/v1/backup/drive/settings`. Omitted fields keep their
+ * value; `retention_keep` is clamped/validated to 1..100.
+ * Errors: `400`, `409 drive_not_connected`, `503 drive_not_configured`.
+ */
+export interface DriveSettingsPatch {
+  auto_enabled?: boolean;
+  include_media?: boolean;
+  retention_keep?: number;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1550,7 +2252,14 @@ export interface ChatUpdatedEvent {
 
 export interface ChatDeletedEvent {
   type: "chat.deleted";
-  data: { chat_id: string };
+  data: {
+    chat_id: string;
+    /**
+     * The surviving chat when `chat_id` was merged into another (LID alias),
+     * so an open client can move to it instead of falling back to the inbox.
+     */
+    canonical_chat_id?: string;
+  };
 }
 
 export interface AccountUpdatedEvent {
@@ -1562,6 +2271,7 @@ export interface AccountUpdatedEvent {
     source?: Source;
     status?: AccountStatus;
     last_error?: string | null;
+    last_error_code?: string | null;
     display_name?: string;
   };
 }
@@ -1574,6 +2284,7 @@ export interface ConnectionEvent {
     status?: AccountStatus;
     connected?: boolean;
     last_error?: string | null;
+    last_error_code?: string | null;
     remote_account_id?: string | null;
     qr?: string | null;
     expires_at?: string | null;
@@ -1590,6 +2301,13 @@ export interface PollUpdatedEvent {
   };
 }
 
+export interface ReceiptReaderNotice {
+  message_id: string;
+  remote_id: string;
+  name?: string | null;
+  read_at: string;
+}
+
 export interface ReceiptEvent {
   type: "receipt";
   data: {
@@ -1597,6 +2315,12 @@ export interface ReceiptEvent {
     message_ids: string[];
     status: "sent" | "delivered" | "read" | "failed";
     timestamp: string;
+    /**
+     * Per-reader identities for group read receipts. Older servers omit it.
+     * A group may include readers here while `status` stays `"delivered"`
+     * because not every participant has read the message yet.
+     */
+    reads?: ReceiptReaderNotice[];
   };
 }
 

@@ -705,10 +705,16 @@ mod tests {
             unread_count: unread,
             archived: false,
             muted: false,
+            notification_level: ppipac_desktop_core::models::NotificationLevel::All,
+            muted_until: None,
+            native_polls: None,
+            snoozed_until: None,
+            remote_id: None,
             source: "local".to_owned(),
             account_id: None,
             last_message_preview: None,
             disappearing_seconds: None,
+            pinned_messages: Vec::new(),
         }
     }
 
@@ -724,10 +730,12 @@ mod tests {
         Message {
             id: id.to_owned(),
             chat_id: chat_id.to_owned(),
+            client_id: None,
             sender_id: sender.to_owned(),
             direction: direction.to_owned(),
             kind: "text".to_owned(),
             text: text.map(str::to_owned),
+            mentions: Vec::new(),
             media: None,
             timestamp: timestamp.to_owned(),
             edited_at: None,
@@ -745,6 +753,9 @@ mod tests {
             account_id: None,
             status: status.to_owned(),
             starred: false,
+            pinned_at: None,
+            pinned_until: None,
+            pinned_by: None,
             raw_metadata: None,
         }
     }

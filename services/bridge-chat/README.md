@@ -101,6 +101,8 @@ the shared-token risk and SSRF controls.
 | `POST` | `/accounts/:accountId/typing` | `{remote_id, is_typing}` | `{status:"ok"}` |
 | `POST` | `/accounts/:accountId/react` | `{remote_id, message_remote_id, emoji, remove?}` | `{status:"ok"}` |
 | `POST` | `/accounts/:accountId/vote` | `{remote_id, message_remote_id, option_ids, poll_id?}` | `{status:"ok"}` |
+| `GET` | `/accounts/:accountId/directory/search?q=&limit=` | — | `{status:"ok", contacts:[DirectoryContact]}` |
+| `POST` | `/accounts/:accountId/chats/direct` | `{remote_id?, user_id?, username?, phone?, title?}` | `{status:"ok", chat, created}` |
 | `POST` | `/accounts/:accountId/poll/close` | `{remote_id, message_remote_id}` | `{status:"ok"}` |
 | `POST` | `/accounts/:accountId/logout` | `{}` | `{status:"ok"}` |
 
@@ -204,14 +206,114 @@ Poll:
 
 `state` is `disconnected | connecting | connected | error`.
 
+### Directory search and direct chats
+
+`GET /accounts/:accountId/directory/search?q=<text>&limit=<1..50>` returns up
+to `limit` contacts (default 20 when `limit` is omitted or empty). `q` must be a
+string of at most 256 characters; a missing/empty `q` returns limited existing
+direct peers that already have a send-ready `remote_id` and `existing_chat:
+true`. A `limit` outside 1..50 or not an integer, or an overlong `q`, returns
+HTTP 400 `invalid_request` (it is rejected, not clamped). Each contact has:
+
+```json
+{
+  "remote_id": "send-ready chat target, when known",
+  "user_id": "platform user id",
+  "title": "Alice",
+  "username": "alice",
+  "phone": "+15551234567",
+  "avatar_url": "provider CDN URL",
+  "existing_chat": true
+}
+```
+
+`remote_id` is present only when the contact already maps to a send-ready chat
+target for the source (`remote_id` is the value the server stores and passes to
+`/send`). `user_id` is the provider user id used to create a new direct chat.
+Sources differ as follows:
+
+- **Discord**: directory search lists existing DM channels (`remote_id` =
+  channel id) and searches members of the account's guilds (up to 8 guilds;
+  one shared 8 s deadline covers the whole search or direct-chat resolve, not
+  each call). Member search requests up to 100 members per guild; username
+  resolution keeps searching later guilds (up to a 200-match budget) until an
+  exact username match is found, prioritising exact usernames over exact
+  global names. A 404 from one guild skips only that guild; 403/401 during
+  directory search falls back to existing DMs, while during username resolution
+  it surfaces as `bridge_unavailable`. Timeouts also map to HTTP 502
+  `bridge_unavailable`. Direct chat resolves an existing DM or creates one with
+  `POST /users/@me/channels {recipient_id}`; `remote_id` is always the DM
+  channel id. Phone lookup is unsupported.
+- **Slack**: directory search lists users with a 60 s cache (TTL enforced on
+  every path, bounded to 5 pages / 1000 users, filters bots/deleted users) and
+  maps existing IMs from `conversations.list` (bounded to 3 pages / 600 IMs,
+  `remote_id` = IM channel id). The 30 s IM cache is only reused when the list
+  was fetched completely; opening one DM never marks the cache complete, and a
+  failed or incomplete list is refetched (a complete empty listing is valid). Deleted and bot users filtered
+  from `users.list` are also skipped from IM placeholders. Direct-chat
+  precedence is `username` > `user_id` > verified `remote_id`: a `D…` channel id
+  is trusted only when present in the IM list or confirmed as a DM with the
+  expected user via `conversations.info`, and an unverified id returns
+  `not_found`. Direct chat opens a DM with `conversations.open {users:[user_id]}`
+  when no verified chat exists; `remote_id` is the channel id. Username lookup
+  also accepts an email via `users.lookupByEmail`. Phone lookup is unsupported.
+- **Matrix**: directory search calls `POST /user_directory/search` (with local
+  `m.direct`/profile fallback if disabled, and no extra directory request when
+  `m.direct` matches already fill `limit`) and attaches an existing room from
+  `m.direct` or `is_direct` member state in joined rooms and sync invites
+  (`m.room.join_rules` invite-only alone is not treated as direct). Direct chat
+  returns an existing room (coalescing concurrent resolves per user) or
+  refreshes `m.direct` and calls `POST /createRoom {is_direct:true,
+  invite:[userId], preset:"trusted_private_chat"}`; `remote_id` is always the
+  room id. Phone lookup is unsupported.
+- **Telegram user (MTProto)**: directory search merges cached direct dialogs
+  with `contacts.Search`; bots/deleted accounts/self are skipped and
+  phone/username are returned only when known. Direct chat resolves a cached
+  dialog or resolves a username/phone/user id via GramJS without sending a
+  message (bots and self are rejected; GramJS `FloodWaitError` maps to
+  `rate_limited`); `remote_id` is the numeric user id accepted by `/send`.
+- **Telegram bot**: the Bot API cannot list users or create private chats.
+  Directory search returns direct chats observed in updates since the session
+  started; direct chat succeeds only for such a known chat id (or matching
+  username) and otherwise returns `unsupported_source`.
+- `phone` lookup is only supported by Telegram user sessions; other sources
+  (and the mock adapter) return `unsupported`. `phone` cannot be combined with
+  `remote_id`, `user_id`, or `username`; that conflicting input returns
+  `invalid_request`. No message is ever sent by `/chats/direct`.
+- **Mock**: directory search exposes an existing direct peer "Mock Alice"
+  (`remote_id`, `existing_chat:true`) and "Mock Bob" only for matching
+  non-empty queries; an empty `q` returns existing send-ready peers only.
+  Direct chat accepts `remote_id`/`user_id`/`username` deterministically
+  (existing `remote_id` returns `created:false`, otherwise deterministic
+  sanitised ids) and rejects phone-only lookup with `unsupported`.
+
+`POST /accounts/:accountId/chats/direct` accepts at least one of `remote_id`,
+`user_id`, `username`, or `phone`, plus an optional `title` hint, and returns
+`{status:"ok", chat:{remote_id,title,username?,phone?,avatar_url?}, created}`.
+`created` is true when a new channel/room/chat target was resolved or created;
+no message is sent. When identifiers are combined: `phone` with any other
+identifier is rejected with `invalid_request`; Slack prefers
+`username`/`user_id` over an arbitrary `remote_id` (a `D…` id is verified
+first), and Discord uses an existing DM channel for `remote_id` first but
+otherwise lets `user_id`/`username` resolve instead of treating an arbitrary id
+as a user. An unverified `remote_id` is never trusted as a new DM target.
+
 ### Errors
 
 ```json
 { "error": { "code": "unsupported_capability", "message": "telegram bots cannot vote in native polls; only humans can" } }
 ```
 
-Codes: `unauthorized`, `bad_request`, `not_found`, `unsupported_capability`,
+Codes: `unauthorized`, `bad_request`, `invalid_request`, `not_found`,
+`unsupported_capability`, `unsupported_source`, `unsupported`, `rate_limited`,
 `bridge_unavailable`, `internal_error`.
+
+`bad_request` is used for transport/HTTP-level body problems (malformed JSON,
+too-large body, unsupported content type) and start-request validation;
+`invalid_request` is used for semantic validation of the directory/direct-chat
+routes (for example an out-of-range `limit`, overlong `q`, missing identifier,
+or conflicting `phone`). Upstream 429s map to `rate_limited` (429); upstream
+timeouts and other upstream failures map to `bridge_unavailable` (502).
 
 ---
 

@@ -231,19 +231,108 @@ describe("recognising a connection failure", () => {
       "Connection reset",
       "java.net.SocketTimeoutException: timeout",
       "Software caused connection abort",
-      "unexpected end of stream",
     ]) {
       expect(looksLikeNetworkError(new Error(message))).toBe(true);
     }
   });
 
-  it("does not call a server answer a network failure", () => {
+  it("accepts wrapped ExpoUpdates/fetch/DNS failures from the OTA path", () => {
+    for (const message of [
+      "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected. → Caused by: Unable to resolve host \"ppipac.solta.tech\": No address associated with hostname.",
+      "java.net.UnknownHostException: Unable to resolve host \"ppipac.solta.tech\"",
+      "fetch failed: java.net.UnknownHostException: ppipac.solta.tech",
+      "TypeError: Network request failed",
+      "java.net.ConnectException: Connection refused",
+      "ENOTFOUND ppipac.solta.tech",
+      "EAI_AGAIN",
+      "Request timed out",
+      "The device is offline",
+    ]) {
+      expect(looksLikeNetworkError(new Error(message))).toBe(true);
+    }
+    const wrapped = new Error(
+      "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.",
+      { cause: new Error("fetch failed") },
+    );
+    expect(looksLikeNetworkError(wrapped)).toBe(true);
+  });
+
+  it("treats EOF/truncation as fatal unless a nested cause is clearly network", () => {
+    for (const message of [
+      "unexpected end of file",
+      "Unexpected end of stream",
+      "Unexpected end of JSON input",
+      "Failed to download remote update: unexpected end of file",
+      "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected. → Caused by: unexpected end of file",
+      "manifest parse error: unexpected end of file",
+      "Manifest JSON truncated",
+    ]) {
+      expect(looksLikeNetworkError(new Error(message))).toBe(false);
+      expect(looksLikeNetworkError(message)).toBe(false);
+    }
+    // Wrapped/top-level EOF with only a parse failure behind it stays fatal.
+    const manifestEof = new Error("Manifest parse error: unexpected end of file", {
+      cause: new Error("JSON.parse: unexpected end of input"),
+    });
+    expect(looksLikeNetworkError(manifestEof)).toBe(false);
+    const wrappedEof = new Error(
+      "Call to function 'ExpoUpdates.fetchUpdateAsync' has been rejected.",
+      { cause: new Error("unexpected end of file") },
+    );
+    expect(looksLikeNetworkError(wrappedEof)).toBe(false);
+
+    // EOF only becomes transient when a clearly network cause is nested.
+    const networkEof = new Error("unexpected end of stream", {
+      cause: new Error("Connection reset"),
+    });
+    expect(looksLikeNetworkError(networkEof)).toBe(true);
+    const wrappedNetworkEof = new Error(
+      "Call to function 'ExpoUpdates.fetchUpdateAsync' has been rejected.",
+      {
+        cause: new Error("unexpected end of file", {
+          cause: new Error("fetch failed"),
+        }),
+      },
+    );
+    expect(looksLikeNetworkError(wrappedNetworkEof)).toBe(true);
+  });
+
+  it("does not classify expo-updates wrappers or manifest failures as network", () => {
+    for (const message of [
+      "Failed to download remote update",
+      "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.",
+      "checkForUpdateAsync",
+      "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected. → Caused by: Failed to download remote update: Manifest signature verification failed.",
+      "Failed to download remote update: manifest parse error",
+      "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected. → Caused by: Checksum mismatch for asset bundle.",
+      "Manifest signature is invalid",
+    ]) {
+      expect(looksLikeNetworkError(new Error(message))).toBe(false);
+    }
+  });
+
+  it("does not call a server answer, checksum or apply failure a network failure", () => {
     expect(looksLikeNetworkError({ status: 500, code: "internal" })).toBe(false);
     expect(looksLikeNetworkError({ status: 404, code: "not_found" })).toBe(false);
     expect(looksLikeNetworkError(new Error("The update server answered 404."))).toBe(
       false,
     );
     expect(looksLikeNetworkError(new Error("Update canceled."))).toBe(false);
+    expect(
+      looksLikeNetworkError(
+        new Error(
+          "Call to function 'ExpoUpdates.fetchUpdateAsync' has been rejected. → Caused by: Checksum mismatch for asset bundle.",
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      looksLikeNetworkError(
+        new Error("Apply failed: Android refused to reload the downloaded update."),
+      ),
+    ).toBe(false);
+    expect(
+      looksLikeNetworkError(new Error("Installer failed: no activity found")),
+    ).toBe(false);
     expect(looksLikeNetworkError(null)).toBe(false);
     expect(looksLikeNetworkError(undefined)).toBe(false);
   });

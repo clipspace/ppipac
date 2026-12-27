@@ -33,6 +33,21 @@ import {
  */
 
 /**
+ * A phone field as E.164, ignoring LIDs and malformed values.
+ *
+ * Call and contact payloads are inconsistent: some carry `+420…`, some a
+ * `420…@s.whatsapp.net` JID, and some a LID. Only a real number may become
+ * `phone_number`; a LID's digits are not a phone number.
+ */
+function e164FromField(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed === "" || isLidJid(trimmed)) return null;
+  if (trimmed.startsWith("+")) return /^\+\d+$/.test(trimmed) ? trimmed : null;
+  return toE164(trimmed);
+}
+
+/**
  * One Baileys contact as the wire event.
  *
  * A LID is an identifier, not a phone number: turning its digits into
@@ -59,14 +74,22 @@ export function contactEvent(
   const lid = isLidJid(id) ? id : null;
 
   if (lid !== null) {
-    const pn = pnForLid ?? pnJidFromPhone(rawPhone);
+    // A resolver answer that is itself a LID is not a mapping. Keeping it would
+    // put a LID in `remote_id` and the same LID in `lid_remote_id`, so a
+    // contact row would point at itself.
+    const mappedPn =
+      typeof pnForLid === "string" &&
+      pnForLid.trim() !== "" &&
+      !isLidJid(pnForLid.trim())
+        ? normalizeUserJid(pnForLid)
+        : null;
+    const pn = mappedPn ?? pnJidFromPhone(rawPhone);
     const remoteId = pn === null ? lid : normalizeUserJid(pn);
+    // `contact.phoneNumber` may itself be a LID; ignore it instead of
+    // formatting its digits. A real mapped PN is a valid fallback.
     const phone =
-      rawPhone === null
-        ? null
-        : rawPhone.startsWith("+")
-          ? rawPhone
-          : toE164(rawPhone);
+      e164FromField(rawPhone) ??
+      (mappedPn === null ? null : toE164(mappedPn));
     return {
       remote_id: remoteId,
       ...(remoteId === lid ? {} : { lid_remote_id: lid }),
@@ -79,10 +102,7 @@ export function contactEvent(
     };
   }
 
-  const phone =
-    rawPhone !== null && rawPhone.startsWith("+")
-      ? rawPhone
-      : (toE164(rawPhone) ?? toE164(id));
+  const phone = e164FromField(rawPhone) ?? toE164(id);
   // A PN contact can still name its LID twin; that is a real mapping from
   // WhatsApp and the server keeps it so late LID traffic finds the chat.
   const lidTwin =
@@ -297,7 +317,7 @@ export function groupParticipant(
         ? "admin"
         : null;
   return {
-    remote_id: id,
+    remote_id: data?.remote_id ?? normalizeUserJid(id),
     ...(data?.name !== undefined ? { name: data.name } : {}),
     ...(data?.phone_number !== undefined
       ? { phone_number: data.phone_number }
@@ -367,6 +387,9 @@ export function chatExtras(
 
 /** Call signalling only; never audio. */
 export function callEvent(call: WACallEvent): CallEventData {
+  // `callerPn` is sometimes a PN JID, sometimes an already-formatted number and
+  // sometimes a LID. Only a real phone number may reach the wire.
+  const callerPhone = e164FromField(call.callerPn);
   return {
     chat_remote_id:
       call.isGroup === true ? (call.groupJid ?? call.chatId) : call.chatId,
@@ -377,9 +400,7 @@ export function callEvent(call: WACallEvent): CallEventData {
     is_video: call.isVideo === true,
     is_group: call.isGroup === true,
     offline: call.offline,
-    ...(call.callerPn !== undefined
-      ? { caller_phone_number: call.callerPn }
-      : {}),
+    ...(callerPhone === null ? {} : { caller_phone_number: callerPhone }),
     ...(call.latencyMs !== undefined ? { latency_ms: call.latencyMs } : {}),
   };
 }

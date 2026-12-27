@@ -81,6 +81,94 @@ export function normalizeContent(content: unknown): AnyRecord | undefined {
 }
 
 /**
+ * Baileys 7.2.3 `proto.MessageAssociation.AssociationType` values for media
+ * copied to WhatsApp for HD/original/HEVC/AV1 delivery. The companion rides on
+ * a second message pointing at the parent; it must not become its own chat row.
+ * `MEDIA_ALBUM` (1), `MEDIA_POLL` (7), `POLL_ADD_OPTION` (20) and every other
+ * association stay ordinary messages.
+ */
+const MEDIA_DUAL_UPLOAD_ASSOCIATION_TYPES: readonly number[] = [
+  5, // HD_VIDEO_DUAL_UPLOAD
+  10, // HD_IMAGE_DUAL_UPLOAD
+  19, // HEVC_VIDEO_DUAL_UPLOAD
+  21, // AV1_VIDEO_DUAL_UPLOAD
+  22, // STREAMED_HD_VIDEO_DUAL_UPLOAD
+  23, // ORIGINAL_VIDEO_DUAL_UPLOAD
+  24, // ORIGINAL_IMAGE_DUAL_UPLOAD
+  25, // STREAMED_HEVC_VIDEO_DUAL_UPLOAD
+];
+
+export interface MessageAssociationInfo {
+  associationType: number;
+  /** Parent message id only; the full key may carry private JIDs. */
+  parentMessageId: string | null;
+}
+
+function associationAt(record: AnyRecord): MessageAssociationInfo | null {
+  const context = record["messageContextInfo"];
+  if (!isRecord(context)) return null;
+  const association = context["messageAssociation"];
+  if (!isRecord(association)) return null;
+  const rawType = association["associationType"];
+  const associationType =
+    typeof rawType === "number" && Number.isFinite(rawType)
+      ? rawType
+      : typeof rawType === "string" && /^\d+$/.test(rawType.trim())
+        ? Number(rawType.trim())
+        : null;
+  if (associationType === null) return null;
+  const parent = association["parentMessageKey"];
+  const parentMessageId =
+    isRecord(parent) &&
+    typeof parent["id"] === "string" &&
+    parent["id"].length > 0
+      ? parent["id"]
+      : null;
+  return { associationType, parentMessageId };
+}
+
+/**
+ * Find `messageContextInfo.messageAssociation` before content unwrapping.
+ *
+ * WhatsApp puts the association on the outer envelope (including alongside an
+ * `associatedChildMessage` wrapper) and some sends place it on the wrapper or
+ * the inner payload, so walk the wrapper chain and check each level.
+ */
+export function extractMessageAssociation(
+  content: unknown,
+): MessageAssociationInfo | null {
+  let current = isRecord(content) ? content : undefined;
+  for (let index = 0; index < 5 && current !== undefined; index += 1) {
+    const direct = associationAt(current);
+    if (direct !== null) return direct;
+
+    let wrapper: AnyRecord | undefined;
+    for (const key of WRAPPER_KEYS) {
+      const candidate = current[key];
+      if (isRecord(candidate)) {
+        wrapper = candidate;
+        break;
+      }
+    }
+    if (wrapper === undefined) break;
+    const fromWrapper = associationAt(wrapper);
+    if (fromWrapper !== null) return fromWrapper;
+    if (!isRecord(wrapper["message"])) break;
+    current = wrapper["message"];
+  }
+  return null;
+}
+
+/** True for a WhatsApp media dual-upload companion (HD/original/HEVC/AV1). */
+export function isMediaDualUploadChild(content: unknown): boolean {
+  const association = extractMessageAssociation(content);
+  return (
+    association !== null &&
+    MEDIA_DUAL_UPLOAD_ASSOCIATION_TYPES.includes(association.associationType)
+  );
+}
+
+/**
  * Baileys reports a reaction twice: once as `messages.reaction` (the event the
  * bridge forwards) and once inside `messages.upsert` as a normal message. The
  * upsert copy used to become a `system` row, which showed up in the thread as a
@@ -121,6 +209,27 @@ export function detectViewOnce(content: unknown): boolean {
   if (normalized === undefined || type === undefined) return false;
   const inner = normalized[type];
   return isRecord(inner) && inner["viewOnce"] === true;
+}
+
+/**
+ * Baileys marks an unavailable view-once companion stanza with
+ * `key.isViewOnce` (and sometimes leaves `view_once` in the stub parameters)
+ * while leaving `message` empty. The server must still learn that a message
+ * existed; treating the stub as an ordinary empty message drops it silently.
+ */
+export function isUnavailableViewOnceStub(message: {
+  key?: { isViewOnce?: unknown } | null;
+  messageStubParameters?: unknown;
+}): boolean {
+  if (message.key?.isViewOnce === true) return true;
+  const parameters = Array.isArray(message.messageStubParameters)
+    ? message.messageStubParameters
+    : [];
+  return parameters.some(
+    (parameter) =>
+      typeof parameter === "string" &&
+      parameter.toLowerCase().includes("view_once"),
+  );
 }
 
 export function messageKindFromContent(content: unknown): MessageKind {
@@ -307,6 +416,167 @@ export function extractProtocolInfo(content: unknown): ProtocolInfo | null {
   };
 }
 
+export interface PinOuterKey {
+  remoteJid?: string | null;
+  remoteJidAlt?: string | null;
+  fromMe?: boolean | null;
+  participant?: string | null;
+  participantAlt?: string | null;
+}
+
+export interface ExtractedPinInfo {
+  /** Target message id the pin addon refers to. */
+  targetId: string;
+  targetRemoteJid: string | null;
+  targetFromMe: boolean | null;
+  targetParticipant: string | null;
+  /** `PIN_FOR_ALL` (1) or `UNPIN_FOR_ALL` (2). */
+  type: 1 | 2;
+  pinned: boolean;
+  senderTimestampMs: number | null;
+  durationSeconds: number | null;
+  /** Who sent the pin addon when the outer message key was supplied. */
+  actorRemoteId: string | null;
+  fromMe: boolean;
+}
+
+function pinDurationAt(record: AnyRecord): number | null {
+  const context = record["messageContextInfo"];
+  if (!isRecord(context)) return null;
+  const raw = context["messageAddOnDurationInSecs"];
+  const value =
+    typeof raw === "number" && Number.isFinite(raw)
+      ? raw
+      : typeof raw === "string" && /^\d+$/.test(raw.trim())
+        ? Number(raw.trim())
+        : null;
+  return value !== null && value > 0 ? value : null;
+}
+
+/** Duration on the outer envelope or any wrapper around the addon. */
+function extractPinDuration(content: unknown): number | null {
+  let current = isRecord(content) ? content : undefined;
+  for (let index = 0; index < 5 && current !== undefined; index += 1) {
+    const direct = pinDurationAt(current);
+    if (direct !== null) return direct;
+    let wrapper: AnyRecord | undefined;
+    for (const key of WRAPPER_KEYS) {
+      const candidate = current[key];
+      if (isRecord(candidate)) {
+        wrapper = candidate;
+        break;
+      }
+    }
+    if (wrapper === undefined) break;
+    const fromWrapper = pinDurationAt(wrapper);
+    if (fromWrapper !== null) return fromWrapper;
+    if (!isRecord(wrapper["message"])) break;
+    current = wrapper["message"];
+  }
+  return null;
+}
+
+/**
+ * Read a WhatsApp pin/unpin addon (`message.pinInChatMessage`).
+ *
+ * Accepts either raw message content plus the outer message key, or a whole
+ * `WAMessage` (the key is taken from `message.key`). The target id comes from
+ * `pinInChatMessage.key.id`; the pin's duration lives on the outer
+ * `messageContextInfo.messageAddOnDurationInSecs` (or a wrapper around it).
+ */
+export function extractPinInfo(
+  message: unknown,
+  key?: PinOuterKey | null,
+): ExtractedPinInfo | null {
+  let content: unknown = message;
+  let outerKey: PinOuterKey | null = key ?? null;
+  if (
+    isRecord(message) &&
+    isRecord(message["key"]) &&
+    "message" in message &&
+    !isRecord(message["pinInChatMessage"])
+  ) {
+    const rawKey = message["key"];
+    if (outerKey === null) {
+      outerKey = {
+        remoteJid:
+          typeof rawKey["remoteJid"] === "string" ? rawKey["remoteJid"] : null,
+        fromMe:
+          typeof rawKey["fromMe"] === "boolean" ? rawKey["fromMe"] : null,
+        participant:
+          typeof rawKey["participant"] === "string"
+            ? rawKey["participant"]
+            : null,
+        participantAlt:
+          typeof rawKey["participantAlt"] === "string"
+            ? rawKey["participantAlt"]
+            : null,
+        remoteJidAlt:
+          typeof rawKey["remoteJidAlt"] === "string"
+            ? rawKey["remoteJidAlt"]
+            : null,
+      };
+    }
+    content = message["message"];
+  }
+
+  const normalized = normalizeContent(content);
+  const pin = normalized?.["pinInChatMessage"];
+  if (!isRecord(pin)) return null;
+  const targetKey = isRecord(pin["key"]) ? pin["key"] : undefined;
+  const targetId =
+    typeof targetKey?.["id"] === "string" && targetKey["id"].length > 0
+      ? targetKey["id"]
+      : null;
+  if (targetId === null) return null;
+
+  const rawType = pin["type"];
+  const type: 1 | 2 | null =
+    rawType === 1 || rawType === "1"
+      ? 1
+      : rawType === 2 || rawType === "2"
+        ? 2
+        : null;
+  if (type === null) return null;
+
+  const rawTimestamp = pin["senderTimestampMs"];
+  const senderTimestampMs =
+    rawTimestamp === null || rawTimestamp === undefined
+      ? null
+      : timestampToMs(rawTimestamp);
+  const actorSource =
+    typeof outerKey?.participant === "string" &&
+    outerKey.participant.trim() !== ""
+      ? outerKey.participant
+      : typeof outerKey?.remoteJid === "string" &&
+          outerKey.remoteJid.trim() !== ""
+        ? outerKey.remoteJid
+        : null;
+
+  return {
+    targetId,
+    targetRemoteJid:
+      typeof targetKey?.["remoteJid"] === "string"
+        ? targetKey["remoteJid"]
+        : null,
+    targetFromMe:
+      typeof targetKey?.["fromMe"] === "boolean"
+        ? targetKey["fromMe"]
+        : null,
+    targetParticipant:
+      typeof targetKey?.["participant"] === "string"
+        ? targetKey["participant"]
+        : null,
+    type,
+    pinned: type === 1,
+    senderTimestampMs,
+    durationSeconds: extractPinDuration(content),
+    actorRemoteId:
+      actorSource === null ? null : canonicalUserId(actorSource),
+    fromMe: outerKey?.fromMe === true,
+  };
+}
+
 export function isProtocolOnly(content: unknown): boolean {
   const normalized = normalizeContent(content);
   if (normalized === undefined) return true;
@@ -326,9 +596,8 @@ export function isProtocolOnly(content: unknown): boolean {
  * `pollId` is the poll creation message id so vote updates can reference it.
  * WhatsApp ballots always arrive as encrypted per-voter messages, so `votes`
  * stays empty; `totals` carries the only tally the wire exposes. `anonymous`
- * mirrors the poll's `hideParticipantName` flag — a plain WhatsApp poll shows
- * who voted, an anonymous one does not, but either way this bridge never
- * learns a voter's name from the ballot.
+ * mirrors the poll's `hideParticipantName` flag; it is a display hint only,
+ * the ballots (and any push name they carry) are counted either way.
  */
 export function extractPoll(content: unknown, pollId: string): BridgePoll | null {
   const normalized = normalizeContent(content);
@@ -606,6 +875,9 @@ export function nowRfc3339(): string {
 
 export function phoneFromJid(jid: string | null | undefined): string {
   if (typeof jid !== "string" || jid.length === 0) return "";
+  // A LID is an opaque identity, not a phone number: its digits must never be
+  // formatted as `+<digits>`.
+  if (isLidJid(jid)) return "";
   const user = jid.split("@")[0]?.split(":")[0] ?? "";
   return /^\d+$/.test(user) ? user : "";
 }
@@ -626,6 +898,9 @@ export function pnJidFromPhone(value: string | null | undefined): string | null 
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   if (trimmed === "") return null;
+  // A LID must never become a fake `@s.whatsapp.net` JID and pollute the
+  // LID↔PN mapping store.
+  if (isLidJid(trimmed)) return null;
   if (trimmed.endsWith("@s.whatsapp.net")) return normalizeUserJid(trimmed);
   const digits = trimmed.replace(/\D/g, "");
   return digits === "" ? null : `${digits}@s.whatsapp.net`;
@@ -638,6 +913,12 @@ export function pnJidFromPhone(value: string | null | undefined): string | null 
  * too, but "+120363041208266147" reads like a stranger's number and would
  * replace the real subject once the group metadata syncs, so groups and
  * channels stay unnamed until a subject arrives.
+ *
+ * A LID is an opaque identity, not a phone number, so it never becomes
+ * "+<digits>". Its user part is still the only stable label available when no
+ * contact name is known, and an empty title would leave the chat blank in the
+ * inbox (the server only fills a LID label into an empty candidate), so the
+ * bare user part is returned instead.
  */
 export function chatTitleFallback(
   jid: string,
@@ -646,6 +927,10 @@ export function chatTitleFallback(
 ): string {
   if (typeof name === "string" && name !== "") return name;
   if (kind === "group" || kind === "channel") return "";
+  if (isLidJid(jid)) {
+    const user = normalizeUserJid(jid).split("@")[0]?.split(":")[0] ?? "";
+    return user === "" ? jid : user;
+  }
   return toE164(jid) ?? jid;
 }
 
@@ -692,6 +977,42 @@ export function isStatusBroadcast(jid: string): boolean {
 
 export function isNewsletterJid(jid: string): boolean {
   return jid.endsWith("@newsletter");
+}
+
+const DIRECT_JID_DOMAINS: ReadonlySet<string> = new Set([
+  "s.whatsapp.net",
+  "c.us",
+  "lid",
+  "hosted.lid",
+  "hosted",
+]);
+
+/**
+ * Validate a WhatsApp remote JID before it reaches Baileys.
+ *
+ * Accepts:
+ * - PN/LID/hosted user JIDs: digits with optional `:device`, at
+ *   `s.whatsapp.net`, `c.us`, `lid`, `hosted.lid` or `hosted`;
+ * - groups: `digits[-digits]@g.us`;
+ * - broadcasts (`status@broadcast` or numeric `…@broadcast`) and numeric
+ *   `…@newsletter`.
+ */
+export function isWhatsAppJid(raw: string): boolean {
+  if (raw === "" || raw !== raw.trim()) return false;
+  const at = raw.indexOf("@");
+  if (at <= 0 || at !== raw.lastIndexOf("@")) return false;
+  const user = raw.slice(0, at);
+  const domain = raw.slice(at + 1).toLowerCase();
+  if (DIRECT_JID_DOMAINS.has(domain)) {
+    const match = /^(\+?\d+)(?::\d+)?$/.exec(user);
+    if (match === null) return false;
+    const base = (match[1] ?? "").replace(/^\+/, "");
+    return base.length > 0 && base.length <= 32;
+  }
+  if (domain === "g.us") return /^\d+(?:-\d+)?$/.test(user);
+  if (domain === "broadcast") return user === "status" || /^\d+$/.test(user);
+  if (domain === "newsletter") return /^\d+$/.test(user);
+  return false;
 }
 
 /**

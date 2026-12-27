@@ -15,7 +15,7 @@ const LEGAL_FILES: Record<string, string> = {
   "TERMS.MD": "terms",
   "THIRD-PARTY.MD": "third-party",
   "STORAGE.MD": "storage",
-  "AGPL.MD": "agpl",
+  "FSL.MD": "fsl",
 };
 
 function legalHref(href: string): string | null {

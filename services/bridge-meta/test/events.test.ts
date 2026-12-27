@@ -141,4 +141,36 @@ describe("EventDispatcher", () => {
     });
     dispatcher.close();
   });
+
+  it("aborts in-flight deliveries on shutdown close without retrying", async () => {
+    let calls = 0;
+    let aborted = false;
+    const dispatcher = new EventDispatcher({
+      token: "t",
+      retryAttempts: 3,
+      retryBaseDelayMs: 1,
+      maxRetryDelayMs: 5,
+      logger: silentLogger,
+      fetchImpl: (async (_url, init) => {
+        calls += 1;
+        await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              aborted = true;
+              reject(new Error("aborted"));
+            },
+            { once: true },
+          );
+        });
+        return new Response("{}", { status: 200 });
+      }) as typeof fetch,
+    });
+    dispatcher.enqueue("http://127.0.0.1:1/events", envelope("e1"));
+    await waitFor(() => calls === 1);
+    dispatcher.close({ abortInFlight: true });
+    await waitFor(() => aborted && dispatcher.size === 0);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls).toBe(1);
+  });
 });

@@ -1,4 +1,8 @@
 import { normalizeOrigin, parseAllowedOrigins } from "./urls.js";
+import {
+  DEFAULT_ANDROID_VERSION,
+  type WhatsAppBrowser,
+} from "./whatsapp/browser.js";
 
 export interface BridgeConfig {
   port: number;
@@ -40,6 +44,13 @@ export interface BridgeConfig {
   eventRequestTimeoutMs: number;
   /** Debounce for persisting Baileys auth state. */
   credentialSaveDebounceMs: number;
+  /**
+   * Companion identity for new pairings (`WA_BROWSER`, alias `WA_PAIRED_AS`):
+   * `web` (default) or experimental `android` for view-once media.
+   */
+  whatsappBrowser: WhatsAppBrowser;
+  /** Android OS version reported by the Android companion (`WA_ANDROID_VERSION`). */
+  whatsappAndroidVersion: string;
 }
 
 export const DEFAULT_BODY_LIMIT_BYTES = 2 * 1024 * 1024;
@@ -86,6 +97,29 @@ function parseInteger(
   return parsed;
 }
 
+function parseWhatsAppBrowser(
+  env: NodeJS.ProcessEnv,
+): WhatsAppBrowser {
+  const raw = [env["WA_BROWSER"], env["WA_PAIRED_AS"]].find(
+    (value) => value !== undefined && value.trim() !== "",
+  );
+  if (raw === undefined) return "web";
+  const value = raw.trim().toLowerCase();
+  if (value === "web" || value === "android") return value;
+  throw new Error(`WA_BROWSER must be "web" or "android", got: ${raw}`);
+}
+
+function parseAndroidVersion(raw: string | undefined): string {
+  if (raw === undefined || raw.trim() === "") return DEFAULT_ANDROID_VERSION;
+  const value = raw.trim();
+  if (!/^\d{1,2}(\.\d{1,2}){0,2}$/.test(value)) {
+    throw new Error(
+      `WA_ANDROID_VERSION must look like "13" or "14.0", got: ${raw}`,
+    );
+  }
+  return value;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
   const allowedOrigins = parseAllowedOrigins(env["BRIDGE_ALLOWED_ORIGINS"]);
   for (const key of ["SERVER_INTERNAL_URL", "EVENT_SINK_URL"] as const) {
@@ -97,6 +131,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     }
   }
 
+  const whatsappBrowser = parseWhatsAppBrowser(env);
   return {
     port: parsePort(env["BRIDGE_PORT"]),
     bindAddr: env["BRIDGE_BIND_ADDR"] ?? "127.0.0.1",
@@ -155,5 +190,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
       0,
       10_000,
     ),
+    whatsappBrowser,
+    whatsappAndroidVersion:
+      whatsappBrowser === "android"
+        ? parseAndroidVersion(env["WA_ANDROID_VERSION"])
+        : DEFAULT_ANDROID_VERSION,
   };
 }

@@ -68,6 +68,7 @@ export const SHEET_CONTENT_PADDING = 20;
 export function Sheet({
   visible,
   onClose,
+  onClosed,
   children,
   footer,
   header,
@@ -76,9 +77,12 @@ export function Sheet({
   initialSnapIndex = 0,
   dismissible = true,
   dragFromHandleOnly = false,
+  closeInPlace = false,
 }: {
   visible: boolean;
   onClose: () => void;
+  /** Called after the close animation finished and the Modal unmounted. */
+  onClosed?: () => void;
   children: ReactNode;
   /** Pinned below the scroll area, e.g. the primary action of a form. */
   footer?: ReactNode;
@@ -106,6 +110,13 @@ export function Sheet({
    * grip alone is too thin a target, so the full-sheet pan stays attached.
    */
   dragFromHandleOnly?: boolean;
+  /**
+   * The `onClose` handler may keep the sheet open (e.g. a nested picker turns
+   * a back/backdrop/drag close into a return to the parent view). A drag past
+   * the dismiss threshold then calls `onClose` and springs the panel back
+   * instead of leaving it off-screen while the sheet is still visible.
+   */
+  closeInPlace?: boolean;
 }) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
@@ -143,6 +154,14 @@ export function Sheet({
   onCloseRef.current = onClose;
   const callClose = useCallback(() => {
     onCloseRef.current();
+  }, []);
+  const onClosedRef = useRef(onClosed);
+  onClosedRef.current = onClosed;
+  const notifyClosed = useCallback(() => {
+    const callback = onClosedRef.current;
+    if (!callback) return;
+    // Let the closed Modal unmount before a caller opens its next sheet.
+    setTimeout(callback, 0);
   }, []);
 
   const panelHeight = Math.min(
@@ -242,7 +261,10 @@ export function Sheet({
         0,
         { duration: reduced ? 0 : motion.duration.base },
         (finished) => {
-          if (finished) runOnJS(setClosing)(false);
+          if (finished) {
+            runOnJS(setClosing)(false);
+            runOnJS(notifyClosed)();
+          }
         },
       );
       fade.value = withTiming(0, { duration: reduced ? 0 : motion.duration.quick });
@@ -254,6 +276,7 @@ export function Sheet({
     fade,
     initialHeight,
     maxSnapHeight,
+    notifyClosed,
     offset,
     openIndex,
     progress,
@@ -367,6 +390,11 @@ export function Sheet({
             });
             if (target < 0) {
               runOnJS(callClose)();
+              if (closeInPlace) {
+                offset.value = reduced
+                  ? dragStart.value
+                  : withSpring(dragStart.value, motion.spring.snap);
+              }
               return;
             }
             const targetOffset =
@@ -390,12 +418,16 @@ export function Sheet({
             event.velocityY > DISMISS_VELOCITY
           ) {
             runOnJS(callClose)();
+            if (closeInPlace) {
+              drag.value = reduced ? 0 : withSpring(0, motion.spring.snap);
+            }
           } else {
             drag.value = reduced ? 0 : withSpring(0, motion.spring.snap);
           }
         }),
     [
       callClose,
+      closeInPlace,
       drag,
       dragActive,
       dragAnchor,

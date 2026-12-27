@@ -30,4 +30,30 @@ describe("uploadFormFields", () => {
       ["voice_note", "true"],
     ]);
   });
+
+  it("sends camera dimensions and clip length as integer form fields", () => {
+    expect(
+      uploadFormFields({
+        kind: "video",
+        width: 1080.4,
+        height: 1920.6,
+        durationMs: 7400.4,
+      }),
+    ).toEqual([
+      ["kind", "video"],
+      ["width", "1080"],
+      ["height", "1921"],
+      ["duration_ms", "7400"],
+    ]);
+  });
+
+  it("skips non-finite metadata rather than sending NaN", () => {
+    expect(
+      uploadFormFields({
+        width: Number.NaN,
+        height: Number.POSITIVE_INFINITY,
+        durationMs: Number.NaN,
+      }),
+    ).toEqual([]);
+  });
 });

@@ -2,13 +2,19 @@ import type { MetaConfig } from "./config.js";
 import { parseCredentials } from "./credentials.js";
 import {
   BadRequestError,
+  InvalidRequestError,
   UnsupportedCapabilityError,
 } from "./errors.js";
 import type {
   DeleteRequest,
+  DirectChatRequest,
   EditRequest,
+  InstagramMediaLikeRequest,
+  InstagramMediaSaveRequest,
   LeaveRequest,
   MetaSource,
+  MuteMode,
+  MuteRequest,
   PollCloseRequest,
   PollInput,
   PollOptionInput,
@@ -22,10 +28,12 @@ import type {
   TypingRequest,
   VoteRequest,
 } from "./types.js";
+import { normalizeInstagramMediaId } from "./instagram-user/browse.js";
 import {
   assertAllowedOrigin,
   isRecord,
   optionalBoolean,
+  optionalClientId,
   optionalHttpUrl,
   optionalString,
   optionalUuid,
@@ -118,6 +126,7 @@ export function parseSendRequest(body: unknown): SendRequest {
   }
   const quickReplies = parseQuickReplies(record["quick_replies"]);
   const template = parseTemplate(record["template"]);
+  const clientId = optionalClientId(record);
 
   if (
     text === null &&
@@ -140,6 +149,7 @@ export function parseSendRequest(body: unknown): SendRequest {
     thread_id: threadId,
     quick_replies: quickReplies,
     template,
+    ...(clientId === null ? {} : { client_id: clientId }),
   };
 }
 
@@ -175,11 +185,6 @@ function parsePoll(value: unknown): PollInput | null {
   if (value === undefined || value === null) return null;
   const record = requireRecord(value);
   const native = optionalBoolean(record, "native", false);
-  if (native) {
-    throw new UnsupportedCapabilityError(
-      "Meta has no native DM poll API; use a ppipac local poll",
-    );
-  }
 
   const question = requireString(record, "question", 500);
   const rawOptions = record["options"];
@@ -216,7 +221,7 @@ function parsePoll(value: unknown): PollInput | null {
     anonymous: optionalBoolean(record, "anonymous", false),
     expires_at: expiresAt,
     closed: optionalBoolean(record, "closed", false),
-    native: false,
+    native,
     totals: parsePollTotals(record["totals"]),
   };
 }
@@ -326,6 +331,65 @@ export function parseTypingRequest(body: unknown): TypingRequest {
   };
 }
 
+const MUTE_MODES: readonly MuteMode[] = ["all", "mentions", "none"];
+
+function parseMuteMode(value: unknown): MuteMode | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string" || !MUTE_MODES.includes(value as MuteMode)) {
+    throw new BadRequestError("mode must be all, mentions, or none");
+  }
+  return value as MuteMode;
+}
+
+/**
+ * Shared mute body: `chat_id` names the conversation (the server's bridge
+ * contract uses `chat_id` for mute even on Meta's otherwise `remote_id`
+ * routes). `mode` overrides `muted` when both are present; legacy callers
+ * that send only `muted` keep mute/unmute behaviour.
+ */
+export function parseMuteRequest(body: unknown): MuteRequest {
+  const record = requireRecord(body);
+  const mode = parseMuteMode(record["mode"]);
+  const rawMuted = record["muted"];
+  if (rawMuted !== undefined && typeof rawMuted !== "boolean") {
+    throw new BadRequestError("muted must be a boolean");
+  }
+  let muted: boolean;
+  if (mode === "all") {
+    muted = false;
+  } else if (mode === "none") {
+    muted = true;
+  } else if (mode === "mentions") {
+    muted = typeof rawMuted === "boolean" ? rawMuted : true;
+  } else {
+    if (typeof rawMuted !== "boolean") {
+      throw new BadRequestError("muted must be a boolean");
+    }
+    muted = rawMuted;
+  }
+  const rawSeconds = record["seconds"];
+  let seconds: number | undefined;
+  if (rawSeconds !== undefined) {
+    if (
+      typeof rawSeconds !== "number" ||
+      !Number.isSafeInteger(rawSeconds) ||
+      rawSeconds < 1
+    ) {
+      throw new BadRequestError("seconds must be a positive integer");
+    }
+    seconds = rawSeconds;
+  }
+  if (!muted && seconds !== undefined) {
+    throw new BadRequestError("seconds is only valid when muting");
+  }
+  return {
+    chat_id: requireString(record, "chat_id", 256),
+    muted,
+    ...(seconds === undefined ? {} : { seconds }),
+    ...(mode === undefined ? {} : { mode }),
+  };
+}
+
 export function parseReactRequest(body: unknown): ReactRequest {
   const record = requireRecord(body);
   const remove = optionalBoolean(record, "remove", false);
@@ -333,11 +397,43 @@ export function parseReactRequest(body: unknown): ReactRequest {
   if (!remove && emoji === "") {
     throw new BadRequestError("emoji is required unless remove is true");
   }
+  const clientId = optionalClientId(record);
   return {
     remote_id: requireString(record, "remote_id", 256),
     message_remote_id: requireString(record, "message_remote_id", 256),
     emoji,
     remove,
+    ...(clientId === null ? {} : { client_id: clientId }),
+  };
+}
+
+function parseInstagramMediaId(record: Record<string, unknown>): string {
+  const mediaId = requireString(record, "media_id", 256).trim();
+  if (normalizeInstagramMediaId(mediaId) === null) {
+    throw new BadRequestError(
+      "media_id must be an Instagram media pk, id, or shortcode",
+    );
+  }
+  return mediaId;
+}
+
+export function parseInstagramMediaLikeRequest(
+  body: unknown,
+): InstagramMediaLikeRequest {
+  const record = requireRecord(body);
+  return {
+    media_id: parseInstagramMediaId(record),
+    liked: optionalBoolean(record, "liked", true),
+  };
+}
+
+export function parseInstagramMediaSaveRequest(
+  body: unknown,
+): InstagramMediaSaveRequest {
+  const record = requireRecord(body);
+  return {
+    media_id: parseInstagramMediaId(record),
+    saved: optionalBoolean(record, "saved", true),
   };
 }
 
@@ -356,11 +452,48 @@ export function parseVoteRequest(body: unknown): VoteRequest {
     }
     return value;
   });
+  const optionTexts = optionalStringArray(record["option_texts"], "option_texts", 100, 200);
+  const pollId = optionalString(record, "poll_id", 256);
+  const pollTimestampMs = record["poll_timestamp_ms"];
+  if (
+    pollTimestampMs !== undefined &&
+    pollTimestampMs !== null &&
+    (typeof pollTimestampMs !== "number" ||
+      !Number.isFinite(pollTimestampMs) ||
+      pollTimestampMs < 0)
+  ) {
+    throw new BadRequestError("poll_timestamp_ms must be a non-negative number");
+  }
+  const clientId = optionalClientId(record);
   return {
     remote_id: requireString(record, "remote_id", 256),
     message_remote_id: optionalString(record, "message_remote_id", 256),
     option_ids: optionIds,
+    ...(optionTexts === null ? {} : { option_texts: optionTexts }),
+    poll_id: pollId,
+    ...(typeof pollTimestampMs === "number"
+      ? { poll_timestamp_ms: pollTimestampMs }
+      : {}),
+    ...(clientId === null ? {} : { client_id: clientId }),
   };
+}
+
+function optionalStringArray(
+  value: unknown,
+  field: string,
+  maxItems: number,
+  maxLength: number,
+): string[] | null {
+  if (value === undefined || value === null) return null;
+  if (!Array.isArray(value) || value.length > maxItems) {
+    throw new BadRequestError(`${field} must be an array`);
+  }
+  return value.map((item) => {
+    if (typeof item !== "string" || item.length === 0 || item.length > maxLength) {
+      throw new BadRequestError(`${field} must contain non-empty strings`);
+    }
+    return item;
+  });
 }
 
 export function parsePollCloseRequest(body: unknown): PollCloseRequest {
@@ -368,6 +501,110 @@ export function parsePollCloseRequest(body: unknown): PollCloseRequest {
   return {
     remote_id: requireString(record, "remote_id", 256),
     message_remote_id: optionalString(record, "message_remote_id", 256),
+  };
+}
+
+/* ------------------------------------------------------------------------- */
+/* Directory search and direct chat parsing                                  */
+/* ------------------------------------------------------------------------- */
+
+export const DIRECTORY_DEFAULT_LIMIT = 20;
+export const DIRECTORY_MAX_LIMIT = 50;
+const DIRECTORY_QUERY_MAX_LENGTH = 256;
+
+function firstQueryString(value: unknown): string | undefined | null {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    const first = value[0];
+    return typeof first === "string" ? first : null;
+  }
+  if (value === undefined) return undefined;
+  return null;
+}
+
+export function parseDirectorySearchQuery(
+  raw: unknown,
+): { query: string; limit: number } {
+  const record =
+    typeof raw === "object" && raw !== null && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const rawQuery = firstQueryString(record["q"]);
+  if (rawQuery === null) {
+    throw new InvalidRequestError("q must be a string");
+  }
+  const query = (rawQuery ?? "").trim();
+  if (query.length > DIRECTORY_QUERY_MAX_LENGTH) {
+    throw new InvalidRequestError("q is too long");
+  }
+  const rawLimit = firstQueryString(record["limit"]);
+  if (rawLimit === null) {
+    throw new InvalidRequestError("limit must be an integer between 1 and 50");
+  }
+  let limit = DIRECTORY_DEFAULT_LIMIT;
+  if (rawLimit !== undefined && rawLimit.trim() !== "") {
+    if (!/^\d+$/.test(rawLimit.trim())) {
+      throw new InvalidRequestError("limit must be an integer between 1 and 50");
+    }
+    const parsed = Number(rawLimit.trim());
+    if (
+      !Number.isSafeInteger(parsed) ||
+      parsed < 1 ||
+      parsed > DIRECTORY_MAX_LIMIT
+    ) {
+      throw new InvalidRequestError("limit must be an integer between 1 and 50");
+    }
+    limit = parsed;
+  }
+  return { query, limit };
+}
+
+export function parseDirectChatRequest(body: unknown): DirectChatRequest {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new InvalidRequestError("request body must be a JSON object");
+  }
+  const record = body as Record<string, unknown>;
+  const readOptional = (field: string, maxLength: number): string | undefined => {
+    const value = record[field];
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== "string") {
+      throw new InvalidRequestError(`${field} must be a string or null`);
+    }
+    if (value.length > maxLength) {
+      throw new InvalidRequestError(`${field} is too long`);
+    }
+    const trimmed = value.trim();
+    return trimmed === "" ? undefined : trimmed;
+  };
+  const remoteId = readOptional("remote_id", 512);
+  const userId = readOptional("user_id", 512);
+  const username = readOptional("username", 256);
+  const phone = readOptional("phone", 64);
+  const title = readOptional("title", 512);
+  if (
+    remoteId === undefined &&
+    userId === undefined &&
+    username === undefined &&
+    phone === undefined
+  ) {
+    throw new InvalidRequestError(
+      "one of remote_id, user_id, username, or phone is required",
+    );
+  }
+  if (
+    phone !== undefined &&
+    (remoteId !== undefined || userId !== undefined || username !== undefined)
+  ) {
+    throw new InvalidRequestError(
+      "phone cannot be combined with remote_id, user_id, or username",
+    );
+  }
+  return {
+    ...(remoteId === undefined ? {} : { remote_id: remoteId }),
+    ...(userId === undefined ? {} : { user_id: userId }),
+    ...(username === undefined ? {} : { username }),
+    ...(phone === undefined ? {} : { phone }),
+    ...(title === undefined ? {} : { title }),
   };
 }
 

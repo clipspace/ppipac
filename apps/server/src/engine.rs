@@ -25,11 +25,11 @@ use crate::db::Database;
 use crate::error::AppError;
 use crate::models::{
     now, BridgeAccount, Capabilities, Chat, DeliveryStatus, Direction, Message, MessageKind,
-    NewMessage, Source, StorageMode, User,
+    NewMessage, NotificationLevel, Source, StorageMode, User,
 };
 use crate::rules::{self, Action, ActionSet, ConditionSet, MatchContext, Rule, RuleRunInsert};
 use crate::search::{SearchDocument, SearchIndexRegistry};
-use crate::state::AppState;
+use crate::state::{AppState, PendingReceiptRegistry};
 use crate::storage::{StorageManager, UserStorage};
 use crate::ws::WsHub;
 
@@ -58,6 +58,13 @@ pub struct ActionServices<'a> {
     pub bridge: &'a BridgeClient,
     pub bridge_chat: &'a BridgeClient,
     pub bridge_meta: &'a BridgeClient,
+    pub bridge_snapchat: &'a BridgeClient,
+    /// Shared pending-receipt registry so rule-forward sends can apply a
+    /// receipt that arrived before the send response assigned the remote id.
+    pub pending_receipts: Option<&'a std::sync::Mutex<PendingReceiptRegistry>>,
+    /// Historical imports/backfills still run local rule actions (labels,
+    /// archives, local mute) but must not mutate the live network account.
+    pub allow_network_mute: bool,
 }
 
 impl<'a> ActionServices<'a> {
@@ -70,7 +77,19 @@ impl<'a> ActionServices<'a> {
             bridge: &state.bridge,
             bridge_chat: &state.bridge_chat,
             bridge_meta: &state.bridge_meta,
+            bridge_snapchat: &state.bridge_snapchat,
+            pending_receipts: Some(state.pending_receipts()),
+            allow_network_mute: true,
         }
+    }
+
+    /// Historical/backfill evaluation context: keep local rule effects but
+    /// skip bridge network propagation (a stale import must not mute the real
+    /// account on the phone).
+    #[must_use]
+    pub const fn without_network_mute(mut self) -> Self {
+        self.allow_network_mute = false;
+        self
     }
 
     const fn bridge_for(&self, source: Source) -> &BridgeClient {
@@ -78,8 +97,9 @@ impl<'a> ActionServices<'a> {
             Source::Whatsapp => self.bridge,
             Source::Telegram | Source::Discord | Source::Slack | Source::Matrix => self.bridge_chat,
             Source::Instagram | Source::Facebook => self.bridge_meta,
-            // Local rooms never route through a bridge.
-            Source::Local => self.bridge_chat,
+            Source::Snapchat => self.bridge_snapchat,
+            // SMS and local rooms never route through a bridge.
+            Source::Sms | Source::Local => self.bridge_chat,
         }
     }
 }
@@ -360,28 +380,110 @@ impl RuleEngine {
                 let mut labels = chat.labels.clone();
                 labels.retain(|existing| existing != label);
                 storage
-                    .update_chat_meta(chat.id, None, None, None, None, None, Some(labels), None)
+                    .update_chat_meta(
+                        chat.id,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(labels),
+                        None,
+                    )
                     .await
                     .map_err(|_| "label_failed")?;
                 Ok(HashSet::from([chat.id]))
             }
             Action::Archive => {
                 storage
-                    .update_chat_meta(chat.id, None, None, Some(true), None, None, None, None)
+                    .update_chat_meta(
+                        chat.id,
+                        None,
+                        None,
+                        Some(true),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
                     .await
                     .map_err(|_| "chat_update_failed")?;
                 Ok(HashSet::from([chat.id]))
             }
             Action::Mute => {
-                storage
-                    .update_chat_meta(chat.id, None, None, None, Some(true), None, None, None)
+                let updated = storage
+                    .update_chat_meta(
+                        chat.id,
+                        None,
+                        None,
+                        None,
+                        Some(true),
+                        Some(NotificationLevel::None),
+                        None,
+                        None,
+                        None,
+                    )
                     .await
                     .map_err(|_| "chat_update_failed")?;
-                Ok(HashSet::from([chat.id]))
+                if services.allow_network_mute {
+                    // Propagate in the background: a slow or unreachable bridge
+                    // must never consume the rule ingest budget, cancel the
+                    // evaluation before `finish_rule_run`/`broadcast_changed`,
+                    // or turn a locally applied mute into a retried failed
+                    // action. Failure is logged best-effort.
+                    let bridge = BridgeClient::clone(services.bridge);
+                    let bridge_chat = BridgeClient::clone(services.bridge_chat);
+                    let bridge_meta = BridgeClient::clone(services.bridge_meta);
+                    let user_id = user.id;
+                    let rule_id = rule.id;
+                    let message_id = message.id;
+                    let propagated_chat = updated.clone();
+                    tokio::spawn(async move {
+                        let result = crate::bridge::propagate_chat_mute(
+                            &bridge,
+                            &bridge_chat,
+                            &bridge_meta,
+                            user_id,
+                            &propagated_chat,
+                            NotificationLevel::None,
+                        )
+                        .await;
+                        if !result.applied {
+                            tracing::debug!(
+                                %user_id,
+                                %rule_id,
+                                %message_id,
+                                chat_id = %propagated_chat.id,
+                                reason = result.reason.as_deref().unwrap_or("unknown"),
+                                "rule mute was kept locally only"
+                            );
+                        }
+                    });
+                } else {
+                    tracing::debug!(
+                        rule_id = %rule.id,
+                        message_id = %message.id,
+                        chat_id = %updated.id,
+                        "rule mute kept local for a historical/backfilled message"
+                    );
+                }
+                Ok(HashSet::from([updated.id]))
             }
             Action::Pin => {
                 storage
-                    .update_chat_meta(chat.id, None, None, None, None, Some(true), None, None)
+                    .update_chat_meta(
+                        chat.id,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(true),
+                        None,
+                        None,
+                    )
                     .await
                     .map_err(|_| "chat_update_failed")?;
                 Ok(HashSet::from([chat.id]))
@@ -433,6 +535,7 @@ impl RuleEngine {
                         None,
                         Some(true),
                         None,
+                        None,
                         Some(labels),
                         None,
                     )
@@ -454,7 +557,17 @@ impl RuleEngine {
             labels.push(label.to_owned());
         }
         storage
-            .update_chat_meta(chat.id, None, None, None, None, None, Some(labels), None)
+            .update_chat_meta(
+                chat.id,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(labels),
+                None,
+            )
             .await?;
         Ok(())
     }
@@ -485,16 +598,66 @@ impl RuleEngine {
         let (source, account, capabilities) = target_capabilities(services.db, user.id, &target)
             .await
             .map_err(|_| "forward_failed")?;
-        if message.text.is_some() && !capabilities.text {
+        if source == Source::Sms {
+            // Rule forwards must not fall through to the legacy bridge with an
+            // SMS phone number as if it were a WhatsApp remote id.
+            return Err("unsupported");
+        }
+        // A split media row stores its text on a linked caption row; carry it
+        // into the forward. Caption rows themselves are plain text and are not
+        // re-split.
+        let forward_text = if message.media.is_some() {
+            match message.text.clone() {
+                Some(text) => Some(text),
+                None => crate::caption_split::linked_caption_text(storage, message)
+                    .await
+                    .map_err(|_| "forward_failed")?
+                    .map(|text| text.trim().to_owned())
+                    .filter(|text| !text.is_empty()),
+            }
+        } else {
+            message.text.clone()
+        };
+        if forward_text.is_some() && !capabilities.text {
             return Err("unsupported");
         }
         if message.media.is_some() && !capabilities.media {
             return Err("unsupported");
         }
-
-        let copy = storage
-            .insert_message(NewMessage {
-                client_id: None,
+        let split_caption = if crate::caption_split::should_split_caption(
+            source,
+            capabilities,
+            &target,
+            message.media.is_some(),
+            false,
+            forward_text.as_deref(),
+        ) {
+            forward_text.clone()
+        } else {
+            None
+        };
+        let media_group_id = split_caption.as_ref().map(|_| Uuid::new_v4().to_string());
+        let base_metadata = json!({
+            "forwarded_from": message.id,
+            "rule_origin": rule.id.to_string(),
+            "rule_message_id": message.id,
+        });
+        let media_metadata = match media_group_id.as_deref() {
+            Some(group) => crate::caption_split::media_split_metadata(group, Some(&base_metadata)),
+            None => base_metadata.clone(),
+        };
+        let deterministic_client_id =
+            format!("rule-forward:{}:{}:{}", rule.id, message.id, target.id);
+        let mut forwarded_media = match message.media.as_ref() {
+            Some(media) => match storage.copy_media_reset_transient(media, false).await {
+                Ok(copied) => Some(copied),
+                Err(_) => return Err("forward_failed"),
+            },
+            None => None,
+        };
+        let claimed = storage
+            .claim_message(NewMessage {
+                client_id: Some(deterministic_client_id),
                 id: None,
                 chat_id: target.id,
                 remote_id: None,
@@ -503,124 +666,275 @@ impl RuleEngine {
                 sender_avatar: None,
                 direction: Direction::Outgoing,
                 kind: message.kind,
-                text: message.text.clone(),
-                media_id: message.media.as_ref().map(|media| media.id),
+                text: if split_caption.is_some() {
+                    None
+                } else {
+                    forward_text.clone()
+                },
+                media_id: forwarded_media.as_ref().map(|media| media.id),
                 timestamp: now(),
                 view_once: false,
                 reply_to: None,
                 status: DeliveryStatus::Pending,
-                raw_metadata: Some(json!({
-                    "forwarded_from": message.id,
-                    "rule_origin": rule.id.to_string(),
-                    "rule_message_id": message.id,
-                })),
+                raw_metadata: Some(media_metadata),
                 poll: None,
                 thread_id: None,
                 source,
                 account_id: target.account_id,
             })
-            .await
-            .map_err(|_| "forward_failed")?;
-
-        // Rule forwards bypass the HTTP send handler; index the copy so it is
-        // searchable without waiting for a lock/unlock rebuild.
-        if let Some(document) = SearchDocument::from_message(&copy, &target.title, target.kind) {
-            services.search.upsert_message(user.id, document).await;
-        } else {
-            services.search.remove_message(user.id, copy.id).await;
+            .await;
+        let (mut copy, inserted) = match claimed {
+            Ok(pair) => pair,
+            Err(_) => {
+                if let Some(media) = forwarded_media.as_ref() {
+                    let _ = storage.delete_unreferenced_media(media.id).await;
+                }
+                return Err("forward_failed");
+            }
+        };
+        let mut media_already_sent = false;
+        if !inserted {
+            // Idempotent retry of the same rule forward: drop the freshly copied
+            // media and reuse the surviving row/media instead of duplicating.
+            if let Some(media) = forwarded_media.take() {
+                let _ = storage.delete_unreferenced_media(media.id).await;
+            }
+            if copy.status == DeliveryStatus::Sent {
+                if split_caption.is_some() {
+                    // Media already went out; a previous attempt may have
+                    // failed before/while sending the linked caption, so
+                    // resume the caption without resending the visual row.
+                    media_already_sent = true;
+                } else {
+                    return Ok(HashSet::from([target.id]));
+                }
+            } else if copy.status == DeliveryStatus::Failed {
+                if !storage
+                    .claim_failed_retry(copy.id)
+                    .await
+                    .map_err(|_| "forward_failed")?
+                {
+                    return Ok(HashSet::from([target.id]));
+                }
+                copy = storage
+                    .get_message(copy.id)
+                    .await
+                    .map_err(|_| "forward_failed")?
+                    .ok_or("forward_failed")?;
+            } else {
+                // Another worker owns the delivery right now.
+                return Ok(HashSet::from([target.id]));
+            }
+            if !media_already_sent {
+                if let Some(media_id) = copy.media.as_ref().map(|media| media.id) {
+                    forwarded_media = storage
+                        .get_media(media_id)
+                        .await
+                        .map_err(|_| "forward_failed")?;
+                }
+            }
         }
 
-        let media_payload = message.media.as_ref().map(|media| {
-            let voice_note = media.kind == crate::models::MediaKind::Audio
-                && (media.voice_note || message.kind == crate::models::MessageKind::Voice);
-            BridgeMedia {
-                id: media.id,
-                kind: if voice_note {
-                    "voice".to_owned()
-                } else {
-                    media.kind.as_str().to_owned()
-                },
-                mime_type: media.mime_type.clone(),
-                file_name: media.file_name.clone(),
-                view_once: media.view_once,
-                voice_note,
-                duration_ms: media.duration_ms,
-            }
-        });
-        let delivery = if let (Some(account), Some(remote_id)) =
-            (account.as_ref(), target.remote_id.as_deref())
-        {
-            services
-                .bridge_for(source)
-                .send_account(
-                    account.id,
-                    &AccountSendRequest {
-                        remote_id: remote_id.to_owned(),
-                        kind: message.kind.as_str().to_owned(),
-                        text: message.text.clone(),
-                        media: media_payload,
-                        poll: None,
-                        view_once: message.view_once,
-                        reply_to: None,
-                        thread_id: None,
-                        mentions: Vec::new(),
-                    },
-                )
-                .await
-        } else if let Some(remote_id) = target.remote_id.as_deref() {
-            services
-                .bridge
-                .send_message(
-                    user.id,
-                    &SendMessageRequest {
-                        remote_id: remote_id.to_owned(),
-                        text: message.text.clone(),
-                        reply_to_remote_id: None,
-                        view_once: false,
-                        media: media_payload,
-                        poll: None,
-                        mentions: Vec::new(),
-                    },
-                )
-                .await
-        } else {
-            Ok(SendResult {
-                remote_message_id: String::new(),
-                timestamp: now().to_rfc3339(),
-            })
-        };
-
-        let mut send_failed = false;
         let mut surviving = copy.id;
-        match delivery {
-            Ok(result) => {
-                if !result.remote_message_id.is_empty() {
-                    // A send/echo race drops the pending copy and keeps the
-                    // echo row; every later write targets the surviving row.
-                    if let Ok(owner) = storage
-                        .set_remote_id(copy.id, &result.remote_message_id)
-                        .await
+        let mut surviving_message = Some(copy.clone());
+        if !media_already_sent {
+            // Rule forwards bypass the HTTP send handler; index the copy so it
+            // is searchable without waiting for a lock/unlock rebuild.
+            if let Some(document) = SearchDocument::from_message(&copy, &target.title, target.kind)
+            {
+                services.search.upsert_message(user.id, document).await;
+            } else {
+                services.search.remove_message(user.id, copy.id).await;
+            }
+
+            let media_payload = forwarded_media.as_ref().map(|media| {
+                let voice_note = media.kind == crate::models::MediaKind::Audio
+                    && (media.voice_note || message.kind == crate::models::MessageKind::Voice);
+                BridgeMedia {
+                    id: media.id,
+                    kind: if voice_note {
+                        "voice".to_owned()
+                    } else {
+                        media.kind.as_str().to_owned()
+                    },
+                    mime_type: media.mime_type.clone(),
+                    file_name: media.file_name.clone(),
+                    view_once: copy.view_once,
+                    voice_note,
+                    duration_ms: media.duration_ms,
+                }
+            });
+            let delivery_text = if split_caption.is_some() {
+                None
+            } else {
+                forward_text.clone()
+            };
+            let delivery = if let (Some(account), Some(remote_id)) =
+                (account.as_ref(), target.remote_id.as_deref())
+            {
+                // Rules engine retry worker deliberately has no AppState/User
+                // storage handles here (OwnedServices only holds DB, WS, search
+                // and bridges). Session self-heal is therefore wired on the
+                // HTTP/scheduler/caption paths; follow-up: carry the storage
+                // and account-session gates into RuleEngine retries if rule
+                // forwards need lazy Meta resume too.
+                services
+                    .bridge_for(source)
+                    .send_account(
+                        account.id,
+                        &AccountSendRequest {
+                            remote_id: remote_id.to_owned(),
+                            kind: message.kind.as_str().to_owned(),
+                            text: delivery_text,
+                            media: media_payload,
+                            poll: None,
+                            view_once: copy.view_once,
+                            reply_to: None,
+                            thread_id: None,
+                            mentions: Vec::new(),
+                            mention_all: false,
+                            client_id: copy.client_id.clone(),
+                        },
+                    )
+                    .await
+            } else if let Some(remote_id) = target.remote_id.as_deref() {
+                services
+                    .bridge
+                    .send_message(
+                        user.id,
+                        &SendMessageRequest {
+                            remote_id: remote_id.to_owned(),
+                            text: delivery_text,
+                            reply_to_remote_id: None,
+                            view_once: copy.view_once,
+                            media: media_payload,
+                            poll: None,
+                            mentions: Vec::new(),
+                            mention_all: false,
+                            client_id: copy.client_id.clone(),
+                        },
+                    )
+                    .await
+            } else {
+                Ok(SendResult {
+                    remote_message_id: String::new(),
+                    timestamp: now().to_rfc3339(),
+                })
+            };
+
+            let mut send_failed = false;
+            match delivery {
+                Ok(result) => {
+                    if !result.remote_message_id.is_empty() {
+                        // A send/echo race drops the pending copy and keeps the
+                        // echo row; every later write targets the surviving row.
+                        if let Ok(owner) = storage
+                            .set_remote_id(copy.id, &result.remote_message_id)
+                            .await
+                        {
+                            surviving = owner;
+                        }
+                        if let Some(pending_receipts) = services.pending_receipts {
+                            if let Err(error) = crate::api::apply_pending_receipt_with(
+                                services.db,
+                                services.ws,
+                                pending_receipts,
+                                storage,
+                                user.id,
+                                copy.account_id,
+                                surviving,
+                                &result.remote_message_id,
+                            )
+                            .await
+                            {
+                                tracing::warn!(
+                                    code = error.code(),
+                                    "could not apply pending receipt"
+                                );
+                            }
+                        }
+                    }
+                    // Forward-only promotion: a pending receipt applied above
+                    // (delivered/read) must not be downgraded to sent.
+                    let _ = storage
+                        .promote_status(surviving, DeliveryStatus::Sent)
+                        .await;
+                }
+                Err(error) => {
+                    let error: AppError = error.into();
+                    tracing::debug!(code = error.code(), "rule forward delivery failed");
+                    send_failed = true;
+                    let _ = storage.set_status(copy.id, DeliveryStatus::Failed).await;
+                }
+            }
+            surviving_message = storage
+                .get_message(surviving)
+                .await
+                .ok()
+                .flatten()
+                .or_else(|| (surviving == copy.id).then(|| copy.clone()));
+            if let Some(ref copy) = surviving_message {
+                services.ws.broadcast(
+                    user.id,
+                    json!({"type": "message.new", "data": {"message": copy}}),
+                );
+            }
+            if send_failed {
+                return Err("forward_failed");
+            }
+        }
+        if split_caption.is_some() && surviving_message.is_none() {
+            return Err("forward_failed");
+        }
+        if let (Some(caption_text), Some(owner_message)) =
+            (split_caption.clone(), surviving_message.as_ref())
+        {
+            let context = crate::caption_split::CaptionContext {
+                bridge: services.bridge_for(source),
+                storage,
+                user_id: user.id,
+                chat: &target,
+                source,
+                account: account.as_ref(),
+                // See the forward note above: RuleEngine retries have no
+                // AppState session gates/storage manager, so self-heal is
+                // intentionally skipped here (follow-up).
+                state: None,
+                user: None,
+            };
+            match crate::caption_split::ensure_linked_caption(
+                &context,
+                owner_message,
+                &caption_text,
+                Some(&base_metadata),
+            )
+            .await
+            {
+                Ok((caption, is_new)) => {
+                    let caption_failed = caption.status == DeliveryStatus::Failed;
+                    if let Some(document) =
+                        SearchDocument::from_message(&caption, &target.title, target.kind)
                     {
-                        surviving = owner;
+                        services.search.upsert_message(user.id, document).await;
+                    } else {
+                        services.search.remove_message(user.id, caption.id).await;
+                    }
+                    services.ws.broadcast(
+                        user.id,
+                        json!({
+                            "type": if is_new { "message.new" } else { "message.updated" },
+                            "data": {"message": &caption},
+                        }),
+                    );
+                    if caption_failed {
+                        return Err("forward_failed");
                     }
                 }
-                let _ = storage.set_status(surviving, DeliveryStatus::Sent).await;
+                Err(error) => {
+                    tracing::debug!(code = error.code(), "rule forward caption failed");
+                    return Err("forward_failed");
+                }
             }
-            Err(error) => {
-                let error: AppError = error.into();
-                tracing::debug!(code = error.code(), "rule forward delivery failed");
-                send_failed = true;
-                let _ = storage.set_status(copy.id, DeliveryStatus::Failed).await;
-            }
-        }
-        if let Ok(Some(copy)) = storage.get_message(surviving).await {
-            services.ws.broadcast(
-                user.id,
-                json!({"type": "message.new", "data": {"message": copy}}),
-            );
-        }
-        if send_failed {
-            return Err("forward_failed");
         }
         Ok(HashSet::from([target.id]))
     }
@@ -792,6 +1106,8 @@ pub struct OwnedServices {
     bridge: BridgeClient,
     bridge_chat: BridgeClient,
     bridge_meta: BridgeClient,
+    bridge_snapchat: BridgeClient,
+    pending_receipts: Arc<std::sync::Mutex<PendingReceiptRegistry>>,
 }
 
 impl OwnedServices {
@@ -803,6 +1119,8 @@ impl OwnedServices {
         bridge: BridgeClient,
         bridge_chat: BridgeClient,
         bridge_meta: BridgeClient,
+        bridge_snapchat: BridgeClient,
+        pending_receipts: Arc<std::sync::Mutex<PendingReceiptRegistry>>,
     ) -> Self {
         Self {
             db,
@@ -811,6 +1129,8 @@ impl OwnedServices {
             bridge,
             bridge_chat,
             bridge_meta,
+            bridge_snapchat,
+            pending_receipts,
         }
     }
 
@@ -822,6 +1142,9 @@ impl OwnedServices {
             bridge: &self.bridge,
             bridge_chat: &self.bridge_chat,
             bridge_meta: &self.bridge_meta,
+            bridge_snapchat: &self.bridge_snapchat,
+            pending_receipts: Some(self.pending_receipts.as_ref()),
+            allow_network_mute: true,
         }
     }
 }

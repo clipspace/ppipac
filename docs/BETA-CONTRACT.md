@@ -13,40 +13,51 @@ Turn ppipac from a WhatsApp client into a unified, self-hosted inbox for:
 - Discord
 - Slack
 - Matrix
-- Instagram (professional accounts, Meta Graph API)
+- Instagram (professional accounts, Meta Graph API; plus user mode)
 - Facebook Messenger (Pages, Meta Graph API)
+- Snapchat (experimental opt-in Snapchat Web sidecar; text/media/replies only)
+- SMS (server-owned text-only Android phone gateway; not a bridge account)
 
 "All possible features" means a **capability matrix**, not pretending every
 network supports everything. The UI shows only actions a source advertises.
+Per-client parity (mobile/web/desktop) is tracked in
+[CLIENT-PARITY.md](CLIENT-PARITY.md).
 
 ## Source capability matrix
 
 `yes` = implemented in beta; `partial` = API-limited, document the limit;
 `no` = not exposed by the network/API.
 
-| Feature | WhatsApp | Telegram | Discord | Slack | Matrix | Instagram | Facebook |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| text | yes | yes | yes | yes | yes | yes | yes |
-| media | yes | yes | yes | yes | yes | yes | yes |
-| attachments | yes | yes | yes | yes | yes | partial | partial |
-| reactions | yes | partial | yes | yes | yes | partial | yes |
-| replies | yes | yes | yes | yes | yes | partial | partial |
-| threads | no | no | yes | yes | yes | no | no |
-| edits | yes | yes | yes | yes | yes | no | no |
-| deletes | yes | yes | yes | yes | yes | partial | partial |
-| native polls | yes | yes | yes | no (Block Kit) | yes (MSC3381) | no | no |
-| local polls | yes | yes | yes | yes | yes | yes | yes |
-| read receipts | yes | no | partial | partial | yes | yes | yes |
-| typing | yes | yes | yes | no | yes | yes | yes |
-| presence | partial | no | yes | yes | yes | no | no |
-| voice notes | yes | yes | partial | partial | yes | partial | partial |
-| stickers | yes | yes | yes | no | yes | no | no |
-| mentions | yes | yes | yes | yes | yes | partial | partial |
-| private reply | yes | no | no | no | no | no | no |
+| Feature | WhatsApp | Telegram | Discord | Slack | Matrix | Instagram | Facebook | Snapchat |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| text | yes | yes | yes | yes | yes | yes | yes | yes |
+| media | yes | yes | yes | yes | yes | yes | yes | yes |
+| attachments | yes | yes | yes | yes | yes | partial | partial | no |
+| reactions | yes | partial | yes | yes | yes | partial | yes | no |
+| replies | yes | yes | yes | yes | yes | partial | partial | yes |
+| threads | no | no | yes | yes | yes | no | no | no |
+| edits | yes | yes | yes | yes | yes | no | no | no |
+| deletes | yes | yes | yes | yes | yes | partial | partial | no |
+| native polls | yes | yes | yes | no (Block Kit) | yes (MSC3381) | no | no | no |
+| local polls | yes | yes | yes | yes | yes | yes | yes | no |
+| read receipts | yes | no | partial | partial | yes | yes | yes | no |
+| typing | yes | yes | yes | no | yes | yes | yes | no |
+| presence | partial | no | yes | yes | yes | no | no | no |
+| voice notes | yes | yes | partial | partial | yes | partial | partial | no |
+| stickers | yes | yes | yes | no | yes | no | no | no |
+| mentions | yes | yes | yes | yes | yes | partial | partial | no |
+| private reply | yes | no | no | no | no | no | no | no |
+| pin | yes | no | no | no | no | no | no | no |
 
 `local polls` are ppipac-owned polls rendered as a normal message on networks
 without a poll API; votes are stored in ppipac and the bridge posts a readable
-summary. `native polls` use the network's poll object and receive votes from the
+summary. `snapchat` is an experimental opt-in source served by the Snapchat Web
+sidecar (`services/snapchat-bridge`): text, media (images/videos) and quote
+replies only; it reports no read/view receipts, attachments, reactions, edits,
+deletes, polls, typing, presence, mentions, voice, stickers or private reply.
+`sms` is a special server-owned source (not in the bridge table above):
+text-only capabilities, no bridge account, paired Android gateway. See
+`docs/API.md` for the `/sms/*` routes. `native polls` use the network's poll object and receive votes from the
 network where the API allows it. A bot usually cannot vote as a human; the UI
 must not imply otherwise. Native WhatsApp polls set `counts_partial: true` when
 the totals only cover votes this device has seen (votes cast while the bridge
@@ -56,12 +67,15 @@ reuses a 1:1 direct chat with a group message's sender via
 `POST /api/v1/chats/direct/from-message`; only WhatsApp can address a peer JID
 directly today. Other bridges need a provider-specific "open DM" call (for
 example a Discord DM channel or Matrix room) before they can advertise it, so
-they report `private_reply: false`.
+they report `private_reply: false`. `pin` exposes timed in-chat message pins
+(`POST/DELETE /api/v1/messages/:id/pin`); WhatsApp is the only source that
+advertises it today, other sources report `pin: false` and clients hide the
+action.
 
 ## Data model
 
 ```text
-Source = whatsapp | telegram | discord | slack | matrix | instagram | facebook
+Source = whatsapp | telegram | discord | slack | matrix | instagram | facebook | snapchat | sms
 
 BridgeAccount {
   id: uuid
@@ -77,7 +91,7 @@ BridgeAccount {
 Capabilities {
   text, media, attachments, reactions, replies, threads, edits, deletes,
   native_polls, local_polls, read_receipts, typing, presence, voice, stickers,
-  mentions, private_reply: boolean
+  mentions, private_reply, pin: boolean
 }
 
 Poll {
@@ -100,11 +114,26 @@ Message additions:
   thread_id: string | null
   source: Source (denormalized for the UI)
   account_id: uuid | null
+  pinned_at: string | null        // RFC 3339; null when not pinned
+  pinned_until: string | null     // RFC 3339; null when not pinned
+  pinned_by: string | null        // local user id or network actor id/name
 
 Chat additions:
   source: Source
   account_id: uuid | null
   snoozed_until: string | null
+  pinned_messages: PinnedMessageSummary[]  // active only, newest first, max 3
+
+PinnedMessageSummary {
+  id: uuid
+  sender_id?: string | null
+  sender_name?: string | null
+  snippet: string | null          // ~120-char text/caption or media label; no view-once captions
+  kind: MessageKind
+  pinned_at: string
+  pinned_until: string | null
+  pinned_by?: string | null
+}
 
 ScheduledMessage {
   id: uuid
@@ -165,10 +194,31 @@ migrated. New sources always have an account.
 - `POST /api/v1/messages/:id/react` `{ emoji, remove? }` — add, remove, or toggle
   the current user's reaction; returns the updated message and emits
   `message.updated`. Requires the source `reactions` capability.
+- `POST /api/v1/messages/:id/pin` `{ pinned?, duration_seconds? }` — pin or
+  unpin (JSON body required even `{}`; `duration_seconds` is `86400`, `604800`
+  default or `2592000`); `DELETE /api/v1/messages/:id/pin` is the unpin alias.
+  Both return the updated message, broadcast `message.updated` + `chat.updated`
+  and require `capabilities.pin` (WhatsApp only). Max 3 active pins per chat
+  (`409 pin_limit`), unsupported sources `409 unsupported_capability`, deleted/
+  system/unsent messages or bad durations `400 bad_request`, bridge denial
+  `403 forbidden`/`pin_failed`. `Chat.pinned_messages` carries the ≤3 active
+  `PinnedMessageSummary` items (`[]` when empty); view-once captions are never
+  exposed through snippets. Expired pins are cleared by the scheduler tick and
+  on bootstrap/sync/chat reads.
 - Message send gains optional `poll` (same shape as create), `thread_id`, and
   `mentions: [ChatParticipant.id]`. A mention is only delivered when the text
   still contains `@Name`; the server rewrites it to the token the network
   expects (`@420…` for WhatsApp) and passes the ids to the bridge.
+- Message send also accepts optional `client_id` (string, ≤200 Unicode
+  codepoints) as an idempotency key for safe retries. The server serializes it
+  through API send, rule forwards, poll sends, Instagram caption split rows and
+  scheduled sends; clients should reuse the same `client_id` when retrying a
+  failed/queued send. Stored rows are reconciled by `client_id` and the bridge
+  dedupes repeats in-memory (see "Internal bridge protocol"). Known gaps:
+  scheduled/poll creation currently pass `client_id: None`; bridge-meta's
+  session layer uses the stable token for reactions/votes, but server
+  `ReactInput`/`VoteInput` + `ReactRequest`/`VoteRequest` don't carry
+  `client_id` to the bridge.
 - `GET /api/v1/search` is now index-backed per user and accepts extra filters
   (`chat_id`, `kind`, `has_media`, `starred`, `is_group`, `since`, `until`,
   `offset`). `messages` stays for compatibility; `snippets`, `chats`, `mode`,
@@ -253,6 +303,8 @@ The server routes by source:
   `BRIDGE_CHAT_URL` (3101).
 - Meta sources (Instagram/Facebook): `services/bridge-meta` on
   `BRIDGE_META_URL` (3102).
+- Snapchat: experimental `services/snapchat-bridge` on
+  `BRIDGE_SNAPCHAT_URL` (18103, loopback only).
 
 All use the same authenticated protocol (`x-bridge-token`):
 
@@ -261,8 +313,28 @@ All use the same authenticated protocol (`x-bridge-token`):
 - `POST /accounts/:accountId/stop`
 - `GET /accounts/:accountId/status`
 - `POST /accounts/:accountId/send` `{ remote_id, kind, text?, media?, poll?,
-  reply_to?, thread_id? }`
+  reply_to?, thread_id?, client_id? }` — `client_id` is optional (≤200
+  codepoints). Bridge-meta (`78bac86`/`9b7dd8e`) and bridge-chat
+  (`58ab64d`/`51a53a0`) keep a per-account in-memory `SendIdempotency` map keyed
+  `JSON([remote_id, client_id])` (TTL 10 min, 2000 entries): in-flight
+  duplicates coalesce, completed results replay, rejections are not cached.
+  Bridge-meta derives a stable Instagram numeric token for
+  `client_context`/`mutation_token`/`offline_threading_id` from `client_id`:
+  `10^15 + (first8BytesBE(sha256(client_id)) & (2^63-1)) mod (2^63-10^15)`
+  (random numeric when absent), applied across text/reply/first-contact/photo/
+  video/voice and reactions/votes at session layer. Same
+  `client_id` across chats shares the IG token
+  (server idempotency key is per chat); provider-side IG dedupe is unverified
+  live; maps are per bridge process. Server `ReactInput`/`VoteInput` +
+  `ReactRequest`/`VoteRequest` don't carry `client_id` to the bridge and
+  scheduled/poll creation use `client_id: None` (follow-ups).
+- `POST /accounts/:accountId/login/start` and
+  `POST /accounts/:accountId/login/verify` (interactive login; Snapchat
+  browser/cookie handshake, see below)
 - `POST /accounts/:accountId/edit|delete|leave|read|typing|react|vote|poll/close`
+- `POST /accounts/:accountId/pin` (alias `/accounts/:accountId/messages/pin`)
+  and `POST /sessions/:userId/messages/pin` for WhatsApp — pin/unpin an
+  in-chat message (see "Pin to chat" below)
 - `POST /accounts/:accountId/logout`
 
 Bridge → server events:
@@ -273,8 +345,34 @@ Bridge → server events:
 ```
 
 Event types: `connection`, `qr`, `chat`, `group`, `message`, `message_update`,
-`message_delete`, `reaction`, `receipt`, `presence`, `typing`, `poll`,
+`message_delete`, `message_pin`, `reaction`, `receipt`, `presence`, `typing`, `poll`,
 `poll_update`, `contacts`, `history`. The server deduplicates by `event_id`.
+
+WhatsApp "Pin to chat" (`f17be75`, `f87fa8d`; server `bc494cd`, `e46d8e5`):
+
+- Bridge routes `POST /sessions/:userId/messages/pin`, `POST
+  /accounts/:accountId/messages/pin` and alias `POST /accounts/:accountId/pin`.
+  Request JSON: `{ remote_id, message_remote_id, pinned, duration_seconds?,
+  sender_remote_id?, from_me? }` (`remote_id` is the chat JID;
+  `duration_seconds` ∈ `86400|604800|2592000`, defaults to 7 days when pinning;
+  `sender_remote_id`/`from_me` address the target message key in groups). It
+  validates JIDs, boolean and durations and responds `{"status":"ok",
+  "remote_id","message_remote_id","pinned"}`. Baileys sends
+  `sock.sendMessage(jid, {pin: key, type: 1|2, time})` (`pinInChatMessage` +
+  `messageAddOnDurationInSecs`; unpin type 2 has no time) with key
+  `{remoteJid, id, fromMe, participant?}` and LID→PN resolution. Permission
+  refusal/403 returns HTTP 403 `{"error":{"code":"forbidden","message":"Only
+  group admins can pin messages in this group."}}`; bridge 401 → `401
+  unauthorized`; bad input → `400`. A mock echo is supported for tests.
+- Inbound `message_pin` event data: `{chat_remote_id, message_remote_id,
+  pinned, pinned_at, duration_seconds?, expires_at?, actor_remote_id?,
+  actor_name?, from_me?}`. The bridge extracts it from `messages.upsert`
+  before the system-message drop (unwraps ephemeral wrappers; skips history
+  outer `pinInChat`). The server answers `425 retry_later` when the target is
+  not stored yet, dedupes by `event_id`, clamps duration at 2592000 with a
+  604800 fallback, keeps >3 pins for WhatsApp accuracy, and LID duplicate
+  merge unions pin fields. Delivered pins broadcast `message.updated` +
+  `chat.updated`.
 
 Media: legacy WhatsApp uses `POST /internal/users/:userId/media` and
 `GET /internal/users/:userId/media/:id`. Account-scoped bridges use
@@ -284,11 +382,39 @@ account source and a message from another account is rejected. Credentials are
 stored encrypted at rest by the server and passed to the bridge at start.
 
 Bridge tokens are scoped: `BRIDGE_TOKEN` (WhatsApp), `BRIDGE_TOKEN_CHAT`
-(Telegram/Discord/Slack/Matrix) and `BRIDGE_TOKEN_META` (Instagram/Facebook).
-The values must be distinct; the server refuses to start when a scoped token
-equals `BRIDGE_TOKEN`, because a shared token cannot be authorized for one
-group only. A bridge event whose `source` or `account_id` does not belong to
-the token's group is rejected with `403`.
+(Telegram/Discord/Slack/Matrix), `BRIDGE_TOKEN_META` (Instagram/Facebook) and
+`BRIDGE_TOKEN_SNAPCHAT` (Snapchat). The values must be distinct; the server
+refuses to start when a scoped token equals `BRIDGE_TOKEN` or another scoped
+token, because a shared token cannot be authorized for one group only. A
+bridge event whose `source` or `account_id` does not belong to the token's
+group is rejected with `403`.
+
+Snapchat sidecar conformance (`e0f9d29`, `9c2d019`, `72142a7`; sidecar
+`4e15751`, `54bd090`, `fc09804`, `f2b5b85`): credentials are vaulted as
+`{mode:"user", cookies, user_agent, storage_state?}` (cookies accept an object
+array, name/value map, `Cookie` header or storage state; non-Snapchat cookies
+are rejected; `__Host-sc-a-auth-session` stays host-only on
+`accounts.snapchat.com`). Interactive login: `login/start` returns
+`{state:"browser_required", detail, login_url, user_agent, cookie_domains}`
+and `login/verify` validates cookies in a throwaway Chromium context, returning
+the vaultable credentials blob only when authenticated (`login_rejected` /
+`browser_unavailable` errors; server timeouts 30 s start / 75 s verify). Events
+are `connection`, `message` and local `receipt`: `message` carries standard
+chat/message fields (`view_once`, `media`, `reply_to_remote_id`, `direction`,
+`raw_metadata.snapchat` with `content_type`/`decrypted`/`from_me`/placeholder
+markers); inbound snaps map to `image`/`video` with `view_once:true` (or
+placeholder text when payload-less/decrypt-failed); self-authored messages
+from another device arrive as outgoing `message` events with
+`direction:"outgoing"` and `raw_metadata.snapchat.from_me:true`, stored without
+duplicate/unread/notification; `receipt` is local `status:"sent"` only after a
+confirmed remote id (no read/view receipts, `/read` and `/typing` are no-ops,
+`capabilities.read_receipts:false`, never `displayedMessages`/`mark_viewed`/
+readreceipt viewhistory/screenshot/replay/`UpdateContentMessage`). Sends accept
+`client_id` (in-memory idempotency 10 min) and return a confirmed remote id or
+an empty local-sent marker. The server buffers unmatched receipts per account
+(120 s TTL, 512 max) and applies them when the send response, self echo,
+scheduler, caption split or rule-forward assigns the remote id; status
+promotion is forward-only.
 
 Reaction events include `from_me` when the bridge account itself sent the
 reaction. Account bridges that omit it are still deduplicated when
@@ -341,7 +467,7 @@ UI (`logout`/delete).
 - Connect accounts: one flow per source, credential fields driven by
   `GET /sources`; test/start; status; error; delete.
 - Capability-aware composer and message actions: only show poll, reaction,
-  thread, edit, delete, voice, sticker when the source supports it.
+  thread, edit, delete, voice, sticker, pin when the source supports it.
 - Polls: create (question, 2–10 options, multiple, anonymous, expiry), render
   native/local state, vote, close, show totals and who voted where the API
   allows. Do not imply bot voting on networks where it is impossible.
@@ -362,6 +488,7 @@ UI (`logout`/delete).
 - Chat bridges: `services/bridge-chat/**` only.
 - Meta bridges: `services/bridge-meta/**` only.
 - WhatsApp: `services/whatsapp-bridge/**` only.
+- Snapchat: `services/snapchat-bridge/**` only.
 - Web UI: `apps/web/**` only.
 - Brand/design: `brand/**`, `apps/web/public/brand/**`,
   `docs/DESIGN-LANGUAGE.md` only.

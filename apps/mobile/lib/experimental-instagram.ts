@@ -26,6 +26,8 @@ export const INSTAGRAM_FEED_UNAVAILABLE =
   "Experimental feed isn't available yet";
 export const INSTAGRAM_REELS_UNAVAILABLE =
   "Instagram reels aren't available yet";
+export const INSTAGRAM_STORIES_UNAVAILABLE =
+  "Instagram stories aren't available yet";
 export const INSTAGRAM_PERSONAL_SESSION_REQUIRED =
   "Instagram feed needs a personal Instagram login — sign in to Instagram in Accounts.";
 export const INSTAGRAM_RATE_LIMITED =
@@ -173,7 +175,7 @@ export function normalizeInstagramFeedItem(
     media.push(normalized);
   });
   if (media.length === 0) return null;
-  return {
+  const item: InstagramFeedItem = {
     id,
     kind: feedKind(record.kind, media),
     caption: optionalText(record.caption) ?? "",
@@ -183,6 +185,11 @@ export function normalizeInstagramFeedItem(
     comment_count: instagramCount(record.comment_count),
     media,
   };
+  const shortcode = optionalText(record.shortcode);
+  if (shortcode) item.shortcode = shortcode;
+  const permalink = httpUrl(record.permalink);
+  if (permalink) item.permalink = permalink;
+  return item;
 }
 
 export function normalizeInstagramReelItem(
@@ -199,7 +206,7 @@ export function normalizeInstagramReelItem(
   const id =
     cleanString(record.id) ||
     `reel-${author.username}-${takenAt ?? "unknown"}-${index}`;
-  return {
+  const item: InstagramReelItem = {
     id,
     caption: optionalText(record.caption) ?? "",
     author,
@@ -213,6 +220,13 @@ export function normalizeInstagramReelItem(
     height: positiveNumber(record.height),
     duration_ms: optionalCount(record.duration_ms),
   };
+  const shortcode = optionalText(record.shortcode);
+  if (shortcode) item.shortcode = shortcode;
+  const permalink = httpUrl(record.permalink);
+  if (permalink) item.permalink = permalink;
+  const mediaId = optionalText(record.media_id);
+  if (mediaId) item.media_id = mediaId;
+  return item;
 }
 
 /**
@@ -350,6 +364,30 @@ export function isPersonalInstagramAccount(account: BridgeAccount): boolean {
   // above; a linked non-bot Instagram account passes here, and a real Graph
   // account still gets the honest 409 personal-session error from the bridge.
   // Non-Instagram sources never reach this branch (see isLinked above).
+  return true;
+}
+
+/**
+ * Whether an account can like Instagram media. Likes and saves need the
+ * personal user session; a Graph/bot account is rejected with 501. Prefer the
+ * server's `mode` tag, then fall back to the bot-shaped capability set so the
+ * like affordance is hidden up front instead of after a failed request.
+ */
+export function instagramAccountSupportsLikes(
+  account: BridgeAccount | null | undefined,
+): boolean {
+  if (!account || !isLinkedInstagramAccount(account)) return false;
+  if (account.source !== "instagram") return false;
+  if (account.mode === "user") return true;
+  if (account.mode === "bot") return false;
+  const capabilities = account.capabilities as
+    | BridgeAccount["capabilities"]
+    | null
+    | undefined;
+  if (!capabilities || typeof capabilities !== "object") return true;
+  // Graph/bot accounts advertise local polls, replies and typing together;
+  // user sessions do not advertise local polls and never advertise typing.
+  if (capabilities.local_polls && capabilities.typing) return false;
   return true;
 }
 
@@ -496,7 +534,7 @@ export async function walkInstagramNextPage<
   }
 }
 
-export type InstagramFeedKind = "feed" | "reels";
+export type InstagramFeedKind = "feed" | "reels" | "stories";
 
 /**
  * Turn any failure from the feed/reels endpoints into one honest sentence.
@@ -533,7 +571,11 @@ export function instagramFeedError(
   ) {
     return INSTAGRAM_PERSONAL_SESSION_REQUIRED;
   }
-  if (status === 429 || code === "too_many_requests") {
+  if (
+    status === 429 ||
+    code === "too_many_requests" ||
+    code === "rate_limited"
+  ) {
     return INSTAGRAM_RATE_LIMITED;
   }
   if (
@@ -543,11 +585,12 @@ export function instagramFeedError(
     status === 502 ||
     code === "not_found" ||
     code === "not_implemented" ||
-    code === "bridge_unavailable"
+    code === "bridge_unavailable" ||
+    code === "unsupported_source"
   ) {
-    return kind === "reels"
-      ? INSTAGRAM_REELS_UNAVAILABLE
-      : INSTAGRAM_FEED_UNAVAILABLE;
+    if (kind === "reels") return INSTAGRAM_REELS_UNAVAILABLE;
+    if (kind === "stories") return INSTAGRAM_STORIES_UNAVAILABLE;
+    return INSTAGRAM_FEED_UNAVAILABLE;
   }
   if (status === 0) return INSTAGRAM_OFFLINE;
   return INSTAGRAM_GENERIC_ERROR;

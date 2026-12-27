@@ -4,9 +4,11 @@ import type { MetaConfig } from "../config.js";
 import { credentialsToken } from "../credentials.js";
 import {
   BadRequestError,
+  BridgeError,
   BridgeUnavailableError,
   GraphApiError,
   UnsupportedCapabilityError,
+  UnsupportedSourceError,
   safeErrorMessage,
 } from "../errors.js";
 import type { LoggerLike } from "../events.js";
@@ -22,10 +24,17 @@ import type {
   ConnectionEventData,
   ConnectionState,
   DeleteRequest,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
   EditRequest,
   InstagramFeedPage,
+  InstagramMediaLikeResult,
+  InstagramMediaSaveResult,
   InstagramReelItem,
   InstagramReelsPage,
+  InstagramStoriesPage,
+  InstagramStoryTrayItem,
   LeaveRequest,
   MediaKind,
   MessageChatRef,
@@ -33,6 +42,8 @@ import type {
   MetaCredentials,
   MetaSource,
   MetaStatus,
+  MuteRequest,
+  MuteResult,
   PollActionResult,
   PollCloseRequest,
   PollEventData,
@@ -60,6 +71,7 @@ import {
   draftPollState,
   renderPollCard,
 } from "./polls.js";
+import { unsupportedSourceMute } from "./mute.js";
 
 export interface MetaSessionCallbacks {
   onEvent(event: BridgeEventPayload): void;
@@ -85,9 +97,20 @@ export interface MetaSessionContext extends AdapterSessionContext {
   adapterName: string;
 }
 
+export interface MetaSessionStopOptions {
+  /**
+   * Emit the persisted `connection: disconnected` event to the server.
+   * Defaults to true so an explicit user stop/logout still reaches the
+   * server. Process shutdown passes false: a deploy/restart must not look
+   * like the user stopped the account, because the server skips resuming
+   * accounts it believes were stopped by the user.
+   */
+  reportConnection?: boolean;
+}
+
 export interface MetaSession {
   start(): Promise<void>;
-  stop(): Promise<void>;
+  stop(options?: MetaSessionStopOptions): Promise<void>;
   status(): MetaStatus;
   send(request: SendRequest): Promise<SendResult>;
   edit(request: EditRequest): Promise<void>;
@@ -95,6 +118,8 @@ export interface MetaSession {
   leave(request: LeaveRequest): Promise<void>;
   read(request: ReadRequest): Promise<void>;
   typing(request: TypingRequest): Promise<void>;
+  /** Per-chat mute propagation; sources that cannot apply it answer applied:false. */
+  mute(request: MuteRequest): Promise<MuteResult>;
   react(request: ReactRequest): Promise<void>;
   vote(request: VoteRequest): Promise<PollActionResult>;
   closePoll(request: PollCloseRequest): Promise<PollActionResult>;
@@ -103,12 +128,32 @@ export interface MetaSession {
   credentials(): MetaCredentials;
   /** Current profile photo URL for a chat or sender, when the source knows one. */
   profilePicture(remoteId: string): Promise<string | null>;
+  /**
+   * Search the source's contact directory. Graph-backed accounts have no
+   * directory and answer an empty list; Instagram user sessions search cached
+   * inbox participants plus one bounded exact-username lookup.
+   */
+  searchDirectory(query: string, limit: number): Promise<DirectoryContact[]>;
+  /**
+   * Resolve a person to a direct chat peer without sending a message. Only
+   * Instagram user sessions support it; other sources throw
+   * `UnsupportedSourceError`.
+   */
+  resolveDirectChat(request: DirectChatRequest): Promise<DirectChatResult>;
   /** Read-only Instagram timeline feed; only personal Instagram sessions have it. */
   instagramFeed?(cursor: string | null): Promise<InstagramFeedPage>;
   /** Read-only Instagram reels; only personal Instagram sessions have it. */
   instagramReels?(cursor: string | null): Promise<InstagramReelsPage>;
   /** Resolve one Instagram reel/post by its URL shortcode. */
   instagramMedia?(shortcode: string): Promise<InstagramReelItem>;
+  /** Read-only Instagram stories tray; only personal Instagram sessions have it. */
+  instagramStories?(): Promise<InstagramStoriesPage>;
+  /** Resolve one user's active story reel; only personal Instagram sessions have it. */
+  instagramUserStory?(userPk: string): Promise<InstagramStoryTrayItem | null>;
+  /** Like/unlike an Instagram post; only personal Instagram sessions have it. */
+  likeMedia?(mediaIdOrPk: string, liked: boolean): Promise<InstagramMediaLikeResult>;
+  /** Save/unsave an Instagram post; only personal Instagram sessions have it. */
+  saveMedia?(mediaIdOrPk: string, saved: boolean): Promise<InstagramMediaSaveResult>;
 }
 
 export interface MetaAdapter {
@@ -186,6 +231,62 @@ function cloneCapabilities(capabilities: Capabilities): Capabilities {
 }
 
 /**
+ * Stable machine reason for a start failure, matching what the ppipac server
+ * resumes after a vault unlock: only `temporarily_unavailable`, `rate_limited`,
+ * `network_error` and `transient` are retried; auth and config failures stay
+ * stopped until the user acts.
+ */
+function startFailureCode(error: unknown): string {
+  if (error instanceof GraphApiError) {
+    if (
+      error.graphCode === 190 ||
+      error.graphCode === 102 ||
+      error.status === 401
+    ) {
+      return "login_required";
+    }
+    if (
+      error.status === 429 ||
+      error.graphCode === 4 ||
+      error.graphCode === 17 ||
+      error.graphCode === 32 ||
+      error.graphCode === 613
+    ) {
+      return "rate_limited";
+    }
+    if (error.status === 0 || error.status === 423 || error.status >= 500) {
+      return "temporarily_unavailable";
+    }
+    return "bridge_error";
+  }
+  if (error instanceof BridgeError) {
+    if (error.statusCode === 429 || error.code === "rate_limited") {
+      return "rate_limited";
+    }
+    if (error.code === "unauthorized" || error.statusCode === 401) {
+      return "login_required";
+    }
+    if (error.code === "bridge_unavailable") {
+      // Missing page_id / token / ig_user_id is thrown as BridgeUnavailableError
+      // during initialize but is a permanent config problem, not an outage.
+      if (
+        /(is required|is missing|requires a professional account)/i.test(
+          error.message,
+        )
+      ) {
+        return "bridge_error";
+      }
+      return "temporarily_unavailable";
+    }
+    if (error.statusCode === 423 || error.statusCode >= 500) {
+      return "temporarily_unavailable";
+    }
+    return "bridge_error";
+  }
+  return "bridge_error";
+}
+
+/**
  * Shared implementation for both Meta sources. Subclasses only differ in how
  * the account is initialized (real Graph verification vs mock).
  */
@@ -245,6 +346,21 @@ export class BaseMetaSession implements MetaSession {
     return profile?.avatar_url ?? null;
   }
 
+  async searchDirectory(
+    _query: string,
+    _limit: number,
+  ): Promise<DirectoryContact[]> {
+    return [];
+  }
+
+  async resolveDirectChat(
+    _request: DirectChatRequest,
+  ): Promise<DirectChatResult> {
+    throw new UnsupportedSourceError(
+      "this Meta source has no contact directory or direct chat creation",
+    );
+  }
+
   status(): MetaStatus {
     return {
       ...this.statusValue,
@@ -273,22 +389,32 @@ export class BaseMetaSession implements MetaSession {
       this.running = false;
       this.connected = false;
       const message = safeErrorMessage(error);
-      this.setStatus("error", this.remoteId, this.displayName, message);
+      const code = startFailureCode(error);
+      this.setStatus("error", this.remoteId, this.displayName, message, code);
       this.logger.warn(
         {
           accountId: this.accountId,
           source: this.source,
           error: message,
+          code,
         },
         "Meta session failed to start",
       );
     }
   }
 
-  async stop(): Promise<void> {
+  async stop(options: MetaSessionStopOptions = {}): Promise<void> {
+    const wasDisconnected = this.statusValue.state === "disconnected";
     this.running = false;
     this.connected = false;
-    this.setStatus("disconnected", null, null, null);
+    this.setStatus(
+      "disconnected",
+      null,
+      null,
+      null,
+      null,
+      options.reportConnection !== false && !wasDisconnected,
+    );
   }
 
   async logout(): Promise<void> {
@@ -515,6 +641,12 @@ export class BaseMetaSession implements MetaSession {
       recipient: { id: request.remote_id },
       sender_action: request.is_typing ? "typing_on" : "typing_off",
     });
+  }
+
+  async mute(_request: MuteRequest): Promise<MuteResult> {
+    // The Graph API has no per-conversation mute setting; the server keeps
+    // the mute local and shows that the platform did not apply it.
+    return unsupportedSourceMute();
   }
 
   async react(request: ReactRequest): Promise<void> {
@@ -869,7 +1001,7 @@ export class BaseMetaSession implements MetaSession {
           {
             ...baseMessage,
             remote_id: remoteId,
-            kind: media.kind,
+            kind: attachment.type === "voice" ? "voice" : media.kind,
             media,
           },
           {
@@ -894,7 +1026,10 @@ export class BaseMetaSession implements MetaSession {
             ...baseMessage,
             remote_id: `${remoteId}:unavailable`,
             kind: "text",
-            text: `[${attachment.type} attachment could not be archived]`,
+            text:
+              attachment.type === "voice"
+                ? "🎙 Voice message"
+                : `[${attachment.type} attachment could not be archived]`,
           },
           {
             ...rawMetadata,
@@ -1009,6 +1144,8 @@ export class BaseMetaSession implements MetaSession {
     remoteId: string | null,
     displayName: string | null,
     lastError: string | null,
+    lastErrorCode: string | null = null,
+    reportConnection = true,
   ): void {
     const updatedAt = nowIso();
     this.statusValue = {
@@ -1018,6 +1155,7 @@ export class BaseMetaSession implements MetaSession {
       remote_account_id: remoteId,
       display_name: displayName,
       last_error: lastError,
+      ...(lastErrorCode === null ? {} : { last_error_code: lastErrorCode }),
       capabilities: cloneCapabilities(this.capabilities),
       updated_at: updatedAt,
     };
@@ -1030,12 +1168,14 @@ export class BaseMetaSession implements MetaSession {
       );
     }
 
+    if (!reportConnection) return;
     const data: ConnectionEventData = {
       state,
       capabilities: cloneCapabilities(this.capabilities),
       ...(remoteId === null ? {} : { remote_account_id: remoteId }),
       ...(displayName === null ? {} : { display_name: displayName }),
       ...(lastError === null ? {} : { last_error: lastError }),
+      ...(lastErrorCode === null ? {} : { last_error_code: lastErrorCode }),
     };
     this.emit(
       "connection",

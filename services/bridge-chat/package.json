@@ -2,7 +2,7 @@
   "name": "@ppipac/bridge-chat",
   "version": "0.1.0",
   "private": true,
-  "license": "AGPL-3.0-or-later",
+  "license": "FSL-1.1-Apache-2.0",
   "description": "Internal multi-network chat bridge for ppipac (Telegram, Discord, Slack, Matrix)",
   "type": "module",
   "main": "dist/index.js",

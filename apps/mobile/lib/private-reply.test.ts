@@ -30,6 +30,7 @@ function caps(overrides: Partial<Capabilities> = {}): Capabilities {
     stickers: true,
     mentions: true,
     private_reply: true,
+    pin: false,
     ...overrides,
   };
 }

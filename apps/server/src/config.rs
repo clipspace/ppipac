@@ -40,11 +40,17 @@ pub struct Config {
     pub bridge_chat_url: String,
     /// Meta sources (Instagram, Facebook Messenger).
     pub bridge_meta_url: String,
+    /// Experimental Snapchat Web bridge.
+    pub bridge_snapchat_url: String,
+    /// Public TikTok oEmbed endpoint used by `GET /api/v1/tiktok/oembed`.
+    /// Fixed in production; tests override it with a loopback mock server.
+    pub tiktok_oembed_url: String,
     pub bridge_token: String,
     /// Optional scoped tokens. When set, a chat bridge cannot use the WhatsApp
     /// token and vice versa.
     pub bridge_token_chat: String,
     pub bridge_token_meta: String,
+    pub bridge_token_snapchat: String,
     /// Bearer token for the local agent-notify CLI. Empty disables the route.
     pub agent_token: String,
     pub session_ttl_days: u32,
@@ -60,6 +66,14 @@ pub struct Config {
     pub internal_max_upload_bytes: usize,
     /// Hard budget for inline rule evaluation, in milliseconds.
     pub rules_timeout_ms: u64,
+    /// Overall budget for lazy account-session self-heal on send, in
+    /// milliseconds. Kept under the mobile API request timeout so a slow
+    /// sidecar start returns a clear error instead of hanging the handler.
+    pub send_self_heal_timeout_ms: u64,
+    /// Test-only escape hatch for the avatar proxy: tests bind mock CDNs on
+    /// loopback, while production requires TLS CDN allowlisted hosts with
+    /// public resolved addresses. Never loaded from the environment.
+    pub avatar_allow_private_network: bool,
     /// Upper bound on messages loaded into a user's in-memory search index.
     pub search_index_max_messages: usize,
     pub rust_log: String,
@@ -73,6 +87,28 @@ pub struct Config {
     /// Google service account JSON for Firebase Cloud Messaging. Unset keeps
     /// Android push off; ntfy can still be configured separately.
     pub fcm_service_account: Option<PathBuf>,
+    /// Google OAuth client id/secret for per-user Drive backup linking.
+    pub google_client_id: String,
+    pub google_client_secret: String,
+    /// OAuth redirect URI registered in Google Cloud Console. Defaults to
+    /// `{PUBLIC_URL}/api/v1/backup/drive/callback`.
+    pub google_redirect_uri: String,
+    /// 32-byte key that encrypts stored Google refresh tokens at rest.
+    /// Absent disables the Drive backup endpoints with `drive_not_configured`.
+    pub backup_token_key: Option<crate::crypto::UserKey>,
+    /// Google OAuth/Drive endpoints. Fixed in production; tests override them
+    /// with loopback mock servers.
+    pub google_oauth_url: String,
+    pub google_token_url: String,
+    pub google_userinfo_url: String,
+    pub google_drive_api_url: String,
+    pub google_drive_upload_url: String,
+    /// Run the background Drive backup watcher. Tests call `backup::tick`
+    /// directly instead.
+    pub backup_worker_enabled: bool,
+    /// Base delay for transient Google API retries (exponential); tests shrink
+    /// this to milliseconds.
+    pub backup_retry_base_ms: u64,
 }
 
 impl Config {
@@ -103,12 +139,18 @@ impl Config {
             .unwrap_or_else(|_| "http://127.0.0.1:3102".to_owned())
             .trim_end_matches('/')
             .to_owned();
+        let bridge_snapchat_url = env::var("BRIDGE_SNAPCHAT_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:18103".to_owned())
+            .trim_end_matches('/')
+            .to_owned();
+        let tiktok_oembed_url = "https://www.tiktok.com/oembed".to_owned();
         let bridge_token = env::var("BRIDGE_TOKEN").unwrap_or_default();
         // Scoped tokens must be configured separately. Falling back to the
         // WhatsApp token would make every bridge resolve to the WhatsApp group
         // and defeat the token-group isolation in `bridge_group_for_token`.
         let bridge_token_chat = env::var("BRIDGE_TOKEN_CHAT").unwrap_or_default();
         let bridge_token_meta = env::var("BRIDGE_TOKEN_META").unwrap_or_default();
+        let bridge_token_snapchat = env::var("BRIDGE_TOKEN_SNAPCHAT").unwrap_or_default();
         let agent_token = env::var("AGENT_TOKEN").unwrap_or_default();
         if !bridge_token_chat.is_empty() && bridge_token_chat == bridge_token {
             anyhow::bail!("BRIDGE_TOKEN_CHAT must differ from BRIDGE_TOKEN");
@@ -118,6 +160,15 @@ impl Config {
         }
         if !bridge_token_chat.is_empty() && bridge_token_chat == bridge_token_meta {
             anyhow::bail!("BRIDGE_TOKEN_CHAT must differ from BRIDGE_TOKEN_META");
+        }
+        if !bridge_token_snapchat.is_empty() && bridge_token_snapchat == bridge_token {
+            anyhow::bail!("BRIDGE_TOKEN_SNAPCHAT must differ from BRIDGE_TOKEN");
+        }
+        if !bridge_token_snapchat.is_empty() && bridge_token_snapchat == bridge_token_chat {
+            anyhow::bail!("BRIDGE_TOKEN_SNAPCHAT must differ from BRIDGE_TOKEN_CHAT");
+        }
+        if !bridge_token_snapchat.is_empty() && bridge_token_snapchat == bridge_token_meta {
+            anyhow::bail!("BRIDGE_TOKEN_SNAPCHAT must differ from BRIDGE_TOKEN_META");
         }
         let session_ttl_days = parse_env("SESSION_TTL_DAYS", 30_u32)?;
         let unlock_idle_minutes = parse_env("UNLOCK_IDLE_MINUTES", 15_u32)?;
@@ -131,6 +182,10 @@ impl Config {
         if !(100..=10_000).contains(&rules_timeout_ms) {
             anyhow::bail!("RULES_TIMEOUT_MS must be between 100 and 10000");
         }
+        let send_self_heal_timeout_ms = parse_env("SEND_SELF_HEAL_TIMEOUT_MS", 15_000_u64)?;
+        if !(100..=19_000).contains(&send_self_heal_timeout_ms) {
+            anyhow::bail!("SEND_SELF_HEAL_TIMEOUT_MS must be between 100 and 19000");
+        }
         let search_index_max_messages = parse_env("SEARCH_INDEX_MAX_MESSAGES", 200_000_usize)?;
         let rust_log = env::var("RUST_LOG").unwrap_or_else(|_| "info".to_owned());
 
@@ -143,6 +198,23 @@ impl Config {
         let ntfy_topic = optional_env("NTFY_TOPIC");
         let ntfy_token = optional_env("NTFY_TOKEN");
         let fcm_service_account = optional_env("FCM_SERVICE_ACCOUNT").map(PathBuf::from);
+        let google_client_id = optional_env("GOOGLE_CLIENT_ID").unwrap_or_default();
+        let google_client_secret = optional_env("GOOGLE_CLIENT_SECRET").unwrap_or_default();
+        let google_redirect_uri = optional_env("GOOGLE_REDIRECT_URI")
+            .unwrap_or_else(|| format!("{public_url}/api/v1/backup/drive/callback"));
+        let backup_token_key = match optional_env("BACKUP_TOKEN_KEY") {
+            Some(raw) => {
+                let bytes = crate::crypto::b64_decode(&raw)
+                    .map_err(|_| anyhow::anyhow!("BACKUP_TOKEN_KEY must be valid base64"))?;
+                if bytes.len() != crate::crypto::KEY_LEN {
+                    anyhow::bail!("BACKUP_TOKEN_KEY must decode to 32 bytes");
+                }
+                let key = crate::crypto::UserKey::from_slice(&bytes)
+                    .map_err(|_| anyhow::anyhow!("BACKUP_TOKEN_KEY must decode to 32 bytes"))?;
+                Some(key)
+            }
+            None => None,
+        };
         match (&ntfy_url, &ntfy_topic) {
             (Some(url), Some(topic)) => {
                 crate::notify::validate(url, topic).map_err(anyhow::Error::msg)?;
@@ -164,6 +236,11 @@ impl Config {
         if bridge_token_meta.is_empty() {
             tracing::warn!(
                 "BRIDGE_TOKEN_META is empty; Instagram/Facebook bridge events will be rejected"
+            );
+        }
+        if bridge_token_snapchat.is_empty() {
+            tracing::warn!(
+                "BRIDGE_TOKEN_SNAPCHAT is empty; Snapchat bridge events will be rejected"
             );
         }
         if agent_token.is_empty() {
@@ -192,9 +269,12 @@ impl Config {
             bridge_url,
             bridge_chat_url,
             bridge_meta_url,
+            bridge_snapchat_url,
+            tiktok_oembed_url,
             bridge_token,
             bridge_token_chat,
             bridge_token_meta,
+            bridge_token_snapchat,
             agent_token,
             session_ttl_days,
             unlock_idle_minutes,
@@ -202,6 +282,8 @@ impl Config {
             max_upload_bytes,
             internal_max_upload_bytes,
             rules_timeout_ms,
+            send_self_heal_timeout_ms,
+            avatar_allow_private_network: false,
             search_index_max_messages,
             rust_log,
             web_origins,
@@ -209,7 +291,26 @@ impl Config {
             ntfy_topic,
             ntfy_token,
             fcm_service_account,
+            google_client_id,
+            google_client_secret,
+            google_redirect_uri,
+            backup_token_key,
+            google_oauth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_owned(),
+            google_token_url: "https://oauth2.googleapis.com/token".to_owned(),
+            google_userinfo_url: "https://www.googleapis.com/oauth2/v2/userinfo".to_owned(),
+            google_drive_api_url: "https://www.googleapis.com/drive/v3".to_owned(),
+            google_drive_upload_url: "https://www.googleapis.com/upload/drive/v3".to_owned(),
+            backup_worker_enabled: true,
+            backup_retry_base_ms: 500,
         })
+    }
+
+    /// True when the server has everything needed to link Google Drive.
+    #[must_use]
+    pub fn drive_configured(&self) -> bool {
+        !self.google_client_id.trim().is_empty()
+            && !self.google_client_secret.trim().is_empty()
+            && self.backup_token_key.is_some()
     }
 
     /// Create `DATA_DIR` and `DATA_DIR/users` with private permissions if they
@@ -252,6 +353,11 @@ impl Config {
     }
 
     #[must_use]
+    pub fn send_self_heal_budget(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.send_self_heal_timeout_ms.max(1))
+    }
+
+    #[must_use]
     pub fn session_ttl(&self) -> std::time::Duration {
         std::time::Duration::from_secs(u64::from(self.session_ttl_days) * 24 * 60 * 60)
     }
@@ -270,9 +376,12 @@ impl Config {
             bridge_url: "http://127.0.0.1:3001".to_owned(),
             bridge_chat_url: "http://127.0.0.1:3101".to_owned(),
             bridge_meta_url: "http://127.0.0.1:3102".to_owned(),
+            bridge_snapchat_url: "http://127.0.0.1:18103".to_owned(),
+            tiktok_oembed_url: "https://www.tiktok.com/oembed".to_owned(),
             bridge_token: "test-bridge-token".to_owned(),
             bridge_token_chat: "test-chat-token".to_owned(),
             bridge_token_meta: "test-meta-token".to_owned(),
+            bridge_token_snapchat: "test-snapchat-token".to_owned(),
             agent_token: "test-agent-token".to_owned(),
             session_ttl_days: 30,
             unlock_idle_minutes: 15,
@@ -280,6 +389,8 @@ impl Config {
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
             internal_max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
             rules_timeout_ms: 1_500,
+            send_self_heal_timeout_ms: 15_000,
+            avatar_allow_private_network: true,
             search_index_max_messages: 200_000,
             rust_log: "info".to_owned(),
             web_origins: Vec::new(),
@@ -287,6 +398,17 @@ impl Config {
             ntfy_topic: None,
             ntfy_token: None,
             fcm_service_account: None,
+            google_client_id: String::new(),
+            google_client_secret: String::new(),
+            google_redirect_uri: "http://127.0.0.1:0/api/v1/backup/drive/callback".to_owned(),
+            backup_token_key: None,
+            google_oauth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_owned(),
+            google_token_url: "https://oauth2.googleapis.com/token".to_owned(),
+            google_userinfo_url: "https://www.googleapis.com/oauth2/v2/userinfo".to_owned(),
+            google_drive_api_url: "https://www.googleapis.com/drive/v3".to_owned(),
+            google_drive_upload_url: "https://www.googleapis.com/upload/drive/v3".to_owned(),
+            backup_worker_enabled: false,
+            backup_retry_base_ms: 1,
         }
     }
 }
@@ -303,9 +425,11 @@ impl fmt::Debug for Config {
             .field("bridge_url", &self.bridge_url)
             .field("bridge_chat_url", &self.bridge_chat_url)
             .field("bridge_meta_url", &self.bridge_meta_url)
+            .field("bridge_snapchat_url", &self.bridge_snapchat_url)
             .field("bridge_token", &"<redacted>")
             .field("bridge_token_chat", &"<redacted>")
             .field("bridge_token_meta", &"<redacted>")
+            .field("bridge_token_snapchat", &"<redacted>")
             .field("agent_token", &"<redacted>")
             .field("session_ttl_days", &self.session_ttl_days)
             .field("unlock_idle_minutes", &self.unlock_idle_minutes)
@@ -313,6 +437,11 @@ impl fmt::Debug for Config {
             .field("max_upload_bytes", &self.max_upload_bytes)
             .field("internal_max_upload_bytes", &self.internal_max_upload_bytes)
             .field("rules_timeout_ms", &self.rules_timeout_ms)
+            .field("send_self_heal_timeout_ms", &self.send_self_heal_timeout_ms)
+            .field(
+                "avatar_allow_private_network",
+                &self.avatar_allow_private_network,
+            )
             .field("search_index_max_messages", &self.search_index_max_messages)
             .field("rust_log", &self.rust_log)
             .field("web_origins", &self.web_origins)
@@ -322,6 +451,20 @@ impl fmt::Debug for Config {
                 "ntfy_token",
                 &self.ntfy_token.as_ref().map(|_| "<redacted>"),
             )
+            .field("google_client_id", &self.google_client_id)
+            .field("google_client_secret", &"<redacted>")
+            .field("google_redirect_uri", &self.google_redirect_uri)
+            .field(
+                "backup_token_key",
+                &self.backup_token_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("google_oauth_url", &self.google_oauth_url)
+            .field("google_token_url", &self.google_token_url)
+            .field("google_userinfo_url", &self.google_userinfo_url)
+            .field("google_drive_api_url", &self.google_drive_api_url)
+            .field("google_drive_upload_url", &self.google_drive_upload_url)
+            .field("backup_worker_enabled", &self.backup_worker_enabled)
+            .field("backup_retry_base_ms", &self.backup_retry_base_ms)
             .finish()
     }
 }

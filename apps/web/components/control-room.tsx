@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { useAuth } from "@/components/providers";
@@ -10,9 +10,25 @@ import { WifiOffIcon } from "@/components/ui/icons";
 import { WhatsAppPanel } from "@/components/whatsapp-panel";
 import { ApiError, api } from "@/lib/api";
 
+export interface OutboxBannerStatus {
+  queued: number;
+  paused: number;
+  failed: number;
+  retrying: boolean;
+}
+
 interface ControlRoomValue {
   openWhatsApp: () => void;
+  setOutboxStatus: (status: OutboxBannerStatus) => void;
+  registerOutboxFlush: (handler: (() => void) | null) => void;
 }
+
+const EMPTY_OUTBOX_STATUS: OutboxBannerStatus = {
+  queued: 0,
+  paused: 0,
+  failed: 0,
+  retrying: false,
+};
 
 const ControlRoomContext = createContext<ControlRoomValue | null>(null);
 
@@ -30,8 +46,28 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
   const [whatsappOpen, setWhatsappOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
   const [online, setOnline] = useState(true);
+  const [outboxStatus, setOutboxStatusState] = useState<OutboxBannerStatus>(
+    EMPTY_OUTBOX_STATUS,
+  );
+  const outboxFlushRef = useRef<(() => void) | null>(null);
 
   const openWhatsApp = useCallback(() => setWhatsappOpen(true), []);
+  const setOutboxStatus = useCallback((next: OutboxBannerStatus) => {
+    setOutboxStatusState((current) =>
+      current.queued === next.queued &&
+      current.paused === next.paused &&
+      current.failed === next.failed &&
+      current.retrying === next.retrying
+        ? current
+        : next,
+    );
+  }, []);
+  const registerOutboxFlush = useCallback(
+    (handler: (() => void) | null) => {
+      outboxFlushRef.current = handler;
+    },
+    [],
+  );
 
   useEffect(() => {
     const update = () => setOnline(navigator.onLine);
@@ -70,7 +106,30 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
     router.push("/unlock");
   }, [lock, router]);
 
-  const contextValue = useMemo(() => ({ openWhatsApp }), [openWhatsApp]);
+  const contextValue = useMemo(
+    () => ({ openWhatsApp, setOutboxStatus, registerOutboxFlush }),
+    [openWhatsApp, registerOutboxFlush, setOutboxStatus],
+  );
+
+  const showBanner =
+    !online ||
+    outboxStatus.queued > 0 ||
+    outboxStatus.paused > 0 ||
+    outboxStatus.failed > 0 ||
+    outboxStatus.retrying;
+  const queuedLabel = `${outboxStatus.queued} queued ${
+    outboxStatus.queued === 1 ? "message" : "messages"
+  }`;
+  const pausedLabel = `${outboxStatus.paused} paused ${
+    outboxStatus.paused === 1 ? "message" : "messages"
+  }`;
+  const failedLabel = `${outboxStatus.failed} failed ${
+    outboxStatus.failed === 1 ? "message" : "messages"
+  }`;
+  const canResume =
+    online &&
+    (outboxStatus.queued > 0 || outboxStatus.paused > 0) &&
+    !outboxStatus.retrying;
 
   return (
     <ControlRoomContext.Provider value={contextValue}>
@@ -80,13 +139,53 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <MobileBar onOpenStatus={() => setStatusOpen(true)} />
 
-          {!online ? (
-            <div className="flex shrink-0 items-center gap-2 border-b border-rule bg-paper-sunk px-4 py-2 text-xs text-ink">
-              <WifiOffIcon className="h-4 w-4 shrink-0" />
+          {showBanner ? (
+            <div
+              role="status"
+              className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule bg-paper-sunk px-4 py-2 text-xs text-ink"
+            >
+              {!online ? (
+                <WifiOffIcon className="h-4 w-4 shrink-0" />
+              ) : null}
               <span>
-                You are offline. New messages and media will fail until the
-                connection returns.
+                {!online ? (
+                  outboxStatus.queued > 0
+                    ? `You are offline. ${queuedLabel} will send when the connection returns.`
+                    : "You are offline. New messages will be queued and sent when the connection returns."
+                ) : outboxStatus.queued > 0 ? (
+                  outboxStatus.retrying
+                    ? `Sending queued messages… (${outboxStatus.queued} left)`
+                    : `${queuedLabel}. ${
+                        outboxStatus.queued === 1 ? "It" : "They"
+                      } will send automatically.`
+                ) : outboxStatus.paused > 0 ? (
+                  `${pausedLabel}. Unlock or sign in, then try again.`
+                ) : outboxStatus.retrying ? (
+                  "Retrying queued sends…"
+                ) : (
+                  `${failedLabel}. Retry from the conversation.`
+                )}
               </span>
+              {outboxStatus.paused > 0 &&
+              (outboxStatus.queued > 0 || !online) ? (
+                <span className="text-moss">
+                  · {pausedLabel} (unlock or sign in)
+                </span>
+              ) : null}
+              {canResume ? (
+                <button
+                  type="button"
+                  onClick={() => outboxFlushRef.current?.()}
+                  className="font-medium text-ink underline decoration-edge underline-offset-3 hover:decoration-signal"
+                >
+                  {outboxStatus.queued > 0 ? "Send now" : "Try again"}
+                </button>
+              ) : null}
+              {outboxStatus.queued > 0 &&
+              outboxStatus.failed > 0 &&
+              online ? (
+                <span className="text-moss">· {failedLabel}</span>
+              ) : null}
             </div>
           ) : null}
 

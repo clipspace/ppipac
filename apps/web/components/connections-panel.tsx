@@ -27,6 +27,7 @@ import {
   qrLoginCredentials,
   requiresRiskAcknowledgement,
   showsModeSelector,
+  supportsBrowserLogin,
   supportsInteractiveLogin,
   supportsQrLogin,
   supportsUserMode,
@@ -48,6 +49,7 @@ import {
   EMPTY_LOGIN_FLOW,
   loginAcceptsInput,
   loginRequestFor,
+  snapchatVerifyRequest,
   type AccountLoginFlow,
 } from "@/lib/account-login";
 import type {
@@ -227,37 +229,47 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
                   ) : null}
                 </div>
 
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={!canConnect && source.id !== "whatsapp"}
-                  title={
-                    canConnect || source.id === "whatsapp"
-                      ? undefined
-                      : "This server does not expose account management yet."
-                  }
-                  onClick={() => {
-                    if (source.id === "whatsapp") openWhatsApp();
-                    else setConnectSource(source);
-                  }}
-                >
-                  {source.id === "whatsapp"
-                    ? sourceAccounts.length > 0
-                      ? "Pair another device"
-                      : "Pair WhatsApp"
-                    : sourceAccounts.length > 0
-                      ? `Add ${source.label} account`
-                      : `Connect ${source.label}`}
-                </Button>
+                {source.id === "sms" ? (
+                  <span className="text-2xs text-moss">Managed on your phone</span>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={!canConnect && source.id !== "whatsapp"}
+                    title={
+                      canConnect || source.id === "whatsapp"
+                        ? undefined
+                        : "This server does not expose account management yet."
+                    }
+                    onClick={() => {
+                      if (source.id === "whatsapp") openWhatsApp();
+                      else setConnectSource(source);
+                    }}
+                  >
+                    {source.id === "whatsapp"
+                      ? sourceAccounts.length > 0
+                        ? "Pair another device"
+                        : "Pair WhatsApp"
+                      : sourceAccounts.length > 0
+                        ? `Add ${source.label} account`
+                        : `Connect ${source.label}`}
+                  </Button>
+                )}
               </div>
 
               <div className="mt-3">
                 {sourceAccounts.length === 0 ? (
                   <p className="text-xs text-moss">
-                    No account connected.
-                    {source.id === "whatsapp"
-                      ? " Pairing uses a QR code and is available even on older servers."
-                      : ""}
+                    {source.id === "sms" ? (
+                      "Text-only SMS is managed by your server's phone gateway. Pair a phone in the mobile app."
+                    ) : (
+                      <>
+                        No account connected.
+                        {source.id === "whatsapp"
+                          ? " Pairing uses a QR code and is available even on older servers."
+                          : ""}
+                      </>
+                    )}
                   </p>
                 ) : (
                   <ul className="divide-y divide-rule border-t border-rule">
@@ -517,6 +529,7 @@ function ConnectDialog({
   const [login, setLogin] = useState<AccountLoginFlow>(EMPTY_LOGIN_FLOW);
   const [loginCode, setLoginCode] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
+  const [loginCookies, setLoginCookies] = useState("");
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loginPhone, setLoginPhone] = useState("");
@@ -540,6 +553,7 @@ function ConnectDialog({
     setLogin(EMPTY_LOGIN_FLOW);
     setLoginCode("");
     setLoginPassword("");
+    setLoginCookies("");
     setLoginBusy(false);
     setLoginError(null);
     setLoginPhone("");
@@ -613,6 +627,7 @@ function ConnectDialog({
     setLogin(EMPTY_LOGIN_FLOW);
     setLoginCode("");
     setLoginPassword("");
+    setLoginCookies("");
     setLoginBusy(false);
     setLoginError(null);
     setLoginPhone("");
@@ -692,10 +707,26 @@ function ConnectDialog({
       return;
     }
     const current = source!;
-    const result = validateAccountForm(current, displayName, values, mode);
-    if (!result.ok) {
-      setErrors(result.errors);
-      return;
+    const browserLogin = supportsBrowserLogin(current.id);
+    let result;
+    if (browserLogin) {
+      const { name, error } = validateAccountDisplayName(current, displayName);
+      if (error) {
+        setErrors({ display_name: error });
+        return;
+      }
+      result = {
+        ok: true,
+        displayName: name,
+        credentials: {} as Record<string, string>,
+        errors: {} as AccountFormErrors,
+      };
+    } else {
+      result = validateAccountForm(current, displayName, values, mode);
+      if (!result.ok) {
+        setErrors(result.errors);
+        return;
+      }
     }
 
     setPending(true);
@@ -711,11 +742,12 @@ function ConnectDialog({
       setValues(initialCredentialValues(current));
       if (
         supportsInteractiveLogin(current.id) &&
-        mode === "user" &&
-        account.status === "connecting"
+        (mode === "user" || browserLogin) &&
+        (account.status === "connecting" || browserLogin)
       ) {
         setPendingAccount(account);
         setLogin(EMPTY_LOGIN_FLOW);
+        setLoginCookies("");
         setLoginPhone(values.phone?.trim() ?? "");
         onPending(account);
         return;
@@ -746,6 +778,9 @@ function ConnectDialog({
       const next = applyLoginResult(login, result);
       setLogin(next);
       setLoginPassword("");
+      if (next.phase === "browser") {
+        setLoginCookies("");
+      }
       if (next.phase === "connected") {
         onLoginComplete();
         return;
@@ -763,7 +798,20 @@ function ConnectDialog({
   async function verifyLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!pendingAccount || loginBusy) return;
-    const body = loginRequestFor(login, loginCode, loginPassword);
+    let body = loginRequestFor(login, loginCode, loginPassword);
+    if (login.phase === "browser") {
+      const parsed = snapchatVerifyRequest(loginCookies);
+      if (!parsed.ok || !parsed.request) {
+        setLoginError(parsed.error ?? "Paste the Snapchat cookies first.");
+        return;
+      }
+      body = {
+        ...parsed.request,
+        ...(login.browser?.userAgent
+          ? { user_agent: login.browser.userAgent }
+          : {}),
+      };
+    }
     if (!body) {
       setLoginError(
         login.phase === "password"
@@ -779,7 +827,11 @@ function ConnectDialog({
       const next = applyLoginResult(login, result);
       setLogin(next);
       if (next.phase === "connected") {
+        setLoginCookies("");
         onLoginComplete();
+        return;
+      }
+      if (result.state === "browser_required") {
         return;
       }
       if (result.state === "code_invalid") {
@@ -790,6 +842,7 @@ function ConnectDialog({
       } else if (next.phase === "password") {
         setLoginCode("");
         setLoginPassword("");
+        setLoginCookies("");
       }
     } catch (cause) {
       setLoginError(errorMessage(cause));
@@ -934,6 +987,80 @@ function ConnectDialog({
           </p>
         </div>
       ) : showLogin ? (
+        login.phase === "browser" ? (
+          <div className="space-y-4">
+            <div className="space-y-1 border-l-2 border-signal pl-3">
+              <p className="text-sm font-medium text-ink">
+                Sign in to {source.label} in your browser
+              </p>
+              <p className="text-xs leading-5 text-moss">
+                {pendingAccount.last_error ?? t("connections.login.pending")}
+              </p>
+            </div>
+
+            {login.detail ? (
+              <p className="text-xs leading-5 text-ink" aria-live="polite">
+                {login.detail}
+              </p>
+            ) : null}
+            {loginMessage ? (
+              <p role="alert" className="text-xs leading-5 text-danger">
+                {loginMessage}
+              </p>
+            ) : null}
+
+            <div className="space-y-2 border-y border-rule py-3">
+              {login.browser?.loginUrl ? (
+                <a
+                  href={login.browser.loginUrl}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="inline-flex items-center gap-1.5 rounded-control border border-ink bg-ink px-3 py-1.5 text-xs font-medium text-paper hover:opacity-90"
+                >
+                  Open Snapchat sign-in
+                  <ExternalIcon className="h-3.5 w-3.5" />
+                </a>
+              ) : null}
+              <p className="text-xs leading-5 text-moss">
+                Sign in with your Snapchat account in that browser window, then
+                return here and paste the cookies from that signed-in session
+                {login.browser?.cookieDomains.length
+                  ? ` (${login.browser.cookieDomains.join(", ")})`
+                  : ""}
+                .
+              </p>
+            </div>
+
+            <form onSubmit={verifyLogin} className="space-y-3" autoComplete="off">
+              <Field
+                label="Snapchat cookies"
+                htmlFor={`login-cookies-${source.id}`}
+                hint="Paste the Cookie header (name=value; …) or export the cookies / storage state as JSON from your browser's developer tools."
+              >
+                <textarea
+                  id={`login-cookies-${source.id}`}
+                  value={loginCookies}
+                  onChange={(event) => setLoginCookies(event.target.value)}
+                  className={`${inputClass} min-h-28 font-mono text-xs`}
+                  placeholder="name=value; name2=value2"
+                  spellCheck={false}
+                  autoComplete="off"
+                  autoFocus
+                />
+              </Field>
+              <Button variant="primary" type="submit" disabled={loginBusy}>
+                {loginBusy
+                  ? t("connections.login.verifying")
+                  : "Verify cookies"}
+              </Button>
+            </form>
+
+            <p className="border-t border-rule pt-4 text-2xs leading-5 text-moss">
+              The cookies are sent once over the connection to your server and
+              stored encrypted. They are never shown again.
+            </p>
+          </div>
+        ) : (
         <div className="space-y-4">
           <div className="space-y-1 border-l-2 border-signal pl-3">
             <p className="text-sm font-medium text-ink">
@@ -1023,6 +1150,7 @@ function ConnectDialog({
             </p>
           ) : null}
         </div>
+        )
       ) : (
         <form
           id={`connect-${source.id}-form`}
@@ -1118,7 +1246,18 @@ function ConnectDialog({
             </div>
           ) : null}
 
-          {visibleFields.map((field) => {
+          {supportsBrowserLogin(source.id) ? (
+            <div className="space-y-1 border-y border-rule py-3">
+              <p className="text-xs leading-5 text-ink">
+                {source.label} signs in through its website.
+              </p>
+              <p className="text-2xs leading-5 text-moss">
+                Click Connect and start, then sign in on {source.label}&apos;s
+                page and paste the cookies from that browser session to finish.
+              </p>
+            </div>
+          ) : (
+          visibleFields.map((field) => {
             const id = credentialFieldId(source.id, field.name);
             const error = errors[field.name];
             return (
@@ -1192,7 +1331,8 @@ function ConnectDialog({
                 )}
               </Field>
             );
-          })}
+          })
+          )}
 
           {needsRiskAcknowledgement ? (
             <div className="space-y-2 border-l-2 border-signal pl-3">

@@ -45,6 +45,21 @@ describe("vote error copy", () => {
     );
   });
 
+  it("uses source-neutral bridge copy for non-WhatsApp polls", () => {
+    expect(
+      voteErrorMessage(
+        new ApiError(502, "bridge_unavailable", "connect ECONNREFUSED"),
+        "instagram",
+      ),
+    ).toBe("The connection to this source is down. Try again in a moment.");
+    expect(
+      voteErrorMessage(
+        new ApiError(502, "http_error", "bad gateway"),
+        "whatsapp",
+      ),
+    ).toBe("The WhatsApp connection is down. Try again in a moment.");
+  });
+
   it("explains an invalid choice and a reachable-but-down bridge", () => {
     expect(
       voteErrorMessage(new ApiError(400, "bad_request", "unknown option id")),

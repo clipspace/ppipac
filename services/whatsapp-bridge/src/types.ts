@@ -87,8 +87,16 @@ export interface SendRequest {
   media: SendMediaInput | null;
   /** JIDs the text mentions. WhatsApp shows them as tappable names. */
   mentions?: string[];
+  /** Mark `@all` as a group-wide mention so WhatsApp renders it as one. */
+  mention_all?: boolean;
   /** Native poll to create; mutually exclusive with `media`. */
   poll: SendPollInput | null;
+  /**
+   * Sender-generated idempotency key. Concurrent or repeated sends with the
+   * same key in the same chat call WhatsApp once and return the same result;
+   * echoes of that send carry the key back so the server merges them.
+   */
+  client_id?: string | null;
 }
 
 /** Poll create payload shared with the server's `POST /chats/:id/polls`. */
@@ -114,6 +122,18 @@ export interface ReactRequest {
   emoji: string;
   /** The server asks to remove `emoji` instead of adding it. */
   remove?: boolean;
+}
+
+export interface PinRequest {
+  remote_id: string;
+  message_remote_id: string;
+  pinned: boolean;
+  /** How long WhatsApp should keep the pin; defaults to 7 days on pin. */
+  duration_seconds?: 86400 | 604800 | 2592000;
+  /** Sender (participant) JID of the target message in a group. */
+  sender_remote_id?: string;
+  /** Whether the linked account sent the target message. */
+  from_me?: boolean;
 }
 
 export interface VoteRequest {
@@ -162,16 +182,80 @@ export interface TypingRequest {
   is_typing: boolean;
 }
 
+/** What a chat's mute should let through: everything, mentions only, or nothing. */
+export type MuteMode = "all" | "mentions" | "none";
+
+/** What the platform actually applied; `none` is muted, `all` is unmuted. */
+export type MutePlatformMode = "all" | "none";
+
 /**
  * Mute or unmute a chat on the network.
  *
  * `chat_id` is the remote JID (the shared bridge contract names it that way).
  * `seconds` is the mute duration; omitting it means "until I say otherwise".
+ * `mode` is optional for older callers: when absent, `muted` maps to
+ * `none` (mute) or `all` (unmute). When present it is authoritative.
  */
 export interface MuteRequest {
   chat_id: string;
-  muted: boolean;
+  muted?: boolean;
   seconds?: number;
+  mode?: MuteMode;
+}
+
+/**
+ * Structured propagation result. A bridge answers 200 with `applied: false`
+ * when the request is valid but this source cannot perform it (for example
+ * mentions-only mutes), so the server can keep the local mute and say so.
+ */
+export interface MuteResult {
+  applied: boolean;
+  platform_mode?: MutePlatformMode;
+  reason?: string;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Directory search and direct chat resolution                               */
+/* ------------------------------------------------------------------------- */
+
+/** One person found by a bridge's contact directory search. */
+export interface DirectoryContact {
+  /** Canonical id the source's send route accepts (WhatsApp JID). */
+  remote_id: string;
+  /** Platform user id; WhatsApp mirrors `remote_id`. */
+  user_id?: string;
+  title: string;
+  username?: string;
+  /** E.164 phone (`+420…`) when the source knows the person's number. */
+  phone?: string;
+  avatar_url?: string;
+  /** True when a direct chat with this person is already known. */
+  existing_chat?: boolean;
+}
+
+/** Body for opening or resolving a 1:1 chat with one person. */
+export interface DirectChatRequest {
+  remote_id?: string;
+  user_id?: string;
+  username?: string;
+  phone?: string;
+  title?: string;
+}
+
+export interface DirectChatInfo {
+  remote_id: string;
+  title: string;
+  username?: string;
+  phone?: string;
+  avatar_url?: string;
+}
+
+export interface DirectChatResult {
+  chat: DirectChatInfo;
+  /** True when the bridge created a network thread; false when only resolved. */
+  created?: boolean;
+  /** Set when the first send has to create the platform thread. */
+  needs_send?: boolean;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -278,10 +362,10 @@ export interface PollTotal {
 /**
  * One person's ballot on a native poll, as far as this bridge could see it.
  *
- * Only non-anonymous polls carry these: when WhatsApp hides the voters
- * (`hideParticipantName`) the bridge keeps aggregate totals and never
- * attributes a ballot. `id` is the voter JID; the bridge knows network ids,
- * not address-book names, so `name` is resolved by the server.
+ * WhatsApp's "hide voter names" flag does not hide the ballots from a linked
+ * device, so anonymous polls carry these too and the UI decides how to label
+ * them. `id` is the voter JID; `name` is filled from a push name or the contact
+ * map when the bridge knows one, and the server resolves the rest.
  */
 export interface PollVoter {
   id: string;
@@ -293,9 +377,9 @@ export interface PollVoter {
 /**
  * Native WhatsApp poll state in the generic contract shape.
  *
- * `totals` is always the aggregate tally. `voters` is filled only for polls
- * WhatsApp does not hide voters on; anonymous polls keep it empty so a sealed
- * ballot is never attributed to a person.
+ * `totals` is always the aggregate tally and `voters` is the ballot list this
+ * bridge counted, including on polls that hide voter names (the `anonymous`
+ * flag stays for the UI).
  */
 export interface BridgePoll {
   id: string;
@@ -399,6 +483,11 @@ export interface BridgeMessage {
   expires_at?: string;
   /** WhatsApp starred flag, when present. */
   starred?: boolean;
+  /**
+   * Sender idempotency key echoed on our own outbound messages when known,
+   * so the server can reconcile the echo with its optimistic/failed row.
+   */
+  client_id?: string;
 }
 
 export interface MessageEventData {
@@ -445,6 +534,19 @@ export interface MessageDeleteEventData {
   message_remote_id: string;
   deleted_at: string;
   reason?: string;
+}
+
+/** A message was pinned or unpinned in the chat (WhatsApp pin-in-chat addon). */
+export interface MessagePinEventData {
+  chat_remote_id: string;
+  message_remote_id: string;
+  pinned: boolean;
+  pinned_at: string;
+  duration_seconds?: number;
+  expires_at?: string | null;
+  actor_remote_id?: string;
+  actor_name?: string;
+  from_me: boolean;
 }
 
 export interface ReactionEventData {
@@ -596,6 +698,7 @@ export interface BridgeEventDataMap {
   message_media: MessageMediaEventData;
   message_update: MessageUpdateEventData;
   message_delete: MessageDeleteEventData;
+  message_pin: MessagePinEventData;
   reaction: ReactionEventData;
   poll: PollEventData;
   poll_update: PollEventData;
@@ -644,9 +747,14 @@ export interface EventEnvelope<T extends BridgeEventType = BridgeEventType> {
 
 export type BridgeErrorCode =
   | "unauthorized"
+  | "forbidden"
   | "bad_request"
+  | "invalid_request"
   | "not_found"
   | "locked"
+  | "unsupported"
+  | "unsupported_source"
+  | "rate_limited"
   | "unsupported_capability"
   | "poll_too_old"
   | "poll_secret_unavailable"

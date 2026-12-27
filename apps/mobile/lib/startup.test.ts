@@ -6,7 +6,10 @@ import {
   BOOT_FALLBACK_TEXT,
   RESTORE_DEADLINE_MS,
   advanceEpoch,
+  createPrefetchScope,
   epochIsCurrent,
+  gatherBootAuth,
+  prefetchValue,
   resolveBoot,
   resolveBootSurface,
   resultWithin,
@@ -144,6 +147,177 @@ describe("auth lifecycle epoch", () => {
   it("applies a lock when nothing newer started", () => {
     const lockStarted = advanceEpoch(3);
     expect(epochIsCurrent(lockStarted, lockStarted)).toBe(true);
+  });
+});
+
+describe("boot auth gathering", () => {
+  it("starts all three local reads before awaiting any of them", async () => {
+    const started: string[] = [];
+    let releaseUrl: (value: string | null) => void = () => {};
+    let releaseSession: (value: { token: string } | null) => void = () => {};
+    const gather = gatherBootAuth({
+      refreshQuickUnlock: async () => {
+        started.push("quick");
+      },
+      loadServerUrl: () => {
+        started.push("url");
+        return new Promise((resolve) => {
+          releaseUrl = resolve;
+        });
+      },
+      readSession: () => {
+        started.push("session");
+        return new Promise((resolve) => {
+          releaseSession = resolve;
+        });
+      },
+    });
+    // All three calls were issued synchronously, not chained one after one.
+    expect(started).toEqual(["quick", "url", "session"]);
+    releaseUrl("https://example.test");
+    releaseSession({ token: "t" });
+    await expect(gather).resolves.toEqual({
+      configured: "https://example.test",
+      stored: { token: "t" },
+    });
+  });
+
+  it("treats a failed URL/session read as absent but propagates keychain failure", async () => {
+    await expect(
+      gatherBootAuth({
+        refreshQuickUnlock: async () => undefined,
+        loadServerUrl: async () => {
+          throw new Error("disk");
+        },
+        readSession: async () => {
+          throw new Error("keystore");
+        },
+      }),
+    ).resolves.toEqual({ configured: null, stored: null });
+
+    await expect(
+      gatherBootAuth({
+        refreshQuickUnlock: async () => {
+          throw new Error("keystore down");
+        },
+        loadServerUrl: async () => null,
+        readSession: async () => null,
+      }),
+    ).rejects.toThrow("keystore down");
+  });
+});
+
+describe("prefetched secret disposal", () => {
+  it("hands the value over once after the load resolves", async () => {
+    const disposed: string[] = [];
+    const holder = prefetchValue(
+      async () => "dek",
+      (value) => disposed.push(value),
+    );
+    await holder.promise;
+    expect(holder.take()).toBe("dek");
+    expect(holder.take()).toBeUndefined();
+    holder.dispose();
+    expect(disposed).toEqual([]);
+  });
+
+  it("zeroizes a value that arrives after the caller gave up", async () => {
+    const disposed: string[] = [];
+    let resolve: (value: string) => void = () => {};
+    const holder = prefetchValue(
+      () =>
+        new Promise<string>((done) => {
+          resolve = done;
+        }),
+      (value) => disposed.push(value),
+    );
+    holder.dispose();
+    resolve("late-key");
+    await holder.promise;
+    expect(disposed).toEqual(["late-key"]);
+    expect(holder.take()).toBeUndefined();
+  });
+
+  it("disposes an already-ready value on an early return", async () => {
+    const disposed: string[] = [];
+    const holder = prefetchValue(async () => "dek", (value) =>
+      disposed.push(value),
+    );
+    await holder.promise;
+    holder.dispose();
+    expect(disposed).toEqual(["dek"]);
+    expect(holder.take()).toBeUndefined();
+  });
+
+  it("leaves no value when the load fails", async () => {
+    const disposed: string[] = [];
+    const holder = prefetchValue(
+      async () => {
+        throw new Error("no key");
+      },
+      (value) => disposed.push(value),
+    );
+    await holder.promise;
+    expect(holder.take()).toBeUndefined();
+    expect(disposed).toEqual([]);
+  });
+});
+
+describe("restore prefetch scope", () => {
+  it("zeroizes a key that resolves after timeout disposal", async () => {
+    const disposed: string[] = [];
+    let resolveKey: (value: string) => void = () => {};
+    const scope = createPrefetchScope<string>();
+    const holder = scope.start(
+      () =>
+        new Promise<string>((done) => {
+          resolveKey = done;
+        }),
+      (value) => disposed.push(value),
+    );
+    // The restore deadline expired: the scope is abandoned before the hung
+    // keystore/session read settles.
+    scope.dispose();
+    // The prefetch promise resolves afterwards; the key must be zeroized on
+    // arrival and never handed to the caller.
+    resolveKey("late-dek");
+    await holder.promise;
+    expect(disposed).toEqual(["late-dek"]);
+    expect(holder.take()).toBeUndefined();
+  });
+
+  it("zeroizes an already-ready key when the restore is invalidated", async () => {
+    const disposed: string[] = [];
+    const scope = createPrefetchScope<string>();
+    const holder = scope.start(
+      async () => "ready-dek",
+      (value) => disposed.push(value),
+    );
+    await holder.promise;
+    scope.dispose();
+    expect(disposed).toEqual(["ready-dek"]);
+    expect(holder.take()).toBeUndefined();
+  });
+
+  it("disposes a previous pending prefetch when a new restore starts", async () => {
+    const disposed: string[] = [];
+    let resolveOld: (value: string) => void = () => {};
+    const scope = createPrefetchScope<string>();
+    const old = scope.start(
+      () =>
+        new Promise<string>((done) => {
+          resolveOld = done;
+        }),
+      (value) => disposed.push(value),
+    );
+    const next = scope.start(
+      async () => "new-dek",
+      (value) => disposed.push(value),
+    );
+    resolveOld("old-dek");
+    await Promise.all([old.promise, next.promise]);
+    expect(disposed).toEqual(["old-dek"]);
+    expect(next.take()).toBe("new-dek");
   });
 });
 

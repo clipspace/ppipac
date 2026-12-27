@@ -11,7 +11,7 @@ use serde_json::Value;
 
 /// Sources named by the beta contract. WhatsApp is the legacy source; the rest
 /// are bridge-backed.
-pub const KNOWN_SOURCES: [&str; 7] = [
+pub const KNOWN_SOURCES: [&str; 9] = [
     "whatsapp",
     "telegram",
     "discord",
@@ -19,7 +19,12 @@ pub const KNOWN_SOURCES: [&str; 7] = [
     "matrix",
     "instagram",
     "facebook",
+    "snapchat",
+    "sms",
 ];
+
+/// Sources owned by the server's phone gateway rather than a connectable bridge.
+pub const SERVER_OWNED_SOURCES: [&str; 1] = ["sms"];
 
 /// Capabilities a source advertises. `partial` in the contract is represented
 /// as `true` here: the action exists but the UI must state the API limit.
@@ -35,7 +40,16 @@ pub struct Capabilities {
     pub edits: bool,
     pub deletes: bool,
     pub native_polls: bool,
+    /// Whether the network accepts creating a native poll from this account.
+    /// `None` on older servers means fall back to `native_polls`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_poll_create: Option<bool>,
     pub local_polls: bool,
+    /// Whether media and text travel in one network message. `None` means
+    /// true (older servers); Instagram user sessions send `false` and split
+    /// a media+caption send into two linked rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_captions: Option<bool>,
     pub read_receipts: bool,
     pub typing: bool,
     pub presence: bool,
@@ -43,6 +57,8 @@ pub struct Capabilities {
     pub stickers: bool,
     pub mentions: bool,
     pub private_reply: bool,
+    /// Pin a message to the chat with a timed expiry. Only WhatsApp.
+    pub pin: bool,
 }
 
 /// A single capability, used for gating individual controls.
@@ -65,6 +81,7 @@ pub enum Capability {
     Stickers,
     Mentions,
     PrivateReply,
+    Pin,
 }
 
 impl Capabilities {
@@ -92,6 +109,7 @@ impl Capabilities {
                 caps.stickers = true;
                 caps.mentions = true;
                 caps.private_reply = true;
+                caps.pin = true;
             }
             "telegram" => {
                 caps.text = true;
@@ -184,6 +202,19 @@ impl Capabilities {
                 caps.voice = true;
                 caps.mentions = true;
             }
+            // Snapchat Web supports text, media and replies only. There are no
+            // reactions, edits, polls, attachments, receipts or typing events.
+            "snapchat" => {
+                caps.text = true;
+                caps.media = true;
+                caps.replies = true;
+            }
+            // SMS chats are relayed by the server's phone gateway and are
+            // text-only: media, reactions, replies, edits, deletes, typing,
+            // presence, receipts and polls are not available.
+            "sms" => {
+                caps.text = true;
+            }
             // Instance-local rooms copy text only; attachments become an
             // `[attachment]` placeholder and the other actions do not fan out.
             "local" => {
@@ -194,6 +225,8 @@ impl Capabilities {
                 caps.local_polls = true;
             }
         }
+        caps.native_poll_create = Some(caps.native_polls);
+        caps.media_captions = Some(true);
         caps
     }
 
@@ -217,6 +250,7 @@ impl Capabilities {
             Capability::Stickers => self.stickers,
             Capability::Mentions => self.mentions,
             Capability::PrivateReply => self.private_reply,
+            Capability::Pin => self.pin,
         }
     }
 
@@ -232,10 +266,87 @@ impl Capabilities {
         self.native_polls || self.local_polls
     }
 
+    /// Whether the network accepts creating a native poll (older servers omit
+    /// `native_poll_create`, so fall back to `native_polls`).
+    #[must_use]
+    pub fn can_create_native_poll(&self) -> bool {
+        self.native_polls && self.native_poll_create.unwrap_or(true)
+    }
+
+    /// Whether the composer may create a poll at all: local polls always work;
+    /// native creation needs `native_poll_create`.
+    #[must_use]
+    pub fn can_create_poll_capability(&self) -> bool {
+        self.local_polls || self.can_create_native_poll()
+    }
+
+    /// True when a source can read/vote native polls but cannot create one
+    /// (e.g. Instagram user sessions with `native_polls: true`,
+    /// `native_poll_create: false`, `local_polls: false`).
+    #[must_use]
+    pub fn poll_creation_read_only(&self) -> bool {
+        self.native_polls && self.native_poll_create == Some(false) && !self.local_polls
+    }
+
+    /// Whether media and text travel together on this source.
+    #[must_use]
+    pub fn media_captions_supported(&self) -> bool {
+        self.media_captions.unwrap_or(true)
+    }
+
     #[must_use]
     pub fn can_send_media(&self) -> bool {
         self.media || self.attachments
     }
+}
+
+/// Whether the composer may create a poll in this chat, mirroring the server
+/// resolution: local polls first, then native creation gated by
+/// `native_polls` + `native_poll_create` and the server-resolved
+/// `chat.native_polls` flag (which covers a connected legacy WhatsApp session
+/// without an account row).
+#[must_use]
+pub fn can_create_poll_in_chat(
+    capabilities: &Capabilities,
+    account_backed: bool,
+    chat_native_polls: Option<bool>,
+    source: &str,
+) -> bool {
+    if capabilities.local_polls {
+        return true;
+    }
+    if !capabilities.can_create_native_poll() {
+        return false;
+    }
+    if chat_native_polls == Some(false) {
+        return false;
+    }
+    if chat_native_polls == Some(true) {
+        return true;
+    }
+    if account_backed {
+        return true;
+    }
+    // Older servers omit chat.native_polls; legacy WhatsApp still sends
+    // through the user's paired bridge session.
+    source == "whatsapp"
+}
+
+/// Whether a native poll ballot can be cast from the desktop, mirroring the
+/// server vote gate: WhatsApp's paired device or legacy bridge session can
+/// always vote (even when `native_polls` is omitted/false on older records),
+/// and an account-backed Instagram user session only when its capabilities
+/// advertise `native_polls`. Every other source stays read-only.
+#[must_use]
+pub fn can_vote_native_poll(
+    capabilities: &Capabilities,
+    source: &str,
+    account_backed: bool,
+) -> bool {
+    if supports_native_poll_voting(source) {
+        return true;
+    }
+    source == "instagram" && capabilities.native_polls && account_backed
 }
 
 /// One credential input a source needs. Values are never returned by the API.
@@ -265,8 +376,13 @@ fn default_field_type() -> String {
 /// `when: "user"` field is bot-only.
 pub const SIGN_IN_MODES: [&str; 2] = ["bot", "user"];
 
-/// Sources whose user mode finishes with a code/password conversation.
-pub const INTERACTIVE_LOGIN_SOURCES: [&str; 3] = ["telegram", "instagram", "discord"];
+/// Sources whose user mode finishes with a code/password conversation, or a
+/// browser sign-in followed by cookie verification for Snapchat.
+pub const INTERACTIVE_LOGIN_SOURCES: [&str; 4] = ["telegram", "instagram", "discord", "snapchat"];
+
+/// Sources whose interactive login opens the platform website and finishes by
+/// verifying cookies harvested from that signed-in browser session.
+pub const BROWSER_LOGIN_SOURCES: [&str; 1] = ["snapchat"];
 
 /// Sources that can link an account by showing a QR code to the platform app.
 pub const QR_LOGIN_SOURCES: [&str; 1] = ["discord"];
@@ -282,6 +398,11 @@ pub const NATIVE_POLL_VOTING_SOURCES: [&str; 1] = ["whatsapp"];
 #[must_use]
 pub fn supports_interactive_login(source: &str) -> bool {
     INTERACTIVE_LOGIN_SOURCES.contains(&source)
+}
+
+#[must_use]
+pub fn supports_browser_login(source: &str) -> bool {
+    BROWSER_LOGIN_SOURCES.contains(&source)
 }
 
 #[must_use]
@@ -594,6 +715,37 @@ pub fn default_sources() -> Vec<SourceInfo> {
         .collect()
 }
 
+/// Merge `GET /sources` with the built-in catalog. Server-owned sources such as
+/// SMS are not connectable bridges, so a live server may omit them from its
+/// source list; keep their fallback metadata and capabilities available for
+/// chats. Server entries win for every id they publish.
+#[must_use]
+pub fn merge_sources(remote: Vec<SourceInfo>) -> Vec<SourceInfo> {
+    if remote.is_empty() {
+        return default_sources();
+    }
+    let mut merged = remote;
+    for id in SERVER_OWNED_SOURCES {
+        if !merged.iter().any(|info| info.id == id) {
+            merged.push(SourceInfo {
+                id: id.to_owned(),
+                label: source_label(id).to_owned(),
+                capabilities: Capabilities::for_source(id),
+                credential_fields: default_credential_fields(id),
+                docs_url: None,
+                help: None,
+            });
+        }
+    }
+    merged.sort_by_key(|info| {
+        KNOWN_SOURCES
+            .iter()
+            .position(|known| *known == info.id)
+            .unwrap_or(KNOWN_SOURCES.len())
+    });
+    merged
+}
+
 fn credential(
     name: &str,
     label: &str,
@@ -614,39 +766,65 @@ fn credential(
 }
 
 /// Field shapes the client can supply locally, mirroring `GET /sources` for
-/// Discord: user-only, all optional, because the account is finished through
-/// `login/*`. Other sources wait for the server's field list.
+/// Discord and Snapchat: user-only, all optional, because the account is
+/// finished through `login/*`. Other sources wait for the server's field list.
 #[must_use]
 pub fn default_credential_fields(source: &str) -> Vec<CredentialField> {
-    if source != "discord" {
-        return Vec::new();
+    match source {
+        "discord" => vec![
+            credential(
+                "username",
+                "Username or email",
+                "text",
+                false,
+                Some("user"),
+                "Used once to sign in. Only the session token is kept.",
+            ),
+            credential(
+                "password",
+                "Password",
+                "password",
+                false,
+                Some("user"),
+                "Used once to sign in and never stored. Discord may ask for a two-factor code.",
+            ),
+            credential(
+                "user_token",
+                "Account token (optional)",
+                "password",
+                false,
+                Some("user"),
+                "Only if you already have one from a sign-in.",
+            ),
+        ],
+        "snapchat" => vec![
+            credential(
+                "cookies",
+                "Cookies",
+                "secret",
+                false,
+                Some("user"),
+                "Cookies from a signed-in Snapchat web session; normally harvested by the mobile app's in-app browser.",
+            ),
+            credential(
+                "user_agent",
+                "Browser user agent",
+                "text",
+                false,
+                Some("user"),
+                "User agent of the browser that produced the cookies.",
+            ),
+            credential(
+                "storage_state",
+                "Browser storage state",
+                "secret",
+                false,
+                Some("user"),
+                "Optional saved browser storage state for the bridge.",
+            ),
+        ],
+        _ => Vec::new(),
     }
-    vec![
-        credential(
-            "username",
-            "Username or email",
-            "text",
-            false,
-            Some("user"),
-            "Used once to sign in. Only the session token is kept.",
-        ),
-        credential(
-            "password",
-            "Password",
-            "password",
-            false,
-            Some("user"),
-            "Used once to sign in and never stored. Discord may ask for a two-factor code.",
-        ),
-        credential(
-            "user_token",
-            "Account token (optional)",
-            "password",
-            false,
-            Some("user"),
-            "Only if you already have one from a sign-in.",
-        ),
-    ]
 }
 
 #[must_use]
@@ -659,6 +837,8 @@ pub fn source_label(source: &str) -> &'static str {
         "matrix" => "Matrix",
         "instagram" => "Instagram",
         "facebook" => "Facebook",
+        "snapchat" => "Snapchat",
+        "sms" => "SMS",
         "local" => "ppipac",
         _ => "Other source",
     }
@@ -674,6 +854,8 @@ pub fn source_short(source: &str) -> &'static str {
         "matrix" => "MX",
         "instagram" => "IG",
         "facebook" => "FB",
+        "snapchat" => "SC",
+        "sms" => "SM",
         "local" => "PP",
         _ => "??",
     }
@@ -800,6 +982,109 @@ mod tests {
         assert!(!Capabilities::for_source("instagram").native_polls);
         assert!(!Capabilities::for_source("facebook").edits);
         assert!(Capabilities::for_source("facebook").deletes);
+        let snapchat = Capabilities::for_source("snapchat");
+        assert!(snapchat.text);
+        assert!(snapchat.media);
+        assert!(snapchat.replies);
+        assert!(!snapchat.attachments);
+        assert!(!snapchat.reactions);
+        assert!(!snapchat.threads);
+        assert!(!snapchat.edits);
+        assert!(!snapchat.deletes);
+        assert!(!snapchat.native_polls);
+        assert!(!snapchat.local_polls);
+        assert!(!snapchat.read_receipts);
+        assert!(!snapchat.typing);
+        assert!(!snapchat.presence);
+        assert!(!snapchat.voice);
+        assert!(!snapchat.stickers);
+        assert!(!snapchat.mentions);
+        assert!(!snapchat.private_reply);
+        assert!(!snapchat.polls());
+        let sms = Capabilities::for_source("sms");
+        assert!(sms.text);
+        assert!(!sms.media);
+        assert!(!sms.attachments);
+        assert!(!sms.reactions);
+        assert!(!sms.replies);
+        assert!(!sms.threads);
+        assert!(!sms.edits);
+        assert!(!sms.deletes);
+        assert!(!sms.native_polls);
+        assert!(!sms.local_polls);
+        assert!(!sms.read_receipts);
+        assert!(!sms.typing);
+        assert!(!sms.presence);
+        assert!(!sms.voice);
+        assert!(!sms.stickers);
+        assert!(!sms.mentions);
+        assert!(!sms.private_reply);
+        assert!(!sms.pin);
+        assert!(!sms.polls());
+    }
+
+    #[test]
+    fn native_poll_creation_and_voting_follow_server_gates() {
+        let ig_user = Capabilities {
+            text: true,
+            native_polls: true,
+            native_poll_create: Some(false),
+            local_polls: false,
+            media_captions: Some(false),
+            ..Capabilities::default()
+        };
+        assert!(ig_user.polls(), "can read/vote");
+        assert!(ig_user.poll_creation_read_only());
+        assert!(!ig_user.can_create_poll_capability());
+        assert!(!ig_user.can_create_native_poll());
+        assert!(!ig_user.media_captions_supported());
+        assert!(!can_create_poll_in_chat(
+            &ig_user,
+            true,
+            Some(false),
+            "instagram"
+        ));
+        assert!(can_vote_native_poll(&ig_user, "instagram", true));
+        assert!(!can_vote_native_poll(&ig_user, "instagram", false));
+        assert!(!can_vote_native_poll(&ig_user, "telegram", true));
+
+        let legacy = Capabilities::default();
+        let whatsapp = Capabilities {
+            native_polls: true,
+            ..Capabilities::default()
+        };
+        assert!(whatsapp.can_create_poll_capability());
+        assert!(can_create_poll_in_chat(&whatsapp, false, None, "whatsapp"));
+        assert!(can_create_poll_in_chat(
+            &whatsapp,
+            true,
+            Some(true),
+            "whatsapp"
+        ));
+        assert!(!can_create_poll_in_chat(
+            &whatsapp,
+            true,
+            Some(false),
+            "whatsapp"
+        ));
+        assert!(can_vote_native_poll(&whatsapp, "whatsapp", false));
+        // Legacy WhatsApp still votes through its paired bridge session even
+        // when the record omits native_polls.
+        assert!(can_vote_native_poll(&legacy, "whatsapp", false));
+        assert!(!can_vote_native_poll(
+            &Capabilities::for_source("telegram"),
+            "telegram",
+            true
+        ));
+
+        let older: Capabilities = serde_json::from_value(serde_json::json!({
+            "text": true,
+            "native_polls": true,
+            "local_polls": false
+        }))
+        .expect("caps");
+        assert!(older.can_create_native_poll());
+        assert!(older.media_captions_supported());
     }
 
     #[test]
@@ -812,6 +1097,7 @@ mod tests {
             "matrix",
             "instagram",
             "facebook",
+            "snapchat",
         ] {
             assert!(!supports_native_poll_voting(source), "{source}");
         }
@@ -845,6 +1131,21 @@ mod tests {
         assert!(!facebook.allows(Capability::Threads));
         assert!(!facebook.allows(Capability::Edits));
         assert!(facebook.allows(Capability::Deletes));
+
+        assert!(Capabilities::for_source("whatsapp").allows(Capability::Pin));
+        for source in [
+            "telegram",
+            "discord",
+            "slack",
+            "matrix",
+            "instagram",
+            "facebook",
+            "snapchat",
+            "sms",
+            "local",
+        ] {
+            assert!(!Capabilities::for_source(source).pin, "{source}");
+        }
     }
 
     #[test]
@@ -906,9 +1207,25 @@ mod tests {
         assert!(supports_qr_login("discord"));
         assert!(!supports_qr_login("slack"));
         assert!(supports_interactive_login("discord"));
+        assert!(supports_interactive_login("snapchat"));
         assert!(!supports_interactive_login("facebook"));
-        // The fallback catalog describes Discord; other sources wait for /sources.
+        assert!(supports_browser_login("snapchat"));
+        assert!(!supports_browser_login("discord"));
+        // The fallback catalog describes Discord and Snapchat; other sources wait for /sources.
         assert!(default_credential_fields("slack").is_empty());
+        let snapchat_fields = default_credential_fields("snapchat");
+        let names: Vec<&str> = snapchat_fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["cookies", "user_agent", "storage_state"]);
+        assert!(snapchat_fields.iter().all(|field| !field.required));
+        assert!(snapchat_fields
+            .iter()
+            .all(|field| field.when.as_deref() == Some("user")));
+        assert!(supports_user_mode(&snapchat_fields));
+        assert!(!shows_mode_selector(&snapchat_fields));
+        assert_eq!(default_sign_in_mode(&snapchat_fields, "snapchat"), "user");
     }
 
     #[test]
@@ -1002,6 +1319,52 @@ mod tests {
         assert_eq!(sources.len(), KNOWN_SOURCES.len());
         assert!(sources.iter().all(|source| !source.capabilities.is_empty()));
         assert_eq!(source_short("whatsapp"), "WA");
+        assert_eq!(source_label("sms"), "SMS");
+        assert_eq!(source_short("sms"), "SM");
+        assert_eq!(source_label("snapchat"), "Snapchat");
+        assert_eq!(source_short("snapchat"), "SC");
+    }
+
+    #[test]
+    fn merge_sources_keeps_server_owned_sms_when_the_server_omits_it() {
+        let remote = vec![SourceInfo {
+            id: "whatsapp".to_owned(),
+            label: "WhatsApp".to_owned(),
+            capabilities: Capabilities::for_source("whatsapp"),
+            credential_fields: Vec::new(),
+            docs_url: None,
+            help: None,
+        }];
+        let merged = merge_sources(remote);
+        assert_eq!(
+            merged
+                .iter()
+                .map(|info| info.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["whatsapp", "sms"]
+        );
+        let sms = merged
+            .iter()
+            .find(|info| info.id == "sms")
+            .expect("sms source");
+        assert_eq!(sms.display_label(), "SMS");
+        assert!(sms.credential_fields.is_empty());
+        assert!(sms.capabilities.text);
+        assert!(!sms.capabilities.local_polls);
+
+        // A server that does publish SMS keeps its own metadata.
+        let custom = SourceInfo {
+            id: "sms".to_owned(),
+            label: "Phone SMS".to_owned(),
+            capabilities: Capabilities::for_source("sms"),
+            credential_fields: Vec::new(),
+            docs_url: None,
+            help: None,
+        };
+        let merged = merge_sources(vec![custom]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].label, "Phone SMS");
+        assert_eq!(merge_sources(Vec::new()).len(), KNOWN_SOURCES.len());
     }
 
     #[test]

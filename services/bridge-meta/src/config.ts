@@ -31,8 +31,16 @@ export interface MetaConfig {
   instagramPollIntervalMs: number;
   /** Per-request timeout for the private Instagram API (login + inbox). */
   instagramRequestTimeoutMs: number;
+  /** Debounce interval for pushing rotated Instagram session state to the server. */
+  instagramSessionPersistIntervalMs: number;
   profileCacheTtlMs: number;
   resolveProfiles: boolean;
+  /**
+   * Directory for durable per-account bridge state (Instagram sync cursors and
+   * reply contexts). Defaults to `.run`; an empty value disables file state
+   * and keeps it in memory only.
+   */
+  stateDir: string;
 }
 
 export const DEFAULT_BODY_LIMIT_BYTES = 2 * 1024 * 1024;
@@ -251,6 +259,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MetaConfig {
       1_000,
       120_000,
     ),
+    instagramSessionPersistIntervalMs: parseInteger(
+      "INSTAGRAM_SESSION_PERSIST_MS",
+      env["INSTAGRAM_SESSION_PERSIST_MS"],
+      30_000,
+      1_000,
+      300_000,
+    ),
     profileCacheTtlMs: parseInteger(
       "PROFILE_CACHE_TTL_MS",
       env["PROFILE_CACHE_TTL_MS"],
@@ -259,5 +274,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MetaConfig {
       86_400_000,
     ),
     resolveProfiles: parseBoolean(env["RESOLVE_PROFILES"], true),
+    stateDir: (env["BRIDGE_META_STATE_DIR"] ?? ".run").trim(),
   };
 }

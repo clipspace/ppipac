@@ -243,10 +243,23 @@ def classify(license_value: str) -> list[str]:
 NOTES = [
     (
         "libsignal",
-        "Used by Baileys for the WhatsApp bridge. GPL-3.0 is compatible with "
-        "AGPL-3.0 in a combined work under GPLv3 section 13, but the GPL part "
-        "keeps its own source and notice obligations. The bridge is server-side; "
-        "it is not part of the web or mobile bundle. Do not relicense it.",
+        "If present under GPL-3.0 (older Baileys/libsignal 6.x; 7.0.1 in the "
+        "current lockfile is MIT): used by Baileys for the WhatsApp bridge. "
+        "GPL-3.0 is compatible with AGPL-3.0 in a combined work under GPLv3 "
+        "section 13, but the GPL part keeps its own source and notice "
+        "obligations. The bridge is server-side and is the one "
+        "AGPL-3.0-or-later part of ppipac (the rest is FSL-1.1-Apache-2.0, "
+        "which is not GPL-compatible); it is not part of the web or mobile "
+        "bundle. Do not relicense it.",
+    ),
+    (
+        "@cryptography/aes",
+        "GPL-3.0-or-later, pulled in by Baileys for the WhatsApp bridge. The "
+        "bridge is the AGPL-3.0-or-later exception to ppipac's "
+        "FSL-1.1-Apache-2.0 licence because the FSL is not GPL-compatible. "
+        "GPLv3 section 13 permits combining it with the AGPL bridge, but the "
+        "GPL-covered part keeps its own source and notice obligations. It is "
+        "not part of the web or mobile bundle. Do not relicense it.",
     ),
     (
         "@img/sharp-libvips",
@@ -301,7 +314,7 @@ def note_for(name: str) -> str | None:
 
 
 def is_project_package(name: str) -> bool:
-    """ppipac's own packages are AGPL by definition; do not flag them as a finding."""
+    """ppipac's own packages are FSL-1.1-Apache-2.0 (or AGPL for the bridge) by definition; do not flag them."""
     return name.startswith("ppipac-") or name.startswith("@ppipac/")
 
 
@@ -443,12 +456,16 @@ def render(
         lines.append("")
     lines.append("### Notes on specific findings")
     lines.append("")
-    lines.append("- **`libsignal` (GPL-3.0, via Baileys).** This is the one strong-copyleft")
-    lines.append("  runtime dependency. It is in the WhatsApp bridge, not in the browser or")
-    lines.append("  mobile bundle. GPLv3 section 13 permits combining GPLv3 code with AGPLv3")
-    lines.append("  code; the GPL-covered part stays GPL-covered. If you distribute the bridge,")
-    lines.append("  ship its source and notices. If that is unacceptable, use a different")
-    lines.append("  WhatsApp transport or do not ship the bridge.")
+    lines.append("- **`@cryptography/aes` (GPL-3.0-or-later, via Baileys).** This is the")
+    lines.append("  one strong-copyleft runtime dependency. It is in the WhatsApp bridge, not in")
+    lines.append("  the browser or mobile bundle. `services/whatsapp-bridge` is the one")
+    lines.append("  AGPL-3.0-or-later part of ppipac; the rest is FSL-1.1-Apache-2.0, which is")
+    lines.append("  not GPL-compatible. GPLv3 section 13 permits combining GPLv3 code with")
+    lines.append("  AGPLv3 code inside the bridge; the GPL-covered part stays GPL-covered.")
+    lines.append("  If you distribute the bridge, ship its source and notices. If that is")
+    lines.append("  unacceptable, use a different WhatsApp transport or do not ship the bridge.")
+    lines.append("- **`libsignal`.** Older Baileys/libsignal 6.x is GPL-3.0 (see above); the")
+    lines.append("  current lockfile resolves `libsignal` 7.0.1, which is MIT.")
     lines.append("- **`@img/sharp-libvips` (LGPL-3.0-or-later).** Present through Next.js")
     lines.append("  image optimisation. A web deployment that uses the default Next.js image")
     lines.append("  optimiser may load it on the server. Provide the LGPL notice and a way to")
@@ -483,7 +500,7 @@ def render(
         "TTF files are bundled into the mobile app. The package ships `LICENSE_FONT`; keep the OFL notice. |"
     )
     lines.append(
-        "| ppipac name, logo, app icons, and UI icons | `brand/`, `apps/*/assets`, `apps/web/public/brand` | AGPL-3.0-or-later (project) | "
+        "| ppipac name, logo, app icons, and UI icons | `brand/`, `apps/*/assets`, `apps/web/public/brand` | FSL-1.1-Apache-2.0 (project) | "
         "Project-owned assets; the brand README records the terms. Third-party marks remain with their owners. |"
     )
     lines.append("")

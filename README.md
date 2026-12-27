@@ -1,54 +1,76 @@
 # ppipac
 
 A self-hosted, Beeper-like universal messaging hub. One calm place for your
-conversations, running on hardware you control. Open source under
-AGPL-3.0-or-later.
+conversations, running on hardware you control. Source-available under
+FSL-1.1-Apache-2.0 (the WhatsApp bridge stays AGPL-3.0-or-later).
 
 **Status: beta — multi-source.** The stable WhatsApp MVP lives on `main`. The
 `beta` branch adds a multi-source account model, Telegram/Discord/Slack/Matrix
-and Instagram/Facebook bridge services, local ppipac polls, statuses, private
-1:1 ppipac rooms with read receipts, whole-account JSON backup, richer
-voice/view-once metadata, and the matching web/mobile/desktop UI.
+and Instagram/Facebook bridge services, a text-only SMS Android phone gateway,
+local ppipac polls (including poll voters), per-chat notification levels
+(`all`/`mentions`/`none`), unified New chat/directory search, private 1:1
+ppipac rooms with read receipts, whole-account JSON backup, richer
+voice/view-once metadata, pure Material Design 3 baseline look (System/Light/
+Dark color scheme), Google Drive encrypted per-user backups, and the matching
+web/mobile/desktop UI.
 
 A Rust server, a WhatsApp bridge, a Next.js web client, a native Rust desktop
 client, and an Expo/React Native mobile client are implemented. Encryption at
-rest, deleted-message retention, view-once media, fast bootstrap/delta sync, and
-first-run instance setup (domain + owner + optional user limit) work end to end. Real
-Baileys pairing still needs a phone; the mock bridge covers the full stack
-without one.
+rest, deleted-message retention, view-once media, fast bootstrap/delta sync,
+per-chat notification levels, directory search, and first-run instance setup
+(domain + owner + optional user limit) work end to end. Real Baileys pairing
+is exercised on the live beta deployment and the mock bridge covers the full
+stack without a phone.
 
 The beta bridge services are real adapters, not fake network support: each
 source advertises a capability matrix, and the clients only show actions the
 source actually supports. Provider credentials and, for Meta, App Review are
 still required for live accounts.
 
+See [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md) for the per-client matrix
+(mobile/web/desktop), remaining web/desktop parity gaps and mobile-only
+rationale.
+
 ## What works today
 
 - **Rust server** (Axum + SQLite): accounts, sessions, client-generated vaults,
   encrypted or plain per-user storage, chats, messages, media, reactions,
-  receipts, typing, WebSocket events, thumbnails, gzip/brotli, and the internal
-  bridge API.
+  receipts, typing, WebSocket events, thumbnails, gzip/brotli, per-chat
+  notification levels with mute expiry/rules gating, directory search +
+  direct-chat start, SMS gateway queue, media size variants/Range/conditional
+  caching, and the internal bridge API.
 - **Fast client protocol**: one `GET /bootstrap`, then WebSocket updates, and
-  `GET /sync?since=` on reconnect. One request is enough to paint the chat list.
+  `GET /sync?since=` on reconnect. One request is enough to paint the chat list;
+  the server honours `compact`/`limit` sync params and an allowlisted
+  `raw_metadata` compact form.
 - **Instance setup and limits**: a fresh instance asks for the public domain,
   owner account, and an optional maximum number of users (**unlimited** by
   default, `0`) via `POST /setup`. The owner can set, raise, or remove the cap
   and change the domain later; with an explicit cap, registration closes at the
   limit (`403 registration_closed`).
 - **WhatsApp bridge** (Fastify + Baileys 7): QR pairing, text and media send,
-  receive, edit/revoke/reaction/receipt events, native polls, statuses,
-  view-once archive metadata, credential persistence, and a mock adapter for
-  testing without a phone.
+  receive, edit/revoke/reaction/receipt events, native polls (create/vote/close
+  gating, voter names), statuses, view-once archive metadata, per-chat mute
+  modes, directory search/direct resolution, call-event rows fallback,
+  credential persistence, and a mock adapter for testing without a phone.
 - **Chat bridges** (Fastify): Telegram, Discord, Slack and Matrix, with a
   capability matrix, local ppipac polls, reactions, replies/threads where the
-  provider allows them, per-account tokens, and SSRF/redirect hardening. Each
-  account picks a sign-in mode: `bot` (official bot/OAuth) or `user` (your own
-  account, the Beeper model — MTProto login for Telegram, `xoxc` + cookie for
-  Slack, self-bot token for Discord, password login for Matrix); see
+  provider allows them, per-account tokens, directory search/direct resolution,
+  per-chat mute routing, and SSRF/redirect hardening. Each account picks a
+  sign-in mode: `bot` (official bot/OAuth) or `user` (your own account, the
+  Beeper model — MTProto login for Telegram, `xoxc` + cookie for Slack,
+  self-bot token for Discord, password login for Matrix); see
   [docs/USER-SESSIONS.md](docs/USER-SESSIONS.md).
 - **Meta bridge** (Fastify): Facebook Messenger Pages and Instagram professional
   accounts through the Graph API, HMAC-verified webhooks, local polls parsed from
-  replies/reactions, and honest limits for native polls and personal DMs.
+  replies/reactions, and honest limits for native polls; Instagram user mode
+  adds media/voice send, quote replies, reactions, read state/mute, DM poll
+  read/vote (create unsupported), composite group avatars, feed/reels and
+  media like/save.
+- **SMS source**: the server-owned text-only Android phone gateway
+  (`/api/v1/sms/*`, command queue/lease, inbound ingestion, history import) with
+  mobile setup/new-SMS UI; web and desktop see the text-only source and can send
+  through the generic composer. No MMS, RCS, media, reactions or polls.
 - **Accounts and sources API**: `GET /sources` and `/accounts` CRUD/start/stop/
   logout, account-scoped chats/messages/media, and bridge event deduplication.
 - **Server-local rooms**: a shared `ppipac lobby` that never touches a bridge.
@@ -57,13 +79,27 @@ still required for live accounts.
   [docs/LOCAL-MESSAGING.md](docs/LOCAL-MESSAGING.md).
 - **Web client** (Next.js 16): register/login, PIN unlock, responsive workspace,
   optimistic send, media, view-once, deleted-message reveal, WhatsApp pairing,
-  settings, and honest lock/bridge status.
-- **Desktop client** (pure Rust, iced 0.14): native window, no Tauri, no webview,
-  no HTML/JS. Own HTTP/WS client, Rust vault, SQLite cache, bootstrap/delta sync,
-  QR pairing, and motion via `iced::Animation`.
-- **Mobile client** (Expo SDK 58 / React Native): Expo Go, FlashList, Reanimated,
-  SecureStore, SQLite-backed query cache, swipe-to-reply, sheets, media, QR
-  pairing, and the same honest lock/bridge states.
+  settings, profile photos with initials fallback, poll voters, SMS text-only
+  source, per-chat notification levels, unified New chat, mentions/`@all`,
+  custom emoji palette, send retry/delete with safe errors and caption
+  grouping, pure Material Design 3 baseline look with System/Light/Dark color
+  scheme, Google Drive encrypted backup settings, and honest lock/bridge
+  status.
+- **Desktop client** (pure Rust, iced 0.14, 0.2.0): native window, no Tauri, no
+  webview, no HTML/JS. Own HTTP/WS client, Rust vault, SQLite cache,
+  bootstrap/delta sync, QR pairing, pure Material Design 3 baseline look
+  (System/Light/Dark color scheme), SMS text-only source support, per-chat
+  notification levels, unified New chat, mentions/`@all`, custom emoji
+  palette, send retry/delete with safe errors, caption pairing and Instagram
+  poll voting, and motion via M3 tokens/`iced::Animation`.
+- **Mobile client** (Expo SDK 58 / React Native, primary surface): Expo Go,
+  FlashList, Reanimated, SecureStore, SQLite-backed query cache, swipe-to-reply,
+  sheets, media, QR pairing, per-chat notification levels, unified New chat,
+  native Android notification inline reply, custom in-app camera, custom emoji
+  palette, experimental Instagram/TikTok feed with TikTok chats WebView
+  fallback, SMS gateway module, data-saver/cache GC/boot optimizations, pure
+  Material Design 3 baseline look (System/Light/Dark color scheme), Google
+  Drive encrypted backup settings, and the same honest lock/bridge states.
 - **Shared client core** (`@ppipac/client-core`): API client with request
   deduplication, reconnecting WebSocket, and the exact vault format used by the
   web client and Rust server.
@@ -75,18 +111,41 @@ still required for live accounts.
 - **Whole-account backup**: `GET /api/v1/export` returns every chat, message and
   preference as one JSON file (deleted rows included; attachment bytes opt-in).
   The file is plaintext, and restore is not implemented yet, so the UI says so.
+- **Google Drive encrypted backups** (web + mobile UI; server `7af7925`): each
+  user connects their own Google Drive (`drive.file` OAuth) and gets automatic
+  + manual `PPIPACBK` archives (gzip + streaming XChaCha20-Poly1305 under the
+  vault DEK; vault without verifier, consistent `messages.db` snapshot,
+  credentials, media optional off; retention default 10). Restore is manual
+  (`apps/server/src/backup/archive.rs`); no backup archives stay on the server
+  (the DB keeps only the encrypted OAuth refresh token, Drive settings and
+  backup metadata; temp files during upload are removed). Requires
+  `GOOGLE_CLIENT_ID/SECRET`, optional `GOOGLE_REDIRECT_URI`,
+  and `BACKUP_TOKEN_KEY`; missing config shows `drive_not_configured`.
 - **View-once media is archived on receipt**; the first view succeeds, the second
   returns `410`, and an explicit owner reveal makes it available again.
 - **OpenAPI 3.1 contract** in `@ppipac/contracts` for every client.
 
-Still needs: real-device Baileys pairing, provider credentials/App Review for
-live chat and Meta accounts, true zero-knowledge E2E, release signing/EAS for
-mobile, and desktop visual QA on a real display. Native polls are only available
-where the provider exposes them; elsewhere ppipac uses local poll cards. See
-[docs/SECURITY.md](docs/SECURITY.md) and
+Still needs: Google Cloud OAuth client ID/secret for Drive backups (redirect
+`https://ppipac.solta.tech/api/v1/backup/drive/callback`, scopes
+`openid email drive.file`; UI currently shows `drive_not_configured`); unlock
+the vault with the PIN and re-add/verify Instagram; device QA of M3
+light/dark/system, Drive backup UI, Slack/Discord WebView login, IG call
+events and the Dec 21–23 native modules (SMS, camera, notification inline
+reply, image manipulator) on 0.8.0; desktop host update to 0.2.0; provider
+credentials/App Review for live chat and Meta accounts; remaining web/desktop
+parity gaps (desktop avatars/Instagram carousel/partial Seen by/sync params/
+Drive backup UI; web partial Seen by/sync params/Instagram carousel/browser
+E2E — [TODO.md](TODO.md), [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md)),
+true zero-knowledge E2E, release signing/EAS for mobile, and desktop visual QA
+on a real display.
+Native polls are only available where the provider exposes them; elsewhere
+ppipac uses local poll cards. See [docs/SECURITY.md](docs/SECURITY.md) and
 [docs/FEATURE-PARITY.md](docs/FEATURE-PARITY.md) for the honest tradeoff.
 
 ## Screenshots
+
+Screenshots below predate the M3 rework (2026-12-24) and show the previous
+look; refresh pending.
 
 | Web first run | Web conversation |
 | --- | --- |
@@ -293,6 +352,7 @@ docs/
   ARCHITECTURE.md         components, data flow, storage, key decisions
   SECURITY.md             threat model, encryption design, honest limits
   API.md                  endpoint map, WebSocket events, internal bridge API
+  CLIENT-PARITY.md        per-client feature matrix (mobile/web/desktop) + backlog
   LOCAL-MESSAGING.md      server-local ppipac lobby: wire shape, limits, DM sketch
   USER-SESSIONS.md        bot vs user sign-in, Beeper-style accounts, limits
   DESIGN.md               brief for the web client
@@ -348,14 +408,37 @@ protocol is separate and never exposed to clients — see
 
 - Real Baileys pairing and media transfer have not been exercised against a
   phone; the mock bridge covers the protocol, not WhatsApp's real quirks.
-- The desktop GUI compiles and its core is tested, but it was not launched on a
-  display here.
+- The desktop GUI compiles and its 186 tests pass in 0.2.0, but it was not
+  launched on a display here.
 - The mobile APK is signed with the Android debug certificate, not a release
   key, and there is no IPA build. Expo Go and the web export are also verified.
 - Video/audio use the system player; account deletion is not offered; message
   lists are paginated, not fully virtualized on web/desktop.
-- Thumbnails are JPEG only, old media has no retroactive thumbnail, and media
-  `ETag`/304 handling is not implemented.
+- Thumbnails are JPEG only and old media has no retroactive thumbnail; the
+  server now serves size variants and `ETag`/Range conditional responses, but
+  web/desktop do not opt into compact sync/size variants yet and native/raster
+  PNG icon assets under `apps/mobile/assets/` still need an M3 refresh.
+- The Android APK is still signed with the debug certificate; release 0.8.0 /
+  versionCode 59 (commit `342c795`, tag `mobile-v0.8.0-beta`) is published as
+  `ppipac-mobile-0.8.0-beta.apk` (51,632,939 B, SHA-256
+  `dbc0a885c840c57de78e3e76a88e3783a72ea7078482a5cd5240300ccd81d58f`) with
+  public `latest.json` serving 0.8.0 / 59, `/dl` verified, and OTA runtime
+  0.8.0 republished with Drive UI copy/deep-link fixes (`fa003a4`, `249789e`)
+  as `40d08070-6970-5840-a486-883b2ee42619` (10.85 MB, created
+  2026-12-24T02:01:11Z), superseding `894e4cb1-8733-5ed5-a993-f0ece54b6669`
+  (10.99 MB); public manifest verified; 0.7.0 / 0.6.0 OTA untouched. Desktop
+  release 0.2.0 (`f12f9df`, tag `desktop-v0.2.0`) has 5
+  platform archives + `.sha256` sidecars published; host `jachym-desktop` is
+  still offline pending `ppipac-desktop --self-update`. Users on 0.7.0/58 must
+  install APK 59 manually (Play
+  Protect bypass needed for SMS permissions), then Wi-Fi OTA. Resend mail
+  (domain verification) is currently failing; iOS has no build pipeline.
+- Remaining web/desktop parity gaps: desktop lacks avatars, the inline
+  Instagram carousel viewer, partial group Seen-by names, data-saver sync
+  params and the Drive backup UI; web lacks partial Seen-by names,
+  data-saver/sync params, the IG carousel and browser E2E. Experimental
+  feed/TikTok chats, camera, native SMS gateway and inline notification reply
+  stay mobile-only — see [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 - This is encryption at rest, not E2E. The server can read while unlocked.
 - `npm audit` reports transitive advisories in the Expo/Metro toolchain; review
   before exposing the app beyond a trusted network.
@@ -374,13 +457,26 @@ git add .github/workflows/ci.yml && git commit -m "ci: add workflow" && git push
 
 ## License
 
-ppipac is free software under the **GNU Affero General Public License v3.0 or
-later**. See [LICENSE](LICENSE). Contributions are accepted under the same
-license; see [CONTRIBUTING.md](CONTRIBUTING.md).
+ppipac is source-available under the **Functional Source License, Version 1.1,
+Apache 2.0 Future License** (`FSL-1.1-Apache-2.0`), not OSI open source. See
+[LICENSE](LICENSE). You may use, copy, modify, and redistribute it for any
+Permitted Purpose (internal use, non-commercial education and research, and
+professional services), but not to offer a competing product or service. Each
+release converts to the Apache License 2.0 on the second anniversary of the
+date it is made available. Contributions are accepted under the same license;
+see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+**Exception:** `services/whatsapp-bridge` remains under
+**AGPL-3.0-or-later** (`services/whatsapp-bridge/LICENSE`) because Baileys
+pulls in GPL-3.0 dependencies (`@cryptography/aes`, GPL-3.0-or-later; `libsignal`
+was GPL-3.0 in older 6.x releases and is MIT as of 7.0.1), which the FSL cannot
+cover in a combined work. The server, web, desktop, mobile, and other bridges do
+not bundle it.
 
 Operators publishing an instance should also adapt the legal templates in
-[`docs/legal/`](docs/legal/): privacy, terms, storage, AGPL guidance, and the
-generated third-party licence list. They are templates, not legal advice.
+[`docs/legal/`](docs/legal/): privacy, terms, storage, FSL and self-hosting
+guidance, and the generated third-party licence list. They are templates, not
+legal advice.
 
 The software comes with no warranty and the maintainer accepts no liability
 for its use; see [DISCLAIMER.md](DISCLAIMER.md).

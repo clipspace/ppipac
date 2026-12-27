@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Switch, TextInput, View } from "react-native";
-import {
-  isPreferencePending,
-  type PreferenceKey,
-  type PreferenceValue,
-  type UserPreferences,
+import type {
+  PreferenceKey,
+  PreferenceValue,
+  UserPreferences,
 } from "@ppipac/contracts";
 
 import { AppText } from "@/components/ui/app-text";
@@ -16,6 +15,7 @@ import {
   PREFERENCE_OPTIONS,
   preferenceControl,
   preferenceDisabledByIncognito,
+  preferencePending,
   type PreferenceGroupId,
   type PreferenceOptionValue,
 } from "@/lib/preferences";
@@ -129,9 +129,12 @@ export function PreferenceRow({
   const label = t(`prefs.${prefKey}`);
   const hint = hasPreferenceHint(prefKey) ? t(`prefs.${prefKey}.hint`) : null;
   const gated = preferenceDisabledByIncognito(preferences, prefKey);
-  const pending = isPreferencePending(prefKey);
+  const pending = preferencePending(prefKey);
   const disabled = gated || pending || savingKeys.includes(prefKey);
   const control = preferenceControl(prefKey);
+  // Custom-rendered preferences (the emoji palette editor in Appearance) do
+  // not have a generic row.
+  if (control === "custom") return null;
 
   const copy = (
     <View style={styles.preferenceCopy}>
@@ -232,15 +235,17 @@ export function PreferenceGroupRows({
       {labelled ? (
         <AppText variant="label">{t(`prefs.group.${group.id}`)}</AppText>
       ) : null}
-      {group.keys.map((key) => (
-        <PreferenceRow
-          key={key}
-          prefKey={key}
-          preferences={preferences}
-          savingKeys={savingKeys}
-          onSave={onSave}
-        />
-      ))}
+      {group.keys
+        .filter((key) => preferenceControl(key) !== "custom")
+        .map((key) => (
+          <PreferenceRow
+            key={key}
+            prefKey={key}
+            preferences={preferences}
+            savingKeys={savingKeys}
+            onSave={onSave}
+          />
+        ))}
     </View>
   );
 }

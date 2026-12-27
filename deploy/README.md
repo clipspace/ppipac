@@ -7,9 +7,9 @@ use Docker Compose or a systemd unit.
 ## Files
 
 - `run.sh` — builds the server (`target/release/ppipac-server`, matching
-  `systemd/ppipac-stack.sh`), WhatsApp bridge, chat bridge, Meta bridge and
-  web, then starts them with `nohup`. PIDs and logs live in `../.run/`; data
-  lives in `../data/`.
+  `systemd/ppipac-stack.sh`), WhatsApp bridge, chat bridge, Meta bridge, the
+  Snapchat bridge when present and web, then starts them with `nohup`. PIDs
+  and logs live in `../.run/`; data lives in `../data/`.
 - `.env.example` — copy to `.env` and set a real `BRIDGE_TOKEN` and your domain.
   `POLL_STATE_DIR` defaults to `.run` (writable `../.run` for this layout);
   Docker Compose mounts a volume at `/app/.run` instead. Poll-state sidecars
@@ -30,17 +30,23 @@ cp deploy/.env.example deploy/.env
 `INTERNAL_URL` is the direct loopback address the bridges use for `/internal/*`;
 never expose it through the proxy.
 
-The beta stack starts three bridge processes on loopback:
+The beta stack starts three bridge processes on loopback, plus the Snapchat
+bridge when `services/snapchat-bridge/dist/index.js` is built:
 
 - WhatsApp (Baileys) on `18091`
 - chat bridge (Telegram, Discord, Slack, Matrix) on `18101`
 - Meta bridge (Instagram, Facebook Messenger) on `18102`
+- Snapchat Web bridge (experimental, opt-in) on `18103`
 
 Each bridge group uses its own token: `BRIDGE_TOKEN` for WhatsApp,
-`BRIDGE_TOKEN_CHAT` for the chat bridge, and `BRIDGE_TOKEN_META` for the Meta
-bridge. They must be distinct; the server refuses to start if a scoped token
-equals `BRIDGE_TOKEN`. Set `MOCK_BRIDGES=1` to run the chat/Meta bridges with
-in-process mock transports; never use mock mode for a real deployment.
+`BRIDGE_TOKEN_CHAT` for the chat bridge, `BRIDGE_TOKEN_META` for the Meta
+bridge, and `BRIDGE_TOKEN_SNAPCHAT` for the Snapchat bridge. They must be
+distinct; the server refuses to start if a scoped token equals `BRIDGE_TOKEN`
+or another scoped token. `BRIDGE_SNAPCHAT_URL` defaults to
+`http://127.0.0.1:18103`; snapchat logs go to `.run/snapchat-bridge.log` with
+PID `.run/snapchat-bridge.pid`. Set `MOCK_BRIDGES=1` to run the chat/Meta
+bridges with in-process mock transports; never use mock mode for a real
+deployment.
 
 The host Caddy must proxy the domain to the web port (default `18092`) and
 `/api/*` to the server (default `18090`), and return `404` for `/internal/*`.
@@ -124,7 +130,8 @@ for one release so devices that have not taken the new APK still get fixes.
 - Domain: `https://pipac.solta.tech`
 - Web/API behind the host Caddy (on-demand TLS), `/internal/*` blocked
 - Server `127.0.0.1:18090`, WhatsApp bridge `127.0.0.1:18091`, chat bridge
-  `127.0.0.1:18101`, Meta bridge `127.0.0.1:18102`, web `127.0.0.1:18092`
+  `127.0.0.1:18101`, Meta bridge `127.0.0.1:18102`, web `127.0.0.1:18092`;
+  optional Snapchat bridge on `127.0.0.1:18103` when built
 - Real WhatsApp bridge (`MOCK_WHATSAPP=0`); set `MOCK_WHATSAPP=1` for a UI-only
   test without a phone. Chat/Meta bridges use `MOCK_BRIDGES=0` in production.
 

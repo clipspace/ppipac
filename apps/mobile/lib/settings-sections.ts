@@ -130,8 +130,9 @@ export interface SettingsSectionState {
   notificationsMode: "all" | "mentions" | "none" | null;
   incognito: boolean | null;
   scheduler: boolean | null;
-  /** Device-local experimental toggle; absent on callers that do not read it. */
+  /** Device-local experimental toggles; absent on callers that do not read them. */
   experimentalInstagram?: boolean | null;
+  experimentalFeed?: boolean | null;
   version: string;
   build: number;
 }
@@ -221,7 +222,9 @@ function automationValue(state: SettingsSectionState, translate: Translate): str
 }
 
 function experimentalValue(state: SettingsSectionState, translate: Translate): string {
-  return translate(state.experimentalInstagram === true ? "settings.value.on" : "settings.value.off");
+  const on =
+    state.experimentalFeed === true || state.experimentalInstagram === true;
+  return translate(on ? "settings.value.on" : "settings.value.off");
 }
 
 /**

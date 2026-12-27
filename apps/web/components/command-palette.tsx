@@ -16,6 +16,7 @@ import { api, isApiError } from "@/lib/api";
 import { chatSourceId, type SourceId } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
 import { messageSnippet } from "@/lib/format";
+import { inertSiblings } from "@/lib/inert";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -39,6 +40,8 @@ const SOURCES: (SourceId | "all")[] = [
   "matrix",
   "instagram",
   "facebook",
+  "snapchat",
+  "sms",
 ];
 const KINDS: (MessageKind | "all")[] = [
   "all",
@@ -130,6 +133,7 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
   const router = useRouter();
   const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
+  const paletteRef = useRef<HTMLDivElement>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const retryRef = useRef<number | null>(null);
   const [query, setQuery] = useState("");
@@ -231,6 +235,15 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
 
   useEffect(() => clearRetry, [clearRetry]);
 
+  // While the palette is open, keep the rest of the workspace out of the
+  // focus/accessibility tree without covering the palette itself.
+  useEffect(() => {
+    if (!open) return;
+    const node = paletteRef.current;
+    if (!node) return;
+    return inertSiblings(node);
+  }, [open]);
+
   const localChats = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
     if (!needle) return chats.slice(0, 8);
@@ -326,6 +339,7 @@ export function CommandPalette({ open, onOpenChange, chats }: CommandPaletteProp
 
   return (
     <div
+      ref={paletteRef}
       className="fixed inset-0 z-50 flex items-start justify-center bg-[color-mix(in_srgb,#0a120c_45%,transparent)] px-3 pt-[10vh] sm:px-6"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onOpenChange(false);

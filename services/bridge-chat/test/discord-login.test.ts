@@ -342,6 +342,7 @@ describe("DiscordPasswordLoginManager", () => {
     expect(retry?.body).toEqual({
       login: "someone@example.com",
       password: "hunter2",
+      captcha_key: null,
       undeclared: true,
       login_source: null,
       gift_code_sku_id: null,
@@ -403,6 +404,7 @@ describe("DiscordPasswordLoginManager", () => {
       captcha: "bad-token",
     });
     expect(rejected.state).toBe("captcha_required");
+    expect(rejected.code).toBe("captcha_rejected");
     expect(rejected.detail).toBe("Discord rejected that captcha; try again");
     expect(rejected.captcha).toEqual({
       sitekey: "site-key-2",
@@ -491,6 +493,245 @@ describe("DiscordPasswordLoginManager", () => {
     } finally {
       await app.close();
     }
+  });
+
+  it("reports an honest login error for a nested 50035 errors.login refusal", async () => {
+    const { fetchImpl, calls } = fakeFetch([
+      {
+        match: "/auth/login",
+        replies: [
+          {
+            status: 400,
+            json: {
+              captcha_key: ["captcha-required"],
+              captcha_service: "hcaptcha",
+              captcha_sitekey: "site-key",
+              captcha_session_id: "session-id",
+              captcha_rqtoken: "rq-token",
+            },
+          },
+          {
+            status: 400,
+            json: {
+              message: "Invalid Form Body",
+              code: 50035,
+              errors: {
+                login: {
+                  _errors: [
+                    {
+                      code: "BASE_TYPE_INVALID",
+                      message: "Value \"someone@example.com\" is not valid",
+                    },
+                  ],
+                },
+              },
+            },
+          },
+          { json: { token: "recovered-token" } },
+        ],
+      },
+    ]);
+    const warnings: Array<{ fields: Record<string, unknown>; message: string | undefined }> = [];
+    const logger: LoggerLike = {
+      ...silentLogger,
+      warn: (fields, message) => warnings.push({ fields, message }),
+    };
+    const manager = new DiscordPasswordLoginManager({ logger, fetchImpl });
+    const credentials = {
+      mode: "user",
+      username: "someone@example.com",
+      password: "hunter2",
+    };
+
+    const started = await manager.start(ACCOUNT_ID, credentials);
+    expect(started.state).toBe("captcha_required");
+
+    const rejected = await manager.verify(ACCOUNT_ID, credentials, {
+      captcha: "solved-secret-token",
+    });
+    // A 50035 form/account refusal must not masquerade as a rejected captcha.
+    expect(rejected.state).toBe("error");
+    expect(rejected.code).toBe("login_rejected");
+    expect(rejected.detail).toBe(
+      "Discord rejected the login details or requires verification — check email/password or verify in Discord",
+    );
+    expect(rejected.captcha).toBeUndefined();
+
+    const refusalLog = warnings.find(
+      (entry) => entry.fields.status === 400 && entry.fields.discordCode === 50035,
+    );
+    expect(refusalLog?.fields.discordMessage).toBe("Invalid Form Body");
+    expect(refusalLog?.fields.fieldErrors).toEqual([
+      { path: "login", code: "BASE_TYPE_INVALID" },
+    ]);
+    const logged = JSON.stringify(warnings);
+    expect(logged).not.toContain("hunter2");
+    expect(logged).not.toContain("someone@example.com");
+    expect(logged).not.toContain("solved-secret-token");
+    expect(logged).not.toContain("rq-token");
+
+    // The challenge stays open so a retry after fixing the issue works.
+    const recovered = await manager.verify(ACCOUNT_ID, credentials, {
+      captcha: "fresh-token",
+    });
+    expect(recovered.state).toBe("connected");
+    expect(recovered.credentials).toEqual({
+      mode: "user",
+      user_token: "recovered-token",
+    });
+    expect(calls).toHaveLength(3);
+    expect(calls[1]?.body).toMatchObject({ captcha_key: null });
+  });
+
+  it("maps nested errors.captcha_key refusals to a rejected captcha", async () => {
+    const { fetchImpl } = fakeFetch([
+      {
+        match: "/auth/login",
+        replies: [
+          {
+            status: 400,
+            json: {
+              captcha_key: ["captcha-required"],
+              captcha_service: "hcaptcha",
+              captcha_sitekey: "site-key-1",
+              captcha_session_id: "session-1",
+              captcha_rqtoken: "rq-token-1",
+            },
+          },
+          {
+            status: 400,
+            json: {
+              message: "Invalid Form Body",
+              code: 50035,
+              errors: {
+                captcha_key: {
+                  _errors: [
+                    { code: "CAPTCHA_INVALID", message: "token bad-token was stale" },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    ]);
+    const warnings: Array<{ fields: Record<string, unknown>; message: string | undefined }> = [];
+    const logger: LoggerLike = {
+      ...silentLogger,
+      warn: (fields, message) => warnings.push({ fields, message }),
+    };
+    const manager = new DiscordPasswordLoginManager({ logger, fetchImpl });
+    const credentials = {
+      mode: "user",
+      username: "someone@example.com",
+      password: "hunter2",
+    };
+
+    const started = await manager.start(ACCOUNT_ID, credentials);
+    expect(started.state).toBe("captcha_required");
+
+    const rejected = await manager.verify(ACCOUNT_ID, credentials, {
+      captcha: "bad-token",
+    });
+    expect(rejected.state).toBe("captcha_required");
+    expect(rejected.code).toBe("captcha_rejected");
+    expect(rejected.detail).toBe("Discord rejected that captcha; try again");
+    expect(rejected.captcha).toEqual({
+      sitekey: "site-key-1",
+      service: "hcaptcha",
+      session_id: "session-1",
+      rqtoken: "rq-token-1",
+    });
+
+    const captchaLog = warnings.find(
+      (entry) => entry.fields.state === "captcha_rejected",
+    );
+    expect(captchaLog?.fields.captchaErrors).toEqual(["CAPTCHA_INVALID"]);
+    const logged = JSON.stringify(warnings);
+    expect(logged).not.toContain("bad-token");
+    expect(logged).not.toContain("rq-token");
+  });
+
+  it("returns verification_required when Discord asks for an email/location check", async () => {
+    const { fetchImpl } = fakeFetch([
+      {
+        match: "/auth/login",
+        replies: [
+          {
+            status: 400,
+            json: {
+              captcha_key: ["captcha-required"],
+              captcha_sitekey: "site-key",
+            },
+          },
+          {
+            status: 400,
+            json: {
+              message: "New login location detected, please check your e-mail.",
+              code: 50035,
+              errors: {
+                email: {
+                  _errors: [{ code: "EMAIL_VERIFICATION_REQUIRED" }],
+                },
+              },
+            },
+          },
+        ],
+      },
+    ]);
+    const manager = new DiscordPasswordLoginManager({ logger: silentLogger, fetchImpl });
+    const credentials = {
+      mode: "user",
+      username: "someone@example.com",
+      password: "hunter2",
+    };
+
+    await manager.start(ACCOUNT_ID, credentials);
+    const rejected = await manager.verify(ACCOUNT_ID, credentials, {
+      captcha: "solved-token",
+    });
+    expect(rejected.state).toBe("error");
+    expect(rejected.code).toBe("verification_required");
+    expect(rejected.detail).toBe(
+      "Discord requires verification — check your email or verify in Discord",
+    );
+  });
+
+  it("maps a 50035 refusal during initial login to login_rejected", async () => {
+    const { fetchImpl } = fakeFetch([
+      {
+        match: "/auth/login",
+        reply: {
+          status: 400,
+          json: {
+            message: "Invalid Form Body",
+            code: 50035,
+            errors: {
+              login: { _errors: [{ code: "BASE_TYPE_INVALID" }] },
+            },
+          },
+        },
+      },
+    ]);
+    const warnings: Array<Record<string, unknown>> = [];
+    const logger: LoggerLike = {
+      ...silentLogger,
+      warn: (fields) => warnings.push(fields as Record<string, unknown>),
+    };
+    const manager = new DiscordPasswordLoginManager({ logger, fetchImpl });
+    const result = await manager.start(ACCOUNT_ID, {
+      mode: "user",
+      username: "someone@example.com",
+      password: "hunter2",
+    });
+    expect(result.state).toBe("error");
+    expect(result.code).toBe("login_rejected");
+    expect(result.detail).toContain("requires verification");
+    expect(warnings[0]?.["fieldErrors"]).toEqual([
+      { path: "login", code: "BASE_TYPE_INVALID" },
+    ]);
+    expect(JSON.stringify(warnings)).not.toContain("hunter2");
+    expect(JSON.stringify(warnings)).not.toContain("someone@example.com");
   });
 
   it("drops a pending captcha on clear so a cancelled sign-in cannot be replayed", async () => {

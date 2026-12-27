@@ -19,6 +19,14 @@ export class BadRequestError extends BridgeError {
   }
 }
 
+/** Semantic validation error on the directory / direct-chat routes. */
+export class InvalidRequestError extends BridgeError {
+  constructor(message = "invalid request") {
+    super("invalid_request", message, 400);
+    this.name = "InvalidRequestError";
+  }
+}
+
 export class UnauthorizedError extends BridgeError {
   constructor(message = "invalid or missing bridge token") {
     super("unauthorized", message, 401);
@@ -37,6 +45,29 @@ export class UnsupportedCapabilityError extends BridgeError {
   constructor(message = "source does not support this operation") {
     super("unsupported_capability", message, 409);
     this.name = "UnsupportedCapabilityError";
+  }
+}
+
+/** The source (for example a bot account) cannot perform this operation. */
+export class UnsupportedSourceError extends BridgeError {
+  constructor(message = "source does not support this operation") {
+    super("unsupported_source", message, 501);
+    this.name = "UnsupportedSourceError";
+  }
+}
+
+/** The operation is not supported for the requested lookup input. */
+export class UnsupportedError extends BridgeError {
+  constructor(message = "operation is not supported") {
+    super("unsupported", message, 501);
+    this.name = "UnsupportedError";
+  }
+}
+
+export class RateLimitedError extends BridgeError {
+  constructor(message = "upstream rate limit exceeded") {
+    super("rate_limited", message, 429);
+    this.name = "RateLimitedError";
   }
 }
 
@@ -60,11 +91,86 @@ export class InternalError extends BridgeError {
  * text.
  */
 export class UpstreamError extends BridgeUnavailableError {
+  /** HTTP status returned by the provider, or null for a network failure. */
+  readonly status: number | null;
+  /** Provider error code, when the provider returned one. */
+  readonly upstreamCode: string | null;
+
   constructor(provider: string, status: number | null, code?: string | null) {
     const suffix = code === undefined || code === null || code === "" ? "" : ` (${code})`;
     const where = status === null ? "network error" : `HTTP ${status}`;
     super(`${provider} API error: ${where}${suffix}`, 502);
     this.name = "UpstreamError";
+    this.status = status;
+    this.upstreamCode = code === undefined || code === null || code === "" ? null : code;
+  }
+}
+
+function isFloodWaitText(value: unknown): boolean {
+  return (
+    typeof value === "string" &&
+    /FLOOD(?:_[A-Z0-9_]+)?/.test(value)
+  );
+}
+
+function isFloodWaitShape(error: unknown): boolean {
+  if (typeof error === "string") return isFloodWaitText(error);
+  if (error === null || typeof error !== "object") return false;
+  const record = error as {
+    code?: unknown;
+    seconds?: unknown;
+    errorMessage?: unknown;
+    message?: unknown;
+    name?: unknown;
+    className?: unknown;
+    constructor?: { name?: unknown };
+  };
+  if (record.code === 420 || record.code === "420") return true;
+  const names = [record.name, record.className, record.constructor?.name];
+  if (
+    names.some(
+      (name) =>
+        typeof name === "string" &&
+        /Flood.*(?:Error|Wait)|SlowModeWait|MsgWait/.test(name),
+    )
+  ) {
+    return true;
+  }
+  if (isFloodWaitText(record.errorMessage) || isFloodWaitText(record.message)) {
+    return true;
+  }
+  const seconds = record.seconds;
+  if (typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0) {
+    return [record.errorMessage, record.message, ...names].some(
+      (value) =>
+        typeof value === "string" &&
+        /flood|rate.?limit|wait of \d+ seconds/i.test(value),
+    );
+  }
+  return false;
+}
+
+/**
+ * Translate provider rate-limit responses to the structured bridge error.
+ * Returns normally for non-rate-limit errors so callers can handle them.
+ */
+export function isRateLimitedError(error: unknown): boolean {
+  if (!(error instanceof BridgeError)) return isFloodWaitShape(error);
+  if (error instanceof RateLimitedError) return true;
+  if (error instanceof UpstreamError) {
+    return (
+      error.status === 429 ||
+      error.upstreamCode === "M_LIMIT_EXCEEDED" ||
+      error.upstreamCode === "ratelimited" ||
+      isFloodWaitText(error.upstreamCode)
+    );
+  }
+  return false;
+}
+
+export function rethrowIfRateLimited(error: unknown, provider: string): void {
+  if (isRateLimitedError(error)) {
+    throw new RateLimitedError(`${provider} rate limited the request`);
   }
 }
 

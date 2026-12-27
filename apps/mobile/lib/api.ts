@@ -17,6 +17,11 @@ import type {
   ChatMediaPage,
   ChatParticipant,
   ChatParticipantsResponse,
+  DriveBackupList,
+  DriveBackupStatus,
+  DriveConnectRequest,
+  DriveConnectResponse,
+  DriveSettingsPatch,
   EncryptedVault,
   ChatsResponse,
   EnableRuleRequest,
@@ -30,7 +35,9 @@ import type {
   MediaResponse,
   Message,
   MessagePatch,
+  NotificationLevel,
   OkResponse,
+  PatchChatResponse,
   PreferencePatch,
   RegisterRequest,
   ReorderRulesRequest,
@@ -57,6 +64,8 @@ import type {
 } from "@ppipac/contracts";
 
 import { translateCurrent } from "./i18n/locales";
+import { avatarQueryString } from "./avatars";
+import { bootstrapQuery, syncQuery } from "./sync-params";
 import { uploadFormFields } from "./upload-fields";
 import { getCachedServerUrl } from "./settings";
 import {
@@ -79,14 +88,28 @@ import {
 } from "./beta";
 import { normalizeCaptchaChallenge } from "./captcha";
 import {
+  normalizeDriveBackupList,
+  normalizeDriveBackupStatus,
+} from "./drive-backup";
+import {
+  normalizeDirectorySearchResponse,
+  normalizeDirectStartResponse,
+} from "./directory-normalize";
+import { chatNotificationPatch } from "./notification-level";
+import {
   normalizeInstagramFeedPage,
   normalizeInstagramReelsPage,
 } from "./experimental-instagram";
+import { normalizeInstagramStoriesPage } from "./instagram-stories";
 import {
   normalizeInstagramMediaResponse,
   type InlineInstagramMedia,
 } from "./instagram-reel-link";
 import { mergePreferences } from "./preferences";
+import {
+  normalizeTikTokOEmbedResponse,
+  tiktokOEmbedErrorCode,
+} from "./tiktok-feed";
 import type {
   AccountCreate,
   AccountLoginResult,
@@ -102,28 +125,54 @@ import type {
   BetaMessagePage,
   BridgeAccount,
   ChatSource,
+  DirectorySearchResult,
+  DirectStartRequest,
+  DirectStartResult,
   InstagramFeedPage,
+  InstagramMediaLikeResult,
   InstagramReelsPage,
+  InstagramStoriesPage,
   MessageContext,
   Poll,
   PollCreate,
   SearchChatRef,
   SearchOptions,
   SearchResponse,
+  SmsDeviceRegistration,
+  SmsStatus,
   SourcesResponse,
   SyncPayload,
+  TikTokOEmbedResponse,
   UploadAsset,
 } from "./types";
 
 const API = "/api/v1";
 
+/**
+ * Server-side `login/verify` can spend up to 75 s in the Snapchat headless
+ * Chromium verification; keep the client timeout comfortably above it so a
+ * structured bridge error/result reaches the UI instead of a local timeout.
+ */
+export const ACCOUNT_LOGIN_VERIFY_TIMEOUT_MS = 90_000;
+
 let client: ApiClient | null = null;
 let token: string | null = null;
 let baseUrl: string | null = null;
+/**
+ * Bumped whenever the authenticated session changes (token, logout, server).
+ * Async work such as bootstrap/sync captures it and discards results that
+ * belong to an earlier account instead of writing them into the new cache.
+ */
+let sessionGeneration = 0;
 let onUnauthorized: (() => void) | null = null;
 let onLocked: (() => void) | null = null;
 
+export function getSessionGeneration(): number {
+  return sessionGeneration;
+}
+
 export function setApiToken(next: string | null): void {
+  if (next !== token) sessionGeneration += 1;
   token = next;
 }
 
@@ -132,7 +181,9 @@ export function getApiToken(): string | null {
 }
 
 export function setApiBaseUrl(next: string): void {
-  baseUrl = next.replace(/\/+$/, "");
+  const normalized = next.replace(/\/+$/, "");
+  if (normalized !== baseUrl) sessionGeneration += 1;
+  baseUrl = normalized;
   client = new ApiClient({
     baseUrl,
     getToken: () => token,
@@ -263,6 +314,18 @@ function requireClient(): ApiClient {
   return client;
 }
 
+function driveStatusOrThrow(raw: unknown): DriveBackupStatus {
+  const status = normalizeDriveBackupStatus(raw);
+  if (!status) {
+    throw new ApiError(
+      500,
+      "invalid_response",
+      "Google Drive backup response was invalid",
+    );
+  }
+  return status;
+}
+
 /** Watch authenticated failures for session expiry and auto-lock. */
 async function guarded<T>(run: () => Promise<T>): Promise<T> {
   try {
@@ -352,12 +415,35 @@ function normalizeLoginResult(raw: unknown): AccountLoginResult {
     typeof record?.destination === "string" && record.destination.trim()
       ? record.destination.trim().slice(0, 120)
       : null;
+  const code =
+    typeof record?.code === "string" && record.code.trim()
+      ? record.code.trim().slice(0, 80)
+      : null;
+  const loginUrl =
+    typeof record?.login_url === "string" && record.login_url.trim()
+      ? record.login_url.trim().slice(0, 2048)
+      : null;
+  const userAgent =
+    typeof record?.user_agent === "string" && record.user_agent.trim()
+      ? record.user_agent.trim().slice(0, 512)
+      : null;
+  const cookieDomains = Array.isArray(record?.cookie_domains)
+    ? record.cookie_domains
+        .filter((entry): entry is string => typeof entry === "string")
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+        .slice(0, 32)
+    : null;
   return {
     state,
     detail,
+    code,
     captcha: normalizeCaptchaChallenge(record?.captcha),
     method,
     destination,
+    login_url: loginUrl,
+    user_agent: userAgent,
+    cookie_domains: cookieDomains && cookieDomains.length > 0 ? cookieDomains : null,
   };
 }
 
@@ -625,6 +711,59 @@ export const api = {
     guarded(() => requireClient().post<Chat>(`${API}/chats/direct`, { username })),
 
   /**
+   * Unified "New chat" directory search across every connected source.
+   * An empty/omitted query asks the server for recent direct chats only and
+   * makes no bridge calls. `signal` cancels a stale debounced request.
+   */
+  directorySearch: async (
+    q: string,
+    options: { source?: Source; limit?: number; signal?: AbortSignal } = {},
+  ): Promise<DirectorySearchResult> => {
+    const query: Record<string, string> = {};
+    const term = q.trim();
+    if (term) query.q = term;
+    if (options.source) query.source = options.source;
+    if (options.limit !== undefined) query.limit = String(options.limit);
+    const raw = await guarded(() =>
+      requireClient().get<unknown>(`${API}/directory/search`, {
+        ...(Object.keys(query).length > 0 ? { query } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      }),
+    );
+    const result = normalizeDirectorySearchResponse(raw);
+    if (!result) {
+      throw new ApiError(
+        500,
+        "invalid_response",
+        translateCurrent("err.requestFailed"),
+      );
+    }
+    return result;
+  },
+
+  /**
+   * Open or create a direct chat on one connected source. The server owns
+   * account precedence and identifier conflict rules; payload builders live
+   * in `lib/new-chat.ts`.
+   */
+  startDirectChat: async (
+    body: DirectStartRequest,
+  ): Promise<DirectStartResult> => {
+    const raw = await guarded(() =>
+      requireClient().post<unknown>(`${API}/chats/direct/start`, body),
+    );
+    const result = normalizeDirectStartResponse(raw);
+    if (!result) {
+      throw new ApiError(
+        500,
+        "invalid_response",
+        translateCurrent("err.requestFailed"),
+      );
+    }
+    return result;
+  },
+
+  /**
    * Open or reuse the 1:1 direct chat with the sender of a group message.
    * Only sources advertising `private_reply` (WhatsApp) support this; the
    * server rejects deleted/outgoing/non-group messages and unresolvable
@@ -652,17 +791,30 @@ export const api = {
       title?: string;
       archived?: boolean;
       muted?: boolean;
+      notification_level?: NotificationLevel;
       pinned?: boolean;
       labels?: string[];
       draft?: string | null;
     },
-  ): Promise<Chat> =>
-    guarded(() =>
-      requireClient().patch<Chat>(
+  ): Promise<PatchChatResponse> => {
+    // Old servers ignore `notification_level`; send the matching legacy
+    // `muted` boolean so mute/unmute still works there. New servers give the
+    // explicit level precedence (mentions is not clobbered by `muted: false`).
+    const body = patch.notification_level
+      ? {
+          ...patch,
+          muted:
+            patch.muted ??
+            chatNotificationPatch(patch.notification_level).muted,
+        }
+      : patch;
+    return guarded(() =>
+      requireClient().patch<PatchChatResponse>(
         `${API}/chats/${encodeURIComponent(chatId)}`,
-        patch,
+        body,
       ),
-    ),
+    );
+  },
 
   /* ------------------------------------------------------ scheduled/reminders */
 
@@ -769,6 +921,7 @@ export const api = {
   ): Promise<BetaMessagePage> => {
     const query: Record<string, string | number> = {
       limit: options.limit ?? 50,
+      compact: 1,
     };
     if (options.before) query.before = options.before;
     if (options.thread_id) query.thread_id = options.thread_id;
@@ -866,7 +1019,7 @@ export const api = {
         { query: { before, after } },
       ),
     );
-    const normalize = (message: Message): BetaMessage | null =>
+    const normalize = (message: BetaMessage): BetaMessage | null =>
       normalizeMessage(message);
     return {
       ...response,
@@ -946,7 +1099,11 @@ export const api = {
    * it answers with the chats it cleared so the inbox can update in place.
    */
   markAllRead: (source?: Source): Promise<ChatsResponse> => {
-    const body: MarkAllReadRequest = source ? { source } : {};
+    // The public contract lists bridge sources only; `sms` is a chat source
+    // the server knows, and an unknown one is rejected server-side anyway.
+    const body: MarkAllReadRequest = source
+      ? { source: source as MarkAllReadRequest["source"] }
+      : {};
     return guarded(() =>
       requireClient().post<ChatsResponse>(`${API}/chats/read`, body),
     );
@@ -969,12 +1126,27 @@ export const api = {
 
   mediaUri(
     mediaId: string,
-    options: { thumbnail?: boolean; reveal?: boolean; open?: boolean } = {},
+    options: {
+      thumbnail?: boolean;
+      reveal?: boolean;
+      open?: boolean;
+      /** Request a server thumbnail width variant (`?w=` only on thumbnails). */
+      width?: number;
+    } = {},
   ): string {
     const suffix = options.thumbnail ? "/thumbnail" : "";
     // `open=1` is the deliberate tap that spends a view-once message's one
     // view; `reveal=1` reads the archived copy instead of spending it.
-    const query = [options.reveal ? "reveal=1" : "", options.open ? "open=1" : ""]
+    const query = [
+      options.thumbnail &&
+      typeof options.width === "number" &&
+      Number.isFinite(options.width) &&
+      options.width > 0
+        ? `w=${Math.round(options.width)}`
+        : "",
+      options.reveal ? "reveal=1" : "",
+      options.open ? "open=1" : "",
+    ]
       .filter(Boolean)
       .join("&");
     return `${getApiBaseUrl()}${API}/media/${encodeURIComponent(mediaId)}${suffix}${
@@ -986,14 +1158,29 @@ export const api = {
     return token ? { Authorization: `Bearer ${token}` } : {};
   },
 
-  /** Authenticated URL for a chat's cached profile photo. */
-  chatAvatarUri(chatId: string): string {
-    return `${getApiBaseUrl()}${API}/chats/${encodeURIComponent(chatId)}/avatar`;
+  /**
+   * Authenticated URL for a chat's cached profile photo. An optional group
+   * membership version (`?v=`) busts expo-image's disk cache; the server
+   * ignores it except as a client cache key. An optional display `size` (dp)
+   * requests a resized server variant with `?s=64|128|256`.
+   */
+  chatAvatarUri(
+    chatId: string,
+    version?: string | null,
+    size?: number | null,
+  ): string {
+    const base = `${getApiBaseUrl()}${API}/chats/${encodeURIComponent(chatId)}/avatar`;
+    return `${base}${avatarQueryString({ version, size })}`;
   },
 
   /** Authenticated URL for a group participant's cached profile photo. */
-  senderAvatarUri(chatId: string, senderId: string): string {
-    return `${getApiBaseUrl()}${API}/chats/${encodeURIComponent(chatId)}/senders/${encodeURIComponent(senderId)}/avatar`;
+  senderAvatarUri(
+    chatId: string,
+    senderId: string,
+    size?: number | null,
+  ): string {
+    const base = `${getApiBaseUrl()}${API}/chats/${encodeURIComponent(chatId)}/senders/${encodeURIComponent(senderId)}/avatar`;
+    return `${base}${avatarQueryString({ size })}`;
   },
 
   /** Register this phone's FCM token with the signed-in account. */
@@ -1107,6 +1294,9 @@ export const api = {
       kind?: MediaKind;
       viewOnce?: boolean;
       voiceNote?: boolean;
+      width?: number;
+      height?: number;
+      durationMs?: number;
       onProgress?: (percent: number) => void;
     } = {},
   ): Promise<MediaRef> {
@@ -1271,6 +1461,7 @@ export const api = {
     return normalizeLoginResult(raw);
   },
 
+  /** Exact body for `POST /accounts/{id}/login/verify`; server budget is 75 s. */
   verifyAccountLogin: async (
     id: string,
     body: AccountLoginVerifyRequest,
@@ -1279,7 +1470,7 @@ export const api = {
       requireClient().post<unknown>(
         `${API}/accounts/${encodeURIComponent(id)}/login/verify`,
         body,
-        { timeoutMs: 60_000 },
+        { timeoutMs: ACCOUNT_LOGIN_VERIFY_TIMEOUT_MS },
       ),
     );
     return normalizeLoginResult(raw);
@@ -1395,6 +1586,36 @@ export const api = {
       requireClient().post<Message>(
         `${API}/messages/${encodeURIComponent(messageId)}/star`,
         { starred },
+      ),
+    );
+    return normalizeMessage(messageEnvelope(raw)) ?? (raw as BetaMessage);
+  },
+
+  /**
+   * Pin a message to the top of its chat (WhatsApp only). The server enforces
+   * the three-pin limit per chat and the allowed durations; `pinned: false`
+   * unpins through the same route.
+   */
+  pinMessage: async (
+    messageId: string,
+    options: { pinned?: boolean; durationSeconds?: number } = {},
+  ): Promise<BetaMessage> => {
+    const pinned = options.pinned ?? true;
+    const durationSeconds = options.durationSeconds ?? 604_800;
+    const raw = await guarded(() =>
+      requireClient().post<Message>(
+        `${API}/messages/${encodeURIComponent(messageId)}/pin`,
+        pinned ? { pinned: true, duration_seconds: durationSeconds } : { pinned: false },
+      ),
+    );
+    return normalizeMessage(messageEnvelope(raw)) ?? (raw as BetaMessage);
+  },
+
+  /** Unpin a message through the DELETE alias of the pin route. */
+  unpinMessage: async (messageId: string): Promise<BetaMessage> => {
+    const raw = await guarded(() =>
+      requireClient().delete<Message>(
+        `${API}/messages/${encodeURIComponent(messageId)}/pin`,
       ),
     );
     return normalizeMessage(messageEnvelope(raw)) ?? (raw as BetaMessage);
@@ -1534,6 +1755,48 @@ export const api = {
       requireClient().post<WhatsAppStatus>(`${API}/whatsapp/logout`),
     ),
 
+  /* ------------------------------------------------------------------- SMS */
+
+  /**
+   * Register this Android phone as the account's SMS gateway. The server
+   * rotates/revokes an older device token, so the answer is written to the
+   * native module immediately (it never lives in JS storage).
+   */
+  registerSmsDevice: (body: {
+    device_id: string;
+    label?: string;
+  }): Promise<SmsDeviceRegistration> =>
+    guarded(() =>
+      requireClient().post<SmsDeviceRegistration>(`${API}/sms/devices`, body),
+    ),
+
+  /** Whether the account has an SMS gateway, and when it was last seen. */
+  getSmsStatus: (): Promise<SmsStatus> =>
+    guarded(() => requireClient().get<SmsStatus>(`${API}/sms/status`)),
+
+  revokeSmsDevice: (deviceId: string): Promise<OkResponse> =>
+    guarded(() =>
+      requireClient().post<OkResponse>(`${API}/sms/devices/revoke`, {
+        device_id: deviceId,
+      }),
+    ),
+
+  /** Open (or reuse) the SMS conversation with an E.164 phone number. */
+  createSmsChat: async (phone: string): Promise<BetaChat> => {
+    const raw = await guarded(() =>
+      requireClient().post<Chat | { chat?: Chat }>(`${API}/sms/chats`, {
+        phone,
+      }),
+    );
+    const chat = normalizeChat(
+      (raw as { chat?: Chat }).chat ?? (raw as Chat),
+    );
+    if (!chat) {
+      throw new ApiError(500, "invalid_response", "SMS chat response was invalid");
+    }
+    return chat;
+  },
+
   /* ------------------------------------------------- experimental Instagram */
 
   /**
@@ -1575,6 +1838,24 @@ export const api = {
   },
 
   /**
+   * Read-only Instagram Stories tray. The server returns normalized tray
+   * entries whose media URLs point at Instagram's CDN. Items with an empty
+   * `items` array (fallback unavailable) are hidden by the normalizer.
+   */
+  instagramStories: async (
+    accountId: string,
+    signal?: AbortSignal,
+  ): Promise<InstagramStoriesPage> => {
+    const page = await guardedInstagram(() =>
+      requireClient().get<unknown>(
+        `${API}/accounts/${encodeURIComponent(accountId)}/instagram/stories`,
+        signal ? { signal } : undefined,
+      ),
+    );
+    return normalizeInstagramStoriesPage(page);
+  },
+
+  /**
    * Resolve one shared Instagram reel/post URL to a playable media item. The
    * CDN URLs expire, so this is called on tap, never while rendering.
    */
@@ -1610,15 +1891,192 @@ export const api = {
     return media;
   },
 
+  /**
+   * Like or unlike one Instagram feed/reel post. The bridge accepts the
+   * media pk, full `pk_authorid` id or a URL shortcode as `media_id`.
+   */
+  instagramMediaLike: async (
+    accountId: string,
+    mediaId: string,
+    liked = true,
+  ): Promise<InstagramMediaLikeResult> => {
+    if (!accountId) {
+      throw new ApiError(
+        409,
+        "instagram_account_missing",
+        translateCurrent("reels.unavailable"),
+      );
+    }
+    const raw = await guardedInstagram(() =>
+      requireClient().post<unknown>(
+        `${API}/accounts/${encodeURIComponent(accountId)}/instagram/media/like`,
+        { media_id: mediaId, liked },
+      ),
+    );
+    const record =
+      raw && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : null;
+    const resolvedId =
+      record && typeof record.media_id === "string" && record.media_id.trim()
+        ? record.media_id.trim()
+        : mediaId;
+    const resolvedLiked =
+      record && typeof record.liked === "boolean" ? record.liked : liked;
+    return {
+      status: "ok",
+      mediaId: resolvedId,
+      liked: resolvedLiked,
+    };
+  },
+
+  /* -------------------------------------------------------------- TikTok feed */
+
+  /**
+   * Resolve one curated public TikTok video URL through the server-side oEmbed
+   * proxy. The server validates the host/path allowlist, caches results for
+   * 15 minutes and maps upstream failures to 400/404/429/502. Errors are
+   * normalized to stable contract codes; auth/session handling stays in
+   * `guarded`.
+   */
+  tiktokOembed: async (
+    url: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<TikTokOEmbedResponse> => {
+    const clean = typeof url === "string" ? url.trim() : "";
+    if (!clean) {
+      throw new ApiError(
+        400,
+        "invalid_request",
+        translateCurrent("experimental.actions.errorFailed"),
+      );
+    }
+    let raw: unknown;
+    try {
+      raw = await guarded(() =>
+        requireClient().get<unknown>(`${API}/tiktok/oembed`, {
+          query: { url: clean },
+          retries: 0,
+          ...(options.signal ? { signal: options.signal } : {}),
+        }),
+      );
+    } catch (cause) {
+      if (isApiError(cause)) {
+        const code = tiktokOEmbedErrorCode(cause.status, cause.code);
+        if (code !== cause.code) {
+          throw new ApiError(cause.status, code, cause.message, cause.body);
+        }
+      }
+      throw cause;
+    }
+    const response = normalizeTikTokOEmbedResponse(raw);
+    if (!response) {
+      throw new ApiError(
+        500,
+        "invalid_response",
+        translateCurrent("experimental.actions.errorFailed"),
+      );
+    }
+    return response;
+  },
+
+  /* ------------------------------------------ Google Drive encrypted backup */
+
+  driveBackupStatus: (signal?: AbortSignal): Promise<DriveBackupStatus> =>
+    guarded(async () => {
+      const raw = await requireClient().get<unknown>(
+        `${API}/backup/drive/status`,
+        signal ? { signal } : {},
+      );
+      return driveStatusOrThrow(raw);
+    }),
+
+  driveBackupConnect: async (
+    returnTo?: string,
+  ): Promise<DriveConnectResponse> => {
+    const body: DriveConnectRequest = returnTo
+      ? { return_to: returnTo }
+      : {};
+    const raw = await guarded(() =>
+      requireClient().post<DriveConnectResponse>(
+        `${API}/backup/drive/connect`,
+        body,
+      ),
+    );
+    if (
+      !raw ||
+      typeof raw !== "object" ||
+      typeof raw.auth_url !== "string" ||
+      !raw.auth_url.trim()
+    ) {
+      throw new ApiError(
+        500,
+        "invalid_response",
+        "Google Drive connection response was invalid",
+      );
+    }
+    return raw;
+  },
+
+  driveBackupDisconnect: (): Promise<DriveBackupStatus> =>
+    guarded(async () => {
+      const raw = await requireClient().post<unknown>(
+        `${API}/backup/drive/disconnect`,
+      );
+      return driveStatusOrThrow(raw);
+    }),
+
+  driveBackupRun: (): Promise<DriveBackupStatus> =>
+    guarded(async () => {
+      const raw = await requireClient().post<unknown>(
+        `${API}/backup/drive/run`,
+      );
+      return driveStatusOrThrow(raw);
+    }),
+
+  driveBackupList: (
+    signal?: AbortSignal,
+  ): Promise<DriveBackupList> =>
+    guarded(async () => {
+      const raw = await requireClient().get<unknown>(
+        `${API}/backup/drive/backups`,
+        signal ? { signal } : {},
+      );
+      const list = normalizeDriveBackupList(raw);
+      if (!list) {
+        throw new ApiError(
+          500,
+          "invalid_response",
+          "Google Drive backup list response was invalid",
+        );
+      }
+      return list;
+    }),
+
+  driveBackupUpdateSettings: (
+    patch: DriveSettingsPatch,
+  ): Promise<DriveBackupStatus> =>
+    guarded(async () => {
+      const raw = await requireClient().patch<unknown>(
+        `${API}/backup/drive/settings`,
+        patch,
+      );
+      return driveStatusOrThrow(raw);
+    }),
+
   /* ----------------------------------------------------------- bootstrap/sync */
 
   bootstrap: (): Promise<BootstrapPayload> =>
-    guarded(() => requireClient().get<BootstrapPayload>(`${API}/bootstrap`)),
+    guarded(() =>
+      requireClient().get<BootstrapPayload>(`${API}/bootstrap`, {
+        query: bootstrapQuery(),
+      }),
+    ),
 
   sync: (since: string): Promise<SyncPayload> =>
     guarded(() =>
       requireClient().get<SyncPayload>(`${API}/sync`, {
-        query: { since },
+        query: syncQuery(since),
       }),
     ),
 };

@@ -43,10 +43,20 @@ function fakeSession(): WhatsAppSession {
     delete: async () => {},
     read: async () => {},
     typing: async () => {},
+    mute: async () => ({ applied: true, platform_mode: "all" }),
     react: async () => {},
+    pin: async () => {},
     vote: async () => {},
     closePoll: async () => {},
     profilePicture: async () => null,
+    searchDirectory: async () => [],
+    resolveDirectChat: async (request) => ({
+      chat: {
+        remote_id: request.remote_id ?? "420777000000@s.whatsapp.net",
+        title: "Fake contact",
+      },
+      created: false,
+    }),
     backfillMedia: async () => ({
       processed: 0,
       attached: 0,

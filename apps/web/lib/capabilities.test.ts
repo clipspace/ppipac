@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import type { BridgeAccount, SourceDefinition } from "@/lib/beta";
 import {
+  CAPABILITY_KEYS,
   FALLBACK_CAPABILITIES,
   LOCAL_CAPABILITIES,
   LOCAL_DIRECT_CAPABILITIES,
+  canCreatePollInChat,
   capabilityLimitations,
   capabilityNotice,
+  pollCreationReadOnly,
   pollKindCopy,
   resolveCapabilities,
   resolveChatCapabilities,
@@ -52,6 +55,52 @@ describe("source capability fallback", () => {
     expect(FALLBACK_CAPABILITIES.facebook.edits).toBe(false);
     expect(supports(FALLBACK_CAPABILITIES.instagram, "edits")).toBe(false);
     expect(supports(FALLBACK_CAPABILITIES.whatsapp, "edits")).toBe(true);
+  });
+
+  it("offers pin only on WhatsApp", () => {
+    expect(supports(FALLBACK_CAPABILITIES.whatsapp, "pin")).toBe(true);
+    for (const source of [
+      "telegram",
+      "discord",
+      "slack",
+      "matrix",
+      "instagram",
+      "facebook",
+      "snapchat",
+      "sms",
+    ] as const) {
+      expect(supports(FALLBACK_CAPABILITIES[source], "pin"), source).toBe(false);
+    }
+  });
+
+  it("keeps SMS text-only with no polls or other optional actions", () => {
+    const sms = FALLBACK_CAPABILITIES.sms;
+    expect(sms.text).toBe(true);
+    for (const key of CAPABILITY_KEYS) {
+      if (key === "text") continue;
+      expect(supports(sms, key)).toBe(false);
+    }
+    expect(supportsPolls(sms)).toBe(false);
+    expect(resolveChatCapabilities("sms")).toEqual(sms);
+    expect(capabilityNotice(sms, "sms")).toContain("text only");
+    expect(capabilityNotice(sms, "sms")).not.toContain("Threads");
+  });
+
+  it("gives Snapchat text, media and replies only", () => {
+    const snapchat = FALLBACK_CAPABILITIES.snapchat;
+    expect(snapchat.text).toBe(true);
+    expect(snapchat.media).toBe(true);
+    expect(snapchat.replies).toBe(true);
+    for (const key of CAPABILITY_KEYS) {
+      if (key === "text" || key === "media" || key === "replies") continue;
+      expect(supports(snapchat, key), key).toBe(false);
+    }
+    expect(snapchat.native_poll_create).toBe(false);
+    expect(supportsPolls(snapchat)).toBe(false);
+    expect(resolveChatCapabilities("snapchat")).toEqual(snapchat);
+    expect(capabilityNotice(snapchat, "snapchat")).toContain("text, media and replies");
+    expect(capabilityNotice(snapchat, "snapchat")).not.toContain("Threads");
+    expect(supportsNativePollVoting("snapchat")).toBe(false);
   });
 });
 
@@ -176,7 +225,36 @@ describe("poll voting capability", () => {
     expect(supportsNativePollVoting("matrix")).toBe(false);
     expect(supportsNativePollVoting("instagram")).toBe(false);
     expect(supportsNativePollVoting("facebook")).toBe(false);
+    expect(supportsNativePollVoting("sms")).toBe(false);
     expect(supportsNativePollVoting("local")).toBe(false);
     expect(supportsNativePollVoting(null)).toBe(false);
+    const ig = { ...FALLBACK_CAPABILITIES.instagram, native_polls: true };
+    expect(supportsNativePollVoting("instagram", ig, true)).toBe(true);
+    expect(supportsNativePollVoting("instagram", ig, false)).toBe(false);
+  });
+});
+
+describe("poll creation capability", () => {
+  it("honours native_poll_create and the chat.native_polls flag", () => {
+    const whatsapp = FALLBACK_CAPABILITIES.whatsapp;
+    expect(canCreatePollInChat(whatsapp, true, "whatsapp")).toBe(true);
+    expect(
+      canCreatePollInChat(
+        { ...whatsapp, native_poll_create: false, local_polls: false },
+        true,
+        "whatsapp",
+      ),
+    ).toBe(false);
+    const ig = {
+      ...FALLBACK_CAPABILITIES.instagram,
+      native_polls: true,
+      native_poll_create: false,
+      local_polls: false,
+    };
+    expect(canCreatePollInChat(ig, true, "instagram")).toBe(false);
+    expect(pollCreationReadOnly(ig)).toBe(true);
+    expect(
+      canCreatePollInChat({ ...whatsapp, local_polls: true }, false, "whatsapp"),
+    ).toBe(true);
   });
 });

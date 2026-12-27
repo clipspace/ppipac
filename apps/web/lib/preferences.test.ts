@@ -96,6 +96,28 @@ describe("mergePreferences", () => {
     expect(merged["notifications.mode"]).toBe("all");
   });
 
+  it("keeps any custom emoji palette JSON text and its empty default", () => {
+    const palette = JSON.stringify({
+      enabled: true,
+      quick: ["👍"],
+      emojis: ["🔥"],
+    });
+    const merged = mergePreferences({
+      "messaging.custom_emoji_palette": palette,
+    });
+    expect(merged["messaging.custom_emoji_palette"]).toBe(palette);
+
+    const cleared = mergePreferences({
+      "messaging.custom_emoji_palette": "",
+    });
+    expect(cleared["messaging.custom_emoji_palette"]).toBe("");
+
+    const wrongType = mergePreferences({
+      "messaging.custom_emoji_palette": { enabled: true },
+    });
+    expect(wrongType["messaging.custom_emoji_palette"]).toBe("");
+  });
+
   it("does not mutate the shared defaults object", () => {
     const merged = mergePreferences({ "privacy.incognito": true });
     expect(merged).not.toBe(PREFERENCE_DEFAULTS);
@@ -221,5 +243,56 @@ describe("notification mode", () => {
         null,
       ),
     ).toBe(false);
+  });
+
+  it("uses shared mention-self rules with chat context for global mentions mode", () => {
+    const mentions = preferences({ "notifications.mode": "mentions" });
+    expect(
+      shouldShowInAppNotification(mentions, "hello", {
+        username: "ann",
+        chat: { kind: "direct" },
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowInAppNotification(mentions, "hello", {
+        username: "ann",
+        chat: { kind: "group" },
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowInAppNotification(mentions, "hey @all", {
+        username: "ann",
+        chat: { kind: "group" },
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowInAppNotification(mentions, { direction: "incoming", text: "hi" }, {
+        username: null,
+        identity: { ids: ["420777123456@s.whatsapp.net"] },
+        chat: { kind: "group" },
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowInAppNotification(
+        mentions,
+        {
+          direction: "incoming",
+          text: "hi",
+          mentions: [{ token: "420777123456", name: "Ann" }],
+        },
+        {
+          username: null,
+          identity: { ids: ["420777123456@s.whatsapp.net"] },
+          chat: { kind: "group" },
+        },
+      ),
+    ).toBe(true);
+    expect(
+      shouldShowInAppNotification(mentions, "ask @ann", {
+        username: "ann",
+        identity: { names: ["Account display name"] },
+        chat: { kind: "group" },
+      }),
+    ).toBe(true);
   });
 });

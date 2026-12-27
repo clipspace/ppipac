@@ -15,7 +15,13 @@ import {
   pollVoteCount,
 } from "./beta";
 import { translateCurrent } from "./i18n/locales";
-import type { Capabilities, ChatSource, Poll, PollTotal } from "./types";
+import type {
+  Capabilities,
+  ChatSource,
+  Poll,
+  PollTotal,
+  PollVoter,
+} from "./types";
 
 /**
  * What the ballot looks like this render:
@@ -33,8 +39,11 @@ export function pollVoteAffordance(
   voterId: string,
   source: ChatSource | null | undefined,
   now = Date.now(),
+  accountBacked = false,
 ): PollVoteAffordance {
-  if (!canVoteInPoll(poll, capabilities, source, now)) return "read_only";
+  if (!canVoteInPoll(poll, capabilities, source, now, accountBacked)) {
+    return "read_only";
+  }
   return hasVotedInPoll(poll, voterId) ? "settled" : "vote";
 }
 
@@ -105,6 +114,58 @@ export function pollFooter(
     : translateCurrent("poll.noVotesSeen");
   const expiry = poll.closed || poll.expires_at ? pollExpiryLabel(poll, now) : "";
   return expiry ? `${votes} · ${expiry}` : votes;
+}
+
+/** One voter's display label, falling back when the bridge never named them. */
+export function pollVoterLabel(
+  voter: PollVoter,
+  unknownLabel: string,
+): string {
+  const name = voter.name?.trim();
+  return name ? name : unknownLabel;
+}
+
+export interface PollVoterSummary {
+  /** Display labels, capped at `limit`; unnamed voters share one `×N` label. */
+  labels: string[];
+  /** Voters left off the inline summary. */
+  extra: number;
+}
+
+/**
+ * The inline list under an option: distinct named voters first, then one
+ * aggregated fallback for the unnamed ones (`Unknown voter ×3`), at most
+ * `limit` labels. Collapsing the fallback keeps a row from reading
+ * "Unknown voter, Unknown voter, Unknown voter".
+ */
+export function pollVoterSummary(
+  voters: readonly PollVoter[],
+  unknownLabel: string,
+  limit = 4,
+): PollVoterSummary {
+  const room = Math.max(0, limit);
+  const labels: string[] = [];
+  const named = new Set<string>();
+  let unnamed = 0;
+  let covered = 0;
+  for (const voter of voters) {
+    const name = voter.name?.trim();
+    if (!name) {
+      unnamed += 1;
+      continue;
+    }
+    if (named.has(name)) continue;
+    named.add(name);
+    if (labels.length < room) {
+      labels.push(name);
+      covered += 1;
+    }
+  }
+  if (unnamed > 0 && labels.length < room) {
+    labels.push(unnamed === 1 ? unknownLabel : `${unknownLabel} ×${unnamed}`);
+    covered += unnamed;
+  }
+  return { labels, extra: Math.max(0, voters.length - covered) };
 }
 
 /**

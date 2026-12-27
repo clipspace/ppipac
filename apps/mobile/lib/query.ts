@@ -16,6 +16,8 @@ import {
 } from "@tanstack/react-query";
 import { isApiError } from "@ppipac/client-core";
 
+import { trimPersistedRawMetadata } from "./cache-sanitize";
+import { CachePersistScheduler } from "./cache-persist";
 import { kvStore } from "./settings";
 
 const CACHE_KEY = "ppipac.queryCache.v1";
@@ -27,10 +29,10 @@ const PERSISTED_KEYS = new Set([
   "chats",
   "chat",
   "messages",
-  "bootstrap",
   "whatsapp",
   "accounts",
   "sources",
+  "preferences",
 ]);
 
 export const queryKeys = {
@@ -45,7 +47,20 @@ export const queryKeys = {
   scheduled: ["scheduled"] as const,
   reminders: ["reminders"] as const,
   preferences: ["preferences"] as const,
+  /** Prefix for every Media tab page/filter of one chat. */
+  chatMedia: (chatId: string) => ["chat-media", chatId] as const,
 };
+
+/**
+ * Mark the Media tab stale after a send or a new/deleted message. Active tabs
+ * refetch immediately; closed tabs refetch on their next mount instead of
+ * serving the old 60-second snapshot.
+ */
+export function invalidateChatMedia(chatId?: string): void {
+  void queryClient.invalidateQueries({
+    queryKey: chatId ? queryKeys.chatMedia(chatId) : ["chat-media"],
+  });
+}
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -94,7 +109,19 @@ export async function hydrateQueryCache(): Promise<void> {
       await kvStore.removeItem(CACHE_KEY);
       return;
     }
-    hydrate(queryClient, parsed.state);
+    const state: DehydratedState = {
+      ...parsed.state,
+      queries: (parsed.state.queries ?? [])
+        .filter((query) => shouldKeepQuery(query.queryKey))
+        .map((query) => ({
+          ...query,
+          state: {
+            ...query.state,
+            data: trimPersistedRawMetadata(query.state.data),
+          },
+        })),
+    };
+    hydrate(queryClient, state);
   } catch {
     // A corrupt cache is disposable; the network is the source of truth.
     try {
@@ -127,14 +154,21 @@ export async function persistQueryCache(): Promise<void> {
   }
 }
 
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
+/** Trailing write with a 5s max wait so bursts never starve persistence. */
+const cacheSave = new CachePersistScheduler(() => {
+  void persistQueryCache();
+}, { delayMs: 1_000, maxWaitMs: 5_000 });
 
 export function scheduleQueryCacheSave(delayMs = 1_000): void {
-  if (saveTimer) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    saveTimer = null;
-    void persistQueryCache();
-  }, delayMs);
+  cacheSave.schedule(delayMs);
+}
+
+/**
+ * Persist pending cache changes immediately (app background/inactive).
+ * A no-op when nothing changed since the last write.
+ */
+export function flushQueryCacheSave(): void {
+  cacheSave.flush();
 }
 
 /** Remove plaintext message bodies and media refs (used when the vault locks). */
@@ -145,15 +179,28 @@ export function purgeMessageCache(): void {
 
 export function clearQueryCache(): void {
   queryClient.clear();
-  if (saveTimer) {
-    clearTimeout(saveTimer);
-    saveTimer = null;
-  }
+  cacheSave.cancel();
   void kvStore.removeItem(CACHE_KEY);
 }
 
 export function subscribeToQueryChanges(): () => void {
-  return queryClient.getQueryCache().subscribe(() => scheduleQueryCacheSave());
+  return queryClient.getQueryCache().subscribe((event) => {
+    // Observer churn (mounts, focus, invalidation) is not persisted data.
+    if (event.type !== "updated" && event.type !== "removed") return;
+    if (!shouldKeepQuery(event.query.queryKey)) return;
+    if (event.type === "updated") {
+      const action = event.action.type;
+      if (
+        action !== "setState" &&
+        action !== "success" &&
+        action !== "error" &&
+        action !== "failed"
+      ) {
+        return;
+      }
+    }
+    scheduleQueryCacheSave();
+  });
 }
 
 const subscribeToCache = (onChange: () => void) =>

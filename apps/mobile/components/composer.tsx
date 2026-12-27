@@ -1,12 +1,15 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   TextInput,
   View,
+  type TextInputInstance,
 } from "react-native";
+import { FlashList } from "@shopify/flash-list";
 import { Image } from "expo-image";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
@@ -28,30 +31,44 @@ import {
 } from "expo-audio";
 import type { ChatParticipant, MediaKind, MediaRef } from "@ppipac/contracts";
 
-import { canCreatePoll, supports } from "@/lib/beta";
-import type { Capabilities, UploadAsset } from "@/lib/types";
+import {
+  canCreatePoll,
+  pollCreationReadOnly,
+  supports,
+} from "@/lib/beta";
+import type { Capabilities, ChatSource, UploadAsset } from "@/lib/types";
 import {
   imageSource,
   kindForMime,
   pickAudio,
-  pickCameraImage,
   pickDocument,
+  requiresJpegImageUpload,
   uploadAsset,
 } from "@/lib/media";
+import { openCameraCapture } from "@/lib/camera-route";
 import { openGalleryPicker } from "@/lib/media-picker-route";
 import { composerAction } from "@/lib/composer-action";
 import { replyReducer } from "@/lib/composer-reply";
 import {
+  buildMentionIndex,
   composerOwner,
+  draftClientIds,
   draftSeed,
   insertMentionText,
+  isStaleDraftEcho,
+  mentionAllMatches,
+  mentionRows,
+  queryMentionParticipants,
   sendText,
+  STALE_DRAFT_ECHO_MS,
+  type MentionIndexEntry,
+  type SentEchoGuard,
 } from "@/lib/composer-draft";
+import type { OptimisticMediaHint } from "@/lib/optimistic-message";
+import { createClientId } from "@/lib/message-cache";
 import {
   cachedDeviceContacts,
   loadDeviceContacts,
-  phoneDigits,
-  savedNameForPhone,
   type DeviceContact,
 } from "@/lib/device-contacts";
 import {
@@ -71,7 +88,7 @@ import {
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
-import { offlineCopy, isOfflineNotice } from "@/lib/offline";
+import { offlineCopy, isNetworkFailure, isOfflineNotice } from "@/lib/offline";
 import { initialUploadQueue, stagedGlyph } from "@/lib/share-intent";
 import {
   isPreviewable,
@@ -115,25 +132,49 @@ const composerPlaceholder = modeChrome.composerPlaceholder ?? colors.muted;
 const sendColor = modeChrome.sendColor ?? chromeTokens.sendColor;
 const sendInk = modeChrome.sendInk ?? chromeTokens.sendInk;
 
+/** Local media handed to the chat screen when a staging stayed offline. */
+export interface ComposerLocalMedia {
+  asset: UploadAsset;
+  kind: MediaKind;
+  voiceNote?: boolean;
+  viewOnce?: boolean;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+}
+
 interface ComposerProps {
   replyTo: BetaMessage | null;
   editing: BetaMessage | null;
   chatTitle: string;
   capabilities: Capabilities;
+  /** Chat source, used to scope image conversion to JPEG-requiring targets. */
+  chatSource?: ChatSource;
   /** Group members; empty for direct chats and sources without mentions. */
   participants?: ChatParticipant[];
+  /** Offer the "tag everyone" row; only sources that expand `@all` (WhatsApp groups). */
+  mentionAllAllowed?: boolean;
   viewOnceAllowed: boolean;
   /** True for the instance-local ppipac room. */
   serverLocal?: boolean;
   onCancelReply: () => void;
   onCancelEdit: () => void;
-  onSend: (body: BetaMessageCreate) => void | Promise<unknown>;
+  onSend: (
+    body: BetaMessageCreate,
+    media?: OptimisticMediaHint,
+    localMedia?: ComposerLocalMedia,
+  ) => void | Promise<unknown>;
   /** Queue the same message for later; absent when scheduling is unavailable. */
   onSchedule?: (body: BetaMessageCreate, at: Date) => void | Promise<unknown>;
   onEditSubmit: (text: string) => void;
   /** `false` stops the indicator immediately (send, blur); omitted means typing. */
   onTyping: (typing?: boolean) => void;
   onCreatePoll: () => void;
+  /**
+   * Chat-level poll creation gate (local polls or account-backed native
+   * polls). Omitted falls back to the capability check alone.
+   */
+  pollCreationAllowed?: boolean;
   /** Device-local draft restored when the chat opens. */
   initialText?: string;
   /** Identity of that draft's owner (the chat); a change reseeds the field. */
@@ -143,20 +184,55 @@ interface ComposerProps {
   initialAssets?: UploadAsset[];
 }
 
-interface MentionSuggestion {
-  participant: ChatParticipant & { name: string };
-  /** The saved device name when there is a phone match, else participant name. */
-  primary: string;
-  /** Canonical `@handle` shown dim under a saved device name. */
-  secondary: string | null;
-  phoneDigits: string;
+/** Rows of the virtualized `@` popup, in display order (`@all` last). */
+type MentionListRow =
+  | { kind: "all"; key: "mention-all"; active: boolean }
+  | {
+      kind: "participant";
+      key: string;
+      active: boolean;
+      suggestion: MentionIndexEntry<ChatParticipant>;
+    };
+
+/**
+ * Fixed row metrics so the popup can give FlashList a bounded height (it
+ * needs one to virtualize) equal to its content until the 320 px ceiling.
+ * A row's minHeight is 58; the 2 px separator sits between rows and the list
+ * has 4 px padding on both ends.
+ */
+const MENTION_ROW_HEIGHT = 58;
+const MENTION_ROW_GAP = 2;
+const MENTION_LIST_PADDING = 4;
+const MENTION_LIST_MAX_HEIGHT = 320;
+
+function mentionListHeight(rowCount: number): number {
+  if (rowCount <= 0) return 0;
+  const rows = rowCount * MENTION_ROW_HEIGHT;
+  const gaps = Math.max(0, rowCount - 1) * MENTION_ROW_GAP;
+  return Math.min(
+    MENTION_LIST_MAX_HEIGHT,
+    rows + gaps + MENTION_LIST_PADDING * 2,
+  );
 }
+
+function mentionRowKey(row: MentionListRow): string {
+  return row.key;
+}
+
+function mentionRowType(row: MentionListRow): string {
+  return row.kind;
+}
+
+/** Stable default so a chat without members never rebuilds the mention index. */
+const NO_PARTICIPANTS: ChatParticipant[] = [];
 
 interface Staged {
   /** Stable local key: a media id only exists once the upload has landed. */
   key: string;
-  /** The uploaded media; null while the upload is still running. */
+  /** The uploaded media; null while the upload is still running or offline. */
   media: MediaRef | null;
+  /** Local file kept in cache when staging happened offline (not uploaded yet). */
+  asset?: UploadAsset;
   name: string;
   /** Local asset URI so the preview appears before the upload finishes. */
   previewUri?: string;
@@ -245,7 +321,9 @@ export const Composer = memo(function Composer({
   editing,
   chatTitle,
   capabilities,
-  participants = [],
+  chatSource,
+  participants = NO_PARTICIPANTS,
+  mentionAllAllowed = false,
   viewOnceAllowed,
   serverLocal = false,
   onCancelReply,
@@ -255,6 +333,7 @@ export const Composer = memo(function Composer({
   onEditSubmit,
   onTyping,
   onCreatePoll,
+  pollCreationAllowed,
   initialText = "",
   draftKey = "",
   onTextChange,
@@ -300,6 +379,7 @@ export const Composer = memo(function Composer({
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
+  const recordingRef = useRef(false);
   /** Frozen clock value while a take is paused; null means it is running. */
   const [recordingPausedAt, setRecordingPausedAt] = useState<number | null>(null);
   const recordingPaused = recordingPausedAt !== null;
@@ -313,6 +393,10 @@ export const Composer = memo(function Composer({
   const uploadSeq = useRef(0);
   /** Synchronous mirror of `staged`, so rapid paste/upload calls see the cap. */
   const stagedRef = useRef<Staged[]>([]);
+  /** False once the composer unmounts, so a camera result cannot upload into a dead screen. */
+  const mountedRef = useRef(true);
+  /** Guards against two rapid camera taps stacking two camera modals. */
+  const cameraOpeningRef = useRef(false);
   /** How many upload batches/attachments are active; `uploading` stays true until 0. */
   const pendingUploadsRef = useRef(0);
   /** Photo uploads run one batch at a time so progress and slots stay honest. */
@@ -321,14 +405,31 @@ export const Composer = memo(function Composer({
   const lastImagePaste = useRef<ImagePasteStamp | null>(null);
   /** Latest native event handler; the listener subscribes once per focus. */
   const imagePasteHandler = useRef<(event: ClipboardPasteEvent) => void>(() => {});
-  /** True while a send batch is on the wire, so the round button cannot double-fire. */
+  /** True from submit latch until every body in the send cycle settles. */
   const [sending, setSending] = useState(false);
-  const sendingRef = useRef(false);
+  const inFlightRef = useRef(false);
+  /** Stable client ids for the draft currently being submitted. */
+  const draftClientIdsRef = useRef<string[] | null>(null);
+  /** Imperative handle so a controlled clear also clears the native field. */
+  const inputRef = useRef<TextInputInstance | null>(null);
+  /**
+   * Text just sent and its clear timestamp. Android's controlled TextInput can
+   * deliver a late onChangeText with the old value; the guard swallows that
+   * echo so the sent text does not jump back into the composer.
+   */
+  const sentEchoRef = useRef<SentEchoGuard | null>(null);
 
   // expo-audio records to the platform default container (m4a on Android and
   // iOS). The server accepts audio/mp4 for exactly this path.
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const recorderState = useAudioRecorderState(recorder, 200);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (editing) {
@@ -354,8 +455,45 @@ export const Composer = memo(function Composer({
   const owner = composerOwner(draftKey, editing);
   const seededOwner = useRef<string | null>(null);
   const typedSinceSeed = useRef(false);
+  /** Latest field text, updated synchronously with every setText. */
   const latestText = useRef(text);
-  latestText.current = text;
+  function updateText(next: string) {
+    latestText.current = next;
+    setText(next);
+  }
+  /** Remember what was just sent so a late native echo cannot resurrect it. */
+  function guardSentEcho() {
+    const sent = latestText.current;
+    if (sent.length > 0) {
+      sentEchoRef.current = { text: sent, at: Date.now() };
+    }
+  }
+  /** Clear the native input alongside the controlled state. */
+  function clearNativeInput() {
+    const input = inputRef.current;
+    if (!input) return;
+    try {
+      input.clear();
+    } catch {
+      // The controlled `value` still keeps the field empty on web/mocks.
+    }
+  }
+  /** Put native text back in step with the live JS value without a state set. */
+  function syncNativeInput(next: string) {
+    const input = inputRef.current;
+    if (!input) return;
+    try {
+      input.setNativeProps({ text: next });
+    } catch {
+      if (next === "") {
+        try {
+          input.clear();
+        } catch {
+          // The controlled `value` still renders the current state next pass.
+        }
+      }
+    }
+  }
 
   useEffect(() => {
     const seed = draftSeed({
@@ -368,7 +506,8 @@ export const Composer = memo(function Composer({
     if (seed === null) return;
     seededOwner.current = owner;
     typedSinceSeed.current = false;
-    setText(seed);
+    updateText(seed);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [owner, editing, initialText]);
 
   /**
@@ -377,7 +516,7 @@ export const Composer = memo(function Composer({
    * content.
    */
   const stagedReady = staged.filter(
-    (item): item is Staged & { media: MediaRef } => item.media !== null,
+    (item) => item.media !== null || item.asset !== undefined,
   );
   const canSend =
     !uploading &&
@@ -385,6 +524,7 @@ export const Composer = memo(function Composer({
     (text.trim().length > 0 || stagedReady.length > 0) &&
     !editing?.deleted;
   const sendDisabled = !canSend || sending;
+  const convertImagesToJpeg = requiresJpegImageUpload(chatSource, capabilities);
   const canPhoto = supports(capabilities, "media");
   const canFile = supports(capabilities, "attachments");
   const canVoice = supports(capabilities, "voice") && voiceNotesAllowed;
@@ -432,8 +572,11 @@ export const Composer = memo(function Composer({
       }),
     );
   }
-  const canAttach = canPhoto || canFile || canVoice;
-  const canPoll = canCreatePoll(capabilities) && !editing;
+  const canPoll =
+    (pollCreationAllowed ?? canCreatePoll(capabilities)) && !editing;
+  const pollReadOnly = pollCreationReadOnly(capabilities) && !editing;
+  const canAttach =
+    canPhoto || canFile || canVoice || canPoll || pollReadOnly;
   /** WhatsApp leaves room for a caption beside ten photos; match that ceiling. */
   const photoRoom = Math.max(0, MAX_PHOTOS - staged.length);
 
@@ -446,7 +589,7 @@ export const Composer = memo(function Composer({
    */
   const sharedUploaded = useRef(false);
   useEffect(() => {
-    if (sharedUploaded.current || offline) return;
+    if (sharedUploaded.current) return;
     const queued = initialUploadQueue(initialAssets, draftKey);
     if (queued.length === 0) return;
     sharedUploaded.current = true;
@@ -457,10 +600,12 @@ export const Composer = memo(function Composer({
 
   const canMention =
     supports(capabilities, "mentions") && participants.length > 0 && !editing;
-  const namedParticipants = participants.filter(
-    (participant): participant is ChatParticipant & { name: string } =>
-      Boolean(participant.name && participant.name.trim()),
-  );
+  /** The whole-group row is offered below the people, never above them. */
+  const mentionAllVisible =
+    canMention &&
+    mentionQuery !== null &&
+    mentionAllAllowed &&
+    mentionAllMatches(mentionQuery);
 
   // The address book is read (and its permission requested) only when the
   // picker actually opens, never on mount.
@@ -477,43 +622,45 @@ export const Composer = memo(function Composer({
     };
   }, [mentionOpen]);
 
-  const mentionSuggestions: MentionSuggestion[] =
-    canMention && mentionQuery !== null
-      ? (() => {
-          const needle = mentionQuery.trim().toLowerCase();
-          const needleDigits = phoneDigits(mentionQuery);
-          const rows: MentionSuggestion[] = [];
-          for (const participant of namedParticipants) {
-            const participantName = participant.name.trim();
-            const participantPhone = participant.phone_number ?? "";
-            const fallbackId = participant.id.split("@")[0] ?? "";
-            const fallbackDigits =
-              !participant.phone_number && /^\d{6,}$/.test(fallbackId)
-                ? fallbackId
-                : "";
-            const contactDigits = participant.phone_number
-              ? phoneDigits(participant.phone_number)
-              : fallbackDigits;
-            const savedName = savedNameForPhone(deviceContacts, contactDigits);
-            const matchesName =
-              participantName.toLowerCase().includes(needle) ||
-              (savedName ? savedName.toLowerCase().includes(needle) : false);
-            const matchesPhone =
-              needleDigits.length > 0 &&
-              (contactDigits.includes(needleDigits) ||
-                phoneDigits(participantPhone).includes(needleDigits));
-            if (!matchesName && !matchesPhone) continue;
-            rows.push({
-              participant,
-              primary: savedName || participantName,
-              secondary: savedName ? `@${participantName}` : null,
-              phoneDigits: contactDigits,
-            });
-          }
-          rows.sort((left, right) => left.primary.localeCompare(right.primary));
-          return rows.slice(0, 6);
-        })()
-      : [];
+  // Index once per member list/address book, not per keystroke: each entry
+  // carries its folded name, resolved saved name and phone digits.
+  const mentionIndex = useMemo(
+    () => buildMentionIndex(participants, deviceContacts),
+    [participants, deviceContacts],
+  );
+  const mentionSuggestions = useMemo(
+    () =>
+      canMention && mentionQuery !== null
+        ? queryMentionParticipants(mentionIndex, mentionQuery)
+        : [],
+    [canMention, mentionIndex, mentionQuery],
+  );
+  const mentionListRows = useMemo<MentionListRow[]>(() => {
+    if (!mentionAllVisible && mentionSuggestions.length === 0) return [];
+    const rows: MentionListRow[] = [];
+    for (const row of mentionRows(
+      mentionSuggestions.length,
+      mentionAllVisible,
+    )) {
+      if (row.kind === "all") {
+        rows.push({
+          kind: "all",
+          key: "mention-all",
+          active: mentionSuggestions.length === 0,
+        });
+        continue;
+      }
+      const suggestion = mentionSuggestions[row.index];
+      if (!suggestion) continue;
+      rows.push({
+        kind: "participant",
+        key: suggestion.participant.id,
+        active: row.index === 0,
+        suggestion,
+      });
+    }
+    return rows;
+  }, [mentionAllVisible, mentionSuggestions]);
 
   /** Open the list only for an `@` that starts a word and has no space after it. */
   function trackMentionQuery(next: string) {
@@ -539,11 +686,114 @@ export const Composer = memo(function Composer({
     const next = insertMentionText(text, participant.name);
     if (next === null) return;
     typedSinceSeed.current = true;
-    setText(next);
+    updateText(next);
     if (!editing) onTextChange?.(next);
     setMentions((current) =>
       current.includes(participant.id) ? current : [...current, participant.id],
     );
+    setMentionQuery(null);
+  }
+
+  /**
+   * Draw one row of the virtualized `@` popup. FlashList owns scrolling and
+   * cell recycling; the row look, press handling and default-active rules are
+   * unchanged from the old plain list.
+   */
+  function renderMentionRow({ item }: { item: MentionListRow }) {
+    if (item.kind === "all") {
+      return (
+        <Pressable
+          onPress={() => {
+            tapLight();
+            insertMentionAll();
+          }}
+          accessibilityRole="button"
+          accessibilityLabel={t("composer.mentionAll")}
+          style={({ pressed }) => [
+            styles.mentionRow,
+            item.active ? styles.mentionRowActive : null,
+            pressed ? styles.mentionRowPressed : null,
+          ]}
+        >
+          <View style={[styles.mentionAvatar, styles.mentionAvatarAll]}>
+            <Icon name="users" size={20} color={colors.accentInk} />
+          </View>
+          <View style={styles.mentionText}>
+            <AppText
+              variant="body"
+              style={styles.mentionName}
+              numberOfLines={1}
+            >
+              {t("composer.mentionAll")}
+            </AppText>
+            <AppText
+              variant="micro"
+              color={colors.muted}
+              style={styles.mentionSecondary}
+              numberOfLines={1}
+            >
+              {t("composer.mentionAllHint")}
+            </AppText>
+          </View>
+        </Pressable>
+      );
+    }
+    const { suggestion } = item;
+    return (
+      <Pressable
+        onPress={() => {
+          tapLight();
+          insertMention(suggestion.participant);
+        }}
+        accessibilityRole="button"
+        accessibilityLabel={t("composer.mentionLabel", {
+          name: suggestion.primary,
+        })}
+        style={({ pressed }) => [
+          styles.mentionRow,
+          item.active ? styles.mentionRowActive : null,
+          pressed ? styles.mentionRowPressed : null,
+        ]}
+      >
+        <View
+          style={[
+            styles.mentionAvatar,
+            { backgroundColor: colorForKey(suggestion.participant.id) },
+          ]}
+        >
+          <AppText style={styles.mentionAvatarText}>
+            {initials(suggestion.primary)}
+          </AppText>
+        </View>
+        <View style={styles.mentionText}>
+          <AppText variant="body" style={styles.mentionName} numberOfLines={1}>
+            {suggestion.primary}
+          </AppText>
+          {suggestion.secondary ? (
+            <AppText
+              variant="micro"
+              color={colors.muted}
+              style={styles.mentionSecondary}
+              numberOfLines={1}
+            >
+              {suggestion.secondary}
+            </AppText>
+          ) : null}
+        </View>
+      </Pressable>
+    );
+  }
+
+  /**
+   * Insert the literal `@all`: the server expands it for every group member, so
+   * there is no participant id to track in `mentions`.
+   */
+  function insertMentionAll() {
+    const next = insertMentionText(text, "all");
+    if (next === null) return;
+    typedSinceSeed.current = true;
+    updateText(next);
+    if (!editing) onTextChange?.(next);
     setMentionQuery(null);
   }
 
@@ -593,21 +843,39 @@ export const Composer = memo(function Composer({
   function stageUpload(
     asset: UploadAsset,
     kind: MediaKind,
-    options: { voiceNote?: boolean } = {},
+    options: { voiceNote?: boolean; local?: boolean } = {},
   ): string {
     const key = nextUploadKey();
     const next: Staged = {
       key,
       media: null,
+      ...(options.local ? { asset } : {}),
       name: asset.name,
       ...(isPreviewable(asset.type) ? { previewUri: asset.uri } : {}),
       kind,
       ...(options.voiceNote ? { voiceNote: true } : {}),
       ...(asset.size !== undefined ? { size: asset.size } : {}),
-      upload: UPLOAD_START,
+      upload: options.local ? { phase: "done", progress: 1 } : UPLOAD_START,
     };
     updateStaged((current) => [...current, next].slice(0, MAX_PHOTOS));
     return key;
+  }
+
+  /** An upload hit a dead network: keep the picked file locally for the outbox. */
+  function markStagedLocal(key: string, asset: UploadAsset) {
+    updateStaged((current) =>
+      current.map((item) =>
+        item.key === key
+          ? {
+              ...item,
+              asset,
+              media: null,
+              upload: { phase: "done", progress: 1 },
+              ...(isPreviewable(asset.type) ? { previewUri: asset.uri } : {}),
+            }
+          : item,
+      ),
+    );
   }
 
   /**
@@ -638,13 +906,15 @@ export const Composer = memo(function Composer({
    */
   async function uploadPhotos(assets: UploadAsset[]) {
     if (assets.length === 0) return;
-    if (offline) {
-      setError(offlineCopy("send-media"));
-      return;
-    }
     const batch = planPhotoBatch(assets, stagedRef.current.length, MAX_PHOTOS);
     if (batch.length === 0) return;
     setError(null);
+    if (offline) {
+      for (const asset of batch) {
+        stageUpload(asset, kindForMime(asset.type), { local: true });
+      }
+      return;
+    }
     const entries = batch.map((asset) => ({
       asset,
       key: stageUpload(asset, kindForMime(asset.type)),
@@ -660,6 +930,7 @@ export const Composer = memo(function Composer({
           setProgress(0);
           try {
             const media = await uploadAsset(asset, {
+              convertImagesToJpeg,
               onProgress: (percent) => {
                 setProgress(percent);
                 applyUpload(key, { type: "progress", percent });
@@ -667,6 +938,11 @@ export const Composer = memo(function Composer({
             });
             applyUpload(key, { type: "done" }, media);
           } catch (cause) {
+            if (isNetworkFailure(cause)) {
+              // The bytes stay on the phone; the outbox uploads when back.
+              markStagedLocal(key, asset);
+              continue;
+            }
             const message =
               cause instanceof Error ? cause.message : t("composer.attachFailed");
             applyUpload(key, { type: "failed", error: message });
@@ -689,22 +965,34 @@ export const Composer = memo(function Composer({
       setTimeout(() => setPickerOpen(true), SHEET_CLOSE_MS);
       return;
     }
+    let key: string | null = null;
+    let asset: UploadAsset | null = null;
     if (offline) {
-      // A file or a voice note has to be uploaded before it can be sent, so
-      // say it here rather than after the picker has already cost a detour.
-      setError(offlineCopy("send-media"));
+      try {
+        asset = source === "voice" ? await pickAudio() : await pickDocument();
+        if (!asset) return;
+        const kind: MediaKind =
+          source === "voice" ? "audio" : kindForMime(asset.type);
+        const localKey = stageUpload(asset, kind, { local: true });
+        updateStaged((current) => {
+          const stagedLocal = current.find((item) => item.key === localKey);
+          return stagedLocal ? [stagedLocal] : current;
+        });
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
+      }
       return;
     }
     beginUpload();
     setProgress(0);
-    let key: string | null = null;
     try {
-      const asset = source === "voice" ? await pickAudio() : await pickDocument();
+      asset = source === "voice" ? await pickAudio() : await pickDocument();
       if (!asset) return;
       const kind: MediaKind = source === "voice" ? "audio" : kindForMime(asset.type);
       const uploadKey = stageUpload(asset, kind);
       key = uploadKey;
       const media = await uploadAsset(asset, {
+        convertImagesToJpeg,
         ...(source === "voice" ? { kind: "audio" as const } : {}),
         onProgress: (percent) => {
           setProgress(percent);
@@ -720,6 +1008,14 @@ export const Composer = memo(function Composer({
         return uploaded ? [uploaded] : current;
       });
     } catch (cause) {
+      if (key && asset && isNetworkFailure(cause)) {
+        markStagedLocal(key, asset);
+        updateStaged((current) => {
+          const kept = current.find((item) => item.key === key);
+          return kept ? [kept] : current;
+        });
+        return;
+      }
       const message =
         cause instanceof Error ? cause.message : t("composer.attachFailed");
       if (key) applyUpload(key, { type: "failed", error: message });
@@ -734,10 +1030,6 @@ export const Composer = memo(function Composer({
     setPickerOpen(false);
     setError(null);
     if (photoRoom <= 0) return;
-    if (offline) {
-      setError(offlineCopy("send-media"));
-      return;
-    }
     try {
       const assets = await openGalleryPicker(photoRoom);
       await uploadPhotos(assets);
@@ -746,20 +1038,33 @@ export const Composer = memo(function Composer({
     }
   }
 
-  /** One photo straight from the camera. */
-  async function attachCameraPhoto() {
+  /** One photo or video straight from our in-app camera. */
+  async function attachCamera() {
+    if (cameraOpeningRef.current) return;
+    const fromPicker = pickerOpen;
     setPickerOpen(false);
     setError(null);
     if (photoRoom <= 0) return;
-    if (offline) {
-      setError(offlineCopy("send-media"));
-      return;
-    }
+    cameraOpeningRef.current = true;
     try {
-      const asset = await pickCameraImage();
-      if (!asset) return;
-      await uploadPhotos([asset]);
+      // Let the attachment sheet finish closing before pushing the camera
+      // modal, so two modals are never on screen at once.
+      if (fromPicker) {
+        await new Promise((resolve) => setTimeout(resolve, SHEET_CLOSE_MS));
+      }
+      if (!mountedRef.current) return;
+      let assets: UploadAsset[];
+      try {
+        assets = await openCameraCapture(photoRoom);
+      } finally {
+        cameraOpeningRef.current = false;
+      }
+      if (!mountedRef.current) return;
+      if (assets.length === 0) return;
+      await uploadPhotos(assets);
     } catch (cause) {
+      cameraOpeningRef.current = false;
+      if (!mountedRef.current) return;
       setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
     }
   }
@@ -868,12 +1173,6 @@ export const Composer = memo(function Composer({
   async function startRecording() {
     setAttachMenu(false);
     setError(null);
-    if (offline) {
-      // Recording is local, but the note cannot leave the phone; better to say
-      // so now than to discard a take that cannot be sent.
-      setError(offlineCopy("send-media"));
-      return;
-    }
     try {
       const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) {
@@ -884,10 +1183,12 @@ export const Composer = memo(function Composer({
       await recorder.prepareToRecordAsync();
       recorder.record();
       setRecordingPausedAt(null);
+      recordingRef.current = true;
       setRecording(true);
     } catch {
       setError(t("composer.recordingFailed"));
       setRecordingPausedAt(null);
+      recordingRef.current = false;
       setRecording(false);
     }
   }
@@ -914,6 +1215,8 @@ export const Composer = memo(function Composer({
 
   async function stopRecording(discard: boolean) {
     if (!recording) return;
+    const durationMs = recordingPausedAt ?? recorderState.durationMillis;
+    recordingRef.current = false;
     setRecording(false);
     setRecordingPausedAt(null);
     try {
@@ -925,12 +1228,25 @@ export const Composer = memo(function Composer({
         uri,
         name: `voice-note-${Date.now()}.m4a`,
         type: "audio/mp4",
+        ...(Number.isFinite(durationMs) && durationMs > 0 ? { durationMs } : {}),
       };
+      if (offline) {
+        const localKey = stageUpload(asset, "audio", {
+          voiceNote: true,
+          local: true,
+        });
+        updateStaged((current) => {
+          const stagedLocal = current.find((item) => item.key === localKey);
+          return stagedLocal ? [stagedLocal] : current;
+        });
+        return;
+      }
       beginUpload();
       setProgress(0);
       const uploadKey = stageUpload(asset, "audio", { voiceNote: true });
       try {
         const media = await uploadAsset(asset, {
+          convertImagesToJpeg,
           kind: "audio",
           voiceNote: true,
           onProgress: (percent) => {
@@ -945,6 +1261,14 @@ export const Composer = memo(function Composer({
           return uploaded ? [uploaded] : current;
         });
       } catch (cause) {
+        if (isNetworkFailure(cause)) {
+          markStagedLocal(uploadKey, asset);
+          updateStaged((current) => {
+            const kept = current.find((item) => item.key === uploadKey);
+            return kept ? [kept] : current;
+          });
+          return;
+        }
         const message =
           cause instanceof Error ? cause.message : t("composer.recordingFailed");
         applyUpload(uploadKey, { type: "failed", error: message });
@@ -965,12 +1289,32 @@ export const Composer = memo(function Composer({
    * the reply belong to the first one, the rest follow in the order they were
    * picked.
    */
+  function stagedReadyNow(): Staged[] {
+    return stagedRef.current.filter(
+      (item) => item.media !== null || item.asset !== undefined,
+    );
+  }
+
+  /**
+   * Synchronous submit eligibility: reads the live text/staged/upload/recording
+   * mirrors instead of the render snapshot, so queued taps after a draft was
+   * cleared or a send started can never re-submit the same content.
+   */
+  function canSubmitNow(): boolean {
+    if (inFlightRef.current) return false;
+    if (pendingUploadsRef.current > 0 || recordingRef.current) return false;
+    if (editing?.deleted) return false;
+    return sendText(latestText.current).length > 0 || stagedReadyNow().length > 0;
+  }
+
   function buildBodies(): BetaMessageCreate[] {
-    const trimmed = sendText(text);
-    const mentioned = activeMentions(text);
+    const rawText = latestText.current;
+    const trimmed = sendText(rawText);
+    const mentioned = activeMentions(rawText);
+    const ready = stagedReadyNow();
     // The checkbox applies only to the first staged item, and only to kinds
     // WhatsApp can actually send as view-once (photo, video or audio).
-    const firstKind = stagedReady[0]?.kind;
+    const firstKind = ready[0]?.kind;
     const markViewOnce =
       viewOnce &&
       viewOnceAllowed &&
@@ -980,7 +1324,7 @@ export const Composer = memo(function Composer({
       ...(markViewOnce ? { view_once: true } : {}),
       ...(mentioned.length > 0 ? { mentions: mentioned } : {}),
     };
-    if (stagedReady.length === 0) {
+    if (ready.length === 0) {
       return [
         {
           ...(trimmed ? { text: trimmed } : {}),
@@ -988,18 +1332,21 @@ export const Composer = memo(function Composer({
         } as BetaMessageCreate,
       ];
     }
-    return stagedReady.map((item, index) => ({
+    return ready.map((item, index) => ({
       ...(index === 0 && trimmed ? { text: trimmed } : {}),
-      media_ids: [item.media.id],
+      ...(item.media ? { media_ids: [item.media.id] } : {}),
       ...(index === 0 ? base : {}),
     } as BetaMessageCreate));
   }
 
   function clearDraft() {
     // Sending is still "the user has typed here": an emptied field must stay
-    // empty even if the store echoes something back a tick later.
+    // empty even if the store echoes something back a tick later. updateText
+    // advances the synchronous mirror so a queued submit sees an empty draft.
     typedSinceSeed.current = true;
-    setText("");
+    guardSentEcho();
+    updateText("");
+    clearNativeInput();
     onTextChange?.("");
     updateStaged(() => []);
     setViewOnce(false);
@@ -1010,59 +1357,139 @@ export const Composer = memo(function Composer({
   }
 
   async function submit() {
-    if (!canSend || sendingRef.current) return;
-    /*
-     * Keeping the draft is the point: nothing is cleared and nothing is queued
-     * for later. A queued send would need conflict handling (the message may
-     * be edited or deleted before it ever leaves), which is deliberately out of
-     * scope — the text simply stays in the composer where it was typed.
-     */
-    if (offline) {
-      setError(offlineCopy(editing ? "edit-message" : "send-message"));
+    if (!canSubmitNow()) return;
+    // Sending queues in the outbox when offline; editing still needs a server
+    // round-trip and keeps the draft so nothing typed is lost.
+    if (offline && editing) {
+      setError(offlineCopy("edit-message"));
       return;
     }
-    const trimmed = sendText(text);
+    const trimmed = sendText(latestText.current);
     if (editing) {
       if (!trimmed) return;
       onEditSubmit(trimmed);
       typedSinceSeed.current = true;
-      setText("");
+      guardSentEcho();
+      updateText("");
+      clearNativeInput();
       onTyping(false);
       return;
     }
 
-    const bodies = buildBodies();
-    clearDraft();
-    /*
-     * The reply is spent the moment its message exists (the optimistic insert
-     * happens synchronously inside `onSend`), not when the network settles: a
-     * later failure leaves the bubble to retry, and that retry carries its own
-     * `reply_to`. Releasing it here also drops the banner's height from the
-     * measured dock in the same frame as the draft. A rejected send never gets
-     * this far, so it keeps the banner.
-     */
-    if (
-      replyReducer({ target: replyTo }, { type: "send", created: bodies.length > 0 })
-        .target === null
-    ) {
-      onCancelReply();
-    }
-    kickSendAnimation();
-    sendingRef.current = true;
+    // Latch synchronously before any state update or await: later queued taps
+    // see `inFlightRef` (and the cleared draft) immediately.
+    inFlightRef.current = true;
     setSending(true);
-    const requests: Promise<unknown>[] = [];
+    let keepDraftClientIds = false;
     try {
-      for (const body of bodies) {
+      // Capture the staged items before clearDraft empties the strip so each
+      // body's optimistic bubble is drawn as the right kind (video, voice...)
+      // and offline picks hand their local file to the chat outbox.
+      const readyItems = stagedReadyNow();
+      const draftBodies = buildBodies();
+      if (draftBodies.length === 0) return;
+      // The same draft reuses its ids; a media album gets one distinct id per
+      // body so the server dedupes a repeated submit without collapsing rows.
+      const ids = draftClientIds(
+        draftBodies.length,
+        draftClientIdsRef.current,
+        createClientId,
+      );
+      draftClientIdsRef.current = ids;
+      const bodies = draftBodies.map((body, index) => ({
+        ...body,
+        client_id: ids[index] ?? createClientId(),
+      }));
+      // Offline/queued sends (and any draft holding a local, not-yet-uploaded
+      // asset) keep the draft and staged media until the chat screen confirms
+      // the outbox entry + media copies are persisted. Only then is the draft
+      // cleared; a failed copy leaves it in place with an error.
+      const durableQueue =
+        offline || readyItems.some((item) => item.asset !== undefined);
+      const releaseReplyIfSpent = () => {
+        /*
+         * The reply is spent the moment its message exists (the optimistic
+         * insert happens synchronously inside `onSend`), not when the network
+         * settles: a later failure leaves the bubble to retry, and that retry
+         * carries its own `reply_to`. Releasing it with the cleared draft also
+         * drops the banner's height from the measured dock in the same frame.
+         */
+        if (
+          replyReducer(
+            { target: replyTo },
+            { type: "send", created: bodies.length > 0 },
+          ).target === null
+        ) {
+          onCancelReply();
+        }
+      };
+      const finishSubmit = () => {
+        clearDraft();
+        releaseReplyIfSpent();
+        kickSendAnimation();
+      };
+      if (!durableQueue) {
+        finishSubmit();
+      }
+      const requests: Promise<unknown>[] = [];
+      for (let index = 0; index < bodies.length; index += 1) {
+        const body = bodies[index]!;
+        const item = readyItems[index];
+        const mediaHint: OptimisticMediaHint | undefined = item
+          ? {
+              kind: item.kind,
+              ...(item.voiceNote ? { voiceNote: true } : {}),
+            }
+          : undefined;
+        const localMedia: ComposerLocalMedia | undefined =
+          item?.asset !== undefined
+            ? {
+                asset: item.asset,
+                kind: item.kind,
+                ...(item.voiceNote ? { voiceNote: true } : {}),
+                ...(body.view_once ? { viewOnce: true } : {}),
+                ...(typeof item.asset.width === "number"
+                  ? { width: item.asset.width }
+                  : {}),
+                ...(typeof item.asset.height === "number"
+                  ? { height: item.asset.height }
+                  : {}),
+                ...(typeof item.asset.durationMs === "number"
+                  ? { durationMs: item.asset.durationMs }
+                  : {}),
+              }
+            : undefined;
         // Hand each body off synchronously, in pick order; the chat screen
-        // serialises the network requests, while the composer unlocks right
-        // away so the next message can be typed during the bubble animation.
-        requests.push(Promise.resolve(onSend(body)));
+        // serialises the network requests. The composer stays busy (button
+        // disabled, spinner visible) until every body has settled.
+        try {
+          requests.push(Promise.resolve(onSend(body, mediaHint, localMedia)));
+        } catch (cause) {
+          requests.push(Promise.reject(cause));
+        }
+      }
+      const results = await Promise.allSettled(requests);
+      if (durableQueue) {
+        const failure = results.find(
+          (result): result is PromiseRejectedResult =>
+            result.status === "rejected",
+        );
+        if (failure) {
+          keepDraftClientIds = true;
+          const message =
+            failure.reason instanceof Error && failure.reason.message
+              ? failure.reason.message
+              : t("composer.attachFailed");
+          setError(message);
+        } else {
+          finishSubmit();
+        }
       }
     } finally {
-      sendingRef.current = false;
+      inFlightRef.current = false;
+      if (!keepDraftClientIds) draftClientIdsRef.current = null;
       setSending(false);
     }
-    await Promise.allSettled(requests);
   }
 
   async function schedule(at: Date) {
@@ -1071,8 +1498,15 @@ export const Composer = memo(function Composer({
       setError(offlineCopy("send-message"));
       return;
     }
-    if (text.trim().length === 0 && stagedReady.length === 0) {
+    if (
+      sendText(latestText.current).length === 0 &&
+      stagedReadyNow().length === 0
+    ) {
       setError(t("composer.nothingToSchedule"));
+      return;
+    }
+    if (stagedReadyNow().some((item) => item.asset && !item.media)) {
+      setError(t("composer.uploadFailed"));
       return;
     }
     const bodies = buildBodies();
@@ -1145,7 +1579,7 @@ export const Composer = memo(function Composer({
             color={colors.moss}
             onPress={() => {
               onCancelEdit();
-              setText("");
+              updateText("");
             }}
           />
         </View>
@@ -1179,6 +1613,8 @@ export const Composer = memo(function Composer({
                   source={visual}
                   style={styles.stagedImage}
                   contentFit="cover"
+                  cachePolicy="memory-disk"
+                  recyclingKey={item.media ? `${item.media.id}:thumb` : item.key}
                   accessibilityIgnoresInvertColors
                 />
                 {/* pointerEvents none: remove stays tappable under the ring. */}
@@ -1227,7 +1663,7 @@ export const Composer = memo(function Composer({
                     </AppText>
                   ) : (
                     <AppText variant="micro">
-                      {formatBytes(item.media?.size_bytes ?? item.size ?? 0)}
+                      {formatBytes(item.media?.size_bytes ?? item.asset?.size ?? item.size ?? 0)}
                     </AppText>
                   )}
                 </View>
@@ -1393,6 +1829,13 @@ export const Composer = memo(function Composer({
                   setTimeout(onCreatePoll, SHEET_CLOSE_MS);
                 }}
               />
+            ) : pollReadOnly ? (
+              <AttachTile
+                icon="poll"
+                label={t("composer.pollUnavailable")}
+                disabled
+                onPress={() => {}}
+              />
             ) : null}
             {onSchedule && !editing ? (
               <AttachTile
@@ -1406,66 +1849,28 @@ export const Composer = memo(function Composer({
               />
             ) : null}
           </View>
+          {pollReadOnly ? (
+            <AppText variant="micro" color={colors.muted}>
+              {t("composer.pollUnavailableHint")}
+            </AppText>
+          ) : null}
         </View>
       </Sheet>
 
-      {mentionSuggestions.length > 0 ? (
+      {mentionListRows.length > 0 ? (
         <View style={styles.mentions}>
-          <ScrollView
-            style={styles.mentionScroll}
+          <FlashList
+            data={mentionListRows}
+            keyExtractor={mentionRowKey}
+            getItemType={mentionRowType}
+            renderItem={renderMentionRow}
+            ItemSeparatorComponent={MentionSeparator}
+            style={{ height: mentionListHeight(mentionListRows.length) }}
             contentContainerStyle={styles.mentionList}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
-          >
-            {mentionSuggestions.map((suggestion, index) => (
-              <Pressable
-                key={suggestion.participant.id}
-                onPress={() => {
-                  tapLight();
-                  insertMention(suggestion.participant);
-                }}
-                accessibilityRole="button"
-                accessibilityLabel={t("composer.mentionLabel", {
-                  name: suggestion.primary,
-                })}
-                style={({ pressed }) => [
-                  styles.mentionRow,
-                  index === 0 ? styles.mentionRowActive : null,
-                  pressed ? styles.mentionRowPressed : null,
-                ]}
-              >
-                <View
-                  style={[
-                    styles.mentionAvatar,
-                    { backgroundColor: colorForKey(suggestion.participant.id) },
-                  ]}
-                >
-                  <AppText style={styles.mentionAvatarText}>
-                    {initials(suggestion.primary)}
-                  </AppText>
-                </View>
-                <View style={styles.mentionText}>
-                  <AppText
-                    variant="body"
-                    style={styles.mentionName}
-                    numberOfLines={1}
-                  >
-                    {suggestion.primary}
-                  </AppText>
-                  {suggestion.secondary ? (
-                    <AppText
-                      variant="micro"
-                      color={colors.muted}
-                      style={styles.mentionSecondary}
-                      numberOfLines={1}
-                    >
-                      {suggestion.secondary}
-                    </AppText>
-                  ) : null}
-                </View>
-              </Pressable>
-            ))}
-          </ScrollView>
+            nestedScrollEnabled
+          />
         </View>
       ) : null}
 
@@ -1480,10 +1885,26 @@ export const Composer = memo(function Composer({
          */}
         <View style={styles.inputPill}>
           <TextInput
+            ref={inputRef}
             value={text}
             onChangeText={(next) => {
+              const now = Date.now();
+              if (isStaleDraftEcho(next, sentEchoRef.current, now)) {
+                // A late native event carrying the just-sent value: swallow
+                // the echo and put the native field back on the live JS value
+                // (empty right after send, or a newer draft already typed).
+                syncNativeInput(latestText.current);
+                return;
+              }
+              // The guard only matters inside its short window; keep it for
+              // the whole window so an echo after the first new character is
+              // still caught, then drop the stale reference.
+              const guard = sentEchoRef.current;
+              if (guard && now - guard.at > STALE_DRAFT_ECHO_MS) {
+                sentEchoRef.current = null;
+              }
               typedSinceSeed.current = true;
-              setText(next);
+              updateText(next);
               if (!editing) onTextChange?.(next);
               if (next.length > 0) onTyping();
               trackMentionQuery(next);
@@ -1541,7 +1962,7 @@ export const Composer = memo(function Composer({
               onPress={() => {
                 if (uploading || editing || photoRoom <= 0) return;
                 tapLight();
-                void attachCameraPhoto();
+                void attachCamera();
               }}
               disabled={uploading || Boolean(editing) || photoRoom <= 0}
               accessibilityRole="button"
@@ -1618,11 +2039,15 @@ export const Composer = memo(function Composer({
                 !sendDisabled ? styles.actionLive : styles.actionIdle,
               ]}
             >
-              <Icon
-                name={editing ? "check" : "arrowUp"}
-                size={19}
-                color={!sendDisabled ? sendInk : colors.muted}
-              />
+              {sending && !editing ? (
+                <ActivityIndicator size="small" color={colors.muted} />
+              ) : (
+                <Icon
+                  name={editing ? "check" : "arrowUp"}
+                  size={19}
+                  color={!sendDisabled ? sendInk : colors.muted}
+                />
+              )}
             </PressableScale>
           </Animated.View>
         </View>
@@ -1657,9 +2082,10 @@ export const Composer = memo(function Composer({
       <MediaPicker
         visible={pickerOpen}
         limit={photoRoom}
+        convertImagesToJpeg={convertImagesToJpeg}
         onClose={() => setPickerOpen(false)}
         onAdd={attachExistingPhotos}
-        onCamera={() => void attachCameraPhoto()}
+        onCamera={() => void attachCamera()}
         onPhone={() => void attachDevicePhotos()}
       />
 
@@ -1673,6 +2099,11 @@ export const Composer = memo(function Composer({
     </Animated.View>
   );
 });
+
+/** Gap between mention rows; same 2 px the old list gap gave them. */
+function MentionSeparator() {
+  return <View style={styles.mentionSeparator} />;
+}
 
 const styles = StyleSheet.create({
   /**
@@ -1815,8 +2246,8 @@ const styles = StyleSheet.create({
     borderColor: colors.ruleStrong,
     overflow: "hidden",
   },
-  mentionScroll: { maxHeight: 320 },
-  mentionList: { padding: 4, gap: 2 },
+  mentionList: { padding: MENTION_LIST_PADDING },
+  mentionSeparator: { height: MENTION_ROW_GAP },
   mentionRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -1840,6 +2271,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  mentionAvatarAll: { backgroundColor: colors.accent },
   mentionAvatarText: {
     fontFamily: fonts.uiMedium,
     fontSize: 15,

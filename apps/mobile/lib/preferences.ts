@@ -10,6 +10,7 @@
  */
 
 import {
+  isPreferencePending,
   PREFERENCE_DEFAULTS,
   PREFERENCE_KEYS,
   type PreferenceKey,
@@ -63,6 +64,7 @@ export const PREFERENCE_GROUPS: readonly PreferenceGroup[] = [
       "messaging.scheduler",
       "messaging.rules",
       "messaging.gen_z_mode",
+      "messaging.custom_emoji_palette",
     ],
   },
   {
@@ -122,14 +124,36 @@ export function hasPreferenceHint(key: PreferenceKey): key is PreferenceHintKey 
   return (PREFERENCE_HINT_KEYS as readonly string[]).includes(key);
 }
 
-export type PreferenceControl = "switch" | "choice" | "number";
+export type PreferenceControl = "switch" | "choice" | "number" | "custom";
 
-/** The control the settings screen should draw for a key. */
+/**
+ * The control the settings screen should draw for a key. A `custom` key is
+ * edited by its own screen (the custom emoji palette lives in Appearance), so
+ * the generic preference rows skip it instead of inventing a control.
+ */
 export function preferenceControl(key: PreferenceKey): PreferenceControl {
+  if (key === "messaging.custom_emoji_palette") return "custom";
   const fallback = PREFERENCE_DEFAULTS[key];
   if (typeof fallback === "boolean") return "switch";
   if (typeof fallback === "number") return "number";
   return "choice";
+}
+
+/**
+ * The media data-saver preferences are stored and validated by the server and
+ * enforced by this client (auto-download gates and save-to-device), so they
+ * must not render as disabled "future release" controls even though the
+ * shared contract still lists them as pending for other clients.
+ */
+const MOBILE_ENFORCED_PREFS: readonly PreferenceKey[] = [
+  "media.auto_download",
+  "media.save_to_device",
+];
+
+/** Whether the settings screen should render this key as pending/locked. */
+export function preferencePending(key: PreferenceKey): boolean {
+  if (MOBILE_ENFORCED_PREFS.includes(key)) return false;
+  return isPreferencePending(key);
 }
 
 /** The one-key patch a settings control sends; the server merges it flat. */

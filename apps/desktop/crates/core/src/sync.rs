@@ -37,8 +37,13 @@ pub fn apply_bootstrap(cache: &Cache, bootstrap: &BootstrapResponse) -> Result<S
         cache.upsert_chat_with_last(entry)?;
         report.chats += 1;
         if let Some(last_message) = &entry.last_message {
-            cache.upsert_message(last_message)?;
-            report.messages += 1;
+            // A local paused optimistic row owns its client_id until unlock or
+            // sign-in; do not let a failed server echo clear that state.
+            if !(last_message.is_failed() && find_paused_optimistic(cache, last_message).is_some())
+            {
+                cache.upsert_message(last_message)?;
+                report.messages += 1;
+            }
         }
     }
     for contact in &bootstrap.contacts {
@@ -60,16 +65,85 @@ pub fn apply_bootstrap(cache: &Cache, bootstrap: &BootstrapResponse) -> Result<S
     Ok(report)
 }
 
+/// Carry retry-only metadata (`pending_mentions`, `mention_all`) from the
+/// optimistic row onto a server-owned failed row. The server does not store
+/// the client's pending mention metadata, so without this a retry after the
+/// failed echo would silently lose named mentions and `@all`.
+fn preserve_pending_metadata(mut incoming: Message, optimistic: Option<&Message>) -> Message {
+    if !incoming.is_failed() {
+        return incoming;
+    }
+    let Some(source) = optimistic
+        .and_then(|message| message.raw_metadata.as_ref())
+        .and_then(serde_json::Value::as_object)
+    else {
+        return incoming;
+    };
+    let mut metadata = incoming
+        .raw_metadata
+        .clone()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let Some(dest) = metadata.as_object_mut() else {
+        return incoming;
+    };
+    for key in ["pending_mentions", "pending_mention_all", "mention_all"] {
+        if dest.contains_key(key) {
+            continue;
+        }
+        if let Some(value) = source.get(key) {
+            dest.insert(key.to_owned(), value.clone());
+        }
+    }
+    incoming.raw_metadata = Some(metadata);
+    incoming
+}
+
+fn find_paused_optimistic(cache: &Cache, message: &Message) -> Option<Message> {
+    let client_id = message.client_id.as_deref()?;
+    cache
+        .find_message_by_client_id(&message.chat_id, client_id)
+        .ok()
+        .flatten()
+        .filter(|existing| is_optimistic(existing) && crate::outbox::is_paused(existing))
+}
+
 pub fn apply_sync(cache: &Cache, sync: &SyncResponse) -> Result<SyncReport> {
     let mut report = SyncReport::default();
 
+    let upserted_ids: std::collections::HashSet<&str> =
+        sync.chats.iter().map(|chat| chat.id.as_str()).collect();
     for chat in &sync.chats {
         cache.upsert_chat(chat)?;
         report.chats += 1;
     }
     for message in &sync.messages {
-        cache.upsert_message(message)?;
+        let optimistic = message.client_id.as_deref().and_then(|client_id| {
+            cache
+                .find_message_by_client_id(&message.chat_id, client_id)
+                .ok()
+                .flatten()
+                .filter(is_optimistic)
+        });
+        if message.is_failed()
+            && optimistic
+                .as_ref()
+                .is_some_and(|existing| crate::outbox::is_paused(existing))
+        {
+            // Keep the paused local row; retrying after unlock/sign-in reuses
+            // its client_id and server-side idempotency claims the row.
+            continue;
+        }
+        let message = preserve_pending_metadata(message.clone(), optimistic.as_ref());
+        if let Some(client_id) = message.client_id.as_deref() {
+            cache.remove_optimistic_for_client_id(&message.chat_id, client_id, &message.id)?;
+        }
+        cache.upsert_message(&message)?;
         report.messages += 1;
+    }
+    for deleted in &sync.deleted_chat_ids {
+        if !upserted_ids.contains(deleted.as_str()) {
+            cache.remove_chat(deleted)?;
+        }
     }
     for contact in &sync.contacts {
         cache.upsert_contact(contact)?;
@@ -94,7 +168,25 @@ pub fn apply_sync(cache: &Cache, sync: &SyncResponse) -> Result<SyncReport> {
 pub fn apply_ws_event(cache: &Cache, event: &WsEvent) -> Result<bool> {
     match event {
         WsEvent::MessageNew(message) | WsEvent::MessageUpdated(message) => {
-            cache.upsert_message(message)?;
+            let optimistic = message.client_id.as_deref().and_then(|client_id| {
+                cache
+                    .find_message_by_client_id(&message.chat_id, client_id)
+                    .ok()
+                    .flatten()
+                    .filter(is_optimistic)
+            });
+            if message.is_failed()
+                && optimistic
+                    .as_ref()
+                    .is_some_and(|existing| crate::outbox::is_paused(existing))
+            {
+                return Ok(false);
+            }
+            let message = preserve_pending_metadata(message.clone(), optimistic.as_ref());
+            if let Some(client_id) = message.client_id.as_deref() {
+                cache.remove_optimistic_for_client_id(&message.chat_id, client_id, &message.id)?;
+            }
+            cache.upsert_message(&message)?;
             Ok(true)
         }
         WsEvent::MessageDeleted {
@@ -108,6 +200,10 @@ pub fn apply_ws_event(cache: &Cache, event: &WsEvent) -> Result<bool> {
         }
         WsEvent::ChatUpdated(chat) => {
             cache.upsert_chat(chat)?;
+            Ok(true)
+        }
+        WsEvent::ChatDeleted { chat_id, .. } => {
+            cache.remove_chat(chat_id)?;
             Ok(true)
         }
         WsEvent::Receipt {
@@ -176,10 +272,12 @@ pub fn optimistic_message(
     Message {
         id: format!("local-{}", Uuid::new_v4()),
         chat_id: chat_id.to_owned(),
+        client_id: None,
         sender_id: "you".to_owned(),
         direction: "outgoing".to_owned(),
         kind: "text".to_owned(),
         text: Some(text.to_owned()),
+        mentions: Vec::new(),
         media: None,
         timestamp: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
         edited_at: None,
@@ -197,6 +295,9 @@ pub fn optimistic_message(
         account_id: None,
         status: "pending".to_owned(),
         starred: false,
+        pinned_at: None,
+        pinned_until: None,
+        pinned_by: None,
         raw_metadata: Some(serde_json::json!({ "optimistic": true })),
     }
 }
@@ -225,8 +326,28 @@ pub fn optimistic_message_in(
 
 /// Replace an optimistic row with the server's canonical message.
 pub fn reconcile_optimistic(cache: &Cache, local_id: &str, server_message: &Message) -> Result<()> {
+    let optimistic = cache
+        .get_message(local_id)?
+        .filter(is_optimistic)
+        .or_else(|| {
+            server_message.client_id.as_deref().and_then(|client_id| {
+                cache
+                    .find_message_by_client_id(&server_message.chat_id, client_id)
+                    .ok()
+                    .flatten()
+                    .filter(is_optimistic)
+            })
+        });
+    let server_message = preserve_pending_metadata(server_message.clone(), optimistic.as_ref());
     cache.remove_message(local_id)?;
-    cache.upsert_message(server_message)?;
+    if let Some(client_id) = server_message.client_id.as_deref() {
+        cache.remove_optimistic_for_client_id(
+            &server_message.chat_id,
+            client_id,
+            &server_message.id,
+        )?;
+    }
+    cache.upsert_message(&server_message)?;
     cache.refresh_chat_last(&server_message.chat_id)?;
     Ok(())
 }
@@ -237,6 +358,126 @@ pub fn mark_optimistic_failed(cache: &Cache, local_id: &str) -> Result<Option<Me
         return Ok(None);
     };
     message.status = "failed".to_owned();
+    cache.upsert_message(&message)?;
+    Ok(Some(message))
+}
+
+/// Queue an outgoing row for automatic retry after a network/transient
+/// failure. The row stays pending with an `outbox` marker so a reload keeps
+/// showing it as queued instead of hard failed.
+pub fn mark_outbox_queued(cache: &Cache, local_id: &str, code: &str) -> Result<Option<Message>> {
+    let Some(mut message) = cache.get_message(local_id)? else {
+        return Ok(None);
+    };
+    message.status = "pending".to_owned();
+    let mut metadata = message
+        .raw_metadata
+        .clone()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(object) = metadata.as_object_mut() {
+        object.remove("send_error");
+        object.insert(
+            "outbox".to_owned(),
+            serde_json::json!({
+                "queued": true,
+                "retryable": true,
+                "paused": false,
+                "code": code,
+                "at": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            }),
+        );
+    }
+    message.raw_metadata = Some(metadata);
+    cache.upsert_message(&message)?;
+    Ok(Some(message))
+}
+
+/// Pause an outgoing row after an auth/locked failure. It stays visible and
+/// keeps its client id, but the automatic worker ignores it until unlock or
+/// a fresh sign-in clears the paused marker.
+pub fn mark_outbox_paused(cache: &Cache, local_id: &str, code: &str) -> Result<Option<Message>> {
+    let Some(mut message) = cache.get_message(local_id)? else {
+        return Ok(None);
+    };
+    message.status = "pending".to_owned();
+    let mut metadata = message
+        .raw_metadata
+        .clone()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(object) = metadata.as_object_mut() {
+        object.remove("send_error");
+        object.insert(
+            "outbox".to_owned(),
+            serde_json::json!({
+                "queued": true,
+                "retryable": true,
+                "paused": true,
+                "code": code,
+                "at": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            }),
+        );
+    }
+    message.raw_metadata = Some(metadata);
+    cache.upsert_message(&message)?;
+    Ok(Some(message))
+}
+
+/// Clear paused markers after the vault is unlocked or a session is restored,
+/// promoting rows back to the automatic queue. Returns how many rows resumed.
+pub fn resume_outbox_paused(cache: &Cache) -> Result<usize> {
+    let mut resumed = 0;
+    for mut message in cache.load_outgoing_unsettled_messages()? {
+        if !crate::outbox::is_paused(&message) {
+            continue;
+        }
+        let Some(metadata) = message
+            .raw_metadata
+            .as_mut()
+            .and_then(|v| v.as_object_mut())
+        else {
+            continue;
+        };
+        let Some(outbox) = metadata.get_mut("outbox").and_then(|v| v.as_object_mut()) else {
+            continue;
+        };
+        outbox.insert("queued".to_owned(), serde_json::json!(true));
+        outbox.insert("retryable".to_owned(), serde_json::json!(true));
+        outbox.insert("paused".to_owned(), serde_json::json!(false));
+        outbox.insert(
+            "at".to_owned(),
+            serde_json::json!(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
+        );
+        cache.upsert_message(&message)?;
+        resumed += 1;
+    }
+    Ok(resumed)
+}
+
+/// Mark an outgoing row permanently failed with a structured `send_error` so
+/// the row shows a safe detail and stays available for manual retry/delete.
+pub fn mark_outbox_failed(cache: &Cache, local_id: &str, code: &str) -> Result<Option<Message>> {
+    let Some(mut message) = cache.get_message(local_id)? else {
+        return Ok(None);
+    };
+    message.status = "failed".to_owned();
+    let mut metadata = message
+        .raw_metadata
+        .clone()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(object) = metadata.as_object_mut() {
+        object.remove("outbox");
+        if !object.contains_key("send_error") {
+            object.insert(
+                "send_error".to_owned(),
+                serde_json::json!({
+                    "code": code,
+                    "message": "",
+                    "at": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+                }),
+            );
+        }
+    }
+    message.raw_metadata = Some(metadata);
     cache.upsert_message(&message)?;
     Ok(Some(message))
 }
@@ -345,10 +586,16 @@ mod tests {
             unread_count: 0,
             archived: false,
             muted: false,
+            notification_level: crate::models::NotificationLevel::All,
+            muted_until: None,
+            native_polls: None,
+            snoozed_until: None,
+            remote_id: None,
             source: "whatsapp".to_owned(),
             account_id: None,
             last_message_preview: None,
             disappearing_seconds: None,
+            pinned_messages: Vec::new(),
         }
     }
 
@@ -356,10 +603,12 @@ mod tests {
         Message {
             id: id.to_owned(),
             chat_id: chat_id.to_owned(),
+            client_id: None,
             sender_id: "alice".to_owned(),
             direction: "incoming".to_owned(),
             kind: "text".to_owned(),
             text: Some(text.to_owned()),
+            mentions: Vec::new(),
             media: None,
             timestamp: timestamp.to_owned(),
             edited_at: None,
@@ -377,6 +626,9 @@ mod tests {
             account_id: None,
             status: "sent".to_owned(),
             starred: false,
+            pinned_at: None,
+            pinned_until: None,
+            pinned_by: None,
             raw_metadata: None,
         }
     }
@@ -440,6 +692,7 @@ mod tests {
             whatsapp: None,
             cursor: Some("2026-12-02T18:01:00Z".to_owned()),
             has_more: false,
+            deleted_chat_ids: Vec::new(),
         };
         apply_sync(&cache, &sync).expect("sync");
         apply_sync(&cache, &sync).expect("sync again");
@@ -448,6 +701,71 @@ mod tests {
             cache.cursor().expect("cursor").as_deref(),
             Some("2026-12-02T18:01:00Z")
         );
+    }
+
+    #[test]
+    fn sync_removes_deleted_chats_and_their_messages() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache.upsert_chat(&chat("alias")).expect("chat");
+        cache.upsert_chat(&chat("canon")).expect("chat");
+        cache
+            .upsert_message(&message("m1", "alias", "2026-12-02T18:00:00Z", "old"))
+            .expect("message");
+        let mut server = chat("canon");
+        server.title = "Survivor".to_owned();
+        let sync = SyncResponse {
+            chats: vec![server],
+            messages: Vec::new(),
+            contacts: Vec::new(),
+            accounts: Vec::new(),
+            whatsapp: None,
+            cursor: Some("cursor-2".to_owned()),
+            has_more: false,
+            // Even if the server repeats an upserted id, upserts win.
+            deleted_chat_ids: vec!["alias".to_owned(), "canon".to_owned()],
+        };
+        apply_sync(&cache, &sync).expect("sync");
+        assert!(cache.get_chat("alias").expect("chat").is_none());
+        assert!(cache
+            .load_all_messages("alias")
+            .expect("messages")
+            .is_empty());
+        let survivor = cache.get_chat("canon").expect("chat").expect("some");
+        assert_eq!(survivor.title, "Survivor");
+    }
+
+    #[test]
+    fn chat_deleted_ws_event_drops_cached_chat() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache.upsert_chat(&chat("alias")).expect("chat");
+        cache
+            .upsert_message(&message("m1", "alias", "2026-12-02T18:00:00Z", "old"))
+            .expect("message");
+        let event = WsEvent::ChatDeleted {
+            chat_id: "alias".to_owned(),
+            canonical_chat_id: Some("canon".to_owned()),
+        };
+        assert!(apply_ws_event(&cache, &event).expect("apply"));
+        assert!(cache.get_chat("alias").expect("chat").is_none());
+        assert!(cache
+            .load_all_messages("alias")
+            .expect("messages")
+            .is_empty());
+    }
+
+    #[test]
+    fn ws_echo_reconciles_optimistic_by_client_id() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache.upsert_chat(&chat("c1")).expect("chat");
+        let mut local = optimistic_message("c1", "hello", None, false);
+        local.client_id = Some("client-1".to_owned());
+        cache.upsert_message(&local).expect("local");
+        let mut server = message("m1", "c1", "2026-12-02T18:00:01Z", "hello");
+        server.client_id = Some("client-1".to_owned());
+        apply_ws_event(&cache, &WsEvent::MessageNew(server)).expect("apply");
+        let messages = cache.load_all_messages("c1").expect("messages");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].id, "m1");
     }
 
     #[test]
@@ -555,5 +873,168 @@ mod tests {
             preview_for(Some(&deleted)).as_deref(),
             Some("Message deleted")
         );
+    }
+    #[test]
+    fn failed_echo_keeps_optimistic_pending_mentions() {
+        use crate::models::SyncResponse;
+        let cache = Cache::open_in_memory().expect("cache");
+        let mut optimistic = optimistic_message("c1", "@Anna hi", None, false);
+        optimistic.client_id = Some("client-1".to_owned());
+        optimistic.status = "failed".to_owned();
+        optimistic.raw_metadata = Some(serde_json::json!({
+            "optimistic": true,
+            "pending_mentions": ["p1"],
+            "mention_all": true
+        }));
+        cache.upsert_message(&optimistic).expect("optimistic");
+        let mut failed = message("m1", "c1", "2026-12-03T12:00:00Z", "@Anna hi");
+        failed.client_id = Some("client-1".to_owned());
+        failed.status = "failed".to_owned();
+        failed.raw_metadata = Some(serde_json::json!({"send_error": {"code": "timeout"}}));
+        let sync = SyncResponse {
+            chats: Vec::new(),
+            messages: vec![failed],
+            contacts: Vec::new(),
+            accounts: Vec::new(),
+            whatsapp: None,
+            cursor: None,
+            has_more: false,
+            deleted_chat_ids: Vec::new(),
+        };
+        apply_sync(&cache, &sync).expect("sync");
+        let stored = cache.get_message("m1").expect("get").expect("row");
+        assert_eq!(stored.pending_mentions(), vec!["p1"]);
+        assert!(stored.pending_mention_all());
+        assert!(stored.is_failed());
+    }
+
+    #[test]
+    fn queued_and_permanent_outbox_transitions_persist_metadata() {
+        let cache = Cache::open_in_memory().expect("cache");
+        let mut local = optimistic_message_in("c1", "hi", None, false, "local", None, None);
+        local.client_id = Some("client-1".to_owned());
+        local.raw_metadata = Some(serde_json::json!({
+            "optimistic": true,
+            "pending_mentions": ["p1"]
+        }));
+        cache.upsert_message(&local).expect("local");
+
+        let queued = mark_outbox_queued(&cache, &local.id, "network_error")
+            .expect("queue")
+            .expect("row");
+        assert_eq!(queued.status, "pending");
+        assert!(crate::outbox::is_queued(&queued));
+        assert!(crate::outbox::should_auto_retry(&queued));
+        let stored = cache.get_message(&local.id).expect("get").expect("row");
+        assert_eq!(stored.pending_mentions(), vec!["p1"]);
+        assert!(stored.raw_metadata.as_ref().is_some_and(|m| m
+            .get("outbox")
+            .and_then(|o| o.get("queued"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)));
+
+        let failed = mark_outbox_failed(&cache, &local.id, "http_400")
+            .expect("fail")
+            .expect("row");
+        assert_eq!(failed.status, "failed");
+        assert!(!crate::outbox::is_queued(&failed));
+        assert!(!crate::outbox::should_auto_retry(&failed));
+        assert!(failed.raw_metadata.as_ref().is_some_and(|m| m
+            .get("send_error")
+            .and_then(|e| e.get("code"))
+            .and_then(serde_json::Value::as_str)
+            == Some("http_400")));
+        let unsettled = cache.load_outgoing_unsettled_messages().expect("list");
+        assert_eq!(unsettled.len(), 1);
+    }
+
+    #[test]
+    fn paused_outbox_row_resumes_without_auto_retrying_while_paused() {
+        let cache = Cache::open_in_memory().expect("cache");
+        let mut local = optimistic_message_in("c1", "hi", None, false, "local", None, None);
+        local.client_id = Some("client-1".to_owned());
+        cache.upsert_message(&local).expect("local");
+
+        let paused = mark_outbox_paused(&cache, &local.id, "locked")
+            .expect("pause")
+            .expect("row");
+        assert!(crate::outbox::is_paused(&paused));
+        assert!(!crate::outbox::is_queued(&paused));
+        assert!(!crate::outbox::should_auto_retry(&paused));
+
+        let resumed = resume_outbox_paused(&cache).expect("resume");
+        assert_eq!(resumed, 1);
+        let stored = cache.get_message(&local.id).expect("get").expect("row");
+        assert!(!crate::outbox::is_paused(&stored));
+        assert!(crate::outbox::is_queued(&stored));
+        assert!(crate::outbox::should_auto_retry(&stored));
+        assert_eq!(resume_outbox_paused(&cache).expect("resume again"), 0);
+    }
+
+    #[test]
+    fn sync_and_ws_failed_echoes_preserve_paused_optimistic_rows() {
+        use crate::models::{ChatWithLastMessage, SyncResponse};
+        let cache = Cache::open_in_memory().expect("cache");
+        cache.upsert_chat(&chat("c1")).expect("chat");
+        let mut local = optimistic_message_in("c1", "queued", None, false, "local", None, None);
+        local.client_id = Some("client-1".to_owned());
+        cache.upsert_message(&local).expect("local");
+        let paused = mark_outbox_paused(&cache, &local.id, "unauthorized")
+            .expect("pause")
+            .expect("row");
+        assert!(crate::outbox::is_paused(&paused));
+
+        let mut failed = message("m1", "c1", "2026-12-27T10:00:00Z", "queued");
+        failed.client_id = Some("client-1".to_owned());
+        failed.status = "failed".to_owned();
+        failed.raw_metadata = Some(serde_json::json!({
+            "send_error": { "code": "unauthorized", "message": "", "at": "x" }
+        }));
+
+        let sync = SyncResponse {
+            chats: Vec::new(),
+            messages: vec![failed.clone()],
+            contacts: Vec::new(),
+            accounts: Vec::new(),
+            whatsapp: None,
+            cursor: None,
+            has_more: false,
+            deleted_chat_ids: Vec::new(),
+        };
+        apply_sync(&cache, &sync).expect("sync");
+        let stored = cache.load_all_messages("c1").expect("messages");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, local.id);
+        assert!(crate::outbox::is_paused(&stored[0]));
+
+        apply_ws_event(&cache, &WsEvent::MessageNew(failed.clone())).expect("ws");
+        let stored = cache.load_all_messages("c1").expect("messages");
+        assert_eq!(stored.len(), 1);
+        assert!(crate::outbox::is_paused(&stored[0]));
+
+        let bootstrap = crate::models::BootstrapResponse {
+            user: crate::models::User {
+                id: "u1".to_owned(),
+                username: "user".to_owned(),
+                storage_mode: crate::models::StorageMode::Plain,
+                created_at: "2026-12-27T10:00:00Z".to_owned(),
+            },
+            chats: vec![ChatWithLastMessage {
+                chat: chat("c1"),
+                last_message: Some(failed),
+            }],
+            contacts: Vec::new(),
+            accounts: Vec::new(),
+            whatsapp: None,
+            cursor: None,
+            server_time: None,
+        };
+        apply_bootstrap(&cache, &bootstrap).expect("bootstrap");
+        let stored = cache.load_all_messages("c1").expect("messages");
+        assert_eq!(stored.len(), 1);
+        assert!(crate::outbox::is_paused(&stored[0]));
+        assert_eq!(resume_outbox_paused(&cache).expect("resume"), 1);
+        let resumed = cache.get_message(&local.id).expect("get").expect("row");
+        assert!(crate::outbox::is_queued(&resumed));
     }
 }

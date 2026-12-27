@@ -24,6 +24,8 @@ import {
   pollPrompt,
   pollTally,
   pollVoteAffordance,
+  pollVoterLabel,
+  pollVoterSummary,
 } from "@/lib/poll-text";
 import { isOfflineNotice } from "@/lib/offline";
 import { useI18n } from "@/lib/i18n";
@@ -40,6 +42,8 @@ interface PollCardProps {
   userId: string;
   capabilities: Capabilities;
   source: ChatSource;
+  /** The chat has an account that can cast a native poll ballot. */
+  accountBacked?: boolean;
   isMine: boolean;
   /** The chat the poll lives in, used for voter avatars in the votes sheet. */
   chatId?: string;
@@ -54,6 +58,7 @@ export function PollCard({
   userId,
   capabilities,
   source,
+  accountBacked = false,
   isMine,
   chatId,
   busy = false,
@@ -76,19 +81,25 @@ export function PollCard({
   const votersByOption = new Map(
     poll.options.map((option) => [
       option.id,
-      votersForOption(poll, option.id).filter(
-        (voter) => voter.name !== null && voter.name !== undefined && voter.name.trim() !== "",
-      ),
+      votersForOption(poll, option.id),
     ]),
   );
-  const namedVoters = new Set(
+  const knownVoters = new Set(
     [...votersByOption.values()].flatMap((list) => list.map((voter) => voter.id)),
   ).size;
-  // Nothing to open when the poll hides voters or the bridge never saw a name.
-  const canViewVotes = !poll.anonymous && namedVoters > 0;
+  // Open the sheet whenever at least one voter is known — anonymous polls
+  // included; a voter without a name renders under the fallback label.
+  const canViewVotes = knownVoters > 0;
   // One of three looks: an offer to vote, a settled ballot that can still be
   // changed or taken back, or results only.
-  const affordance = pollVoteAffordance(poll, capabilities, userId, source);
+  const affordance = pollVoteAffordance(
+    poll,
+    capabilities,
+    userId,
+    source,
+    undefined,
+    accountBacked,
+  );
   const acceptingVotes = affordance !== "read_only";
   const settled = affordance === "settled";
   const canClose = canClosePoll(poll, capabilities, isMine);
@@ -109,7 +120,7 @@ export function PollCard({
     } catch (cause) {
       // Put the previous ballot back so the card never shows a selection the
       // server refused, then explain the reason inline.
-      const failure = pollVoteFailure(previous, cause);
+      const failure = pollVoteFailure(previous, cause, source);
       setSelected(failure.selected);
       setError(failure.error);
     } finally {
@@ -150,6 +161,7 @@ export function PollCard({
           const percent = tally.known ? pollPercent(count, totalVotes) : 0;
           const checked = selected.includes(option.id);
           const voters = votersByOption.get(option.id) ?? [];
+          const voterSummary = pollVoterSummary(voters, t("poll.unknownVoter"));
           return (
             <Pressable
               key={option.id}
@@ -219,12 +231,8 @@ export function PollCard({
               ) : null}
               {voters.length > 0 ? (
                 <AppText variant="micro" numberOfLines={1} style={styles.voters}>
-                  {voters
-                    .map((voter) => voter.name?.trim())
-                    .filter((name): name is string => Boolean(name))
-                    .slice(0, 4)
-                    .join(", ")}
-                  {voters.length > 4 ? ` +${voters.length - 4}` : ""}
+                  {voterSummary.labels.join(", ")}
+                  {voterSummary.extra > 0 ? ` +${voterSummary.extra}` : ""}
                 </AppText>
               ) : null}
             </Pressable>
@@ -246,7 +254,6 @@ export function PollCard({
       <View style={styles.footer}>
         <AppText variant="micro" color={colors.muted}>
           {pollFooter(poll, tally)}
-          {poll.anonymous && tally.known ? t("poll.votersHidden") : ""}
         </AppText>
         {submitting ? (
           <AppText variant="micro" color={colors.muted}>
@@ -328,25 +335,28 @@ export function PollCard({
                   {pollCountLabel(count, tally)}
                 </AppText>
               </View>
-              {voters.map((voter) => (
-                <View key={voter.id} style={styles.voterRow}>
-                  <SenderAvatar
-                    chatId={chatId ?? ""}
-                    senderId={voter.id}
-                    title={voter.name ?? t("poll.unknownVoter")}
-                    size={26}
-                    enabled={chatId !== undefined}
-                    enlarge={false}
-                  />
-                  <AppText
-                    variant="meta"
-                    style={styles.voterName}
-                    numberOfLines={1}
-                  >
-                    {voter.name ?? t("poll.unknownVoter")}
-                  </AppText>
-                </View>
-              ))}
+              {voters.map((voter) => {
+                const label = pollVoterLabel(voter, t("poll.unknownVoter"));
+                return (
+                  <View key={voter.id} style={styles.voterRow}>
+                    <SenderAvatar
+                      chatId={chatId ?? ""}
+                      senderId={voter.id}
+                      title={label}
+                      size={26}
+                      enabled={chatId !== undefined}
+                      enlarge={false}
+                    />
+                    <AppText
+                      variant="meta"
+                      style={styles.voterName}
+                      numberOfLines={1}
+                    >
+                      {label}
+                    </AppText>
+                  </View>
+                );
+              })}
             </View>
           );
         })}

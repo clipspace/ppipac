@@ -106,6 +106,90 @@ describe("message preview decision", () => {
     expect(shouldShowLinkPreview(textMessage(url, { deleted: true }))).toBe(false);
   });
 
+  it("never falls back to Instagram metadata on privacy-gated messages", () => {
+    const raw_metadata = {
+      instagram_post_url: "https://www.instagram.com/reel/DhDxPLFNzUY/",
+      instagram_shortcode: "DhDxPLFNzUY",
+    };
+    for (const extra of [
+      { deleted: true },
+      { view_once: true },
+      { ephemeral: true },
+      { poll: {} },
+    ] as const) {
+      const gated = textMessage("", { raw_metadata, ...extra });
+      expect(shouldShowLinkPreview(gated), JSON.stringify(extra)).toBe(false);
+      expect(previewUrlForMessage(gated), JSON.stringify(extra)).toBeNull();
+      const withCaption = textMessage("Alice shared a post", {
+        raw_metadata,
+        ...extra,
+      });
+      expect(previewUrlForMessage(withCaption), JSON.stringify(extra)).toBeNull();
+    }
+  });
+
+  it("falls back to shared Instagram metadata when text lacks a URL", () => {
+    const shared = textMessage("Alice shared a post", {
+      raw_metadata: {
+        instagram_post_url: "https://www.instagram.com/reel/DhDxPLFNzUY/",
+        instagram_shortcode: "DhDxPLFNzUY",
+      },
+    });
+    expect(shouldShowLinkPreview(shared)).toBe(true);
+    expect(previewUrlForMessage(shared)).toBe(
+      "https://www.instagram.com/reel/DhDxPLFNzUY/",
+    );
+
+    const shortcodeOnly = textMessage("Shared a post", {
+      raw_metadata: { instagram_shortcode: "DhDxPLFNzUY" },
+    });
+    expect(shouldShowLinkPreview(shortcodeOnly)).toBe(true);
+    expect(previewUrlForMessage(shortcodeOnly)).toBe(
+      "https://www.instagram.com/p/DhDxPLFNzUY/",
+    );
+
+    expect(
+      shouldShowLinkPreview(
+        textMessage("Shared a post", {
+          raw_metadata: {
+            instagram_post_url: "https://example.com/not-instagram",
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      previewUrlForMessage(shared, { disabled: true }),
+    ).toBeNull();
+    // Shared post metadata wins over a caption URL so the post viewer stays
+    // the primary action.
+    expect(
+      previewUrlForMessage(
+        textMessage("see https://example.com/story", {
+          raw_metadata: { instagram_shortcode: "DhDxPLFNzUY" },
+        }),
+      ),
+    ).toBe("https://www.instagram.com/p/DhDxPLFNzUY/");
+    expect(
+      previewUrlForMessage(
+        textMessage("caption https://example.com/story", {
+          raw_metadata: {
+            instagram_post_url: "https://www.instagram.com/reel/DhDxPLFNzUY/",
+          },
+        }),
+      ),
+    ).toBe("https://www.instagram.com/reel/DhDxPLFNzUY/");
+    // Foreign metadata is ignored and the caption URL still previews.
+    expect(
+      previewUrlForMessage(
+        textMessage("see https://example.com/story", {
+          raw_metadata: {
+            instagram_post_url: "https://example.com/not-instagram",
+          },
+        }),
+      ),
+    ).toBe("https://example.com/story");
+  });
+
   it("rejects muted or hidden chats via context flags", () => {
     const message = textMessage("https://example.com/x");
     expect(shouldShowLinkPreview(message, { muted: true })).toBe(false);

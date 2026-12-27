@@ -30,6 +30,7 @@ import {
   removeWallpaperFiles,
   resetAppearanceExtras,
 } from "@/lib/appearance-extras";
+import { clearCustomEmojiPalette } from "@/lib/custom-emoji-palette-store";
 import { setGenZEmojiMemes, setGenZMode } from "@/lib/gen-z";
 import { clearAllChatWallpapers } from "@/lib/local-prefs";
 import {
@@ -43,6 +44,7 @@ import {
 } from "@/lib/palettes";
 import type { SchemePreference } from "@/lib/scheme";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
+import { appearanceTag } from "@/lib/onboarding";
 import { colors, scheme as activeScheme } from "@/lib/theme";
 
 const APPEARANCE_NOTE_KEYS: Record<AppearanceMode, TranslationKey> = {
@@ -89,18 +91,18 @@ export function AppearanceSection() {
   const overridesPalette = appearanceOverridesPalette(mode);
 
   /**
-   * Back to what a fresh install has: ppipac, graphite, the device scheme, no
-   * wallpaper, circle avatars, emoji bubbles bare. The three file-backed
+   * Back to what a fresh install has: YORD, palette graphite, the device scheme,
+   * no wallpaper, circle avatars, emoji bubbles bare. The three file-backed
    * choices are written first, then the kv ones (a reload must not race an
    * unfinished write), then the bundle restarts once so baked styles follow.
    */
   async function performReset() {
-    writeAppearanceMode("ppipac");
+    writeAppearanceMode("yord");
     // Drops the saved custom colours too, so picking "custom" later cannot
     // revive a palette the reset was supposed to forget.
     resetPalette();
     writeSchemePreference("system");
-    setMode("ppipac");
+    setMode("yord");
     setPaletteId("graphite");
     setSchemePreference("system");
     const chatWallpapers = await clearAllChatWallpapers();
@@ -108,6 +110,7 @@ export function AppearanceSection() {
     await resetAppearanceExtras();
     await setGenZMode(false);
     await setGenZEmojiMemes(true);
+    await clearCustomEmojiPalette();
     reloadBundle();
   }
 
@@ -186,6 +189,7 @@ export function AppearanceSection() {
               <AppearanceCard
                 name={entry.name}
                 note={t(APPEARANCE_NOTE_KEYS[entry.id])}
+                tag={appearanceTag(entry.id) || undefined}
                 active={entry.id === mode}
                 tokens={appearancePreviewTokens(
                   entry.id,
@@ -216,7 +220,7 @@ export function AppearanceSection() {
 
       {/*
         The first-run picker stays reachable: it is the one place that shows
-        all four looks with System / Light / Dark at once. Opening it from here
+        all five looks with System / Light / Dark at once. Opening it from here
         is a look back — it never clears the "onboarded" flag, so backing out
         cannot make the app ask again on the next launch.
       */}

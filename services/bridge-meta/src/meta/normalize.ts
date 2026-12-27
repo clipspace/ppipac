@@ -105,6 +105,14 @@ function boolValue(value: unknown): boolean {
   return value === true;
 }
 
+/** Boolean-ish flag from webhook payloads (booleans, "true"/"1"). */
+function flagValue(value: unknown): boolean {
+  if (value === true || value === 1) return true;
+  if (typeof value !== "string") return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === "true" || normalized === "1" || normalized === "yes";
+}
+
 function objectValue(value: unknown): AnyRecord | null {
   return isRecord(value) ? value : null;
 }
@@ -236,9 +244,8 @@ function normalizeMessagingItem(
           boolValue(message["ephemeral"]) ||
           boolValue(message["is_ephemeral_message"]);
         const viewOnce =
-          ephemeral ||
-          boolValue(message["view_once"]) ||
-          boolValue(message["is_view_once"]);
+          flagValue(message["view_once"]) ||
+          flagValue(message["is_view_once"]);
         events.push({
           kind: "message",
           chat_id: chatId,

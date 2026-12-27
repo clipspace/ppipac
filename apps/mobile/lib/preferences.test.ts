@@ -16,6 +16,7 @@ import {
   preferenceControl,
   preferenceDisabledByIncognito,
   preferencePatch,
+  preferencePending,
 } from "./preferences";
 
 describe("mergePreferences", () => {
@@ -140,6 +141,13 @@ describe("preference groups", () => {
     }
   });
 
+  it("keeps the custom emoji palette custom-rendered in the messaging group", () => {
+    const messaging = PREFERENCE_GROUPS.find((group) => group.id === "messaging");
+    expect(messaging?.keys).toContain("messaging.custom_emoji_palette");
+    expect(preferenceControl("messaging.custom_emoji_palette")).toBe("custom");
+    expect(PREFERENCE_OPTIONS["messaging.custom_emoji_palette"]).toBeUndefined();
+  });
+
   it("keeps the WhatsApp read-receipt opt-in in the privacy group", () => {
     const privacy = PREFERENCE_GROUPS.find((group) => group.id === "privacy");
     expect(privacy?.keys).toContain("privacy.whatsapp_read_receipts");
@@ -218,5 +226,14 @@ describe("auto-lock clamping", () => {
     expect(clampAutoLockMinutes(Number.NaN)).toBe(
       PREFERENCE_DEFAULTS["system.auto_lock_minutes"],
     );
+  });
+});
+
+describe("media data-saver preference controls", () => {
+  it("enables the media keys this client enforces instead of greying them out", () => {
+    expect(preferencePending("media.auto_download")).toBe(false);
+    expect(preferencePending("media.save_to_device")).toBe(false);
+    // Keys still owned by other clients stay marked pending.
+    expect(preferencePending("archive.keep_deleted")).toBe(true);
   });
 });

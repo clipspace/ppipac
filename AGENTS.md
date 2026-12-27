@@ -60,6 +60,10 @@ node scripts/agent-notify.mjs "Otázka: ... + doporučená varianta"
 - Work on `beta`; `main` is the stable WhatsApp MVP.
 - Do not commit secrets (`deploy/.env` stays `0600`).
 - Run the full test matrix before pushing; update `TODO.md` with the batch.
+- **Client parity rule:** Every chat-facing change must ship on mobile + web +
+  desktop where sensible. Mobile is the primary surface until the current app
+  release is done. If a platform is skipped, record why in `TODO.md`. Update
+  `TODO.md`, `DONE.md` and `docs/CLIENT-PARITY.md` in the same batch.
 - Watermarks are for files outside the sandbox: anything created or edited
   outside `~/ai_slop` gets `#Co-created by ai <model>` / `//Co-created by ai <model>`.
 - Inside `~/ai_slop` — this repo included — new files get no watermark.

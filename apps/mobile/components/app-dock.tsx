@@ -23,10 +23,10 @@ import {
   CAPSULE_PAD,
   CAPSULE_RADIUS,
   DOCK_CAPSULE,
-  DOCK_ORDER,
   SPOT,
   dockCapsuleBottomOffset,
   dockItemForRoute,
+  dockItemsForPrefs,
   dockSegments,
   dockUnreadCount,
   findClipPalChatId,
@@ -40,9 +40,11 @@ import {
   type DockItemId,
 } from "@/lib/app-dock";
 import { openAssistantChat } from "@/lib/assistant";
+import { openChat as openChatRoute, openTab } from "@/lib/chat-nav";
 import { afterGesture } from "@/lib/close-guard";
 import { selection, tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
+import { useDevicePrefs } from "@/lib/local-prefs";
 import { motion } from "@/lib/motion";
 import { queryKeys, useCachedData } from "@/lib/query";
 import { chromeTokens, dockTokens, fonts } from "@/lib/theme";
@@ -59,6 +61,7 @@ const PILL_MID = 100;
 
 const ICONS: Partial<Record<DockItemId, IconName>> = {
   messages: "chat",
+  experimental: "grid",
   settings: "settings",
   account: "user",
 };
@@ -94,6 +97,11 @@ export function AppDock() {
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
   const { t } = useI18n();
+  const devicePrefs = useDevicePrefs();
+  const items = useMemo(
+    () => dockItemsForPrefs(devicePrefs.experimentalFeed),
+    [devicePrefs.experimentalFeed],
+  );
   const [openingClipPal, setOpeningClipPal] = useState(false);
   /** Measured row width inside the capsule padding. */
   const [rowWidth, setRowWidth] = useState(0);
@@ -110,7 +118,7 @@ export function AppDock() {
     findClipPalChatId(rows) ??
     (openChat && isClipPalChat(openChat) ? openChat.id : null);
   const active = dockItemForRoute(segments, { clipPalChatId });
-  const activeIndex = active ? DOCK_ORDER.indexOf(active) : -1;
+  const activeIndex = active ? items.indexOf(active) : -1;
   // The badge mirrors the visible inbox and hides on its own tab; a snooze
   // that runs out is picked up on the next render (a sync or a route change).
   const unread = dockUnreadCount(rows, {
@@ -157,14 +165,14 @@ export function AppDock() {
   useEffect(() => {
     const measured =
       rowWidth > 0 &&
-      DOCK_ORDER.every(
+      items.every(
         (item) =>
           glyphWidths[item] !== undefined && (glyphWidths[item] ?? 0) > 0,
       );
     pills.value = measured
-      ? DOCK_ORDER.map((item) => glyphWidths[item] as number)
+      ? items.map((item) => glyphWidths[item] as number)
       : [];
-  }, [rowWidth, glyphWidths, pills]);
+  }, [items, rowWidth, glyphWidths, pills]);
 
   const onRowLayout = useCallback(
     (event: LayoutChangeEvent) => {
@@ -193,17 +201,14 @@ export function AppDock() {
     if (openingClipPal) return;
     // The inbox cache already knows the room: go straight there.
     if (clipPalChatId) {
-      router.navigate({
-        pathname: "/(app)/chat/[id]",
-        params: { id: clipPalChatId },
-      });
+      openChatRoute(router, clipPalChatId);
       return;
     }
     // First open (or a cold cache): the server resolves the reserved room.
     setOpeningClipPal(true);
     try {
       const id = await openAssistantChat();
-      router.navigate({ pathname: "/(app)/chat/[id]", params: { id } });
+      openChatRoute(router, id);
     } catch {
       // The assistant screen owns the retry and the error line.
       router.navigate("/(app)/assistant");
@@ -213,11 +218,13 @@ export function AppDock() {
   }, [clipPalChatId, openingClipPal, router]);
 
   const activate = (index: number) => {
-    const item = DOCK_ORDER[index];
+    const item = items[index];
     if (!item || item === active) return;
-    if (item === "messages") router.navigate("/(app)");
-    else if (item === "settings") router.navigate("/(app)/settings");
-    else if (item === "account") router.navigate("/(app)/accounts");
+    if (item === "messages") openTab(router, "/(app)");
+    else if (item === "experimental")
+      openTab(router, "/(app)/experimental/feed");
+    else if (item === "settings") openTab(router, "/(app)/settings");
+    else if (item === "account") openTab(router, "/(app)/accounts");
     else void openClipPal();
   };
 
@@ -342,10 +349,11 @@ export function AppDock() {
   ]);
 
   // Hooks ran above; from here the dock can decide to draw nothing.
-  if (!active) return null;
+  if (!active || activeIndex < 0) return null;
 
   const label = (item: DockItemId) => {
     if (item === "messages") return t("nav.conversations");
+    if (item === "experimental") return t("nav.feed");
     if (item === "clipPal") return "clip pal";
     if (item === "settings") return t("nav.settings");
     return t("settings.account");
@@ -354,7 +362,7 @@ export function AppDock() {
   const badgeFor = (item: DockItemId) =>
     item === "messages" ? unreadBadgeLabel(unread) : null;
 
-  const glyphCap = spotGlyphCap(rowWidth, DOCK_ORDER.length);
+  const glyphCap = spotGlyphCap(rowWidth, items.length);
 
   return (
     <View
@@ -371,7 +379,7 @@ export function AppDock() {
             <SpotPill focus={focus} rowW={rowW} pills={pills} />
             {/* Invisible equal slots carry the tab semantics for screen readers. */}
             <View style={styles.slots}>
-              {DOCK_ORDER.map((item, index) => {
+              {items.map((item, index) => {
                 const labelText = label(item);
                 const badge = badgeFor(item);
                 return (
@@ -392,7 +400,7 @@ export function AppDock() {
               importantForAccessibility="no-hide-descendants"
               style={StyleSheet.absoluteFill}
             >
-              {DOCK_ORDER.map((item, index) => (
+              {items.map((item, index) => (
                 <SpotGlyph
                   key={item}
                   item={item}

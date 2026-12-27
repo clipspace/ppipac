@@ -24,7 +24,11 @@ export interface Capabilities {
   edits: boolean;
   deletes: boolean;
   native_polls: boolean;
+  /** Whether a native poll can be created (IG user sessions can only read/vote). */
+  native_poll_create: boolean;
   local_polls: boolean;
+  /** Whether media and text can be sent together in one network message. */
+  media_captions: boolean;
   read_receipts: boolean;
   typing: boolean;
   presence: boolean;
@@ -50,6 +54,12 @@ export interface MetaCredentials {
   password: string | null;
   /** Serialized `instagram-private-api` state (cookies + device). */
   session: string | null;
+  /**
+   * Server-managed monotonic generation of the stored credentials. Incremented
+   * on every login and persisted session rotation; used for CAS updates and to
+   * tell a rotated-session push from a genuinely new login.
+   */
+  credentials_version: number;
   app_id: string | null;
   app_secret: string;
   verify_token: string;
@@ -78,6 +88,8 @@ export interface MetaStatus {
   remote_account_id: string | null;
   display_name: string | null;
   last_error: string | null;
+  /** Stable machine reason for `last_error` (login_required, checkpoint_required, ...). */
+  last_error_code?: string;
   capabilities: Capabilities | null;
   updated_at: string;
 }
@@ -137,6 +149,8 @@ export interface SendRequest {
   thread_id: string | null;
   quick_replies: QuickReply[] | null;
   template: Record<string, unknown> | null;
+  /** Client-generated idempotency key for retry-safe outbound sends. */
+  client_id?: string | null;
 }
 
 export interface EditRequest {
@@ -165,17 +179,98 @@ export interface TypingRequest {
   is_typing: boolean;
 }
 
+/** What a chat's mute should let through: everything, mentions only, or nothing. */
+export type MuteMode = "all" | "mentions" | "none";
+
+/** What the platform actually applied; `none` is muted, `all` is unmuted. */
+export type MutePlatformMode = "all" | "none";
+
+/**
+ * Per-chat mute from the shared bridge contract. `chat_id` names the network
+ * conversation; `mode` is optional for older callers and, when present,
+ * overrides the legacy `muted` boolean. `seconds` is a bounded mute duration.
+ */
+export interface MuteRequest {
+  chat_id: string;
+  muted?: boolean;
+  seconds?: number;
+  mode?: MuteMode;
+}
+
+/**
+ * Structured propagation result. Valid requests that a source cannot perform
+ * still answer 200 with `applied: false` and a stable reason, so the server
+ * can keep its local mute and surface the partial propagation honestly.
+ */
+export interface MuteResult {
+  applied: boolean;
+  platform_mode?: MutePlatformMode;
+  reason?: string;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Directory search and direct chat resolution                               */
+/* ------------------------------------------------------------------------- */
+
+/** One person found by a bridge's contact directory search. */
+export interface DirectoryContact {
+  /** Peer id / send target (Instagram numeric pk). */
+  remote_id: string;
+  /** Platform user id; meta duplicates `remote_id`. */
+  user_id?: string;
+  title: string;
+  username?: string;
+  phone?: string;
+  avatar_url?: string;
+  /** True when a direct thread with this person already exists in the cache. */
+  existing_chat?: boolean;
+  /**
+   * Real Instagram thread id when `existing_chat` is true. Meta directory
+   * results keep the peer pk in `remote_id`; callers that need the canonical
+   * send target should call `POST /chats/direct` or use this id.
+   */
+  thread_id?: string;
+}
+
+export interface DirectChatRequest {
+  remote_id?: string;
+  user_id?: string;
+  username?: string;
+  phone?: string;
+  title?: string;
+}
+
+export interface DirectChatInfo {
+  remote_id: string;
+  title: string;
+  username?: string;
+  phone?: string;
+  avatar_url?: string;
+}
+
+export interface DirectChatResult {
+  chat: DirectChatInfo;
+  created?: boolean;
+  /** The platform thread does not exist yet; the first send creates it. */
+  needs_send?: boolean;
+}
+
 export interface ReactRequest {
   remote_id: string;
   message_remote_id: string;
   emoji: string;
   remove: boolean;
+  client_id?: string | null;
 }
 
 export interface VoteRequest {
   remote_id: string;
   message_remote_id: string | null;
   option_ids: string[];
+  option_texts?: string[];
+  poll_id?: string | null;
+  poll_timestamp_ms?: number | null;
+  client_id?: string | null;
 }
 
 export interface PollCloseRequest {
@@ -212,6 +307,22 @@ export interface MediaRef {
 
 export type ChatKind = "direct" | "group" | "channel" | "unknown";
 
+/** Normalized lifecycle of a `kind: "call"` bridge message. */
+export type CallMessageStatus =
+  | "started"
+  | "answered"
+  | "ended"
+  | "missed"
+  | "declined";
+
+/** Call fields mirrored in `raw_metadata` and carried on `BridgeMessage.call`. */
+export interface BridgeCallInfo {
+  call_id: string;
+  status: CallMessageStatus;
+  is_video: boolean;
+  is_group: boolean;
+}
+
 export interface MessageChatRef {
   remote_id: string;
   title: string;
@@ -227,13 +338,18 @@ export interface BridgeMessage {
   sender_avatar?: string;
   timestamp: string;
   direction: "incoming" | "outgoing";
-  kind: MediaKind | "text" | "system";
-  text?: string;
+  kind: MediaKind | "text" | "system" | "poll" | "call";
+  /** Null for call events and media-only rows. */
+  text?: string | null;
   media?: MediaRef;
   view_once: boolean;
   reply_to_remote_id?: string;
   status?: "pending" | "sent" | "delivered" | "read" | "failed";
   historical?: boolean;
+  /** Native poll carried by a message event of kind `poll`. */
+  poll?: PollState;
+  /** Call details carried by a message event of kind `call`. */
+  call?: BridgeCallInfo;
 }
 
 export interface MessageEventData {
@@ -248,6 +364,7 @@ export interface ConnectionEventData {
   remote_account_id?: string;
   display_name?: string;
   last_error?: string;
+  last_error_code?: string;
 }
 
 export interface MessageDeleteEventData {
@@ -301,6 +418,12 @@ export interface PollTotal {
   count: number;
 }
 
+export interface PollVoter {
+  id: string;
+  name?: string | null;
+  options: string[];
+}
+
 export interface PollState {
   id: string;
   question: string;
@@ -309,16 +432,31 @@ export interface PollState {
   anonymous: boolean;
   expires_at: string | null;
   closed: boolean;
-  /** Always false: Meta has no native DM poll API. */
-  native: false;
+  /** True when the network owns the poll (Instagram DM polls). */
+  native: boolean;
   votes: PollVote[];
+  voters?: PollVoter[];
   totals: PollTotal[];
+  counts_partial?: boolean;
 }
 
 export interface PollEventData {
   chat_remote_id: string;
   message_remote_id: string;
   poll: PollState;
+}
+
+export interface GroupParticipantEventData {
+  remote_id: string;
+  name?: string;
+  admin?: string;
+}
+
+export interface GroupEventData {
+  remote_id: string;
+  participants: GroupParticipantEventData[];
+  /** Full metadata when absent; a membership delta otherwise. */
+  action?: string;
 }
 
 export interface BridgeEventDataMap {
@@ -330,6 +468,7 @@ export interface BridgeEventDataMap {
   typing: TypingEventData;
   poll: PollEventData;
   poll_update: PollEventData;
+  group: GroupEventData;
 }
 
 export type BridgeEventType = keyof BridgeEventDataMap;
@@ -389,6 +528,10 @@ export interface InstagramFeedPage {
 
 export interface InstagramReelItem {
   id: string;
+  /** `reel` for video posts/reels, `post` for photos and carousels. */
+  kind?: "post" | "reel";
+  shortcode?: string;
+  media_id?: string;
   caption: string | null;
   author: InstagramBrowseAuthor;
   /** Unix timestamp in seconds. */
@@ -400,11 +543,94 @@ export interface InstagramReelItem {
   width: number;
   height: number;
   duration_ms: number;
+  /** All photos/videos of a post or carousel, in order. */
+  media?: InstagramPostMedia[];
+}
+
+export interface InstagramPostMedia {
+  type: "image" | "video";
+  url: string;
+  thumbnail_url?: string | null;
+  width: number;
+  height: number;
+  duration_ms?: number | null;
 }
 
 export interface InstagramReelsPage {
   items: InstagramReelItem[];
   next_cursor: string | null;
+}
+
+export interface InstagramStoryItem {
+  /** Full Instagram story id (`pk_owner`) when present, otherwise the pk. */
+  id: string;
+  /** Numeric story media pk as a decimal string. */
+  pk: string;
+  media_type: "image" | "video";
+  /** Direct CDN URL (https only). */
+  url: string;
+  /** Poster frame for videos; null for images. */
+  thumbnail_url: string | null;
+  width: number;
+  height: number;
+  duration_ms: number | null;
+  /** Unix timestamp in seconds. */
+  taken_at: number;
+  /** Unix timestamp in seconds when the story expires. */
+  expiring_at: number | null;
+  has_audio: boolean;
+}
+
+export interface InstagramStoryTrayItem {
+  user: InstagramBrowseAuthor;
+  /** Unix timestamp in seconds of the newest story item. */
+  latest_taken_at: number;
+  /** Unix timestamp in seconds when the reel expires. */
+  expiring_at: number | null;
+  media_count: number;
+  /** Numeric `seen` state from Instagram (`reel.seen`). */
+  seen_count: number;
+  items: InstagramStoryItem[];
+}
+
+export interface InstagramStoriesPage {
+  status: "ok";
+  tray: InstagramStoryTrayItem[];
+  fetched_at: string;
+}
+
+export interface InstagramUserStoryPage {
+  status: "ok";
+  reel: InstagramStoryTrayItem;
+  fetched_at: string;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Instagram feed media actions (personal Instagram sessions only)           */
+/* ------------------------------------------------------------------------- */
+
+export interface InstagramMediaLikeRequest {
+  /** Media pk, full `pk_authorid` id, or URL shortcode. */
+  media_id: string;
+  liked: boolean;
+}
+
+export interface InstagramMediaLikeResult {
+  status: "ok";
+  /** Canonical numeric media pk sent to Instagram. */
+  media_id: string;
+  liked: boolean;
+}
+
+export interface InstagramMediaSaveRequest {
+  /** Media pk, full `pk_authorid` id, or URL shortcode. */
+  media_id: string;
+  saved: boolean;
+}
+
+export interface InstagramMediaSaveResult {
+  status: "ok";
+  saved: boolean;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -414,8 +640,12 @@ export interface InstagramReelsPage {
 export type BridgeErrorCode =
   | "unauthorized"
   | "bad_request"
+  | "invalid_request"
   | "not_found"
   | "bridge_unavailable"
+  | "unsupported"
+  | "unsupported_source"
+  | "rate_limited"
   | "unsupported_capability"
   | "login_not_supported"
   | "internal_error";

@@ -15,6 +15,71 @@ bridge protocol (not part of the public API).
 
 ## Endpoint map
 
+> **Recent additions (Dec 21–26 batch, updated 2026-12-26).** The
+> [OpenAPI spec](../packages/contracts/openapi.yaml) remains authoritative. New
+> routes since this page was first written:
+> - `GET /api/v1/directory/search` and `POST /api/v1/chats/direct/start`
+>   (cross-source contact lookup + direct chat creation; also
+>   `POST /api/v1/chats/direct/from-message` for WhatsApp private reply).
+> - SMS gateway: `POST /api/v1/sms/devices`, `GET /api/v1/sms/status`,
+>   `POST /api/v1/sms/devices/revoke`, `POST /api/v1/sms/chats`,
+>   `POST /api/v1/sms/heartbeat`, `GET/POST /api/v1/sms/commands[/claim|/ack]`
+>   and `POST /api/v1/sms/inbound` (device-token auth for the phone gateway).
+> - `notification_level` (`all` | `mentions` | `none`) on chat updates;
+>   mute expiry/rules gating and mention-all handling.
+> - `GET /api/v1/tiktok/oembed` and Instagram feed/media like/save endpoints
+>   behind the mobile experimental feed.
+> - Sync/message `compact` + `limit` params, raw_metadata compact allowlist,
+>   media/avatar size variants, `Range` and `ETag`/conditional caching, EXIF
+>   orientation normalization.
+> - Media thumbnail variants: `GET /api/v1/media/{id}/thumbnail?w=128|256|512|1280`
+>   (1280 JPEG q85 generated from the encrypted original; see
+>   [Thumbnails](#thumbnails); the OpenAPI `w` enum currently lists only
+>   128/256/512).
+> - Accounts: Meta auto-resume on unlock and lazy send self-heal
+>   (`SEND_SELF_HEAL_TIMEOUT_MS`, default 15000 ms, range 100..19000; internal
+>   `user_disconnected` flag not in the public payload), plus Meta start
+>   `last_error_code`; see [Beta multi-source API](#beta-multi-source-api) and
+>   [Internal bridge protocol](#internal-bridge-protocol).
+> - Google Drive encrypted per-user backups (`/api/v1/backup/drive/*`), added
+>   2026-12-24 (server `7af7925`); see [Drive backups](#drive-encrypted-backups).
+> - Pin messages to chat (WhatsApp only, `bc494cd`/`e46d8e5`):
+>   `POST /api/v1/messages/{id}/pin` (`{pinned?, duration_seconds?}`) and
+>   `DELETE /api/v1/messages/{id}/pin`; `Capabilities.pin`,
+>   `Message.pinned_at/pinned_until/pinned_by`, `Chat.pinned_messages`
+>   summaries, `message_pin` bridge event, `message.updated` + `chat.updated`
+>   broadcasts; see [Pinned messages](#pinned-messages).
+> - Experimental Snapchat source (`snapchat`, `e0f9d29`/`9c2d019`/`72142a7`):
+>   `services/snapchat-bridge` sidecar on loopback `18103`
+>   (`BRIDGE_SNAPCHAT_URL`, `BRIDGE_TOKEN_SNAPCHAT`), interactive browser login
+>   (`POST /api/v1/accounts/{id}/login/start|verify`), text/media/quote replies
+>   only, no read/view receipts; self-authored `message` events may carry
+>   `direction:"outgoing"`; unmatched `receipt` events are buffered (120 s /
+>   512 per account). See [Beta multi-source API](#beta-multi-source-api) and
+>   [Internal bridge protocol](#internal-bridge-protocol).
+> - Safe `client_id` send idempotency across bridges (`78bac86`/`9b7dd8e`
+>   bridge-meta, `58ab64d`/`51a53a0` bridge-chat, server `f94a720`): optional
+>   `client_id` (≤200 codepoints) is forwarded through API send/forwards/poll/
+>   caption split/rule engine/scheduler; per-account idempotency maps key
+>   `JSON([remote_id, client_id])` (TTL 10 min / 2000 entries, in-flight
+>   coalesce, rejections not cached); Instagram derives stable numeric
+>   `client_context`/`mutation_token`/`offline_threading_id` tokens from
+>   `client_id`; backend deployed live 2026-12-28 00:01 CET. Known gap:
+>   bridge-meta's session layer uses the stable token for reactions/votes, but
+>   server `ReactInput`/`VoteInput` + `ReactRequest`/`VoteRequest` don't carry
+>   `client_id` to the bridge; scheduled/poll creation use `client_id: None`.
+>   See [Send a message](#send-a-message) and
+>   [Internal bridge protocol](#internal-bridge-protocol). Client-side offline
+>   outbox is implemented in mobile/web/desktop and deployed live 2026-12-28
+>   with no API shape change.
+> - Avatar prewarm on `GET /api/v1/chats/{id}` and
+>   `GET /api/v1/chats/{id}/messages` (`f027dfd`/`1c3095e`, hardened
+>   `3b73043`/`7ef5820`/`7944de0`): last 20 distinct incoming senders warmed
+>   with bounded concurrency, stale refresh survives failed refreshes/backoff;
+>   see [Internal bridge protocol](#internal-bridge-protocol).
+>
+> Check the OpenAPI file for exact request/response shapes.
+
 ### System and auth
 
 | Method | Path | Auth | Purpose |
@@ -50,6 +115,8 @@ bridge protocol (not part of the public API).
 | POST | `/api/v1/messages/:id/reveal` | yes | Owner reveal of deleted/view-once content |
 | POST | `/api/v1/messages/:id/viewed` | yes | Record view-once consumption |
 | POST | `/api/v1/messages/:id/react` | yes | Add or remove a reaction; body `{emoji, remove?}` |
+| POST | `/api/v1/messages/:id/pin` | yes | Pin or unpin a message; JSON body `{pinned?, duration_seconds?}` required even when `{}` (see [Pinned messages](#pinned-messages)) |
+| DELETE | `/api/v1/messages/:id/pin` | yes | Unpin a message (alias of `POST` with `pinned:false`) |
 | GET | `/api/v1/chats/:id/export?format=json\|html` | yes | Export one of your chats; `include_deleted=1` keeps the archive |
 | GET | `/api/v1/export` | yes | Whole-account JSON backup (`include_deleted=0` to skip retained rows, `include_media=1` for base64 bytes) |
 
@@ -79,7 +146,56 @@ present. `include_media=1` adds `{"id", "mime_type", "file_name",
 "size_bytes", "sha256", "bytes_base64"}` entries, which makes the file much
 larger. The response is decrypted plaintext with
 `Content-Disposition: attachment` and `Cache-Control: no-store`. **There is no
-import/restore endpoint yet**, and the UI says so.
+HTTP import/restore endpoint yet**, and the UI says so.
+
+### Drive encrypted backups
+
+Per-user encrypted vault archives uploaded to each user's own Google Drive
+(server `7af7925`). No backup archives are stored on the server; the server DB
+keeps only the encrypted OAuth refresh token, Drive account/settings and Drive
+backup metadata, plus transient temp files (0700 dirs / 0600 files) removed
+when the upload finishes.
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| GET | `/api/v1/backup/drive/status` | yes | Configured/connected state, Google email, auto/media/retention settings, backup count, last error (`reconnect_required` when the refresh token is invalid) |
+| POST | `/api/v1/backup/drive/connect` | yes | Start Google OAuth (`drive.file` scope, `openid email`); returns authorization URL + state |
+| GET | `/api/v1/backup/drive/callback` | no (state) | Public OAuth redirect; exchanges code, stores the encrypted refresh token, 302 to an allowlisted return URL (`?drive=connected` or `?drive=error&reason=<code>`); invalid state `400`, unconfigured `503` |
+| POST | `/api/v1/backup/drive/disconnect` | yes | Remove the stored Google token; existing Drive files are untouched |
+| POST | `/api/v1/backup/drive/run` | yes | Trigger an immediate backup (`202`; unfiltered by debounce; vault must be unlocked) |
+| GET | `/api/v1/backup/drive/backups` | yes | List encrypted backups in the user's `ppipac-backups` Drive folder |
+| PATCH | `/api/v1/backup/drive/settings` | yes | Update `auto_enabled`, `include_media` (default `false`), `retention_keep` (default `10`, max `100`) |
+
+Errors: plain-mode vaults return `403 plain_mode_unsupported`; servers without
+Google OAuth config return `503 drive_not_configured`; missing token returns
+`409 drive_not_connected`; locked vault `423`; Drive failures map to
+`drive_unavailable` / stored last error.
+
+**Archive format (`.ppbak`, magic `PPIPACBK`):** `gzip` container encrypted in
+streaming chunks with `XChaCha20-Poly1305` under the user's vault DEK; the
+plaintext header carries `version`, `username`, `created_at`, `cipher`,
+`chunk_size`, KDF info and the `wrapped_dek_b64` (AAD binds header hash and
+chunk index). Contents: `vault.json` (without `verifier_b64`), a consistent
+`messages.db` snapshot via `VACUUM INTO`, `whatsapp/creds.enc` and per-account
+`accounts/<id>/credentials.enc`; `media/*` only when `include_media` is on.
+Avatars, caches, WAL/SHM and `*.bak-*` files are excluded. Manual restore steps
+(derive KEK from header KDF, unwrap DEK, decrypt chunks, unpack into
+`DATA/users/<username>/`, recreate verifier) are documented in
+`apps/server/src/backup/archive.rs`.
+
+**Environment:** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
+`GOOGLE_REDIRECT_URI` (default `{PUBLIC_URL}/api/v1/backup/drive/callback`),
+`BACKUP_TOKEN_KEY` (base64 32-byte key encrypting refresh tokens at rest; `openssl
+rand -base64 32`). Live instance: redirect
+`https://ppipac.solta.tech/api/v1/backup/drive/callback`, scopes
+`openid email drive.file`; `GOOGLE_CLIENT_ID/SECRET` still missing at doc time
+(UI shows `drive_not_configured`).
+
+**Schedule/limits:** worker scans user dirs every 5 s (mtime + digest) and
+marks dirty; auto backup debounces 60 s after the last change with a 5 min max
+wait, skips while locked and resumes on unlock; per-user mutex; Drive folder
+`ppipac-backups`; multipart/resumable upload with retries; retention prunes old
+backups by default keeping 10 on the user's Drive.
 
 ### Media
 
@@ -87,7 +203,7 @@ import/restore endpoint yet**, and the UI says so.
 | --- | --- | --- | --- |
 | POST | `/api/v1/media` | yes | Multipart upload (`file`, optional `kind`, `view_once`) |
 | GET | `/api/v1/media/:id` | yes | Download bytes; view-once rules apply |
-| GET | `/api/v1/media/:id/thumbnail` | yes | Download a generated thumbnail (JPEG, ≤512×512) |
+| GET | `/api/v1/media/:id/thumbnail` | yes | Download a generated thumbnail (base 512×512; optional `?w=128\|256\|512\|1280`, see [Thumbnails](#thumbnails)) |
 
 ### Link previews
 
@@ -209,7 +325,12 @@ manifest at launch and on foreground, then downloads and installs a newer
 `versionCode` by itself. `required` defaults to `true`; `false` turns the block
 into an Install/Later prompt. `apk_url` may be a relative path such as
 `/downloads/app.apk`; the client resolves it against the server that served the
-manifest, and verifies `sha256` before opening the installer.
+manifest, and verifies `sha256` before opening the installer. Live manifest
+(2026-12-26): `0.9.3` / versionCode `63`, `required: false`, APK
+`ppipac-mobile-0.9.3-beta.apk` 46,399,658 B, SHA-256
+`087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7` (fixes the
+0.9.2 Android in-app camera-open crash; no APK change for the OTA republishes;
+current `latest.json` sha prefix `8b99d15f…`).
 
 ### JavaScript updates (expo-updates protocol v1)
 
@@ -226,6 +347,32 @@ The response is `multipart/mixed` with a `manifest` part and an empty
 `runtimeVersion` is the APK's `runtimeVersion` (currently the app version), so
 a bundle is only offered to the build that can run it. `Expo-Current-Update-ID`
 is honoured: the manifest the client already runs is answered with `204`.
+Current OTA releases (2026-12-26): runtime `0.9.3` serves
+`95d7355e-3f04-57bb-a465-6435dc0cdd7c` (42 assets, bundle 11,205,657 B,
+sha256-b64url `Mo-1BGuloKyA0Tfqg6a55ek8D6Tj2MsIVgCUGgGAKLI`, created
+2026-12-26T21:52:06.172Z; Pin to chat + flat action sheet — contains
+`PinDurationSheet`, `pinMessage`, `pin_limit`, `pinned_messages`,
+`pinned_until`, and no `moreOpen`/`overflowOpen`/`hasOverflowActions`/`canMore`;
+no APK/`latest.json` change: 0.9.3 / 63 APK 46,399,658 B, `latest.json` sha
+prefix `8b99d15f…`; backup
+`/tmp/opencode/ota-0.9.3-android-backup-pre-pin`; replaces
+`5d509f61-c67f-536d-a7f9-150d3a0ef43a` — 42 assets, bundle 11,156,113 B,
+sha256-b64url `OohD8V0GfPP4mw-DToD2ugiWdvl3LZNFQv5YNW5IKvk`, created
+2026-12-26T14:15:14.692Z, heart clamp helpers and no `pickCameraPictureSize`,
+old backup `/tmp/opencode/ota-0.9.3-android-backup-pre-heart-camera` — which
+replaced `90091c39-3e1e-588c-a3ac-3a0edcbbe917` with Snapchat login/source UI —
+`snapchat-login`, `snapchat-session`, `signInWithSnapchat`, 42 assets, bundle
+11,157,091 B, sha256-b64url
+`epv-TRuatN7AtOuogtS9A7-PlhaKZPGezm7Vzy9ZRr0`, created
+2026-12-26T00:43:09.338Z — and the earlier 0.9.3 manifest
+`a2c61ffc-520f-51ac-a05d-2cf4a3f1ea90`; old 0.9.2/0.9.1 manifests still serve
+200); runtime `0.9.2` serves `8dfcb3a7-222f-58c8-a5f9-65de2a32402e`; runtime
+`0.9.1` serves `6bce6741-cac2-5443-a762-b8ca1162c09f`; runtime `0.9.0` serves
+`ab1e32bb-f601-5941-a947-87810d191219`. APK 63 is required for native changes
+in 0.9.3 (hardened patched `expo-camera` Android camera-open path; 0.9.2 added
+ultra-wide support); no APK/`latest.json` change for the Snapchat UI/heart/
+camera/pin OTA republishes; runtime 0.8.0 OTA `40d08070-6970-5840-a486-883b2ee42619`
+remains untouched.
 
 Files live in `DOWNLOAD_DIR/ota/<runtime>/<platform>/`; the bundle and assets
 are ordinary immutable files served from `/downloads/ota/...`. Publish with:
@@ -235,10 +382,10 @@ DOWNLOAD_DIR=/home/jachym/web/site/downloads \
   node apps/mobile/scripts/publish-ota.mjs
 ```
 
-The client downloads the ~7 MB bundle in the background and applies it on the
-next launch; Android never shows an installer prompt. Native changes still need
-a new APK (bump `versionCode` **and** `runtimeVersion` so the old bundle stops
-matching), published through `latest.json`.
+The client downloads the ~11 MB bundle in the background and applies it on the
+next launch; Android never shows an installer prompt. Native
+changes still need a new APK (bump `versionCode` **and** `runtimeVersion` so
+the old bundle stops matching), published through `latest.json`.
 
 ## WebSocket
 
@@ -257,9 +404,9 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | --- | --- | --- |
 | `ready` | `version`, `protocol` | Connection accepted |
 | `message.new` | `message` | New incoming/outgoing message |
-| `message.updated` | `message` | Edit, status, or reaction change |
+| `message.updated` | `message` | Edit, status, reaction, or pin change |
 | `message.deleted` | `message_id`, `chat_id`, `deleted_at`, `deleted_reason` | Soft delete |
-| `chat.updated` | `chat` | Title, unread count, last activity |
+| `chat.updated` | `chat` | Title, unread count, last activity, or `pinned_messages` |
 | `chat.deleted` | `chat_id` | Chat removed (for example with its bridge account) |
 | `account.updated` | `account` | Bridge account connection state change |
 | `connection` | `account_id`, `source`, `status`, `connected`, `last_error`, `remote_account_id`, `qr`, `expires_at` | Per-account connection state change |
@@ -287,6 +434,8 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | DELETE | `/api/v1/accounts/{id}` | yes | Stop and delete a bridge account; removes its chats, messages and media |
 | POST | `/api/v1/accounts/{id}/start` | yes | Start a bridge account |
 | POST | `/api/v1/accounts/{id}/stop` | yes | Stop a bridge account |
+| POST | `/api/v1/accounts/{id}/login/start` | yes | Start interactive sign-in (Telegram/Discord/Instagram/Snapchat); Snapchat returns `browser_required` + `login_url`, `user_agent`, `cookie_domains` |
+| POST | `/api/v1/accounts/{id}/login/verify` | yes | Finish interactive sign-in; Snapchat accepts `cookies`/`user_agent`/`storage_state` (or `credentials`), validates them in a throwaway Chromium context and stores the encrypted session |
 | POST | `/api/v1/accounts/{id}/logout` | yes | Log out of a bridge account |
 | POST | `/api/v1/chats/{id}/polls` | yes | Create a poll in a chat |
 | GET | `/api/v1/chats/{id}/participants` | yes | List group members for `@` mentions |
@@ -297,6 +446,8 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | GET | `/api/v1/messages/{id}/context?before=25&after=25` | yes | Load a message with older/newer neighbours for jump-to-message |
 | POST | `/api/v1/chats/direct/from-message` | yes | Open or reuse a 1:1 direct chat with a group message's sender `{message_id}` |
 | POST | `/api/v1/messages/{id}/star` | yes | Save/unsave a message; omit `starred` to toggle |
+| POST | `/api/v1/messages/{id}/pin` | yes | Pin a message (24 h / 7 d default / 30 d) or unpin with `{pinned:false}`; see [Pinned messages](#pinned-messages) |
+| DELETE | `/api/v1/messages/{id}/pin` | yes | Unpin a message (alias) |
 | GET | `/api/v1/search?q=…` | yes | Search the authenticated user's messages |
 | POST | `/api/v1/chats/{id}/snooze` | yes | Hide a chat until a time `{until}` |
 | DELETE | `/api/v1/chats/{id}/snooze` | yes | Return a snoozed chat to the inbox |
@@ -314,6 +465,142 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 Chat/list query filters: `source`, `account_id`, `thread_id`, `include_snoozed`
 (`1` also returns chats whose snooze is still in the future; `/bootstrap` always
 includes them).
+
+Account session lifecycle: `POST /api/v1/accounts/{id}/stop` and `/logout` are
+explicit user actions; they mark the account user-disconnected under the
+per-account session lock, which is held across the bridge call so a late
+`connection: connected` event cannot revive the row. `POST
+/api/v1/accounts/{id}/start` and a successful interactive login clear that
+marker. Failed starts expose `last_error_code`; Meta starts now populate it
+(`login_required`, `rate_limited`, `temporarily_unavailable`, `bridge_error`).
+On vault unlock, Meta accounts with stored credentials auto-resume even from
+a legacy `disconnected` state unless the user explicitly stopped them;
+transient start failures are retried on the next unlock while permanent
+auth/config failures stay stopped. For sends (`POST /api/v1/chats/{id}/messages`
+and the scheduler), an explicit inactive-session rejection from the account
+bridge (for example `Meta account session is not active`) triggers a
+single-flight lazy session start, waits for connected status and retries the
+same stored request/row/`client_id` at most once; the total wait is bounded by
+`SEND_SELF_HEAL_TIMEOUT_MS` (default `15000`, allowed `100..19000` ms). It
+never overrides an explicit user stop and never inserts a duplicate message
+row. The internal `bridge_accounts.user_disconnected` column/flag is not part
+of the public account payload. Rules-engine forward/caption sends do not use
+this lazy self-heal yet.
+
+### Pinned messages
+
+Pinning messages inside a chat shipped in `bc494cd` and was hardened in
+`e46d8e5`. Only sources advertising `capabilities.pin` support it (WhatsApp
+only today). Fields:
+
+- `Capabilities.pin: boolean` — false for other sources and local rooms.
+- `Message.pinned_at`, `Message.pinned_until`, `Message.pinned_by` — each
+  `RFC3339 | null`; `pinned_by` is the local user id for client pins or the
+  network actor id/name for inbound pins.
+- `Chat.pinned_messages: PinnedMessageSummary[]` — active pins only, newest
+  first, at most 3 (`[]` when none):
+  `{id, sender_id?, sender_name?, snippet, kind, pinned_at, pinned_until,
+  pinned_by?}`. `snippet` is text/caption truncated to ~120 chars or a media
+  kind label; view-once captions are never exposed (generic "View-once
+  photo/video" style labels). Pin columns are additive DB columns.
+
+`POST /api/v1/messages/{id}/pin` requires a JSON body (send `{}` even for
+defaults):
+
+```json
+{ "pinned": true, "duration_seconds": 604800 }
+```
+
+`pinned` defaults to `true`; `duration_seconds` is `86400`, `604800` (default)
+or `2592000`, and is ignored when unpinning. `DELETE
+/api/v1/messages/{id}/pin` is the unpin alias. Both return the updated
+`Message` and broadcast `message.updated` + `chat.updated`. Errors:
+`400 bad_request` (deleted/system message, invalid duration, unsent message or
+missing chat remote id), `401 unauthorized`, `409 unsupported_capability`
+(capability false), `409 pin_limit` (max 3 active pins per chat; pin count →
+bridge → store is serialized per chat), and bridge failures mapped as `403
+forbidden` / `pin_failed`, `400`, `404`, `409`, `423`, `429` or `502`. The
+server sends `{remote_id, message_remote_id, pinned, duration_seconds,
+sender_remote_id?, from_me}` to the WhatsApp bridge and stores the pin only
+after the bridge accepts it. Expired pins (`pinned_until <= now`) are cleared
+by the scheduler tick and on bootstrap/sync/chat reads, bumping `updated_at`
+and broadcasting `message.updated` + `chat.updated`. Compact sync responses
+keep the pin fields and `pinned_messages` summaries.
+
+### Snapchat experimental source
+
+`snapchat` (`e0f9d29`, `9c2d019`, `72142a7`) is an experimental, opt-in source
+served by `services/snapchat-bridge` on loopback `18103`
+(`BRIDGE_SNAPCHAT_URL`, `BRIDGE_TOKEN_SNAPCHAT`, `BRIDGE_SNAPCHAT_PORT`).
+`GET /api/v1/sources` advertises `Snapchat` with text, media (images/videos)
+and quote replies only: `attachments`, `reactions`, `threads`, `edits`,
+`deletes`, `native_polls`/`native_poll_create`, `local_polls`,
+`read_receipts`, `typing`, `presence`, `voice`, `stickers`, `mentions` and
+`private_reply` are `false`.
+
+Credentials are optional and stored encrypted by the server as
+`{cookies, user_agent, storage_state?}`. Cookie input accepts a cookie object
+array, a `name -> value` map, a raw `Cookie` header string or a
+`storage_state.cookies` list; non-Snapchat cookies are rejected and host-only
+`__Host-*` cookies keep bare hosts (`__Host-sc-a-auth-session` is pinned to
+`accounts.snapchat.com`, parent cookies stay `.snapchat.com`). `POST
+/api/v1/accounts` accepts an empty `credentials: {}` so a browser sign-in can
+finish the account:
+
+1. `POST /api/v1/accounts/{id}/login/start` returns
+   `state:"browser_required"` with `detail`, `login_url`
+   (`https://accounts.snapchat.com/v2/login`), a desktop Chrome `user_agent`,
+   and `cookie_domains` (for example `accounts.snapchat.com`,
+   `web.snapchat.com`, `.snapchat.com`, `www.snapchat.com`). Server timeout is
+   30 s (`BRIDGE_LOGIN_TIMEOUT`).
+2. The client signs in through Snapchat Web (mobile WebView; web/desktop paste
+   the signed-in browser cookies or storage state) and sends `POST
+   /api/v1/accounts/{id}/login/verify` with `cookies`, optional `user_agent` and
+   `storage_state` (a full `credentials` object is also accepted). The sidecar
+   validates them in a throwaway Chromium context on `web.snapchat.com`,
+   extracts the Snapchat user id and returns the vaultable
+   `{mode:"user", cookies, user_agent, storage_state?}` blob. Empty/missing
+   cookies return `400`; a rejected session returns HTTP 200 with
+   `state:"error"` and `code:"login_rejected"`; browser failures return a
+   retryable `state:"error"` with `code:"browser_unavailable"` (transport
+   failures map to `502 bridge_unavailable`). Server timeout is 75 s
+   (`BRIDGE_LOGIN_VERIFY_TIMEOUT`). On `state:"error"` the account row moves to
+   `error` (`login_failed`, or `temporarily_unavailable` for retryable
+   browser/session-launch codes) so Reconnect is not left pretending progress.
+   On `state:"connected"` the server stores the encrypted credentials, clears
+   any user-disconnected marker and starts the bridge in the background; the
+   public login response never contains the stored credentials blob.
+3. `POST /api/v1/accounts/{id}/logout` clears credentials and stops the
+   account as usual.
+
+Inbound Snapchat `message` events use the standard chat/message shape with
+`source:"snapchat"`: text, saved chat media and snaps map to `image`/`video`
+(snaps carry `view_once:true`); `raw_metadata.snapchat` carries `content_type`,
+`decrypted`, `from_me` and placeholder markers (`placeholder:true`, `reason`)
+when a payload-less mobile-only snap or decrypt/download/upload failure cannot
+produce media. Payload-less snaps become placeholder text events that keep
+`view_once:true`, never fake media. Self-authored messages sent from another
+device arrive as `message` events with `direction:"outgoing"`,
+`sender_remote_id` equal to the account's own user id (`remote_account_id` /
+`raw_metadata.snapchat.from_me:true`) and `status:"sent"`; the server stores
+them as outgoing rows without duplicating the local send or incrementing
+unread/notifications. The bridge emits only local delivery `receipt` events
+(`status:"sent"`) for confirmed own sends (never read/view receipts). The
+server buffers unmatched `receipt` events per account for 120 s (512 entries
+max) and applies them when the message row gains the remote id (send response,
+self echo, scheduler, caption split or rule-forward via the shared registry);
+status promotion is idempotent, forward-only, and out-of-order receipts keep
+the furthest status.
+
+Snapchat v1 limits: no stories; no reactions, edits, deletes, polls, typing,
+presence, mentions, voice/stickers/attachments, view-once sending or new
+conversations; messages while the bridge is offline are missed (restart
+re-baselines, no persistent cursor); `client_id` send idempotency is in-memory
+only (10-minute TTL / 2000 entries, lost on restart); outgoing media replies
+carry the quote only through a non-empty caption follow-up (`sendMediaMessage`
+has no quote argument). The sidecar does not mark snaps viewed (Cloakchat
+tests observed no `openedBy` change, though Snapchat may still server-block or
+return payload-less snaps).
 
 `GET /messages/starred` accepts `limit` (1–200, default 50) and `offset`.
 `has_more` is exact (the server fetches one extra row) and `next_offset` is the
@@ -630,7 +917,8 @@ Content-Type: application/json
   "text": "See you at 18:00",
   "media_ids": [],
   "reply_to": null,
-  "view_once": false
+  "view_once": false,
+  "client_id": "local-outbox-entry-123"
 }
 ```
 
@@ -641,6 +929,23 @@ room `media_ids` is accepted (one attachment): the attachment is copied into the
 peer's vault as a fresh media id, and the peer can download it with their own
 token. The local lobby stays text-only. Later delivery updates arrive as
 WebSocket `receipt` / `message.updated` events.
+
+`client_id` is an optional client-generated idempotency key (string, at most
+200 Unicode codepoints). Clients should reuse the same `client_id` when
+retrying a failed/queued send; it is echoed to the bridge so a retry cannot
+double-deliver remotely (server row merge plus in-memory bridge
+`SendIdempotency`, see [Internal bridge protocol](#internal-bridge-protocol)).
+The server serializes `client_id` for API sends, rule forwards, poll sends,
+Instagram caption split rows and scheduled sends. Known gap: scheduled/poll
+creation paths pass `client_id: None` today; bridge-meta's session layer
+supports the stable token for reactions/votes, but server `ReactInput`/
+`VoteInput` + `ReactRequest`/`VoteRequest` don't carry `client_id` to the
+bridge.
+
+Note for offline clients: a `201` response whose stored message has
+`status: "failed"` with a retryable error (for example bridge unavailable) is
+still a stored row and should be reconciled/kept queued rather than inserted
+again; retrying with the same `client_id` is safe.
 
 In a local 1:1 room `POST /api/v1/chats/:id/typing` never calls a bridge: it
 broadcasts the standard `typing` WebSocket event to the peer with the peer's own
@@ -801,23 +1106,39 @@ Authorization: Bearer pp_…
 
 ### Thumbnails
 
-On upload, raster `image/*` media gets a thumbnail that fits within 512×512.
-SVG and non-image uploads are skipped. The thumbnail is generated once and
-reports `thumbnail_available: true` on the returned `MediaRef`; existing
+On upload, raster `image/*` media gets a base thumbnail that fits within
+512×512. SVG and non-image uploads are skipped. The thumbnail is generated once
+and reports `thumbnail_available: true` on the returned `MediaRef`; existing
 non-image media stays `false`.
 
 ```http
-GET /api/v1/media/8b2c…/thumbnail
+GET /api/v1/media/8b2c…/thumbnail?w=1280
 Authorization: Bearer pp_…
 ```
 
-- Requires an unlocked vault for encrypted accounts (`423`).
-- `200` with `Content-Type: image/jpeg` (or `image/webp` for future encoders),
-  `Cache-Control: private, max-age=86400`, and an `ETag`.
-- `404` when the media has no thumbnail.
-- Thumbnails are encrypted at rest with the same per-user DEK and a
-  `media.thumbnail` AAD binding. They are not double-compressed by the HTTP
-  compression layer.
+- Optional `w` must be `128`, `256`, `512`, or `1280`; any other value is
+  `400` (`w must be 128, 256, 512, or 1280`). An omitted/empty `w` and
+  `w=512` serve the base thumbnail. (Server `0fd303b`, `cd79b6e`, `3048b13`.)
+- `w=128`/`w=256` are cached downscaled variants of the base thumbnail.
+  `w=1280` is generated from the encrypted original image as JPEG quality 85
+  with longest edge ≤1280, never upscaled; originals up to 64 MiB and 8192 px
+  longest edge are allowed (metadata plus actual on-disk file length checked,
+  decode limits capped, max alloc 64 MiB). Corrupt/oversized sources and
+  videos/non-images fall back to the base poster without failing the request.
+- Variants are cached as `.thumb.w<w>` encrypted at rest with the same per-user
+  DEK and a `media.thumbnail` AAD bound to `<id>.w<width>`. Generation is
+  single-flight per `(media, width)`; a 30 s lock timeout falls back to the
+  base bytes and idle lock entries are released. Concurrent requests coalesce.
+- Requires an unlocked vault for encrypted accounts (`423`). Same auth,
+  view-once and conditional caching rules as the base thumbnail: unopened
+  incoming view-once media returns `403`, a spent view-once request returns
+  `410` unless `archive.keep_view_once` is on, and missing thumbnails return
+  `404`.
+- `200` with `Content-Type: image/jpeg` for `w=1280` (smaller variants keep the
+  base image MIME; PNG stays PNG), `Cache-Control: private, max-age=86400`, a
+  strong `ETag`, and `If-None-Match` → `304` (HEAD/conditional GET supported).
+- Thumbnails are encrypted at rest with a `media.thumbnail` AAD binding and are
+  not double-compressed by the HTTP compression layer.
 
 ### Fast transport
 
@@ -850,9 +1171,9 @@ First event after connecting:
 | --- | --- | --- |
 | `ready` | `version`, `protocol` | Connection accepted |
 | `message.new` | `message` | New incoming/outgoing message |
-| `message.updated` | `message` | Edit, status, or reaction change |
+| `message.updated` | `message` | Edit, status, reaction, or pin change |
 | `message.deleted` | `message_id`, `chat_id`, `deleted_at`, `deleted_reason` | Soft delete |
-| `chat.updated` | `chat` | Title, unread count, last activity |
+| `chat.updated` | `chat` | Title, unread count, last activity, or `pinned_messages` |
 | `chat.participants` | `chat_id`, `participants[]` | Group membership changed; the full current list |
 | `receipt` | `chat_id`, `message_ids[]`, `status`, `timestamp` | Sent/delivered/read, or `failed` when the bridge's send was rejected |
 | `presence` | `chat_id`, `user_id`, `status`, `timestamp` | Online/offline |
@@ -899,6 +1220,7 @@ Every request: `x-bridge-token: $BRIDGE_TOKEN`. JSON bodies. The server uses a
 | POST | `/sessions/:userId/messages/edit` | `EditRequest` | any 2xx |
 | POST | `/sessions/:userId/messages/delete` | `DeleteRequest` | any 2xx |
 | POST | `/sessions/:userId/messages/read` | `ReadRequest` | any 2xx |
+| POST | `/sessions/:userId/messages/pin` | `PinRequest` | `PinResult` |
 | POST | `/sessions/:userId/typing` | `TypingRequest` | any 2xx |
 | POST | `/sessions/:userId/chats/mute` | `MuteRequest` | any 2xx |
 | POST | `/sessions/:userId/logout` | `{}` | any 2xx |
@@ -906,17 +1228,45 @@ Every request: `x-bridge-token: $BRIDGE_TOKEN`. JSON bodies. The server uses a
 | POST | `/accounts/:accountId/stop` | `{}` | any 2xx |
 | GET | `/accounts/:accountId/status` | — | `BridgeStatus` |
 | POST | `/accounts/:accountId/send` | `SendRequest` | `SendResult` |
+| POST | `/accounts/:accountId/login/start` | `AccountLoginStartRequest` | `AccountLoginResponse` (`browser_required` + `login_url` for Snapchat) |
+| POST | `/accounts/:accountId/login/verify` | `AccountLoginVerifyRequest` | `AccountLoginResponse` (`connected` + vaulted credentials for Snapchat) |
 | POST | `/accounts/:accountId/messages/edit` | `EditRequest` | any 2xx |
 | POST | `/accounts/:accountId/messages/delete` | `DeleteRequest` | any 2xx |
 | POST | `/accounts/:accountId/messages/read` | `ReadRequest` | any 2xx |
+| POST | `/accounts/:accountId/pin` | `PinRequest` | `PinResult` (alias `/accounts/:accountId/messages/pin`; WhatsApp only) |
 | POST | `/accounts/:accountId/typing` | `TypingRequest` | any 2xx |
 | POST | `/accounts/:accountId/vote` | `VoteRequest` | any 2xx |
 | POST | `/accounts/:accountId/polls/close` | `PollCloseRequest` | any 2xx |
 | POST | `/accounts/:accountId/logout` | `{}` | any 2xx |
 
 `userId` and `accountId` are the server's UUIDs, not usernames. User-scoped
-routes are the legacy WhatsApp bridge; chat and Meta bridges use account-scoped
-routes with their own token group (`BRIDGE_TOKEN_CHAT` / `BRIDGE_TOKEN_META`).
+routes are the legacy WhatsApp bridge; chat, Meta and Snapchat bridges use
+account-scoped routes with their own token groups (`BRIDGE_TOKEN_CHAT` /
+`BRIDGE_TOKEN_META` / `BRIDGE_TOKEN_SNAPCHAT`).
+
+Snapchat browser login bridge calls (`9c2d019`, `72142a7`):
+
+```json
+// POST /accounts/:accountId/login/start (server timeout 30 s)
+{ "source": "snapchat", "credentials": {} }
+// → { "state": "browser_required", "detail": "…",
+//     "login_url": "https://accounts.snapchat.com/v2/login",
+//     "user_agent": "Mozilla/5.0 …", "cookie_domains": ["accounts.snapchat.com", ".snapchat.com"] }
+
+// POST /accounts/:accountId/login/verify (server timeout 75 s)
+{ "source": "snapchat", "credentials": {},
+  "cookies": [{ "name": "__Host-sc-a-auth-session", "value": "…", "domain": "accounts.snapchat.com" }],
+  "user_agent": "Mozilla/5.0 …", "storage_state": { "cookies": [], "origins": [] } }
+// → { "state": "connected", "detail": "…",
+//     "credentials": { "mode": "user", "cookies": [...], "user_agent": "…", "storage_state": {...} } }
+// or { "state": "error", "detail": "…", "code": "login_rejected" | "browser_unavailable" }
+```
+
+Timeouts are `BRIDGE_LOGIN_TIMEOUT` 30 s for `login/start` and
+`BRIDGE_LOGIN_VERIFY_TIMEOUT` 75 s for `login/verify`; the Snapchat sidecar's
+default worst-case browser verification is 24 s (launch 8 s + navigation 8 s +
+identity wait 8 s, configurable up to 45 s), so the server bound stays above it
+and can map failures to structured errors.
 
 ```json
 // StartSessionRequest
@@ -940,6 +1290,7 @@ routes with their own token group (`BRIDGE_TOKEN_CHAT` / `BRIDGE_TOKEN_META`).
   "text": "hello",
   "reply_to_remote_id": null,
   "view_once": false,
+  "client_id": "local-outbox-entry-123",
   "media": {
     "id": "8b2c…",
     "kind": "image",
@@ -951,7 +1302,27 @@ routes with their own token group (`BRIDGE_TOKEN_CHAT` / `BRIDGE_TOKEN_META`).
 
 // SendResult
 { "remote_message_id": "3EB0…", "timestamp": "2026-12-02T18:00:00Z" }
+```
 
+`client_id` is optional (≤200 codepoints). Bridge-meta and bridge-chat keep a
+per-account in-memory `SendIdempotency` map keyed `JSON([remote_id, client_id])`
+(TTL 10 min, max 2000 entries): concurrent duplicates coalesce in flight,
+completed results are replayed for the same key, and rejected sends are not
+cached. Bridge-meta derives a stable numeric token for Instagram
+`client_context`/`mutation_token`/`offline_threading_id` from `client_id`:
+`10^15 + (first8BytesBE(sha256(client_id)) & (2^63-1)) mod (2^63-10^15)`
+(random numeric token when `client_id` is absent), applied across text, reply,
+first-contact, photo, video, voice, reactions and votes; the same `client_id`
+reused across chats therefore shares the same IG token (server idempotency keys
+are unique per chat), and provider-side stable-token dedupe is unverified live.
+Maps live per bridge process and are lost on restart. Bridge-meta's session
+layer uses the stable token for reactions/votes; the gap is that server
+`ReactInput`/`VoteInput` + `ReactRequest`/`VoteRequest` don't carry `client_id`
+to the bridge, and scheduled/poll creation pass `client_id: None`. WhatsApp and
+Snapchat bridges keep their own in-memory `client_id` dedupe (10 min / 2000
+entries).
+
+```json
 // EditRequest
 { "remote_id": "…", "message_remote_id": "…", "text": "edited" }
 
@@ -963,6 +1334,20 @@ routes with their own token group (`BRIDGE_TOKEN_CHAT` / `BRIDGE_TOKEN_META`).
 
 // TypingRequest
 { "remote_id": "…", "is_typing": true }
+
+// PinRequest — WhatsApp only. remote_id is the chat JID; duration_seconds
+// defaults to 604800 (7 days) when pinning and is one of 86400/604800/2592000.
+// sender_remote_id/from_me address the target message key in groups.
+{ "remote_id": "1203…@g.us", "message_remote_id": "3EB0…", "pinned": true,
+  "duration_seconds": 604800, "sender_remote_id": "1555…@s.whatsapp.net",
+  "from_me": false }
+
+// PinResult
+{ "status": "ok", "remote_id": "1203…@g.us", "message_remote_id": "3EB0…", "pinned": true }
+
+// WhatsApp pin refusals: forbidden/403 returns HTTP 403
+// {"error":{"code":"forbidden","message":"Only group admins can pin messages in this group."}};
+// 401 maps to unauthorized, bad input to 400.
 
 // MuteRequest — `chat_id` is the remote JID. `seconds` is the duration; omit it
 // for an indefinite mute (WhatsApp has no "forever" flag, so the bridge sends a
@@ -978,9 +1363,19 @@ routes with their own token group (`BRIDGE_TOKEN_CHAT` / `BRIDGE_TOKEN_META`).
   "display_name": "Support bot",
   "capabilities": { "text": true, "media": true, "native_polls": false },
   "last_error": null,
+  "last_error_code": null,
   "updated_at": "2026-12-02T18:00:00Z"
 }
 ```
+
+Meta start failures populate `last_error_code` (`login_required`,
+`rate_limited`, `temporarily_unavailable`, `bridge_error`); the server uses
+that code plus the safe bridge message (permanent Graph OAuth 401/403/codes
+190/102, missing token vs transient 5xx/429/423/shutdown) to decide which
+failed accounts retry on the next vault unlock. An account send rejected
+before dispatch because the session is not active (`Meta account session is
+not active`) is the explicit signal the server uses for its single-flight
+lazy self-heal described under [Beta multi-source API](#beta-multi-source-api).
 
 The bridge loads credentials with
 `GET /internal/users/:userId/whatsapp/creds`. The server returns plaintext JSON
@@ -990,7 +1385,7 @@ the server answers `423` and must not start a session.
 
 Media is uploaded by the bridge before the `message` event:
 `POST /internal/users/:userId/media` (WhatsApp) or
-`POST /internal/accounts/:accountId/media` (chat/Meta) returns a `MediaRef`
+`POST /internal/accounts/:accountId/media` (chat/Meta/Snapchat) returns a `MediaRef`
 whose `id` is then used in the event and in `SendRequest.media`. The bridge
 downloads existing media with the matching `GET …/media/:mediaId`. All media
 routes require an unlocked vault and the token group of the bridge; an
@@ -1023,11 +1418,12 @@ Event types and data:
 | Type | Data |
 | --- | --- |
 | `qr` | `qr`, `expires_at` |
-| `connection` | `state` (`disconnected\|pairing\|connected\|error`), `phone_number?`, `remote_account_id?`, `display_name?`, `capabilities?`, `last_error?` |
+| `connection` | `state` (`disconnected\|pairing\|connected\|error`), `phone_number?`, `remote_account_id?`, `display_name?`, `capabilities?`, `last_error?`, `last_error_code?` |
 | `chat` | `remote_id`, `title`, `kind` |
 | `message` | `chat` (`remote_id`, `title`, `kind`), `message` (`remote_id`, `sender_remote_id`, `sender_name`, `timestamp`, `direction`, `kind`, `text?`, `media?`, `view_once`, `reply_to_remote_id?`, `status?`, `historical?`), `raw_metadata?` |
 | `message_update` | `chat_remote_id`, `message_remote_id`, `text?`, `edited_at?`, `status?`, `reactions?` |
 | `message_delete` | `chat_remote_id`, `message_remote_id`, `deleted_at`, `reason?` |
+| `message_pin` | `chat_remote_id`, `message_remote_id`, `pinned`, `pinned_at`, `duration_seconds?`, `expires_at?`, `actor_remote_id?`, `actor_name?`, `from_me?` |
 | `reaction` | `chat_remote_id`, `message_remote_id`, `emoji`, `sender_remote_id`, `timestamp`, `remove?` |
 | `receipt` | `chat_remote_id`, `message_remote_ids[]`, `status` (`sent\|delivered\|read\|failed`), `timestamp` |
 | `presence` | `chat_remote_id`, `sender_remote_id`, `status` (`online\|offline`), `timestamp` |
@@ -1048,6 +1444,11 @@ Requirements:
 - Delivered event ids are recorded in `bridge_events`; replays are acknowledged
   without applying the event twice.
 - The bridge must never log message content, credentials, DEK, or token.
+- `message_pin` events carry WhatsApp in-chat pin/unpin addons. If the target
+  message is not stored yet the server answers `425 retry_later`; `event_id`
+  dedupe applies. `duration_seconds` is clamped to a 2592000 max with a 604800
+  fallback, more than 3 pins are still kept for WhatsApp accuracy, and LID
+  duplicate merge unions pin fields.
 
 Internal endpoint summary:
 
@@ -1061,6 +1462,10 @@ Internal endpoint summary:
 | POST | `/internal/users/:userId/media` | multipart `file`, `kind`, `mime_type`, `file_name`, `width`, `height`, `duration_ms`, `view_once` | `201 {media: MediaRef}` |
 | GET | `/internal/accounts/:accountId/media/:mediaId` | — | raw bytes |
 | POST | `/internal/accounts/:accountId/media` | same multipart as user media | `201 {media: MediaRef}` |
+| GET | `/internal/users/:userId/profile-picture?remote_id=…` | — | `{remote_id,url}` (explicit no-photo `url:null`; `429 rate_limited`; `502 bridge_unavailable`; `400 invalid_request` for malformed JID) |
+| GET | `/internal/accounts/:accountId/profile-picture?remote_id=…` | — | same contract, account-scoped |
+| GET | `/internal/accounts/:accountId/instagram/credentials` | — | `{session, credentials_version}` (423 when locked) |
+| PUT | `/internal/accounts/:accountId/instagram/credentials` | `{session, base_version}` | `{updated:true, credentials_version}` or `{updated:false, reason, credentials_version}` (423 when locked) |
 | POST | `/internal/agent/notify` | `{user?, text, idempotency_key?}` (`x-agent-token` or bearer) | `{delivered, chat_id, message_id}` |
 | POST | `/internal/agent/typing` | `{user?, is_typing}` (`x-agent-token` or bearer) | `{ok:true}` |
 
@@ -1070,11 +1475,84 @@ loopback. `notify` posts a DM from clip pal with push notification; `typing`
 broadcasts a `typing` WebSocket event to the target's assistant DM and ignores a
 locked or missing target chat.
 
+Profile-picture lookups are contract-sensitive: an explicit no-photo is
+`200 {"remote_id":"…","url":null}` (empty/non-http(s) URLs also normalize to
+`null`); WhatsApp rate limits return `429 rate_limited`, while timeouts,
+disconnects and transient failures return `502 bridge_unavailable`, and
+present-but-malformed `remote_id` values return `400 invalid_request`. The
+WhatsApp bridge bounds the whole lookup at 8 seconds and validates the JID shape.
+The server distinguishes stable explicit misses (`NoAvatar`) from transient
+failures (short TTL), so a rate limit or timeout never becomes a permanently
+missing avatar; on ingest it may prewarm a bounded composite group avatar from
+member/recent-sender photos. Since `f027dfd`/`1c3095e` it also prewarms sender
+profile pictures on `GET /chats/:id/messages` and `GET /chats/:id` for the last
+20 distinct incoming senders (including legacy WhatsApp groups with
+`account_id=None`): bounded 4 concurrent lookups per user/source/account,
+in-flight dedupe, 20 s batch / 8 s per-sender timeout; fresh entries keep a 7 d
+TTL, stale entries are served immediately and refreshed in the background up
+to 30 d, transient failures get a 90 s TTL with no stale fallback (after
+`3b73043`/`7ef5820` a stale avatar stays servable during the 90 s refresh
+backoff, the sidecar is written before mtime touch, stale bytes are
+recovered/served across failed refresh windows with backoff restarts; `7944de0`
+drives the backoff clock from sidecar mtime and never resurrects/extends a
+>30-day base), variants `?s=64|128|256`, negative markers unchanged.
+
+Incoming Instagram voice notes: bridge-meta treats `audio.duration` as
+milliseconds (preferring `duration_ms`, falling back to `duration` numeric or
+string, clamped to 1 hour) and sniffs the audio container
+(Ogg/WAV/MP3/MP4/WebM) before uploading with an audio MIME, because Instagram
+CDNs often declare `video/mp4` or `application/octet-stream`. This is internal
+bridge behavior; there is no public API shape change (clients read the existing
+`duration_ms`/`voice_note` fields).
+
+Instagram user-session credentials carry a server-managed monotonic
+`credentials_version`, incremented on every interactive login and persisted
+session rotation. `PUT .../instagram/credentials` is a compare-and-swap:
+`base_version` must equal the stored version or the server answers
+`{updated:false, reason:"stale_version", credentials_version}` without touching
+the newer login; the same session is a no-op (`reason:"unchanged"`). The bridge
+refetches via `GET` after a stale answer. A locked vault returns `423`; the
+bridge keeps the serialized rotated state in a 0600 pending file under its state
+directory and replays it on the next start unless a higher generation supersedes
+it.
+
 `creds` is WhatsApp auth-state JSON, at most 2 MiB. In encrypted mode the server
 encrypts it with the user's DEK and AAD bound to the user + `whatsapp.creds`
 before writing `whatsapp/creds.enc`; in plain mode the JSON is written directly.
 `404` when no credentials exist and `423` while the vault is locked. The bridge
 must validate the user id as a UUID and the blob size before using it.
+
+Snapchat sidecar specifics (`services/snapchat-bridge`, account routes on
+`BRIDGE_SNAPCHAT_URL` default `http://127.0.0.1:18103`, token group
+`BRIDGE_TOKEN_SNAPCHAT`): `GET /health`,
+`POST /accounts/:id/start|stop|send|read|typing|logout|login/start|login/verify`,
+`GET /accounts/:id/status`,
+`GET /accounts/:id/directory/search`, `POST /accounts/:id/chats/direct`;
+`/read` and `/typing` are deliberate no-ops, `capabilities.read_receipts` is
+`false`, and unsupported actions return `501 unsupported` or
+`unsupported_capability`. Events posted by the bridge are `connection`,
+`message` (incoming, or outgoing self events from another device with
+`direction:"outgoing"` / `raw_metadata.snapchat.from_me:true` and
+`status:"sent"`) and local `receipt` (`status:"sent"` only after a confirmed
+remote id; never read/view receipts and never `displayedMessages`,
+`mark_viewed`, readreceipt viewhistory, screenshot/replay updates or
+`UpdateContentMessage`). `message` data carries `chat` and `message` (`remote_id`,
+`sender_remote_id`, `sender_name`, `timestamp`, `direction`, `kind`, `text`,
+`media`, `view_once`, `reply_to_remote_id`, `historical`) plus
+`raw_metadata.snapchat` (`content_type`, `decrypted`, `from_me`, placeholder
+markers); message ids are deterministic
+`snapchat:<accountId>:msg:<sha256(conversationId:messageId)[:40]>`. Media uses
+the account-scoped media routes; `send` accepts `client_id` (in-memory
+idempotency 10 min / 2000 entries), returns `{remote_message_id, timestamp}`
+with a store-correlated id when confirmed, or an empty `remote_message_id`
+local-sent marker when correlation fails (no receipt needed). Unmatched
+receipts are buffered by the server (120 s TTL, 512 per account) and applied
+when the send response, self echo, scheduler, caption split or rule-forward
+assigns the remote id (status promotion is forward-only). Inbound payload-less/
+decrypt-failed snaps emit placeholder text events
+(`raw_metadata.snapchat.placeholder:true`) instead of fake media. Logout drains
+the sidecar event dispatcher, and event emit propagates queue rejection so the
+store observer retries instead of silently dropping.
 
 ### Internal errors
 

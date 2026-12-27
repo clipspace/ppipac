@@ -1,7 +1,7 @@
 //Co-created by ai DeepSeek V4.1 Flash 1214
 import { readFileSync } from "node:fs";
 
-import { IgResponseError, IgUserHasLoggedOutError } from "instagram-private-api";
+import { IgPrivateUserError, IgResponseError, IgUserHasLoggedOutError } from "instagram-private-api";
 import { describe, expect, it, vi } from "vitest";
 
 import type { InstagramClient } from "../src/instagram-user/client.js";
@@ -73,6 +73,11 @@ class FakeInstagram {
       qs?: Record<string, unknown>;
       headers?: Record<string, unknown>;
     }) => {
+      // Session validation uses the authenticated inbox endpoint; tests below
+      // assert on browse endpoint calls, so keep them separate.
+      if (options.url === "/api/v1/direct_v2/inbox/") {
+        return { statusCode: 200, body: { status: "ok" } };
+      }
       this.requestCalls.push(options);
       const result = await this.handler(options);
       if (result instanceof Error) throw result;
@@ -784,5 +789,288 @@ describe("InstagramUserSession browsing", () => {
       fetchInstagramReels(fake.asClient(), null, () => false),
     ).rejects.toBeInstanceOf(InstagramReelsUnavailableError);
     expect(fake.requestCalls).toHaveLength(4);
+  });
+});
+
+describe("Instagram carousel/photo media resolution", () => {
+  it("resolves a photo carousel into the general post shape with all children", async () => {
+    const fake = new FakeInstagram();
+    const carousel = {
+      id: "8001_42",
+      media_type: 8,
+      taken_at: 1_700_002_000,
+      like_count: 12,
+      caption: { text: "carousel caption" },
+      user: {
+        pk: 42,
+        username: "alice",
+        full_name: "Alice",
+        profile_pic_url: "https://cdn.example/avatar.jpg",
+      },
+      image_versions2: {
+        candidates: [
+          { url: "https://cdn.example/cover.jpg", width: 1080, height: 1080 },
+        ],
+      },
+      carousel_media: [
+        {
+          id: "8001_1",
+          media_type: 1,
+          image_versions2: {
+            candidates: [
+              { url: "https://cdn.example/small.jpg", width: 320, height: 320 },
+              { url: "https://cdn.example/big.jpg", width: 1080, height: 1350 },
+            ],
+          },
+        },
+        {
+          id: "8001_2",
+          media_type: 2,
+          video_duration: 3.5,
+          video_versions: [
+            { url: "https://cdn.example/clip.mp4", width: 720, height: 1280 },
+          ],
+          image_versions2: {
+            candidates: [
+              { url: "https://cdn.example/clip_thumb.jpg", width: 640, height: 1138 },
+            ],
+          },
+        },
+        {
+          id: "8001_3",
+          media_type: 1,
+          image_versions2: {
+            candidates: [
+              { url: "https://cdn.example/third.jpg", width: 1080, height: 1080 },
+            ],
+          },
+        },
+      ],
+    };
+    fake.media.info.mockResolvedValueOnce({ items: [carousel] });
+    const session = await startedSession(fake);
+    const item = await session.instagramMedia("Ceyjk2WuKsZ");
+    expect(item).toMatchObject({
+      id: "8001_42",
+      kind: "post",
+      shortcode: "Ceyjk2WuKsZ",
+      media_id: "8001_42",
+      caption: "carousel caption",
+      author: { pk: "42", username: "alice", full_name: "Alice" },
+      taken_at: 1_700_002_000,
+      like_count: 12,
+      video_url: "https://cdn.example/clip.mp4",
+    });
+    expect(item.media).toHaveLength(3);
+    expect(item.media?.[0]).toMatchObject({
+      type: "image",
+      url: "https://cdn.example/big.jpg",
+      width: 1080,
+      height: 1350,
+    });
+    expect(item.media?.[1]).toMatchObject({
+      type: "video",
+      url: "https://cdn.example/clip.mp4",
+      thumbnail_url:
+        "https://cdn.example/clip_thumb.jpg",
+      width: 720,
+      height: 1280,
+      duration_ms: 3_500,
+    });
+    expect(item.media?.[2]).toMatchObject({
+      type: "image",
+      url: "https://cdn.example/third.jpg",
+    });
+    await session.stop();
+  });
+
+  it("resolves a single photo post with an empty legacy video_url", async () => {
+    const fake = new FakeInstagram();
+    fake.media.info.mockResolvedValueOnce({
+      items: [
+        {
+          id: "9001_42",
+          media_type: 1,
+          taken_at: 1_700_003_000,
+          caption: { text: "photo caption" },
+          user: { pk: 42, username: "alice", full_name: "Alice" },
+          image_versions2: {
+            candidates: [
+              { url: "https://cdn.example/photo.jpg", width: 1080, height: 1350 },
+            ],
+          },
+        },
+      ],
+    });
+    const session = await startedSession(fake);
+    const item = await session.instagramMedia("DH3tWudxIKB");
+    expect(item).toMatchObject({
+      id: "9001_42",
+      kind: "post",
+      shortcode: "DH3tWudxIKB",
+      media_id: "9001_42",
+      caption: "photo caption",
+      video_url: "",
+      thumbnail_url: "https://cdn.example/photo.jpg",
+      media: [
+        {
+          type: "image",
+          url: "https://cdn.example/photo.jpg",
+          width: 1080,
+          height: 1350,
+          duration_ms: null,
+        },
+      ],
+    });
+    await session.stop();
+  });
+
+  it("keeps reels backward-compatible while exposing kind, shortcode and media list", async () => {
+    const fake = new FakeInstagram();
+    const media = (fixture("instagram-reels.json").items as Json[])[0]!.media;
+    fake.media.info.mockResolvedValueOnce({ items: [media] });
+    const session = await startedSession(fake);
+    const item = await session.instagramMedia("Dd1gQBsCWE8");
+    expect(item).toMatchObject({
+      kind: "reel",
+      shortcode: "Dd1gQBsCWE8",
+      media_id: "5001_42",
+      video_url: "https://scontent-lhr.cdninstagram.com/v/t51/reel_1080.mp4",
+    });
+    expect(item.media).toHaveLength(1);
+    expect(item.media?.[0]).toMatchObject({
+      type: "video",
+      url: "https://scontent-lhr.cdninstagram.com/v/t51/reel_1080.mp4",
+      width: 1080,
+      height: 1920,
+      duration_ms: 15_200,
+    });
+    await session.stop();
+  });
+
+  it("maps unavailable or empty carousel payloads to an honest 502", async () => {
+    const fake = new FakeInstagram();
+    const session = await startedSession(fake);
+    fake.media.info.mockResolvedValueOnce({
+      items: [{ id: "1_2", media_type: 8, carousel_media: [] }],
+    });
+    await expect(session.instagramMedia("DH3tWudxIKB")).rejects.toMatchObject({
+      name: "BridgeUnavailableError",
+      code: "bridge_unavailable",
+      statusCode: 502,
+      message: "Instagram media is unavailable right now.",
+    });
+    await session.stop();
+  });
+});
+
+describe("Instagram post/reel resolution hardening", () => {
+  it("maps private, deleted and unavailable media errors to permanent 404", async () => {
+    const fake = new FakeInstagram();
+    const session = await startedSession(fake);
+    const cases: Array<() => unknown> = [
+      () => igError(400, "media_or_ad_not_found"),
+      () => igError(403, "Not authorized to view this media"),
+      () => igError(400, "Media not found or unavailable"),
+      () => igError(400, "NotAuthorizedError"),
+      () =>
+        new IgPrivateUserError(
+          fakeResponse({ message: "not authorized to view user", status: "fail" }, 400),
+        ),
+    ];
+    for (const makeError of cases) {
+      fake.media.info.mockRejectedValueOnce(makeError());
+      await expect(session.instagramMedia("Dd1gQBsCWE8")).rejects.toMatchObject({
+        name: "NotFoundError",
+        code: "not_found",
+        statusCode: 404,
+        message: "Instagram media not found.",
+      });
+    }
+    // A private/deleted 403 must not be mistaken for an expired session.
+    expect(session.status()).toMatchObject({
+      state: "connected",
+      connected: true,
+    });
+    await session.stop();
+  });
+
+  it("maps direct resolveInstagramMedia private errors to 404 too", async () => {
+    const fake = new FakeInstagram();
+    fake.media.info.mockRejectedValueOnce(
+      new IgResponseError(
+        fakeResponse(
+          { message: "media_or_ad_not_found", status: "fail" },
+          400,
+        ),
+      ),
+    );
+    await expect(
+      resolveInstagramMedia(fake.asClient(), "Dd1gQBsCWE8"),
+    ).rejects.toMatchObject({
+      name: "NotFoundError",
+      code: "not_found",
+      statusCode: 404,
+    });
+  });
+
+  it("fills missing post media dimensions with numeric defaults", async () => {
+    const fake = new FakeInstagram();
+    fake.media.info.mockResolvedValueOnce({
+      items: [
+        {
+          id: "8201_42",
+          media_type: 8,
+          taken_at: 1_700_020_000,
+          user: { pk: 42, username: "alice", full_name: "Alice" },
+          carousel_media: [
+            {
+              id: "8201_1",
+              media_type: 1,
+              image_versions2: {
+                candidates: [{ url: "https://cdn.example/no-dims.jpg" }],
+              },
+            },
+            {
+              id: "8201_2",
+              media_type: 2,
+              video_versions: [{ url: "https://cdn.example/no-dims.mp4" }],
+            },
+          ],
+        },
+      ],
+    });
+    const item = await resolveInstagramMedia(fake.asClient(), "Ceyjk2WuKsZ");
+    expect(typeof item.width).toBe("number");
+    expect(typeof item.height).toBe("number");
+    expect(item.media).toHaveLength(2);
+    for (const entry of item.media ?? []) {
+      expect(entry.width).toBe(0);
+      expect(entry.height).toBe(0);
+    }
+
+    const page = normalizeInstagramFeedPage(
+      {
+        feed_items: [
+          {
+            media_or_ad: {
+              id: "8301_42",
+              media_type: 1,
+              user: { pk: 42, username: "alice", full_name: "Alice" },
+              image_versions2: {
+                candidates: [{ url: "https://cdn.example/feed-no-dims.jpg" }],
+              },
+            },
+          },
+        ],
+      },
+      null,
+    );
+    expect(page?.items[0]?.media[0]).toMatchObject({
+      width: 0,
+      height: 0,
+    });
+    expect(typeof page?.items[0]?.media[0]?.width).toBe("number");
+    expect(typeof page?.items[0]?.media[0]?.height).toBe("number");
   });
 });

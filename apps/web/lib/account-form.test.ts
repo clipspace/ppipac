@@ -13,6 +13,7 @@ import {
   qrLoginCredentials,
   requiresRiskAcknowledgement,
   showsModeSelector,
+  supportsBrowserLogin,
   supportsInteractiveLogin,
   supportsQrLogin,
   supportsUserMode,
@@ -229,6 +230,22 @@ describe("sign-in modes", () => {
     expect(supportsQrLogin("telegram")).toBe(false);
     expect(supportsQrLogin("slack")).toBe(false);
     expect(supportsQrLogin("whatsapp")).toBe(false);
+  });
+
+  it("offers browser sign-in for Snapchat without a warning checkbox", () => {
+    const snapchat = fallbackSource("snapchat");
+    expect(fieldsForMode(snapchat, "user").map((field) => field.name)).toEqual([
+      "cookies",
+      "user_agent",
+      "storage_state",
+    ]);
+    expect(fieldsForMode(snapchat, "bot")).toEqual([]);
+    expect(showsModeSelector(snapchat)).toBe(false);
+    expect(defaultSignInMode(snapchat)).toBe("user");
+    expect(supportsInteractiveLogin("snapchat")).toBe(true);
+    expect(supportsBrowserLogin("snapchat")).toBe(true);
+    expect(supportsBrowserLogin("discord")).toBe(false);
+    expect(requiresRiskAcknowledgement(snapchat, "user")).toBe(false);
   });
 
   it("requires an explicit risk acknowledgement only for pasted self-bot sessions", () => {

@@ -9,10 +9,18 @@ import type {
   DeliveryStatus,
   MessageDeletedEvent,
   MessagePage,
+  Reaction,
 } from "@ppipac/contracts";
 
 import { normalizeChat, normalizeMessage } from "./beta";
 import { messageSnippet } from "./format";
+import {
+  isLinkedMediaMessage,
+  isReservedClientId,
+  mediaGroupInfo,
+  stripResidualMediaCaptions,
+} from "./media-group";
+import { mergeReactionEcho } from "./reaction-feedback";
 import type {
   BetaChat,
   BetaMessage,
@@ -31,6 +39,64 @@ export const OPTIMISTIC_PREFIX = "local:";
 
 export function isOptimisticId(id: string): boolean {
   return id.startsWith(OPTIMISTIC_PREFIX);
+}
+
+/**
+ * How long a locally deleted failed send stays hidden if a timeout-after-accept
+ * left a server row behind. The server delete endpoint addresses rows by UUID
+ * only, so a local `local:*` placeholder has no addressable row until sync
+ * reveals one; the tombstone keeps that late echo from resurrecting it.
+ */
+export const DELETED_FAILED_TOMBSTONE_MS = 5 * 60_000;
+
+const deletedFailedClientIds = new Map<string, number>();
+
+/** Hide a deleted failed local send's future server echo by its client id. */
+export function tombstoneFailedMessage(
+  message: Pick<BetaMessage, "client_id">,
+  now: number = Date.now(),
+): void {
+  const clientId = messageClientId(message);
+  if (!clientId) return;
+  for (const [key, expiresAt] of deletedFailedClientIds) {
+    if (expiresAt <= now) deletedFailedClientIds.delete(key);
+  }
+  deletedFailedClientIds.set(clientId, now + DELETED_FAILED_TOMBSTONE_MS);
+}
+
+/** Whether an incoming row belongs to a recently deleted failed local send. */
+export function isMessageTombstoned(
+  message: Pick<BetaMessage, "client_id">,
+  now: number = Date.now(),
+): boolean {
+  const clientId = messageClientId(message);
+  if (!clientId) return false;
+  const expiresAt = deletedFailedClientIds.get(clientId);
+  if (expiresAt === undefined) return false;
+  if (expiresAt <= now) {
+    deletedFailedClientIds.delete(clientId);
+    return false;
+  }
+  return true;
+}
+
+/** Test seam: forget every failed-delete tombstone. */
+export function clearFailedMessageTombstones(): void {
+  deletedFailedClientIds.clear();
+}
+
+/**
+ * Drop chat ids the server reported deleted from an inbox list. Callers
+ * apply this before merging upserts, so an id that appears in both keeps its
+ * row (the server already filters the sets, this is defensive).
+ */
+export function withoutDeletedChats(
+  rows: ChatRow[],
+  deletedIds: readonly string[] | undefined,
+): ChatRow[] {
+  if (!deletedIds || deletedIds.length === 0) return rows;
+  const deleted = new Set(deletedIds);
+  return rows.filter((row) => !deleted.has(row.chat.id));
 }
 
 /** The client idempotency key on a message, when it has a usable one. */
@@ -80,6 +146,34 @@ function sameNullable(left: unknown, right: unknown): boolean {
   return (left ?? null) === (right ?? null);
 }
 
+function messageRemoteId(
+  message: Pick<BetaMessage, "remote_id">,
+): string | null {
+  const value =
+    typeof message.remote_id === "string" ? message.remote_id.trim() : "";
+  return value.length > 0 ? value : null;
+}
+
+function sameMessageRemote(
+  left: Pick<BetaMessage, "chat_id" | "remote_id">,
+  right: Pick<BetaMessage, "chat_id" | "remote_id">,
+): boolean {
+  if (left.chat_id !== right.chat_id) return false;
+  const leftRemote = messageRemoteId(left);
+  const rightRemote = messageRemoteId(right);
+  return leftRemote !== null && leftRemote === rightRemote;
+}
+
+function sameMediaGroupRole(left: BetaMessage, right: BetaMessage): boolean {
+  if (left.chat_id !== right.chat_id) return false;
+  const leftInfo = mediaGroupInfo(left);
+  const rightInfo = mediaGroupInfo(right);
+  if (leftInfo === null || rightInfo === null) return false;
+  return (
+    leftInfo.groupId === rightInfo.groupId && leftInfo.role === rightInfo.role
+  );
+}
+
 function looksLikeOutgoingEcho(
   temporary: BetaMessage,
   incoming: BetaMessage,
@@ -95,6 +189,7 @@ function looksLikeOutgoingEcho(
   const tempClient = messageClientId(temporary);
   const incomingClient = messageClientId(incoming);
   if (tempClient && incomingClient && tempClient !== incomingClient) return false;
+  if (sameMessageRemote(temporary, incoming)) return true;
   if (!sameNullable(temporary.text, incoming.text)) return false;
   if (!sameNullable(temporary.reply_to, incoming.reply_to)) return false;
   if (!sameNullable(temporary.thread_id, incoming.thread_id)) return false;
@@ -131,21 +226,129 @@ function allMessages(data: MessagePages): BetaMessage[] {
   return data.pages.flatMap((page) => page.messages);
 }
 
+function carryLocalPending(target: BetaMessage, source: BetaMessage): BetaMessage {
+  const pendingMentions = target.pending_mentions ?? source.pending_mentions;
+  const pendingMentionAll = target.pending_mention_all ?? source.pending_mention_all;
+  // A split caption send (Instagram private API) returns only the media row
+  // from POST /messages; the linked caption row arrives later over WS/sync.
+  // Carry the optimistic caption text on the media row in the meantime so the
+  // caption does not flash away, and keep it on a failed media row so a retry
+  // resends text + media together (the server splits it again).
+  const pendingCaptionText =
+    target.text == null &&
+    typeof source.text === "string" &&
+    source.text.trim() !== "" &&
+    isLinkedMediaMessage(target)
+      ? source.text
+      : undefined;
+  if (
+    pendingMentions === target.pending_mentions &&
+    pendingMentionAll === target.pending_mention_all &&
+    (pendingCaptionText === undefined || pendingCaptionText === target.text)
+  ) {
+    return target;
+  }
+  return {
+    ...target,
+    ...(pendingCaptionText !== undefined ? { text: pendingCaptionText } : {}),
+    ...(pendingMentions !== undefined
+      ? { pending_mentions: [...pendingMentions] }
+      : {}),
+    ...(pendingMentionAll ? { pending_mention_all: true } : {}),
+  };
+}
+
+function mergeSavedReads(
+  existing: readonly MessageRead[] | undefined,
+  incoming: readonly MessageRead[] | undefined,
+): MessageRead[] | undefined {
+  if (!Array.isArray(incoming)) {
+    return existing ? [...existing] : undefined;
+  }
+  if (!Array.isArray(existing)) return [...incoming];
+  const byReader = new Map<string, MessageRead>();
+  const consider = (row: MessageRead) => {
+    const current = byReader.get(row.remote_id);
+    if (!current) {
+      byReader.set(row.remote_id, row);
+      return;
+    }
+    const currentAt = timeValue(current.read_at);
+    const rowAt = timeValue(row.read_at);
+    if (rowAt > currentAt) {
+      byReader.set(row.remote_id, {
+        ...row,
+        name: row.name ?? current.name ?? null,
+      });
+    } else if (!current.name && row.name) {
+      byReader.set(row.remote_id, { ...current, name: row.name });
+    }
+  };
+  for (const row of existing) consider(row);
+  for (const row of incoming) consider(row);
+  return [...byReader.values()]
+    .sort(
+      (left, right) =>
+        timeValue(left.read_at) - timeValue(right.read_at) ||
+        left.remote_id.localeCompare(right.remote_id),
+    )
+    .slice(0, 100);
+}
+
+function mergeSavedReactions(
+  existing: readonly Reaction[] | undefined,
+  incoming: readonly Reaction[] | undefined,
+): Reaction[] | undefined {
+  if (!Array.isArray(incoming)) {
+    return existing ? [...existing] : undefined;
+  }
+  if (!Array.isArray(existing)) return [...incoming];
+  if (incoming.length === 0 && existing.length === 0) return [];
+  // Keep every sender's newest reaction, but never let an older snapshot drop
+  // a reaction that arrived concurrently. Same-timestamp echoes prefer the
+  // incoming row (with mergeReactionEcho keeping the local glyph).
+  const merged = new Map<string, Reaction>();
+  const consider = (row: Reaction, fromIncoming: boolean) => {
+    const current = merged.get(row.sender_id);
+    if (!current) {
+      merged.set(row.sender_id, row);
+      return;
+    }
+    const currentAt = timeValue(current.timestamp);
+    const rowAt = timeValue(row.timestamp);
+    if (rowAt > currentAt || (rowAt === currentAt && fromIncoming)) {
+      merged.set(row.sender_id, row);
+    }
+  };
+  for (const row of existing) consider(row, false);
+  for (const row of mergeReactionEcho(existing, incoming)) consider(row, true);
+  return [...merged.values()].sort(
+    (left, right) => timeValue(left.timestamp) - timeValue(right.timestamp),
+  );
+}
+
 /**
  * Keep the forward-only receipt rule when the same server row arrives twice
  * (for example an HTTP response and a slightly older `message.new` echo).
- * Everything else in the incoming payload is authoritative.
+ * Everything else in the incoming payload is authoritative, except readers and
+ * reactions are merged so a stale snapshot cannot clobber concurrent arrivals.
  */
 function mergeSavedMessage(
   existing: BetaMessage,
   incoming: BetaMessage,
 ): BetaMessage {
-  return {
+  const merged: BetaMessage = {
     ...existing,
     ...incoming,
     client_id: incoming.client_id ?? existing.client_id,
     status: promoteReceiptStatus(existing.status, incoming.status),
+    // A server echo that only drops/adds VS16 on a reaction keeps the glyph
+    // already on screen, so the chip is not remounted by the echo.
+    reactions:
+      mergeSavedReactions(existing.reactions, incoming.reactions) ?? [],
+    reads: mergeSavedReads(existing.reads, incoming.reads),
   };
+  return carryLocalPending(merged, existing);
 }
 
 function findCompatibleOptimistic(
@@ -184,6 +387,251 @@ type Location = LocatedMessage;
 function timeValue(value: string): number {
   const time = new Date(value).getTime();
   return Number.isNaN(time) ? 0 : time;
+}
+
+const STATUS_RANK: Record<DeliveryStatus, number> = {
+  failed: -1,
+  pending: 0,
+  sent: 1,
+  delivered: 2,
+  read: 3,
+};
+
+function messageIdentityKeys(message: BetaMessage): string[] {
+  const keys = [`id:${message.id}`];
+  const clientId = messageClientId(message);
+  if (clientId !== null) keys.push(`client:${clientId.trim()}`);
+  const remoteId = messageRemoteId(message);
+  if (remoteId !== null) keys.push(`remote:${message.chat_id}:${remoteId}`);
+  const groupInfo = mediaGroupInfo(message);
+  if (groupInfo !== null) {
+    keys.push(
+      `group:${message.chat_id}:${groupInfo.groupId}:${groupInfo.role}`,
+    );
+  }
+  return keys;
+}
+
+function duplicateStatusScore(status: DeliveryStatus): number {
+  if (status === "failed") return 1;
+  if (status === "pending") return 0;
+  return 2 + (STATUS_RANK[status] ?? 0);
+}
+
+function duplicateMessageScore(message: BetaMessage): number[] {
+  return [
+    isOptimisticId(message.id) ? 0 : 1,
+    messageRemoteId(message) !== null ? 1 : 0,
+    duplicateStatusScore(message.status),
+    message.media ? 1 : 0,
+    timeValue(message.timestamp),
+  ];
+}
+
+function compareDuplicateScores(left: number[], right: number[]): number {
+  for (let index = 0; index < left.length; index += 1) {
+    const delta = (left[index] ?? 0) - (right[index] ?? 0);
+    if (delta !== 0) return delta;
+  }
+  return 0;
+}
+
+function preferredDuplicateStatus(
+  left: DeliveryStatus,
+  right: DeliveryStatus,
+): DeliveryStatus {
+  if (left === right) return left;
+  // `failed` only loses to a delivered/sent/read acknowledgment; a stale
+  // pending echo must not hide a failure (same rule as promoteReceiptStatus).
+  if (left === "failed") return right === "pending" ? left : right;
+  if (right === "failed") return left === "pending" ? right : left;
+  return (STATUS_RANK[left] ?? 0) >= (STATUS_RANK[right] ?? 0) ? left : right;
+}
+
+function mergeDuplicateRawMetadata(
+  winner: BetaMessage,
+  loser: BetaMessage,
+): BetaMessage["raw_metadata"] {
+  const winnerRaw = winner.raw_metadata;
+  const loserRaw = loser.raw_metadata;
+  let merged: unknown;
+  if (!winnerRaw) merged = loserRaw ?? null;
+  else if (!loserRaw) merged = winnerRaw;
+  else if (
+    typeof winnerRaw !== "object" ||
+    Array.isArray(winnerRaw) ||
+    typeof loserRaw !== "object" ||
+    Array.isArray(loserRaw)
+  ) {
+    merged = winnerRaw;
+  } else {
+    merged = {
+      ...(loserRaw as Record<string, unknown>),
+      ...(winnerRaw as Record<string, unknown>),
+    };
+  }
+  if (
+    winner.status !== "failed" &&
+    merged &&
+    typeof merged === "object" &&
+    !Array.isArray(merged) &&
+    "send_error" in (merged as Record<string, unknown>)
+  ) {
+    const copy = { ...(merged as Record<string, unknown>) };
+    delete copy.send_error;
+    return copy as BetaMessage["raw_metadata"];
+  }
+  return merged as BetaMessage["raw_metadata"];
+}
+
+/**
+ * Merge two rows that represent the same message. Prefer the saved row with a
+ * remote id/media and a successful status, but keep local caption, reply,
+ * mention and view-once metadata from the loser.
+ */
+function mergeDuplicateMessages(left: BetaMessage, right: BetaMessage): BetaMessage {
+  const winner =
+    compareDuplicateScores(duplicateMessageScore(left), duplicateMessageScore(right)) >= 0
+      ? left
+      : right;
+  const loser = winner === left ? right : left;
+  if (winner === loser) return winner;
+  const layered: BetaMessage = { ...loser, ...winner };
+  const carried = carryLocalPending(layered, loser);
+  const text =
+    carried.text ?? (!carried.deleted && !loser.deleted ? loser.text : null);
+  const media = carried.media ?? loser.media ?? null;
+  return {
+    ...carried,
+    client_id: carried.client_id ?? loser.client_id,
+    text,
+    media,
+    reply_to: carried.reply_to ?? loser.reply_to ?? null,
+    thread_id: carried.thread_id ?? loser.thread_id ?? null,
+    mentions:
+      carried.mentions && carried.mentions.length > 0
+        ? carried.mentions
+        : loser.mentions,
+    pending_mentions: carried.pending_mentions ?? loser.pending_mentions,
+    pending_mention_all: carried.pending_mention_all ?? loser.pending_mention_all,
+    pending_media_id:
+      carried.pending_media_id ??
+      (carried.media ? null : loser.pending_media_id ?? null),
+    status: preferredDuplicateStatus(carried.status, loser.status),
+    reactions: mergeSavedReactions(carried.reactions, loser.reactions) ?? [],
+    reads: mergeSavedReads(carried.reads, loser.reads),
+    raw_metadata: mergeDuplicateRawMetadata(carried, loser),
+    poll: carried.poll ?? loser.poll ?? null,
+    viewed_at: carried.viewed_at ?? loser.viewed_at ?? null,
+    revealed_at: carried.revealed_at ?? loser.revealed_at ?? null,
+    edited_at: carried.edited_at ?? loser.edited_at ?? null,
+    starred: carried.starred || loser.starred,
+    sender_name: carried.sender_name ?? loser.sender_name ?? null,
+    sender_avatar: carried.sender_avatar ?? loser.sender_avatar ?? null,
+    transcript: carried.transcript ?? loser.transcript ?? null,
+    source: carried.source ?? loser.source,
+    account_id: carried.account_id ?? loser.account_id ?? null,
+    expires_at: carried.expires_at ?? loser.expires_at ?? null,
+    ephemeral: carried.ephemeral || loser.ephemeral,
+    view_once: carried.view_once || loser.view_once,
+    deleted: carried.deleted || loser.deleted,
+    deleted_at: carried.deleted_at ?? loser.deleted_at ?? null,
+    deleted_reason: carried.deleted_reason ?? loser.deleted_reason ?? null,
+  };
+}
+
+function collapseDuplicateMessages(messages: readonly BetaMessage[]): {
+  result: (BetaMessage | null)[];
+  changed: boolean;
+} {
+  const count = messages.length;
+  if (count <= 1) return { result: messages as (BetaMessage | null)[], changed: false };
+  // Fast path for the common case (no duplicates): one key scan without DSU
+  // arrays or merging, so normal history normalization stays cheap.
+  const quickOwners = new Map<string, number>();
+  let hasDuplicate = false;
+  for (let index = 0; index < count && !hasDuplicate; index += 1) {
+    for (const key of messageIdentityKeys(messages[index]!)) {
+      if (quickOwners.has(key)) {
+        hasDuplicate = true;
+        break;
+      }
+      quickOwners.set(key, index);
+    }
+  }
+  if (!hasDuplicate) return { result: messages as (BetaMessage | null)[], changed: false };
+  const parent = Array.from({ length: count }, (_, index) => index);
+  const find = (index: number): number => {
+    let root = index;
+    while (parent[root] !== root) root = parent[root]!;
+    let current = index;
+    while (parent[current] !== current) {
+      const next = parent[current]!;
+      parent[current] = root;
+      current = next;
+    }
+    return root;
+  };
+  const union = (left: number, right: number): void => {
+    const leftRoot = find(left);
+    const rightRoot = find(right);
+    if (leftRoot !== rightRoot) parent[rightRoot] = leftRoot;
+  };
+  const owners = new Map<string, number>();
+  for (let index = 0; index < count; index += 1) {
+    const message = messages[index]!;
+    for (const key of messageIdentityKeys(message)) {
+      const owner = owners.get(key);
+      if (owner === undefined) owners.set(key, index);
+      else union(index, owner);
+    }
+  }
+  const groups = new Map<number, number[]>();
+  for (let index = 0; index < count; index += 1) {
+    const root = find(index);
+    const group = groups.get(root);
+    if (group) group.push(index);
+    else groups.set(root, [index]);
+  }
+  const result: (BetaMessage | null)[] = [...messages];
+  for (const indices of groups.values()) {
+    if (indices.length <= 1) continue;
+    let merged = messages[indices[0]!]!;
+    for (let position = 1; position < indices.length; position += 1) {
+      merged = mergeDuplicateMessages(merged, messages[indices[position]!]!);
+    }
+    result[indices[0]!] = merged;
+    for (let position = 1; position < indices.length; position += 1) {
+      result[indices[position]!] = null;
+    }
+  }
+  return { result, changed: true };
+}
+
+/** Merge duplicate rows sharing an id, non-empty client id or remote id. */
+export function dedupeMessages(
+  messages: readonly BetaMessage[],
+): BetaMessage[] {
+  const { result, changed } = collapseDuplicateMessages(messages);
+  if (!changed) return messages as BetaMessage[];
+  return result.filter((message): message is BetaMessage => message !== null);
+}
+
+/** Normalize duplicates across every page without dropping distinct rows. */
+export function dedupeMessagePages(data: MessagePages): MessagePages {
+  const { result, changed } = collapseDuplicateMessages(allMessages(data));
+  if (!changed) return data;
+  let flatIndex = 0;
+  const pages = data.pages.map((page) => {
+    const messages: BetaMessage[] = [];
+    for (let index = 0; index < page.messages.length; index += 1) {
+      const item = result[flatIndex];
+      flatIndex += 1;
+      if (item) messages.push(item);
+    }
+    return { ...page, messages };
+  });
+  return { ...data, pages };
 }
 
 export function sortNewestFirst(messages: BetaMessage[]): BetaMessage[] {
@@ -263,6 +711,7 @@ export function applyMessageToChats(
   message: BetaMessage,
   activeChatId: string | null,
 ): ChatRow[] {
+  if (isMessageTombstoned(message)) return rows;
   const index = rows.findIndex((row) => row.chat.id === message.chat_id);
   if (index === -1) return rows;
 
@@ -340,13 +789,20 @@ function mapPages(
   };
 }
 
-export function insertMessage(data: MessagePages, message: BetaMessage): MessagePages {
+function insertMessageCore(data: MessagePages, message: BetaMessage): MessagePages {
   const incoming = message;
   const incomingClient = messageClientId(incoming);
+  if (isMessageTombstoned(incoming)) {
+    const drop = (item: BetaMessage) =>
+      item.id === incoming.id ||
+      (incomingClient !== null && messageClientId(item) === incomingClient);
+    if (!allMessages(data).some(drop)) return data;
+    return mapPages(data, (messages) => messages.filter((item) => !drop(item)));
+  }
 
-  // Reconcile in priority order: server id, client idempotency key, then a
-  // content match against a pending outgoing `local:*` row (older servers
-  // that do not echo `client_id`).
+  // Reconcile in priority order: server id, client idempotency key, network
+  // remote id when exposed, then a content match against a pending outgoing
+  // `local:*` row (older servers that do not echo `client_id`).
   const exact = locateMessage(data, (item) => item.id === incoming.id);
   const byClient = incomingClient
     ? locateMessage(
@@ -354,8 +810,16 @@ export function insertMessage(data: MessagePages, message: BetaMessage): Message
         (item) => item.id !== incoming.id && messageClientId(item) === incomingClient,
       )
     : null;
+  const byRemote = locateMessage(
+    data,
+    (item) => item.id !== incoming.id && sameMessageRemote(item, incoming),
+  );
+  const byGroup = locateMessage(
+    data,
+    (item) => item.id !== incoming.id && sameMediaGroupRole(item, incoming),
+  );
   const optimisticMatch = findCompatibleOptimistic(data, incoming);
-  const primary = exact ?? byClient ?? optimisticMatch;
+  const primary = exact ?? byClient ?? byRemote ?? byGroup ?? optimisticMatch;
   if (!primary) {
     const first = data.pages[0];
     if (!first) {
@@ -369,29 +833,41 @@ export function insertMessage(data: MessagePages, message: BetaMessage): Message
       ...first,
       messages: sortNewestFirst([...first.messages, incoming]),
     };
-    return { ...data, pages };
+    return stripCaptionResiduals({ ...data, pages });
   }
 
   // Remove every row that represents the same message: the primary row, a
-  // duplicate server id, a matching client id, and any matched optimistic
-  // placeholder (only one survives, at the primary location).
+  // duplicate server id, a matching client id, a shared remote id, a matching
+  // linked media-group half, and any matched optimistic placeholder (only one
+  // survives, at the primary location).
   const removeIds = new Set<string>([primary.message.id]);
   if (incomingClient) {
     for (const item of allMessages(data)) {
       if (messageClientId(item) === incomingClient) removeIds.add(item.id);
     }
   }
-  for (const row of [exact, byClient, optimisticMatch]) {
+  for (const item of allMessages(data)) {
+    if (
+      sameMessageRemote(item, incoming) ||
+      sameMediaGroupRole(item, incoming)
+    ) {
+      removeIds.add(item.id);
+    }
+  }
+  for (const row of [exact, byClient, byRemote, byGroup, optimisticMatch]) {
     if (row) removeIds.add(row.message.id);
   }
 
   const primaryIsOptimistic = isOptimisticId(primary.message.id);
   const reconciled: BetaMessage = primaryIsOptimistic
-    ? {
-        ...incoming,
-        client_id:
-          incoming.client_id ?? primary.message.client_id ?? undefined,
-      }
+    ? carryLocalPending(
+        {
+          ...incoming,
+          client_id:
+            incoming.client_id ?? primary.message.client_id ?? undefined,
+        },
+        primary.message,
+      )
     : mergeSavedMessage(primary.message, incoming);
 
   // Count how many rows before the primary in its page are removed so the
@@ -417,9 +893,30 @@ export function insertMessage(data: MessagePages, message: BetaMessage): Message
   });
 
   if (!placed) {
-    return insertMessage({ ...data, pages }, reconciled);
+    return insertMessageCore({ ...data, pages }, reconciled);
   }
-  return { ...data, pages };
+  return stripCaptionResiduals({ ...data, pages });
+}
+
+/**
+ * Insert/reconcile one message. Identity cleanup for the incoming message
+ * (id/client_id/remote_id/media group) happens inside the core; full-history
+ * duplicate normalization is only run on load/merge boundaries, not per WS
+ * event, so large chats stay cheap.
+ */
+export function insertMessage(data: MessagePages, message: BetaMessage): MessagePages {
+  return insertMessageCore(data, message);
+}
+
+function stripCaptionResiduals(data: MessagePages): MessagePages {
+  let changed = false;
+  const pages = data.pages.map((page) => {
+    const messages = stripResidualMediaCaptions(page.messages);
+    if (messages === page.messages) return page;
+    changed = true;
+    return { ...page, messages };
+  });
+  return changed ? { ...data, pages } : data;
 }
 
 export function replaceOptimistic(
@@ -432,15 +929,21 @@ export function replaceOptimistic(
     messageClientId(saved) ??
     (temporary ? messageClientId(temporary) : null) ??
     null;
-  // Drop the placeholder first (if the WS echo already replaced it this is a
-  // no-op), then upsert the latest saved payload. `insertMessage` merges with
-  // an existing server row using the forward-only receipt rule, so both event
-  // orders converge to the same row instead of discarding one payload.
-  const withoutTemporary = temporary ? removeMessage(data, temporaryId) : data;
-  const reconciled: BetaMessage =
+  // Drop an optimistic placeholder first (if the WS echo already replaced it
+  // this is a no-op), then upsert the latest saved payload. A saved server row
+  // (for example failed-message retry by UUID) is upserted in place so
+  // `insertMessage` merges with the forward-only receipt rule and keeps any
+  // concurrent reads/reactions instead of deleting and reinserting an older
+  // HTTP snapshot.
+  const withoutTemporary =
+    temporary && isOptimisticId(temporaryId)
+      ? removeMessage(data, temporaryId)
+      : data;
+  const base: BetaMessage =
     clientId && !messageClientId(saved)
       ? { ...saved, client_id: clientId }
       : saved;
+  const reconciled = temporary ? carryLocalPending(base, temporary) : base;
   return insertMessage(withoutTemporary, reconciled);
 }
 
@@ -454,17 +957,38 @@ export function patchMessage(
   );
 }
 
+/**
+ * Patch a row by id or idempotency key. Used by retry state transitions when
+ * an echo may have swapped the row id mid-request.
+ */
+export function patchMessageInPlace(
+  data: MessagePages,
+  target: Pick<BetaMessage, "id" | "client_id">,
+  patch: Partial<BetaMessage>,
+  onlyStatuses?: readonly DeliveryStatus[],
+): MessagePages {
+  const clientId = messageClientId(target);
+  let changed = false;
+  const pages = data.pages.map((page) => {
+    let pageChanged = false;
+    const messages = page.messages.map((message) => {
+      if (onlyStatuses && !onlyStatuses.includes(message.status)) return message;
+      const matches =
+        message.id === target.id ||
+        (clientId !== null && messageClientId(message) === clientId);
+      if (!matches) return message;
+      changed = true;
+      pageChanged = true;
+      return { ...message, ...patch };
+    });
+    return pageChanged ? { ...page, messages } : page;
+  });
+  return changed ? { ...data, pages } : data;
+}
+
 export function removeMessage(data: MessagePages, id: string): MessagePages {
   return mapPages(data, (messages) => messages.filter((message) => message.id !== id));
 }
-
-const STATUS_RANK: Record<DeliveryStatus, number> = {
-  failed: -1,
-  pending: 0,
-  sent: 1,
-  delivered: 2,
-  read: 3,
-};
 
 /**
  * The forward-only receipt rule, shared by the message log and the chat list.
@@ -489,7 +1013,53 @@ export function promoteReceiptStatus(
   return status;
 }
 
-/** Apply a receipt's status to the message log without losing a rejection. */
+const ROUTINE_STATUS_ORDER: readonly DeliveryStatus[] = [
+  "pending",
+  "sent",
+  "delivered",
+  "read",
+];
+
+/**
+ * Whether a status change should play the tick's short pulse.
+ *
+ * Routine delivery upgrades (pending → sent → delivered → read) replace the
+ * glyph in place: a send often receives several receipts in a row, and pulsing
+ * each one made the meta line blink clock → check → checks. Failed states also
+ * stay still, both entering failure and recovering out of it; only a
+ * non-routine non-failed transition (for example a step backwards) gets the
+ * settling pulse.
+ */
+export function shouldPulseStatusChange(
+  previous: DeliveryStatus,
+  next: DeliveryStatus,
+): boolean {
+  if (previous === next) return false;
+  if (previous === "failed" || next === "failed") return false;
+  const from = ROUTINE_STATUS_ORDER.indexOf(previous);
+  const to = ROUTINE_STATUS_ORDER.indexOf(next);
+  if (from >= 0 && to > from) return false;
+  return true;
+}
+
+export function canRetryMessage(
+  message: Pick<BetaMessage, "id" | "direction" | "status" | "client_id">,
+): boolean {
+  if (message.direction !== "outgoing" || message.status !== "failed") {
+    return false;
+  }
+  // An optimistic row is local-only; retrying it allocates a fresh client id.
+  // A saved failed row needs its original idempotency key so the server finds
+  // and claims the failed row instead of creating a second message. Server
+  // internal rows (linked captions) carry reserved client ids the send API
+  // refuses, so they are retried through their linked media row instead.
+  if (isOptimisticId(message.id)) return true;
+  const clientId = messageClientId(message);
+  return clientId !== null && !isReservedClientId(clientId);
+}
+
+/**
+ * Apply a receipt's status to the message log without losing a rejection. */
 export function applyReceipt(
   data: MessagePages,
   ids: string[],
@@ -528,15 +1098,38 @@ export function applyReceiptReaders(
       if (incoming.length === 0) return message;
       let rows: MessageRead[] = message.reads ?? [];
       for (const reader of incoming) {
+        const remoteId = reader.remote_id?.trim() ?? "";
+        if (remoteId === "") continue;
         const row: MessageRead = {
-          remote_id: reader.remote_id,
+          remote_id: remoteId,
           name: reader.name ?? null,
           read_at: reader.read_at,
         };
-        const index = rows.findIndex((existing) => existing.remote_id === row.remote_id);
-        if (index < 0) rows = [...rows, row];
-        else if (timeValue(row.read_at) > timeValue(rows[index]!.read_at)) {
-          rows = rows.map((existing, i) => (i === index ? row : existing));
+        const index = rows.findIndex(
+          (existing) => existing.remote_id === row.remote_id,
+        );
+        if (index < 0) {
+          rows = [...rows, row];
+          continue;
+        }
+        const existing = rows[index]!;
+        const existingAt = timeValue(existing.read_at);
+        const rowAt = timeValue(row.read_at);
+        if (rowAt > existingAt) {
+          rows = rows.map((current, i) =>
+            i === index
+              ? {
+                  ...row,
+                  // A newer receipt without a resolved name must not erase the
+                  // one already shown.
+                  name: row.name ?? current.name ?? null,
+                }
+              : current,
+          );
+        } else if (!existing.name && row.name) {
+          rows = rows.map((current, i) =>
+            i === index ? { ...current, name: row.name } : current,
+          );
         }
       }
       const sorted = [...rows]
@@ -604,8 +1197,8 @@ export function applyDeleted(
 
 /** Merge delta-sync messages into an already-loaded chat, newest first. */
 export function mergeMessages(data: MessagePages, incoming: BetaMessage[]): MessagePages {
-  if (incoming.length === 0) return data;
-  let next = data;
+  let next = dedupeMessagePages(data);
+  if (incoming.length === 0) return next;
   for (const message of incoming) next = insertMessage(next, message);
   return next;
 }
@@ -638,28 +1231,40 @@ export function preserveOptimisticOnPage(
   cached: MessagePages | undefined,
   now: number = Date.now(),
 ): BetaMessagePageData {
-  if (!cached) return page;
-  const candidates = cached.pages.flatMap((entry, pageIndex) =>
-    pageIndex === 0
-      ? entry.messages
-      : entry.messages.filter((message) => isOptimisticId(message.id)),
+  const visible = page.messages.filter((message) => !isMessageTombstoned(message));
+  const normalized = dedupeMessages(visible);
+  const filteredPage =
+    visible.length === page.messages.length && normalized === visible
+      ? page
+      : { ...page, messages: normalized };
+  if (!cached) return filteredPage;
+  const candidates = dedupeMessages(
+    cached.pages.flatMap((entry, pageIndex) =>
+      pageIndex === 0
+        ? entry.messages
+        : entry.messages.filter((message) => isOptimisticId(message.id)),
+    ),
   );
   const covered = (message: BetaMessage, saved: BetaMessage): boolean => {
     if (saved.id === message.id) return true;
     const clientId = messageClientId(message);
-    return clientId !== null && messageClientId(saved) === clientId;
+    if (clientId !== null && messageClientId(saved) === clientId) return true;
+    return sameMessageRemote(message, saved);
   };
   const preserved: BetaMessage[] = [];
   for (const candidate of candidates) {
+    if (isMessageTombstoned(candidate)) continue;
     if (!shouldPreserveCachedRow(candidate, now)) continue;
-    if (page.messages.some((saved) => covered(candidate, saved))) continue;
+    if (filteredPage.messages.some((saved) => covered(candidate, saved))) continue;
     if (preserved.some((kept) => covered(candidate, kept))) continue;
     preserved.push(candidate);
   }
-  if (preserved.length === 0) return page;
+  if (preserved.length === 0) return filteredPage;
   return {
-    ...page,
-    messages: sortNewestFirst([...page.messages, ...preserved]),
+    ...filteredPage,
+    messages: dedupeMessages(
+      sortNewestFirst([...filteredPage.messages, ...preserved]),
+    ),
   };
 }
 

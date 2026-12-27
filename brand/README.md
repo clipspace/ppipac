@@ -349,5 +349,5 @@ text and cannot be translated.
 ## License
 
 The brand assets are part of the ppipac repository and follow its license
-(AGPL-3.0-or-later) unless a file says otherwise. The fonts remain under their
+(FSL-1.1-Apache-2.0) unless a file says otherwise. The fonts remain under their
 own OFL licenses. Network names and marks remain the property of their owners.

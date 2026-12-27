@@ -239,13 +239,96 @@ impl Cache {
         let mut connection = self.lock();
         let transaction = connection.transaction().map_err(cache_error)?;
         transaction
+            .execute(
+                "DELETE FROM polls WHERE chat_id = ?1 OR message_id IN
+                    (SELECT id FROM messages WHERE chat_id = ?1)",
+                params![id],
+            )
+            .map_err(cache_error)?;
+        transaction
+            .execute(
+                "DELETE FROM starred WHERE chat_id = ?1 OR message_id IN
+                    (SELECT id FROM messages WHERE chat_id = ?1)",
+                params![id],
+            )
+            .map_err(cache_error)?;
+        transaction
             .execute("DELETE FROM messages WHERE chat_id = ?1", params![id])
             .map_err(cache_error)?;
         transaction
             .execute("DELETE FROM chats WHERE id = ?1", params![id])
             .map_err(cache_error)?;
+        transaction
+            .execute("DELETE FROM chat_meta WHERE chat_id = ?1", params![id])
+            .map_err(cache_error)?;
+        transaction
+            .execute("DELETE FROM drafts WHERE chat_id = ?1", params![id])
+            .map_err(cache_error)?;
         transaction.commit().map_err(cache_error)?;
         Ok(())
+    }
+
+    /// Find a locally cached message by the client-generated idempotency key.
+    pub fn find_message_by_client_id(
+        &self,
+        chat_id: &str,
+        client_id: &str,
+    ) -> Result<Option<Message>> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT json FROM messages WHERE chat_id = ?1 ORDER BY timestamp ASC, id ASC")
+            .map_err(cache_error)?;
+        let rows = statement
+            .query_map(params![chat_id], |row| row.get::<_, String>(0))
+            .map_err(cache_error)?;
+        for json in rows.filter_map(std::result::Result::ok) {
+            if let Ok(message) = serde_json::from_str::<Message>(&json) {
+                if message.client_id.as_deref() == Some(client_id) {
+                    return Ok(Some(message));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Remove optimistic rows that carry the same client id as a canonical
+    /// server row, so the echo never renders twice. Returns whether any row
+    /// was removed.
+    pub fn remove_optimistic_for_client_id(
+        &self,
+        chat_id: &str,
+        client_id: &str,
+        keep_id: &str,
+    ) -> Result<bool> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT id, json FROM messages WHERE chat_id = ?1")
+            .map_err(cache_error)?;
+        let rows = statement
+            .query_map(params![chat_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(cache_error)?;
+        let mut to_remove = Vec::new();
+        for row in rows.filter_map(std::result::Result::ok) {
+            let (id, json) = row;
+            if id == keep_id {
+                continue;
+            }
+            if let Ok(message) = serde_json::from_str::<Message>(&json) {
+                if message.client_id.as_deref() == Some(client_id)
+                    && crate::sync::is_optimistic(&message)
+                {
+                    to_remove.push(id);
+                }
+            }
+        }
+        drop(statement);
+        drop(connection);
+        for id in &to_remove {
+            self.remove_message(id)?;
+        }
+        Ok(!to_remove.is_empty())
     }
 
     pub fn set_unread(&self, chat_id: &str, unread: u32) -> Result<()> {
@@ -419,6 +502,28 @@ impl Cache {
         Ok(rows
             .into_iter()
             .filter_map(|json| serde_json::from_str::<Message>(&json).ok())
+            .collect())
+    }
+
+    /// All cached outgoing rows that are not settled yet (pending or failed).
+    /// Used by the desktop outbox worker to auto-retry queued/failed sends on
+    /// reconnect and startup.
+    pub fn load_outgoing_unsettled_messages(&self) -> Result<Vec<Message>> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare("SELECT json FROM messages ORDER BY timestamp ASC, id ASC")
+            .map_err(cache_error)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(cache_error)?;
+        Ok(rows
+            .filter_map(std::result::Result::ok)
+            .filter_map(|json| serde_json::from_str::<Message>(&json).ok())
+            .filter(|message| {
+                message.direction == "outgoing"
+                    && !message.deleted
+                    && (message.status == "pending" || message.status == "failed")
+            })
             .collect())
     }
 
@@ -953,10 +1058,16 @@ mod tests {
             unread_count: 0,
             archived: false,
             muted: false,
+            notification_level: crate::models::NotificationLevel::All,
+            muted_until: None,
+            native_polls: None,
+            snoozed_until: None,
+            remote_id: None,
             source: "whatsapp".to_owned(),
             account_id: None,
             last_message_preview: None,
             disappearing_seconds: None,
+            pinned_messages: Vec::new(),
         }
     }
 
@@ -964,10 +1075,12 @@ mod tests {
         Message {
             id: id.to_owned(),
             chat_id: chat_id.to_owned(),
+            client_id: None,
             sender_id: "alice".to_owned(),
             direction: "incoming".to_owned(),
             kind: "text".to_owned(),
             text: Some(format!("Message {id}")),
+            mentions: Vec::new(),
             media: None,
             timestamp: timestamp.to_owned(),
             edited_at: None,
@@ -985,6 +1098,9 @@ mod tests {
             account_id: None,
             status: "sent".to_owned(),
             starred: false,
+            pinned_at: None,
+            pinned_until: None,
+            pinned_by: None,
             raw_metadata: None,
         }
     }
@@ -1132,6 +1248,7 @@ mod tests {
                 voter_name: Some("Alice".to_owned()),
                 at: "2026-12-02T18:00:00Z".to_owned(),
             }],
+            voters: Vec::new(),
             totals: vec![crate::models::PollTotal {
                 option_id: "o1".to_owned(),
                 count: 1,
@@ -1207,6 +1324,48 @@ mod tests {
         assert_eq!(cache.load_starred().expect("stars"), vec!["m1"]);
         cache.set_starred("m1", "c1", false).expect("unstar");
         assert!(!cache.is_starred("m1").expect("starred"));
+    }
+
+    #[test]
+    fn removing_a_chat_clears_messages_meta_drafts_stars_and_polls() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache.upsert_chat(&chat("c1")).expect("chat");
+        let mut message = message("m1", "c1", "2026-12-02T18:00:01Z");
+        message.kind = "poll".to_owned();
+        message.poll = Some(poll());
+        cache.upsert_message(&message).expect("message");
+        cache.upsert_chat_meta(&ChatMeta::new("c1")).expect("meta");
+        cache.set_draft("c1", "draft").expect("draft");
+        cache.set_starred("m1", "c1", true).expect("star");
+        cache.remove_chat("c1").expect("remove");
+        assert!(cache.get_chat("c1").expect("chat").is_none());
+        assert!(cache.load_all_messages("c1").expect("messages").is_empty());
+        assert!(cache.load_poll("m1").expect("poll").is_none());
+        assert!(cache.load_chat_meta().expect("meta").is_empty());
+        assert!(cache.draft("c1").expect("draft").is_none());
+        assert!(!cache.is_starred("m1").expect("star"));
+    }
+
+    #[test]
+    fn finds_and_removes_optimistic_rows_by_client_id() {
+        let cache = Cache::open_in_memory().expect("cache");
+        let mut local = message("local-1", "c1", "2026-12-02T18:00:01Z");
+        local.direction = "outgoing".to_owned();
+        local.status = "pending".to_owned();
+        local.client_id = Some("client-1".to_owned());
+        local.raw_metadata = Some(serde_json::json!({ "optimistic": true }));
+        cache.upsert_message(&local).expect("local");
+        assert_eq!(
+            cache
+                .find_message_by_client_id("c1", "client-1")
+                .expect("find")
+                .map(|message| message.id),
+            Some("local-1".to_owned())
+        );
+        assert!(cache
+            .remove_optimistic_for_client_id("c1", "client-1", "m1")
+            .expect("remove"));
+        assert!(cache.get_message("local-1").expect("get").is_none());
     }
 
     #[test]

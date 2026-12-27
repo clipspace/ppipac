@@ -3,6 +3,11 @@
 import { describe, expect, it } from "vitest";
 
 import { splitMentions } from "./format";
+import {
+  containsMentionToken,
+  insertMentionAtQuery,
+  usableMentionName,
+} from "./mentions";
 
 function text(parts: ReturnType<typeof splitMentions>): string {
   return parts.map((part) => part.value).join("");
@@ -52,5 +57,34 @@ describe("splitMentions", () => {
   it("never loses a character", () => {
     const sample = "hi @ann, @bob.xyz! mail a@b.co @c";
     expect(text(splitMentions(sample))).toBe(sample);
+  });
+});
+
+
+describe("composer mention helpers", () => {
+  it("replaces the active @query without duplicating the prefix", () => {
+    expect(insertMentionAtQuery("hi @", "Anna")).toBe("hi @Anna ");
+    expect(insertMentionAtQuery("hi @an", "Anna")).toBe("hi @Anna ");
+    expect(insertMentionAtQuery("hi,,@an", "Anna")).toBe("hi,,@Anna ");
+    expect(insertMentionAtQuery("  @", "Anna")).toBe("  @Anna ");
+    expect(insertMentionAtQuery("hi ", "Anna")).toBeNull();
+    expect(insertMentionAtQuery("hi @", "   ")).toBeNull();
+  });
+
+  it("only treats participants with a usable server name as mentionable", () => {
+    expect(usableMentionName({ name: " Anna " })).toBe("Anna");
+    expect(usableMentionName({ name: "  " })).toBeNull();
+    expect(usableMentionName({ name: null })).toBeNull();
+    expect(usableMentionName(null)).toBeNull();
+  });
+
+  it("matches mention text with server token boundaries", () => {
+    expect(containsMentionToken("hi @Anna there", "Anna")).toBe(true);
+    expect(containsMentionToken("hi @Anna, there", "Anna")).toBe(true);
+    expect(containsMentionToken("hi @Ann", "Ann")).toBe(true);
+    expect(containsMentionToken("hi @Anna", "Ann")).toBe(false);
+    expect(containsMentionToken("mail ann@Anna.com", "Anna")).toBe(false);
+    expect(containsMentionToken("hi @Anna-b", "Anna")).toBe(false);
+    expect(containsMentionToken("hi @ann", "Anna")).toBe(false);
   });
 });

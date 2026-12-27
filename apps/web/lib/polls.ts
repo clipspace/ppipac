@@ -4,6 +4,7 @@ import type {
   Poll,
   PollCreateRequest,
   PollVote,
+  PollVoter,
 } from "@/lib/beta";
 import {
   SOURCE_LABELS,
@@ -164,15 +165,57 @@ export function hasVoted(poll: Poll, voterId: string | null): boolean {
   return selectedOptionIds(poll, voterId).length > 0;
 }
 
+/** Native ballot entries the server reported for one option. */
+export function pollVotersForOption(poll: Poll, optionId: string): PollVoter[] {
+  return (poll.voters ?? []).filter(
+    (voter) =>
+      voter !== null &&
+      typeof voter === "object" &&
+      Array.isArray(voter.options) &&
+      voter.options.includes(optionId),
+  );
+}
+
 export function votersForOption(poll: Poll, optionId: string): PollVote[] {
   return votesFor(poll).filter((vote) => vote.option_id === optionId);
 }
 
+/**
+ * Names behind one option, anonymous polls included: `voters` is the native
+ * ballot list (with bridge/server-resolved names) and `votes` still names the
+ * ballots of local polls. A ballot is deduplicated by voter id when it has one,
+ * falling back to the trimmed name when ids are missing, so two different
+ * people with the same display name stay visible; a ballot with no name adds
+ * nothing.
+ */
 export function voterNamesForOption(poll: Poll, optionId: string): string[] {
-  if (poll.anonymous) return [];
-  return votersForOption(poll, optionId)
-    .map((vote) => vote.voter_name?.trim() ?? "")
-    .filter((name) => name.length > 0);
+  const names: string[] = [];
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  const add = (
+    id: string | null | undefined,
+    rawName: string | null | undefined,
+  ) => {
+    const name = rawName?.trim() ?? "";
+    if (!name) return;
+    const voterId = id?.trim() ?? "";
+    if (voterId !== "") {
+      if (seenIds.has(voterId)) return;
+      seenIds.add(voterId);
+    } else {
+      if (seenNames.has(name)) return;
+      seenNames.add(name);
+    }
+    seenNames.add(name);
+    names.push(name);
+  };
+  for (const voter of pollVotersForOption(poll, optionId)) {
+    add(voter.id, voter.name);
+  }
+  for (const vote of votersForOption(poll, optionId)) {
+    add(vote.voter_id, vote.voter_name);
+  }
+  return names;
 }
 
 export function isPollExpired(poll: Poll, now: Date = new Date()): boolean {
@@ -185,18 +228,21 @@ export function isPollClosed(poll: Poll, now: Date = new Date()): boolean {
   return poll.closed === true || isPollExpired(poll, now);
 }
 
-export interface PollVoteGateOptions {
-  now?: Date;
-  voted?: boolean;
-  disabled?: boolean;
-}
-
 /**
  * Whether this device may cast a ballot right now. A native poll needs the
  * source to advertise `native_polls` *and* to be able to vote as the paired
- * account (see `supportsNativePollVoting`, i.e. WhatsApp). A local poll needs
- * `local_polls`. Closed, already-voted and disabled polls accept nothing.
+ * account (see `supportsNativePollVoting`). A local poll needs `local_polls`.
  */
+export interface PollVoteGateOptions {
+  now?: Date;
+  /** True when a voter already cast a ballot. */
+  voted?: boolean;
+  /** Disable voting while another action is pending. */
+  disabled?: boolean;
+  /** Whether a bridge account backs this chat (needed for IG native vote). */
+  accountBacked?: boolean;
+}
+
 export function canVoteInPoll(
   poll: Poll,
   capabilities: Capabilities | null | undefined,
@@ -207,7 +253,8 @@ export function canVoteInPoll(
   if (isPollClosed(poll, options.now)) return false;
   if (poll.native) {
     return (
-      capabilities?.native_polls === true && supportsNativePollVoting(source)
+      capabilities?.native_polls === true &&
+      supportsNativePollVoting(source, capabilities, options.accountBacked === true)
     );
   }
   return capabilities?.local_polls === true;

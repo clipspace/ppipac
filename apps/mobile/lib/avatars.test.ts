@@ -1,13 +1,25 @@
 import { describe, expect, it } from "vitest";
 
-import { canFetchSenderAvatar, sourceHasProfilePhotos } from "./avatars";
+import {
+  AvatarFailureCache,
+  avatarQueryString,
+  avatarVariantKey,
+  avatarVariantSize,
+  canFetchSenderAvatar,
+  chatAvatarCacheKey,
+  chatAvatarVersion,
+  senderAvatarCacheKey,
+  sourceHasProfilePhotos,
+} from "./avatars";
 
 describe("avatar source rules", () => {
   it("allows profile photos for WhatsApp and Instagram", () => {
     expect(sourceHasProfilePhotos("whatsapp")).toBe(true);
     expect(sourceHasProfilePhotos("instagram")).toBe(true);
     expect(sourceHasProfilePhotos("telegram")).toBe(false);
+    expect(sourceHasProfilePhotos("snapchat")).toBe(false);
     expect(sourceHasProfilePhotos("local")).toBe(false);
+    expect(sourceHasProfilePhotos("sms")).toBe(false);
     expect(sourceHasProfilePhotos(null)).toBe(false);
   });
 
@@ -21,5 +33,159 @@ describe("avatar source rules", () => {
     );
     expect(canFetchSenderAvatar("alice")).toBe(false);
     expect(canFetchSenderAvatar("42", false)).toBe(false);
+  });
+});
+
+describe("avatar variant sizing and URL query params", () => {
+  it("maps display sizes to the server's 64/128/256 variants", () => {
+    expect(avatarVariantSize(28)).toBe(64);
+    expect(avatarVariantSize(20)).toBe(64);
+    expect(avatarVariantSize(36)).toBe(128);
+    expect(avatarVariantSize(44)).toBe(128);
+    expect(avatarVariantSize(64)).toBe(128);
+    expect(avatarVariantSize(96)).toBe(256);
+    expect(avatarVariantSize(0)).toBe(64);
+    expect(avatarVariantSize(Number.NaN)).toBe(64);
+  });
+
+  it("builds query strings for version and size without breaking either param", () => {
+    expect(avatarQueryString({})).toBe("");
+    expect(avatarQueryString({ version: null, size: null })).toBe("");
+    expect(avatarQueryString({ size: 44 })).toBe("?s=128");
+    expect(avatarQueryString({ size: 28 })).toBe("?s=64");
+    expect(avatarQueryString({ version: "group-v2" })).toBe("?v=group-v2");
+    expect(avatarQueryString({ version: "group v2", size: 44 })).toBe(
+      "?v=group%20v2&s=128",
+    );
+  });
+});
+
+describe("avatar failure cache", () => {
+  it("remembers a failure only until the TTL expires", () => {
+    const cache = new AvatarFailureCache(60_000, 10);
+    cache.mark("chat:1", 1_000);
+    expect(cache.isMissing("chat:1", 1_000)).toBe(true);
+    expect(cache.isMissing("chat:1", 60_999)).toBe(true);
+    expect(cache.retryAfter("chat:1", 60_999)).toBe(1);
+    expect(cache.isMissing("chat:1", 61_000)).toBe(false);
+    expect(cache.retryAfter("chat:1", 61_000)).toBe(0);
+    expect(cache.size).toBe(0);
+  });
+
+  it("is bounded and evicts the least recently failed key", () => {
+    const cache = new AvatarFailureCache(60_000, 2);
+    cache.mark("a", 1);
+    cache.mark("b", 2);
+    cache.mark("a", 3);
+    cache.mark("c", 4);
+    expect(cache.size).toBe(2);
+    expect(cache.isMissing("b", 5)).toBe(false);
+    expect(cache.isMissing("a", 5)).toBe(true);
+    expect(cache.isMissing("c", 5)).toBe(true);
+  });
+
+  it("backs off exponentially on repeated failures, capped at the maximum", () => {
+    const cache = new AvatarFailureCache(60_000, 10, 5 * 60_000);
+    cache.mark("chat:1", 0);
+    expect(cache.retryAfter("chat:1", 0)).toBe(60_000);
+    cache.mark("chat:1", 60_000); // second failure: 2 min
+    expect(cache.retryAfter("chat:1", 60_000)).toBe(120_000);
+    cache.mark("chat:1", 180_000); // third: 4 min
+    expect(cache.retryAfter("chat:1", 180_000)).toBe(240_000);
+    cache.mark("chat:1", 420_000); // fourth: capped at 5 min
+    expect(cache.retryAfter("chat:1", 420_000)).toBe(300_000);
+  });
+
+  it("clears all failures so avatars can retry after invalidation", () => {
+    const cache = new AvatarFailureCache();
+    cache.mark("chat:1", 100);
+    cache.mark("sender:1:42", 100);
+    cache.clear();
+    expect(cache.size).toBe(0);
+    expect(cache.isMissing("chat:1", 101)).toBe(false);
+    expect(cache.isMissing("sender:1:42", 101)).toBe(false);
+    // A failure can be recorded again after a clear.
+    cache.mark("chat:1", 102);
+    expect(cache.isMissing("chat:1", 103)).toBe(true);
+  });
+
+  it("keeps escalating backoff after an expired entry was pruned", () => {
+    const cache = new AvatarFailureCache(60_000, 10, 10 * 60_000);
+    cache.mark("chat:1", 0);
+    expect(cache.retryAfter("chat:1", 60_000)).toBe(0);
+    expect(cache.size).toBe(0);
+    // The streak survives pruning, so the next failure doubles the TTL.
+    cache.mark("chat:1", 60_001);
+    expect(cache.retryAfter("chat:1", 60_001)).toBe(120_000);
+    expect(cache.retryAfter("chat:1", 180_001)).toBe(0);
+    cache.mark("chat:1", 180_002);
+    expect(cache.retryAfter("chat:1", 180_002)).toBe(240_000);
+    // A successful load forgets the streak and starts back at 60 s.
+    cache.forget("chat:1");
+    cache.mark("chat:1", 500_000);
+    expect(cache.retryAfter("chat:1", 500_000)).toBe(60_000);
+  });
+});
+
+describe("group avatar version", () => {
+  it("changes when the participant list changes and stays stable otherwise", () => {
+    const group = { kind: "group", avatar_url: null };
+    const members = [
+      { id: "7", name: "Friend" },
+      { id: "8", name: "Other" },
+    ];
+    const first = chatAvatarVersion(group, members);
+    expect(first).toBeTruthy();
+    expect(chatAvatarVersion(group, [...members].reverse())).toBe(first);
+    expect(
+      chatAvatarVersion(group, [...members, { id: "9", name: "New" }]),
+    ).not.toBe(first);
+    expect(
+      chatAvatarVersion(group, [
+        { id: "7", name: "Renamed" },
+        { id: "8", name: "Other" },
+      ]),
+    ).not.toBe(first);
+    expect(
+      chatAvatarVersion({ ...group, avatar_url: "https://x/photo" }, members),
+    ).not.toBe(first);
+  });
+
+  it("gives a versioned group avatar its own failure cache key", () => {
+    const first = chatAvatarCacheKey("chat-1", "version-a");
+    const second = chatAvatarCacheKey("chat-1", "version-b");
+    expect(first).toBe("chat:chat-1:version-a");
+    expect(second).not.toBe(first);
+    expect(chatAvatarCacheKey("chat-1", null)).toBe("chat:chat-1");
+    expect(chatAvatarCacheKey("chat-1", "")).toBe("chat:chat-1");
+  });
+
+  it("gives each avatar size variant its own failure cache key", () => {
+    expect(chatAvatarCacheKey("chat-1", "version-a", 28)).toBe(
+      "chat:chat-1:version-a:s=64",
+    );
+    expect(chatAvatarCacheKey("chat-1", "version-a", 44)).toBe(
+      "chat:chat-1:version-a:s=128",
+    );
+    expect(chatAvatarCacheKey("chat-1", null, 44)).toBe("chat:chat-1:s=128");
+    expect(chatAvatarCacheKey("chat-1", null, 96)).toBe("chat:chat-1:s=256");
+    expect(chatAvatarCacheKey("chat-1", "version-a")).toBe(
+      "chat:chat-1:version-a",
+    );
+    const small = senderAvatarCacheKey("chat-1", "42", 28);
+    const large = senderAvatarCacheKey("chat-1", "42", 44);
+    expect(small).toBe("sender:chat-1:42:s=64");
+    expect(large).toBe("sender:chat-1:42:s=128");
+    expect(small).not.toBe(large);
+    expect(avatarVariantKey("sender:chat-1:42", null)).toBe(
+      "sender:chat-1:42",
+    );
+  });
+
+  it("has no version for direct chats or before participants are known", () => {
+    expect(chatAvatarVersion({ kind: "direct" }, [{ id: "7", name: "A" }])).toBeNull();
+    expect(chatAvatarVersion({ kind: "group" }, [])).toBeNull();
+    expect(chatAvatarVersion({ kind: "group" }, undefined)).toBeNull();
+    expect(chatAvatarVersion(null, [{ id: "7" }])).toBeNull();
   });
 });

@@ -215,6 +215,8 @@ export interface SendRequest {
   view_once?: boolean;
   /** Request disappearing-message presentation where the source supports it. */
   ephemeral?: boolean;
+  /** Client-generated idempotency key for retry-safe outbound sends. */
+  client_id?: string | null;
 }
 
 export interface EditRequest {
@@ -262,6 +264,26 @@ export interface VoteRequest {
 export interface PollCloseRequest {
   remote_id: string;
   message_remote_id: string;
+}
+
+/** Per-chat notification level: all messages, mentions only, or no messages. */
+export type MuteMode = "all" | "mentions" | "none";
+
+/**
+ * Per-chat mute request. `mode` is the new shape; legacy callers send
+ * `muted` (true => none, false => all), optionally with `seconds`.
+ */
+export interface MuteRequest {
+  chat_id: string;
+  mode: MuteMode;
+  seconds?: number;
+}
+
+/** Whether the source applied the mute, and in which platform mode. */
+export interface MuteResult {
+  applied: boolean;
+  platform_mode?: MuteMode;
+  reason?: string;
 }
 
 export interface SendResult {
@@ -500,14 +522,83 @@ export interface EventEnvelope<T extends BridgeEventType = BridgeEventType> {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Directory search and direct chats                                         */
+/* ------------------------------------------------------------------------- */
+
+/**
+ * A person returned by a bridge's directory search.
+ *
+ * `remote_id` is present only when the contact maps to an existing send-ready
+ * chat target for the source (Discord DM channel id, Slack IM channel id,
+ * Matrix room id, Telegram user/chat id). `user_id` is the provider's user id
+ * and is used to create a new direct chat when `remote_id` is absent.
+ */
+export interface DirectoryContact {
+  remote_id?: string;
+  user_id?: string;
+  title: string;
+  username?: string;
+  phone?: string;
+  avatar_url?: string;
+  /** True when `remote_id` refers to an already existing direct conversation. */
+  existing_chat?: boolean;
+}
+
+export interface DirectorySearchRequest {
+  q: string;
+  limit: number;
+}
+
+export interface DirectorySearchResult {
+  contacts: DirectoryContact[];
+}
+
+export interface DirectorySearchResponse {
+  status: "ok";
+  contacts: DirectoryContact[];
+}
+
+export interface DirectChatRequest {
+  remote_id?: string;
+  user_id?: string;
+  username?: string;
+  phone?: string;
+  title?: string;
+}
+
+export interface DirectChatInfo {
+  /** Canonical send target for the source (channel id, room id, or user id). */
+  remote_id: string;
+  title: string;
+  username?: string;
+  phone?: string;
+  avatar_url?: string;
+}
+
+export interface DirectChatResult {
+  chat: DirectChatInfo;
+  created: boolean;
+}
+
+export interface DirectChatResponse {
+  status: "ok";
+  chat: DirectChatInfo;
+  created: boolean;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Errors                                                                    */
 /* ------------------------------------------------------------------------- */
 
 export type BridgeErrorCode =
   | "unauthorized"
   | "bad_request"
+  | "invalid_request"
   | "not_found"
   | "unsupported_capability"
+  | "unsupported_source"
+  | "unsupported"
+  | "rate_limited"
   | "bridge_unavailable"
   | "internal_error"
   | "login_not_supported";

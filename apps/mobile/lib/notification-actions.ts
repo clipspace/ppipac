@@ -27,7 +27,7 @@ export type NotificationStep =
   | { type: "dismiss" }
   | { type: "open-chat"; chatId: string }
   | { type: "open-updates" }
-  | { type: "send"; chatId: string; text: string }
+  | { type: "send"; chatId: string; text: string; clientId: string }
   | { type: "draft"; chatId: string; text: string }
   | { type: "mark-read"; chatId: string }
   | { type: "mute"; chatId: string }
@@ -47,11 +47,19 @@ export interface NotificationResponseInput {
   text?: string;
   /** `data.route` from the notification payload (the update notice). */
   route?: string | null;
+  /** Identity of the notification request, for stable inline-reply dedupe. */
+  notificationId?: string | null;
+  /** Notification request date (ms) — part of the replayed response identity. */
+  notificationDate?: number | string | null;
+  /** `data.message_id` from the FCM payload, when present. */
+  messageId?: string | null;
   /** The vault is open, so the API can be called now. */
   unlocked: boolean;
   /**
-   * The chat currently on screen, if any. Kept for the tests and callers that
-   * describe the reader's position; a reply no longer depends on it.
+   * The chat on screen right now, or null. A banner tap for it only dismisses
+   * the banner - but only while the vault is open: a locked screen shows no
+   * chat, so the tap still has to open (or queue) it. A reply no longer
+   * depends on it.
    */
   activeChatId: string | null;
 }
@@ -59,6 +67,28 @@ export interface NotificationResponseInput {
 /** What an inline reply leaves behind once its send attempt resolves. */
 import { translateCurrent } from "./i18n/locales";
 import type { ChatRow } from "./types";
+
+/**
+ * Remember a notification response key as the most recently seen one.
+ *
+ * A response can be replayed by the listener and by the last-response getter,
+ * and a burst of banners must not grow the memory without bound. The map is a
+ * bounded most-recently-seen list: re-adding a key moves it to the end, so the
+ * eviction never drops a key that is still arriving.
+ */
+export function rememberHandledResponse(
+  handled: Map<string, true>,
+  key: string,
+  limit = 50,
+): void {
+  handled.delete(key);
+  handled.set(key, true);
+  while (handled.size > limit) {
+    const oldest = handled.keys().next().value;
+    if (oldest === undefined) break;
+    handled.delete(oldest);
+  }
+}
 
 export interface ReplySendOutcome {
   /** Text to keep as a draft, or null when the message went out. */
@@ -82,6 +112,70 @@ export function planReplySendOutcome(
         draft: { chatId, text },
         notice: translateCurrent("notifications.replyNotSent"),
       };
+}
+
+/**
+ * Stable identity for one notification response. Shared by the live listener
+ * and the headless background task so the same response is never handled twice.
+ */
+export function notificationResponseKey(input: {
+  identifier?: string | null;
+  date?: number | string | null;
+  action?: string | null;
+  userText?: string | null;
+}): string {
+  return [
+    input.identifier ?? "",
+    input.date ?? "",
+    input.action ?? "",
+    input.userText ?? "",
+  ].join(":");
+}
+
+/** Deterministic 32-bit FNV-1a mix, used to derive an idempotency key. */
+function replyHash(value: string, offset: number): string {
+  let hash = (0x811c9dc5 ^ offset) >>> 0;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+/**
+ * Stable idempotency key for an inline reply.
+ *
+ * Android can replay the same notification response (listener + last-response
+ * getter, or a process restart), so the reply must carry a deterministic
+ * `client_id` derived from the response's identity instead of a random one.
+ * The text and message id are part of the seed so two different replies to
+ * the same banner never collapse into one.
+ */
+export function inlineReplyClientId(input: {
+  notificationId?: string | null;
+  notificationDate?: number | string | null;
+  messageId?: string | null;
+  action?: string | null;
+  chatId: string;
+  text: string;
+}): string {
+  const seed = [
+    input.notificationId ?? "",
+    input.notificationDate === null || input.notificationDate === undefined
+      ? ""
+      : String(input.notificationDate),
+    input.messageId ?? "",
+    input.action ?? "",
+    input.chatId,
+    input.text,
+  ].join("\u0000");
+  return [
+    "reply",
+    replyHash(seed, 0x00000000),
+    replyHash(seed, 0x9e3779b9),
+    replyHash(seed, 0x85ebca6b),
+    replyHash(seed, 0xc2b2ae35),
+  ].join("-");
 }
 
 /** The steps to run, in order. The first is always `dismiss`. */
@@ -117,6 +211,10 @@ export function planNotificationResponse(
   if (!chatId) return steps;
 
   if (input.isDefaultAction) {
+    // Tapping a banner for the conversation already on screen must not push
+    // another copy of that chat; the banner just goes away. Only the unlocked
+    // app can show it: while locked there is no visible chat to suppress.
+    if (input.unlocked && input.activeChatId === chatId) return steps;
     steps.push(
       input.unlocked
         ? { type: "open-chat", chatId }
@@ -131,7 +229,19 @@ export function planNotificationResponse(
     if (input.unlocked) {
       // The DEK is in memory, so the message can go to the target chat even
       // when its screen is not open - no need to navigate first.
-      steps.push({ type: "send", chatId, text });
+      steps.push({
+        type: "send",
+        chatId,
+        text,
+        clientId: inlineReplyClientId({
+          notificationId: input.notificationId,
+          notificationDate: input.notificationDate,
+          messageId: input.messageId,
+          action: input.action,
+          chatId,
+          text,
+        }),
+      });
     } else {
       // Locked: the text becomes a draft and the chat opens after unlock,
       // with the composer seeded from it.

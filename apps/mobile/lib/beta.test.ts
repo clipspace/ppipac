@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   accountForChat,
+  accountsForSource,
   applyLoginResult,
   applyPollVote,
   applyQrResult,
@@ -10,6 +11,7 @@ import {
   canClosePoll,
   canCreateNativePoll,
   canCreatePoll,
+  canCreatePollInChat,
   canVoteInPoll,
   capabilitiesForChat,
   chatMatchesFilters,
@@ -29,6 +31,7 @@ import {
   loginRequestFor,
   loginWaitsForCaptcha,
   mediaUnavailableText,
+  messageMissingMedia,
   mergePollTotals,
   mergePollUpdate,
   normalizeAccount,
@@ -41,7 +44,9 @@ import {
   pollFromResponse,
   pollExpiryLabel,
   pollIsOpen,
+  pollKind,
   pollPercent,
+  pollCreationReadOnly,
   pollTotals,
   pollVoteCount,
   qrAcceptsScan,
@@ -130,10 +135,36 @@ function message(overrides: Partial<BetaMessage> = {}): BetaMessage {
 }
 
 describe("source metadata and gating", () => {
-  it("ships all seven beta sources with fallback metadata", () => {
-    expect(DEFAULT_SOURCES).toHaveLength(7);
+  it("ships all nine beta sources with fallback metadata", () => {
+    expect(DEFAULT_SOURCES).toHaveLength(9);
     expect(sourceLabel("instagram")).toBe("Instagram");
+    expect(sourceLabel("snapchat")).toBe("Snapchat");
+    expect(sourceLabel("sms")).toBe("SMS");
     expect(sourceLabel("local")).toBe("ppipac");
+  });
+
+  it("matches the Snapchat contract capabilities", () => {
+    const snapchat = SOURCE_META.snapchat.capabilities;
+    expect(snapchat).toMatchObject({
+      text: true,
+      media: true,
+      replies: true,
+      attachments: false,
+      reactions: false,
+      edits: false,
+      native_polls: false,
+      local_polls: false,
+      read_receipts: false,
+      typing: false,
+      presence: false,
+      private_reply: false,
+      pin: false,
+    });
+    const caps = capabilitiesForChat(
+      chat({ source: "snapchat", account_id: null }),
+      [],
+    );
+    expect(caps).toEqual(snapchat);
   });
 
   it("keeps the server-local lobby text-only", () => {
@@ -195,6 +226,28 @@ describe("source metadata and gating", () => {
     expect(caps.threads).toBe(false);
   });
 
+  it("keeps SMS text-only and account-free", () => {
+    const caps = capabilitiesForChat(
+      chat({ source: "sms", account_id: null, kind: "direct" }),
+      [],
+    );
+    expect(caps.text).toBe(true);
+    // No read reports from SMS; the chat screen still marks it read locally.
+    expect(caps.read_receipts).toBe(false);
+    expect(caps.media).toBe(false);
+    expect(caps.attachments).toBe(false);
+    expect(caps.reactions).toBe(false);
+    expect(caps.replies).toBe(false);
+    expect(caps.edits).toBe(false);
+    expect(caps.deletes).toBe(false);
+    expect(caps.native_polls).toBe(false);
+    expect(caps.local_polls).toBe(false);
+    expect(caps.typing).toBe(false);
+    expect(caps.mentions).toBe(false);
+    // No bridge account: the phone gateway is not an account row.
+    expect(accountsForSource([], "sms")).toEqual([]);
+  });
+
   it("does not offer poll creation where a source has no poll support", () => {
     const slack = SOURCE_META.slack.capabilities;
     expect(canCreatePoll(slack)).toBe(true); // local polls are always available
@@ -223,6 +276,104 @@ describe("source metadata and gating", () => {
     expect(canCreateNativePoll(CAPS, account)).toBe(true);
     expect(canCreateNativePoll(CAPS, null)).toBe(false);
     expect(canCreateNativePoll({ ...CAPS, native_polls: false }, account)).toBe(false);
+    // An account whose network cannot create polls is gated even when it can
+    // read/vote in them.
+    expect(
+      canCreateNativePoll({ ...CAPS, native_poll_create: false }, account),
+    ).toBe(false);
+  });
+
+  it("defaults new capability fields to true for older servers", () => {
+    const legacy = normalizeAccount({
+      id: "acc1",
+      source: "telegram",
+      display_name: "Work",
+      status: "connected",
+      capabilities: { native_polls: true, local_polls: false },
+    });
+    expect(legacy?.capabilities.native_poll_create).toBe(true);
+    expect(legacy?.capabilities.media_captions).toBe(true);
+    const explicit = normalizeAccount({
+      id: "acc2",
+      source: "instagram",
+      display_name: "IG",
+      status: "connected",
+      capabilities: {
+        native_polls: true,
+        native_poll_create: false,
+        local_polls: false,
+        media_captions: false,
+      },
+    });
+    expect(explicit?.capabilities.native_poll_create).toBe(false);
+    expect(explicit?.capabilities.media_captions).toBe(false);
+  });
+
+  it("matches Instagram user-session capabilities and gates poll creation", () => {
+    const ig = SOURCE_META.instagram.capabilities;
+    expect(ig.native_polls).toBe(true);
+    expect(ig.native_poll_create).toBe(false);
+    expect(ig.local_polls).toBe(false);
+    expect(ig.media_captions).toBe(false);
+    expect(canCreatePoll(ig)).toBe(false);
+    expect(pollKind(ig)).toBeNull();
+    expect(pollCreationReadOnly(ig)).toBe(true);
+    expect(pollKind(SOURCE_META.whatsapp.capabilities)).toBe("native");
+    expect(pollKind({ ...CAPS, native_polls: false, local_polls: true })).toBe(
+      "local",
+    );
+    const account = normalizeAccount({
+      id: "ig1",
+      source: "instagram",
+      display_name: "IG",
+      status: "connected",
+      capabilities: ig,
+    });
+    expect(canCreatePollInChat(ig, account, false)).toBe(false);
+    expect(canCreatePollInChat(ig, null, undefined)).toBe(false);
+    expect(canCreatePollInChat(SOURCE_META.whatsapp.capabilities, account, true)).toBe(
+      true,
+    );
+    expect(
+      canCreatePollInChat(
+        { ...CAPS, native_polls: true, native_poll_create: true, local_polls: false },
+        account,
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      canCreatePollInChat(
+        { ...CAPS, native_polls: true, native_poll_create: true, local_polls: false },
+        account,
+        true,
+      ),
+    ).toBe(true);
+    // Local ppipac polls stay creatable regardless of account/native state.
+    expect(
+      canCreatePollInChat(
+        { ...CAPS, native_polls: false, local_polls: true },
+        null,
+        false,
+      ),
+    ).toBe(true);
+    // Legacy account-less WhatsApp: the server's chat.native_polls=true
+    // (connected session) or the older-server WhatsApp fallback allows it.
+    const whatsappNative = {
+      ...SOURCE_META.whatsapp.capabilities,
+      local_polls: false,
+    };
+    expect(canCreatePollInChat(whatsappNative, null, true)).toBe(true);
+    expect(
+      canCreatePollInChat(whatsappNative, null, undefined, "whatsapp"),
+    ).toBe(true);
+    // Non-WhatsApp legacy chats without an account never get native creation
+    // when chat.native_polls is absent/false.
+    expect(canCreatePollInChat(whatsappNative, null, undefined, "telegram")).toBe(
+      false,
+    );
+    expect(canCreatePollInChat(whatsappNative, null, false, "whatsapp")).toBe(
+      false,
+    );
   });
 });
 
@@ -258,7 +409,7 @@ describe("normalisation", () => {
     ]);
   });
 
-  it("parses who voted for what and hides it on an anonymous poll", () => {
+  it("parses who voted for what and keeps it on an anonymous poll", () => {
     const parsed = normalizePoll({
       id: "p1",
       question: "Pick",
@@ -276,9 +427,9 @@ describe("normalisation", () => {
       { id: "u2@s.whatsapp.net", name: undefined, options: ["b"] },
     ]);
     expect(votersForOption(parsed!, "a").map((voter) => voter.name)).toEqual(["Ada"]);
-    // The same payload with hidden voters yields counts but no names.
+    // The anonymous flag is data only: voters the bridge sent are still shown.
     const anonymous = { ...parsed!, anonymous: true };
-    expect(votersForOption(anonymous, "a")).toEqual([]);
+    expect(votersForOption(anonymous, "a").map((voter) => voter.name)).toEqual(["Ada"]);
   });
 
   it("keeps voters on screen when an update reports none", () => {
@@ -293,10 +444,30 @@ describe("normalisation", () => {
       totals: [{ option_id: "a", count: 1 }],
     });
     expect(mergePollUpdate(current, incoming).voters).toEqual(current.voters);
-    // A poll that hides voters never keeps names.
+    // An anonymous update keeps the voters it carries instead of blanking them.
+    const anonymous = poll({
+      native: true,
+      anonymous: true,
+      voters: [{ id: "u1", name: "Ada", options: ["a"] }],
+      totals: [
+        { option_id: "a", count: 1 },
+        { option_id: "b", count: 0 },
+      ],
+    });
+    const mergedAnonymous = mergePollUpdate(current, anonymous);
+    expect(mergedAnonymous.voters).toEqual(anonymous.voters);
+    expect(mergedAnonymous.anonymous).toBe(true);
+    // A complete anonymous snapshot with no voter list keeps the known names.
     expect(
-      mergePollUpdate(current, { ...incoming, anonymous: true }).voters,
-    ).toEqual([]);
+      mergePollUpdate(current, {
+        ...incoming,
+        anonymous: true,
+        totals: [
+          { option_id: "a", count: 1 },
+          { option_id: "b", count: 0 },
+        ],
+      }).voters,
+    ).toEqual(current.voters);
   });
 
   it("keeps counts, names and partial state when an incoming update saw no ballots", () => {
@@ -381,8 +552,12 @@ describe("normalisation", () => {
     expect(lowered.voters?.map((voter) => voter.id)).toEqual(["u1"]);
     expect(lowered.counts_partial).toBe(false);
 
-    // Hidden-voter polls still never expose names.
-    expect(mergePollUpdate(current, { ...partial, anonymous: true }).voters).toEqual([]);
+    // An anonymous partial update still keeps and unions the known voters.
+    expect(
+      mergePollUpdate(current, { ...partial, anonymous: true }).voters?.map(
+        (voter) => voter.id,
+      ),
+    ).toEqual(["u1", "u2", "u3"]);
   });
 
   it("falls back to the source when a chat has no source", () => {
@@ -418,7 +593,7 @@ describe("normalisation", () => {
     expect(telegram?.label).toBe("Telegram (work)");
     expect(telegram?.capabilities.native_polls).toBe(false);
     expect(telegram?.capabilities.text).toBe(true);
-    expect(sources).toHaveLength(7);
+    expect(sources).toHaveLength(9);
   });
 
   it("masks secret fields from the server's kind/secret metadata", () => {
@@ -556,14 +731,40 @@ describe("poll helpers", () => {
     expect(canCastPollVote(voted, whatsapp, "u2", "whatsapp")).toBe(true);
   });
 
-  it("keeps a native poll read-only where the bridge cannot vote", () => {
+  it("keeps a native poll read-only where the capabilities cannot vote", () => {
     const p = poll({ native: true });
-    // Telegram advertises native polls, but only WhatsApp's linked device may
-    // cast a ballot as the account; the server answers 409 for the rest.
-    expect(SOURCE_META.telegram.capabilities.native_polls).toBe(true);
+    // Mirrors the server's vote gate: WhatsApp (account or legacy session) and
+    // account-backed Instagram user sessions only. Telegram, Discord and Matrix
+    // advertise native_polls for display but have no vote transport (409).
+    expect(supportsNativePollVoting("whatsapp")).toBe(true);
+    expect(supportsNativePollVoting("whatsapp", undefined, false)).toBe(true);
+    expect(canVoteInPoll(p, SOURCE_META.whatsapp.capabilities, "whatsapp")).toBe(
+      true,
+    );
     expect(supportsNativePollVoting("telegram")).toBe(false);
-    expect(canVoteInPoll(p, CAPS, "telegram")).toBe(false);
-    expect(canCastPollVote(p, CAPS, "u1", "telegram")).toBe(false);
+    for (const source of ["telegram", "discord", "matrix"] as const) {
+      const caps = SOURCE_META[source].capabilities;
+      expect(supportsNativePollVoting(source, caps), source).toBe(false);
+      expect(supportsNativePollVoting(source, caps, true), source).toBe(false);
+      expect(canVoteInPoll(p, caps, source), source).toBe(false);
+      expect(canVoteInPoll(p, caps, source, undefined, true), source).toBe(false);
+      expect(canCastPollVote(p, caps, "u1", source, undefined, true), source).toBe(
+        false,
+      );
+    }
+    const instagram = SOURCE_META.instagram.capabilities;
+    const igAccount = { id: "ig1" };
+    expect(supportsNativePollVoting("instagram", instagram)).toBe(false);
+    expect(supportsNativePollVoting("instagram", instagram, igAccount)).toBe(true);
+    expect(
+      canVoteInPoll(p, instagram, "instagram", undefined, igAccount),
+    ).toBe(true);
+    expect(
+      canCastPollVote(p, instagram, "u1", "instagram", undefined, igAccount),
+    ).toBe(true);
+    // Without an owning account the server refuses the Instagram vote.
+    expect(canVoteInPoll(p, instagram, "instagram")).toBe(false);
+    expect(canCastPollVote(p, instagram, "u1", "instagram")).toBe(false);
     // A native poll on a source without the capability is closed too.
     expect(
       canVoteInPoll(
@@ -572,6 +773,12 @@ describe("poll helpers", () => {
         "whatsapp",
       ),
     ).toBe(false);
+    expect(canVoteInPoll(p, { ...CAPS, native_polls: false }, "telegram")).toBe(
+      false,
+    );
+    expect(canCastPollVote(p, { ...CAPS, native_polls: false }, "u1", "telegram")).toBe(
+      false,
+    );
   });
 
   it("lets a recorded vote be changed or taken back", () => {
@@ -626,8 +833,40 @@ describe("poll helpers", () => {
       "Dee",
     ]);
     expect(votersForOption(p, "b").map((voter) => voter.name)).toEqual(["Cy"]);
-    // A hidden-voter poll keeps its counts but never exposes a voter list.
-    expect(votersForOption({ ...p, anonymous: true }, "a")).toEqual([]);
+    // An anonymous poll still exposes the voters the bridge supplied.
+    expect(
+      votersForOption({ ...p, anonymous: true }, "a").map((voter) => voter.name),
+    ).toEqual(["Ada", "Bob", "Dee"]);
+  });
+
+  it("keeps nameless voters when falling back to vote records", () => {
+    const p = poll({
+      anonymous: true,
+      votes: [
+        {
+          option_id: "a",
+          voter_id: "u1",
+          voter_name: "Ada",
+          at: "2026-01-01T10:00:00Z",
+        },
+        {
+          option_id: "a",
+          voter_id: "u2",
+          at: "2026-01-01T10:01:00Z",
+        },
+        {
+          option_id: "a",
+          voter_id: "u3",
+          voter_name: "  ",
+          at: "2026-01-01T10:02:00Z",
+        },
+      ],
+    });
+    expect(votersForOption(p, "a")).toEqual([
+      { id: "u1", name: "Ada", options: ["a"] },
+      { id: "u2", name: undefined, options: ["a"] },
+      { id: "u3", name: undefined, options: ["a"] },
+    ]);
   });
 
   it("shows real bridge totals instead of dashes once any vote was seen", () => {
@@ -643,11 +882,15 @@ describe("poll helpers", () => {
     expect(pollVoteCount(p)).toBe(11);
   });
 
-  it("shows anonymous totals while hiding who voted", () => {
+  it("shows anonymous totals and the voters the bridge supplied", () => {
     const p = poll({
       anonymous: true,
       native: true,
       votes: [],
+      voters: [
+        { id: "u1", name: "Ada", options: ["a"] },
+        { id: "u2", options: ["b"] },
+      ],
       totals: [
         { option_id: "a", count: 3 },
         { option_id: "b", count: 1 },
@@ -655,7 +898,14 @@ describe("poll helpers", () => {
     });
     expect(pollTotals(p).map((total) => total.count)).toEqual([3, 1]);
     expect(pollVoteCount(p)).toBe(4);
-    expect(votersForOption(p, "a")).toEqual([]);
+    expect(votersForOption(p, "a")).toEqual([
+      { id: "u1", name: "Ada", options: ["a"] },
+    ]);
+    expect(votersForOption(p, "b")).toEqual([
+      { id: "u2", options: ["b"] },
+    ]);
+    // No voters seen still yields an empty list, not a crash.
+    expect(votersForOption(poll({ anonymous: true }), "a")).toEqual([]);
     // The same poll with names still yields totals for everybody.
     expect(pollTotals(poll({
       votes: [
@@ -956,6 +1206,8 @@ describe("connections", () => {
     expect(supportsInteractiveLogin("telegram")).toBe(true);
     expect(supportsInteractiveLogin("instagram")).toBe(true);
     expect(supportsInteractiveLogin("discord")).toBe(true);
+    expect(supportsInteractiveLogin("slack")).toBe(true);
+    expect(supportsInteractiveLogin("snapchat")).toBe(true);
     expect(supportsInteractiveLogin("facebook")).toBe(false);
   });
 
@@ -998,6 +1250,11 @@ describe("connections", () => {
       "username",
       "password",
     ]);
+    expect(
+      loginFormFields(discord, "discord", { includeDiscordToken: true }).map(
+        (field) => field.name,
+      ),
+    ).toEqual(["username", "password", "user_token"]);
     const slack = normalizeCredentialFields([
       { name: "user_token", label: "Session token", kind: "secret", secret: true, required: true },
     ]);
@@ -1350,7 +1607,9 @@ describe("reconnect", () => {
   it("keeps the plain start where a stored session can work", () => {
     expect(reconnectNeedsLogin({ source: "whatsapp", mode: null })).toBe(false);
     expect(reconnectNeedsLogin({ source: "telegram", mode: "user" })).toBe(false);
-    expect(reconnectNeedsLogin({ source: "slack", mode: "user" })).toBe(false);
+    expect(reconnectNeedsLogin({ source: "slack", mode: "user" })).toBe(true);
+    expect(reconnectNeedsLogin({ source: "slack", mode: "bot" })).toBe(false);
+    expect(reconnectNeedsLogin({ source: "snapchat", mode: null })).toBe(true);
   });
 });
 
@@ -1424,5 +1683,72 @@ describe("missing media placeholder", () => {
       title: "Audio unavailable",
       detail: "This attachment was not archived.",
     });
+  });
+
+  it("explains an unavailable view-once stub instead of a generic missing file", () => {
+    expect(
+      mediaUnavailableText("image", {
+        media_unavailable: true,
+        media_unavailable_reason: "view_once_unavailable",
+      }),
+    ).toEqual({
+      title: "View-once photo unavailable",
+      detail: "This view-once media could not be opened. It may have already been viewed.",
+    });
+    // Unknown kinds still get the view-once placeholder when the message says so.
+    expect(
+      mediaUnavailableText("unknown", null, { viewOnce: true }),
+    ).toEqual({
+      title: "View-once media unavailable",
+      detail: "This view-once media could not be opened. It may have already been viewed.",
+    });
+    expect(
+      mediaUnavailableText("unknown", {
+        media_unavailable_reason: "view_once_unavailable",
+      }),
+    ).toEqual({
+      title: "View-once media unavailable",
+      detail: "This view-once media could not be opened. It may have already been viewed.",
+    });
+    // A view-once message with an unknown kind and any other reason never
+    // falls through to a blank bubble.
+    expect(
+      mediaUnavailableText(
+        "text",
+        { media_unavailable_reason: "fetch_failed(404)" },
+        { viewOnce: true },
+      ),
+    ).toEqual({
+      title: "View-once media unavailable",
+      detail: "This view-once media could not be opened. It may have already been viewed.",
+    });
+  });
+
+  it("shows the missing-media placeholder for a view-once stub with no media", () => {
+    const base = {
+      media: null,
+      deleted: false,
+      status: "delivered" as const,
+      kind: "image" as const,
+      view_once: true,
+    };
+    expect(messageMissingMedia(base)).toBe(true);
+    expect(messageMissingMedia({ ...base, kind: "text" })).toBe(true);
+    expect(messageMissingMedia({ ...base, status: "pending" })).toBe(false);
+    expect(messageMissingMedia({ ...base, deleted: true })).toBe(false);
+    expect(
+      messageMissingMedia({
+        ...base,
+        view_once: false,
+        kind: "text",
+      }),
+    ).toBe(false);
+    expect(
+      messageMissingMedia({
+        ...base,
+        view_once: false,
+        kind: "document",
+      }),
+    ).toBe(true);
   });
 });

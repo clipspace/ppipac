@@ -4,16 +4,17 @@
  * cannot stream through expo-image is downloaded to the cache on demand.
  */
 
-import { Linking, Platform } from "react-native";
+import { Image as RNImage, Linking, Platform } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
 import * as ImagePicker from "expo-image-picker";
 import * as Sharing from "expo-sharing";
 import type { MediaKind, MediaRef } from "@ppipac/contracts";
 
+import { saveFileToGallery } from "./auto-save";
 import { api } from "./api";
 import { translateCurrent } from "./i18n/locales";
-import type { UploadAsset } from "./types";
+import type { Capabilities, ChatSource, UploadAsset } from "./types";
 
 export function kindForMime(mime: string): MediaKind {
   const type = mime.toLowerCase();
@@ -24,7 +25,7 @@ export function kindForMime(mime: string): MediaKind {
 }
 
 function extensionFor(mime: string): string {
-  if (mime.includes("jpeg")) return "jpg";
+  if (mime.includes("jpeg") || mime.includes("jpg")) return "jpg";
   if (mime.includes("png")) return "png";
   if (mime.includes("webp")) return "webp";
   if (mime.includes("gif")) return "gif";
@@ -82,23 +83,30 @@ export async function pickCameraImage(): Promise<UploadAsset | null> {
   if (!asset) return null;
   // Keep a copy in the phone's gallery by default, the same way the system
   // camera app would. A denied permission must not block attaching the shot.
-  await archiveCapturedPhoto(asset.uri);
+  await archiveCapturedMedia(asset.uri);
   const mime = asset.mimeType ?? "image/jpeg";
   return {
     uri: asset.uri,
     name: asset.fileName ?? `photo-${Date.now()}.${extensionFor(mime)}`,
     type: mime,
     ...(asset.fileSize ? { size: asset.fileSize } : {}),
+    ...(typeof asset.width === "number" && asset.width > 0
+      ? { width: asset.width }
+      : {}),
+    ...(typeof asset.height === "number" && asset.height > 0
+      ? { height: asset.height }
+      : {}),
     ...(asset.file ? { file: asset.file } : {}),
   };
 }
 
 /**
- * Best-effort gallery copy for a camera capture: the photo still attaches when
- * the user has not allowed gallery writes. Downloads that the user explicitly
- * saves use `savePhotoFile`, which reports a denied permission honestly.
+ * Best-effort gallery copy for a camera capture (photo or video): the media
+ * still attaches when the user has not allowed gallery writes. Downloads that
+ * the user explicitly saves use `savePhotoFile`, which reports a denied
+ * permission honestly.
  */
-async function archiveCapturedPhoto(uri: string): Promise<void> {
+export async function archiveCapturedMedia(uri: string): Promise<void> {
   if (Platform.OS === "web") return;
   try {
     const MediaLibrary = await import("expo-media-library");
@@ -152,20 +160,182 @@ export async function uploadAsset(
     viewOnce?: boolean;
     voiceNote?: boolean;
     kind?: MediaKind;
+    /** Convert non-JPEG images to JPEG for a source that requires JPEG bytes. */
+    convertImagesToJpeg?: boolean;
     onProgress?: (percent: number) => void;
   } = {},
 ): Promise<MediaRef> {
-  return api.uploadMedia(asset, {
-    kind: options.kind ?? kindForMime(asset.type),
+  const prepared = await prepareUploadAsset(asset, options.kind, {
+    convertImagesToJpeg: options.convertImagesToJpeg === true,
+  });
+  return api.uploadMedia(prepared, {
+    kind: options.kind ?? kindForMime(prepared.type),
     ...(options.viewOnce ? { viewOnce: true } : {}),
     ...(options.voiceNote ? { voiceNote: true } : {}),
+    ...(prepared.width !== undefined ? { width: prepared.width } : {}),
+    ...(prepared.height !== undefined ? { height: prepared.height } : {}),
+    ...(prepared.durationMs !== undefined
+      ? { durationMs: prepared.durationMs }
+      : {}),
     ...(options.onProgress ? { onProgress: options.onProgress } : {}),
   });
 }
 
+/**
+ * Whether this chat's upload target needs JPEG image bytes.
+ *
+ * Only Instagram's private user-session API rejects non-JPEG photos (it checks
+ * both MIME and JPEG magic bytes in the bridge). Graph Instagram, Facebook,
+ * WhatsApp and the other bridges accept PNG/GIF/WebP as-is; converting them
+ * would drop GIF animation and PNG alpha for no benefit. The user-session path
+ * is the one whose capabilities advertise `media_captions: false`.
+ */
+export function requiresJpegImageUpload(
+  source: ChatSource | null | undefined,
+  capabilities: Pick<Capabilities, "media_captions"> | null | undefined,
+): boolean {
+  return source === "instagram" && capabilities?.media_captions === false;
+}
+
+/** Largest edge kept when converting a photo for upload; preserves detail. */
+export const MAX_UPLOAD_IMAGE_DIMENSION = 4096;
+/** High-quality JPEG output; Instagram requires JPEG bytes for photos. */
+export const JPEG_UPLOAD_QUALITY = 0.9;
+
+/** Keep a file's stem and give it the `.jpg` extension. */
+export function jpegFileName(name: string): string {
+  const trimmed = (name ?? "").trim();
+  if (!trimmed) return "photo.jpg";
+  const slash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  const base = trimmed.slice(slash + 1);
+  const dot = base.lastIndexOf(".");
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  return `${stem || "photo"}.jpg`;
+}
+
+function imageSize(uri: string): Promise<{ width: number; height: number } | null> {
+  return new Promise((resolve) => {
+    const getter = (
+      RNImage as unknown as {
+        getSize?: (
+          target: string,
+          success: (width: number, height: number) => void,
+          failure?: () => void,
+        ) => void;
+      }
+    )?.getSize;
+    if (typeof getter !== "function") {
+      resolve(null);
+      return;
+    }
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (size: { width: number; height: number } | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      resolve(size);
+    };
+    timer = setTimeout(() => finish(null), 1_500);
+    try {
+      getter(
+        uri,
+        (width, height) => {
+          finish(
+            Number.isFinite(width) &&
+              Number.isFinite(height) &&
+              width > 0 &&
+              height > 0
+              ? { width, height }
+              : null,
+          );
+        },
+        () => finish(null),
+      );
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+/**
+ * Instagram's private media API only accepts JPEG photos (with JPEG magic
+ * bytes), and the server stores the MIME the client uploads. Only callers
+ * whose target requires JPEG pass `convertImagesToJpeg` (see
+ * `requiresJpegImageUpload`); everything else keeps the original bytes so
+ * GIF animation and PNG alpha survive. Web never converts here because the
+ * browser upload path carries a `File` handle the native converter cannot
+ * rewrite. Videos are not transcoded here (no transcoder in the app); a
+ * non-MP4 clip reaches the bridge's honest `send_error` instead.
+ */
+export async function prepareUploadAsset(
+  asset: UploadAsset,
+  kind?: MediaKind,
+  options: { convertImagesToJpeg?: boolean } = {},
+): Promise<UploadAsset> {
+  const type = (asset.type ?? "").trim().toLowerCase();
+  const resolvedKind = kind ?? kindForMime(type);
+  if (resolvedKind !== "image") return asset;
+  if (type === "image/jpg") {
+    return {
+      ...asset,
+      name: jpegFileName(asset.name),
+      type: "image/jpeg",
+    };
+  }
+  if (type === "image/jpeg") return asset;
+  if (!options.convertImagesToJpeg || Platform.OS === "web") return asset;
+  let converted: { uri: string; width?: number; height?: number };
+  try {
+    // Loaded lazily: non-image uploads and tests that never convert a photo
+    // do not pull the native module (or its Expo dev setup) into memory.
+    const { manipulateAsync, SaveFormat } = await import(
+      "expo-image-manipulator"
+    );
+    const size = await imageSize(asset.uri);
+    const actions: Array<{ resize: { width?: number; height?: number } }> = [];
+    if (size && Math.max(size.width, size.height) > MAX_UPLOAD_IMAGE_DIMENSION) {
+      if (size.width >= size.height) {
+        actions.push({ resize: { width: MAX_UPLOAD_IMAGE_DIMENSION } });
+      } else {
+        actions.push({ resize: { height: MAX_UPLOAD_IMAGE_DIMENSION } });
+      }
+    }
+    converted = await manipulateAsync(asset.uri, actions, {
+      compress: JPEG_UPLOAD_QUALITY,
+      format: SaveFormat.JPEG,
+    });
+  } catch {
+    throw new Error(translateCurrent("media.imageConvertFailed"));
+  }
+  if (!converted?.uri) {
+    throw new Error(translateCurrent("media.imageConvertFailed"));
+  }
+  // The converted bytes live at the new URI: drop the original Web `File`
+  // handle and stale size so `uploadMedia` sends the JPEG, not the source.
+  const { file: _file, size: _size, ...rest } = asset;
+  return {
+    ...rest,
+    uri: converted.uri,
+    ...(typeof converted.width === "number" && converted.width > 0
+      ? { width: converted.width }
+      : {}),
+    ...(typeof converted.height === "number" && converted.height > 0
+      ? { height: converted.height }
+      : {}),
+    name: jpegFileName(asset.name),
+    type: "image/jpeg",
+  };
+}
+
 export function imageSource(
   mediaId: string,
-  options: { thumbnail?: boolean; reveal?: boolean; open?: boolean } = {},
+  options: {
+    thumbnail?: boolean;
+    reveal?: boolean;
+    open?: boolean;
+    width?: number;
+  } = {},
 ): { uri: string; headers: Record<string, string> } {
   return {
     uri: api.mediaUri(mediaId, options),
@@ -176,7 +346,12 @@ export function imageSource(
 /** Web cannot send headers from an <Image>; fetch an object URL instead. */
 export async function fetchMediaObjectUrl(
   mediaId: string,
-  options: { thumbnail?: boolean; reveal?: boolean; open?: boolean } = {},
+  options: {
+    thumbnail?: boolean;
+    reveal?: boolean;
+    open?: boolean;
+    width?: number;
+  } = {},
 ): Promise<string> {
   const response = await fetch(api.mediaUri(mediaId, options), {
     headers: api.mediaHeaders(),
@@ -280,16 +455,41 @@ export async function purgeMediaCache(): Promise<void> {
     }
   }
   activeMediaDownloads.clear();
-  if (Platform.OS === "web") return;
-  const root = FileSystem.cacheDirectory;
-  if (!root) return;
-  for (const dir of [`${root}${MEDIA_CACHE_DIR}`, `${root}${ONE_SHOT_CACHE_DIR}`]) {
-    try {
-      await FileSystem.deleteAsync(dir, { idempotent: true });
-    } catch {
-      // A cache folder that cannot be removed must not block sign-out.
+  if (Platform.OS !== "web") {
+    const root = FileSystem.cacheDirectory;
+    if (root) {
+      for (const dir of [
+        `${root}${MEDIA_CACHE_DIR}`,
+        `${root}${ONE_SHOT_CACHE_DIR}`,
+        `${root}ppipac-feed/`,
+      ]) {
+        try {
+          await FileSystem.deleteAsync(dir, { idempotent: true });
+        } catch {
+          // A cache folder that cannot be removed must not block sign-out.
+        }
+      }
     }
   }
+  for (const hook of [...mediaPurgeHooks]) {
+    try {
+      await hook();
+    } catch {
+      // An extra cache folder that fails to purge must not block sign-out.
+    }
+  }
+}
+
+const mediaPurgeHooks = new Set<() => Promise<void> | void>();
+
+/** Register extra cache cleanup (e.g. feed media files) for logout purges. */
+export function registerMediaPurgeHook(
+  hook: () => Promise<void> | void,
+): () => void {
+  mediaPurgeHooks.add(hook);
+  return () => {
+    mediaPurgeHooks.delete(hook);
+  };
 }
 
 async function joinPendingDownload(
@@ -593,44 +793,33 @@ export async function playMediaFile(
   return outcome === "shared" ? "sheet" : "browser";
 }
 
-export type SaveOutcome = "gallery" | "sheet" | "opened";
+export type SaveOutcome = "gallery" | "sheet" | "opened" | "denied";
 
 /**
  * Save a downloaded photo where the user will find it again.
  *
- * On a phone the destination is the gallery on both platforms:
- * `expo-media-library` is a dependency of this app (it powers the gallery
- * picker), and the import is lazy so a build that predates the native module
- * falls back to the share sheet instead of failing at startup. The request is
- * write-only: exporting a photo never asks ppipac to read the camera roll.
+ * On a phone the destination is the gallery on both platforms through the
+ * shared `expo-media-library` permission helper (requested once, denial
+ * remembered until the setting/retry signal resets it). A build that predates
+ * the native module falls back to the share sheet instead of failing at
+ * startup. The request is write-only: exporting a photo never asks ppipac to
+ * read the camera roll.
  *
  * The web has no gallery write; it keeps the browser/share path.
  *
  * Only `"gallery"` means the photo is in the gallery. `"sheet"` means the sheet
- * was shown and the user chose a destination (or dismissed it); callers must
- * not report a save for it.
+ * was shown and the user chose a destination (or dismissed it); `"opened"`
+ * means the browser opened the file; `"denied"` means gallery permission was
+ * refused. Callers must not report a save for any non-gallery outcome.
  */
 export async function savePhotoFile(
   uri: string,
   options: { dialogTitle: string; mimeType?: string },
 ): Promise<SaveOutcome> {
   if (Platform.OS !== "web") {
-    let MediaLibrary: typeof import("expo-media-library") | null = null;
-    try {
-      MediaLibrary = await import("expo-media-library");
-    } catch {
-      MediaLibrary = null;
-    }
-    if (MediaLibrary) {
-      const permission = await MediaLibrary.requestPermissionsAsync(true);
-      if (!permission.granted) {
-        throw new Error(
-          "Saving to the gallery needs photo access. Allow Photos for ppipac in the system settings.",
-        );
-      }
-      await MediaLibrary.Asset.create(uri);
-      return "gallery";
-    }
+    const outcome = await saveFileToGallery(uri);
+    if (outcome === "saved") return "gallery";
+    if (outcome === "denied") return "denied";
   }
   const outcome = await shareFile(uri, options);
   return outcome === "shared" ? "sheet" : "opened";

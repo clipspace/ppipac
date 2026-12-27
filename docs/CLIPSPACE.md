@@ -11,7 +11,7 @@ today, so the showcase site and this repo cannot drift into marketing.
 | --- | --- | --- |
 | **Your space, your people** — small circles, not an algorithmic feed | Chats and accounts from seven sources; a server-local **ppipac lobby** where every account on an instance can talk without WhatsApp, plus private **1:1 ppipac rooms** opened by username. Both are text-only and stay on the instance. | `apps/server/src/local.rs`, `docs/LOCAL-MESSAGING.md` |
 | **End-to-end encrypted** | Honest status: **encrypted at rest**, with a vault key derived from the account password (legacy vaults can still use a PIN). The server can read messages while the vault is unlocked, exactly like a self-hosted hub must to sync with bridges. E2EE between people is not shipped. | `apps/server/src/crypto`, `docs/SECURITY.md` |
-| **100% open source** | Server, web, desktop, mobile and all three bridges are in this repo under AGPL-3.0. | `LICENSE` |
+| **Source available** | Server, web, desktop, mobile and all three bridges are in this repo: FSL-1.1-Apache-2.0 (source-available, converts to Apache-2.0 after two years), except the WhatsApp bridge under AGPL-3.0-or-later. | `LICENSE` |
 | **Free forever** | No paid tier, no ads, no telemetry in the clients or the server. | repo-wide |
 | **Self-hostable** | One Rust server + SQLite; Docker Compose for the bridges and web; first-run setup asks for the domain and the owner account. | `deploy/`, `docs/ARCHITECTURE.md` |
 | **No phone number** | Username + password accounts. Phone numbers only appear when *you* link a WhatsApp account. | `docs/API.md` |

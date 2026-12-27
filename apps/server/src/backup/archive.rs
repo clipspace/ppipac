@@ -1,0 +1,686 @@
+//! Encrypted vault archive format.
+//!
+//! Layout of a `.ppbak` file:
+//!
+//! ```text
+//! "PPIPACBK" (8 bytes)
+//! u32 big-endian header length
+//! header JSON (plaintext): {version, username, created_at, cipher, chunk_size,
+//!                          kdf, wrapped_dek_b64, includes_media}
+//! encrypted body: gzip(container(entries)) split into chunks, each sealed as
+//!                 XChaCha20-Poly1305 nonce(24) || ciphertext+tag, AAD
+//!                 "ppipac:v1:<username>:backup:v1:<header_sha256>:<chunk_index>"
+//!                 (the header hash authenticates the plaintext header fields)
+//! ```
+//!
+//! The container is a simple sequence of `u32 name_len | name | u64 size |
+//! bytes` entries. By default it holds:
+//!
+//! - `vault.json` (kdf + wrapped_dek_b64, verifier omitted)
+//! - `messages.db` (consistent `VACUUM INTO` snapshot)
+//! - `whatsapp/creds.enc`
+//! - `accounts/<account_id>/credentials.enc`
+//!
+//! `media/*` is included only when `include_media` is enabled. Avatars,
+//! caches, WAL/SHM files and `*.bak-*` files are never included.
+//!
+//! ## Restore (manual)
+//!
+//! 1. Download the archive from the user's Google Drive.
+//! 2. Stop the server and ensure the user row still exists with the same
+//!    username and encrypted storage mode.
+//! 3. Ask the user for their PIN, derive the KEK from the archive header's
+//!    `kdf`, unwrap the DEK from `wrapped_dek_b64` (client-side, exactly like
+//!    login), then decrypt the body with the DEK in chunk order.
+//! 4. Decompress the result and unpack the entries into
+//!    `DATA_DIR/users/<username>/`. Recreate `vault.json` as
+//!    `{"mode":"encrypted","version":1,"kdf":...,"wrapped_dek_b64":...,
+//!     "verifier_b64": base64(HMAC-SHA256(DEK, "ppipac:v1:verifier:" || username))}`.
+//! 5. Start the server and unlock the vault with the PIN.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chrono::SecondsFormat;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use uuid::Uuid;
+
+use crate::config::Config;
+use crate::crypto::{self, UserKey};
+use crate::error::AppError;
+use crate::models::{now, StorageMode, Vault};
+use crate::storage::{self, UserPaths};
+
+pub const ARCHIVE_MAGIC: &[u8; 8] = b"PPIPACBK";
+pub const ARCHIVE_VERSION: u32 = 1;
+pub const CIPHER_NAME: &str = "xchacha20poly1305";
+pub const DEFAULT_CHUNK_SIZE: usize = 256 * 1024;
+const MAX_HEADER_LEN: usize = 64 * 1024;
+const MAX_ARCHIVE_ENTRY: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 4096;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ArchiveHeader {
+    pub version: u32,
+    pub username: String,
+    pub created_at: String,
+    pub cipher: String,
+    pub chunk_size: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf: Option<serde_json::Value>,
+    pub wrapped_dek_b64: String,
+    #[serde(default)]
+    pub includes_media: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ArchiveError {
+    #[error("archive is malformed")]
+    Malformed,
+    #[error("archive encryption failed")]
+    Decrypt,
+    #[error("archive belongs to another user")]
+    WrongUser,
+    #[error("unsupported archive version")]
+    Unsupported,
+    #[error("archive io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Plaintext entries and header recovered from an archive (tests/restore).
+#[derive(Debug, Clone)]
+pub struct RestoredArchive {
+    pub header: ArchiveHeader,
+    pub entries: BTreeMap<String, Vec<u8>>,
+}
+
+impl RestoredArchive {
+    /// Reconstruct the encrypted `vault.json` without the verifier. The
+    /// verifier is recomputed from the DEK on restore.
+    pub fn reconstruct_vault(
+        &self,
+        key: &UserKey,
+        expected_username: &str,
+    ) -> Result<serde_json::Value, ArchiveError> {
+        let kdf = self.header.kdf.clone().ok_or(ArchiveError::Malformed)?;
+        let verifier = crypto::b64_encode(&crypto::verifier(key, expected_username));
+        Ok(serde_json::json!({
+            "mode": "encrypted",
+            "version": 1,
+            "kdf": kdf,
+            "wrapped_dek_b64": self.header.wrapped_dek_b64,
+            "verifier_b64": verifier,
+        }))
+    }
+}
+
+/// A transient encrypted archive on the server. Dropping it removes both the
+/// file and the private job directory; nothing persists after upload.
+#[derive(Debug)]
+pub struct TempArchive {
+    pub path: PathBuf,
+    job_dir: PathBuf,
+    pub size: u64,
+    pub sha256: String,
+    pub header: ArchiveHeader,
+}
+
+impl Drop for TempArchive {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_dir_all(&self.job_dir);
+    }
+}
+
+struct CleanupDir {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Drop for CleanupDir {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// Bundle the user's encrypted vault/database into a transient encrypted file.
+pub async fn build_archive_file(
+    config: &Config,
+    user: &crate::models::User,
+    key: &UserKey,
+    include_media: bool,
+) -> Result<TempArchive, AppError> {
+    if !matches!(user.storage_mode, StorageMode::Encrypted) {
+        return Err(AppError::forbidden_code(
+            "plain_mode_unsupported",
+            "Drive backups are only available for encrypted vaults",
+        ));
+    }
+    let paths = UserPaths::new(&config.data_dir, &user.username)
+        .map_err(|error| AppError::internal(format_args!("invalid user path: {error}")))?;
+    let vault = storage::read_vault(&paths)?;
+    let Vault::Encrypted {
+        version: vault_version,
+        kdf,
+        wrapped_dek_b64,
+        ..
+    } = &vault
+    else {
+        return Err(AppError::forbidden_code(
+            "plain_mode_unsupported",
+            "Drive backups are only available for encrypted vaults",
+        ));
+    };
+    let kdf_value = serde_json::to_value(kdf)
+        .map_err(|error| AppError::internal(format_args!("invalid vault kdf: {error}")))?;
+    let created_at = now().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let header = ArchiveHeader {
+        version: ARCHIVE_VERSION,
+        username: user.username.clone(),
+        created_at,
+        cipher: CIPHER_NAME.to_owned(),
+        chunk_size: DEFAULT_CHUNK_SIZE,
+        kdf: Some(kdf_value.clone()),
+        wrapped_dek_b64: wrapped_dek_b64.clone(),
+        includes_media: include_media,
+        sha256: None,
+    };
+
+    let tmp_root = config.data_dir.join("backup-tmp");
+    storage::create_dir_private(&tmp_root)
+        .map_err(|error| AppError::internal(format_args!("backup temp dir: {error}")))?;
+    let job_dir = tmp_root.join(format!("job-{}", Uuid::new_v4()));
+    storage::create_dir_private(&job_dir)
+        .map_err(|error| AppError::internal(format_args!("backup job dir: {error}")))?;
+    let mut cleanup = CleanupDir {
+        path: job_dir.clone(),
+        armed: true,
+    };
+
+    let snapshot_path = job_dir.join("messages.db");
+    snapshot_messages_db(&paths, &snapshot_path).await?;
+
+    let archive_path = job_dir.join("vault-backup.ppbak");
+    let vault_bytes = serde_json::to_vec(&serde_json::json!({
+        "mode": "encrypted",
+        "version": vault_version,
+        "kdf": kdf_value,
+        "wrapped_dek_b64": wrapped_dek_b64,
+    }))
+    .map_err(|error| AppError::internal(format_args!("serialize vault header: {error}")))?;
+
+    let write_result = (|| -> Result<(), AppError> {
+        let header_json = serde_json::to_vec(&header).map_err(|error| {
+            AppError::internal(format_args!("serialize archive header: {error}"))
+        })?;
+        let header_len = u32::try_from(header_json.len())
+            .map_err(|_| AppError::internal("archive header too large"))?;
+        let header_len_bytes = header_len.to_be_bytes();
+        let header_hash = crypto::sha256_hex(&header_json);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&archive_path)
+            .map_err(|error| AppError::internal(format_args!("create archive: {error}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(ARCHIVE_MAGIC)?;
+        file.write_all(&header_len_bytes)?;
+        file.write_all(&header_json)?;
+
+        let chunk_writer = ChunkEncryptWriter::new(
+            file,
+            key.clone(),
+            format!(
+                "ppipac:v1:{}:backup:v{ARCHIVE_VERSION}:{header_hash}",
+                user.username
+            ),
+            DEFAULT_CHUNK_SIZE,
+        );
+        let mut gz = GzEncoder::new(chunk_writer, Compression::default());
+
+        write_entry_bytes(&mut gz, "vault.json", &vault_bytes)?;
+        write_entry_file(&mut gz, "messages.db", &snapshot_path)?;
+
+        let creds = paths.whatsapp_creds();
+        if creds.is_file() {
+            write_entry_file(&mut gz, "whatsapp/creds.enc", &creds)?;
+        }
+
+        let mut account_entries: Vec<(String, PathBuf)> = Vec::new();
+        if let Ok(entries) = fs::read_dir(paths.accounts_dir()) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !valid_path_segment(&name) {
+                    continue;
+                }
+                let creds = entry.path().join("credentials.enc");
+                if creds.is_file() {
+                    account_entries.push((format!("accounts/{name}/credentials.enc"), creds));
+                }
+            }
+        }
+        account_entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, path) in account_entries {
+            write_entry_file(&mut gz, &name, &path)?;
+        }
+
+        if include_media {
+            let mut media_entries: Vec<(String, PathBuf)> = Vec::new();
+            if let Ok(entries) = fs::read_dir(paths.media_dir()) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let metadata = entry.metadata().map_err(|error| {
+                        AppError::internal(format_args!("media metadata: {error}"))
+                    })?;
+                    if metadata.is_file() && valid_media_name(&name) {
+                        media_entries.push((format!("media/{name}"), entry.path()));
+                    }
+                }
+            }
+            media_entries.sort_by(|a, b| a.0.cmp(&b.0));
+            for (name, path) in media_entries {
+                write_entry_file(&mut gz, &name, &path)?;
+            }
+        }
+
+        let chunk_writer = gz
+            .finish()
+            .map_err(|error| AppError::internal(format_args!("gzip archive: {error}")))?;
+        let file = chunk_writer
+            .finish()
+            .map_err(|error| AppError::internal(format_args!("finish archive: {error}")))?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    // The plaintext snapshot is removed as soon as encryption is done, even if
+    // the encryption pass failed.
+    let _ = fs::remove_file(&snapshot_path);
+    write_result?;
+
+    let (size, sha256) = hash_file(&archive_path)?;
+    cleanup.armed = false;
+    Ok(TempArchive {
+        path: archive_path,
+        job_dir,
+        size,
+        sha256,
+        header,
+    })
+}
+
+async fn snapshot_messages_db(paths: &UserPaths, snapshot_path: &Path) -> Result<(), AppError> {
+    // Never create a missing per-user messages.db as a backup side effect;
+    // an in-memory empty database gives a valid empty snapshot instead.
+    let options = if paths.messages_db().exists() {
+        SqliteConnectOptions::new()
+            .filename(paths.messages_db())
+            .busy_timeout(Duration::from_secs(5))
+    } else {
+        SqliteConnectOptions::new().in_memory(true)
+    };
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    let result = sqlx::query("VACUUM INTO ?")
+        .bind(snapshot_path.to_string_lossy().to_string())
+        .execute(&pool)
+        .await;
+    pool.close().await;
+    result?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(snapshot_path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+fn hash_file(path: &Path) -> std::io::Result<(u64, String)> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut total = 0_u64;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        total += read as u64;
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(&mut hex, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    Ok((total, hex))
+}
+
+fn valid_path_segment(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value != "."
+        && value != ".."
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn valid_media_name(value: &str) -> bool {
+    valid_path_segment(value)
+        && !value.starts_with('.')
+        && !value.contains(".thumb")
+        && !value.contains(".bak-")
+}
+
+fn validate_entry_name(name: &str) -> Result<(), ArchiveError> {
+    if name.is_empty() || name.len() > 512 || name.starts_with('/') || name.contains('\\') {
+        return Err(ArchiveError::Malformed);
+    }
+    for segment in name.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(ArchiveError::Malformed);
+        }
+    }
+    Ok(())
+}
+
+fn write_entry_header(w: &mut impl Write, name: &str, size: u64) -> std::io::Result<()> {
+    let name_len = u32::try_from(name.len())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "name too long"))?;
+    w.write_all(&name_len.to_be_bytes())?;
+    w.write_all(name.as_bytes())?;
+    w.write_all(&size.to_be_bytes())?;
+    Ok(())
+}
+
+fn write_entry_bytes(w: &mut impl Write, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    write_entry_header(w, name, bytes.len() as u64)?;
+    w.write_all(bytes)
+}
+
+fn write_entry_file(w: &mut impl Write, name: &str, path: &Path) -> std::io::Result<()> {
+    let mut file = File::open(path)?;
+    let size = file.metadata()?.len();
+    write_entry_header(w, name, size)?;
+    let copied = std::io::copy(&mut file, w)?;
+    if copied != size {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "file changed while archiving",
+        ));
+    }
+    Ok(())
+}
+
+/// Streaming chunk encryptor: buffers gzip bytes into fixed plaintext chunks,
+/// sealing each with XChaCha20-Poly1305 and a chunk-order AAD.
+struct ChunkEncryptWriter<W: Write> {
+    inner: W,
+    key: UserKey,
+    aad_prefix: String,
+    chunk_size: usize,
+    index: u64,
+    buffer: Vec<u8>,
+}
+
+impl<W: Write> ChunkEncryptWriter<W> {
+    fn new(inner: W, key: UserKey, aad_prefix: String, chunk_size: usize) -> Self {
+        Self {
+            inner,
+            key,
+            aad_prefix,
+            chunk_size,
+            index: 0,
+            buffer: Vec::with_capacity(chunk_size),
+        }
+    }
+
+    fn flush_chunk(&mut self) -> std::io::Result<()> {
+        if self.buffer.is_empty() {
+            return Ok(());
+        }
+        let aad = format!("{}:{}", self.aad_prefix, self.index);
+        let sealed = crypto::seal(self.key.as_bytes(), &self.buffer, aad.as_bytes())
+            .map_err(|error| std::io::Error::other(format!("archive seal: {error}")))?;
+        self.inner.write_all(&sealed)?;
+        self.buffer.clear();
+        self.index += 1;
+        Ok(())
+    }
+
+    fn finish(mut self) -> std::io::Result<W> {
+        self.flush_chunk()?;
+        self.inner.flush()?;
+        Ok(self.inner)
+    }
+}
+
+impl<W: Write> Write for ChunkEncryptWriter<W> {
+    fn write(&mut self, mut bytes: &[u8]) -> std::io::Result<usize> {
+        let total = bytes.len();
+        while !bytes.is_empty() {
+            let space = self.chunk_size - self.buffer.len();
+            let take = space.min(bytes.len());
+            self.buffer.extend_from_slice(&bytes[..take]);
+            bytes = &bytes[take..];
+            if self.buffer.len() == self.chunk_size {
+                self.flush_chunk()?;
+            }
+        }
+        Ok(total)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Decrypt an archive produced by [`build_archive_file`] (tests and restore).
+pub fn decrypt_archive_bytes(
+    bytes: &[u8],
+    key: &UserKey,
+    expected_username: &str,
+) -> Result<RestoredArchive, ArchiveError> {
+    if bytes.len() < ARCHIVE_MAGIC.len() + 4 {
+        return Err(ArchiveError::Malformed);
+    }
+    if &bytes[..ARCHIVE_MAGIC.len()] != ARCHIVE_MAGIC {
+        return Err(ArchiveError::Malformed);
+    }
+    let mut cursor = ARCHIVE_MAGIC.len();
+    let header_len = u32::from_be_bytes(
+        bytes[cursor..cursor + 4]
+            .try_into()
+            .map_err(|_| ArchiveError::Malformed)?,
+    ) as usize;
+    cursor += 4;
+    if header_len == 0 || header_len > MAX_HEADER_LEN || cursor + header_len > bytes.len() {
+        return Err(ArchiveError::Malformed);
+    }
+    let header_json = &bytes[cursor..cursor + header_len];
+    let header: ArchiveHeader =
+        serde_json::from_slice(header_json).map_err(|_| ArchiveError::Malformed)?;
+    let header_hash = crypto::sha256_hex(header_json);
+    cursor += header_len;
+    if header.version != ARCHIVE_VERSION {
+        return Err(ArchiveError::Unsupported);
+    }
+    if header.cipher != CIPHER_NAME {
+        return Err(ArchiveError::Unsupported);
+    }
+    if header.username != expected_username {
+        return Err(ArchiveError::WrongUser);
+    }
+    if !(1024..=4 * 1024 * 1024).contains(&header.chunk_size) || header.kdf.is_none() {
+        return Err(ArchiveError::Malformed);
+    }
+    let body = &bytes[cursor..];
+    if body.is_empty() {
+        return Err(ArchiveError::Malformed);
+    }
+
+    let record_size = header.chunk_size + crypto::NONCE_LEN + crypto::TAG_LEN;
+    let mut compressed = Vec::new();
+    let mut offset = 0_usize;
+    let mut index = 0_u64;
+    while offset < body.len() {
+        let remaining = body.len() - offset;
+        let record_len = remaining.min(record_size);
+        let record = &body[offset..offset + record_len];
+        offset += record_len;
+        let aad = format!(
+            "ppipac:v1:{expected_username}:backup:v{ARCHIVE_VERSION}:{header_hash}:{index}"
+        );
+        let opened = crypto::open(key.as_bytes(), record, aad.as_bytes())
+            .map_err(|_| ArchiveError::Decrypt)?;
+        compressed.extend_from_slice(&opened);
+        index += 1;
+    }
+
+    let mut decoder = GzDecoder::new(compressed.as_slice());
+    let mut container = Vec::new();
+    decoder
+        .read_to_end(&mut container)
+        .map_err(|_| ArchiveError::Malformed)?;
+
+    let entries = parse_entries(&container)?;
+    Ok(RestoredArchive { header, entries })
+}
+
+fn parse_entries(container: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, ArchiveError> {
+    let mut entries = BTreeMap::new();
+    let mut cursor = 0_usize;
+    while cursor < container.len() {
+        if container.len() - cursor < 4 {
+            return Err(ArchiveError::Malformed);
+        }
+        let name_len = u32::from_be_bytes(
+            container[cursor..cursor + 4]
+                .try_into()
+                .map_err(|_| ArchiveError::Malformed)?,
+        ) as usize;
+        cursor += 4;
+        if name_len == 0 || name_len > 512 || container.len() - cursor < name_len + 8 {
+            return Err(ArchiveError::Malformed);
+        }
+        let name = std::str::from_utf8(&container[cursor..cursor + name_len])
+            .map_err(|_| ArchiveError::Malformed)?
+            .to_owned();
+        cursor += name_len;
+        validate_entry_name(&name)?;
+        let size = u64::from_be_bytes(
+            container[cursor..cursor + 8]
+                .try_into()
+                .map_err(|_| ArchiveError::Malformed)?,
+        );
+        cursor += 8;
+        if size > MAX_ARCHIVE_ENTRY {
+            return Err(ArchiveError::Malformed);
+        }
+        let size = usize::try_from(size).map_err(|_| ArchiveError::Malformed)?;
+        if container.len() - cursor < size {
+            return Err(ArchiveError::Malformed);
+        }
+        if entries.len() >= MAX_ARCHIVE_ENTRIES || entries.contains_key(&name) {
+            return Err(ArchiveError::Malformed);
+        }
+        entries.insert(name, container[cursor..cursor + size].to_vec());
+        cursor += size;
+    }
+    Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunk_writer_and_parser_roundtrip() {
+        let key = UserKey::new([5_u8; crypto::KEY_LEN]);
+        let header = ArchiveHeader {
+            version: ARCHIVE_VERSION,
+            username: "alice".to_owned(),
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            cipher: CIPHER_NAME.to_owned(),
+            chunk_size: 1024,
+            kdf: Some(serde_json::json!({"algo":"argon2id"})),
+            wrapped_dek_b64: "d3JhcA==".to_owned(),
+            includes_media: false,
+            sha256: None,
+        };
+        let header_json = serde_json::to_vec(&header).expect("header");
+        let header_hash = crypto::sha256_hex(&header_json);
+        let mut out = Vec::new();
+        {
+            let writer = ChunkEncryptWriter::new(
+                &mut out,
+                key.clone(),
+                format!("ppipac:v1:alice:backup:v{ARCHIVE_VERSION}:{header_hash}"),
+                1024,
+            );
+            let mut gz = GzEncoder::new(writer, Compression::default());
+            write_entry_bytes(&mut gz, "vault.json", b"{}").expect("entry");
+            gz.finish().expect("gzip").finish().expect("chunks");
+        }
+        // Re-frame as a full archive by prepending magic/header.
+        let mut archive = Vec::new();
+        archive.extend_from_slice(ARCHIVE_MAGIC);
+        archive.extend_from_slice(&(header_json.len() as u32).to_be_bytes());
+        archive.extend_from_slice(&header_json);
+        archive.extend_from_slice(&out);
+
+        let restored = decrypt_archive_bytes(&archive, &key, "alice").expect("decrypt");
+        assert_eq!(
+            restored.entries.get("vault.json").map(Vec::as_slice),
+            Some(&b"{}"[..])
+        );
+        assert!(matches!(
+            decrypt_archive_bytes(&archive, &key, "bob"),
+            Err(ArchiveError::WrongUser)
+        ));
+        assert!(decrypt_archive_bytes(&archive, &UserKey::new([6; 32]), "alice").is_err());
+        let mut tampered = archive.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xff;
+        assert!(decrypt_archive_bytes(&tampered, &key, "alice").is_err());
+        // Tampering the plaintext header (even a byte that keeps valid JSON
+        // and the same username) is caught by the header-hash AAD.
+        let mut header_tampered = archive.clone();
+        let header_start = ARCHIVE_MAGIC.len() + 4;
+        let year = header_tampered[header_start..]
+            .windows(4)
+            .position(|window| window == b"2026")
+            .expect("year in header")
+            + header_start;
+        header_tampered[year] = b'3';
+        assert!(matches!(
+            decrypt_archive_bytes(&header_tampered, &key, "alice"),
+            Err(ArchiveError::Decrypt)
+        ));
+    }
+}

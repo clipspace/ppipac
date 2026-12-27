@@ -8,32 +8,33 @@
  *
  * Shape of one burst (all axis values are at their key frame):
  *
- *   pop    0 → 260 ms   scale 0.2 → 1.06, opacity 0 → 1, lift 0 → -10
- *   settle 260 → 400    scale 1.06 → 1.00, lift -10 → -14
- *   hold   400 → 660    scale 1.00, opacity 1, lift -14
- *   fade   660 → 840    scale 1.00 → 0.94, opacity 1 → 0, lift -14 → -17
+ *   pop    0 → 180 ms   scale 0.35 → 1.18, opacity 0 → 1, lift 0 → -8, drift 0 → 1.5
+ *   settle 180 → 250    scale 1.18 → 1.00, lift -8 → -9, drift 1.5 → 3
+ *   hold   250 → 340    scale 1.00, opacity 1, lift -9, drift 3
+ *   fade   340 → 520    scale 1.00 → 0.90, opacity 1 → 0, lift -9 → -10, drift 3 → 4
  *
  * The overshoot lives in the `peak` scale: the burst is *not* a spring that
  * rings, it rises on a decelerating curve and settles once. `motion.ts` reserves
  * springs for things a finger is holding; a reaction is an arrival, so this
- * uses timed segments with cubic easing.
+ * uses timed segments with cubic easing. The whole beat is 520 ms, snappy
+ * enough to belong to the tap that caused it.
  */
 
 export const TIMELINE = {
   /** Milliseconds per phase. Summed into `BURST_MS`. */
-  pop: 260,
-  settle: 140,
-  hold: 260,
+  pop: 180,
+  settle: 70,
+  hold: 90,
   fade: 180,
   scale: {
     /** First frame: almost nothing yet. */
-    from: 0.2,
+    from: 0.35,
     /** Overshoot past 1.0 at the end of the pop. */
-    peak: 1.06,
+    peak: 1.18,
     /** Resting size while the chip is readable. */
     rest: 1,
     /** Slightly smaller as it leaves, so the fade reads as a release. */
-    gone: 0.94,
+    gone: 0.9,
   },
   opacity: {
     from: 0,
@@ -41,12 +42,19 @@ export const TIMELINE = {
     rest: 1,
     gone: 0,
   },
-  /** Vertical offset in dp; negative rises. */
+  /** Vertical offset in dp; negative rises. Peak lift stays within -10 dp. */
   lift: {
     from: 0,
-    peak: -10,
-    rest: -14,
-    gone: -17,
+    peak: -8,
+    rest: -9,
+    gone: -10,
+  },
+  /** Slight horizontal drift in dp as it rises. */
+  drift: {
+    from: 0,
+    peak: 1.5,
+    rest: 3,
+    gone: 4,
   },
 } as const;
 
@@ -63,7 +71,7 @@ export const BURST_HOLD_END_MS = BURST_SETTLE_MS + TIMELINE.hold;
 export const BURST_MS = BURST_HOLD_END_MS + TIMELINE.fade;
 
 /** Default glyph box in dp. The emoji is drawn at this font size. */
-export const BURST_SIZE = 20;
+export const BURST_SIZE = 26;
 
 /** Keeps the burst off the very edge of the screen when the bubble is there. */
 export const BURST_INSET = 4;
@@ -76,7 +84,12 @@ export interface BurstFrame {
   opacity: number;
   /** Vertical offset in dp; negative is up. */
   lift: number;
+  /** Horizontal offset in dp. */
+  drift: number;
 }
+
+/** Which bottom corner of the bubble a burst launches from. */
+export type ReactionSide = "in" | "out";
 
 export interface BurstAnchor {
   x: number;
@@ -156,6 +169,7 @@ export function sampleBurst(elapsedMs: number): BurstFrame {
       scale: lerp(TIMELINE.scale.from, TIMELINE.scale.peak, p),
       opacity: lerp(TIMELINE.opacity.from, TIMELINE.opacity.peak, p),
       lift: lerp(TIMELINE.lift.from, TIMELINE.lift.peak, p),
+      drift: lerp(TIMELINE.drift.from, TIMELINE.drift.peak, p),
     };
   }
 
@@ -168,6 +182,7 @@ export function sampleBurst(elapsedMs: number): BurstFrame {
       scale: lerp(TIMELINE.scale.peak, TIMELINE.scale.rest, p),
       opacity: TIMELINE.opacity.rest,
       lift: lerp(TIMELINE.lift.peak, TIMELINE.lift.rest, p),
+      drift: lerp(TIMELINE.drift.peak, TIMELINE.drift.rest, p),
     };
   }
 
@@ -177,6 +192,7 @@ export function sampleBurst(elapsedMs: number): BurstFrame {
       scale: TIMELINE.scale.rest,
       opacity: TIMELINE.opacity.rest,
       lift: TIMELINE.lift.rest,
+      drift: TIMELINE.drift.rest,
     };
   }
 
@@ -189,6 +205,7 @@ export function sampleBurst(elapsedMs: number): BurstFrame {
       scale: lerp(TIMELINE.scale.rest, TIMELINE.scale.gone, p),
       opacity: lerp(TIMELINE.opacity.rest, TIMELINE.opacity.gone, p),
       lift: lerp(TIMELINE.lift.rest, TIMELINE.lift.gone, p),
+      drift: lerp(TIMELINE.drift.rest, TIMELINE.drift.gone, p),
     };
   }
 
@@ -197,6 +214,7 @@ export function sampleBurst(elapsedMs: number): BurstFrame {
     scale: TIMELINE.scale.gone,
     opacity: TIMELINE.opacity.gone,
     lift: TIMELINE.lift.gone,
+    drift: TIMELINE.drift.gone,
   };
 }
 
@@ -213,11 +231,18 @@ export function burstFrame(
 }
 
 /**
- * Anchor at the top-right corner of a measured bubble. Feed this the values
- * React Native's `measureInWindow` hands back.
+ * Anchor at the bottom corner of a measured bubble, on the chip side:
+ * outgoing messages launch from the right-bottom, incoming from the left-bottom.
+ * Feed this the values React Native's `measureInWindow` hands back.
  */
-export function anchorFromRect(rect: BurstRect): BurstAnchor {
-  return { x: rect.x + rect.width, y: rect.y };
+export function anchorFromRect(
+  rect: BurstRect,
+  side: ReactionSide = "out",
+): BurstAnchor {
+  return {
+    x: side === "in" ? rect.x : rect.x + rect.width,
+    y: rect.y + rect.height,
+  };
 }
 
 /**
@@ -281,4 +306,70 @@ export function fireReactionBurst(anchor: BurstAnchor, emoji: string): number {
   // Copy first: a listener may unsubscribe while we iterate.
   for (const listener of [...listeners]) listener(request);
   return listeners.size;
+}
+
+/**
+ * Rect of the bubble whose action sheet is open, remembered when the long
+ * press opens the sheet. The sheet lives in its own Modal window, so its
+ * reaction tap schedules the burst for after the close animation using this
+ * rect; a recycled/offscreen row has no visible rect and skips the burst.
+ */
+const bubbleRects = new Map<string, BurstRect>();
+
+export function rememberReactionBubbleRect(
+  messageId: string,
+  rect: BurstRect,
+): void {
+  if (!messageId || !validRect(rect)) return;
+  bubbleRects.set(messageId, { ...rect });
+}
+
+export function forgetReactionBubbleRect(messageId: string): void {
+  bubbleRects.delete(messageId);
+}
+
+export function reactionBubbleRect(messageId: string): BurstRect | null {
+  const rect = bubbleRects.get(messageId);
+  return rect ? { ...rect } : null;
+}
+
+function validRect(rect: BurstRect | null | undefined): rect is BurstRect {
+  return Boolean(
+    rect &&
+      Number.isFinite(rect.x) &&
+      Number.isFinite(rect.y) &&
+      Number.isFinite(rect.width) &&
+      Number.isFinite(rect.height) &&
+      rect.width > 0 &&
+      rect.height > 0,
+  );
+}
+
+/** Whether any part of `rect` is inside the window bounds. */
+export function isBurstRectVisible(rect: BurstRect, bounds: BurstBounds): boolean {
+  if (!validRect(rect)) return false;
+  if (
+    !Number.isFinite(bounds.width) ||
+    !Number.isFinite(bounds.height) ||
+    bounds.width <= 0 ||
+    bounds.height <= 0
+  ) {
+    return false;
+  }
+  return (
+    rect.x + rect.width > 0 &&
+    rect.x < bounds.width &&
+    rect.y + rect.height > 0 &&
+    rect.y < bounds.height
+  );
+}
+
+/** Fire a burst from a previously measured bubble rect; invalid rects skip. */
+export function fireReactionBurstFromRect(
+  rect: BurstRect | null | undefined,
+  emoji: string,
+  side: ReactionSide = "out",
+): number {
+  if (!validRect(rect)) return 0;
+  return fireReactionBurst(anchorFromRect(rect, side), emoji);
 }

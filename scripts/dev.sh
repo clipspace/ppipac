@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Run the server, WhatsApp bridge, and web app together for local development.
-# Set START_BETA_BRIDGES=1 to also run the Telegram/Discord/Slack/Matrix and
-# Instagram/Facebook bridges. Loads .env when present. Stop with Ctrl+C.
+# Set START_BETA_BRIDGES=1 to also run the Telegram/Discord/Slack/Matrix,
+# Instagram/Facebook and Snapchat bridges. Loads .env when present. Stop with
+# Ctrl+C.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -17,7 +18,8 @@ fi
 # defaults so the beta bridges work without extra .env entries.
 BRIDGE_TOKEN_CHAT="${BRIDGE_TOKEN_CHAT:-${BRIDGE_TOKEN:-dev-only-insecure-token}-chat}"
 BRIDGE_TOKEN_META="${BRIDGE_TOKEN_META:-${BRIDGE_TOKEN:-dev-only-insecure-token}-meta}"
-export BRIDGE_TOKEN_CHAT BRIDGE_TOKEN_META
+BRIDGE_TOKEN_SNAPCHAT="${BRIDGE_TOKEN_SNAPCHAT:-${BRIDGE_TOKEN:-dev-only-insecure-token}-snapchat}"
+export BRIDGE_TOKEN_CHAT BRIDGE_TOKEN_META BRIDGE_TOKEN_SNAPCHAT
 
 if [[ ! -d node_modules ]]; then
   echo "node_modules is missing. Run: npm install" >&2
@@ -74,6 +76,19 @@ if [[ "${START_BETA_BRIDGES:-0}" == "1" ]]; then
     npm run dev
   ) &
   pids+=("$!")
+
+  if [[ -d services/snapchat-bridge ]]; then
+    echo "Starting Snapchat bridge on :${BRIDGE_SNAPCHAT_PORT:-18103}"
+    (
+      cd services/snapchat-bridge
+      BRIDGE_PORT="${BRIDGE_SNAPCHAT_PORT:-18103}" \
+      BRIDGE_BIND_ADDR=127.0.0.1 \
+      BRIDGE_TOKEN="${BRIDGE_TOKEN_SNAPCHAT}" \
+      INTERNAL_URL="${INTERNAL_URL:-http://127.0.0.1:${PORT:-8080}}" \
+      npm run dev
+    ) &
+    pids+=("$!")
+  fi
 fi
 
 echo "Starting web on :${PORT_WEB:-3000} (Next.js default)"

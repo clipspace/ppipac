@@ -7,6 +7,7 @@ import {
   NotFoundError,
   UnauthorizedError,
   UnsupportedCapabilityError,
+  UnsupportedSourceError,
   safeErrorMessage,
 } from "../errors.js";
 import {
@@ -19,14 +20,23 @@ import type {
   BridgeEventPayload,
   Capabilities,
   DeleteRequest,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
   EditRequest,
   InstagramFeedPage,
+  InstagramMediaLikeResult,
+  InstagramMediaSaveResult,
   InstagramReelItem,
   InstagramReelsPage,
+  InstagramStoriesPage,
+  InstagramStoryTrayItem,
   LeaveRequest,
   MetaCredentials,
   MetaSource,
   MetaStatus,
+  MuteRequest,
+  MuteResult,
   PollActionResult,
   PollCloseRequest,
   ReactRequest,
@@ -45,11 +55,13 @@ import { MockMetaAdapter } from "../meta/mock.js";
 import { InstagramUserAdapter } from "../instagram-user/session.js";
 import { InstagramLoginManager } from "../instagram-user/login.js";
 import type { InstagramClientFactory } from "../instagram-user/client.js";
+import { FileInstagramStateStore } from "../instagram-user/state.js";
 import {
   LoginNotSupportedError,
   type LoginInput,
   type LoginResult,
 } from "../login.js";
+import { SendIdempotency } from "../send-idempotency.js";
 
 export interface MetaSessionManagerOptions {
   config: MetaConfig;
@@ -60,6 +72,12 @@ export interface MetaSessionManagerOptions {
   userAdapters?: Partial<Record<MetaSource, MetaAdapter>>;
   /** Injectable private-API client factory for sign-in and session tests. */
   instagramClientFactory?: InstagramClientFactory;
+  /** Clock/TTL overrides for outbound send idempotency tests. */
+  sendIdempotencyOptions?: {
+    ttlMs?: number;
+    maxEntries?: number;
+    now?: () => number;
+  };
 }
 
 interface SessionEntry {
@@ -70,6 +88,7 @@ interface SessionEntry {
   internalBaseUrl: string;
   readonly session: MetaSession;
   readonly dispatcher: EventDispatcher;
+  readonly sendIdempotency: SendIdempotency;
   remoteIds: string[];
 }
 
@@ -83,6 +102,22 @@ function credentialsEqual(
 ): boolean {
   // Tokens stay in memory; this comparison is never logged.
   return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/**
+ * A running Instagram session may have rotated its serialized cookie state
+ * since the server last persisted it. Starting the same account with an older
+ * stored blob must not tear down the healthy session and resurrect old
+ * cookies; the bridge keeps pushing its latest state to the server.
+ */
+function credentialsEqualIgnoringSession(
+  left: MetaCredentials,
+  right: MetaCredentials,
+): boolean {
+  return (
+    JSON.stringify({ ...left, session: null, credentials_version: 0 }) ===
+    JSON.stringify({ ...right, session: null, credentials_version: 0 })
+  );
 }
 
 export function disconnectedStatus(
@@ -114,11 +149,18 @@ export class MetaSessionManager {
   private readonly instagramLogin: InstagramLoginManager;
   private readonly sessions = new Map<string, SessionEntry>();
   private readonly remoteIndex = new Map<string, string>();
+  private readonly sendIdempotencyOptions: {
+    ttlMs?: number;
+    maxEntries?: number;
+    now?: () => number;
+  };
   private shuttingDown = false;
+  private shutdownPromise: Promise<void> | null = null;
 
   constructor(options: MetaSessionManagerOptions) {
     this.config = options.config;
     this.logger = options.logger;
+    this.sendIdempotencyOptions = options.sendIdempotencyOptions ?? {};
     this.server =
       options.server ??
       new HttpServerClient({
@@ -139,16 +181,23 @@ export class MetaSessionManager {
           ? new MockMetaAdapter("instagram")
           : new InstagramMessagingAdapter()),
     };
+    const instagramStateStore =
+      this.config.stateDir === ""
+        ? undefined
+        : new FileInstagramStateStore(this.config.stateDir);
     this.userAdapters = {
       instagram:
         options.userAdapters?.instagram ??
         (mock
           ? new MockMetaAdapter("instagram")
-          : new InstagramUserAdapter(
-              options.instagramClientFactory === undefined
+          : new InstagramUserAdapter({
+              ...(options.instagramClientFactory === undefined
                 ? {}
-                : { clientFactory: options.instagramClientFactory },
-            )),
+                : { clientFactory: options.instagramClientFactory }),
+              ...(instagramStateStore === undefined
+                ? {}
+                : { stateStore: instagramStateStore }),
+            })),
     };
     this.instagramLogin = new InstagramLoginManager({
       logger: this.logger,
@@ -188,16 +237,38 @@ export class MetaSessionManager {
     const existing = this.sessions.get(accountId);
     if (existing !== undefined) {
       const status = existing.session.status();
+      const currentCredentials = existing.session.credentials();
+      const sameCredentials = credentialsEqual(
+        currentCredentials,
+        request.credentials,
+      );
+      const sameUserSessionIdentity =
+        existing.source === "instagram" &&
+        currentCredentials.mode === "user" &&
+        request.credentials.mode === "user" &&
+        currentCredentials.session !== null &&
+        request.credentials.session !== null &&
+        credentialsEqualIgnoringSession(currentCredentials, request.credentials);
+      // A connected session may have pushed a fresher rotated-session blob to
+      // the server (higher version) or the server may still be sending the
+      // version we started from. Neither should tear down a healthy session.
+      // Only a genuinely newer login (higher credentials generation) confirms
+      // a deliberate re-login and must replace the old session.
+      const incomingIsNewerLogin =
+        request.credentials.credentials_version >
+        currentCredentials.credentials_version;
       if (
         status.state === "connected" &&
         existing.source === request.source &&
         existing.internalBaseUrl === request.internal_base_url &&
-        credentialsEqual(existing.session.credentials(), request.credentials)
+        (sameCredentials ||
+          (sameUserSessionIdentity && !incomingIsNewerLogin))
       ) {
         existing.eventUrl = request.event_url;
         return status;
       }
-      await this.detach(existing, true);
+      // Replacing a session is an internal restart, not a user disconnect.
+      await this.detach(existing, true, false);
     }
 
     const adapter = this.adapterFor(request.source, request.credentials.mode);
@@ -241,6 +312,7 @@ export class MetaSessionManager {
       internalBaseUrl: request.internal_base_url,
       session,
       dispatcher,
+      sendIdempotency: new SendIdempotency(this.sendIdempotencyOptions),
       remoteIds: [],
     };
     entryRef.current = entry;
@@ -249,14 +321,14 @@ export class MetaSessionManager {
     try {
       await session.start();
     } catch (error) {
-      await this.detach(entry, true);
+      await this.detach(entry, true, false);
       throw error;
     }
 
     try {
       this.indexEntry(entry);
     } catch (error) {
-      await this.detach(entry, true);
+      await this.detach(entry, true, false);
       throw error;
     }
     this.logger.info(
@@ -304,7 +376,12 @@ export class MetaSessionManager {
   }
 
   async send(accountId: string, request: SendRequest): Promise<SendResult> {
-    return this.requireEntry(accountId).session.send(request);
+    const entry = this.requireEntry(accountId);
+    return entry.sendIdempotency.run(
+      request.remote_id,
+      request.client_id,
+      () => entry.session.send(request),
+    );
   }
 
   async edit(accountId: string, request: EditRequest): Promise<void> {
@@ -325,6 +402,10 @@ export class MetaSessionManager {
 
   async typing(accountId: string, request: TypingRequest): Promise<void> {
     await this.requireEntry(accountId).session.typing(request);
+  }
+
+  async mute(accountId: string, request: MuteRequest): Promise<MuteResult> {
+    return this.requireEntry(accountId).session.mute(request);
   }
 
   async react(accountId: string, request: ReactRequest): Promise<void> {
@@ -352,6 +433,21 @@ export class MetaSessionManager {
     return this.requireEntry(accountId).session.profilePicture(remoteId);
   }
 
+  async searchDirectory(
+    accountId: string,
+    query: string,
+    limit: number,
+  ): Promise<DirectoryContact[]> {
+    return this.requireEntry(accountId).session.searchDirectory(query, limit);
+  }
+
+  async resolveDirectChat(
+    accountId: string,
+    request: DirectChatRequest,
+  ): Promise<DirectChatResult> {
+    return this.requireEntry(accountId).session.resolveDirectChat(request);
+  }
+
   async instagramFeed(
     accountId: string,
     cursor: string | null,
@@ -376,11 +472,73 @@ export class MetaSessionManager {
     return entry.session.instagramMedia!(shortcode);
   }
 
+  async instagramStories(accountId: string): Promise<InstagramStoriesPage> {
+    const entry = this.requireBrowseEntry(accountId);
+    return entry.session.instagramStories!();
+  }
+
+  async instagramUserStory(
+    accountId: string,
+    userPk: string,
+  ): Promise<InstagramStoryTrayItem | null> {
+    const entry = this.requireBrowseEntry(accountId);
+    return entry.session.instagramUserStory!(userPk);
+  }
+
+  async likeInstagramMedia(
+    accountId: string,
+    mediaIdOrPk: string,
+    liked: boolean,
+  ): Promise<InstagramMediaLikeResult> {
+    const entry = this.requireInstagramMediaActionEntry(accountId);
+    return entry.session.likeMedia!(mediaIdOrPk, liked);
+  }
+
+  async saveInstagramMedia(
+    accountId: string,
+    mediaIdOrPk: string,
+    saved: boolean,
+  ): Promise<InstagramMediaSaveResult> {
+    const entry = this.requireInstagramMediaActionEntry(accountId);
+    return entry.session.saveMedia!(mediaIdOrPk, saved);
+  }
+
+  private requireInstagramMediaActionEntry(accountId: string): SessionEntry & {
+    session: MetaSession & {
+      likeMedia: NonNullable<MetaSession["likeMedia"]>;
+      saveMedia: NonNullable<MetaSession["saveMedia"]>;
+    };
+  } {
+    const entry = this.sessions.get(accountId);
+    if (entry === undefined) {
+      throw new UnauthorizedError(
+        "Instagram account is not connected. Sign in again to browse.",
+      );
+    }
+    if (
+      entry.source !== "instagram" ||
+      typeof entry.session.likeMedia !== "function" ||
+      typeof entry.session.saveMedia !== "function"
+    ) {
+      throw new UnsupportedSourceError(
+        "Instagram feed actions require a personal Instagram session.",
+      );
+    }
+    return entry as SessionEntry & {
+      session: MetaSession & {
+        likeMedia: NonNullable<MetaSession["likeMedia"]>;
+        saveMedia: NonNullable<MetaSession["saveMedia"]>;
+      };
+    };
+  }
+
   private requireBrowseEntry(accountId: string): SessionEntry & {
     session: MetaSession & {
       instagramFeed: NonNullable<MetaSession["instagramFeed"]>;
       instagramReels: NonNullable<MetaSession["instagramReels"]>;
       instagramMedia: NonNullable<MetaSession["instagramMedia"]>;
+      instagramStories: NonNullable<MetaSession["instagramStories"]>;
+      instagramUserStory: NonNullable<MetaSession["instagramUserStory"]>;
     };
   } {
     const entry = this.sessions.get(accountId);
@@ -393,7 +551,9 @@ export class MetaSessionManager {
       entry.source !== "instagram" ||
       typeof entry.session.instagramFeed !== "function" ||
       typeof entry.session.instagramReels !== "function" ||
-      typeof entry.session.instagramMedia !== "function"
+      typeof entry.session.instagramMedia !== "function" ||
+      typeof entry.session.instagramStories !== "function" ||
+      typeof entry.session.instagramUserStory !== "function"
     ) {
       throw new UnsupportedCapabilityError(
         "Instagram browsing requires a personal Instagram session.",
@@ -404,6 +564,8 @@ export class MetaSessionManager {
         instagramFeed: NonNullable<MetaSession["instagramFeed"]>;
         instagramReels: NonNullable<MetaSession["instagramReels"]>;
         instagramMedia: NonNullable<MetaSession["instagramMedia"]>;
+        instagramStories: NonNullable<MetaSession["instagramStories"]>;
+        instagramUserStory: NonNullable<MetaSession["instagramUserStory"]>;
       };
     };
   }
@@ -546,23 +708,28 @@ export class MetaSessionManager {
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
     this.instagramLogin.shutdown();
-    const entries = [...this.sessions.values()];
-    this.sessions.clear();
-    this.remoteIndex.clear();
-    await Promise.all(
-      entries.map(async (entry) => {
-        try {
-          await entry.session.stop();
-        } catch (error) {
-          this.logger.debug(
-            { accountId: entry.accountId, error: safeErrorMessage(error) },
-            "error while stopping Meta session during shutdown",
-          );
-        } finally {
-          entry.dispatcher.close();
-        }
-      }),
-    );
+    if (this.shutdownPromise !== null) return this.shutdownPromise;
+    this.shutdownPromise = (async () => {
+      const entries = [...this.sessions.values()];
+      this.sessions.clear();
+      this.remoteIndex.clear();
+      await Promise.all(
+        entries.map(async (entry) => {
+          // Close the event listener first so even a stray status event from
+          // stop() cannot be POSTed, and abort any in-flight delivery.
+          entry.dispatcher.close({ abortInFlight: true });
+          try {
+            await entry.session.stop({ reportConnection: false });
+          } catch (error) {
+            this.logger.debug(
+              { accountId: entry.accountId, error: safeErrorMessage(error) },
+              "error while stopping Meta session during shutdown",
+            );
+          }
+        }),
+      );
+    })();
+    return this.shutdownPromise;
   }
 
   private requireEntry(accountId: string): SessionEntry {
@@ -635,9 +802,10 @@ export class MetaSessionManager {
   private async detach(
     entry: SessionEntry,
     stopSession: boolean,
+    reportConnection = true,
   ): Promise<MetaStatus> {
     const status = stopSession
-      ? await this.stopSession(entry)
+      ? await this.stopSession(entry, reportConnection)
       : entry.session.status();
     this.unindexEntry(entry);
     entry.dispatcher.close();
@@ -647,9 +815,12 @@ export class MetaSessionManager {
     return status;
   }
 
-  private async stopSession(entry: SessionEntry): Promise<MetaStatus> {
+  private async stopSession(
+    entry: SessionEntry,
+    reportConnection: boolean,
+  ): Promise<MetaStatus> {
     try {
-      await entry.session.stop();
+      await entry.session.stop({ reportConnection });
     } catch (error) {
       this.logger.debug(
         { accountId: entry.accountId, error: safeErrorMessage(error) },

@@ -10,6 +10,8 @@ import {
   INSTAGRAM_RATE_LIMITED,
   INSTAGRAM_REELS_UNAVAILABLE,
   INSTAGRAM_SESSION_EXPIRED,
+  INSTAGRAM_STORIES_UNAVAILABLE,
+  instagramAccountSupportsLikes,
   instagramFeatureGate,
   instagramFeedError,
   INSTAGRAM_PERSONAL_SESSION_REQUIRED,
@@ -52,12 +54,47 @@ function account(overrides: Partial<BridgeAccount> = {}): BridgeAccount {
       stickers: false,
       mentions: false,
       private_reply: false,
+      pin: false,
     },
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",
     ...overrides,
   };
 }
+
+describe("Instagram account like capability pre-detection", () => {
+  it("allows personal user sessions and hides Graph/bot likes up front", () => {
+    expect(instagramAccountSupportsLikes(null)).toBe(false);
+    expect(instagramAccountSupportsLikes(account())).toBe(true);
+    expect(instagramAccountSupportsLikes(account({ mode: "user" }))).toBe(true);
+    expect(instagramAccountSupportsLikes(account({ mode: "bot" }))).toBe(false);
+    expect(
+      instagramAccountSupportsLikes(
+        account({
+          status: "disconnected",
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      instagramAccountSupportsLikes({
+        ...account(),
+        source: "facebook",
+      }),
+    ).toBe(false);
+    expect(
+      instagramAccountSupportsLikes(
+        account({
+          capabilities: {
+            ...account().capabilities,
+            local_polls: true,
+            replies: true,
+            typing: true,
+          },
+        }),
+      ),
+    ).toBe(false);
+  });
+});
 
 describe("Instagram feed normalization", () => {
   it("normalizes a photo page and drops malformed entries", () => {
@@ -676,6 +713,21 @@ describe("honest error copy", () => {
         message: "Instagram reels are unavailable right now.",
       }),
     ).toBe(INSTAGRAM_FEED_UNAVAILABLE);
+  });
+
+  it("maps 429/501/502 story errors to the stories-unavailable copy", () => {
+    expect(
+      instagramFeedError({ status: 501, code: "unsupported_source" }, "stories"),
+    ).toBe(INSTAGRAM_STORIES_UNAVAILABLE);
+    expect(
+      instagramFeedError({ status: 502, code: "bridge_unavailable" }, "stories"),
+    ).toBe(INSTAGRAM_STORIES_UNAVAILABLE);
+    expect(
+      instagramFeedError({ status: 429, code: "rate_limited" }, "stories"),
+    ).toBe(INSTAGRAM_RATE_LIMITED);
+    expect(
+      instagramFeedError({ status: 401, code: "instagram_session_expired" }, "stories"),
+    ).toBe(INSTAGRAM_SESSION_EXPIRED);
   });
 
   it("tells offline apart from a broken feed", () => {

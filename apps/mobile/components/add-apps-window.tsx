@@ -60,6 +60,7 @@ export function AddAppsWindow({
   accounts,
   sources,
   whatsappConnected = false,
+  smsConnected = false,
   supported = true,
   notice,
   busy = false,
@@ -79,6 +80,8 @@ export function AddAppsWindow({
   sources: SourceInfo[];
   /** The live WhatsApp bridge; it is a launcher tile like any other app. */
   whatsappConnected?: boolean;
+  /** This phone is the SMS gateway; SMS has no bridge account. */
+  smsConnected?: boolean;
   supported?: boolean;
   /** An inline message, e.g. why a source cannot be added. */
   notice?: string | null;
@@ -219,7 +222,9 @@ export function AddAppsWindow({
   const headerConnected = headerSource
     ? headerSource === "whatsapp"
       ? whatsappConnected
-      : accountsForSource(accounts, headerSource).length > 0
+      : headerSource === "sms"
+        ? smsConnected
+        : accountsForSource(accounts, headerSource).length > 0
     : false;
 
   return (
@@ -275,6 +280,7 @@ export function AddAppsWindow({
                           <AddAppsLauncher
                             accounts={accounts}
                             whatsappConnected={whatsappConnected}
+                            smsConnected={smsConnected}
                             sources={sources}
                             supported={supported}
                             notice={notice}

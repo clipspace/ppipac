@@ -45,6 +45,10 @@ import {
   installPermission,
   openInstallPermissionSettings,
 } from "@/lib/update-installer";
+import {
+  isTransientUpdateNetworkError,
+  shouldShowBlockingUpdateError,
+} from "@/lib/update-fallback";
 import { subscribeApkInstallRequests } from "@/lib/update-request";
 import { ringState } from "@/lib/update-ring";
 import { pausedCopy, type PauseReason } from "@/lib/update-resume";
@@ -208,6 +212,10 @@ export function UpdateGate() {
   const autoResumedRef = useRef(false);
   /** Last OTA failure line already surfaced, so polls do not re-pop it. */
   const lastJsFailureRef = useRef<string | null>(null);
+  /** Last OTA attempt failed transiently (DNS/network); retry on reconnect. */
+  const jsNetworkRetryRef = useRef(false);
+  /** Last APK feed check the gate saw was a mandatory (required) release. */
+  const requiredRef = useRef(false);
   /** Mirrors `jsApplyFailed` for callbacks that must not re-show the ready modal. */
   const jsApplyFailedRef = useRef(false);
   /** The latest phase/update for listeners that outlive a render. */
@@ -403,6 +411,7 @@ export function UpdateGate() {
     setServerBase(server.trim().replace(/\/+$/, ""));
     try {
       const next = await checkForMobileUpdate(server);
+      requiredRef.current = next?.required === true;
       if (!next) return;
       // One short notice per release, even if the sheet is dismissed or the
       // app restarts. A versionCode-less manifest falls back to its version.
@@ -525,6 +534,7 @@ export function UpdateGate() {
       reason: string,
       force = false,
       prefixStage = true,
+      manual = false,
     ) => {
       if (!mountedRef.current) return;
       // Never replace an APK download or a permission/installer screen with a
@@ -532,6 +542,20 @@ export function UpdateGate() {
       if (downloadRef.current) return;
       const activePhase = stateRef.current.phase;
       if (activePhase === "permission" || activePhase === "done") return;
+      const transient = isTransientUpdateNetworkError(reason);
+      const required = requiredRef.current === true;
+      const blocking = shouldShowBlockingUpdateError({
+        stage,
+        reason,
+        required,
+        manual,
+      });
+      // A non-required DNS/offline blip is transient: stay quiet and let the
+      // foreground, hourly or reconnect listener retry. Never block on it.
+      if (transient && !blocking) {
+        jsNetworkRetryRef.current = true;
+        return;
+      }
       const next: UpdateFailure = { stage, reason };
       const line = updateFailureLine(next);
       if (!force && lastJsFailureRef.current === line) return;
@@ -545,8 +569,21 @@ export function UpdateGate() {
         base = null;
       }
       if (base && mountedRef.current) setServerBase(base);
+
+      if (transient) {
+        // Required release while offline: keep the blocking screen with Try
+        // again instead of hiding the mandatory update.
+        jsNetworkRetryRef.current = true;
+        if (mountedRef.current && blocking) {
+          setJsError({ failure: next, base });
+        }
+        return;
+      }
+
       if (!base) {
-        if (mountedRef.current) setJsError({ failure: next, base: null });
+        if (mountedRef.current && blocking) {
+          setJsError({ failure: next, base: null });
+        }
         return;
       }
 
@@ -559,11 +596,28 @@ export function UpdateGate() {
           "manifest",
           t("updates.serverUnreachable"),
         );
-        if (mountedRef.current) {
+        const feedReason = `${next.reason}. APK feed: ${feed.reason}`;
+        const feedTransient =
+          isTransientUpdateNetworkError(cause) ||
+          isTransientUpdateNetworkError(feed.reason);
+        // Reading latest.json failed for the same transient reason (DNS,
+        // offline). A required release still blocks with Try again; an
+        // optional one stays quiet.
+        const feedBlocking = shouldShowBlockingUpdateError({
+          stage: next.stage,
+          reason: feedReason,
+          required: requiredRef.current === true,
+          manual,
+        });
+        if (feedTransient) {
+          jsNetworkRetryRef.current = true;
+          if (!feedBlocking) lastJsFailureRef.current = null;
+        }
+        if (mountedRef.current && feedBlocking) {
           setJsError({
             failure: {
               stage: next.stage,
-              reason: `${next.reason}. APK feed: ${feed.reason}`,
+              reason: feedReason,
             },
             base,
           });
@@ -582,6 +636,7 @@ export function UpdateGate() {
       });
       if (decision.route === "apk") {
         if (!mountedRef.current) return;
+        requiredRef.current = decision.apk.required;
         // A voluntary fallback keeps the same Later/snooze rules as any
         // optional update; a required one is never hidden.
         if (!decision.apk.required) {
@@ -607,14 +662,25 @@ export function UpdateGate() {
         return;
       }
       if (!mountedRef.current) return;
+      requiredRef.current = false;
       const why =
         release === null
           ? t("updates.noApkRelease")
           : t("updates.apkOlder");
-      setJsError({
-        failure: { stage: next.stage, reason: `${next.reason}. ${why}` },
-        base,
-      });
+      const whyReason = `${next.reason}. ${why}`;
+      if (
+        shouldShowBlockingUpdateError({
+          stage: next.stage,
+          reason: whyReason,
+          required: false,
+          manual,
+        })
+      ) {
+        setJsError({
+          failure: { stage: next.stage, reason: whyReason },
+          base,
+        });
+      }
     },
     [t],
   );
@@ -641,6 +707,17 @@ export function UpdateGate() {
         },
       });
       const applyFailed = jsApplyFailedRef.current;
+      if (typeof result === "object" && result.status === "offline") {
+        // Transient DNS/network failure while checking/fetching: stay quiet
+        // and let foreground/network recovery retry. A required release still
+        // surfaces the blocking retry screen.
+        jsNetworkRetryRef.current = true;
+        if (requiredRef.current) {
+          await handleJsFailure("manifest", result.message, true);
+        }
+        return;
+      }
+      jsNetworkRetryRef.current = false;
       if (!applyFailed && (result === "downloaded" || result === "none")) {
         lastJsFailureRef.current = null;
         if (mountedRef.current) setJsError(null);
@@ -653,14 +730,25 @@ export function UpdateGate() {
         setJsReady(true);
       }
     } catch (cause) {
-      // Surface the reason in logcat and on screen instead of pretending the
-      // app is up to date; the APK fallback is the actionable path.
-      console.warn("ppipac: JavaScript update failed", cause);
       const next = failureFrom(
         cause,
         "manifest",
         t("updates.jsDownloadFailed"),
       );
+      if (
+        isTransientUpdateNetworkError(cause) ||
+        isTransientUpdateNetworkError(next.reason)
+      ) {
+        // Surface the reason in logcat only; an offline phone must keep
+        // working, and the next foreground/reconnect check retries quietly.
+        jsNetworkRetryRef.current = true;
+        console.warn("ppipac: JavaScript update skipped while offline", cause);
+        await handleJsFailure(next.stage, next.reason);
+        return;
+      }
+      // Surface the reason in logcat and on screen instead of pretending the
+      // app is up to date; the APK fallback is the actionable path.
+      console.warn("ppipac: JavaScript update failed", cause);
       await handleJsFailure(next.stage, next.reason);
     } finally {
       jsPullRef.current = false;
@@ -675,6 +763,7 @@ export function UpdateGate() {
     jsApplyFailedRef.current = false;
     setJsApplyFailed(false);
     lastJsFailureRef.current = null;
+    jsNetworkRetryRef.current = false;
     void pullJsUpdate();
     void check();
   }, [check, pullJsUpdate]);
@@ -686,11 +775,13 @@ export function UpdateGate() {
         setServerBase(request.serverUrl.trim().replace(/\/+$/, ""));
       }
       lastJsFailureRef.current = null;
+      jsNetworkRetryRef.current = false;
       void handleJsFailure(
         request.stage,
         request.reason,
         true,
         request.prefixStage !== false,
+        true,
       );
     });
   }, [handleJsFailure]);
@@ -832,10 +923,16 @@ export function UpdateGate() {
   useEffect(() => {
     return subscribeConnectivity(() => {
       if (getConnectivity().state !== "online") return;
-      if (stateRef.current.reason !== "offline") return;
-      void tryAutoResume();
+      if (stateRef.current.reason === "offline") {
+        void tryAutoResume();
+      }
+      if (jsNetworkRetryRef.current) {
+        jsNetworkRetryRef.current = false;
+        void pullJsUpdate();
+        void check();
+      }
     });
-  }, [tryAutoResume]);
+  }, [check, pullJsUpdate, tryAutoResume]);
 
   // expo-network gives the real connection type. Arriving on Wi-Fi re-checks
   // both feeds and continues a download paused for Wi-Fi/offline; leaving Wi-Fi
@@ -963,6 +1060,7 @@ export function UpdateGate() {
     const retry = retryJsFallback;
     const close = () => {
       setJsError(null);
+      lastJsFailureRef.current = null;
       jsApplyFailedRef.current = false;
       setJsApplyFailed(false);
     };

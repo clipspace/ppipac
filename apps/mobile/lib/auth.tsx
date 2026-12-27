@@ -43,7 +43,10 @@ import {
 } from "./api";
 import type { AuthStatus } from "./auth-route";
 import { success, warn } from "./haptics";
+import { resetAvatarCaches } from "./avatars";
 import { clearLinkPreviewCaches } from "./link-preview-client";
+import { clearFeedCache } from "./feed-cache";
+import { resetCustomEmojiPaletteForAccountChange } from "./custom-emoji-palette-store";
 import { purgeMediaCache } from "./media";
 import { translateCurrent } from "./i18n/locales";
 import { decideUnlockKey } from "./offline";
@@ -67,6 +70,7 @@ import {
   type QuickUnlockState,
 } from "./quick-unlock";
 import { clearQueryCache, purgeMessageCache } from "./query";
+import { disableSms } from "./sms";
 import { signInError, type SignInStep } from "./sign-in";
 import {
   clearSession,
@@ -80,9 +84,13 @@ import {
   BIO_PROMPT_TIMEOUT_MS,
   RESTORE_DEADLINE_MS,
   advanceEpoch,
+  createPrefetchScope,
   epochIsCurrent,
+  gatherBootAuth,
   resultWithin,
   settleWithin,
+  type PrefetchedValue,
+  type PrefetchScope,
 } from "./startup";
 
 export type { AuthStatus };
@@ -173,6 +181,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const lifecycleEpoch = useRef(0);
   /** A late restore may not overwrite a newer one (or a retry). */
   const restoreToken = useRef(0);
+  /**
+   * The DEK prefetch slot of the current restore generation. Timeout, unmount
+   * and a newer restore dispose it immediately so a plaintext key is not kept
+   * alive while `/auth/session` or the keystore read is still hanging.
+   */
+  const restorePrefetch = useRef<PrefetchScope<Uint8Array | null> | null>(
+    null,
+  );
 
   const setAuthStatus = useCallback((next: AuthStatus) => {
     statusRef.current = next;
@@ -266,6 +282,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const clearSensitiveCaches = useCallback(() => {
     clearLinkPreviewCaches();
+    resetCustomEmojiPaletteForAccountChange();
+    resetAvatarCaches();
+    void clearFeedCache().catch(() => undefined);
     void purgeMediaCache().catch(() => undefined);
   }, []);
 
@@ -335,6 +354,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const apply = (next: AuthStatus) => {
       if (current()) setAuthStatus(next);
     };
+    // Invalidate the previous generation's prefetch first: its pending key is
+    // ours no longer, so it must be zeroized now rather than on late resume.
+    restorePrefetch.current?.dispose();
+    const scope = createPrefetchScope<Uint8Array | null>();
+    restorePrefetch.current = scope;
+    const releaseScope = () => {
+      if (restorePrefetch.current === scope) restorePrefetch.current = null;
+      scope.dispose();
+    };
 
     // A resume while locked should not flash the boot screen; a cold start and
     // a retry from the failure screen should.
@@ -342,10 +370,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setRestoreError(null);
 
     const work = (async () => {
+      let prefetchedKey: PrefetchedValue<Uint8Array | null> | null = null;
       try {
-        // The keystore can hang forever: it is inside the deadline too.
-        await refreshQuickUnlock();
-        const configured = await loadServerUrl();
+        // The keystore, SQLite URL and SecureStore session are independent:
+        // read all three at once instead of stacking their native RTTs.
+        const { configured, stored } = await gatherBootAuth({
+          refreshQuickUnlock,
+          loadServerUrl,
+          readSession,
+        });
         if (!current()) return;
         if (!configured) {
           apply("needs_setup");
@@ -354,8 +387,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setServerUrl(configured);
         setApiBaseUrl(configured);
 
-        const stored = await readSession();
-        if (!current()) return;
         if (!stored) {
           apply("signed_out");
           return;
@@ -367,8 +398,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSessionToken(stored.token);
         setUser(stored.user);
 
+        // The sealed DEK is in SecureStore and does not depend on the session
+        // RTT. Read it in parallel with `/auth/session`; it is only consumed
+        // after the server confirms the session and still-zeroed on every
+        // early return. No stale key can open the vault because unlockOnServer
+        // still has to accept it.
+        const vault = stored.vault;
+        if (hasEncryptedVault(vault)) {
+          prefetchedKey = scope.start(
+            () => openQuickDevice(stored.user.username, vault),
+            (key) => {
+              if (key) zeroize(key);
+            },
+          );
+        }
+
         const snapshot = await api.session();
-        if (!current()) return;
+        if (!current()) {
+          prefetchedKey?.dispose();
+          return;
+        }
         const merged: StoredSession = {
           ...stored,
           user: snapshot.user,
@@ -380,6 +429,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         if (snapshot.user.storage_mode === "encrypted") {
           if (!hasEncryptedVault(stored.vault)) {
+            prefetchedKey?.dispose();
             dropSession();
             setRestoreError(translateCurrent("auth.sessionNoVault"));
             apply("signed_out");
@@ -390,14 +440,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // Automatic unlock: the DEK was sealed by the OS keystore on the last
           // successful unlock. The server still has to accept it, so a key that
           // went stale (sign-out elsewhere, new vault) lands on the unlock screen.
-          const auto = await openQuickDevice(
-            stored.user.username,
-            stored.vault,
-          ).catch(() => null);
+          if (prefetchedKey) await prefetchedKey.promise;
           if (!current()) {
-            if (auto) zeroize(auto);
+            prefetchedKey?.dispose();
             return;
           }
+          const auto = prefetchedKey?.take() ?? null;
           if (auto) {
             try {
               // This is an unlock too: a lock in flight must not apply after it.
@@ -429,9 +477,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
           apply("locked");
         } else {
+          prefetchedKey?.dispose();
           apply("unlocked");
         }
       } catch (error) {
+        prefetchedKey?.dispose();
         if (!current()) return;
         const code =
           error && typeof error === "object" && "status" in error
@@ -444,16 +494,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         setRestoreError(translateCurrent("auth.serverUnreachableDetail"));
         apply("restore_failed");
+      } finally {
+        // Every return path releases this generation's slot. The holder is
+        // either disposed already or "taken" (safe no-op), and a late-arriving
+        // value from a disposed load is zeroized by prefetchValue.
+        releaseScope();
       }
     })();
 
     const outcome = await settleWithin(work, RESTORE_DEADLINE_MS);
-    if (outcome === "timeout" && current()) {
-      // Invalidate the slow work so it cannot overwrite this screen if it
-      // happens to finish later.
-      restoreToken.current = advanceEpoch(restoreToken.current);
-      setRestoreError(translateCurrent("auth.deviceKeyNoAnswer"));
-      setAuthStatus("restore_failed");
+    if (outcome === "timeout") {
+      // Zeroize any prefetched DEK right now instead of keeping it alive until
+      // `/auth/session` (or a hung keystore read) settles. Only this restore
+      // may invalidate its own generation; a newer restore already owns the
+      // slot and its token.
+      const stillCurrent = current();
+      releaseScope();
+      if (stillCurrent) {
+        // Invalidate the slow work so it cannot overwrite this screen if it
+        // happens to finish later.
+        restoreToken.current = advanceEpoch(restoreToken.current);
+        setRestoreError(translateCurrent("auth.deviceKeyNoAnswer"));
+        setAuthStatus("restore_failed");
+      }
     }
   }, [
     dropSession,
@@ -468,6 +531,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void restore();
     return () => {
       mountedRef.current = false;
+      // Invalidate the in-flight restore and zeroize its prefetch now; the
+      // scope disposes a late-arriving key as soon as it resolves.
+      restoreToken.current = advanceEpoch(restoreToken.current);
+      restorePrefetch.current?.dispose();
+      restorePrefetch.current = null;
       zeroize(dekRef.current);
       dekRef.current = null;
     };
@@ -482,6 +550,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (statusRef.current === "booting" || statusRef.current === "signed_out") {
           return;
         }
+        // The session is already gone, so the revoke may fail; the native SMS
+        // state is still wiped in teardown's finally.
+        void disableSms().catch(() => undefined);
         dropSession();
         setAuthStatus("signed_out");
       },
@@ -923,6 +994,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [lockLocally]);
 
   const logout = useCallback(async () => {
+    // Revoke the SMS gateway while this session still exists, then wipe the
+    // phone's native SMS state; the phone must not keep uploading or sending
+    // for an account that is signed out.
+    await disableSms().catch(() => undefined);
     try {
       await unregisterPushToken();
     } catch {
@@ -937,6 +1012,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     dropSession();
     clearQueryCache();
     clearLinkPreviewCaches();
+    void clearFeedCache().catch(() => undefined);
     await purgeMediaCache().catch(() => undefined);
     setRestoreError(null);
     setAuthStatus("signed_out");
@@ -993,6 +1069,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const changeServer = useCallback(
     async (rawUrl: string) => {
+      // The old server owns the SMS registration; revoke it before the URL
+      // (and then the session) changes.
+      await disableSms().catch(() => undefined);
       const normalized = await saveServerUrl(rawUrl);
       setApiBaseUrl(normalized);
       setServerUrl(normalized);

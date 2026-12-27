@@ -208,12 +208,13 @@ describe("YORD palettes", () => {
 });
 
 describe("YORD look selection", () => {
-  it("exposes YORD as a selectable look and keeps ppipac first", () => {
-    expect(APPEARANCES[0]?.id).toBe("ppipac");
+  it("exposes YORD as the first and default look, with ppipac still selectable", () => {
+    expect(APPEARANCES[0]?.id).toBe("yord");
     const yord = APPEARANCES.find((mode) => mode.id === "yord");
     expect(yord?.name).toBe("YORD");
     expect(yord?.paletteId).toBe("yord");
     expect(yord?.lightPaletteId).toBe("yord-light");
+    expect(appearanceById("ppipac").name).toBe("ppipac");
     expect(appearanceOwnsBackground("yord")).toBe(true);
     expect(appearanceOwnsBackground("ppipac")).toBe(false);
     expect(appearanceOverridesPalette("yord")).toBe(true);

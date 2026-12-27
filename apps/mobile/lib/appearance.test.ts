@@ -31,6 +31,9 @@ vi.mock("expo-file-system", () => ({
     writeSync(text: string) {
       store.files.set(this.name, text);
     }
+    delete() {
+      store.files.delete(this.name);
+    }
   },
 }));
 
@@ -39,6 +42,7 @@ vi.mock("expo-updates", () => ({ reloadAsync }));
 import {
   APPEARANCES,
   APPEARANCE_MODES,
+  DEFAULT_APPEARANCE,
   appearanceById,
   appearanceOverridesPalette,
   applyAppearanceMode,
@@ -65,7 +69,8 @@ import {
   type PaletteId,
 } from "./palettes";
 
-const APPEARANCE_FILE = "ppipac-appearance.txt";
+const APPEARANCE_FILE = "ppipac-appearance-v2.txt";
+const LEGACY_APPEARANCE_FILE = "ppipac-appearance.txt";
 const PALETTE_FILE = "ppipac-palette.txt";
 
 function luminance(hex: string): number {
@@ -100,20 +105,21 @@ beforeEach(() => {
 });
 
 describe("appearance mode registry", () => {
-  it("offers the documented modes in order, YORD last", () => {
+  it("offers the documented modes in order, YORD first as the default", () => {
+    expect(DEFAULT_APPEARANCE).toBe("yord");
     expect(APPEARANCE_MODES).toEqual([
+      "yord",
       "ppipac",
       "beeper",
       "whatsapp",
       "instagram",
-      "yord",
     ]);
     expect(APPEARANCES.map((mode) => mode.name)).toEqual([
+      "YORD",
       "ppipac",
       "Beeper",
       "WhatsApp",
       "Instagram",
-      "YORD",
     ]);
   });
 
@@ -127,19 +133,19 @@ describe("appearance mode registry", () => {
     expect(appearanceById("instagram").note).toContain("DM");
   });
 
-  it("falls back to ppipac for an unknown id", () => {
-    expect(appearanceById("myspace").id).toBe("ppipac");
-    expect(appearanceById("").id).toBe("ppipac");
+  it("falls back to yord for an unknown id", () => {
+    expect(appearanceById("myspace").id).toBe("yord");
+    expect(appearanceById("").id).toBe("yord");
     expect(isAppearanceMode("myspace")).toBe(false);
     expect(isAppearanceMode("whatsapp")).toBe(true);
-    expect(parseAppearanceMode(null)).toBe("ppipac");
-    expect(parseAppearanceMode(42)).toBe("ppipac");
+    expect(parseAppearanceMode(null)).toBe("yord");
+    expect(parseAppearanceMode(42)).toBe("yord");
   });
 
   it("trims stored values and rejects anything unknown", () => {
     expect(parseAppearanceMode(" whatsapp\n")).toBe("whatsapp");
-    expect(parseAppearanceMode("WHATSAPP")).toBe("ppipac");
-    expect(parseAppearanceMode("telegram")).toBe("ppipac");
+    expect(parseAppearanceMode("WHATSAPP")).toBe("yord");
+    expect(parseAppearanceMode("telegram")).toBe("yord");
   });
 
   it("pins a palette that exists and matches the mode scheme", () => {
@@ -160,12 +166,12 @@ describe("appearance mode registry", () => {
 });
 
 describe("appearance persistence", () => {
-  it("defaults to ppipac when the file is missing", () => {
-    expect(readAppearanceMode()).toBe("ppipac");
+  it("defaults to yord when the file is missing", () => {
+    expect(readAppearanceMode()).toBe("yord");
   });
 
   it("tells a stored mode from the default", () => {
-    // "ppipac" is also what a missing file reads as, so the onboarding gate
+    // "yord" is also what a missing file reads as, so the onboarding gate
     // cannot use readAppearanceMode() to decide whether a look was chosen.
     expect(hasStoredAppearanceMode()).toBe(false);
     writeAppearanceMode("ppipac");
@@ -178,12 +184,19 @@ describe("appearance persistence", () => {
     store.unreadable = false;
   });
 
+  it("counts a legacy appearance file as stored for the onboarding gate", () => {
+    store.files.set(LEGACY_APPEARANCE_FILE, "ppipac");
+    expect(hasStoredAppearanceMode()).toBe(true);
+    store.files.delete(LEGACY_APPEARANCE_FILE);
+    expect(hasStoredAppearanceMode()).toBe(false);
+  });
+
   it("keeps a known id and rejects an unknown one", () => {
     store.files.set(APPEARANCE_FILE, "beeper");
     expect(readAppearanceMode()).toBe("beeper");
 
     store.files.set(APPEARANCE_FILE, "myspace");
-    expect(readAppearanceMode()).toBe("ppipac");
+    expect(readAppearanceMode()).toBe("yord");
 
     store.files.set(APPEARANCE_FILE, "  instagram  \n");
     expect(readAppearanceMode()).toBe("instagram");
@@ -192,8 +205,89 @@ describe("appearance persistence", () => {
   it("defaults when the file cannot be read", () => {
     store.files.set(APPEARANCE_FILE, "beeper");
     store.unreadable = true;
-    expect(readAppearanceMode()).toBe("ppipac");
+    expect(readAppearanceMode()).toBe("yord");
     store.unreadable = false;
+  });
+
+  it("migrates the legacy default ppipac to yord, writes v2 and removes legacy", () => {
+    store.files.set(LEGACY_APPEARANCE_FILE, "ppipac");
+    expect(readAppearanceMode()).toBe("yord");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("yord");
+    // One-time migration: the old file is gone, so the v2 store decides.
+    expect(store.files.has(LEGACY_APPEARANCE_FILE)).toBe(false);
+    expect(hasStoredAppearanceMode()).toBe(true);
+  });
+
+  it("keeps an explicit non-default legacy choice and migrates it once", () => {
+    for (const id of ["whatsapp", "beeper", "instagram", "yord"] as const) {
+      store.files.clear();
+      store.files.set(LEGACY_APPEARANCE_FILE, ` ${id} \n`);
+      expect(readAppearanceMode(), id).toBe(id);
+      expect(store.files.get(APPEARANCE_FILE), id).toBe(id);
+      expect(store.files.has(LEGACY_APPEARANCE_FILE), id).toBe(false);
+      expect(hasStoredAppearanceMode(), id).toBe(true);
+    }
+  });
+
+  it("migrates an unknown or unreadable legacy value to yord and cleans it up", () => {
+    store.files.set(LEGACY_APPEARANCE_FILE, "myspace");
+    expect(readAppearanceMode()).toBe("yord");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("yord");
+    expect(store.files.has(LEGACY_APPEARANCE_FILE)).toBe(false);
+    expect(hasStoredAppearanceMode()).toBe(true);
+
+    // Corrupt / unreadable legacy content: keep the default YORD but still
+    // finish the one-time migration so the legacy key is not left behind.
+    store.files.clear();
+    store.files.set(LEGACY_APPEARANCE_FILE, "beeper");
+    store.unreadable = true;
+    expect(readAppearanceMode()).toBe("yord");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("yord");
+    expect(store.files.has(LEGACY_APPEARANCE_FILE)).toBe(false);
+    store.unreadable = false;
+    expect(hasStoredAppearanceMode()).toBe(true);
+  });
+
+  it("retries the migration when writing v2 fails, keeping the legacy file", () => {
+    store.files.set(LEGACY_APPEARANCE_FILE, "instagram");
+    const write = vi.spyOn(store.files, "set").mockImplementation(() => {
+      throw new Error("read-only");
+    });
+    expect(readAppearanceMode()).toBe("instagram");
+    expect(store.files.has(APPEARANCE_FILE)).toBe(false);
+    expect(store.files.get(LEGACY_APPEARANCE_FILE)).toBe("instagram");
+    write.mockRestore();
+
+    expect(readAppearanceMode()).toBe("instagram");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("instagram");
+    expect(store.files.has(LEGACY_APPEARANCE_FILE)).toBe(false);
+  });
+
+  it("is idempotent and never lets a legacy file override an explicit v2 choice", () => {
+    store.files.set(LEGACY_APPEARANCE_FILE, "whatsapp");
+    expect(readAppearanceMode()).toBe("whatsapp");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("whatsapp");
+    // Re-running the read keeps the migrated value and writes nothing new.
+    expect(readAppearanceMode()).toBe("whatsapp");
+    expect(store.files.has(LEGACY_APPEARANCE_FILE)).toBe(false);
+
+    // An explicit v2 choice (ppipac is no longer the legacy default) stays.
+    writeAppearanceMode("ppipac");
+    expect(readAppearanceMode()).toBe("ppipac");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("ppipac");
+
+    // Even a legacy file that reappears cannot override v2; v2 stays and the
+    // stale legacy file is cleaned up.
+    store.files.set(LEGACY_APPEARANCE_FILE, "beeper");
+    expect(readAppearanceMode()).toBe("ppipac");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("ppipac");
+    expect(store.files.has(LEGACY_APPEARANCE_FILE)).toBe(false);
+
+    store.files.set(LEGACY_APPEARANCE_FILE, "ppipac");
+    store.files.set(APPEARANCE_FILE, "instagram");
+    expect(readAppearanceMode()).toBe("instagram");
+    expect(store.files.get(APPEARANCE_FILE)).toBe("instagram");
+    expect(store.files.has(LEGACY_APPEARANCE_FILE)).toBe(false);
   });
 
   it("never writes the palette file, and vice versa", () => {
@@ -268,10 +362,10 @@ describe("bubble geometry", () => {
   });
 
   it("keeps the radii distinct and the tail honest", () => {
-    // Radius separates the modes: WhatsApp 10, ppipac 16, the two rounded
-    // imitations 18. Beeper and Instagram share a box and differ in paint.
+    // Radius separates the modes: YORD and ppipac 16, WhatsApp 10, the two
+    // rounded imitations 18. Beeper and Instagram share a box and differ in paint.
     expect(APPEARANCES.map((mode) => mode.bubble.bubbleRadius)).toEqual([
-      16, 18, 10, 18, 16,
+      16, 16, 18, 10, 18,
     ]);
     // Only ppipac draws a tail corner; the imitation modes square it off.
     expect(APPEARANCES.filter((mode) => mode.bubble.tailRadius > 0)).toHaveLength(1);

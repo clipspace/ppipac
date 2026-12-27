@@ -46,6 +46,11 @@ export interface LoginResult {
   /** Human-readable hint for the UI. Never contains codes, passwords, or keys. */
   detail: string;
   /**
+   * Stable machine-readable outcome code for UI mapping, e.g.
+   * `captcha_rejected`, `login_rejected`, `verification_required`.
+   */
+  code?: string;
+  /**
    * Where the next code comes from when the network tells us: an
    * authenticator app (`totp`), SMS, email, a backup code or a security key.
    */
@@ -78,6 +83,10 @@ export class LoginNotSupportedError extends BridgeError {
   }
 }
 
-export function loginErrorResult(detail = "sign-in failed"): LoginResult {
-  return { state: "error", detail };
+export function loginErrorResult(detail = "sign-in failed", code?: string): LoginResult {
+  return {
+    state: "error",
+    detail,
+    ...(code !== undefined ? { code } : {}),
+  };
 }

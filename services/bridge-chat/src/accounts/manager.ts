@@ -15,8 +15,14 @@ import type {
   BridgeEventType,
   Capabilities,
   DeleteRequest,
+  DirectChatRequest,
+  DirectChatResponse,
+  DirectorySearchRequest,
+  DirectorySearchResponse,
   EditRequest,
   LeaveRequest,
+  MuteRequest,
+  MuteResult,
   PollCloseRequest,
   ReactRequest,
   ReadRequest,
@@ -28,6 +34,7 @@ import type {
   VoteRequest,
 } from "../types.js";
 import { nowRfc3339 } from "../util.js";
+import { SendIdempotency } from "../send-idempotency.js";
 import type { AdapterContext, ChatAdapter, ChatSession } from "../adapters/base.js";
 import { DiscordAdapter } from "../adapters/discord.js";
 import { MatrixAdapter } from "../adapters/matrix.js";
@@ -54,6 +61,12 @@ export interface AccountManagerOptions {
   /** Test seams for the two Discord sign-in flows. */
   discordLogin?: DiscordPasswordLoginManager;
   discordQr?: DiscordQrLoginManager;
+  /** Clock/TTL overrides for outbound send idempotency tests. */
+  sendIdempotencyOptions?: {
+    ttlMs?: number;
+    maxEntries?: number;
+    now?: () => number;
+  };
 }
 
 interface AccountEntry {
@@ -65,6 +78,7 @@ interface AccountEntry {
   readonly credentials: Record<string, unknown>;
   readonly session: ChatSession;
   readonly dispatcher: EventDispatcher;
+  readonly sendIdempotency: SendIdempotency;
   readonly token: string;
   running: boolean;
 }
@@ -117,6 +131,11 @@ export class AccountManager {
   private readonly adapters = new Map<Source, ChatAdapter>();
   private readonly accounts = new Map<string, AccountEntry>();
   private readonly accountTokens = new Map<string, string>();
+  private readonly sendIdempotencyOptions: {
+    ttlMs?: number;
+    maxEntries?: number;
+    now?: () => number;
+  };
   private readonly telegramLogin: TelegramLoginManager;
   private readonly discordLogin: DiscordPasswordLoginManager;
   private readonly discordQr: DiscordQrLoginManager;
@@ -125,6 +144,7 @@ export class AccountManager {
   constructor(options: AccountManagerOptions) {
     this.config = options.config;
     this.logger = options.logger;
+    this.sendIdempotencyOptions = options.sendIdempotencyOptions ?? {};
     this.mediaOverride = options.media ?? null;
     this.media =
       options.media ??
@@ -308,6 +328,7 @@ export class AccountManager {
       credentials: { ...request.credentials },
       session,
       dispatcher,
+      sendIdempotency: new SendIdempotency(this.sendIdempotencyOptions),
       token,
       running: true,
     };
@@ -358,7 +379,12 @@ export class AccountManager {
   }
 
   async send(accountId: string, request: SendRequest): Promise<SendResult> {
-    return this.requireActive(accountId).session.send(request);
+    const entry = this.requireActive(accountId);
+    return entry.sendIdempotency.run(
+      request.remote_id,
+      request.client_id,
+      () => entry.session.send(request),
+    );
   }
 
   async edit(accountId: string, request: EditRequest): Promise<void> {
@@ -391,6 +417,26 @@ export class AccountManager {
 
   async closePoll(accountId: string, request: PollCloseRequest): Promise<void> {
     await this.requireActive(accountId).session.closePoll(request);
+  }
+
+  async mute(accountId: string, request: MuteRequest): Promise<MuteResult> {
+    return this.requireActive(accountId).session.mute(request);
+  }
+
+  async directorySearch(
+    accountId: string,
+    request: DirectorySearchRequest,
+  ): Promise<DirectorySearchResponse> {
+    const result = await this.requireActive(accountId).session.searchDirectory(request);
+    return { status: "ok", contacts: result.contacts };
+  }
+
+  async directChat(
+    accountId: string,
+    request: DirectChatRequest,
+  ): Promise<DirectChatResponse> {
+    const result = await this.requireActive(accountId).session.resolveDirectChat(request);
+    return { status: "ok", chat: result.chat, created: result.created };
   }
 
   /**

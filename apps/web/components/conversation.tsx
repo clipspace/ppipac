@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Chat, Message } from "@ppipac/contracts";
+import type { Chat, ChatParticipant, Message } from "@ppipac/contracts";
 
+import { Avatar } from "@/components/avatar";
 import { Composer, type ComposerSendInput } from "@/components/composer";
 import { MessageItem } from "@/components/message-item";
 import { SourceBadge } from "@/components/source-badge";
@@ -12,15 +13,22 @@ import { Button } from "@/components/ui/button";
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
+  CloseIcon,
+  PinIcon,
   RetryIcon,
   SearchIcon,
 } from "@/components/ui/icons";
 import {
   formatTime,
   groupMessages,
-  initials,
 } from "@/lib/format";
-import { isApiError } from "@/lib/api";
+import { sourceHasProfilePhotos } from "@/lib/avatars";
+import { isPlainEmojiOnlyMessage } from "@/lib/appearance-choices";
+import { isApiError, api } from "@/lib/api";
+import {
+  groupedMediaForDisplay,
+  pairMediaCaptions,
+} from "@/lib/media-group";
 import type {
   BridgeAccount,
   Capabilities,
@@ -29,6 +37,7 @@ import type {
 } from "@/lib/beta";
 import { messageThreadId } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
+import { activePinnedMessages, cyclePinIndex } from "@/lib/pinned";
 
 interface ConversationProps {
   chat: Chat | null;
@@ -66,6 +75,9 @@ interface ConversationProps {
   onOpenSources: () => void;
   onReact: (message: Message, emoji: string) => Promise<void>;
   onStar: (message: Message, starred: boolean) => Promise<void>;
+  onPinMessage?: (message: Message, durationSeconds: number) => Promise<void>;
+  onUnpinMessage?: (messageId: string) => Promise<void>;
+  onJumpToMessage?: (messageId: string) => void;
   onVotePoll: (message: Message, optionIds: string[]) => Promise<void>;
   onClosePoll: (message: Message) => Promise<void>;
   onOpenThread: (message: Message) => void;
@@ -117,6 +129,9 @@ export function Conversation({
   onOpenSources,
   onReact,
   onStar,
+  onPinMessage,
+  onUnpinMessage,
+  onJumpToMessage,
   onVotePoll,
   onClosePoll,
   onOpenThread,
@@ -129,13 +144,65 @@ export function Conversation({
   const [editing, setEditing] = useState<Message | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [participants, setParticipants] = useState<ChatParticipant[]>([]);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [pinIndex, setPinIndex] = useState(0);
+  const [pinError, setPinError] = useState<string | null>(null);
 
   useEffect(() => {
     setReplyTo(null);
     setEditing(null);
     setSearchOpen(false);
     setQuery("");
+    setPinIndex(0);
+    setPinError(null);
   }, [chatId]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const pinnedMessages = useMemo(
+    () => activePinnedMessages(chat?.pinned_messages, nowMs),
+    [chat?.pinned_messages, nowMs],
+  );
+  useEffect(() => {
+    setPinIndex((current) => {
+      if (pinnedMessages.length === 0) return 0;
+      return Math.min(current, pinnedMessages.length - 1);
+    });
+  }, [pinnedMessages.length]);
+
+  useEffect(() => {
+    let active = true;
+    setParticipants([]);
+    if (
+      !chatId ||
+      !capabilities.mentions ||
+      !chat ||
+      !(
+        chat.kind === "group" ||
+        chat.kind === "channel" ||
+        (chat.kind === "direct" && source === "local")
+      )
+    ) {
+      return;
+    }
+    api
+      .listChatParticipants(chatId)
+      .then((list) => {
+        if (active) setParticipants(list);
+      })
+      .catch(() => {
+        // Mentions still work by typing @name; suggestions are optional.
+      });
+    return () => {
+      active = false;
+    };
+  }, [chatId, capabilities.mentions, chat, source]);
+
+  const mediaPairs = useMemo(() => pairMediaCaptions(messages), [messages]);
 
   const days = useMemo(() => groupMessages(messages), [messages]);
   const messageById = useMemo(() => {
@@ -286,12 +353,13 @@ export function Conversation({
           <ChevronLeftIcon className="h-5 w-5" />
         </button>
 
-        <span
-          aria-hidden="true"
-          className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-rule bg-paper-sunk text-2xs font-semibold text-moss"
-        >
-          {initials(chat.title)}
-        </span>
+        <Avatar
+          name={chat.title}
+          chatId={chat.id}
+          enabled={sourceHasProfilePhotos(source) || Boolean(chat.avatar_url)}
+          size={36}
+          eager
+        />
 
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-md font-semibold text-ink" title={chat.title}>
@@ -331,6 +399,95 @@ export function Conversation({
           <ChevronRightIcon className="h-4 w-4" />
         </button>
       </header>
+
+      {pinnedMessages.length > 0 && chat ? (
+        (() => {
+          const activePin =
+            pinnedMessages[Math.min(pinIndex, pinnedMessages.length - 1)];
+          if (!activePin) return null;
+          const sender =
+            activePin.sender_id && activePin.sender_id === currentUserId
+              ? "You"
+              : activePin.sender_name?.trim() ||
+                (chat.kind === "group" || chat.kind === "channel"
+                  ? "Someone"
+                  : chat.title);
+          const snippet = activePin.snippet?.trim() || activePin.kind;
+          return (
+            <div className="shrink-0 border-b border-rule bg-paper-sunk px-3 py-1.5 text-xs sm:px-4">
+              <div className="flex items-center gap-1.5">
+                <PinIcon className="h-3.5 w-3.5 shrink-0 text-signal" />
+                {pinnedMessages.length > 1 ? (
+                  <>
+                    <span className="shrink-0 text-2xs tabular-nums text-moss">
+                      {Math.min(pinIndex, pinnedMessages.length - 1) + 1}/
+                      {pinnedMessages.length}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Previous pinned message"
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink"
+                      onClick={() =>
+                        setPinIndex((current) =>
+                          cyclePinIndex(current, pinnedMessages.length, -1),
+                        )
+                      }
+                    >
+                      <ChevronLeftIcon className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Next pinned message"
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink"
+                      onClick={() =>
+                        setPinIndex((current) =>
+                          cyclePinIndex(current, pinnedMessages.length, 1),
+                        )
+                      }
+                    >
+                      <ChevronRightIcon className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => onJumpToMessage?.(activePin.id)}
+                  className="flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-control px-1.5 text-left hover:bg-paper"
+                  title={`Jump to pinned message from ${sender}`}
+                >
+                  <span className="shrink-0 font-medium text-ink">{sender}</span>
+                  <span className="truncate text-moss">{snippet}</span>
+                </button>
+                {onUnpinMessage ? (
+                  <button
+                    type="button"
+                    aria-label="Unpin message"
+                    title="Unpin message"
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink"
+                    onClick={() => {
+                      setPinError(null);
+                      void onUnpinMessage(activePin.id).catch((cause: unknown) => {
+                        setPinError(
+                          cause instanceof Error
+                            ? cause.message
+                            : "The message could not be unpinned.",
+                        );
+                      });
+                    }}
+                  >
+                    <CloseIcon className="h-3.5 w-3.5" />
+                  </button>
+                ) : null}
+              </div>
+              {pinError ? (
+                <p role="alert" className="mt-1 pl-5 text-2xs text-danger">
+                  {pinError}
+                </p>
+              ) : null}
+            </div>
+          );
+        })()
+      ) : null}
 
       {source === "local" ? (
         <div className="shrink-0 border-b border-rule bg-paper-sunk px-4 py-2 text-2xs leading-5 text-moss">
@@ -378,7 +535,7 @@ export function Conversation({
         aria-live={loading ? "off" : "polite"}
         aria-relevant="additions"
         aria-label={`Messages with ${chat.title}`}
-        className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6"
+        className="chat-wallpaper-surface min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6"
       >
         <div className="mx-auto w-full max-w-[72ch]">
           {loading ? (
@@ -458,62 +615,108 @@ export function Conversation({
                   </div>
 
                   {day.groups.map((group) => {
+                    const groupMessages = group.messages.filter(
+                      (message) => !mediaPairs.hiddenCaptionIds.has(message.id),
+                    );
+                    if (groupMessages.length === 0) return null;
                     const outgoing = group.direction === "outgoing";
-                    const lastIndex = group.messages.length - 1;
+                    const lastIndex = groupMessages.length - 1;
+                    const firstMessage =
+                      groupMessages[0] ?? groupMessages[lastIndex]!;
+                    const sender = senderName(firstMessage, chat);
+                    const emojiOnlyGroup =
+                      groupMessages.length > 0 &&
+                      groupMessages.every((message) =>
+                        isPlainEmojiOnlyMessage(message),
+                      );
+                    const showSenderAvatar =
+                      !outgoing &&
+                      (chat.kind === "group" || chat.kind === "channel") &&
+                      Boolean(firstMessage.sender_id);
                     return (
                       <div
                         key={group.key}
-                        className={
+                        className={`${
                           outgoing
                             ? "msg-group msg-group-out my-2 border-l-2 border-edge bg-wash px-3 py-1.5"
                             : "msg-group msg-group-in my-2 px-0.5 py-1.5"
-                        }
+                        }${emojiOnlyGroup ? " msg-emoji-only" : ""}`}
                       >
                         <div className="msg-meta mb-0.5 flex items-baseline gap-2 text-2xs text-moss">
+                          {showSenderAvatar ? (
+                            <Avatar
+                              name={sender}
+                              chatId={chat.id}
+                              senderId={firstMessage.sender_id}
+                              enabled={sourceHasProfilePhotos(source)}
+                              size={20}
+                              className="self-center"
+                            />
+                          ) : null}
                           <span className="msg-sender font-medium text-ink">
-                            {senderName(group.messages[0] ?? group.messages[lastIndex]!, chat)}
+                            {sender}
                           </span>
                           <time dateTime={group.timestamp}>
                             {formatTime(group.timestamp)}
                           </time>
                         </div>
                         <ul className="space-y-0.5">
-                          {group.messages.map((message, index) => (
-                            <MessageItem
-                              key={message.id}
-                              message={message}
-                              chatTitle={chat.title}
-                              senderLabel={senderName(message, chat)}
-                              replyMessage={
-                                message.reply_to
-                                  ? messageById.get(message.reply_to) ?? null
-                                  : null
-                              }
-                              showDelivery={
-                                outgoing && (index === lastIndex || message.status === "failed")
-                              }
-                              capabilities={capabilities}
-                              source={source}
-                              currentUserId={currentUserId}
-                              threadReplies={threadCounts[messageThreadId(message) ?? ""] ?? 0}
-                              onReply={setReplyTo}
-                              onEdit={(target) => {
-                                setEditing(target);
-                                setReplyTo(null);
-                              }}
-                              onDelete={onDelete}
-                              onReveal={onReveal}
-                              onRetry={onRetryMessage}
-                              onUpdated={onUpdated}
-                              onReact={onReact}
-                              onStar={onStar}
-                              onRemind={onRemind}
-                              onVotePoll={onVotePoll}
-                              onClosePoll={onClosePoll}
-                              onOpenThread={onOpenThread}
-                              highlighted={highlightMessageId === message.id}
-                            />
-                          ))}
+                          {groupMessages.map((message, index) => {
+                            const caption =
+                              mediaPairs.pairs.get(message.id)?.caption ?? null;
+                            const displayMessage = caption
+                              ? groupedMediaForDisplay(message, caption)
+                              : message;
+                            return (
+                              <MessageItem
+                                key={message.id}
+                                message={displayMessage}
+                                captionMessage={caption}
+                                chatTitle={chat.title}
+                                senderLabel={senderName(message, chat)}
+                                replyMessage={
+                                  message.reply_to
+                                    ? messageById.get(message.reply_to) ?? null
+                                    : null
+                                }
+                                showDelivery={
+                                  outgoing &&
+                                  (index === lastIndex ||
+                                    displayMessage.status === "failed" ||
+                                    caption?.status === "failed")
+                                }
+                                capabilities={capabilities}
+                                source={source}
+                                currentUserId={currentUserId}
+                                accountBacked={Boolean(account?.id)}
+                                threadReplies={
+                                  threadCounts[messageThreadId(message) ?? ""] ?? 0
+                                }
+                                onReply={setReplyTo}
+                                onEdit={(target) => {
+                                  setEditing(target);
+                                  setReplyTo(null);
+                                }}
+                                onDelete={onDelete}
+                                onReveal={onReveal}
+                                onRetry={onRetryMessage}
+                                onUpdated={onUpdated}
+                                onReact={onReact}
+                                onStar={onStar}
+                                onPin={onPinMessage}
+                                onUnpin={
+                                  onUnpinMessage
+                                    ? (target) => onUnpinMessage(target.id)
+                                    : undefined
+                                }
+                                onRemind={onRemind}
+                                onVotePoll={onVotePoll}
+                                onClosePoll={onClosePoll}
+                                onOpenThread={onOpenThread}
+                                highlighted={highlightMessageId === message.id}
+                              />
+                            );
+                          })}
                         </ul>
                       </div>
                     );
@@ -531,6 +734,9 @@ export function Conversation({
         chatTitle={chat.title}
         capabilities={capabilities}
         source={source}
+        nativePolls={chat.native_polls ?? null}
+        participants={participants}
+        mentionAll={source === "whatsapp" && chat.kind === "group"}
         replyTo={replyTo}
         editing={editing}
         draftKey={chat.id}

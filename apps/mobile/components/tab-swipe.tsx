@@ -11,10 +11,16 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 
-import { DOCK_ORDER, findClipPalChatId, type DockItemId } from "@/lib/app-dock";
+import {
+  dockItemsForPrefs,
+  findClipPalChatId,
+  type DockItemId,
+} from "@/lib/app-dock";
 import { openAssistantChat } from "@/lib/assistant";
+import { openChat, openTab } from "@/lib/chat-nav";
 import { afterGesture } from "@/lib/close-guard";
 import { tapLight } from "@/lib/haptics";
+import { useDevicePrefs } from "@/lib/local-prefs";
 import { queryKeys, useCachedData } from "@/lib/query";
 import {
   adjacentTab,
@@ -45,19 +51,19 @@ function openDestination(
   router: ReturnType<typeof useRouter>,
   item: DockItemId,
 ) {
-  if (item === "messages") {
-    router.navigate({ pathname: "/(app)", params: { tabSwipe: "1" } });
-  } else if (item === "settings") {
-    router.navigate({ pathname: "/(app)/settings", params: { tabSwipe: "1" } });
-  } else if (item === "account") {
-    router.navigate({ pathname: "/(app)/accounts", params: { tabSwipe: "1" } });
-  }
+  if (item === "messages") openTab(router, "/(app)", { tabSwipe: true });
+  else if (item === "experimental")
+    openTab(router, "/(app)/experimental/feed", { tabSwipe: true });
+  else if (item === "settings")
+    openTab(router, "/(app)/settings", { tabSwipe: true });
+  else if (item === "account")
+    openTab(router, "/(app)/accounts", { tabSwipe: true });
 }
 
 /**
  * Wraps a primary destination screen so a horizontal swipe moves to the
- * neighbouring destination in `DOCK_ORDER` (Messages → clip pal → Settings →
- * Account), like yotim's pager.
+ * neighbouring destination in `DOCK_ORDER` (Messages → Feed when enabled →
+ * clip pal → Settings → Account), like yotim's pager.
  *
  * Like the pager, the page follows the finger 1:1 on the UI thread (no JS
  * per frame), the ends rubber-band instead of wrapping, and release animates
@@ -80,17 +86,25 @@ export function TabSwipe({
   current,
   slop = SWIPE_SLOP,
   children,
+  swipeEnabled = true,
 }: {
   current: DockItemId | null;
   slop?: number;
+  /** Let a screen own horizontal drags (e.g. feed card like/skip swipes). */
+  swipeEnabled?: boolean;
   children: ReactNode;
 }) {
   const router = useRouter();
   const reduced = useReducedMotion();
+  const devicePrefs = useDevicePrefs();
+  const order = useMemo(
+    () => dockItemsForPrefs(devicePrefs.experimentalFeed),
+    [devicePrefs.experimentalFeed],
+  );
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
   const clipPalId = findClipPalChatId(rows);
   const opening = useRef(false);
-  const index = current ? DOCK_ORDER.indexOf(current) : -1;
+  const index = current ? order.indexOf(current) : -1;
 
   const goTo = useCallback(
     (target: DockItemId) => {
@@ -102,20 +116,14 @@ export function TabSwipe({
       }
       // The inbox cache already knows the clip pal room: go straight there.
       if (clipPalId) {
-        router.navigate({
-          pathname: "/(app)/chat/[id]",
-          params: { id: clipPalId, tabSwipe: "1" },
-        });
+        openChat(router, clipPalId, { tabSwipe: "1" });
         return;
       }
       if (opening.current) return;
       opening.current = true;
       void openAssistantChat()
         .then((resolved) => {
-          router.navigate({
-            pathname: "/(app)/chat/[id]",
-            params: { id: resolved, tabSwipe: "1" },
-          });
+          openChat(router, resolved, { tabSwipe: "1" });
         })
         .catch(() => {
           // The assistant screen owns the retry and the error line.
@@ -137,8 +145,11 @@ export function TabSwipe({
 
   const dragX = useSharedValue(0);
   const widthSV = useSharedValue(0);
-  const enabledSV = useSharedValue(current !== null && index >= 0);
+  const enabledSV = useSharedValue(
+    swipeEnabled && current !== null && index >= 0,
+  );
   const indexSV = useSharedValue(index);
+  const orderSV = useSharedValue<DockItemId[]>(order);
   const reducedSV = useSharedValue(reduced);
   const clipPalReadySV = useSharedValue(Boolean(clipPalId));
   // Touch bookkeeping for manual activation (the native offset thresholds had
@@ -150,19 +161,19 @@ export function TabSwipe({
   const panActive = useSharedValue(false);
 
   useEffect(() => {
-    enabledSV.value = current !== null && index >= 0;
+    enabledSV.value = swipeEnabled && current !== null && index >= 0;
     indexSV.value = index;
+    orderSV.value = order;
     reducedSV.value = reduced;
     clipPalReadySV.value = Boolean(clipPalId);
   }, [
     current,
     index,
+    order,
     reduced,
     clipPalId,
-    enabledSV,
-    indexSV,
-    reducedSV,
     clipPalReadySV,
+    swipeEnabled,
   ]);
 
   const onLayout = useCallback(
@@ -253,7 +264,7 @@ export function TabSwipe({
           const translationX = event.translationX - panOriginX.value;
           const direction = translationX < 0 ? "next" : "previous";
           const hasTarget =
-            adjacentTab(DOCK_ORDER, indexSV.value, direction) !== null;
+            adjacentTab(orderSV.value, indexSV.value, direction) !== null;
           dragX.value = swipeDragOffset(
             translationX,
             hasTarget,
@@ -273,7 +284,7 @@ export function TabSwipe({
             return;
           }
           const translationX = event.translationX - panOriginX.value;
-          const target = swipeTarget(DOCK_ORDER, indexSV.value, {
+          const target = swipeTarget(orderSV.value, indexSV.value, {
             translationX,
             velocityX: event.velocityX,
           });
@@ -328,6 +339,7 @@ export function TabSwipe({
       enabledSV,
       indexSV,
       initialSlop,
+      orderSV,
       pageTo,
       panActive,
       panOriginX,

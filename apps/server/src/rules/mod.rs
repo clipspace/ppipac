@@ -835,7 +835,9 @@ pub struct MessageWithChat {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{Chat, ChatKind, DeliveryStatus, Direction, Message, MessageKind, Source};
+    use crate::models::{
+        Chat, ChatKind, DeliveryStatus, Direction, Message, MessageKind, NotificationLevel, Source,
+    };
     use chrono::{TimeZone, Utc};
     use serde_json::json;
 
@@ -848,6 +850,7 @@ mod tests {
             last_message_at: None,
             unread_count: 0,
             archived: false,
+            notification_level: NotificationLevel::All,
             muted: false,
             muted_until: None,
             remote_id: None,
@@ -886,6 +889,9 @@ mod tests {
             deleted_reason: None,
             revealed_at: None,
             starred: false,
+            pinned_at: None,
+            pinned_until: None,
+            pinned_by: None,
             view_once: false,
             viewed_at: None,
             reply_to: None,

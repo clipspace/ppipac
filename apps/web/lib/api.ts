@@ -2,7 +2,17 @@ import {
   API_BASE_PATH,
   type AuthResponse,
   type Chat,
+  type ChatParticipant,
+  type ChatParticipantsResponse,
   type ChatsResponse,
+  type DirectorySearchResponse,
+  type DirectStartRequest,
+  type DirectStartResponse,
+  type DriveBackupList,
+  type DriveBackupStatus,
+  type DriveConnectRequest,
+  type DriveConnectResponse,
+  type DriveSettingsPatch,
   type ErrorEnvelope,
   type Health,
   type InstancePatch,
@@ -20,6 +30,8 @@ import {
   type MessagePage,
   type MessagePatch,
   type OkResponse,
+  type PatchChatResponse,
+  type SyncResponse,
   type PreferencePatch,
   type UserPreferences,
   type EnableRuleRequest,
@@ -52,6 +64,10 @@ import {
 } from "@ppipac/contracts";
 
 import {
+  normalizeDirectorySearchResponse,
+  normalizeDirectStartResponse,
+} from "@/lib/new-chat";
+import {
   unwrapAccount,
   unwrapMessage,
   unwrapPoll,
@@ -74,6 +90,7 @@ import {
   type UpdateAccountRequest,
   type VoteRequest,
 } from "@/lib/beta";
+import { trustedSnapchatLoginUrl } from "@/lib/beta";
 
 /**
  * API origin. Empty means "same origin as the web app", which is how a
@@ -193,6 +210,11 @@ export class ApiError extends Error {
 
 export function isApiError(error: unknown): error is ApiError {
   return error instanceof ApiError;
+}
+
+/** Stable server error code for a failed API call, if it came from the API. */
+export function apiErrorCode(error: unknown): string | null {
+  return error instanceof ApiError ? error.code : null;
 }
 
 export function errorKindForStatus(status: number): ApiErrorKind {
@@ -322,6 +344,7 @@ async function accountAction(
 const LOGIN_STATES: readonly AccountLoginState[] = [
   "code_sent",
   "password_required",
+  "browser_required",
   "connected",
   "code_invalid",
   "error",
@@ -339,7 +362,26 @@ function unwrapLoginResult(value: unknown): AccountLoginResult | null {
     typeof record.detail === "string" && record.detail.trim()
       ? record.detail
       : null;
-  return { state, detail };
+  const loginUrl = trustedSnapchatLoginUrl(record.login_url) ?? undefined;
+  const userAgent =
+    typeof record.user_agent === "string" && record.user_agent.trim()
+      ? record.user_agent.trim()
+      : undefined;
+  const cookieDomains = Array.isArray(record.cookie_domains)
+    ? record.cookie_domains.filter(
+        (domain): domain is string =>
+          typeof domain === "string" && domain.trim().length > 0,
+      )
+    : undefined;
+  return {
+    state,
+    detail,
+    ...(loginUrl ? { login_url: loginUrl } : {}),
+    ...(userAgent ? { user_agent: userAgent } : {}),
+    ...(cookieDomains && cookieDomains.length > 0
+      ? { cookie_domains: cookieDomains }
+      : {}),
+  };
 }
 
 function requireLoginResult(value: unknown): AccountLoginResult {
@@ -577,9 +619,80 @@ export const api = {
     });
   },
 
+  /**
+   * Unified "New chat" directory search across every connected source.
+   * An empty query returns recent direct chats and makes no bridge calls.
+   */
+  async directorySearch(
+    q: string,
+    options: { source?: SourceId; limit?: number; signal?: AbortSignal } = {},
+  ): Promise<DirectorySearchResponse> {
+    const params = new URLSearchParams();
+    const term = q.trim();
+    if (term) params.set("q", term);
+    if (options.source) params.set("source", options.source);
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    const suffix = params.toString() ? `?${params.toString()}` : "";
+    const raw = await request<unknown>(`/directory/search${suffix}`, {
+      signal: options.signal,
+    });
+    const result = normalizeDirectorySearchResponse(raw);
+    if (!result) {
+      throw new ApiError(500, "invalid_response", "The directory response was empty.");
+    }
+    return result;
+  },
+
+  /** Open or create a direct chat on one connected source. */
+  async startDirectChat(body: DirectStartRequest): Promise<DirectStartResponse> {
+    const raw = await request<unknown>("/chats/direct/start", {
+      method: "POST",
+      body,
+    });
+    const result = normalizeDirectStartResponse(raw);
+    if (!result) {
+      throw new ApiError(500, "invalid_response", "The direct chat response was empty.");
+    }
+    return result;
+  },
+
+  /** Create or reuse an SMS chat by E.164 number. */
+  async createSmsChat(phone: string): Promise<Chat> {
+    const raw = await request<unknown>("/sms/chats", {
+      method: "POST",
+      body: { phone },
+    });
+    if (raw && typeof raw === "object") {
+      const record = raw as Record<string, unknown>;
+      if (record.chat && typeof record.chat === "object") {
+        return record.chat as Chat;
+      }
+      if (typeof record.id === "string") return raw as Chat;
+    }
+    throw new ApiError(500, "invalid_response", "The SMS chat response was empty.");
+  },
+
+  listChatParticipants(chatId: string): Promise<ChatParticipant[]> {
+    return request<ChatParticipantsResponse>(
+      `/chats/${encodeURIComponent(chatId)}/participants`,
+    ).then((response) => response.participants ?? []);
+  },
+
+  /** Delta sync from a cursor or legacy RFC 3339 timestamp. */
+  sync(
+    since: string,
+    query: { limit?: number; messages?: boolean; compact?: boolean } = {},
+  ): Promise<SyncResponse> {
+    const params = new URLSearchParams({ since });
+    if (query.limit !== undefined) params.set("limit", String(query.limit));
+    if (query.messages === false) params.set("messages", "0");
+    if (query.compact) params.set("compact", "1");
+    return request<SyncResponse>(`/sync?${params.toString()}`);
+  },
+
   /** Additive beta conversation settings. A 404/501 means the server is older. */
-  async updateChat(id: string, patch: ChatActionPatch): Promise<Chat> {
-    return request<Chat>(`/chats/${encodeURIComponent(id)}`, {
+  async updateChat(id: string, patch: ChatActionPatch): Promise<PatchChatResponse> {
+    return request<PatchChatResponse>(`/chats/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: patch,
     });
@@ -819,6 +932,32 @@ export const api = {
       { method: "POST", body: { starred } },
     );
     return requireMessage(response, "The saved-message response was empty.");
+  },
+
+  /** Pin a message to the chat with a timed expiry (WhatsApp only). */
+  async pinMessage(
+    messageId: string,
+    options: { pinned?: boolean; durationSeconds?: number } = {},
+  ): Promise<BetaMessage> {
+    const body: { pinned: boolean; duration_seconds?: number } = {
+      pinned: options.pinned ?? true,
+    };
+    if (options.durationSeconds !== undefined) {
+      body.duration_seconds = options.durationSeconds;
+    }
+    const response = await request<unknown>(
+      `/messages/${encodeURIComponent(messageId)}/pin`,
+      { method: "POST", body },
+    );
+    return requireMessage(response, "The pin response was empty.");
+  },
+
+  async unpinMessage(messageId: string): Promise<BetaMessage> {
+    const response = await request<unknown>(
+      `/messages/${encodeURIComponent(messageId)}/pin`,
+      { method: "DELETE" },
+    );
+    return requireMessage(response, "The unpin response was empty.");
   },
 
   /** Starred messages across every chat, newest save first. */
@@ -1085,6 +1224,66 @@ export const api = {
     });
   },
 
+  /**
+   * Authenticated profile photo bytes (chat or group sender). `signal` lets a
+   * row that scrolled away cancel the request; a hung server is cut off too.
+   */
+  async avatarBlob(path: string, signal?: AbortSignal): Promise<Blob> {
+    const token = authToken();
+    if (!token) {
+      throw new ApiError(401, "unauthorized", "No session token");
+    }
+
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    if (signal?.aborted) controller.abort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 15_000);
+
+    try {
+      let response: Response;
+      try {
+        response = await fetch(`${API_BASE}${path}`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: "image/*",
+          },
+          cache: "no-store",
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (timedOut) {
+          throw new ApiError(
+            0,
+            "server_unreachable",
+            "The avatar request timed out.",
+          );
+        }
+        if (controller.signal.aborted) throw error;
+        throw new ApiError(
+          0,
+          "server_unreachable",
+          "Could not reach the ppipac server.",
+        );
+      }
+
+      if (!response.ok) {
+        const { code, message } = await parseError(response);
+        notifyStatus(response.status);
+        throw new ApiError(response.status, code, message);
+      }
+
+      return response.blob();
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+    }
+  },
+
   async mediaBlob(
     mediaId: string,
     options: { thumbnail?: boolean; reveal?: boolean; open?: boolean } = {},
@@ -1165,6 +1364,47 @@ export const api = {
     }
 
     return response.blob();
+  },
+
+  /* ----------------------------------------------------------------------- */
+  /* Google Drive encrypted vault backup                                     */
+  /* ----------------------------------------------------------------------- */
+
+  driveBackupStatus(signal?: AbortSignal): Promise<DriveBackupStatus> {
+    return request<DriveBackupStatus>("/backup/drive/status", { signal });
+  },
+
+  driveBackupConnect(returnTo?: string): Promise<DriveConnectResponse> {
+    const body: DriveConnectRequest = returnTo ? { return_to: returnTo } : {};
+    return request<DriveConnectResponse>("/backup/drive/connect", {
+      method: "POST",
+      body,
+    });
+  },
+
+  driveBackupDisconnect(): Promise<DriveBackupStatus> {
+    return request<DriveBackupStatus>("/backup/drive/disconnect", {
+      method: "POST",
+    });
+  },
+
+  driveBackupRun(): Promise<DriveBackupStatus> {
+    return request<DriveBackupStatus>("/backup/drive/run", {
+      method: "POST",
+    });
+  },
+
+  driveBackupList(signal?: AbortSignal): Promise<DriveBackupList> {
+    return request<DriveBackupList>("/backup/drive/backups", { signal });
+  },
+
+  driveBackupUpdateSettings(
+    patch: DriveSettingsPatch,
+  ): Promise<DriveBackupStatus> {
+    return request<DriveBackupStatus>("/backup/drive/settings", {
+      method: "PATCH",
+      body: patch,
+    });
   },
 
   /* ----------------------------------------------------------------------- */

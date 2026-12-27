@@ -128,6 +128,23 @@ describe("buildViewerQueue", () => {
     expect(queue.map((item) => item.messageId)).toEqual(["photo"]);
   });
 
+  it("excludes shared Instagram post previews owned by the post viewer", () => {
+    const shared = withMedia(
+      "ig",
+      "image",
+      "2026-01-01T00:00:05.000Z",
+      {
+        raw_metadata: {
+          instagram_post_url: "https://www.instagram.com/reel/DhDxPLFNzUY/",
+          instagram_shortcode: "DhDxPLFNzUY",
+        },
+      },
+    );
+    const photo = withMedia("photo", "image", "2026-01-01T00:00:01.000Z");
+    const queue = buildViewerQueue([shared, photo], () => "someone");
+    expect(queue.map((item) => item.messageId)).toEqual(["photo"]);
+  });
+
   it("excludes unopened view-once media but keeps viewed or revealed ones", () => {
     const unopened = withMedia(
       "once",

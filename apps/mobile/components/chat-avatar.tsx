@@ -1,24 +1,71 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
-import { Image } from "expo-image";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Pressable } from "react-native";
 
-import { api } from "@/lib/api";
+import { api, getApiToken, getSessionGeneration } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { avatarRadius } from "@/lib/appearance-choices";
 import { useAvatarShape } from "@/lib/appearance-extras";
-import { canFetchSenderAvatar } from "@/lib/avatars";
+import {
+  avatarFailureRetryAfter,
+  canFetchSenderAvatar,
+  chatAvatarCacheKey,
+  chatAvatarVersion,
+  forgetAvatarFailure,
+  isAvatarMissing,
+  markAvatarFailure,
+  senderAvatarCacheKey,
+  subscribeAvatarFailures,
+} from "@/lib/avatars";
+import {
+  avatarLoadUri,
+  beginAvatarLoad,
+  peekAvatarLoad,
+  recordAvatarFailure,
+  recordAvatarSuccess,
+  resetAvatarLoad,
+  resetAvatarLoadCycle,
+  type AvatarLoadPlan,
+} from "@/lib/avatar-load";
 import { chatAvatarKind } from "@/lib/clip-pal-avatar";
-import { colorForKey, initials } from "@/lib/format";
 import { queryKeys, useCachedData } from "@/lib/query";
-import { colors, fonts } from "@/lib/theme";
 import type { BetaChat, ChatRow } from "@/lib/types";
-import { AppText } from "./ui/app-text";
 import { useAvatarViewer, type AvatarRect, type ViewHandle } from "./avatar-viewer";
 import { ClipPalAvatar } from "./clip-pal-avatar";
+import { InitialsAvatar } from "./initials-avatar";
 
-// A source without profile-photo support would otherwise retry on every mount.
-const knownMissing = new Set<string>();
+type AvatarView = {
+  phase: "load" | "wait" | "exhausted";
+  attempt: number;
+  waitMs: number;
+};
+
+function viewFromResult(cacheKey: string, plan: AvatarLoadPlan): AvatarView {
+  if (plan.action === "wait") {
+    return { phase: "wait", attempt: plan.attempt, waitMs: plan.waitMs };
+  }
+  if (plan.action === "exhausted") {
+    return {
+      phase: "exhausted",
+      attempt: plan.attempt,
+      waitMs: avatarFailureRetryAfter(cacheKey),
+    };
+  }
+  return { phase: "load", attempt: plan.attempt, waitMs: 0 };
+}
+
+function initialAvatarView(cacheKey: string, allowed: boolean): AvatarView {
+  if (!allowed) return { phase: "exhausted", attempt: 0, waitMs: 0 };
+  const plan = peekAvatarLoad(cacheKey);
+  if (isAvatarMissing(cacheKey)) {
+    return {
+      phase: "exhausted",
+      attempt: plan.attempt,
+      waitMs: avatarFailureRetryAfter(cacheKey),
+    };
+  }
+  return viewFromResult(cacheKey, plan);
+}
 
 /**
  * A photo with coloured initials as the fallback. The server fetches the
@@ -43,21 +90,143 @@ function Avatar({
   enlarge?: boolean;
 }) {
   const { t } = useI18n();
+  // Avatars are tiny essential UI (`?s=64/128`): always render them, even on
+  // cellular or with auto-download off, so expo-image can show cached copies
+  // and fetch the small variant when needed.
+  const allowed = enabled;
   const viewer = useAvatarViewer();
   /** Circle / rounded / square, live from Appearance; circle by default. */
   const shape = useAvatarShape();
   const circleRef = useRef<ViewHandle>(null);
-  const [failed, setFailed] = useState(
-    () => !enabled || knownMissing.has(cacheKey),
+  const [view, setView] = useState<AvatarView>(() =>
+    initialAvatarView(cacheKey, allowed),
   );
+  const failed = !allowed || view.phase !== "load";
+  const failedRef = useRef(failed);
+  failedRef.current = failed;
 
   // The header renders before the chat query resolves, so `enabled` can flip
-  // from false to true; a failed request for the old key must not stick.
+  // from false to true; a failed request for the old key must not stick. A
+  // versioned URI (group membership/name/photo changed) is also a new
+  // resource, so retry it immediately instead of inheriting the old failure.
+  // `allowed` only reflects whether the chat/sender source supports photos
+  // (or an explicit caller opt-out), never the media data-saver policy.
+  const avatarIdentity = useRef({ cacheKey, uri, allowed });
   useEffect(() => {
-    setFailed(!enabled || knownMissing.has(cacheKey));
-  }, [cacheKey, enabled]);
+    const previous = avatarIdentity.current;
+    avatarIdentity.current = { cacheKey, uri, allowed };
+    const keyChanged = previous.cacheKey !== cacheKey;
+    const uriChanged = previous.uri !== uri;
+    const allowedChanged = previous.allowed !== allowed;
+    if (!keyChanged && !uriChanged && !allowedChanged) return;
+    if (!allowed) {
+      setView({ phase: "exhausted", attempt: 0, waitMs: 0 });
+      return;
+    }
+    const freshlyEnabled = allowedChanged && !previous.allowed;
+    if ((uriChanged && !keyChanged) || freshlyEnabled) {
+      resetAvatarLoad(cacheKey);
+    }
+    if (freshlyEnabled) {
+      forgetAvatarFailure(cacheKey);
+    }
+    const plan = peekAvatarLoad(cacheKey);
+    const freshResource = uriChanged || freshlyEnabled;
+    if (!freshResource && plan.action === "load" && isAvatarMissing(cacheKey)) {
+      // Known missing key: wait on the durable failure TTL instead of
+      // restarting a quick burst just because the component remounted.
+      setView({
+        phase: "exhausted",
+        attempt: plan.attempt,
+        waitMs: avatarFailureRetryAfter(cacheKey),
+      });
+      return;
+    }
+    setView(viewFromResult(cacheKey, plan));
+  }, [allowed, cacheKey, uri]);
 
-  const backgroundColor = failed ? colorForKey(colorKey) : colors.raised;
+  // Foreground / realtime ready / account updates forget stale failures; only
+  // avatars that were actually showing initials retry then, so healthy photos
+  // do not all refetch. `clearAvatarFailures` already reset waiting module
+  // state, so start the next cache-busted attempt immediately.
+  useEffect(
+    () =>
+      subscribeAvatarFailures(() => {
+        if (!failedRef.current || !allowed) return;
+        failedRef.current = true;
+        const result = beginAvatarLoad(cacheKey, Date.now());
+        setView(viewFromResult(cacheKey, result));
+      }),
+    [allowed, cacheKey],
+  );
+
+  // Drive the module-level tracker. Attempts and backoff survive remounts and
+  // list scrolls (only one cache-busted URL per attempt, shared across mounted
+  // copies), the avatar keeps showing initials while waiting, and exhausted
+  // quick retries rest on the durable failure TTL before starting a fresh
+  // bounded cycle.
+  useEffect(() => {
+    if (!allowed) return;
+    const now = Date.now();
+
+    if (view.phase === "load") {
+      // Idempotent once this attempt is in flight; joins a request another
+      // mounted avatar started for the same URL.
+      const result = beginAvatarLoad(cacheKey, now);
+      if (result.action !== "load" || result.attempt !== view.attempt) {
+        setView(viewFromResult(cacheKey, result));
+      }
+      return;
+    }
+
+    if (view.phase === "wait") {
+      if (view.waitMs <= 0) {
+        const result = beginAvatarLoad(cacheKey, now);
+        setView(viewFromResult(cacheKey, result));
+        return;
+      }
+      const timer = setTimeout(() => {
+        const result = beginAvatarLoad(cacheKey, Date.now());
+        setView(viewFromResult(cacheKey, result));
+      }, view.waitMs);
+      return () => clearTimeout(timer);
+    }
+
+    const remaining = avatarFailureRetryAfter(cacheKey);
+    if (remaining <= 0) {
+      // The remembered failure expired/was cleared: start a fresh bounded
+      // cycle with the next cache-busting attempt counter.
+      resetAvatarLoadCycle(cacheKey);
+      const result = beginAvatarLoad(cacheKey, now);
+      setView(viewFromResult(cacheKey, result));
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (avatarFailureRetryAfter(cacheKey) > 0) {
+        // A duplicate error refreshed the failure window; keep waiting.
+        setView({
+          phase: "exhausted",
+          attempt: peekAvatarLoad(cacheKey).attempt,
+          waitMs: avatarFailureRetryAfter(cacheKey),
+        });
+        return;
+      }
+      resetAvatarLoadCycle(cacheKey);
+      const result = beginAvatarLoad(cacheKey, Date.now());
+      setView(viewFromResult(cacheKey, result));
+    }, remaining);
+    return () => clearTimeout(timer);
+  }, [allowed, cacheKey, view.phase, view.attempt, view.waitMs]);
+
+  const sourceUri = avatarLoadUri(uri, view.attempt);
+  // `mediaHeaders()` reads the module token, so a rotated credential must
+  // invalidate the memo even when the avatar URL itself is unchanged.
+  const authToken = getApiToken();
+  const authGeneration = getSessionGeneration();
+  const headers = useMemo(
+    () => api.mediaHeaders(),
+    [sourceUri, authToken, authGeneration],
+  );
   const canEnlarge = enlarge && !failed && viewer !== null;
 
   /**
@@ -70,7 +239,7 @@ function Avatar({
     const node = circleRef.current;
     const show = (rect?: AvatarRect) =>
       viewer.show({
-        uri,
+        uri: sourceUri,
         title,
         rect,
         radius: avatarRadius(shape, size),
@@ -85,46 +254,37 @@ function Avatar({
       if (width > 0 && height > 0) show({ x, y, width, height });
       else show();
     });
-  }, [shape, size, title, uri, viewer]);
+  }, [shape, size, sourceUri, title, viewer]);
+
+  const handleAvatarLoad = useCallback(() => {
+    recordAvatarSuccess(cacheKey, view.attempt);
+    forgetAvatarFailure(cacheKey);
+    failedRef.current = false;
+  }, [cacheKey, view.attempt]);
+
+  const handleAvatarError = useCallback(() => {
+    const now = Date.now();
+    const outcome = recordAvatarFailure(cacheKey, view.attempt, now);
+    if (outcome.final && !outcome.ignored) {
+      markAvatarFailure(cacheKey, now);
+    }
+    failedRef.current = true;
+    const plan = peekAvatarLoad(cacheKey, now);
+    setView(viewFromResult(cacheKey, plan));
+  }, [cacheKey, view.attempt]);
 
   const photo = (
-    <View
+    <InitialsAvatar
       ref={circleRef}
-      style={[
-        styles.wrap,
-        {
-          width: size,
-          height: size,
-          borderRadius: avatarRadius(shape, size),
-          backgroundColor,
-        },
-      ]}
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
-    >
-      {failed ? (
-        <AppText
-          style={[
-            styles.initials,
-            { fontSize: size * 0.36, lineHeight: size * 0.44 },
-          ]}
-        >
-          {initials(title)}
-        </AppText>
-      ) : (
-        <Image
-          source={{ uri, headers: api.mediaHeaders() }}
-          style={{ width: size, height: size }}
-          contentFit="cover"
-          transition={120}
-          onError={() => {
-            knownMissing.add(cacheKey);
-            setFailed(true);
-          }}
-          accessibilityIgnoresInvertColors
-        />
-      )}
-    </View>
+      title={title}
+      colorKey={colorKey}
+      size={size}
+      radius={avatarRadius(shape, size)}
+      uri={failed ? null : sourceUri}
+      headers={headers}
+      onError={handleAvatarError}
+      onLoad={handleAvatarLoad}
+    />
   );
 
   // Initials are drawn from a colour, not a photo, so there is nothing to
@@ -165,15 +325,22 @@ export const ChatAvatar = memo(function ChatAvatar({
   const cachedChat = useCachedData<BetaChat>(queryKeys.chat(chatId));
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
   const chat = cachedChat ?? rows?.find((row) => row.chat.id === chatId)?.chat;
+  const participants = useCachedData<{ id: string; name?: string | null }[]>([
+    "chat-participants",
+    chatId,
+  ]);
   if (chatAvatarKind(chat) === "paperclip") {
     return <ClipPalAvatar size={size} />;
   }
 
+  const version = chatAvatarVersion(chat, participants);
+  const cacheKey = chatAvatarCacheKey(chatId, version, size);
   return (
     <Avatar
-      cacheKey={`chat:${chatId}`}
+      key={cacheKey}
+      cacheKey={cacheKey}
       colorKey={chatId}
-      uri={api.chatAvatarUri(chatId)}
+      uri={api.chatAvatarUri(chatId, version, size)}
       title={title}
       size={size}
       enabled={enabled}
@@ -209,11 +376,13 @@ export const SenderAvatar = memo(function SenderAvatar({
   onPress?: () => void;
 }) {
   const { t } = useI18n();
+  const cacheKey = senderAvatarCacheKey(chatId, senderId, size);
   const photo = (
     <Avatar
-      cacheKey={`sender:${chatId}:${senderId}`}
+      key={cacheKey}
+      cacheKey={cacheKey}
       colorKey={senderId || title}
-      uri={api.senderAvatarUri(chatId, senderId)}
+      uri={api.senderAvatarUri(chatId, senderId, size)}
       title={title}
       size={size}
       enabled={canFetchSenderAvatar(senderId, enabled)}
@@ -232,16 +401,4 @@ export const SenderAvatar = memo(function SenderAvatar({
       {photo}
     </Pressable>
   );
-});
-
-const styles = StyleSheet.create({
-  wrap: {
-    alignItems: "center",
-    justifyContent: "center",
-    overflow: "hidden",
-  },
-  initials: {
-    fontFamily: fonts.uiMedium,
-    color: colors.ground,
-  },
 });

@@ -15,6 +15,19 @@ Sources of truth for *ppipac*: the code, cited per row as `file:line`.
 
 Research only, `beta`, 2026-12-14. No app code changed in this pass.
 
+> **Update (2026-12-23, `beta` @ `a2a4670`).** This is the 2026-12-14 visual
+> reference matrix and its measurements below are unchanged; it does **not**
+> track functional/client parity. Since this pass: YORD became the default
+> look on mobile, web and desktop (`a658591`, `bb2d34e`, `a892e46`) and web
+> gained full appearance settings parity (`bb2d34e`, `02db981`), so the
+> "ppipac is the control/defaults" baseline in §0 refers to the old pre-YORD
+> look; new surfaces not in the 62 rows (SMS source, unified New chat,
+> notification-level sheet, custom emoji editor, camera, experimental feed)
+> are documented in [CLIENT-PARITY.md](CLIENT-PARITY.md). None of the B1–B15
+> visual batches is recorded as closed in these docs; re-verify against the
+> tree before starting one, and use TODO.md / DONE.md for current functional
+> release status.
+
 ## 0. The punchline, measured from the code
 
 | mode | colour tokens that differ from ppipac | structural keys it sets | what that means |

@@ -41,11 +41,14 @@ export type IconName =
   | "settings"
   | "server"
   | "user"
+  | "users"
   | "logout"
   | "alert"
   | "copy"
   | "arrowUp"
   | "chat"
+  | "comment"
+  | "sliders"
   | "status"
   | "poll"
   | "thread"
@@ -53,20 +56,29 @@ export type IconName =
   | "bell"
   | "bellOff"
   | "pin"
+  | "pinOff"
   | "star"
+  | "heart"
   | "fingerprint"
-  | "link";
+  | "link"
+  | "flip"
+  | "flash"
+  | "flashOff"
+  | "grid";
 
 export function Icon({
   name,
   size = 20,
   color = colors.ink,
   strokeWidth = 1.6,
+  filled = false,
 }: {
   name: IconName;
   size?: number;
   color?: string;
   strokeWidth?: number;
+  /** Fill the glyph where a filled state exists (currently the heart). */
+  filled?: boolean;
 }) {
   const stroke = {
     stroke: color,
@@ -289,6 +301,14 @@ export function Icon({
           <Path d="M4 21a8 8 0 0 1 16 0" {...stroke} />
         </>
       ) : null}
+      {name === "users" ? (
+        <>
+          <Circle cx={9} cy={7.5} r={3.5} {...stroke} />
+          <Path d="M2.5 20a6.5 6.5 0 0 1 13 0" {...stroke} />
+          <Path d="M16 3.6a3.5 3.5 0 0 1 0 6.8" {...stroke} />
+          <Path d="M17.5 14.2a5.5 5.5 0 0 1 4 5.8" {...stroke} />
+        </>
+      ) : null}
       {name === "logout" ? (
         <>
           <Path d="M10 4H5v16h5" {...stroke} />
@@ -312,6 +332,25 @@ export function Icon({
       {name === "chat" ? (
         <Path d="M4 5h16v11H9l-5 4V5Z" {...stroke} />
       ) : null}
+      {name === "comment" ? (
+        <Path
+          d="M12 3.5c4.7 0 8.5 3.4 8.5 7.6s-3.8 7.6-8.5 7.6c-1 0-2-.15-2.9-.43L5 20.5v-3.7A7.3 7.3 0 0 1 3.5 11.1C3.5 6.9 7.3 3.5 12 3.5Z"
+          {...stroke}
+        />
+      ) : null}
+      {name === "sliders" ? (
+        <>
+          <Line x1={3} y1={6} x2={11} y2={6} {...stroke} />
+          <Circle cx={14} cy={6} r={2} {...stroke} />
+          <Line x1={17} y1={6} x2={21} y2={6} {...stroke} />
+          <Line x1={3} y1={12} x2={5} y2={12} {...stroke} />
+          <Circle cx={8} cy={12} r={2} {...stroke} />
+          <Line x1={11} y1={12} x2={21} y2={12} {...stroke} />
+          <Line x1={3} y1={18} x2={14} y2={18} {...stroke} />
+          <Circle cx={17} cy={18} r={2} {...stroke} />
+          <Line x1={20} y1={18} x2={21} y2={18} {...stroke} />
+        </>
+      ) : null}
       {name === "status" ? (
         <>
           <Path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M18 18h2" {...stroke} />
@@ -334,6 +373,13 @@ export function Icon({
       ) : null}
       {name === "star" ? (
         <Path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3Z" {...stroke} />
+      ) : null}
+      {name === "heart" ? (
+        <Path
+          d="M12 20.5S4.5 16 4.5 9.8A3.8 3.8 0 0 1 12 7.4a3.8 3.8 0 0 1 7.5 2.4C19.5 16 12 20.5 12 20.5Z"
+          {...stroke}
+          fill={filled ? color : "none"}
+        />
       ) : null}
       {name === "clock" ? (
         <>
@@ -360,6 +406,13 @@ export function Icon({
           <Path d="M12 13v7" {...stroke} />
         </>
       ) : null}
+      {name === "pinOff" ? (
+        <>
+          <Path d="M9 4h6l-1 6 4 3H6l4-3-1-6Z" {...stroke} />
+          <Path d="M12 13v7" {...stroke} />
+          <Line x1="4" y1="4" x2="20" y2="20" {...stroke} />
+        </>
+      ) : null}
       {name === "fingerprint" ? (
         <>
           <Path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4" {...stroke} />
@@ -377,6 +430,29 @@ export function Icon({
         <>
           <Path d="M10.5 13.5a4 4 0 0 0 5.7 0l2.3-2.3a4 4 0 0 0-5.7-5.7l-1.2 1.2" {...stroke} />
           <Path d="M13.5 10.5a4 4 0 0 0-5.7 0l-2.3 2.3a4 4 0 0 0 5.7 5.7l1.2-1.2" {...stroke} />
+        </>
+      ) : null}
+      {name === "flip" ? (
+        <>
+          <Path d="M4 9a8 8 0 0 1 14-3" {...stroke} />
+          <Path d="M18 2v4h-4" {...stroke} />
+          <Path d="M20 15a8 8 0 0 1-14 3" {...stroke} />
+          <Path d="M6 22v-4h4" {...stroke} />
+        </>
+      ) : null}
+      {name === "flash" ? (
+        <Path d="M13 2 5 13h6l-1 9 8-11h-6l1-9Z" {...stroke} />
+      ) : null}
+      {name === "flashOff" ? (
+        <>
+          <Path d="M13 2 5 13h6l-1 9 8-11h-6l1-9Z" {...stroke} />
+          <Line x1="3" y1="3" x2="21" y2="21" {...stroke} />
+        </>
+      ) : null}
+      {name === "grid" ? (
+        <>
+          <Rect x={4} y={4} width={16} height={16} rx={1.5} {...stroke} />
+          <Path d="M9.33 4v16M14.67 4v16M4 9.33h16M4 14.67h16" {...stroke} />
         </>
       ) : null}
     </Svg>

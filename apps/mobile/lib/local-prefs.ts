@@ -286,18 +286,53 @@ export async function saveDraft(chatId: string, text: string): Promise<void> {
   else delete next[chatId];
   drafts = next;
   notify(draftListeners);
-  scheduleDraftSave();
+  if (kept === null) {
+    // An emptied draft (sent or deleted) is written through now: a reload or
+    // remount inside the debounce window must not resurrect the old text, and
+    // any pending keystroke save is superseded rather than fired later.
+    dismissDraftSave();
+    await persistDrafts();
+  } else {
+    scheduleDraftSave();
+  }
 }
 
 let draftSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
+function dismissDraftSave(): void {
+  if (draftSaveTimer) {
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = null;
+  }
+}
+
+function persistDrafts(): Promise<void> {
+  if (drafts === null) return Promise.resolve();
+  const snapshot = drafts;
+  return kvStore
+    .setItem(DRAFTS_KEY, JSON.stringify(snapshot))
+    .catch(() => {});
+}
+
 function scheduleDraftSave(): void {
-  if (draftSaveTimer) clearTimeout(draftSaveTimer);
+  dismissDraftSave();
   draftSaveTimer = setTimeout(() => {
     draftSaveTimer = null;
-    const snapshot = drafts ?? {};
-    void kvStore.setItem(DRAFTS_KEY, JSON.stringify(snapshot)).catch(() => {});
+    void persistDrafts();
   }, 450);
+}
+
+/** Write any debounced draft right away (app backgrounding, tests). */
+export async function flushDraftSave(): Promise<void> {
+  if (drafts === null && draftsLoading) {
+    try {
+      await draftsLoading;
+    } catch {
+      // Fall through: loadDrafts already recorded an empty fallback.
+    }
+  }
+  dismissDraftSave();
+  await persistDrafts();
 }
 
 export async function clearDraft(chatId: string): Promise<void> {
@@ -351,7 +386,7 @@ async function loadDevicePrefs(): Promise<void> {
       const raw = await kvStore.getItem(DEVICE_PREFS_KEY);
       devicePrefs = mergeDevicePrefs(raw ? (JSON.parse(raw) as unknown) : null);
     } catch {
-      devicePrefs = { ...DEFAULT_DEVICE_PREFS };
+      devicePrefs = mergeDevicePrefs(null);
     }
     notify(deviceListeners);
   })();
@@ -371,12 +406,26 @@ export function getDevicePrefs(): DevicePrefs {
   return devicePrefs ?? DEFAULT_DEVICE_PREFS;
 }
 
+/** True once the stored map has been read (or fallen back to defaults). */
+export function isDevicePrefsLoaded(): boolean {
+  return devicePrefs !== null;
+}
+
 function subscribeDevicePrefs(listener: () => void) {
   void loadDevicePrefs();
   deviceListeners.add(listener);
   return () => {
     deviceListeners.delete(listener);
   };
+}
+
+/** Whether the stored map is available yet; avoids painting default choices first. */
+export function useDevicePrefsLoaded(): boolean {
+  return useSyncExternalStore(
+    subscribeDevicePrefs,
+    isDevicePrefsLoaded,
+    isDevicePrefsLoaded,
+  );
 }
 
 export async function setDevicePref<K extends keyof DevicePrefs>(

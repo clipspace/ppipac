@@ -1,5 +1,10 @@
 import type { Metadata, Viewport } from "next";
-import { Bricolage_Grotesque, Instrument_Sans } from "next/font/google";
+import {
+  Bricolage_Grotesque,
+  Instrument_Sans,
+  Jost,
+  Unbounded,
+} from "next/font/google";
 
 import { AppearanceProvider } from "@/components/appearance-provider";
 import { Providers } from "@/components/providers";
@@ -21,6 +26,22 @@ const instrument = Instrument_Sans({
   variable: "--font-body",
   subsets: ["latin"],
   style: ["normal", "italic"],
+  display: "swap",
+});
+
+/* YORD's type pair: Jost for body/interface, Unbounded for display. The
+   variables are only used by html[data-appearance="yord"] in globals.css. */
+const jost = Jost({
+  variable: "--font-jost",
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  display: "swap",
+});
+
+const unbounded = Unbounded({
+  variable: "--font-unbounded",
+  subsets: ["latin"],
+  weight: ["700"],
   display: "swap",
 });
 
@@ -89,7 +110,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#131f1a",
+  themeColor: "#0b0b0b",
 };
 
 export default function RootLayout({
@@ -98,9 +119,10 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      data-appearance="ppipac"
+      data-appearance="yord"
       data-appearance-scheme="dark"
-      className={`${instrument.variable} ${bricolage.variable}`}
+      suppressHydrationWarning
+      className={`${instrument.variable} ${bricolage.variable} ${jost.variable} ${unbounded.variable}`}
     >
       <body className="min-h-dvh bg-paper font-sans text-ink antialiased">
         {/* Runs before the rest of the body is painted, so the stored

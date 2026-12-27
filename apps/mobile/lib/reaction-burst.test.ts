@@ -18,18 +18,22 @@ describe("reaction burst timeline", () => {
   it("starts almost invisible, tiny and un-lifted", () => {
     const frame = sampleBurst(0);
     expect(frame.phase).toBe("pop");
+    expect(frame.scale).toBeCloseTo(0.35, 5);
     expect(frame.scale).toBeCloseTo(TIMELINE.scale.from, 5);
     expect(frame.opacity).toBeCloseTo(0, 5);
     expect(frame.lift).toBeCloseTo(0, 5);
+    expect(frame.drift).toBeCloseTo(0, 5);
   });
 
   it("overshoots past 1.0 at the peak and is fully opaque", () => {
     const frame = sampleBurst(BURST_PEAK_MS);
     expect(frame.phase).toBe("settle");
+    expect(frame.scale).toBeCloseTo(1.18, 5);
     expect(frame.scale).toBeCloseTo(TIMELINE.scale.peak, 5);
     expect(frame.scale).toBeGreaterThan(1);
     expect(frame.opacity).toBeCloseTo(1, 5);
     expect(frame.lift).toBeCloseTo(TIMELINE.lift.peak, 5);
+    expect(frame.drift).toBeCloseTo(TIMELINE.drift.peak, 5);
   });
 
   it("settles at scale 1 with the final resting lift", () => {
@@ -102,9 +106,30 @@ describe("reaction burst timeline", () => {
     expect(BURST_HOLD_END_MS).toBe(
       TIMELINE.pop + TIMELINE.settle + TIMELINE.hold,
     );
-    // The brief asks for roughly 700–900 ms.
-    expect(BURST_MS).toBeGreaterThanOrEqual(700);
-    expect(BURST_MS).toBeLessThanOrEqual(900);
+    // The brief asks for a snappy 500–550 ms beat.
+    expect(BURST_MS).toBeGreaterThanOrEqual(500);
+    expect(BURST_MS).toBeLessThanOrEqual(550);
+    expect(TIMELINE.pop).toBeGreaterThanOrEqual(160);
+    expect(TIMELINE.pop).toBeLessThanOrEqual(180);
+    expect(TIMELINE.hold).toBeGreaterThanOrEqual(60);
+    expect(TIMELINE.hold).toBeLessThanOrEqual(100);
+    expect(TIMELINE.fade).toBeGreaterThanOrEqual(160);
+    expect(TIMELINE.fade).toBeLessThanOrEqual(180);
+    expect(TIMELINE.scale.from).toBeCloseTo(0.35, 5);
+    expect(TIMELINE.scale.peak).toBeCloseTo(1.18, 5);
+    // Lift stays shallow: never deeper than 10 dp from the anchor.
+    expect(Math.abs(TIMELINE.lift.gone)).toBeLessThanOrEqual(10);
+    expect(Math.abs(TIMELINE.lift.peak)).toBeGreaterThanOrEqual(8);
+  });
+
+  it("drifts slightly sideways over the burst", () => {
+    let previous = sampleBurst(0).drift;
+    for (let t = 0; t <= BURST_MS; t += 10) {
+      const { drift } = sampleBurst(t);
+      expect(drift).toBeGreaterThanOrEqual(previous - 1e-9);
+      previous = drift;
+    }
+    expect(sampleBurst(BURST_MS).drift).toBeCloseTo(TIMELINE.drift.gone, 5);
   });
 
   it("clamps out-of-order and non-finite samples", () => {
@@ -129,11 +154,19 @@ describe("reduced motion", () => {
 });
 
 describe("burst placement", () => {
-  it("anchors to the top-right corner of a measured bubble", () => {
+  it("anchors to the bubble bottom corner on the chip side", () => {
     expect(anchorFromRect({ x: 100, y: 240, width: 180, height: 48 })).toEqual({
       x: 280,
-      y: 240,
+      y: 288,
     });
+    expect(
+      anchorFromRect({ x: 100, y: 240, width: 180, height: 48 }, "in"),
+    ).toEqual({ x: 100, y: 288 });
+  });
+
+  it("uses a 24–28 dp glyph by default", () => {
+    expect(BURST_SIZE).toBeGreaterThanOrEqual(24);
+    expect(BURST_SIZE).toBeLessThanOrEqual(28);
   });
 
   it("straddles the anchor when there is room", () => {

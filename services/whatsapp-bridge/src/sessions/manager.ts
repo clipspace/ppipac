@@ -6,10 +6,14 @@ import {
 } from "../events.js";
 import { NotFoundError, safeErrorMessage } from "../errors.js";
 import { HttpServerClient, type ServerClient } from "../server-client.js";
+import { SendIdempotency } from "../send-idempotency.js";
 import type {
   BridgeEventPayload,
   ConnectionEventData,
   DeleteRequest,
+  DirectChatRequest,
+  DirectChatResult,
+  DirectoryContact,
   EditRequest,
   GroupDescriptionRequest,
   GroupEventData,
@@ -18,6 +22,8 @@ import type {
   GroupSettingsRequest,
   GroupSubjectRequest,
   MuteRequest,
+  MuteResult,
+  PinRequest,
   PollCloseRequest,
   PairingCodeEventData,
   QrEventData,
@@ -59,6 +65,7 @@ interface SessionEntry {
   internalBaseUrl: string;
   readonly session: WhatsAppSession;
   readonly dispatcher: EventDispatcher;
+  readonly sendIdempotency: SendIdempotency;
   running: boolean;
   stopping: boolean;
   reconnectAttempt: number;
@@ -179,6 +186,7 @@ export class SessionManager {
       internalBaseUrl: request.internal_base_url,
       session,
       dispatcher,
+      sendIdempotency: new SendIdempotency(),
       running: true,
       stopping: false,
       reconnectAttempt: 0,
@@ -239,7 +247,12 @@ export class SessionManager {
   }
 
   async send(userId: string, request: SendRequest): Promise<SendResult> {
-    return this.requireActive(userId).session.send(request);
+    const entry = this.requireActive(userId);
+    return entry.sendIdempotency.run(
+      request.remote_id,
+      request.client_id ?? null,
+      () => entry.session.send(request),
+    );
   }
 
   async edit(userId: string, request: EditRequest): Promise<void> {
@@ -258,8 +271,77 @@ export class SessionManager {
     await this.requireActive(userId).session.typing(request);
   }
 
-  async mute(userId: string, request: MuteRequest): Promise<void> {
-    await this.requireActive(userId).session.mute(request);
+  async mute(userId: string, request: MuteRequest): Promise<MuteResult> {
+    return this.requireActive(userId).session.mute(request);
+  }
+
+  async searchDirectory(
+    userId: string,
+    query: string,
+    limit: number,
+  ): Promise<DirectoryContact[]> {
+    return this.requireActive(userId).session.searchDirectory(query, limit);
+  }
+
+  async resolveDirectChat(
+    userId: string,
+    request: DirectChatRequest,
+  ): Promise<DirectChatResult> {
+    return this.requireActive(userId).session.resolveDirectChat(request);
+  }
+
+  async searchDirectoryAccount(
+    accountId: string,
+    query: string,
+    limit: number,
+  ): Promise<DirectoryContact[]> {
+    return this.resolveAccountEntry(accountId).session.searchDirectory(
+      query,
+      limit,
+    );
+  }
+
+  async resolveDirectChatAccount(
+    accountId: string,
+    request: DirectChatRequest,
+  ): Promise<DirectChatResult> {
+    return this.resolveAccountEntry(accountId).session.resolveDirectChat(
+      request,
+    );
+  }
+
+  /**
+   * Account-scoped alias for the shared `/accounts/:accountId/chats/mute`
+   * route. WhatsApp sessions are started through `/sessions/:userId/start`
+   * (keyed by server user id), while account-owned chats are addressed by the
+   * bridge account id. Resolve an exact session key first; otherwise a
+   * single-account deployment with exactly one active session is unambiguous
+   * and serves that session. Zero or several active sessions fail closed with
+   * a 404 instead of guessing another identity's session.
+   */
+  async muteAccount(accountId: string, request: MuteRequest): Promise<MuteResult> {
+    return this.resolveAccountEntry(accountId).session.mute(request);
+  }
+
+  private resolveAccountEntry(accountId: string): SessionEntry {
+    const direct = this.sessions.get(accountId);
+    if (direct !== undefined) {
+      if (!direct.running) {
+        throw new NotFoundError("WhatsApp account session is not active");
+      }
+      return direct;
+    }
+    const active = [...this.sessions.values()].filter((entry) => entry.running);
+    const only = active[0];
+    if (active.length === 1 && only !== undefined) {
+      return only;
+    }
+    if (active.length === 0) {
+      throw new NotFoundError("WhatsApp account session is not active");
+    }
+    throw new NotFoundError(
+      "WhatsApp account session is ambiguous: multiple sessions are active",
+    );
   }
 
   async groupMetadata(
@@ -306,6 +388,14 @@ export class SessionManager {
 
   async react(userId: string, request: ReactRequest): Promise<void> {
     await this.requireActive(userId).session.react(request);
+  }
+
+  async pin(userId: string, request: PinRequest): Promise<void> {
+    await this.requireActive(userId).session.pin(request);
+  }
+
+  async pinAccount(accountId: string, request: PinRequest): Promise<void> {
+    await this.resolveAccountEntry(accountId).session.pin(request);
   }
 
   async vote(userId: string, request: VoteRequest): Promise<void> {
@@ -386,10 +476,13 @@ export class SessionManager {
     );
   }
 
-  private requireActive(userId: string): SessionEntry {
+  private requireActive(
+    userId: string,
+    message = "WhatsApp session is not active",
+  ): SessionEntry {
     const entry = this.sessions.get(userId);
     if (entry === undefined || !entry.running) {
-      throw new NotFoundError("WhatsApp session is not active");
+      throw new NotFoundError(message);
     }
     return entry;
   }

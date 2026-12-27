@@ -1,3 +1,7 @@
+import {
+  clearAvatarLoadStates,
+  invalidateAvatarLoadRetries,
+} from "./avatar-load";
 import type { ChatSource } from "./types";
 
 /**
@@ -24,3 +28,286 @@ export function canFetchSenderAvatar(
   const id = senderId.trim();
   return id.includes("@") || /^\d+$/.test(id);
 }
+
+/** How long a failed avatar request is remembered before trying again. */
+export const AVATAR_FAILURE_TTL_MS = 60_000;
+
+/** Server-side resized avatar variants accepted by the `?s=` parameter. */
+export type AvatarVariantSize = 64 | 128 | 256;
+
+/**
+ * Pick the nearest server avatar variant for an avatar laid out at `size`
+ * dp. Small sender avatars use 64px, directory/inbox 44-64dp avatars use
+ * 128px, and larger headers use the 256px variant.
+ */
+export function avatarVariantSize(size: number): AvatarVariantSize {
+  if (!Number.isFinite(size) || size <= 28) return 64;
+  if (size <= 64) return 128;
+  return 256;
+}
+
+/**
+ * Query string for a chat/sender avatar URL. `v` busts the client cache for a
+ * versioned group composite; `s` asks the server for a smaller resized copy.
+ * The server ignores `v` and older servers ignore an unknown `s`.
+ */
+export function avatarQueryString(options: {
+  version?: string | null;
+  size?: number | null;
+}): string {
+  const parts: string[] = [];
+  if (options.version) {
+    parts.push(`v=${encodeURIComponent(options.version)}`);
+  }
+  if (typeof options.size === "number" && Number.isFinite(options.size)) {
+    parts.push(`s=${avatarVariantSize(options.size)}`);
+  }
+  return parts.length > 0 ? `?${parts.join("&")}` : "";
+}
+
+/** Repeated failures back off exponentially up to this ceiling. */
+export const AVATAR_FAILURE_MAX_TTL_MS = 30 * 60_000;
+/** Upper bound on remembered failures; oldest entries are evicted first. */
+export const AVATAR_FAILURE_LIMIT = 500;
+
+/**
+ * Bounded TTL memory of failed avatar fetches.
+ *
+ * A transient 404 (bridge not connected yet, server still showing its
+ * `.none` marker, ...) must not pin an avatar to initials forever, but it
+ * must also not retry on every remount. Each key is remembered for `ttlMs`,
+ * doubled on every repeated failure up to `maxTtlMs`, so a photo that stays
+ * absent is retried every 60 s, then 2 min, 4 min, ... instead of hammering
+ * the bridge forever. The map is capped so a large group cannot grow it
+ * without bound.
+ */
+export class AvatarFailureCache {
+  private readonly entries = new Map<
+    string,
+    { at: number; failures: number }
+  >();
+  /**
+   * Failure streaks survive TTL expiry (when the active entry is pruned) so a
+   * retry that fails again escalates 60s -> 2min -> 4min ... instead of
+   * resetting to 60s every cycle. Cleared by success/forget/account reset.
+   */
+  private readonly streaks = new Map<string, number>();
+
+  constructor(
+    private readonly ttlMs: number = AVATAR_FAILURE_TTL_MS,
+    private readonly limit: number = AVATAR_FAILURE_LIMIT,
+    private readonly maxTtlMs: number = AVATAR_FAILURE_MAX_TTL_MS,
+  ) {}
+
+  private trimStreaks(): void {
+    const cap = Math.max(1, Math.floor(this.limit));
+    while (this.streaks.size > cap) {
+      const oldest = this.streaks.keys().next().value;
+      if (oldest === undefined) break;
+      this.streaks.delete(oldest);
+    }
+  }
+
+  /** Remember that `key` just failed, refreshing its place in eviction order. */
+  mark(key: string, now: number = Date.now()): void {
+    const existing = this.entries.get(key);
+    if (existing && now < existing.at + this.ttlFor(existing.failures)) {
+      // Several mounted avatars may share one key (e.g. the same group sender
+      // repeated in a message list) and report the same failure burst. Keep
+      // the backoff level instead of escalating per duplicate, but refresh the
+      // window to the latest report so the failure TTL never goes stale.
+      this.entries.delete(key);
+      this.entries.set(key, { at: now, failures: existing.failures });
+      this.streaks.delete(key);
+      this.streaks.set(key, existing.failures);
+      this.trimStreaks();
+      return;
+    }
+    const failures = (existing?.failures ?? this.streaks.get(key) ?? 0) + 1;
+    this.entries.delete(key);
+    this.entries.set(key, { at: now, failures });
+    this.streaks.delete(key);
+    this.streaks.set(key, failures);
+    const cap = Math.max(1, Math.floor(this.limit));
+    while (this.entries.size > cap) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+      this.streaks.delete(oldest);
+    }
+    this.trimStreaks();
+  }
+
+  /** The current backoff for an entry: TTL doubled per repeat failure. */
+  private ttlFor(failures: number): number {
+    const exponent = Math.min(Math.max(0, failures - 1), 16);
+    return Math.min(this.ttlMs * 2 ** exponent, Math.max(this.ttlMs, this.maxTtlMs));
+  }
+
+  /** True while the failure is still fresh. Expired entries are pruned. */
+  isMissing(key: string, now: number = Date.now()): boolean {
+    return this.retryAfter(key, now) > 0;
+  }
+
+  /** Milliseconds until `key` may be retried; 0 when it is not missing. */
+  retryAfter(key: string, now: number = Date.now()): number {
+    const entry = this.entries.get(key);
+    if (entry === undefined) return 0;
+    const remaining = entry.at + this.ttlFor(entry.failures) - now;
+    if (remaining <= 0) {
+      this.entries.delete(key);
+      return 0;
+    }
+    return remaining;
+  }
+
+  /** A successful load makes the remembered failure obsolete. */
+  forget(key: string): void {
+    this.entries.delete(key);
+    this.streaks.delete(key);
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.streaks.clear();
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+}
+
+const failures = new AvatarFailureCache();
+const listeners = new Set<() => void>();
+let failureEpoch = 0;
+
+export function markAvatarFailure(key: string, now: number = Date.now()): void {
+  failures.mark(key, now);
+}
+
+export function avatarFailureRetryAfter(
+  key: string,
+  now: number = Date.now(),
+): number {
+  return failures.retryAfter(key, now);
+}
+
+export function isAvatarMissing(
+  key: string,
+  now: number = Date.now(),
+): boolean {
+  return failures.isMissing(key, now);
+}
+
+export function forgetAvatarFailure(key: string): void {
+  failures.forget(key);
+}
+
+export function avatarFailureEpoch(): number {
+  return failureEpoch;
+}
+
+/** Subscribe to retry invalidations (foreground, realtime ready, account update). */
+export function subscribeAvatarFailures(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/**
+ * Forget every remembered failure and wake mounted avatars so they retry.
+ * Called on app foreground, realtime ready/reconnect and `account.updated`,
+ * so a photo that appeared after a transient 404 loads without a restart.
+ */
+export function clearAvatarFailures(): void {
+  const hadFailures = failures.size > 0;
+  const hadRetries = invalidateAvatarLoadRetries() > 0;
+  if (!hadFailures && !hadRetries) return;
+  failures.clear();
+  failureEpoch += 1;
+  for (const listener of [...listeners]) listener();
+}
+
+/**
+ * Wipe all avatar failure/backoff and load-tracker state on logout, account
+ * switch or server change so one account's photo misses never suppress another
+ * account's avatars and no retry state leaks across sessions.
+ */
+export function resetAvatarCaches(): void {
+  const hadFailures = failures.size > 0;
+  const hadLoads = clearAvatarLoadStates() > 0;
+  failures.clear();
+  if (!hadFailures && !hadLoads) return;
+  failureEpoch += 1;
+  for (const listener of [...listeners]) listener();
+}
+
+/**
+ * Cache key for a group avatar that changes when the participant list does.
+ * The server serves a composite JPEG for Instagram groups and invalidates its
+ * copy on membership change; expo-image's disk cache needs a different URL to
+ * refetch. Empty until participants are known (the plain URL stays). The
+ * server ignores `v` except as a client cache key.
+ */
+export function chatAvatarVersion(
+  chat: { kind?: string | null; avatar_url?: string | null } | null | undefined,
+  participants:
+    | readonly { id: string; name?: string | null }[]
+    | null
+    | undefined,
+): string | null {
+  if (!chat || chat.kind !== "group") return null;
+  if (!participants || participants.length === 0) return null;
+  const signature = participants
+    .map((participant) => `${participant.id}\u0000${participant.name ?? ""}`)
+    .sort()
+    .join("\u0001");
+  const seed = `${signature}\u0002${chat.avatar_url ?? ""}`;
+  let hash = 2_166_136_261;
+  for (let index = 0; index < seed.length; index += 1) {
+    hash ^= seed.charCodeAt(index);
+    hash = Math.imul(hash, 16_777_619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+/**
+ * Failure-cache key for a chat avatar. A versioned group avatar is a new URL
+ * resource (membership/name/photo changed), so it gets its own failure key:
+ * a failure on the old composite must not keep the new photo on initials.
+ */
+export function chatAvatarCacheKey(
+  chatId: string,
+  version?: string | null,
+  size?: number | null,
+): string {
+  const base = `chat:${chatId}`;
+  return avatarVariantKey(version ? `${base}:${version}` : base, size);
+}
+
+/**
+ * Failure-cache key for a sender avatar, including the size variant so a
+ * failed `?s=64` request does not suppress the `?s=128` one for the TTL.
+ */
+export function senderAvatarCacheKey(
+  chatId: string,
+  senderId: string,
+  size?: number | null,
+): string {
+  return avatarVariantKey(`sender:${chatId}:${senderId}`, size);
+}
+
+/**
+ * Append the server size variant to a failure/attempt key. Two rendered sizes
+ * of the same avatar fetch different URLs (`?s=64` vs `?s=128`), so a failure
+ * or retry counter must be tracked per variant.
+ */
+export function avatarVariantKey(
+  baseKey: string,
+  size?: number | null,
+): string {
+  if (typeof size !== "number" || !Number.isFinite(size)) return baseKey;
+  return `${baseKey}:s=${avatarVariantSize(size)}`;
+}
+

@@ -11,6 +11,7 @@
 //! transport timeout can still duplicate remotely. The remote id is reused
 //! when it is already known.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use serde_json::json;
@@ -21,16 +22,18 @@ use crate::db::ScheduledClaim;
 use crate::error::AppError;
 use crate::models::{
     from_ms, now, now_ms, Chat, DeliveryStatus, Direction, MediaKind, Message, MessageKind,
-    NewMessage, ScheduledMessage, ScheduledStatus, StorageMode, User,
+    NewMessage, ScheduledMessage, ScheduledStatus, Source, StorageMode, User,
 };
 use crate::state::AppState;
 use crate::storage::UserStorage;
 
 /// Claims older than this are assumed to belong to a dead process.
 pub const STALE_CLAIM_MS: i64 = 5 * 60 * 1000;
-/// How long an outgoing message may wait for a WhatsApp receipt before it is
-/// shown as failed. The bridge id is not an ack.
-const ACK_TIMEOUT_MS: i64 = 60 * 1000;
+/// How long an outgoing message that never got a bridge id may wait before it
+/// is shown as failed. Rows that did get a bridge id are settled as `sent`
+/// after this window; delayed receipts still promote them later. Kept above
+/// the 60 s media send timeout so an in-flight upload is not expired early.
+const ACK_TIMEOUT_MS: i64 = 120 * 1000;
 /// How long a row parked by a locked vault waits before being retried.
 const LOCKED_RETRY_MS: i64 = 30 * 1000;
 const CLAIM_BATCH: u32 = 32;
@@ -140,8 +143,9 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
 ///
 /// Opens each user's storage the same way [`process`] does and skips a locked
 /// encrypted vault: there is nothing to read or write for it, and parking is
-/// for queued sends only. Every changed row is broadcast so an open client
-/// replaces the optimistic tick with "Not sent".
+/// for queued sends only. Every changed row is broadcast: rows that never got
+/// a bridge id become "Not sent" with `unconfirmed`; rows that did get one but
+/// have no receipt yet settle to "sent" instead of flipping failed.
 async fn expire_unacked(state: &AppState, now: i64) -> Result<(), AppError> {
     let cutoff = now.saturating_sub(ACK_TIMEOUT_MS);
     for user in state.db.list_users().await? {
@@ -159,6 +163,48 @@ async fn expire_unacked(state: &AppState, now: i64) -> Result<(), AppError> {
         for id in storage.expire_pending_outgoing(cutoff).await? {
             if let Some(message) = storage.get_message(id).await? {
                 crate::api::broadcast_message_event(state, user.id, "message.updated", &message);
+            }
+        }
+        for id in storage.promote_dispatched_outgoing(cutoff).await? {
+            if let Some(message) = storage.get_message(id).await? {
+                crate::api::broadcast_message_event(state, user.id, "message.updated", &message);
+            }
+        }
+        if let Err(error) =
+            crate::sms::expire_stale_for_storage(state, &storage, user.id, now).await
+        {
+            tracing::debug!(code = error.code(), "could not expire stale SMS commands");
+        }
+        // Platform mute deadlines lapse without a bridge event; normalize them
+        // and tell open clients immediately. A locked encrypted vault is
+        // skipped here and catches up through bootstrap/sync after unlock.
+        for chat in storage.expire_platform_mutes(now).await? {
+            if let Err(error) =
+                crate::api::broadcast_chat_update(state, &storage, user.id, chat).await
+            {
+                tracing::debug!(
+                    code = error.code(),
+                    "could not broadcast an expired platform mute"
+                );
+            }
+        }
+        // Pinned messages whose timer lapsed are cleared server-side so every
+        // client drops the banner even without a bridge event.
+        let mut expired_pin_chats = HashSet::new();
+        for message in storage.expire_message_pins(now).await? {
+            crate::api::broadcast_message_event(state, user.id, "message.updated", &message);
+            expired_pin_chats.insert(message.chat_id);
+        }
+        for chat_id in expired_pin_chats {
+            if let Some(chat) = storage.get_chat(chat_id).await? {
+                if let Err(error) =
+                    crate::api::broadcast_chat_update(state, &storage, user.id, chat).await
+                {
+                    tracing::debug!(
+                        code = error.code(),
+                        "could not broadcast an expired message pin"
+                    );
+                }
             }
         }
     }
@@ -191,6 +237,9 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
     let (source, account, capabilities) =
         crate::api::chat_capabilities(state, user.id, &chat).await?;
 
+    if source == Source::Sms {
+        return fail(state, &claim, "unsupported_capability").await;
+    }
     if claim.thread_id.is_some() && !capabilities.threads {
         return fail(state, &claim, "unsupported_capability").await;
     }
@@ -224,6 +273,23 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
             MediaKind::Sticker => MessageKind::Sticker,
         });
 
+    let split_caption = if crate::caption_split::should_split_caption(
+        source,
+        capabilities,
+        &chat,
+        media.is_some(),
+        false,
+        text.as_deref(),
+    ) {
+        text.clone()
+    } else {
+        None
+    };
+    let media_group_id = split_caption.as_ref().map(|_| Uuid::new_v4().to_string());
+    let raw_metadata = media_group_id
+        .as_deref()
+        .map(|group| crate::caption_split::media_split_metadata(group, None));
+
     // The local row uses the scheduled id. A duplicate-id conflict means a
     // previous attempt already inserted it, which is exactly the idempotency
     // we want.
@@ -238,13 +304,17 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
             sender_avatar: None,
             direction: Direction::Outgoing,
             kind,
-            text: text.clone(),
+            text: if split_caption.is_some() {
+                None
+            } else {
+                text.clone()
+            },
             media_id: media.as_ref().map(|media| media.id),
             timestamp: now(),
             view_once: media.as_ref().is_some_and(|media| media.view_once),
             reply_to: claim.reply_to,
             status: DeliveryStatus::Pending,
-            raw_metadata: None,
+            raw_metadata,
             poll: None,
             thread_id: claim.thread_id.clone(),
             source,
@@ -267,8 +337,36 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
     crate::api::index_message(state, user.id, &storage, &message).await;
 
     // The remote send already succeeded on an earlier attempt. Reusing the
-    // remote id is the only safe retry.
-    if message.status == DeliveryStatus::Sent {
+    // remote id is the only safe retry; a split caption half may still be
+    // missing or failed and is resumed here without resending the media.
+    let remote_id_known = storage.get_remote_id(message.id).await?.is_some();
+    if message.status == DeliveryStatus::Failed && remote_id_known {
+        // A dispatched send must never be resent by a scheduled retry; clear
+        // the false failure and finish with the existing remote id.
+        let _ = storage.claim_failed_retry(message.id).await?;
+    }
+    let message = storage
+        .get_message(message.id)
+        .await?
+        .ok_or_else(|| AppError::internal("scheduled message vanished"))?;
+    if message.status == DeliveryStatus::Sent || remote_id_known {
+        if let Some(caption_text) = split_caption.clone() {
+            if ensure_scheduled_caption(
+                state,
+                &user,
+                &storage,
+                &chat,
+                source,
+                account.as_ref(),
+                &message,
+                &caption_text,
+            )
+            .await?
+            {
+                mark_caption_failed(state, &user, &claim).await?;
+                return Ok(());
+            }
+        }
         finish_success(state, &user, &claim, &storage, &message, &chat).await?;
         return Ok(());
     }
@@ -288,35 +386,42 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
             },
             mime_type: media.mime_type.clone(),
             file_name: media.file_name.clone(),
-            view_once: media.view_once,
+            view_once: message.view_once,
             voice_note,
             duration_ms: media.duration_ms,
         }
     });
 
+    let delivery_text = if split_caption.is_some() {
+        None
+    } else {
+        text.clone()
+    };
     let delivery = if crate::local::is_local_chat(&chat) {
         Ok(crate::bridge::SendResult {
             remote_message_id: String::new(),
             timestamp: now().to_rfc3339(),
         })
     } else if let (Some(account), Some(remote_id)) = (account.as_ref(), chat.remote_id.as_deref()) {
-        state
-            .bridge_for(account.source)
-            .send_account(
-                account.id,
-                &AccountSendRequest {
-                    remote_id: remote_id.to_owned(),
-                    kind: kind.as_str().to_owned(),
-                    text: text.clone(),
-                    media: media_payload,
-                    poll: None,
-                    view_once: message.view_once,
-                    reply_to: reply_to_remote_id,
-                    thread_id: claim.thread_id.clone(),
-                    mentions: Vec::new(),
-                },
-            )
-            .await
+        crate::api::send_account_with_self_heal(
+            state,
+            &user,
+            account,
+            &AccountSendRequest {
+                remote_id: remote_id.to_owned(),
+                kind: kind.as_str().to_owned(),
+                text: delivery_text.clone(),
+                media: media_payload,
+                poll: None,
+                view_once: message.view_once,
+                reply_to: reply_to_remote_id,
+                thread_id: claim.thread_id.clone(),
+                mentions: Vec::new(),
+                mention_all: false,
+                client_id: message.client_id.clone(),
+            },
+        )
+        .await
     } else if let Some(remote_id) = chat.remote_id.as_deref() {
         state
             .bridge_for(source)
@@ -324,12 +429,14 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                 user.id,
                 &SendMessageRequest {
                     remote_id: remote_id.to_owned(),
-                    text: text.clone(),
+                    text: delivery_text.clone(),
                     reply_to_remote_id,
                     view_once: message.view_once,
                     media: media_payload,
                     poll: None,
                     mentions: Vec::new(),
+                    mention_all: false,
+                    client_id: message.client_id.clone(),
                 },
             )
             .await
@@ -348,14 +455,44 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
                 message.id
             } else {
                 // A bridge id is not an ack; leave it pending for handle_receipt.
-                storage
+                let owner = storage
                     .set_remote_id(message.id, &result.remote_message_id)
-                    .await?
+                    .await?;
+                if let Err(error) = crate::api::apply_pending_receipt(
+                    state,
+                    user.id,
+                    &storage,
+                    message.account_id,
+                    owner,
+                    &result.remote_message_id,
+                )
+                .await
+                {
+                    tracing::warn!(code = error.code(), "could not apply pending receipt");
+                }
+                owner
             };
             let message = storage
                 .get_message(owner)
                 .await?
                 .ok_or_else(|| AppError::internal("scheduled message vanished"))?;
+            if let Some(caption_text) = split_caption.clone() {
+                if ensure_scheduled_caption(
+                    state,
+                    &user,
+                    &storage,
+                    &chat,
+                    source,
+                    account.as_ref(),
+                    &message,
+                    &caption_text,
+                )
+                .await?
+                {
+                    mark_caption_failed(state, &user, &claim).await?;
+                    return Ok(());
+                }
+            }
             if let Err(error) =
                 crate::local::deliver_local_message(state, &user, &chat, &message).await
             {
@@ -386,6 +523,64 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
             tracing::debug!(code, "scheduled bridge send failed");
         }
     }
+    Ok(())
+}
+
+async fn ensure_scheduled_caption(
+    state: &AppState,
+    user: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+    source: Source,
+    account: Option<&crate::models::BridgeAccount>,
+    media: &Message,
+    caption_text: &str,
+) -> Result<bool, AppError> {
+    let context = crate::caption_split::CaptionContext {
+        bridge: state.bridge_for(source),
+        storage,
+        user_id: user.id,
+        chat,
+        source,
+        account,
+        state: Some(state),
+        user: Some(user),
+    };
+    let (caption, is_new) =
+        crate::caption_split::ensure_linked_caption(&context, media, caption_text, None).await?;
+    let caption_failed = caption.status == DeliveryStatus::Failed;
+    crate::api::index_message(state, user.id, storage, &caption).await;
+    crate::api::broadcast_message_event(
+        state,
+        user.id,
+        if is_new {
+            "message.new"
+        } else {
+            "message.updated"
+        },
+        &caption,
+    );
+    Ok(caption_failed)
+}
+
+/// Mark a scheduled row failed when the media half was delivered but the
+/// linked caption half failed. `retry_scheduled` accepts failed rows and a
+/// retry resumes only the caption half.
+async fn mark_caption_failed(
+    state: &AppState,
+    user: &User,
+    claim: &ScheduledClaim,
+) -> Result<(), AppError> {
+    let code = "bridge_unavailable";
+    state.db.mark_scheduled_failed(claim.id, code).await?;
+    broadcast_scheduled(
+        state,
+        user.id,
+        claim.id,
+        ScheduledStatus::Failed,
+        claim.send_at,
+        Some(code),
+    );
     Ok(())
 }
 

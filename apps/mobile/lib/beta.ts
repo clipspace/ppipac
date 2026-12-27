@@ -11,6 +11,8 @@ import type { Chat, ChatParticipant, Message, Reaction } from "@ppipac/contracts
 
 import { normalizeCaptchaChallenge } from "./captcha";
 import { translateCurrent, type TranslationKey } from "./i18n/locales";
+import { trimRawMetadata } from "./raw-metadata";
+import { isNotificationLevel } from "./notification-level";
 import {
   ownReactionEmoji,
   reactionEmojiKey,
@@ -48,6 +50,8 @@ export const SOURCE_IDS: Source[] = [
   "matrix",
   "instagram",
   "facebook",
+  "snapchat",
+  "sms",
 ];
 
 /** A route param is a string (or a repeated string); keep it only when it
@@ -71,7 +75,10 @@ const CAPABILITY_DEFAULTS: Capabilities = {
   edits: false,
   deletes: false,
   native_polls: false,
+  native_poll_create: true,
   local_polls: false,
+  // Older servers omit this; media and text travel together by default.
+  media_captions: true,
   read_receipts: false,
   typing: false,
   presence: false,
@@ -79,6 +86,7 @@ const CAPABILITY_DEFAULTS: Capabilities = {
   stickers: false,
   mentions: false,
   private_reply: false,
+  pin: false,
 };
 
 export const CAPABILITY_KEYS: CapabilityKey[] = [
@@ -91,7 +99,9 @@ export const CAPABILITY_KEYS: CapabilityKey[] = [
   "edits",
   "deletes",
   "native_polls",
+  "native_poll_create",
   "local_polls",
+  "media_captions",
   "read_receipts",
   "typing",
   "presence",
@@ -99,6 +109,7 @@ export const CAPABILITY_KEYS: CapabilityKey[] = [
   "stickers",
   "mentions",
   "private_reply",
+  "pin",
 ];
 
 /**
@@ -159,6 +170,7 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
       stickers: true,
       mentions: true,
       private_reply: true,
+      pin: true,
     }),
     credential_fields: [],
     docs_url: null,
@@ -306,17 +318,22 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
   instagram: {
     id: "instagram",
     label: "Instagram",
+    // Matches the server's Instagram user-session capabilities: native polls
+    // are readable/votable but not creatable, local polls are off, and
+    // media+captions split into two linked rows on the private API.
     capabilities: caps({
       media: true,
       attachments: true,
       reactions: true,
       replies: true,
       deletes: true,
-      local_polls: true,
+      native_polls: true,
+      native_poll_create: false,
+      local_polls: false,
+      media_captions: false,
       read_receipts: true,
-      typing: true,
+      typing: false,
       voice: true,
-      mentions: true,
     }),
     credential_fields: [
       // The app signs in as the person, like the Instagram app itself.
@@ -378,6 +395,37 @@ export const SOURCE_META: Record<Source, SourceMeta> = {
     limit: "Needs a Meta app and a Page token.",
     partial: ["replies", "deletes", "attachments", "voice", "mentions"],
   },
+  snapchat: {
+    id: "snapchat",
+    label: "Snapchat",
+    // Matches the Snapchat bridge: text, media and replies work; reactions,
+    // edits, polls, read receipts, typing, presence and attachments do not.
+    capabilities: caps({
+      media: true,
+      replies: true,
+    }),
+    credential_fields: [],
+    docs_url: null,
+    limit:
+      "Sign in through Snapchat Web in the app browser. Text, photos and videos are supported; reactions, edits and polls are not.",
+    partial: ["reactions", "edits", "polls"],
+  },
+  /**
+   * SMS has no bridge account: this Android phone is the gateway and the
+   * server just queues commands for it. Text only - a plain SMS cannot carry
+   * media, reactions or replies. No read receipts either; delivery ticks come
+   * from the message status, and the chat screen marks SMS read locally.
+   */
+  sms: {
+    id: "sms",
+    label: "SMS",
+    capabilities: caps({}),
+    credential_fields: [],
+    docs_url: "https://ppipac.dev/docs/sms",
+    limit:
+      "Uses this Android phone as the gateway. Plain SMS only: no MMS, RCS, media or reactions.",
+    partial: [],
+  },
 };
 
 export const DEFAULT_SOURCES: SourceInfo[] = SOURCE_IDS.map((id) => {
@@ -410,11 +458,14 @@ export function signInModeFor(
   return "user";
 }
 
-/** Sources whose sign-in finishes with a code or password conversation. */
+/** Sources whose sign-in can run interactively in the app (code/password or
+ * an in-app browser conversation). */
 const INTERACTIVE_LOGIN_SOURCES: ReadonlySet<Source> = new Set<Source>([
   "telegram",
   "instagram",
   "discord",
+  "slack",
+  "snapchat",
 ]);
 
 /** Sources whose sign-in can start from a scanned QR instead of a password. */
@@ -450,10 +501,17 @@ export function credentialFields(
 export function loginFormFields(
   fields: CredentialField[],
   source?: Source,
+  options?: { includeDiscordToken?: boolean },
 ): CredentialField[] {
   return fields.filter((field) => {
     if (field.name === "session") return false;
-    if (source === "discord" && field.name === "user_token") return false;
+    if (
+      source === "discord" &&
+      field.name === "user_token" &&
+      !options?.includeDiscordToken
+    ) {
+      return false;
+    }
     return true;
   });
 }
@@ -869,6 +927,14 @@ export function normalizeCapabilities(input: unknown, fallback: Capabilities): C
     const value = record[key];
     if (typeof value === "boolean") next[key] = value;
   }
+  // Newer server fields: an older server omits them, which means the old
+  // behaviour (captions inline, native poll creation allowed when advertised).
+  if (typeof record.native_poll_create !== "boolean") {
+    next.native_poll_create = true;
+  }
+  if (typeof record.media_captions !== "boolean") {
+    next.media_captions = true;
+  }
   return next;
 }
 
@@ -1029,11 +1095,23 @@ export function normalizeChat(input: unknown): BetaChat | null {
   if (!input || typeof input !== "object") return null;
   const record = input as Record<string, unknown>;
   if (typeof record.id !== "string" || typeof record.title !== "string") return null;
-  const chat = record as unknown as Chat;
+  // PATCH responses flatten `mute_result` next to the chat fields. Keep every
+  // unknown chat field forward-compatible, but do not let the transport-only
+  // result leak into the cached chat object.
+  const { mute_result: _muteResult, ...fields } = record;
+  const chat = fields as unknown as Chat;
+  // Older servers omit `notification_level`; derive the level from the
+  // effective mute boolean they still send so mentions/mute semantics survive.
+  const notification_level = isNotificationLevel(fields.notification_level)
+    ? fields.notification_level
+    : fields.muted === true
+      ? "none"
+      : "all";
   return {
     ...chat,
     source: normalizeSource(record.source),
     account_id: stringOrNull(record.account_id),
+    notification_level,
   };
 }
 
@@ -1158,12 +1236,11 @@ export function normalizeMessage(input: unknown): BetaMessage | null {
   const record = input as Record<string, unknown>;
   if (typeof record.id !== "string" || typeof record.chat_id !== "string") return null;
   const message = record as unknown as BetaMessage;
-  const raw =
-    record.raw_metadata && typeof record.raw_metadata === "object"
-      ? (record.raw_metadata as Record<string, unknown>)
-      : {};
+  const raw_metadata = trimRawMetadata(record.raw_metadata);
+  const raw = raw_metadata ?? {};
   return {
     ...message,
+    raw_metadata,
     poll: record.poll ? normalizePoll(record.poll) : null,
     thread_id: stringOrNull(record.thread_id),
     source: record.source ? normalizeSource(record.source) : undefined,
@@ -1205,8 +1282,10 @@ export function accountsForSource(
   accounts: BridgeAccount[],
   source: ChatSource | "all",
 ): BridgeAccount[] {
-  if (source === "all" || source === "local") {
-    return source === "local" ? [] : accounts;
+  // `local` and `sms` have no bridge account: the server itself and this
+  // phone are the transport.
+  if (source === "all" || source === "local" || source === "sms") {
+    return source === "all" ? accounts : [];
   }
   return accounts.filter((account) => account.source === source);
 }
@@ -1221,6 +1300,11 @@ export function accountsForSource(
 export function reconnectNeedsLogin(
   account: Pick<BridgeAccount, "source" | "mode">,
 ): boolean {
+  // Slack's personal path stores the browser's xoxc token + d cookie; replaying
+  // an expired pair never helps, so reconnect opens the browser sign-in again.
+  if (account.source === "slack") return account.mode !== "bot";
+  // Snapchat stores WebView cookies; refresh them through the browser flow.
+  if (account.source === "snapchat") return true;
   return account.source === "discord" && account.mode !== "bot";
 }
 
@@ -1268,15 +1352,69 @@ export function supports(
 }
 
 export function canCreatePoll(capabilities: Capabilities | null | undefined): boolean {
-  return Boolean(capabilities?.native_polls || capabilities?.local_polls);
+  return Boolean(
+    (capabilities?.native_polls && capabilities?.native_poll_create !== false) ||
+      capabilities?.local_polls,
+  );
 }
 
 export function pollKind(
   capabilities: Capabilities | null | undefined,
 ): "native" | "local" | null {
-  if (capabilities?.native_polls) return "native";
+  if (capabilities?.native_polls && capabilities?.native_poll_create !== false) {
+    return "native";
+  }
   if (capabilities?.local_polls) return "local";
   return null;
+}
+
+/**
+ * Whether the chat's composer may create a poll. A local poll only needs
+ * `local_polls`. Native creation needs `native_polls` + `native_poll_create`
+ * and the server-resolved `chat.native_polls` must not say false; when that
+ * flag is true the server has already verified an owning account or a
+ * connected legacy WhatsApp session, so an account-less legacy WhatsApp chat
+ * can still create one. `source` keeps the pre-flag WhatsApp fallback for
+ * older servers. Instagram user sessions advertise `native_polls: true` with
+ * `native_poll_create: false` and `local_polls: false`, so they can vote in
+ * existing polls but cannot create one.
+ */
+export function canCreatePollInChat(
+  capabilities: Capabilities | null | undefined,
+  account: BridgeAccount | null | undefined,
+  nativePolls: boolean | null | undefined,
+  source?: ChatSource | null,
+): boolean {
+  if (!capabilities) return false;
+  if (capabilities.local_polls) return true;
+  if (
+    !supports(capabilities, "native_polls") ||
+    capabilities.native_poll_create === false
+  ) {
+    return false;
+  }
+  if (nativePolls === false) return false;
+  // The server's chat.native_polls=true covers a connected legacy WhatsApp
+  // session that has no account row on the client.
+  if (nativePolls === true) return true;
+  if (canCreateNativePoll(capabilities, account)) return true;
+  // Older servers omit chat.native_polls; legacy WhatsApp still sends through
+  // the user's paired bridge session, so keep the pre-flag behavior.
+  return source === "whatsapp";
+}
+
+/**
+ * Whether a source can only read/vote in polls (for the composer's honest
+ * "polls are read-only here" explanation when creation is unavailable).
+ */
+export function pollCreationReadOnly(
+  capabilities: Capabilities | null | undefined,
+): boolean {
+  return Boolean(
+    capabilities?.native_polls &&
+      capabilities?.native_poll_create === false &&
+      !capabilities?.local_polls,
+  );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1371,11 +1509,11 @@ export function pollTotals(poll: Poll): PollTotal[] {
  *
  * A native poll carries two different tallies: `totals` is what the bridge
  * counted on the wire, while `votes` only ever holds this instance's own
- * ballot (WhatsApp polls are anonymous, so no bridge sends anyone else's). The
- * network total is the count, so it is never replaced; the local ballot only
- * fills an option the network clearly never saw (a zero). A total that already
- * counts the option is left alone, so a ballot the bridge decrypted is not
- * counted twice.
+ * ballot (other people's ballots arrive in `voters`, anonymous polls
+ * included). The network total is the count, so it is never replaced; the
+ * local ballot only fills an option the network clearly never saw (a zero). A
+ * total that already counts the option is left alone, so a ballot the bridge
+ * decrypted is not counted twice.
  */
 export function mergePollTotals(poll: Poll): PollTotal[] {
   const totals = pollTotals(poll);
@@ -1415,7 +1553,8 @@ export function pollVoteCount(poll: Poll): number {
  * sparse update is merged monotonically instead — per-option counts never
  * decrease, voters are unioned by identity, and the result stays marked
  * `counts_partial` as a lower bound. This instance's own ballot is never in
- * the network update, so `votes` is always kept.
+ * the network update, so `votes` is always kept. The `anonymous` flag is kept
+ * as data, but never hides voters: whoever the bridge can name is shown.
  */
 export function mergePollUpdate(current: Poll, incoming: Poll): Poll {
   if (!current.native || !incoming.native) return incoming;
@@ -1467,12 +1606,10 @@ export function mergePollUpdate(current: Poll, incoming: Poll): Poll {
   };
 
   let voters: PollVoter[];
-  if (incoming.anonymous) {
-    voters = [];
-  } else if (completeSnapshot) {
+  if (completeSnapshot) {
     const positive = totals.some((total) => total.count > 0);
-    // A public snapshot with positive counts but no voter list is an older
-    // bridge that reported totals only — keep the identities already shown.
+    // A snapshot with positive counts but no voter list is an older bridge
+    // that reported totals only — keep the identities already shown.
     voters =
       incomingVoters.length === 0 && positive && currentVoters.length > 0
         ? currentVoters
@@ -1505,7 +1642,7 @@ export function mergePollUpdate(current: Poll, incoming: Poll): Poll {
     anonymous: current.anonymous || incoming.anonymous,
     totals,
     votes: current.votes,
-    voters: current.anonymous || incoming.anonymous ? [] : voters,
+    voters,
     counts_partial: !completeSnapshot,
   };
 }
@@ -1536,34 +1673,46 @@ export function hasVotedInPoll(poll: Poll, voterId: string): boolean {
 }
 
 /**
- * Where the bridge may cast a ballot on a native poll. Only WhatsApp: the
- * linked device *is* the account owner's own client, so its vote is a real vote
- * from them. Every other bridge is a bot with no vote endpoint, and the server
- * answers `409 unsupported_capability` for those native polls. The server uses
- * the same rule (`Source::supports_bot_voting`), so the UI never offers a tap
- * that is guaranteed to fail.
+ * Where the bridge may cast a ballot on a native poll. Mirrors the server's
+ * vote gate: WhatsApp's linked device (account-backed or the legacy paired
+ * session), or an account-backed Instagram user session whose capabilities
+ * advertise `native_polls`. Telegram, Discord, Matrix and other bot sources
+ * advertise `native_polls` for display/history but have no vote transport, so
+ * offering a tap there would always end in a 409.
  */
 export function supportsNativePollVoting(
   source: ChatSource | null | undefined,
+  capabilities?: Capabilities | null,
+  account?: Pick<BridgeAccount, "id"> | boolean | null,
 ): boolean {
-  return source === "whatsapp";
+  if (source === "whatsapp") return true;
+  return (
+    source === "instagram" &&
+    Boolean(capabilities?.native_polls) &&
+    Boolean(account)
+  );
 }
 
 /**
- * Local polls are voted in ppipac. A native poll is voted through the bridge,
- * which only works where the source can vote as the account (`native_polls`
- * plus WhatsApp). Closed polls accept nothing, and a bot on another network
- * keeps the ballot read-only instead of sending an impersonating request.
+ * Local polls are voted in ppipac. A native poll is voted through the bridge
+ * only where the server can route the ballot as this deployment's own account:
+ * WhatsApp, or an account-backed Instagram user session. Closed polls accept
+ * nothing, and any other source keeps the ballot read-only instead of sending
+ * a request that 409s.
  */
 export function canVoteInPoll(
   poll: Poll,
   capabilities: Capabilities | null | undefined,
   source: ChatSource | null | undefined,
   now = Date.now(),
+  account?: Pick<BridgeAccount, "id"> | boolean | null,
 ): boolean {
   if (!pollIsOpen(poll, now)) return false;
   if (poll.native) {
-    return supports(capabilities, "native_polls") && supportsNativePollVoting(source);
+    return (
+      supports(capabilities, "native_polls") &&
+      supportsNativePollVoting(source, capabilities, account)
+    );
   }
   return supports(capabilities, "local_polls");
 }
@@ -1581,17 +1730,22 @@ export function canCastPollVote(
   voterId: string,
   source: ChatSource | null | undefined,
   now = Date.now(),
+  account?: Pick<BridgeAccount, "id"> | boolean | null,
 ): boolean {
   void voterId;
-  return canVoteInPoll(poll, capabilities, source, now);
+  return canVoteInPoll(poll, capabilities, source, now, account);
 }
 
-/** Native polls need a bridge account as well as the capability. */
+/** Native polls need a bridge account and network creation as well as the capability. */
 export function canCreateNativePoll(
   capabilities: Capabilities | null | undefined,
   account: BridgeAccount | null | undefined,
 ): boolean {
-  return supports(capabilities, "native_polls") && Boolean(account);
+  return (
+    supports(capabilities, "native_polls") &&
+    capabilities?.native_poll_create !== false &&
+    Boolean(account)
+  );
 }
 
 /**
@@ -1636,27 +1790,31 @@ export function applyPollVote(
 /**
  * The people a poll shows as having picked one option.
  *
- * A native poll now carries `voters` (only when WhatsApp does not hide them);
- * a local poll, or a server that predates the field, keeps identities on
- * `votes` instead. An anonymous poll always answers with nobody: the counts
- * stay, the names do not.
+ * A native poll carries `voters` as far as the bridge could see them —
+ * anonymous polls included; a local poll, or a server that predates the field,
+ * keeps identities on `votes` instead. A voter the server never named is still
+ * returned with their id and no name rather than dropped. `poll.anonymous` is
+ * display-only here: it never filters this list.
  */
 export function votersForOption(poll: Poll, optionId: string): PollVoter[] {
-  if (poll.anonymous) return [];
   const voters = poll.voters ?? [];
   if (voters.length > 0) {
     return voters.filter((voter) => voter.options.includes(optionId));
   }
   const fromVotes = new Map<string, PollVoter>();
   for (const vote of poll.votes) {
-    if (vote.option_id !== optionId || !vote.voter_name) continue;
-    const entry = fromVotes.get(vote.voter_id) ?? {
+    if (vote.option_id !== optionId) continue;
+    const entry = fromVotes.get(vote.voter_id);
+    if (entry) {
+      const incomingName = vote.voter_name?.trim();
+      if (!entry.name && incomingName) entry.name = incomingName;
+      continue;
+    }
+    fromVotes.set(vote.voter_id, {
       id: vote.voter_id,
-      name: vote.voter_name,
-      options: [],
-    };
-    entry.options.push(optionId);
-    fromVotes.set(vote.voter_id, entry);
+      name: vote.voter_name?.trim() || undefined,
+      options: [optionId],
+    });
   }
   return [...fromVotes.values()];
 }
@@ -2003,6 +2161,33 @@ function parseMediaReason(value: string): {
   };
 }
 
+/** Kinds that normally carry a media attachment and can show a placeholder. */
+const MEDIA_BEARING_KINDS: ReadonlySet<string> = new Set([
+  "image",
+  "sticker",
+  "video",
+  "audio",
+  "voice",
+  "document",
+]);
+
+/**
+ * True when a rendered message should show the missing-media placeholder: it
+ * names a media kind (or is view-once) but has no attachment, and is not a
+ * deleted tombstone or an in-flight optimistic send.
+ */
+export function messageMissingMedia(
+  message: Pick<
+    BetaMessage,
+    "media" | "deleted" | "status" | "kind" | "view_once"
+  >,
+): boolean {
+  if (message.media || message.deleted || message.status === "pending") {
+    return false;
+  }
+  return Boolean(message.view_once) || MEDIA_BEARING_KINDS.has(message.kind);
+}
+
 export interface MediaUnavailableText {
   title: string;
   detail: string;
@@ -2018,28 +2203,50 @@ export interface MediaUnavailableText {
 export function mediaUnavailableText(
   kind: string,
   rawMetadata: Record<string, unknown> | null | undefined,
+  options?: { viewOnce?: boolean },
 ): MediaUnavailableText | null {
-  const labelKey = MEDIA_KIND_LABELS[kind];
-  if (labelKey === undefined) return null;
-  const label = translateCurrent(labelKey);
   const raw = rawMetadata ?? {};
   const rawReason =
     typeof raw.media_unavailable_reason === "string"
       ? raw.media_unavailable_reason
       : null;
+  const parsed = rawReason === null ? null : parseMediaReason(rawReason);
+  const kindLabelKey = MEDIA_KIND_LABELS[kind];
+  const viewOnceMessage = options?.viewOnce === true;
+  const viewOnceUnavailable =
+    parsed?.reason === "view_once_unavailable" ||
+    (viewOnceMessage && (parsed === null || kindLabelKey === undefined));
+  if (kindLabelKey === undefined && !viewOnceUnavailable) return null;
+  if (viewOnceUnavailable) {
+    // A view-once stub the bridge could not download still deserves an honest
+    // placeholder instead of an empty bubble: say it was view-once and that it
+    // could not be opened, reusing the existing view-once copy.
+    const label =
+      kindLabelKey === undefined
+        ? translateCurrent("format.viewOnceGeneric")
+        : translateCurrent("format.viewOnceMedia", {
+            kind: translateCurrent(kindLabelKey).toLowerCase(),
+          });
+    return {
+      title: translateCurrent("beta.mediaUnavailableTitle", { label }),
+      detail: translateCurrent("media.viewOnceOpenFailed"),
+    };
+  }
+  if (kindLabelKey === undefined) return null;
+  const label = translateCurrent(kindLabelKey);
   const rawSize =
     typeof raw.media_unavailable_size === "number"
       ? raw.media_unavailable_size
       : null;
   const size = rawSize === null ? null : formatMediaSize(rawSize);
   const subject = size === null ? label : `${label} (${size})`;
-  if (rawReason === null) {
+  if (parsed === null) {
     return {
       title: translateCurrent("beta.mediaUnavailableTitle", { label }),
       detail: translateCurrent("beta.mediaUnavailableDetail"),
     };
   }
-  const { reason, status } = parseMediaReason(rawReason);
+  const { reason, status } = parsed;
   switch (reason) {
     case "history_skipped":
       return {

@@ -2,9 +2,10 @@
 
 ppipac is a personal, self-hosted project, not a commercial product. It is
 provided **"as is", without warranty of any kind**, express or implied,
-including any warranty of fitness for a particular purpose. This matches
-sections 15 and 16 of the [AGPL-3.0 license](LICENSE) the project is released
-under.
+including any warranty of fitness for a particular purpose. This matches the
+disclaimer in the [FSL-1.1-Apache-2.0 license](LICENSE) the project is released
+under (the WhatsApp bridge remains under AGPL-3.0-or-later, whose sections 15
+and 16 contain its own warranty disclaimer).
 
 The maintainer accepts no liability for any damage, data loss, lost messages,
 account bans, or other harm arising from installing, running, or relying on

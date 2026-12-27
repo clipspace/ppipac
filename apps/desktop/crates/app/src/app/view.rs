@@ -1,19 +1,24 @@
 //! Native iced views for every ppipac desktop screen.
 
-use std::time::Duration;
-
 use chrono::{Local, Utc};
 use iced::widget::{
     button, canvas, column, container, image, progress_bar, row, rule, scrollable, space, svg,
-    text, text_editor, text_input, toggler, tooltip,
+    text, text_editor, text_input, toggler,
 };
 use iced::{Alignment, Color, ContentFit, Element, Font, Length, Padding};
 
-use ppipac_desktop_core::models::{
-    fields_for_mode, preference_is_pending, shows_mode_selector, source_label, source_short,
-    supports_native_poll_voting, supports_qr_login, Capabilities, Capability, LoginPhase,
-    LoginQrPhase, MediaRef, Message as WireMessage, Poll, SourceInfo, StorageMode, SIGN_IN_MODES,
+use ppipac_desktop_core::directory::{
+    directory_contact_key, directory_contact_subtitle, group_directory_contacts,
+    local_username_for_query, normalize_new_chat_query, query_sms_e164, resolve_contact_action,
 };
+use ppipac_desktop_core::models::{
+    can_create_poll_in_chat, can_pair_media_caption, can_vote_native_poll, fields_for_mode,
+    find_media_for_caption, preference_is_pending, shows_mode_selector, source_label, source_short,
+    supports_qr_login, Capabilities, Capability, DirectoryContact, LoginPhase, LoginQrPhase,
+    MediaRef, Message as WireMessage, NotificationLevel, Poll, SourceInfo, StorageMode,
+    PIN_DEFAULT_DURATION_SECONDS, PIN_DURATIONS, SIGN_IN_MODES,
+};
+use ppipac_desktop_core::outbox;
 use ppipac_desktop_core::sync;
 use ppipac_desktop_core::update;
 
@@ -96,10 +101,38 @@ fn chip(value: impl Into<String>, color: Color, background: Color) -> Element<'s
         .into()
 }
 
-fn quiet_action(value: &'static str, message: Message) -> Element<'static, Message> {
-    button(label(value, 11, theme::moss()))
+const SNAPCHAT_YELLOW: Color = Color::from_rgb8(0xFF, 0xFC, 0x00);
+const SNAPCHAT_INK: Color = Color::from_rgb8(0x13, 0x1F, 0x1A);
+
+/// Source monogram chip: Snapchat uses its yellow brand plate with dark ink;
+/// every other source keeps the caller's palette.
+fn source_chip(source: &str, color: Color, background: Color) -> Element<'static, Message> {
+    if source == "snapchat" {
+        chip(source_short(source), SNAPCHAT_INK, SNAPCHAT_YELLOW)
+    } else {
+        chip(source_short(source), color, background)
+    }
+}
+
+fn bubble_ghost(outgoing: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |t, status| {
+        if outgoing {
+            theme::ghost_on_bubble(t, status)
+        } else {
+            theme::ghost(t, status)
+        }
+    }
+}
+
+fn quiet_action(
+    value: &'static str,
+    color: Color,
+    outgoing: bool,
+    message: Message,
+) -> Element<'static, Message> {
+    button(label(value, 11, color))
         .padding(Padding::from([2, 4]))
-        .style(theme::ghost)
+        .style(bubble_ghost(outgoing))
         .on_press(message)
         .into()
 }
@@ -113,6 +146,57 @@ fn glyph(symbol: &'static str, color: Color) -> Element<'static, Message> {
 /// marks it sits next to. Kept inline so it needs no asset bundle.
 fn bell_off(color: Color) -> Element<'static, Message> {
     const ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.1c-1.9 0-3.4 1.5-3.4 3.4v3.1L3.2 11h9.6l-1.4-2.4V5.5c0-1.9-1.5-3.4-3.4-3.4Z"/><path d="M6.5 13.1a1.6 1.6 0 0 0 3 0"/><path d="M2.4 2.4l11.2 11.2"/></svg>"##;
+    svg::Svg::new(svg::Handle::from_memory(ICON))
+        .width(Length::Fixed(12.0))
+        .height(Length::Fixed(12.0))
+        .style(move |_theme, _status| svg::Style { color: Some(color) })
+        .into()
+}
+
+fn pinned_banner_parts(
+    pin: &ppipac_desktop_core::models::PinnedMessageSummary,
+    chat_kind: &str,
+    chat_title: &str,
+    current_user_id: Option<&str>,
+) -> (String, String) {
+    let sender = if pin
+        .sender_id
+        .as_deref()
+        .is_some_and(|id| Some(id) == current_user_id)
+    {
+        "You".to_owned()
+    } else {
+        pin.sender_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if chat_kind == "group" || chat_kind == "channel" {
+                    "Someone".to_owned()
+                } else {
+                    chat_title.to_owned()
+                }
+            })
+    };
+    let snippet = pin
+        .snippet
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if pin.kind.trim().is_empty() {
+                "Pinned message".to_owned()
+            } else {
+                pin.kind.clone()
+            }
+        });
+    (sender, snippet)
+}
+
+fn pin_icon(color: Color) -> Element<'static, Message> {
+    const ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5h4l-.7 4 2.4 2.4H4.3l2.4-2.4z"/><path d="M8 8.9v4.6"/></svg>"##;
     svg::Svg::new(svg::Handle::from_memory(ICON))
         .width(Length::Fixed(12.0))
         .height(Length::Fixed(12.0))
@@ -595,6 +679,7 @@ impl App {
         let chat_list = self.chat_list_view();
         let main = match self.workspace_view {
             WorkspaceView::Conversation => self.conversation_view(),
+            WorkspaceView::NewChat => self.new_chat_view(),
             WorkspaceView::Saved => self.saved_view(),
             WorkspaceView::WhatsApp => self.whatsapp_view(),
             WorkspaceView::Accounts => self.accounts_view(),
@@ -917,38 +1002,14 @@ impl App {
                 .width(Length::Fill),
             space().height(Length::Fixed(10.0)),
             row![
-                text_input("New ppipac message · username", &self.direct_username)
-                    .on_input(Message::DirectUsernameChanged)
-                    .on_submit(Message::OpenDirect)
-                    .padding(8.0)
-                    .size(12.0)
-                    .font(ui_font())
-                    .style(theme::search)
-                    .width(Length::Fill),
-                gap(6),
-                button(label(
-                    if self.direct_busy {
-                        "Opening…"
-                    } else {
-                        "Open"
-                    },
-                    11,
-                    theme::signal_text(),
-                ))
-                .padding(Padding::from([6, 10]))
-                .style(theme::ghost)
-                .on_press(Message::OpenDirect),
+                button(label("New chat", 12, theme::signal_ink()))
+                    .padding(Padding::from([7, 12]))
+                    .style(theme::primary)
+                    .on_press(Message::OpenNewChat),
+                space().width(Length::Fill),
+                label("Ctrl+N", 9, theme::moss()),
             ]
             .align_y(Alignment::Center),
-            if let Some(error) = &self.direct_error {
-                Element::from(label(error.clone(), 10, theme::danger_color()))
-            } else {
-                Element::from(label(
-                    "Stays on this instance; text only.",
-                    9,
-                    theme::moss(),
-                ))
-            },
             space().height(Length::Fixed(10.0)),
             row![
                 filter_button("All", Filter::All, self.filter),
@@ -1206,8 +1267,11 @@ impl App {
         ]
         .align_y(Alignment::Center)
         .spacing(5);
-        if meta.muted || entry.chat.muted {
+        let level = entry.chat.effective_level();
+        if level == NotificationLevel::None {
             title_bits = title_bits.push(bell_off(theme::moss()));
+        } else if level == NotificationLevel::Mentions {
+            title_bits = title_bits.push(chip("Mentions", theme::moss(), theme::paper_color()));
         }
         title_bits = title_bits.push(text(time).size(10.0).font(ui_font()).color(theme::moss()));
         if starred {
@@ -1223,8 +1287,8 @@ impl App {
             .unwrap_or_else(|| preview.clone());
 
         let mut chips = row![].spacing(4).align_y(Alignment::Center);
-        chips = chips.push(chip(
-            source_short(&entry.chat.source),
+        chips = chips.push(source_chip(
+            &entry.chat.source,
             theme::moss(),
             theme::paper_color(),
         ));
@@ -1352,42 +1416,38 @@ impl App {
         } else {
             "Details"
         };
-        let muted = chat.muted || self.chat_meta_for(&chat.id).muted;
+        let level = chat.effective_level();
         let mute_busy = self.mute_busy.as_deref() == Some(chat.id.as_str());
-        let mute_control = tooltip(
-            button(
-                if muted {
-                    row![
-                        bell_off(theme::moss()),
-                        label("Unmute", 11, theme::signal_text())
-                    ]
-                } else {
-                    row![label("Mute", 11, theme::moss())]
-                }
-                .spacing(4)
-                .align_y(Alignment::Center),
-            )
-            .padding(Padding::from([5, 7]))
-            .style(theme::ghost)
-            .on_press_maybe((!mute_busy).then(|| Message::ToggleChatMeta {
-                chat_id: chat.id.clone(),
-                action: ChatMetaAction::Mute,
-            })),
-            label(
-                if muted {
-                    "Unmute notifications everywhere · Ctrl+M"
-                } else {
-                    "Mute notifications everywhere · Ctrl+M"
-                },
-                10,
-                theme::paper_color(),
-            ),
-            tooltip::Position::Bottom,
-        )
-        .padding(7.0)
-        .gap(4.0)
-        .delay(Duration::from_millis(400))
-        .style(theme::tooltip);
+        let mut level_row = row![label("Notify", 10, theme::moss())]
+            .spacing(2)
+            .align_y(Alignment::Center);
+        for option in [
+            NotificationLevel::All,
+            NotificationLevel::Mentions,
+            NotificationLevel::None,
+        ] {
+            let active = level == option;
+            level_row = level_row.push(
+                button(label(
+                    option.short_label(),
+                    10,
+                    if active {
+                        theme::signal_text()
+                    } else {
+                        theme::moss()
+                    },
+                ))
+                .padding(Padding::from([4, 7]))
+                .style(theme::choice(active))
+                .on_press_maybe(
+                    (!mute_busy && !active).then(|| Message::SetNotificationLevel {
+                        chat_id: chat.id.clone(),
+                        level: option,
+                    }),
+                ),
+            );
+        }
+        let mute_control: Element<'_, Message> = level_row.into();
         let thread_badge = if let Some(root) = &self.thread_root {
             let replies = self
                 .messages
@@ -1434,10 +1494,66 @@ impl App {
         .spacing(8)]
         .spacing(0)
         .width(Length::Fill);
+        if let Some(notice) = &self.mute_notice {
+            header_column = header_column
+                .push(space().height(Length::Fixed(4.0)))
+                .push(label(notice.clone(), 10, theme::moss()));
+        }
         if let Some(error) = &self.mute_error {
             header_column = header_column
                 .push(space().height(Length::Fixed(4.0)))
                 .push(label(error.clone(), 10, theme::danger_color()));
+        }
+        if let Some(error) = &self.pin_error {
+            header_column = header_column
+                .push(space().height(Length::Fixed(4.0)))
+                .push(label(error.clone(), 10, theme::danger_color()));
+        }
+        if self.outbox_queued_count > 0 || self.outbox_paused_count > 0 || self.outbox_retrying {
+            let outbox_text = if self.outbox_retrying {
+                if self.outbox_queued_count > 0 {
+                    format!(
+                        "Retrying queued sends… ({} queued)",
+                        self.outbox_queued_count
+                    )
+                } else {
+                    "Retrying queued send…".to_owned()
+                }
+            } else if self.outbox_queued_count > 0 {
+                format!(
+                    "{} queued {}. Sends automatically when online.",
+                    self.outbox_queued_count,
+                    if self.outbox_queued_count == 1 {
+                        "message"
+                    } else {
+                        "messages"
+                    }
+                )
+            } else {
+                String::new()
+            };
+            if !outbox_text.is_empty() {
+                header_column = header_column
+                    .push(space().height(Length::Fixed(4.0)))
+                    .push(label(outbox_text, 10, theme::moss()));
+            }
+            if self.outbox_paused_count > 0 {
+                header_column = header_column
+                    .push(space().height(Length::Fixed(4.0)))
+                    .push(label(
+                        format!(
+                            "{} paused {}. Unlock or sign in to send.",
+                            self.outbox_paused_count,
+                            if self.outbox_paused_count == 1 {
+                                "message"
+                            } else {
+                                "messages"
+                            }
+                        ),
+                        10,
+                        theme::moss(),
+                    ));
+            }
         }
 
         let header = container(header_column)
@@ -1449,10 +1565,76 @@ impl App {
                 ..iced::widget::container::Style::default()
             });
 
+        let pins = chat.active_pinned_messages(Utc::now());
+        let pinned_banner: Option<Element<'_, Message>> = if pins.is_empty() {
+            None
+        } else {
+            let index = self.pinned_index.min(pins.len() - 1);
+            let pin = pins[index];
+            let current_user_id = self.user.as_ref().map(|user| user.id.as_str());
+            let (sender, snippet) =
+                pinned_banner_parts(pin, &chat.kind, &chat.title, current_user_id);
+            let pinned_label = truncate(&format!("{sender}: {snippet}"), 90);
+            let mut bar = row![pin_icon(theme::signal_text()), gap(6)]
+                .align_y(Alignment::Center)
+                .spacing(2);
+            if pins.len() > 1 {
+                bar = bar
+                    .push(
+                        button(label("‹", 13, theme::moss()))
+                            .padding(Padding::from([2, 5]))
+                            .style(theme::ghost)
+                            .on_press(Message::CyclePinned(-1)),
+                    )
+                    .push(label(
+                        format!("{}/{}", index + 1, pins.len()),
+                        10,
+                        theme::moss(),
+                    ))
+                    .push(
+                        button(label("›", 13, theme::moss()))
+                            .padding(Padding::from([2, 5]))
+                            .style(theme::ghost)
+                            .on_press(Message::CyclePinned(1)),
+                    );
+            }
+            bar = bar
+                .push(
+                    button(label(pinned_label, 11, theme::ink()))
+                        .width(Length::Fill)
+                        .padding(Padding::from([4, 6]))
+                        .style(theme::ghost)
+                        .on_press(Message::JumpToPinned(pin.id.clone())),
+                )
+                .push(
+                    button(label("Unpin", 10, theme::moss()))
+                        .padding(Padding::from([4, 6]))
+                        .style(theme::ghost)
+                        .on_press(Message::UnpinMessage(pin.id.clone())),
+                );
+            Some(
+                container(bar)
+                    .width(Length::Fill)
+                    .padding(Padding::from([6, 22]))
+                    .style(|_theme| iced::widget::container::Style {
+                        background: Some(theme::sunk_color().into()),
+                        border: iced::Border::default().color(theme::rule()).width(1.0),
+                        ..iced::widget::container::Style::default()
+                    })
+                    .into(),
+            )
+        };
+
         let body = self.message_list();
         let composer = self.composer_view();
 
-        container(column![header, hr(), body, composer].height(Length::Fill))
+        let mut screen = column![header];
+        if let Some(banner) = pinned_banner {
+            screen = screen.push(banner);
+        }
+        screen = screen.push(hr()).push(body).push(composer);
+
+        container(screen.height(Length::Fill))
             .width(Length::Fill)
             .height(Length::Fill)
             .style(theme::paper)
@@ -1509,6 +1691,24 @@ impl App {
         let mut previous: Option<&WireMessage> = None;
         let thread_root = self.thread_root.as_deref();
 
+        // Pair split Instagram media+caption rows into one visual bubble while
+        // keeping each row's own status/retry state.
+        let mut caption_for_media: std::collections::HashMap<String, &WireMessage> =
+            std::collections::HashMap::new();
+        let mut paired_captions: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        for message in &self.messages {
+            if !message.is_linked_caption() {
+                continue;
+            }
+            if let Some(media) = find_media_for_caption(message, &self.messages) {
+                if can_pair_media_caption(media, message) {
+                    caption_for_media.insert(media.id.clone(), message);
+                    paired_captions.insert(message.id.clone());
+                }
+            }
+        }
+
         for message in &self.messages {
             match thread_root {
                 Some(root) => {
@@ -1524,6 +1724,9 @@ impl App {
                     }
                 }
             }
+            if paired_captions.contains(&message.id) {
+                continue;
+            }
             let day = day_key(&message.timestamp);
             if day != previous_day {
                 previous_day.clone_from(&day);
@@ -1536,8 +1739,9 @@ impl App {
                     || previous.direction != message.direction
                     || timestamp_gap(&previous.timestamp, &message.timestamp) > 5
             });
+            let caption = caption_for_media.get(&message.id).copied();
 
-            content = content.push(self.message_view(message, show_meta));
+            content = content.push(self.message_view(message, show_meta, caption));
             previous = Some(message);
         }
 
@@ -1553,8 +1757,31 @@ impl App {
             .into()
     }
 
-    fn message_view(&self, message: &WireMessage, show_meta: bool) -> Element<'static, Message> {
+    fn message_view(
+        &self,
+        message: &WireMessage,
+        show_meta: bool,
+        caption: Option<&WireMessage>,
+    ) -> Element<'static, Message> {
         let outgoing = message.is_outgoing();
+        // Legacy modes keep using the shared ink/moss/link colours inside both
+        // bubbles; YORD's outgoing accent fill gets its own readable ink
+        // (mobile's bubbleOutText/metaOut/linkOut).
+        let bubble_ink = if outgoing {
+            theme::bubble_out_ink()
+        } else {
+            theme::ink()
+        };
+        let bubble_muted = if outgoing {
+            theme::bubble_out_muted()
+        } else {
+            theme::moss()
+        };
+        let bubble_link = if outgoing {
+            theme::bubble_out_link()
+        } else {
+            theme::signal_text()
+        };
         let revealed = self.revealed.contains(&message.id);
         let opened = self.view_once_open.contains(&message.id)
             || self.view_once_opened.contains(&message.id);
@@ -1590,7 +1817,7 @@ impl App {
                     row![
                         rule::vertical(2.0).style(theme::rule_line),
                         gap(6),
-                        label(reply, 11, theme::moss()),
+                        label(reply, 11, bubble_muted),
                     ]
                     .align_y(Alignment::Center),
                 )
@@ -1603,9 +1830,9 @@ impl App {
                 row![
                     chip("Thread reply", theme::moss(), theme::paper_color()),
                     gap(5),
-                    button(label("Open thread", 10, theme::moss()))
+                    button(label("Open thread", 10, bubble_muted))
                         .padding(Padding::from([2, 5]))
-                        .style(theme::ghost)
+                        .style(bubble_ghost(outgoing))
                         .on_press(Message::OpenThread(thread_id.clone())),
                 ]
                 .align_y(Alignment::Center),
@@ -1621,10 +1848,10 @@ impl App {
                     button(label(
                         format!("Thread · {replies} replies"),
                         10,
-                        theme::signal_text(),
+                        bubble_link,
                     ))
                     .padding(Padding::from([2, 5]))
-                    .style(theme::ghost)
+                    .style(bubble_ghost(outgoing))
                     .on_press(Message::OpenThread(message.id.clone())),
                 );
             }
@@ -1639,7 +1866,16 @@ impl App {
                     .unwrap_or_else(|| "Them".to_owned())
             };
             let status = if outgoing {
-                format!(" · {}", status_label(&message.status))
+                let failed_caption = caption.is_some_and(|caption| caption.is_failed());
+                if failed_caption && !message.is_failed() {
+                    " · caption failed".to_owned()
+                } else if outbox::is_paused(message) {
+                    " · Paused".to_owned()
+                } else if outbox::is_queued(message) {
+                    " · Queued".to_owned()
+                } else {
+                    format!(" · {}", status_label(&message.status))
+                }
             } else {
                 String::new()
             };
@@ -1651,13 +1887,13 @@ impl App {
             let starred = if starred { " · starred" } else { "" };
             body = body.push(
                 row![
-                    medium(name, 12, theme::ink()),
+                    medium(name, 12, bubble_ink),
                     label(
                         format!("  {}", format_time(&message.timestamp)),
                         11,
-                        theme::moss()
+                        bubble_muted
                     ),
-                    label(format!("{status}{edited}{starred}"), 11, theme::moss()),
+                    label(format!("{status}{edited}{starred}"), 11, bubble_muted),
                 ]
                 .align_y(Alignment::Center),
             );
@@ -1667,7 +1903,7 @@ impl App {
                 body = body.push(label(
                     format!("Disappears · {}", expiry_label(expires_at)),
                     10,
-                    theme::signal_text(),
+                    bubble_link,
                 ));
             }
         }
@@ -1689,12 +1925,12 @@ impl App {
                 if message.view_once && self.view_once_open.contains(&message.id) {
                     body = body.push(
                         row![
-                            button(label("Close once", 10, theme::moss()))
+                            button(label("Close once", 10, bubble_muted))
                                 .padding(Padding::from([2, 5]))
-                                .style(theme::ghost)
+                                .style(bubble_ghost(outgoing))
                                 .on_press(Message::CloseOnce(message.id.clone())),
                             gap(6),
-                            label("Closing hides the one-time render.", 10, theme::moss()),
+                            label("Closing hides the one-time render.", 10, bubble_muted),
                         ]
                         .align_y(Alignment::Center),
                     );
@@ -1703,25 +1939,105 @@ impl App {
             if let Some(poll) = &message.poll {
                 body = body.push(self.poll_view(message, poll, &caps));
             }
-            if let Some(value) = &message.text {
+            let display_text = caption
+                .map(|caption| caption.text.clone())
+                .unwrap_or_else(|| message.text.clone());
+            if let Some(value) = display_text {
                 body = body.push(
-                    text(value.clone())
+                    text(value)
                         .size(17.0)
                         .font(reading_font())
-                        .color(theme::ink())
+                        .color(bubble_ink)
                         .line_height(1.55)
                         .width(Length::Fill)
                         .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
                 );
             }
             if message.deleted && revealed {
-                body = body.push(label("Revealed from the archived copy.", 10, theme::moss()));
+                body = body.push(label("Revealed from the archived copy.", 10, bubble_muted));
             }
         }
 
-        if !message.reactions.is_empty() {
+        let mut failed_rows: Vec<(&WireMessage, Option<String>)> = Vec::new();
+        if message.is_failed() {
+            failed_rows.push((message, message.safe_send_error_detail()));
+        }
+        if outbox::is_paused(message) {
+            body = body.push(label(
+                "Paused · unlock or sign in to send",
+                11,
+                bubble_muted,
+            ));
+            body = body.push(
+                row![quiet_action(
+                    "Delete",
+                    bubble_muted,
+                    outgoing,
+                    Message::DeleteFailed(message.id.clone()),
+                )]
+                .spacing(2)
+                .align_y(Alignment::Center),
+            );
+        } else if outbox::is_queued(message) {
+            body = body.push(label("Queued · sends when online", 11, bubble_muted));
+            body = body.push(
+                row![
+                    quiet_action(
+                        "Send now",
+                        bubble_muted,
+                        outgoing,
+                        Message::RetrySend(message.id.clone()),
+                    ),
+                    quiet_action(
+                        "Delete",
+                        bubble_muted,
+                        outgoing,
+                        Message::DeleteFailed(message.id.clone()),
+                    ),
+                ]
+                .spacing(2)
+                .align_y(Alignment::Center),
+            );
+        }
+        if let Some(caption) = caption {
+            if caption.is_failed() {
+                failed_rows.push((caption, caption.safe_send_error_detail()));
+            }
+        }
+        for (failed, detail) in failed_rows {
+            if let Some(detail) = detail {
+                body = body.push(label(detail, 11, bubble_muted));
+            }
+            if let Some(retry_error) = self.failed_retry_errors.get(&failed.id) {
+                body = body.push(label(retry_error.clone(), 11, theme::danger_color()));
+            }
+            body = body.push(
+                row![
+                    quiet_action(
+                        "Retry",
+                        bubble_muted,
+                        outgoing,
+                        Message::RetrySend(failed.id.clone()),
+                    ),
+                    quiet_action(
+                        "Delete",
+                        bubble_muted,
+                        outgoing,
+                        Message::DeleteFailed(failed.id.clone()),
+                    ),
+                ]
+                .spacing(2)
+                .align_y(Alignment::Center),
+            );
+        }
+
+        let mut all_reactions = message.reactions.clone();
+        if let Some(caption) = caption {
+            all_reactions.extend(caption.reactions.clone());
+        }
+        if !all_reactions.is_empty() {
             let mut counts: Vec<(String, usize)> = Vec::new();
-            for reaction in &message.reactions {
+            for reaction in &all_reactions {
                 if let Some(entry) = counts
                     .iter_mut()
                     .find(|(emoji, _)| emoji == &reaction.emoji)
@@ -1748,20 +2064,47 @@ impl App {
 
         let mut actions = row![].spacing(2).align_y(Alignment::Center);
         if caps.replies {
-            actions = actions.push(quiet_action("Reply", Message::Reply(message.id.clone())));
+            actions = actions.push(quiet_action(
+                "Reply",
+                bubble_muted,
+                outgoing,
+                Message::Reply(message.id.clone()),
+            ));
         }
         if caps.threads && message.thread_id.is_none() {
             actions = actions.push(quiet_action(
                 "Reply in thread",
+                bubble_muted,
+                outgoing,
                 Message::OpenThread(message.id.clone()),
             ));
         }
-        if outgoing && !message.deleted && message.text.is_some() && caps.edits {
-            actions = actions.push(quiet_action("Edit", Message::Edit(message.id.clone())));
+        if outgoing
+            && !message.deleted
+            && message.text.is_some()
+            && caps.edits
+            && !message.is_failed()
+            && !outbox::is_queued(message)
+            && !outbox::is_paused(message)
+        {
+            actions = actions.push(quiet_action(
+                "Edit",
+                bubble_muted,
+                outgoing,
+                Message::Edit(message.id.clone()),
+            ));
         }
-        if outgoing && !message.deleted && caps.deletes {
+        if outgoing
+            && !message.deleted
+            && caps.deletes
+            && !message.is_failed()
+            && !outbox::is_queued(message)
+            && !outbox::is_paused(message)
+        {
             actions = actions.push(quiet_action(
                 "Delete",
+                bubble_muted,
+                outgoing,
                 Message::RequestConfirm(Confirm::DeleteMessage {
                     message_id: message.id.clone(),
                     view_once: message.view_once,
@@ -1771,18 +2114,42 @@ impl App {
         if message.text.is_some() && !message.deleted {
             actions = actions.push(quiet_action(
                 "Copy",
+                bubble_muted,
+                outgoing,
                 Message::CopyText(message.text.clone().unwrap_or_default()),
             ));
         }
         if !message.deleted {
             actions = actions.push(quiet_action(
                 if starred { "Unstar" } else { "Star" },
+                bubble_muted,
+                outgoing,
                 Message::ToggleStar(message.id.clone()),
             ));
+        }
+        let pinned = message.is_pinned_at(Utc::now());
+        if caps.pin && message.can_pin() && !sync::is_optimistic(message) {
+            if pinned {
+                actions = actions.push(quiet_action(
+                    "Unpin",
+                    bubble_muted,
+                    outgoing,
+                    Message::UnpinMessage(message.id.clone()),
+                ));
+            } else {
+                actions = actions.push(quiet_action(
+                    "Pin to chat",
+                    bubble_muted,
+                    outgoing,
+                    Message::TogglePinPicker(message.id.clone()),
+                ));
+            }
         }
         if caps.reactions && !message.deleted {
             actions = actions.push(quiet_action(
                 "React",
+                bubble_muted,
+                outgoing,
                 Message::ToggleReactionPicker(message.id.clone()),
             ));
         }
@@ -1790,32 +2157,54 @@ impl App {
             if caps.polls() && !poll.closed && !poll.native {
                 actions = actions.push(quiet_action(
                     "Close poll",
+                    bubble_muted,
+                    outgoing,
                     Message::ClosePoll(message.id.clone()),
                 ));
             }
-        }
-        if message.is_failed() {
-            actions = actions.push(quiet_action(
-                "Retry",
-                Message::RetrySend(message.id.clone()),
-            ));
         }
         body = body.push(actions);
 
         if self.reaction_picker.as_deref() == Some(message.id.as_str()) {
             let mut picker = row![].spacing(3).align_y(Alignment::Center);
-            for emoji in ["👍", "❤", "😂", "🎉", "👀", "🙏"] {
+            for emoji in self.custom_quick_emojis() {
                 picker = picker.push(
-                    button(label(emoji, 13, theme::ink()))
+                    button(label(emoji.clone(), 13, bubble_ink))
                         .padding(Padding::from([2, 5]))
-                        .style(theme::ghost)
+                        .style(bubble_ghost(outgoing))
                         .on_press(Message::React {
                             message_id: message.id.clone(),
-                            emoji: emoji.to_owned(),
+                            emoji,
                         }),
                 );
             }
-            picker = picker.push(label("Reactions need a server endpoint.", 9, theme::moss()));
+            body = body.push(picker);
+        }
+        if !pinned
+            && caps.pin
+            && message.can_pin()
+            && !sync::is_optimistic(message)
+            && self.pin_picker.as_deref() == Some(message.id.as_str())
+        {
+            let mut picker = row![label("Pin for", 10, bubble_muted)]
+                .spacing(3)
+                .align_y(Alignment::Center);
+            for (seconds, name) in PIN_DURATIONS {
+                let label_text = if seconds == PIN_DEFAULT_DURATION_SECONDS {
+                    format!("{name} (default)")
+                } else {
+                    name.to_owned()
+                };
+                picker = picker.push(
+                    button(label(label_text, 10, bubble_ink))
+                        .padding(Padding::from([2, 5]))
+                        .style(bubble_ghost(outgoing))
+                        .on_press(Message::PinMessage {
+                            message_id: message.id.clone(),
+                            duration_seconds: seconds,
+                        }),
+                );
+            }
             body = body.push(picker);
         }
 
@@ -1824,9 +2213,15 @@ impl App {
         } else {
             Some(theme::bubble_in())
         };
-        let text_color = theme::ink();
+        let text_color = bubble_ink;
         let mentions_me = !outgoing && self.message_mentions_me(message);
-        let bubble_border = if mentions_me {
+        let highlighted = self.highlight_message_id.as_deref() == Some(message.id.as_str());
+        let bubble_border = if highlighted {
+            iced::Border::default()
+                .color(theme::signal())
+                .width(2)
+                .rounded(4)
+        } else if mentions_me {
             iced::Border::default()
                 .color(theme::signal())
                 .width(1)
@@ -1964,14 +2359,18 @@ impl App {
         let chat_source = chat
             .map(|chat| chat.source.as_str())
             .unwrap_or(message.source.as_str());
-        // A native ballot is only real when a paired account owns the chat:
-        // the bridge then votes as that account. Everything else is read-only.
+        // Mirror the server gate: WhatsApp (paired account or legacy bridge
+        // session) can vote; an account-backed Instagram user session needs
+        // native_polls; other sources stay read-only. Account inference adopts
+        // the one connected account of the source for legacy chats.
         let account_backed = chat
-            .and_then(|chat| chat.account_id.as_deref())
-            .or(message.account_id.as_deref())
-            .is_some();
+            .map(|chat| self.account_for_chat(chat).is_some())
+            .unwrap_or_else(|| message.account_id.is_some());
+        let remote_ids_ok = chat
+            .and_then(|chat| chat.remote_id.as_deref())
+            .is_none_or(|remote| !remote.trim().is_empty());
         let voting_enabled = if poll.native {
-            caps.native_polls && account_backed && supports_native_poll_voting(chat_source)
+            remote_ids_ok && can_vote_native_poll(caps, chat_source, account_backed)
         } else {
             caps.local_polls
         };
@@ -1992,6 +2391,10 @@ impl App {
             format!("{total} {}", if total == 1 { "vote" } else { "votes" })
         };
 
+        let has_voter_names = poll
+            .options
+            .iter()
+            .any(|option| !poll.voter_names_for_option(&option.id).is_empty());
         let mut card = column![
             row![
                 medium(truncate(&poll.question, 72), 15, theme::ink()),
@@ -2009,7 +2412,11 @@ impl App {
                     } else {
                         "one choice"
                     },
-                    if poll.anonymous { " · anonymous" } else { "" }
+                    if poll.anonymous && !has_voter_names {
+                        " · anonymous"
+                    } else {
+                        ""
+                    }
                 ),
                 10,
                 theme::moss()
@@ -2038,15 +2445,21 @@ impl App {
             } else {
                 format!("{count} · {}%", (fraction * 100.0).round())
             };
-            let voters = if poll.anonymous {
-                String::new()
+            let voter_names = poll.voter_names_for_option(&option.id);
+            let voters = if voter_names.is_empty() {
+                if poll.anonymous && count > 0 {
+                    "Anonymous votes".to_owned()
+                } else {
+                    String::new()
+                }
+            } else if voter_names.len() > 6 {
+                format!(
+                    "{} +{} more",
+                    voter_names[..6].join(", "),
+                    voter_names.len() - 6
+                )
             } else {
-                poll.voters_for(&option.id)
-                    .iter()
-                    .filter_map(|vote| vote.voter_name.clone())
-                    .take(3)
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                voter_names.join(", ")
             };
             // Accent rings while a vote is possible; neutral fills once the
             // ballot is in; hollow neutral marks when only results remain.
@@ -2279,6 +2692,24 @@ impl App {
 
     fn composer_view(&self) -> Element<'_, Message> {
         let caps = self.selected_capabilities();
+        let selected_chat = self.selected_chat().cloned();
+        let account_backed = selected_chat
+            .as_ref()
+            .and_then(|chat| chat.account_id.as_deref())
+            .is_some();
+        let chat_native_polls = selected_chat.as_ref().and_then(|chat| chat.native_polls);
+        let chat_source_owned = selected_chat
+            .as_ref()
+            .map(|chat| chat.source.clone())
+            .unwrap_or_else(|| "local".to_owned());
+        let chat_source = chat_source_owned.as_str();
+        let can_mention_all = chat_source == "whatsapp"
+            && selected_chat
+                .as_ref()
+                .is_some_and(|chat| chat.kind == "group");
+        let can_create_poll =
+            can_create_poll_in_chat(&caps, account_backed, chat_native_polls, chat_source);
+        let poll_read_only = caps.poll_creation_read_only();
         let mut content = column![].spacing(7).width(Length::Fill);
 
         if self.poll_form.is_some() {
@@ -2425,6 +2856,54 @@ impl App {
 
         content = content.push(editor);
 
+        if self.mention_picker_open {
+            let mut picker = row![].spacing(4).align_y(Alignment::Center);
+            if self.participants_loading {
+                picker = picker.push(label("Loading members…", 10, theme::moss()));
+            } else {
+                if can_mention_all {
+                    picker = picker.push(
+                        button(label("@all", 11, theme::signal_text()))
+                            .padding(Padding::from([3, 6]))
+                            .style(theme::ghost)
+                            .on_press(Message::InsertMentionAll),
+                    );
+                }
+                for (participant, name) in self
+                    .participants
+                    .iter()
+                    .filter_map(|participant| {
+                        participant.mention_name().map(|name| (participant, name))
+                    })
+                    .take(12)
+                {
+                    picker = picker.push(
+                        button(label(format!("@{name}"), 11, theme::ink()))
+                            .padding(Padding::from([3, 6]))
+                            .style(theme::ghost)
+                            .on_press(Message::InsertMention {
+                                participant: participant.clone(),
+                            }),
+                    );
+                }
+                if self.participants.is_empty() && !can_mention_all {
+                    picker = picker.push(label("No members found.", 10, theme::moss()));
+                }
+            }
+            picker = picker.push(
+                button(label("Close", 10, theme::moss()))
+                    .padding(Padding::from([3, 6]))
+                    .style(theme::ghost)
+                    .on_press(Message::ToggleMentionPicker),
+            );
+            content = content.push(
+                container(picker.wrap())
+                    .width(Length::Fill)
+                    .padding(Padding::from([5, 8]))
+                    .style(theme::paper_raised),
+            );
+        }
+
         if self.attach_open {
             content = content.push(
                 row![
@@ -2460,6 +2939,41 @@ impl App {
                     .on_press(Message::ToggleAttach),
             );
         }
+        if self.pending_mention_all || !self.pending_mentions.is_empty() {
+            let mut names: Vec<String> = self
+                .pending_mentions
+                .iter()
+                .map(|participant| format!("@{}", participant.display_name()))
+                .collect();
+            if self.pending_mention_all {
+                names.push("@all".to_owned());
+            }
+            footer_bits = footer_bits.push(label(
+                format!("Mentions: {}", names.join(" ")),
+                10,
+                theme::moss(),
+            ));
+        }
+        if caps.mentions {
+            footer_bits = footer_bits.push(
+                button(label(
+                    if self.mention_picker_open {
+                        "Close mentions"
+                    } else {
+                        "Mention"
+                    },
+                    11,
+                    if self.mention_picker_open {
+                        theme::signal_text()
+                    } else {
+                        theme::moss()
+                    },
+                ))
+                .padding(Padding::from([4, 7]))
+                .style(theme::ghost)
+                .on_press(Message::ToggleMentionPicker),
+            );
+        }
         if caps.voice {
             footer_bits = footer_bits.push(
                 button(label("Voice file", 11, theme::moss()))
@@ -2488,7 +3002,7 @@ impl App {
                 .on_press(Message::ToggleViewOnce),
             );
         }
-        if caps.polls() {
+        if can_create_poll {
             footer_bits = footer_bits.push(
                 button(label(
                     if self.poll_form.is_some() {
@@ -2507,6 +3021,12 @@ impl App {
                 .style(theme::ghost)
                 .on_press(Message::TogglePollForm),
             );
+        } else if poll_read_only {
+            footer_bits = footer_bits.push(label(
+                "Polls are read-only here — you can vote, but this account cannot create one.",
+                10,
+                theme::moss(),
+            ));
         }
 
         let footer = row![
@@ -2563,13 +3083,16 @@ impl App {
             return space().into();
         };
         let caps = self.selected_capabilities();
-        // The server only creates a native poll for account-backed chats;
-        // legacy source-only chats get an ppipac-owned local poll.
-        let account_backed = self
-            .selected_chat()
-            .and_then(|chat| chat.account_id.as_deref())
-            .is_some();
-        let mode = if caps.native_polls && account_backed {
+        // The server resolves native vs local; fall back to the local check on
+        // older servers. Native needs native_poll_create (IG user sessions can
+        // only vote, never create).
+        let chat = self.selected_chat();
+        let account_backed = chat.is_some_and(|chat| self.account_for_chat(chat).is_some());
+        let source = chat.map(|chat| chat.source.as_str()).unwrap_or("local");
+        let native = chat.and_then(|chat| chat.native_polls).unwrap_or_else(|| {
+            caps.can_create_native_poll() && (account_backed || source == "whatsapp")
+        });
+        let mode = if native {
             "Native poll · votes sync with the chat app"
         } else {
             "Local poll · votes stay in ppipac and the bridge posts a summary"
@@ -2685,6 +3208,291 @@ impl App {
                 ..iced::widget::container::Style::default()
             })
             .into()
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Unified New chat                                                      */
+    /* --------------------------------------------------------------------- */
+
+    fn new_chat_view(&self) -> Element<'_, Message> {
+        let query = normalize_new_chat_query(&self.new_chat_query);
+        let active_query = !query.is_empty();
+        let sms_e164 = query_sms_e164(&self.new_chat_query);
+        let local_username = local_username_for_query(&self.new_chat_query);
+        let busy_key = self.new_chat_busy_key.clone();
+        let row_error = self.new_chat_row_error.clone();
+
+        let header = row![
+            button(label("Back", 11, theme::moss()))
+                .padding(Padding::from([5, 8]))
+                .style(theme::ghost)
+                .on_press(Message::OpenConversation),
+            gap(8),
+            reading("New chat", 22, theme::ink()),
+            space().width(Length::Fill),
+            if self.new_chat_loading {
+                Element::from(label("Searching…", 11, theme::moss()))
+            } else {
+                Element::from(space().width(Length::Fixed(0.0)))
+            },
+        ]
+        .align_y(Alignment::Center);
+
+        let search = text_input("Search people or type a number", &self.new_chat_query)
+            .on_input(Message::NewChatQueryChanged)
+            .padding(10.0)
+            .size(14.0)
+            .font(ui_font())
+            .style(theme::search)
+            .width(Length::Fill);
+
+        let mut content = column![].spacing(10).width(Length::Fill);
+
+        if let Some(error) = &self.new_chat_error {
+            content = content.push(
+                row![
+                    label(error.clone(), 12, theme::danger_color()),
+                    gap(8),
+                    button(label("Try again", 11, theme::signal_text()))
+                        .padding(Padding::from([3, 6]))
+                        .style(theme::ghost)
+                        .on_press(Message::NewChatRetry),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+        if self
+            .new_chat_response
+            .as_ref()
+            .is_some_and(|response| response.partial)
+        {
+            content = content.push(label(
+                "Some accounts couldn't be searched. Results may be incomplete.",
+                11,
+                theme::signal_text(),
+            ));
+        }
+
+        if self.new_chat_loading && self.new_chat_response.is_none() {
+            content = content.push(label("Searching…", 12, theme::moss()));
+        }
+
+        if active_query {
+            if self.new_chat_response.is_some() {
+                content = content.push(label(format!("Results for “{query}”"), 11, theme::moss()));
+            }
+            let mut has_content = false;
+
+            if let Some(e164) = sms_e164.clone() {
+                has_content = true;
+                let key = format!("sms:{e164}");
+                let contact = DirectoryContact {
+                    source: "sms".to_owned(),
+                    account_id: None,
+                    remote_id: Some(e164.clone()),
+                    user_id: None,
+                    thread_id: None,
+                    title: e164.clone(),
+                    username: None,
+                    phone: Some(e164.clone()),
+                    avatar_url: None,
+                    existing_chat: false,
+                    action: "create".to_owned(),
+                    chat_id: None,
+                };
+                let busy = busy_key.as_deref() == Some(key.as_str());
+                let error = row_error
+                    .as_ref()
+                    .filter(|(row_key, _)| row_key == &key)
+                    .map(|(_, message)| message.clone());
+                content = content.push(new_chat_row(
+                    format!("New SMS to {e164}"),
+                    "Text this number".to_owned(),
+                    if busy {
+                        "Working…".to_owned()
+                    } else {
+                        "New chat".to_owned()
+                    },
+                    busy,
+                    false,
+                    None,
+                    error,
+                    Some(Message::NewChatActivate { key, contact }),
+                ));
+            }
+
+            if let Some(response) = &self.new_chat_response {
+                let sections = group_directory_contacts(&response.contacts);
+                for (source, contacts) in sections {
+                    has_content = true;
+                    content = content.push(
+                        row![
+                            source_chip(&source, theme::moss(), theme::paper_color()),
+                            gap(6),
+                            label(source_label(&source), 11, theme::moss()),
+                        ]
+                        .align_y(Alignment::Center),
+                    );
+                    for (index, contact) in contacts.iter().enumerate() {
+                        let key = format!("{}:{index}", directory_contact_key(contact));
+                        let action = resolve_contact_action(contact);
+                        let action_label = match action {
+                            "open" => "Open",
+                            "create" => "New chat",
+                            _ => "Unavailable",
+                        };
+                        let subtitle = directory_contact_subtitle(contact)
+                            .unwrap_or_else(|| source_label(&contact.source).to_owned());
+                        let explanation = (action == "existing_only").then(|| {
+                            format!(
+                                "Can only open existing chats on {}.",
+                                source_label(&contact.source)
+                            )
+                        });
+                        let busy = busy_key.as_deref() == Some(key.as_str());
+                        let error = row_error
+                            .as_ref()
+                            .filter(|(row_key, _)| row_key == &key)
+                            .map(|(_, message)| message.clone());
+                        let message =
+                            (action != "existing_only").then(|| Message::NewChatActivate {
+                                key: key.clone(),
+                                contact: contact.clone(),
+                            });
+                        content = content.push(new_chat_row(
+                            contact.title.clone(),
+                            subtitle,
+                            if busy {
+                                "Working…".to_owned()
+                            } else {
+                                action_label.to_owned()
+                            },
+                            busy,
+                            action == "existing_only",
+                            explanation,
+                            error,
+                            message,
+                        ));
+                    }
+                }
+            }
+
+            if let Some(username) = local_username.clone() {
+                has_content = true;
+                let key = format!("ppipac:{username}");
+                let busy = busy_key.as_deref() == Some(key.as_str());
+                let error = row_error
+                    .as_ref()
+                    .filter(|(row_key, _)| row_key == &key)
+                    .map(|(_, message)| message.clone());
+                content = content.push(new_chat_row(
+                    format!("New ppipac chat with @{username}"),
+                    "Local room on this server".to_owned(),
+                    if busy {
+                        "Working…".to_owned()
+                    } else {
+                        "New chat".to_owned()
+                    },
+                    busy,
+                    false,
+                    None,
+                    error,
+                    Some(Message::NewChatStartLocal { key, username }),
+                ));
+            }
+
+            if !has_content && self.new_chat_response.is_some() && !self.new_chat_loading {
+                content = content.push(label("No one found", 15, theme::ink()));
+                content = content.push(label(
+                    format!("Nothing matches “{query}” in your connected accounts."),
+                    12,
+                    theme::moss(),
+                ));
+            }
+        } else if let Some(response) = &self.new_chat_response {
+            if response.contacts.is_empty() {
+                if !self.new_chat_loading {
+                    content = content.push(label("No recent chats yet", 15, theme::ink()));
+                    content = content.push(label(
+                        "Search for a name, @username or phone number to start a chat.",
+                        12,
+                        theme::moss(),
+                    ));
+                }
+            } else {
+                content = content.push(label("Recent chats", 11, theme::moss()));
+                for (index, contact) in response.contacts.iter().enumerate() {
+                    let key = format!("{}:{index}", directory_contact_key(contact));
+                    let action = resolve_contact_action(contact);
+                    let action_label = match action {
+                        "open" => "Open",
+                        "create" => "New chat",
+                        _ => "Unavailable",
+                    };
+                    let subtitle = match directory_contact_subtitle(contact) {
+                        Some(subtitle) => format!("{} · {subtitle}", source_label(&contact.source)),
+                        None => source_label(&contact.source).to_owned(),
+                    };
+                    let explanation = (action == "existing_only").then(|| {
+                        format!(
+                            "Can only open existing chats on {}.",
+                            source_label(&contact.source)
+                        )
+                    });
+                    let busy = busy_key.as_deref() == Some(key.as_str());
+                    let error = row_error
+                        .as_ref()
+                        .filter(|(row_key, _)| row_key == &key)
+                        .map(|(_, message)| message.clone());
+                    let message = (action != "existing_only").then(|| Message::NewChatActivate {
+                        key: key.clone(),
+                        contact: contact.clone(),
+                    });
+                    content = content.push(new_chat_row(
+                        contact.title.clone(),
+                        subtitle,
+                        if busy {
+                            "Working…".to_owned()
+                        } else {
+                            action_label.to_owned()
+                        },
+                        busy,
+                        action == "existing_only",
+                        explanation,
+                        error,
+                        message,
+                    ));
+                }
+            }
+            content = content.push(label("Start another way", 11, theme::moss()));
+            content = content.push(label(
+                "Type a phone number above for SMS, or a username for a ppipac room.",
+                12,
+                theme::moss(),
+            ));
+        }
+
+        let body = scrollable(
+            container(content)
+                .width(Length::Fill)
+                .max_width(720.0)
+                .padding(Padding::from([14, 24])),
+        )
+        .height(Length::Fill)
+        .style(theme::scrollable_style);
+
+        container(column![
+            container(
+                column![header, space().height(Length::Fixed(12.0)), search].width(Length::Fill)
+            )
+            .padding(Padding::from([16, 22])),
+            hr(),
+            container(body).width(Length::Fill).center_x(Length::Fill),
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::paper)
+        .into()
     }
 
     /* --------------------------------------------------------------------- */
@@ -3145,42 +3953,50 @@ impl App {
                 ));
                 form_column = form_column.push(space().height(Length::Fixed(8.0)));
             }
-
-            for field in fields_for_mode(&fields, &form.mode) {
-                let value = form.values.get(&field.name).map_or("", String::as_str);
+            if form.source == "snapchat" {
                 form_column = form_column.push(label(
-                    format!(
-                        "{}{}",
-                        field.display_label(),
-                        if field.required { " · required" } else { "" }
-                    ),
-                    11,
+                    "Create the account to open Snapchat's browser sign-in, then sign in on Snapchat's website and paste the cookies from that session. Text, media and replies are supported.",
+                    10,
                     theme::moss(),
                 ));
-                form_column = form_column.push(space().height(Length::Fixed(4.0)));
-                let input = text_input(field.placeholder.as_deref().unwrap_or(""), value)
-                    .on_input({
-                        let name = field.name.clone();
-                        move |value| Message::AccountFieldChanged {
-                            name: name.clone(),
-                            value,
-                        }
-                    })
-                    .padding(8.0)
-                    .size(13.0)
-                    .font(ui_font())
-                    .style(theme::field)
-                    .width(Length::Fill);
-                form_column = form_column.push(if field.is_secret() {
-                    Element::from(input.secure(true))
-                } else {
-                    Element::from(input)
-                });
-                if let Some(help) = &field.help {
-                    form_column = form_column.push(space().height(Length::Fixed(3.0)));
-                    form_column = form_column.push(label(help.clone(), 10, theme::moss()));
-                }
                 form_column = form_column.push(space().height(Length::Fixed(8.0)));
+            } else {
+                for field in fields_for_mode(&fields, &form.mode) {
+                    let value = form.values.get(&field.name).map_or("", String::as_str);
+                    form_column = form_column.push(label(
+                        format!(
+                            "{}{}",
+                            field.display_label(),
+                            if field.required { " · required" } else { "" }
+                        ),
+                        11,
+                        theme::moss(),
+                    ));
+                    form_column = form_column.push(space().height(Length::Fixed(4.0)));
+                    let input = text_input(field.placeholder.as_deref().unwrap_or(""), value)
+                        .on_input({
+                            let name = field.name.clone();
+                            move |value| Message::AccountFieldChanged {
+                                name: name.clone(),
+                                value,
+                            }
+                        })
+                        .padding(8.0)
+                        .size(13.0)
+                        .font(ui_font())
+                        .style(theme::field)
+                        .width(Length::Fill);
+                    form_column = form_column.push(if field.is_secret() {
+                        Element::from(input.secure(true))
+                    } else {
+                        Element::from(input)
+                    });
+                    if let Some(help) = &field.help {
+                        form_column = form_column.push(space().height(Length::Fixed(3.0)));
+                        form_column = form_column.push(label(help.clone(), 10, theme::moss()));
+                    }
+                    form_column = form_column.push(space().height(Length::Fixed(8.0)));
+                }
             }
 
             if let Some(error) = &self.account_error {
@@ -3229,11 +4045,7 @@ impl App {
                 let busy = self.accounts_busy.contains(&account.id);
                 let mut row_content = column![
                     row![
-                        chip(
-                            source_short(&account.source),
-                            theme::signal_ink(),
-                            theme::signal()
-                        ),
+                        source_chip(&account.source, theme::signal_ink(), theme::signal()),
                         gap(6),
                         medium(account.display_name.clone(), 14, theme::ink()),
                         gap(6),
@@ -3382,11 +4194,7 @@ impl App {
                 .filter(|account| account.source == source.id)
                 .count();
             let mut row = row![
-                chip(
-                    source_short(&source.id),
-                    theme::moss(),
-                    theme::paper_color()
-                ),
+                source_chip(&source.id, theme::moss(), theme::paper_color()),
                 gap(8),
                 column![
                     medium(source.display_label(), 14, theme::ink()),
@@ -3395,7 +4203,9 @@ impl App {
                 .spacing(1)
                 .width(Length::Fill),
                 label(
-                    if account_count == 0 {
+                    if source.id == "sms" {
+                        "Server-owned".to_owned()
+                    } else if account_count == 0 {
                         "Not connected".to_owned()
                     } else {
                         format!("{account_count} account(s)")
@@ -3413,6 +4223,8 @@ impl App {
                         .style(theme::ghost)
                         .on_press(Message::OpenWhatsApp),
                 );
+            } else if source.id == "sms" {
+                row = row.push(label("Managed on your phone", 9, theme::moss()));
             } else if source.credential_fields.is_empty() {
                 row = row.push(label("No fields published", 9, theme::moss()));
             } else {
@@ -3607,6 +4419,69 @@ impl App {
                     panel = panel.push(space().height(Length::Fixed(8.0)));
                     panel = panel.push(
                         button(label("Verify password", 12, theme::signal_ink()))
+                            .padding(Padding::from([7, 11]))
+                            .style(theme::primary)
+                            .on_press(Message::SubmitLoginVerify),
+                    );
+                }
+                LoginPhase::Browser => {
+                    panel = panel.push(label(
+                        "Sign in to Snapchat in your browser, then paste the cookies from that signed-in session.",
+                        12,
+                        theme::ink(),
+                    ));
+                    panel = panel.push(space().height(Length::Fixed(6.0)));
+                    if let Some(url) = &login.login_url {
+                        panel = panel.push(
+                            container(label(url.clone(), 11, theme::signal_text()))
+                                .padding(Padding::from([6, 9]))
+                                .width(Length::Fill)
+                                .style(theme::paper),
+                        );
+                        panel = panel.push(space().height(Length::Fixed(6.0)));
+                        panel = panel.push(
+                            row![
+                                button(label("Open browser", 11, theme::signal_ink()))
+                                    .padding(Padding::from([6, 10]))
+                                    .style(theme::primary)
+                                    .on_press(Message::OpenLoginUrl(url.clone())),
+                                button(label("Copy link", 11, theme::ink()))
+                                    .padding(Padding::from([6, 10]))
+                                    .style(theme::secondary)
+                                    .on_press(Message::CopyText(url.clone())),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                        );
+                        panel = panel.push(space().height(Length::Fixed(6.0)));
+                    }
+                    if !login.cookie_domains.is_empty() {
+                        panel = panel.push(label(
+                            format!("Cookie domains: {}", login.cookie_domains.join(", ")),
+                            10,
+                            theme::moss(),
+                        ));
+                        panel = panel.push(space().height(Length::Fixed(4.0)));
+                    }
+                    panel = panel.push(label(
+                        "Snapchat cookies (Cookie header or JSON export)",
+                        11,
+                        theme::moss(),
+                    ));
+                    panel = panel.push(space().height(Length::Fixed(4.0)));
+                    panel = panel.push(
+                        text_input("name=value; ... or JSON", &login.cookies)
+                            .on_input(Message::LoginCookiesChanged)
+                            .secure(true)
+                            .padding(8.0)
+                            .size(13.0)
+                            .font(ui_font())
+                            .style(theme::field)
+                            .width(Length::Fill),
+                    );
+                    panel = panel.push(space().height(Length::Fixed(8.0)));
+                    panel = panel.push(
+                        button(label("Verify cookies", 12, theme::signal_ink()))
                             .padding(Padding::from([7, 11]))
                             .style(theme::primary)
                             .on_press(Message::SubmitLoginVerify),
@@ -4089,6 +4964,78 @@ impl App {
     /* Preferences                                                           */
     /* --------------------------------------------------------------------- */
 
+    fn custom_emoji_editor(&self) -> Element<'static, Message> {
+        const CHOICES: &[&str] = &[
+            "👍", "❤️", "😂", "🎉", "👀", "🙏", "🔥", "😮", "😢", "💯", "✅", "❌", "😍", "🤔",
+            "😅", "🥳", "👏", "💪", "👌", "🤝", "🚀", "☕", "🍕", "🌙", "✨", "😎", "🤯", "🫡",
+            "💀", "🫠", "🫶", "🙈", "🫣", "🤌", "🧠", "💡", "📌", "⚠️", "🔔", "💬",
+        ];
+        let selected: Vec<&str> = self.custom_palette_input.split_whitespace().collect();
+        let mut grid = column![].spacing(4);
+        for chunk in CHOICES.chunks(10) {
+            let mut line = row![].spacing(3).align_y(Alignment::Center);
+            for emoji in chunk {
+                let active = selected.contains(emoji);
+                line = line.push(
+                    button(label(
+                        *emoji,
+                        16,
+                        if active {
+                            theme::signal_text()
+                        } else {
+                            theme::ink()
+                        },
+                    ))
+                    .padding(Padding::from([2, 4]))
+                    .style(theme::choice(active))
+                    .on_press(Message::TogglePaletteEmoji((*emoji).to_owned())),
+                );
+            }
+            grid = grid.push(line);
+        }
+        column![
+            medium("Custom emoji palette", 14, theme::ink()),
+            space().height(Length::Fixed(3.0)),
+            label(
+                "Pick up to six quick reactions for the message reaction row. Save to apply them to your account; Clear returns to the default six.",
+                11,
+                theme::moss(),
+            ),
+            space().height(Length::Fixed(8.0)),
+            grid,
+            space().height(Length::Fixed(8.0)),
+            row![
+                toggler(self.custom_palette_enabled)
+                    .label("Enabled")
+                    .on_toggle(Message::ToggleCustomPaletteEnabled)
+                    .style(theme::toggler_style),
+                gap(8),
+                button(label("Save palette", 11, theme::signal_ink()))
+                    .padding(Padding::from([5, 9]))
+                    .style(theme::primary)
+                    .on_press(Message::SaveCustomPalette),
+                gap(6),
+                button(label("Clear", 11, theme::moss()))
+                    .padding(Padding::from([5, 9]))
+                    .style(theme::ghost)
+                    .on_press(Message::ClearCustomPalette),
+                gap(8),
+                label(
+                    if selected.is_empty() {
+                        "Using the default six reactions.".to_owned()
+                    } else {
+                        format!("Quick reactions: {}", selected.join(" "))
+                    },
+                    10,
+                    theme::moss(),
+                ),
+            ]
+            .align_y(Alignment::Center),
+        ]
+        .spacing(0)
+        .into()
+    }
+
     fn preferences_section(&self) -> Element<'static, Message> {
         let boolean = |key: &str| {
             self.preferences
@@ -4245,6 +5192,7 @@ impl App {
                     boolean("messaging.rules"),
                     true,
                 ),
+                self.custom_emoji_editor(),
             ],
         );
 
@@ -4459,7 +5407,7 @@ impl App {
                 let removing = self.saved_removing.as_deref() == Some(message.id.as_str());
 
                 let mut header = row![
-                    chip(source_short(&source), theme::moss(), theme::paper_color()),
+                    source_chip(&source, theme::moss(), theme::paper_color()),
                     button(label(truncate(&title, 48), 13, theme::ink()))
                         .padding(Padding::from([2, 3]))
                         .style(theme::ghost)
@@ -4666,6 +5614,59 @@ impl App {
                 .padding(Padding::from([3, 5]))
                 .style(theme::ghost)
                 .on_press(Message::CopyText(chat.title.clone())),
+            space().height(Length::Fixed(14.0)),
+            hr(),
+            space().height(Length::Fixed(14.0)),
+            label("Notifications", 11, theme::moss()),
+            space().height(Length::Fixed(6.0)),
+            {
+                let level = chat.effective_level();
+                let busy = self.mute_busy.as_deref() == Some(chat.id.as_str());
+                let mut level_row = row![].spacing(4).align_y(Alignment::Center);
+                for option in [
+                    NotificationLevel::All,
+                    NotificationLevel::Mentions,
+                    NotificationLevel::None,
+                ] {
+                    let active = level == option;
+                    level_row = level_row.push(
+                        button(label(
+                            option.label(),
+                            10,
+                            if active {
+                                theme::signal_text()
+                            } else {
+                                theme::moss()
+                            },
+                        ))
+                        .padding(Padding::from([4, 7]))
+                        .style(theme::choice(active))
+                        .on_press_maybe((!busy && !active).then(|| {
+                            Message::SetNotificationLevel {
+                                chat_id: chat.id.clone(),
+                                level: option,
+                            }
+                        })),
+                    );
+                }
+                let hint = match level {
+                    NotificationLevel::All => "Every message notifies you",
+                    NotificationLevel::Mentions => "Only mentions, @all and direct messages",
+                    NotificationLevel::None => "Silenced — no notifications or sounds",
+                };
+                let mut block = column![
+                    level_row,
+                    space().height(Length::Fixed(4.0)),
+                    label(hint, 10, theme::moss())
+                ];
+                if let Some(notice) = &self.mute_notice {
+                    block = block.push(label(notice.clone(), 10, theme::moss()));
+                }
+                if let Some(error) = &self.mute_error {
+                    block = block.push(label(error.clone(), 10, theme::danger_color()));
+                }
+                Element::from(block)
+            },
             space().height(Length::Fixed(14.0)),
             hr(),
             space().height(Length::Fixed(14.0)),
@@ -4976,6 +5977,56 @@ impl App {
 /* Standalone widgets                                                        */
 /* ------------------------------------------------------------------------- */
 
+fn new_chat_row(
+    title: String,
+    subtitle: String,
+    action: String,
+    busy: bool,
+    disabled: bool,
+    explanation: Option<String>,
+    error: Option<String>,
+    message: Option<Message>,
+) -> Element<'static, Message> {
+    let mut body = column![
+        medium(title, 13, theme::ink()),
+        label(subtitle, 11, theme::moss())
+    ]
+    .spacing(1)
+    .width(Length::Fill);
+    if let Some(explanation) = explanation {
+        body = body.push(label(explanation, 10, theme::moss()));
+    }
+    if let Some(error) = error {
+        body = body.push(label(error, 10, theme::danger_color()));
+    }
+    let action_text = if busy {
+        "Working…".to_owned()
+    } else {
+        action
+    };
+    let inner = row![
+        body,
+        label(
+            action_text,
+            11,
+            if disabled {
+                theme::moss()
+            } else {
+                theme::signal_text()
+            },
+        ),
+    ]
+    .align_y(Alignment::Center)
+    .spacing(8);
+    let press = if disabled || busy { None } else { message };
+    button(inner)
+        .width(Length::Fill)
+        .padding(Padding::from([9, 12]))
+        .style(theme::chat_row(false))
+        .on_press_maybe(press)
+        .into()
+}
+
 fn source_rail_button(
     label_text: &'static str,
     short: &'static str,
@@ -4989,8 +6040,13 @@ fn source_rail_button(
     } else {
         theme::moss()
     };
+    let short_badge: Element<'static, Message> = if short == "SC" {
+        chip(short, SNAPCHAT_INK, SNAPCHAT_YELLOW)
+    } else {
+        medium(short, 10, color).into()
+    };
     let mut content = column![
-        medium(short, 10, color),
+        short_badge,
         space().height(Length::Fixed(2.0)),
         label(label_text, 8, color),
         if unread > 0 {
@@ -5739,5 +6795,42 @@ mod tests {
         assert_eq!(disappearing_label(7 * 86_400), "Disappearing · 7d");
         assert_eq!(disappearing_label(3_600), "Disappearing · 1h");
         assert_eq!(disappearing_label(90), "Disappearing · 1m");
+    }
+
+    #[test]
+    fn pinned_banner_parts_pick_sender_and_fallbacks() {
+        let pin = ppipac_desktop_core::models::PinnedMessageSummary {
+            id: "m1".to_owned(),
+            sender_id: Some("u1".to_owned()),
+            sender_name: Some("  Alice  ".to_owned()),
+            snippet: None,
+            kind: "image".to_owned(),
+            pinned_at: "2026-12-26T11:00:00Z".to_owned(),
+            pinned_until: None,
+            pinned_by: None,
+        };
+        assert_eq!(
+            pinned_banner_parts(&pin, "direct", "Alice", Some("me")),
+            ("Alice".to_owned(), "image".to_owned())
+        );
+        assert_eq!(
+            pinned_banner_parts(&pin, "direct", "Alice", Some("u1")),
+            ("You".to_owned(), "image".to_owned())
+        );
+        let mut unnamed = pin.clone();
+        unnamed.sender_name = None;
+        assert_eq!(
+            pinned_banner_parts(&unnamed, "group", "Studio", None).0,
+            "Someone"
+        );
+        assert_eq!(
+            pinned_banner_parts(&unnamed, "direct", "Alice", None).0,
+            "Alice"
+        );
+        unnamed.kind = "  ".to_owned();
+        assert_eq!(
+            pinned_banner_parts(&unnamed, "direct", "Alice", None).1,
+            "Pinned message"
+        );
     }
 }

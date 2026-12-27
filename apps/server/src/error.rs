@@ -20,6 +20,9 @@ pub struct AppError {
     code: &'static str,
     message: String,
     retry_after_ms: Option<u64>,
+    /// The underlying cause was a transient SQLite lock/busy error, so a
+    /// caller retrying the whole transaction can succeed.
+    busy: bool,
 }
 
 impl AppError {
@@ -29,6 +32,7 @@ impl AppError {
             code,
             message: message.into(),
             retry_after_ms: None,
+            busy: false,
         }
     }
 
@@ -97,6 +101,7 @@ impl AppError {
             code: "index_building",
             message: "the search index is building; retry shortly".to_owned(),
             retry_after_ms: Some(retry_after_ms),
+            busy: false,
         }
     }
 
@@ -115,6 +120,25 @@ impl AppError {
         Self::new(StatusCode::TOO_MANY_REQUESTS, "too_many_requests", message)
     }
 
+    /// The upstream bridge/source is rate limiting requests. Uses the stable
+    /// name shared with the bridge error envelopes (`rate_limited`).
+    #[must_use]
+    pub fn rate_limited(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", message)
+    }
+
+    /// The source cannot start a direct chat (for example Facebook Graph or a
+    /// Telegram bot for an unknown chat). 422 keeps the envelope distinct from
+    /// malformed input (400) and a server fault (500).
+    #[must_use]
+    pub fn unsupported_source(message: impl Into<String>) -> Self {
+        Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unsupported_source",
+            message,
+        )
+    }
+
     #[must_use]
     pub fn not_implemented(message: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_IMPLEMENTED, "not_implemented", message)
@@ -130,6 +154,20 @@ impl AppError {
     #[must_use]
     pub fn bad_gateway(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_GATEWAY, "bad_gateway", message)
+    }
+
+    /// A 502 with a domain-specific stable code (for example
+    /// `drive_unavailable`).
+    #[must_use]
+    pub fn bad_gateway_code(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_GATEWAY, code, message)
+    }
+
+    /// A 503 with a domain-specific stable code (for example
+    /// `drive_not_configured`).
+    #[must_use]
+    pub fn service_unavailable_code(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, code, message)
     }
 
     /// The source/account does not advertise this capability.
@@ -184,6 +222,12 @@ impl AppError {
     pub fn message(&self) -> &str {
         &self.message
     }
+
+    /// The cause was a transient SQLite lock; retrying the transaction is safe.
+    #[must_use]
+    pub const fn is_busy(&self) -> bool {
+        self.busy
+    }
 }
 
 impl std::fmt::Display for AppError {
@@ -196,8 +240,29 @@ impl std::error::Error for AppError {}
 
 impl From<sqlx::Error> for AppError {
     fn from(error: sqlx::Error) -> Self {
-        Self::internal(format_args!("sqlx error: {error}"))
+        let busy = sqlx_is_busy(&error);
+        let mut app = Self::internal(format_args!("sqlx error: {error}"));
+        app.busy = busy;
+        app
     }
+}
+
+/// SQLite reports contention as BUSY/LOCKED (primary codes 5/6, extended
+/// codes such as BUSY_SNAPSHOT 517): the statement may be retried.
+fn sqlx_is_busy(error: &sqlx::Error) -> bool {
+    let sqlx::Error::Database(database) = error else {
+        return false;
+    };
+    if matches!(
+        database.code().as_deref(),
+        Some("5") | Some("6") | Some("261") | Some("262") | Some("517")
+    ) {
+        return true;
+    }
+    let message = database.message().to_ascii_lowercase();
+    message.contains("database is locked")
+        || message.contains("database table is locked")
+        || message.contains("busy")
 }
 
 impl From<anyhow::Error> for AppError {

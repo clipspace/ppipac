@@ -86,6 +86,68 @@ export function scrubTimeAt(
 }
 
 /**
+ * Where a horizontal scrub drag lands: the touch-down x plus the cumulative
+ * translation, mapped onto the track. Uses the gesture's own coordinates, so
+ * leaving the bar's bounds never snaps the position back like Android's
+ * per-view `locationX` did.
+ */
+export function scrubTimeForDrag(
+  startX: number,
+  translationX: number,
+  trackWidth: number,
+  durationSeconds: number,
+): number {
+  if (!Number.isFinite(startX) || !Number.isFinite(translationX)) return 0;
+  return scrubTimeAt(startX + translationX, trackWidth, durationSeconds);
+}
+
+/** A clip can be scrubbed only with a known positive duration and not live. */
+export function isScrubbableDuration(
+  durationSeconds: number,
+  live = false,
+): boolean {
+  if (live) return false;
+  return Number.isFinite(durationSeconds) && durationSeconds > 0;
+}
+
+/** Minimum gap between live seeks while the finger is dragging. */
+export const LIVE_SEEK_INTERVAL_MS = 70;
+
+/** Throttle live scrub seeks: the first move emits, then at most one per window. */
+export function shouldEmitLiveSeek(
+  nowMs: number,
+  lastMs: number,
+  intervalMs: number = LIVE_SEEK_INTERVAL_MS,
+): boolean {
+  if (!Number.isFinite(nowMs)) return false;
+  if (!Number.isFinite(lastMs)) return true;
+  if (!Number.isFinite(intervalMs) || intervalMs <= 0) return true;
+  return nowMs - lastMs >= intervalMs;
+}
+
+/** How long after a seek the UI ignores a `timeUpdate` that still shows the old spot. */
+export const SEEK_TIME_GUARD_MS = 320;
+/** Distance from the seek target beyond which a fresh `timeUpdate` is stale. */
+export const SEEK_TIME_TOLERANCE_SECONDS = 0.35;
+
+/**
+ * True when a `timeUpdate` arriving shortly after a seek still reports the
+ * pre-seek position (native players can emit one last old tick).
+ */
+export function isStaleSeekTimeUpdate(
+  currentSeconds: number,
+  targetSeconds: number,
+  elapsedMs: number,
+): boolean {
+  if (!Number.isFinite(currentSeconds) || !Number.isFinite(targetSeconds)) {
+    return false;
+  }
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return false;
+  if (elapsedMs > SEEK_TIME_GUARD_MS) return false;
+  return Math.abs(currentSeconds - targetSeconds) > SEEK_TIME_TOLERANCE_SECONDS;
+}
+
+/**
  * Clock text for the player controls (`m:ss`, or `h:mm:ss` past an hour).
  * Unlike the metadata duration pill this truncates instead of rounding, so a
  * clip that has not finished yet never appears to be at its own end.

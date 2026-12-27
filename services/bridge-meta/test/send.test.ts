@@ -3,7 +3,11 @@ import { describe, expect, it } from "vitest";
 import { parseCredentials } from "../src/credentials.js";
 import { pollUuid } from "../src/meta/polls.js";
 import { parseSendRequest } from "../src/requests.js";
-import { UnsupportedCapabilityError } from "../src/errors.js";
+import {
+  BridgeUnavailableError,
+  GraphApiError,
+  UnsupportedCapabilityError,
+} from "../src/errors.js";
 import type {
   GraphAttachmentInput,
   GraphClient,
@@ -262,6 +266,63 @@ describe("Facebook Messenger send adapter", () => {
         message: { text: "hello" },
       },
     });
+  });
+
+  it("reports transient vs permanent last_error_code when start fails", async () => {
+    const failures: Array<{ error: Error; code: string }> = [
+      {
+        error: new GraphApiError(0, null, null),
+        code: "temporarily_unavailable",
+      },
+      { error: new GraphApiError(503, null, null), code: "temporarily_unavailable" },
+      { error: new GraphApiError(429, null, null), code: "rate_limited" },
+      { error: new GraphApiError(400, 190, null), code: "login_required" },
+      { error: new GraphApiError(401, null, null), code: "login_required" },
+      { error: new GraphApiError(400, 100, null), code: "bridge_error" },
+      {
+        error: new BridgeUnavailableError("Meta access token is missing"),
+        code: "bridge_error",
+      },
+      {
+        error: new BridgeUnavailableError("Meta is temporarily unavailable", 503),
+        code: "temporarily_unavailable",
+      },
+    ];
+    for (const failure of failures) {
+      const graph = new FakeGraph();
+      graph.getNode = async () => {
+        throw failure.error;
+      };
+      const adapter = new FacebookMessengerAdapter({
+        graphFactory: () => graph,
+      });
+      const { session, statuses, events } = makeSession(
+        adapter,
+        "facebook",
+        FACEBOOK_ACCOUNT_ID,
+        facebookCredentials(),
+      );
+
+      await session.start();
+
+      expect(session.status()).toMatchObject({
+        state: "error",
+        connected: false,
+        last_error_code: failure.code,
+        last_error: expect.any(String),
+      });
+      expect(statuses.at(-1)).toMatchObject({
+        state: "error",
+        last_error_code: failure.code,
+      });
+      const connection = events
+        .filter((event) => event.type === "connection")
+        .at(-1);
+      expect(connection?.data).toMatchObject({
+        state: "error",
+        last_error_code: failure.code,
+      });
+    }
   });
 
   it("uploads outgoing media and sends an attachment", async () => {
@@ -551,6 +612,30 @@ describe("Instagram Messaging send adapter", () => {
     });
   });
 
+  it("accepts an optional bounded client_id on sends", () => {
+    const withKey = parseSendRequest({
+      remote_id: CHAT_ID,
+      kind: "text",
+      text: "hello",
+      client_id: "  client-1  ",
+    });
+    expect(withKey.client_id).toBe("client-1");
+    const withoutKey = parseSendRequest({
+      remote_id: CHAT_ID,
+      kind: "text",
+      text: "hello",
+    });
+    expect(withoutKey.client_id).toBeUndefined();
+    expect(() =>
+      parseSendRequest({
+        remote_id: CHAT_ID,
+        kind: "text",
+        text: "hello",
+        client_id: "x".repeat(201),
+      }),
+    ).toThrow(/client_id is too long/);
+  });
+
   it("refuses Messenger templates", async () => {
     const graph = new FakeGraph();
     const adapter = new InstagramMessagingAdapter({ graphFactory: () => graph });
@@ -570,5 +655,56 @@ describe("Instagram Messaging send adapter", () => {
         }),
       ),
     ).rejects.toBeInstanceOf(UnsupportedCapabilityError);
+  });
+});
+
+describe("Native poll and vote request parsing", () => {
+  it("accepts a native poll on send and parses vote poll metadata", async () => {
+    const { parseVoteRequest } = await import("../src/requests.js");
+    const sent = parseSendRequest({
+      remote_id: CHAT_ID,
+      kind: "poll",
+      text: "Lunch?",
+      poll: {
+        id: "poll-1",
+        question: "Lunch?",
+        options: [
+          { id: "opt-1", text: "Pizza" },
+          { id: "opt-2", text: "Sushi" },
+        ],
+        multiple: false,
+        anonymous: false,
+        expires_at: null,
+        closed: false,
+        native: true,
+        totals: [],
+      },
+    });
+    expect(sent.poll).toMatchObject({
+      id: "poll-1",
+      question: "Lunch?",
+      native: true,
+      options: [
+        { id: "opt-1", text: "Pizza" },
+        { id: "opt-2", text: "Sushi" },
+      ],
+    });
+
+    const vote = parseVoteRequest({
+      remote_id: CHAT_ID,
+      message_remote_id: "poll-msg-1",
+      option_ids: ["opt-2"],
+      option_texts: ["Sushi"],
+      poll_id: "poll-1",
+      poll_timestamp_ms: 1_700_000_000_000,
+    });
+    expect(vote).toEqual({
+      remote_id: CHAT_ID,
+      message_remote_id: "poll-msg-1",
+      option_ids: ["opt-2"],
+      option_texts: ["Sushi"],
+      poll_id: "poll-1",
+      poll_timestamp_ms: 1_700_000_000_000,
+    });
   });
 });

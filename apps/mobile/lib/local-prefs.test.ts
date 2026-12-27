@@ -17,7 +17,12 @@ vi.mock("./settings", () => ({
 }));
 
 const PREFS_KEY = "ppipac.localChatPrefs.v1";
+const DRAFTS_KEY = "ppipac.localDrafts.v1";
 const DEVICE_KEY = "ppipac.devicePrefs.v1";
+
+function storedDrafts(): unknown {
+  return JSON.parse(store.data.get(DRAFTS_KEY) ?? "{}");
+}
 
 function stored(): unknown {
   return JSON.parse(store.data.get(PREFS_KEY) ?? "{}");
@@ -63,6 +68,44 @@ describe("clearing chat wallpapers", () => {
   });
 });
 
+describe("draft persistence", () => {
+  it("writes an emptied draft immediately over an earlier pending keystroke", async () => {
+    vi.useFakeTimers();
+    try {
+      const { saveDraft, getDraft } = await import("./local-prefs");
+
+      await saveDraft("a", "ahoj");
+      expect(store.data.has(DRAFTS_KEY)).toBe(false);
+      expect(getDraft("a")).toBe("ahoj");
+
+      await saveDraft("a", "");
+      expect(getDraft("a")).toBe("");
+      expect(storedDrafts()).toEqual({});
+
+      // The superseded keystroke timer must not resurrect the old draft.
+      await vi.advanceTimersByTimeAsync(600);
+      expect(storedDrafts()).toEqual({});
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("flushes a pending draft on demand (background save)", async () => {
+    vi.useFakeTimers();
+    try {
+      const { saveDraft, flushDraftSave } = await import("./local-prefs");
+
+      await saveDraft("a", "ahoj ");
+      expect(store.data.has(DRAFTS_KEY)).toBe(false);
+
+      await flushDraftSave();
+      expect(storedDrafts()).toEqual({ a: "ahoj " });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("device preferences", () => {
   it("persists haptics and the app icon in one map", async () => {
     const { setDevicePref, getDevicePrefs } = await import("./local-prefs");
@@ -75,13 +118,103 @@ describe("device preferences", () => {
       appIcon: "brass",
       pinchZoom: true,
       experimentalInstagramFeed: false,
+      experimentalFeed: false,
+      experimentalFeedPlatforms: ["instagram"],
+      experimentalTikTokUrls: [],
+      experimentalFeedDownloadPolicy: "wifi",
+      experimentalFeedInstagramKind: "feed",
+      experimentalFeedMode: "forYou",
     });
     expect(JSON.parse(store.data.get(DEVICE_KEY) ?? "{}")).toEqual({
       haptics: "strong",
       appIcon: "brass",
       pinchZoom: true,
       experimentalInstagramFeed: false,
+      experimentalFeed: false,
+      experimentalFeedPlatforms: ["instagram"],
+      experimentalTikTokUrls: [],
+      experimentalFeedDownloadPolicy: "wifi",
+      experimentalFeedInstagramKind: "feed",
+      experimentalFeedMode: "forYou",
     });
+  });
+
+  it("persists the experimental feed toggle, platforms and download policy", async () => {
+    const { setDevicePref, getDevicePrefs } = await import("./local-prefs");
+
+    await setDevicePref("experimentalFeed", true);
+    await setDevicePref("experimentalFeedPlatforms", ["instagram", "tiktok"]);
+    await setDevicePref("experimentalFeedDownloadPolicy", "always");
+    await setDevicePref("experimentalTikTokUrls", [
+      "https://www.tiktok.com/@alice/video/42",
+    ]);
+
+    expect(getDevicePrefs().experimentalFeed).toBe(true);
+    expect(getDevicePrefs().experimentalFeedPlatforms).toEqual([
+      "instagram",
+      "tiktok",
+    ]);
+    expect(getDevicePrefs().experimentalTikTokUrls).toEqual([
+      "https://www.tiktok.com/@alice/video/42",
+    ]);
+    expect(getDevicePrefs().experimentalFeedDownloadPolicy).toBe("always");
+    expect(JSON.parse(store.data.get(DEVICE_KEY) ?? "{}")).toMatchObject({
+      experimentalFeed: true,
+      experimentalFeedPlatforms: ["instagram", "tiktok"],
+      experimentalTikTokUrls: ["https://www.tiktok.com/@alice/video/42"],
+      experimentalFeedDownloadPolicy: "always",
+    });
+  });
+
+  it("remembers the Experimental feed Reels tab and ranking mode", async () => {
+    const {
+      getDevicePrefs,
+      isDevicePrefsLoaded,
+      setDevicePref,
+    } = await import("./local-prefs");
+
+    expect(isDevicePrefsLoaded()).toBe(false);
+    expect(getDevicePrefs().experimentalFeedInstagramKind).toBe("feed");
+    expect(getDevicePrefs().experimentalFeedMode).toBe("forYou");
+
+    await setDevicePref("experimentalFeedInstagramKind", "reels");
+    await setDevicePref("experimentalFeedMode", "following");
+
+    expect(isDevicePrefsLoaded()).toBe(true);
+    expect(getDevicePrefs().experimentalFeedInstagramKind).toBe("reels");
+    expect(getDevicePrefs().experimentalFeedMode).toBe("following");
+    expect(JSON.parse(store.data.get(DEVICE_KEY) ?? "{}")).toMatchObject({
+      experimentalFeedInstagramKind: "reels",
+      experimentalFeedMode: "following",
+    });
+  });
+
+  it("reads back a remembered Reels tab and repairs a bad value", async () => {
+    store.data.set(
+      DEVICE_KEY,
+      JSON.stringify({
+        experimentalFeedInstagramKind: "reels",
+        experimentalFeedMode: "following",
+      }),
+    );
+    const { ensureDevicePrefs, getDevicePrefs } = await import("./local-prefs");
+
+    await ensureDevicePrefs();
+    expect(getDevicePrefs().experimentalFeedInstagramKind).toBe("reels");
+    expect(getDevicePrefs().experimentalFeedMode).toBe("following");
+
+    vi.resetModules();
+    store.data.set(
+      DEVICE_KEY,
+      JSON.stringify({
+        experimentalFeedInstagramKind: "stories",
+        experimentalFeedMode: "trending",
+      }),
+    );
+    const reloaded = await import("./local-prefs");
+    await reloaded.ensureDevicePrefs();
+    expect(reloaded.getDevicePrefs().experimentalFeedInstagramKind).toBe("feed");
+    expect(reloaded.getDevicePrefs().experimentalFeedMode).toBe("forYou");
   });
 
   it("persists the experimental Instagram feed switch off by default", async () => {
@@ -120,6 +253,12 @@ describe("device preferences", () => {
       appIcon: "mono",
       pinchZoom: true,
       experimentalInstagramFeed: false,
+      experimentalFeed: false,
+      experimentalFeedPlatforms: ["instagram"],
+      experimentalTikTokUrls: [],
+      experimentalFeedDownloadPolicy: "wifi",
+      experimentalFeedInstagramKind: "feed",
+      experimentalFeedMode: "forYou",
     });
   });
 
@@ -134,6 +273,12 @@ describe("device preferences", () => {
       appIcon: "default",
       pinchZoom: true,
       experimentalInstagramFeed: false,
+      experimentalFeed: false,
+      experimentalFeedPlatforms: ["instagram"],
+      experimentalTikTokUrls: [],
+      experimentalFeedDownloadPolicy: "wifi",
+      experimentalFeedInstagramKind: "feed",
+      experimentalFeedMode: "forYou",
     });
   });
 });

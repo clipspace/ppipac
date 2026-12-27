@@ -37,6 +37,7 @@ import {
   readOtaHistory,
 } from "@/lib/ota";
 import { failureFrom, updateFailureLine } from "@/lib/update-install";
+import { isTransientUpdateNetworkError } from "@/lib/update-fallback";
 import {
   canDownloadOnCurrentNetwork,
   decideUpdateDownload,
@@ -278,6 +279,16 @@ export function DeviceSection() {
 
       if (result.status === "wifi-only") {
         setUpdateError(wifiDeclinedCopy);
+      } else if (result.status === "offline") {
+        // A DNS/connection blip is reported inline/dialog only; never push the
+        // full-screen update fallback for an offline phone.
+        const message = t("updates.serverUnreachable");
+        setUpdateError(message);
+        dialog.show({
+          title: t("settings.device.updateCheckFailed"),
+          message,
+          actions: [{ label: t("common.ok"), cancel: true }],
+        });
       } else if (result.status === "downloaded") {
         dialog.show({
           title: t("settings.device.updateDownloaded"),
@@ -442,6 +453,16 @@ export function DeviceSection() {
         });
       }
     } catch (cause) {
+      if (isTransientUpdateNetworkError(cause)) {
+        const message = t("updates.serverUnreachable");
+        setUpdateError(message);
+        dialog.show({
+          title: t("settings.device.updateCheckFailed"),
+          message,
+          actions: [{ label: t("common.ok"), cancel: true }],
+        });
+        return;
+      }
       // Keep the honest reason: "Unable to resolve host…" is more useful than
       // a generic retry message when the phone is offline or DNS is broken.
       const message =

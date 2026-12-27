@@ -3,12 +3,14 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import type { Chat, Reminder } from "@ppipac/contracts";
+import type { Chat, NotificationLevel, Reminder } from "@ppipac/contracts";
 
 import { useAuth } from "@/components/providers";
+import { Avatar } from "@/components/avatar";
 import { useRealtime } from "@/components/realtime-provider";
 import { SourceBadge } from "@/components/source-badge";
 import { ConnectionState } from "@/components/connection-state";
+import { NotificationLevelPicker } from "@/components/notification-level-picker";
 import { ScheduleMenu } from "@/components/schedule-menu";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm";
@@ -34,11 +36,12 @@ import {
   CAPABILITY_LABELS,
   capabilityLimitations,
 } from "@/lib/capabilities";
+import { sourceHasProfilePhotos } from "@/lib/avatars";
 import {
   chatSource,
   formatFullTimestamp,
-  initials,
 } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 import { formatDueTime, isSnoozed } from "@/lib/scheduling";
 
 interface DetailsDrawerProps {
@@ -51,6 +54,10 @@ interface DetailsDrawerProps {
   account: BridgeAccount | null;
   capabilities: Capabilities;
   onUpdateChat?: (patch: ChatActionPatch) => Promise<void>;
+  onSetNotificationLevel?: (
+    chat: Chat,
+    level: NotificationLevel,
+  ) => Promise<void>;
   onExport?: () => void;
   onSnooze?: (chat: Chat, until: Date) => Promise<void>;
   onUnsnooze?: (chat: Chat) => Promise<void>;
@@ -73,16 +80,20 @@ export function DetailsDrawer({
   account,
   capabilities,
   onUpdateChat,
+  onSetNotificationLevel,
   onExport,
   onSnooze,
   onUnsnooze,
 }: DetailsDrawerProps) {
   const { user, locked, storageMode, logout } = useAuth();
   const { bridgeStatus } = useRealtime();
+  const { t } = useI18n();
   const router = useRouter();
   const [logoutOpen, setLogoutOpen] = useState(false);
   const [chatPending, setChatPending] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [notifBusy, setNotifBusy] = useState(false);
+  const [notifError, setNotifError] = useState<string | null>(null);
   const [snoozeOpen, setSnoozeOpen] = useState(false);
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [remindersLoading, setRemindersLoading] = useState(false);
@@ -202,6 +213,23 @@ export function DetailsDrawer({
     }
   }
 
+  async function chooseNotificationLevel(level: NotificationLevel) {
+    if (!onSetNotificationLevel || notifBusy) return;
+    setNotifBusy(true);
+    setNotifError(null);
+    try {
+      await onSetNotificationLevel(chat, level);
+    } catch (cause) {
+      setNotifError(
+        cause instanceof Error
+          ? cause.message
+          : "The notification level was not changed.",
+      );
+    } finally {
+      setNotifBusy(false);
+    }
+  }
+
   return (
     <>
       <aside
@@ -224,12 +252,13 @@ export function DetailsDrawer({
         <div className="space-y-6 px-4 py-5">
           <section>
             <div className="flex items-center gap-3">
-              <span
-                aria-hidden="true"
-                className="grid h-12 w-12 place-items-center rounded-full border border-rule bg-paper-sunk text-sm font-semibold uppercase text-moss"
-              >
-                {initials(chat.title)}
-              </span>
+              <Avatar
+                name={chat.title}
+                chatId={chat.id}
+                enabled={sourceHasProfilePhotos(source) || Boolean(chat.avatar_url)}
+                size={48}
+                eager
+              />
               <div className="min-w-0">
                 <p className="truncate text-md font-semibold text-ink" title={chat.title}>
                   {chat.title}
@@ -339,21 +368,6 @@ export function DetailsDrawer({
                 size="sm"
                 disabled={!onUpdateChat || chatPending !== null}
                 onClick={() =>
-                  void updateChat({ muted: !chat.muted }, "mute")
-                }
-                title={
-                  onUpdateChat
-                    ? undefined
-                    : "This server does not expose conversation settings yet."
-                }
-              >
-                {chatPending === "mute" ? "Saving…" : chat.muted ? "Unmute" : "Mute"}
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={!onUpdateChat || chatPending !== null}
-                onClick={() =>
                   void updateChat({ archived: !chat.archived }, "archive")
                 }
                 title={
@@ -414,10 +428,29 @@ export function DetailsDrawer({
                 </Button>
               ) : null}
             </div>
+            <div className="mt-4 border-t border-rule pt-3">
+              <h4 className="text-2xs font-semibold text-ink">
+                {t("notifications.title")}
+              </h4>
+              <NotificationLevelPicker
+                chat={chat}
+                busy={notifBusy}
+                disabled={!onSetNotificationLevel}
+                onSelect={(level) => void chooseNotificationLevel(level)}
+              />
+              {notifError ? (
+                <p role="alert" className="mt-1 text-2xs leading-5 text-danger">
+                  {notifError}
+                </p>
+              ) : null}
+              <p className="mt-1 text-2xs leading-5 text-moss">
+                {t("notifications.levelMentionsHint")}.
+              </p>
+            </div>
             <p className="mt-2 text-2xs leading-5 text-moss">
-              Pin, mute, and archive are stored by the server when it exposes
-              conversation settings. Export includes the messages currently loaded
-              in this tab.
+              Pin, notifications, and archive are stored by the server when it
+              exposes conversation settings. Export includes the messages
+              currently loaded in this tab.
             </p>
             {chatError ? (
               <p role="alert" className="mt-1 text-2xs leading-5 text-danger">
@@ -562,7 +595,8 @@ export function DetailsDrawer({
             </ul>
             <p className="mt-2 flex items-center gap-1.5 text-2xs text-moss">
               <BellOffIcon className="h-3.5 w-3.5" />
-              In-app notifications appear only for unmuted conversations.
+              In-app notifications follow the conversation&apos;s notification
+              level and snooze.
             </p>
           </section>
 

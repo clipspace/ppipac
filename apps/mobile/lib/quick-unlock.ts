@@ -154,11 +154,17 @@ export async function readQuickUnlockState(): Promise<QuickUnlockState> {
       attemptsLeft: MAX_PIN_ATTEMPTS,
     };
   }
-  const meta = await readMeta();
+  // All three values are independent keystore reads; issue them together so a
+  // cold boot does not pay three sequential SecureStore round trips.
+  const [meta, pinBlob, deviceBlob] = await Promise.all([
+    readMeta(),
+    SecureStore.getItemAsync(PIN_KEY),
+    SecureStore.getItemAsync(DEVICE_KEY),
+  ]);
   // The meta flag can outlive a cleared keystore entry (OS upgrade, biometric
   // reset), so require the sealed blob too.
-  const hasPin = meta.pin === true && Boolean(await SecureStore.getItemAsync(PIN_KEY));
-  const device = Boolean(await SecureStore.getItemAsync(DEVICE_KEY));
+  const hasPin = meta.pin === true && Boolean(pinBlob);
+  const device = Boolean(deviceBlob);
   return {
     pin: hasPin,
     bio: meta.bio === true,

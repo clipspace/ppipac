@@ -18,7 +18,7 @@ function input(
   patch: {
     preferences?: Partial<UserPreferences>;
     message?: Partial<NotificationSoundInput["message"]>;
-    chat?: { muted?: boolean } | null;
+    chat?: { muted?: boolean; kind?: "direct" | "group" | "channel" | "unknown" } | null;
     username?: string | null;
     activeChatId?: string | null;
   } = {},
@@ -98,6 +98,40 @@ describe("shouldPlayNotificationSound", () => {
     ).toBe(true);
   });
 
+  it("follows chat notification levels and snooze", () => {
+    const now = Date.parse("2026-12-23T12:00:00Z");
+    const base = input();
+    expect(
+      shouldPlayNotificationSound({
+        ...base,
+        chat: { muted: false, notification_level: "none" },
+        now,
+      }),
+    ).toBe(false);
+    expect(
+      shouldPlayNotificationSound({
+        ...base,
+        chat: { muted: false, notification_level: "mentions" },
+        now,
+      }),
+    ).toBe(false);
+    expect(
+      shouldPlayNotificationSound({
+        ...base,
+        message: { ...base.message, chat_id: "chat-other", direction: "incoming", text: "hey @ann" },
+        chat: { muted: false, notification_level: "mentions" },
+        now,
+      }),
+    ).toBe(true);
+    expect(
+      shouldPlayNotificationSound({
+        ...base,
+        chat: { muted: false, snoozed_until: "2026-12-23T12:10:00Z" },
+        now,
+      }),
+    ).toBe(false);
+  });
+
   it("does not treat a longer name or an email as a mention", () => {
     for (const text of ["ask @anna", "ann@example.com", "@annette"]) {
       expect(
@@ -110,6 +144,36 @@ describe("shouldPlayNotificationSound", () => {
         text,
       ).toBe(false);
     }
+  });
+
+  it("lets global mentions mode through direct chats, @all and mention refs", () => {
+    expect(
+      shouldPlayNotificationSound(
+        input({
+          preferences: { "notifications.mode": "mentions" },
+          chat: { muted: false, kind: "direct" },
+          message: { text: "hello" },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      shouldPlayNotificationSound(
+        input({
+          preferences: { "notifications.mode": "mentions" },
+          chat: { muted: false, kind: "group" },
+          message: { text: "hey @all" },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      shouldPlayNotificationSound(
+        input({
+          preferences: { "notifications.mode": "mentions" },
+          chat: { muted: false, kind: "group" },
+          message: { text: "hi @anna" },
+        }),
+      ),
+    ).toBe(false);
   });
 
   it("stays quiet when mentions are requested without a username", () => {

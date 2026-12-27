@@ -12,9 +12,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 
+import { api } from "./api";
+import { disableSms } from "./sms";
+
 const cacheMocks = vi.hoisted(() => ({
   clearLinkPreviewCaches: vi.fn(),
   purgeMediaCache: vi.fn(async () => undefined),
+  resetCustomEmojiPaletteForAccountChange: vi.fn(),
 }));
 
 const state = vi.hoisted(() => ({
@@ -98,6 +102,10 @@ vi.mock("./offline", () => ({
 
 vi.mock("./push", () => ({ unregisterPushToken: vi.fn() }));
 
+vi.mock("./sms", () => ({
+  disableSms: vi.fn(async () => ({ revoked: true })),
+}));
+
 vi.mock("./quick-unlock", () => ({
   MAX_PIN_ATTEMPTS: 5,
   QuickUnlockError: class QuickUnlockError extends Error {
@@ -147,6 +155,11 @@ vi.mock("./link-preview-client", () => ({
 
 vi.mock("./media", () => ({
   purgeMediaCache: cacheMocks.purgeMediaCache,
+}));
+
+vi.mock("./custom-emoji-palette-store", () => ({
+  resetCustomEmojiPaletteForAccountChange:
+    cacheMocks.resetCustomEmojiPaletteForAccountChange,
 }));
 
 vi.mock("./settings", () => ({
@@ -221,6 +234,9 @@ beforeEach(() => {
   state.releaseForget = null;
   cacheMocks.clearLinkPreviewCaches.mockClear();
   cacheMocks.purgeMediaCache.mockClear();
+  cacheMocks.resetCustomEmojiPaletteForAccountChange.mockClear();
+  vi.mocked(api.logout).mockClear();
+  vi.mocked(disableSms).mockClear();
 });
 
 describe("signIn on a fresh device", () => {
@@ -361,27 +377,41 @@ describe("biometric prompt timeout", () => {
 });
 
 describe("session teardown caches", () => {
-  it("clears link previews and cached media on logout", async () => {
+  it("clears link previews, cached media and the local emoji palette on logout", async () => {
     const auth = captureAuth();
     await auth.signIn("alice", "correct horse");
     cacheMocks.clearLinkPreviewCaches.mockClear();
     cacheMocks.purgeMediaCache.mockClear();
+    cacheMocks.resetCustomEmojiPaletteForAccountChange.mockClear();
 
     await auth.logout();
 
     expect(cacheMocks.clearLinkPreviewCaches).toHaveBeenCalled();
     expect(cacheMocks.purgeMediaCache).toHaveBeenCalled();
+    expect(
+      cacheMocks.resetCustomEmojiPaletteForAccountChange,
+    ).toHaveBeenCalled();
+    // The SMS gateway is revoked while the session still exists (before the
+    // server logout), so the phone cannot keep sending for a signed-out user.
+    expect(disableSms).toHaveBeenCalled();
+    expect(vi.mocked(disableSms).mock.invocationCallOrder[0]!).toBeLessThan(
+      vi.mocked(api.logout).mock.invocationCallOrder[0]!,
+    );
   });
 
-  it("clears link previews and cached media when the server changes", async () => {
+  it("clears link previews, cached media and the local emoji palette when the server changes", async () => {
     const auth = captureAuth();
     await auth.signIn("alice", "correct horse");
     cacheMocks.clearLinkPreviewCaches.mockClear();
     cacheMocks.purgeMediaCache.mockClear();
+    cacheMocks.resetCustomEmojiPaletteForAccountChange.mockClear();
 
     await auth.changeServer("http://other.test");
 
     expect(cacheMocks.clearLinkPreviewCaches).toHaveBeenCalled();
     expect(cacheMocks.purgeMediaCache).toHaveBeenCalled();
+    expect(
+      cacheMocks.resetCustomEmojiPaletteForAccountChange,
+    ).toHaveBeenCalled();
   });
 });

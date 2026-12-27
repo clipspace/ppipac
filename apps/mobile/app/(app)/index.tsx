@@ -7,7 +7,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { FlashList } from "@shopify/flash-list";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
@@ -20,9 +20,9 @@ import Animated, {
 
 import { ChatRowItem } from "@/components/chat-row";
 import { AddAppsLauncher } from "@/components/add-apps";
-import { DirectSheet } from "@/components/direct-sheet";
 import { FabMenu } from "@/components/fab-menu";
 import { GenZPrompt } from "@/components/gen-z-prompt";
+import { NotificationLevelSheet } from "@/components/notification-level-sheet";
 import { OfflineBanner } from "@/components/offline-banner";
 import { ScheduleSheet } from "@/components/schedule-sheet";
 import { TabSwipe } from "@/components/tab-swipe";
@@ -38,6 +38,7 @@ import { Screen } from "@/components/ui/screen";
 import { Sheet } from "@/components/ui/sheet";
 import { SkeletonBlock } from "@/components/ui/skeleton";
 import { api, describeError } from "@/lib/api";
+import { openChat as openChatRoute } from "@/lib/chat-nav";
 import { openAssistantChat } from "@/lib/assistant";
 import { normalizeChat } from "@/lib/beta";
 import { reelsEntryVisible } from "@/lib/experimental-instagram";
@@ -51,12 +52,17 @@ import {
 } from "@/lib/message-cache";
 import { offlineCopy, offlineEmptyCopy } from "@/lib/offline";
 import {
+  effectiveNotificationLevel,
+  notificationLevelLabelKey,
+} from "@/lib/notification-level";
+import {
   queryClient,
   queryKeys,
   scheduleQueryCacheSave,
   useCachedData,
 } from "@/lib/query";
 import { useRealtime } from "@/lib/realtime";
+import { isSmsEnabled } from "@/lib/sms";
 import { updateChat } from "@/lib/sync";
 import { useAccounts, useSources } from "@/lib/use-beta";
 import { useOffline } from "@/lib/use-offline";
@@ -158,14 +164,16 @@ export default function ChatListScreen() {
   const [reloadToken, setReloadToken] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [actionRow, setActionRow] = useState<ChatRow | null>(null);
+  const [levelRow, setLevelRow] = useState<ChatRow | null>(null);
   const [snoozeRow, setSnoozeRow] = useState<ChatRow | null>(null);
   const [snoozeBusy, setSnoozeBusy] = useState(false);
   const [leaveBusy, setLeaveBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [addAppsOpen, setAddAppsOpen] = useState(false);
-  const [directOpen, setDirectOpen] = useState(false);
   const [assistantError, setAssistantError] = useState<string | null>(null);
   const [fabOpen, setFabOpen] = useState(false);
+  /** This phone is the SMS gateway; refreshed after returning from setup. */
+  const [smsConnected, setSmsConnected] = useState(false);
   /** Result of the last "Mark all as read", shown under the header. */
   const [markAllStatus, setMarkAllStatus] = useState<{
     tone: "signal" | "danger";
@@ -230,6 +238,20 @@ export default function ChatListScreen() {
   useEffect(() => {
     if (keyboardInset > 0) setFabOpen(false);
   }, [keyboardInset]);
+
+  // The SMS tile/section reflects this phone's gateway state; setup is a
+  // pushed screen, so refresh whenever the inbox is focused again.
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      void isSmsEnabled().then((value) => {
+        if (active) setSmsConnected(value);
+      });
+      return () => {
+        active = false;
+      };
+    }, []),
+  );
 
   const accountNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -329,7 +351,7 @@ export default function ChatListScreen() {
   const openChat = useCallback(
     (id: string) => {
       setFabOpen(false);
-      router.push({ pathname: "/(app)/chat/[id]", params: { id } });
+      openChatRoute(router, id);
     },
     [router],
   );
@@ -373,6 +395,12 @@ export default function ChatListScreen() {
 
   const openSource = useCallback(
     (source: Source) => {
+      if (source === "sms") {
+        // SMS has no bridge credentials: the setup screen owns permissions,
+        // the gateway registration and history import.
+        router.push("/(app)/sms-setup");
+        return;
+      }
       router.push(
         source === "whatsapp"
           ? "/(app)/connect"
@@ -380,19 +408,6 @@ export default function ChatListScreen() {
       );
     },
     [router],
-  );
-
-  const openDirect = useCallback(
-    async (username: string) => {
-      // Starting a conversation is a server write; the direct sheet shows the
-      // reason where the username was typed.
-      if (offline) throw new Error(offlineCopy("create-chat"));
-      const chat = normalizeChat(await api.openDirectChat(username));
-      if (!chat) throw new Error(t("chat.unreadableChat"));
-      await queryClient.invalidateQueries({ queryKey: queryKeys.chats });
-      router.push({ pathname: "/(app)/chat/[id]", params: { id: chat.id } });
-    },
-    [offline, router, t],
   );
 
   /**
@@ -408,7 +423,7 @@ export default function ChatListScreen() {
     }
     try {
       const id = await openAssistantChat();
-      router.push({ pathname: "/(app)/chat/[id]", params: { id } });
+      openChatRoute(router, id);
     } catch (cause) {
       setAssistantError(describeError(cause));
     }
@@ -641,7 +656,7 @@ export default function ChatListScreen() {
         />
       )}
 
-      {offline ? <OfflineBanner style={styles.offlineBanner} /> : null}
+      <OfflineBanner style={styles.offlineBanner} />
 
       <ScrollView
         horizontal
@@ -837,12 +852,12 @@ export default function ChatListScreen() {
       },
     },
     {
-      key: "direct",
-      label: t("chat.newDirect"),
+      key: "new-chat",
+      label: t("newChat.title"),
       icon: "chat" as const,
       onPress: () => {
         setFabOpen(false);
-        setDirectOpen(true);
+        router.push("/(app)/new-chat");
       },
     },
     {
@@ -1001,6 +1016,35 @@ export default function ChatListScreen() {
               </AppText>
             </Pressable>
             <Rule />
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                const row = actionRow;
+                setActionRow(null);
+                if (row) setLevelRow(row);
+              }}
+              style={styles.actionRow}
+            >
+              <Icon
+                name={
+                  actionRow.chat &&
+                  effectiveNotificationLevel(actionRow.chat) === "none"
+                    ? "bellOff"
+                    : "bell"
+                }
+                size={18}
+                color={colors.ink}
+              />
+              <AppText variant="body">{t("notifications.title")}</AppText>
+              <AppText variant="meta" style={styles.actionValue}>
+                {t(
+                  notificationLevelLabelKey(
+                    effectiveNotificationLevel(actionRow.chat),
+                  ),
+                )}
+              </AppText>
+            </Pressable>
+            <Rule />
             {isSnoozed(actionRow.chat, nowMs) ? (
               <Pressable
                 accessibilityRole="button"
@@ -1085,6 +1129,16 @@ export default function ChatListScreen() {
         ) : null}
         {actionError ? <Notice tone="danger">{actionError}</Notice> : null}
       </Sheet>
+      <NotificationLevelSheet
+        visible={Boolean(levelRow)}
+        chat={
+          levelRow
+            ? (rows?.find((row) => row.chat.id === levelRow.chat.id)?.chat ??
+              levelRow.chat)
+            : null
+        }
+        onClose={() => setLevelRow(null)}
+      />
       <Sheet
         visible={addAppsOpen}
         onClose={() => setAddAppsOpen(false)}
@@ -1094,6 +1148,7 @@ export default function ChatListScreen() {
         <AddAppsLauncher
           accounts={accounts}
           whatsappConnected={whatsapp?.state === "connected"}
+          smsConnected={smsConnected}
           sources={sources}
           supported={supported}
           onPick={(source) => {
@@ -1102,11 +1157,6 @@ export default function ChatListScreen() {
           }}
         />
       </Sheet>
-      <DirectSheet
-        visible={directOpen}
-        onClose={() => setDirectOpen(false)}
-        onOpen={openDirect}
-      />
       <ScheduleSheet
         visible={Boolean(snoozeRow)}
         onClose={() => setSnoozeRow(null)}
@@ -1227,6 +1277,7 @@ const styles = StyleSheet.create({
     minHeight: 52,
     paddingHorizontal: 4,
   },
+  actionValue: { marginLeft: "auto" },
   /** WhatsApp's pencil FAB: 56 dp, 16 dp corners, brand green. */
   waFabWrap: {
     position: "absolute",

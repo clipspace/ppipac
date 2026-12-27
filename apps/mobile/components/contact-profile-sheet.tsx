@@ -1,15 +1,14 @@
 import { useRef } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
-import type { ChatParticipant, ChatSource, Contact } from "@ppipac/contracts";
+import type { ChatParticipant, Contact } from "@ppipac/contracts";
 
-import type { BetaChat } from "@/lib/types";
+import type { BetaChat, BetaMessage, ChatSource } from "@/lib/types";
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { openWhatsAppCall, whatsappCallPhone } from "@/lib/whatsapp-call";
 import { senderProfile } from "@/lib/sender-label";
 import { colors, radius } from "@/lib/theme";
-import type { BetaMessage } from "@/lib/types";
 import { AppText } from "./ui/app-text";
 import { IconButton } from "./ui/button";
 import { SenderAvatar } from "./chat-avatar";

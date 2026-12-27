@@ -12,6 +12,7 @@ import {
   BadRequestError,
   BridgeError,
   GraphApiError,
+  NotFoundError,
   UnauthorizedError,
 } from "./errors.js";
 import type { LoggerLike } from "./events.js";
@@ -29,9 +30,14 @@ import {
 } from "./meta/capabilities.js";
 import {
   parseDeleteRequest,
+  parseDirectChatRequest,
+  parseDirectorySearchQuery,
   parseEditRequest,
+  parseInstagramMediaLikeRequest,
+  parseInstagramMediaSaveRequest,
   parseLoginBody,
   parseLeaveRequest,
+  parseMuteRequest,
   parsePollCloseRequest,
   parseReactRequest,
   parseReadRequest,
@@ -40,7 +46,10 @@ import {
   parseTypingRequest,
   parseVoteRequest,
 } from "./requests.js";
-import { shortcodeToMediaPk } from "./instagram-user/browse.js";
+import {
+  normalizeInstagramUserPk,
+  shortcodeToMediaPk,
+} from "./instagram-user/browse.js";
 import { firstString, requireUuid } from "./validation.js";
 
 export { SERVICE_NAME, SERVICE_VERSION };
@@ -353,6 +362,30 @@ export function buildServer(
   app.get<{
     Params: AccountParams;
     Querystring: Record<string, string | string[] | undefined>;
+  }>("/accounts/:accountId/instagram/stories", async (request) => {
+    const accountId = requireUuid(request.params.accountId, "accountId");
+    const rawUserPk = firstString(request.query["user_pk"]);
+    if (rawUserPk !== undefined) {
+      const userPk = normalizeInstagramUserPk(rawUserPk);
+      if (userPk === null) {
+        throw new BadRequestError("user_pk must be a numeric Instagram user pk");
+      }
+      const reel = await manager.instagramUserStory(accountId, userPk);
+      if (reel === null) {
+        throw new NotFoundError("Instagram story not found.");
+      }
+      return {
+        status: "ok" as const,
+        reel,
+        fetched_at: new Date().toISOString(),
+      };
+    }
+    return manager.instagramStories(accountId);
+  });
+
+  app.get<{
+    Params: AccountParams;
+    Querystring: Record<string, string | string[] | undefined>;
   }>("/accounts/:accountId/instagram/media", async (request) => {
     const accountId = requireUuid(request.params.accountId, "accountId");
     const shortcode = firstString(request.query["shortcode"]);
@@ -368,6 +401,32 @@ export function buildServer(
     const item = await manager.instagramMedia(accountId, shortcode);
     return { items: [item] };
   });
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/instagram/media/like",
+    async (request) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parseInstagramMediaLikeRequest(request.body);
+      return manager.likeInstagramMedia(
+        accountId,
+        body.media_id,
+        body.liked,
+      );
+    },
+  );
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/instagram/media/save",
+    async (request) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parseInstagramMediaSaveRequest(request.body);
+      return manager.saveInstagramMedia(
+        accountId,
+        body.media_id,
+        body.saved,
+      );
+    },
+  );
 
   app.get<{
     Params: AccountParams;
@@ -424,6 +483,51 @@ export function buildServer(
       const body = parseLeaveRequest(request.body);
       await manager.leave(accountId, body);
       await reply.send({ status: "ok" });
+    },
+  );
+
+  app.get<{
+    Params: AccountParams;
+    Querystring: Record<string, string | string[] | undefined>;
+  }>("/accounts/:accountId/directory/search", async (request) => {
+    const accountId = requireUuid(request.params.accountId, "accountId");
+    const { query, limit } = parseDirectorySearchQuery(request.query);
+    const contacts = await manager.searchDirectory(accountId, query, limit);
+    return { status: "ok", contacts };
+  });
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/chats/direct",
+    async (request, reply) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parseDirectChatRequest(request.body);
+      const result = await manager.resolveDirectChat(accountId, body);
+      request.log.info(
+        { accountId, found: result.chat.remote_id !== "" },
+        "chat direct resolve",
+      );
+      await reply.send({ status: "ok", ...result });
+    },
+  );
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/chats/mute",
+    async (request, reply) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parseMuteRequest(request.body);
+      const result = await manager.mute(accountId, body);
+      request.log.info(
+        {
+          accountId,
+          muted: body.muted,
+          mode: body.mode ?? null,
+          seconds: body.seconds ?? null,
+          applied: result.applied,
+          reason: result.reason ?? null,
+        },
+        "chat mute",
+      );
+      await reply.send({ status: "ok", ...result });
     },
   );
 

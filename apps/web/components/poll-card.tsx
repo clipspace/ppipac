@@ -32,6 +32,7 @@ interface PollCardProps {
   source: ChatSource;
   capabilities: Capabilities;
   currentUserId: string;
+  accountBacked?: boolean;
   canClose: boolean;
   disabled?: boolean;
   onVote: (optionIds: string[]) => Promise<void>;
@@ -43,6 +44,7 @@ export function PollCard({
   source,
   capabilities,
   currentUserId,
+  accountBacked = false,
   canClose,
   disabled = false,
   onVote,
@@ -72,6 +74,9 @@ export function PollCard({
   const counts = useMemo(() => pollOptionCounts(poll), [poll]);
   const total = useMemo(() => pollTotalVotes(poll), [poll]);
   const partial = pollCountsArePartial(poll);
+  const hasVoterNames = poll.options.some(
+    (option) => voterNamesForOption(poll, option.id).length > 0,
+  );
   // A native poll needs `native_polls` on this account and a source that can
   // vote as the paired account (WhatsApp); a local poll needs `local_polls`.
   // Closed, already-voted and pending polls are not votable.
@@ -79,6 +84,7 @@ export function PollCard({
     now,
     voted: alreadyVoted,
     disabled,
+    accountBacked,
   });
   const sourceLabel = SOURCE_LABELS[source];
   const displayState = pollVoteDisplayState(poll, {
@@ -108,7 +114,7 @@ export function PollCard({
     if (poll.closed) return t("poll.hintClosed");
     if (expired) return t("poll.hintExpired");
     if (poll.native) {
-      return supportsNativePollVoting(source)
+      return supportsNativePollVoting(source, capabilities, accountBacked)
         ? t("poll.hintNative", { source: sourceLabel })
         : t("poll.hintNativeReadOnly", { source: sourceLabel });
     }
@@ -189,7 +195,7 @@ export function PollCard({
             <span>{t("poll.countsPartial")}</span>
           </>
         ) : null}
-        {poll.anonymous ? (
+        {poll.anonymous && !hasVoterNames ? (
           <>
             <span aria-hidden="true">·</span>
             <span>{t("poll.anonymous")}</span>
@@ -289,7 +295,7 @@ export function PollCard({
                         ? ` ${t("poll.andMore", { count: names.length - 6 })}`
                         : ""}
                     </span>
-                  ) : poll.anonymous ? (
+                  ) : poll.anonymous && count > 0 ? (
                     <span className="mt-1 block text-2xs leading-4 text-moss">
                       {t("poll.anonymousVotes")}
                     </span>

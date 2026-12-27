@@ -100,35 +100,38 @@ export function notConnectedSources(accounts: BridgeAccount[]): Source[] {
 }
 
 /**
- * Whether a source counts as connected in the launcher. WhatsApp is not a
- * bridge account in the same sense: its state comes from the live bridge.
+ * Whether a source counts as connected in the launcher. WhatsApp and SMS are
+ * not bridge accounts: their state comes from the live bridge / the phone
+ * gateway instead.
  */
 export function sourceConnected(
   source: Source,
   accounts: BridgeAccount[],
   whatsappConnected = false,
+  smsConnected = false,
 ): boolean {
   if (source === "whatsapp") return whatsappConnected;
+  if (source === "sms") return smsConnected;
   return accountsForSource(accounts, source).length > 0;
 }
 
 /**
- * The tiles of one launcher section. WhatsApp is always offered exactly once
- * (the inbox sheet used to list it as its own row), on top of the bridge
- * sources, so both Add-apps surfaces show the same items.
+ * The tiles of one launcher section. WhatsApp and SMS are always offered
+ * exactly once (the inbox sheet used to list WhatsApp as its own row), on top
+ * of the bridge sources, so both Add-apps surfaces show the same items.
  */
 export function launcherSources(
   accounts: BridgeAccount[],
   whatsappConnected: boolean,
   which: "connected" | "disconnected",
+  smsConnected = false,
 ): Source[] {
-  const rest =
-    which === "connected"
-      ? connectedSources(accounts)
-      : notConnectedSources(accounts);
-  const showWhatsApp =
-    which === "connected" ? whatsappConnected : !whatsappConnected;
-  return showWhatsApp ? ["whatsapp", ...rest] : rest;
+  const wanted = which === "connected";
+  return SOURCE_IDS.filter(
+    (source) =>
+      sourceConnected(source, accounts, whatsappConnected, smsConnected) ===
+      wanted,
+  );
 }
 
 /** Worst wins: an error hides a healthy account, a healthy one hides nothing. */

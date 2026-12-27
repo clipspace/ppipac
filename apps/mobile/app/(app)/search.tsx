@@ -12,6 +12,7 @@ import { PressableScale } from "@/components/ui/pressable-scale";
 import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
+import { openChat as openChatRoute } from "@/lib/chat-nav";
 import { formatRelativeTime } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { colors, fonts, layout } from "@/lib/theme";
@@ -228,20 +229,14 @@ export default function SearchScreen() {
 
   const open = useCallback(
     (message: BetaMessage) => {
-      router.push({
-        pathname: "/(app)/chat/[id]",
-        params: { id: message.chat_id, message: message.id },
-      });
+      openChatRoute(router, message.chat_id, { message: message.id });
     },
     [router],
   );
 
   const openChat = useCallback(
     (chatId: string) => {
-      router.push({
-        pathname: "/(app)/chat/[id]",
-        params: { id: chatId },
-      });
+      openChatRoute(router, chatId);
     },
     [router],
   );

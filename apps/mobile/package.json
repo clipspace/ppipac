@@ -1,8 +1,8 @@
 {
   "name": "@ppipac/mobile",
-  "version": "0.6.28",
+  "version": "0.9.0",
   "private": true,
-  "license": "AGPL-3.0-or-later",
+  "license": "FSL-1.1-Apache-2.0",
   "main": "index.js",
   "scripts": {
     "start": "expo start",
@@ -29,6 +29,7 @@
     "expo-application": "~58.1.2",
     "expo-audio": "~58.0.12",
     "expo-background-task": "~58.0.14",
+    "expo-camera": "~58.0.15",
     "expo-clipboard": "~58.0.4",
     "expo-constants": "~58.0.16",
     "expo-contacts": "~58.0.12",
@@ -37,6 +38,7 @@
     "expo-font": "~58.0.12",
     "expo-haptics": "~58.0.8",
     "expo-image": "~58.0.19",
+    "expo-image-manipulator": "~58.0.16",
     "expo-image-picker": "~58.0.10",
     "expo-intent-launcher": "~58.0.3",
     "expo-linking": "~58.0.17",
@@ -79,6 +81,11 @@
         "react",
         "react-dom",
         "react-native"
+      ]
+    },
+    "autolinking": {
+      "buildFromSource": [
+        "expo-camera"
       ]
     }
   }

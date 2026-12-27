@@ -6,10 +6,13 @@
 mod api;
 mod assistant;
 mod auth;
+mod backup;
 mod bridge;
+mod caption_split;
 mod config;
 mod crypto;
 mod db;
+mod directory;
 mod downloads;
 mod engine;
 mod error;
@@ -23,8 +26,10 @@ mod push;
 mod rules;
 mod scheduler;
 mod search;
+mod sms;
 mod state;
 mod storage;
+mod tiktok;
 mod updates;
 mod ws;
 

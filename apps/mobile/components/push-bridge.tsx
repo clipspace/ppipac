@@ -1,22 +1,36 @@
 //Co-created by ai SubQ Savant 1.4
 import { useEffect, useRef } from "react";
-import { Platform, ToastAndroid } from "react-native";
+import { AppState, Platform, ToastAndroid } from "react-native";
 import { useRouter } from "expo-router";
 import * as Notifications from "expo-notifications";
 
+import { openChatFromNotification } from "@/lib/chat-nav";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { normalizeChat } from "@/lib/beta";
 import { translateCurrent } from "@/lib/i18n/locales";
-import { saveDraft } from "@/lib/local-prefs";
+import { flushDraftSave, readDraft, saveDraft } from "@/lib/local-prefs";
 import { upsertChatRow } from "@/lib/message-cache";
 import {
   NOTIFICATION_ACTIONS,
+  notificationResponseKey,
   planNotificationResponse,
   planReplySendOutcome,
   type NotificationStep,
 } from "@/lib/notification-actions";
+import {
+  claimNotificationResponse,
+  setAppUnlockedForNotifications,
+} from "@/lib/notification-handled";
+import { takePendingSteps } from "@/lib/notification-pending";
+import { REPLY_TOKEN_DATA_KEY } from "@/lib/notification-task-payload";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
+import {
+  ackStaleReplyDrafts,
+  finishNotificationReply,
+  mergeStaleReplyDraft,
+  peekStaleReplyDrafts,
+} from "@/lib/reply-confirmation";
 import type { ChatRow } from "@/lib/types";
 import {
   chatIdFromNotification,
@@ -37,7 +51,9 @@ async function applyChatAction(chatId: string, action: string): Promise<void> {
     if (action === NOTIFICATION_ACTIONS.markRead) {
       await api.markRead(chatId);
     } else if (action === NOTIFICATION_ACTIONS.mute) {
-      const updated = normalizeChat(await api.updateChat(chatId, { muted: true }));
+      const updated = normalizeChat(
+        await api.updateChat(chatId, { notification_level: "none" }),
+      );
       if (updated) {
         queryClient.setQueryData(queryKeys.chat(updated.id), updated);
         queryClient.setQueryData<ChatRow[]>(queryKeys.chats, (current) =>
@@ -68,7 +84,6 @@ export function PushBridge() {
   const { status } = useAuth();
   const router = useRouter();
   const statusRef = useRef(status);
-  const handled = useRef<string | null>(null);
   /** Steps that need the vault, replayed by the unlock effect. */
   const queued = useRef<NotificationStep[]>([]);
   const chats = useCachedData<ChatRow[]>(queryKeys.chats);
@@ -79,6 +94,7 @@ export function PushBridge() {
 
   useEffect(() => {
     statusRef.current = status;
+    setAppUnlockedForNotifications(status === "unlocked");
   }, [status]);
 
   useEffect(() => {
@@ -94,9 +110,6 @@ export function PushBridge() {
   }, [mutedKey, status]);
 
   useEffect(() => {
-    const openChat = (chatId: string) => {
-      router.push({ pathname: "/(app)/chat/[id]", params: { id: chatId } });
-    };
     const openUpdates = () => {
       router.push({
         pathname: "/(app)/settings/[section]",
@@ -107,41 +120,85 @@ export function PushBridge() {
     const handle = async (response: Notifications.NotificationResponse) => {
       const identifier = response.notification.request.identifier;
       // The listener and `getLastNotificationResponseAsync` can hand the same
-      // response over twice; its date, action and text identify it.
-      const key = [
+      // response over twice; its date, action and text identify it. The
+      // headless task shares the same claim map in a live backgrounded app.
+      const key = notificationResponseKey({
         identifier,
-        response.notification.date,
-        response.actionIdentifier,
-        response.userText ?? "",
-      ].join(":");
-      if (handled.current === key) return;
-      handled.current = key;
+        date: response.notification.date,
+        action: response.actionIdentifier,
+        userText: response.userText,
+      });
+      if (!claimNotificationResponse(key)) return;
+
+      // Clear right after claiming so a process kill during the network send
+      // cannot replay this response on the next launch.
+      try {
+        Notifications.clearLastNotificationResponse();
+      } catch {
+        // Older expo-notifications: the `handled` key still covers this run.
+      }
 
       const data = response.notification.request.content.data as
         | Record<string, unknown>
         | undefined;
+      const messageId =
+        typeof data?.message_id === "string" && data.message_id.length > 0
+          ? data.message_id
+          : null;
+      const chatId = chatIdFromNotification(response);
+      const title =
+        typeof response.notification.request.content.title === "string"
+          ? response.notification.request.content.title
+          : null;
+      const isReply = response.actionIdentifier === NOTIFICATION_ACTIONS.reply;
+      const replyToken =
+        typeof data?.[REPLY_TOKEN_DATA_KEY] === "string" &&
+        (data[REPLY_TOKEN_DATA_KEY] as string).length > 0
+          ? (data[REPLY_TOKEN_DATA_KEY] as string)
+          : null;
       const steps = planNotificationResponse({
         action: response.actionIdentifier,
         isDefaultAction:
           response.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER,
-        chatId: chatIdFromNotification(response),
+        chatId,
         text: response.userText ?? "",
         route: typeof data?.route === "string" ? data.route : null,
+        notificationId: identifier,
+        notificationDate: response.notification.date,
+        messageId,
         unlocked: statusRef.current === "unlocked",
         activeChatId: getActiveChatForNotifications(),
       });
+      if (
+        isReply &&
+        chatId &&
+        !steps.some((step) => step.type === "send" || step.type === "draft")
+      ) {
+        // Empty reply: clear the neutral placeholder, never claim success.
+        await finishNotificationReply({
+          chatId,
+          token: replyToken,
+          sent: false,
+          title,
+        });
+      }
 
       for (const step of steps) {
         switch (step.type) {
           case "dismiss":
-            // Ends the system's reply spinner. The native receiver usually
-            // did this already; a failure here must not stop the rest.
-            await Notifications.dismissNotificationAsync(identifier).catch(
-              () => {},
-            );
+            // The native receiver already owns the reply slot; dismissing by
+            // identifier here could cancel the placeholder or a newer banner.
+            if (!isReply) {
+              await Notifications.dismissNotificationAsync(identifier).catch(
+                () => {},
+              );
+            }
             break;
           case "open-chat":
-            openChat(step.chatId);
+            // The reader may have opened that conversation between planning
+            // and running the steps; never stack a copy of it on top.
+            if (getActiveChatForNotifications() === step.chatId) break;
+            openChatFromNotification(router, step.chatId);
             break;
           case "open-updates":
             openUpdates();
@@ -149,7 +206,10 @@ export function PushBridge() {
           case "send": {
             let sent = true;
             try {
-              await api.sendMessage(step.chatId, { text: step.text });
+              await api.sendMessage(step.chatId, {
+                text: step.text,
+                client_id: step.clientId,
+              });
             } catch {
               sent = false;
             }
@@ -160,12 +220,28 @@ export function PushBridge() {
             );
             if (outcome.draft) {
               await saveDraft(outcome.draft.chatId, outcome.draft.text);
+              await flushDraftSave();
             }
+            await finishNotificationReply({
+              chatId: step.chatId,
+              token: replyToken,
+              sent,
+              title,
+              text: sent ? outcome.notice : null,
+            });
             notice(outcome.notice);
             break;
           }
           case "draft":
             await saveDraft(step.chatId, step.text);
+            await flushDraftSave();
+            await finishNotificationReply({
+              chatId: step.chatId,
+              token: replyToken,
+              sent: false,
+              title,
+            });
+            notice(translateCurrent("notifications.replyNotSent"));
             break;
           case "mark-read":
             await applyChatAction(step.chatId, NOTIFICATION_ACTIONS.markRead);
@@ -195,12 +271,6 @@ export function PushBridge() {
         }
       }
 
-      // Do not replay the same response on the next app start.
-      try {
-        Notifications.clearLastNotificationResponse();
-      } catch {
-        // Older expo-notifications: the `handled` key still covers this run.
-      }
     };
 
     const subscription =
@@ -213,32 +283,70 @@ export function PushBridge() {
     return () => subscription.remove();
   }, [router]);
 
+  // Recover inline replies whose cached PendingIntent lost its notification
+  // payload: native saved the text and keeps it until we acknowledge it after
+  // the draft is persisted. Never overwrite an existing user draft; append the
+  // stale text on a new line (idempotent across a crash before ack).
+  useEffect(() => {
+    if (status !== "unlocked") return;
+    const reconcile = async () => {
+      const stale = await peekStaleReplyDrafts();
+      if (stale.length === 0) return;
+      const persisted: typeof stale = [];
+      for (const item of stale) {
+        try {
+          const existing = await readDraft(item.chatId);
+          await saveDraft(item.chatId, mergeStaleReplyDraft(existing, item.text));
+          await flushDraftSave();
+          persisted.push(item);
+        } catch {
+          // Leave the native entry pending so the next reconcile retries it.
+        }
+      }
+      if (persisted.length === 0) return;
+      await ackStaleReplyDrafts(persisted.map((item) => item.id));
+      for (const item of persisted) {
+        if (getActiveChatForNotifications() !== item.chatId) {
+          openChatFromNotification(router, item.chatId);
+        }
+      }
+    };
+    void reconcile();
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next === "active") void reconcile();
+    });
+    return () => subscription.remove();
+  }, [router, status]);
+
   useEffect(() => {
     if (status !== "unlocked") return;
     const steps = queued.current;
     queued.current = [];
-    void (async () => {
-      for (const step of steps) {
-        if (step.type === "queue-open-chat") {
-          router.push({
-            pathname: "/(app)/chat/[id]",
-            params: { id: step.chatId },
-          });
-        } else if (step.type === "queue-chat-action") {
-          await applyChatAction(step.chatId, step.action);
-        } else if (step.type === "queue-route") {
-          router.push({
-            pathname: "/(app)/settings/[section]",
-            params: { section: step.route },
-          });
-        } else if (step.type === "queue-mark-all-read") {
-          try {
-            await api.markAllRead();
-          } catch {
-            notice(translateCurrent("push.markAllReadFailed"));
-          }
+    const runQueuedStep = async (step: NotificationStep) => {
+      if (step.type === "queue-open-chat") {
+        if (getActiveChatForNotifications() !== step.chatId) {
+          openChatFromNotification(router, step.chatId);
+        }
+      } else if (step.type === "queue-chat-action") {
+        await applyChatAction(step.chatId, step.action);
+      } else if (step.type === "queue-route") {
+        router.push({
+          pathname: "/(app)/settings/[section]",
+          params: { section: step.route },
+        });
+      } else if (step.type === "queue-mark-all-read") {
+        try {
+          await api.markAllRead();
+        } catch {
+          notice(translateCurrent("push.markAllReadFailed"));
         }
       }
+    };
+    void (async () => {
+      for (const step of steps) await runQueuedStep(step);
+      // Steps saved by the headless task while the vault was killed/locked.
+      const persisted = await takePendingSteps();
+      for (const step of persisted) await runQueuedStep(step);
     })();
   }, [router, status]);
 

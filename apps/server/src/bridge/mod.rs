@@ -15,18 +15,37 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::error::AppError;
-use crate::models::Poll;
+use crate::models::{Chat, NotificationLevel, Poll, Source};
 
 /// Every bridge call is bounded so a hung sidecar cannot pin an API request.
 pub const BRIDGE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Sending media includes the server media fetch and the provider upload; the
+/// ordinary 10 s read timeout marked slow media sends failed while the bridge
+/// kept uploading and delivered them. Sends get a dedicated longer ceiling;
+/// unrelated commands keep [`BRIDGE_TIMEOUT`].
+pub const BRIDGE_SEND_TIMEOUT: Duration = Duration::from_secs(60);
 /// Starting an account can synchronise the provider inbox before it answers;
 /// Instagram's first start took 14–17 s in production, so it gets its own
 /// ceiling instead of the normal request timeout.
 pub const BRIDGE_START_TIMEOUT: Duration = Duration::from_secs(60);
-/// Interactive sign-in makes a provider round-trip (and may solve a challenge).
-/// It must stay above the bridge's 15 s provider request timeout so the bridge
-/// can answer with its structured result instead of the server giving up first.
+/// Interactive sign-in start (Telegram/Discord/Instagram/Snapchat). It must
+/// stay above the bridge's provider request timeout so the bridge can answer
+/// with its structured result instead of the server giving up first. The
+/// Snapchat Web sidecar's default worst-case browser verification is 24 s
+/// (launch 8 s + navigation 8 s + identity wait 8 s, configurable up to 45 s).
 pub const BRIDGE_LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
+/// Interactive sign-in verification opens a provider session (Snapchat Web
+/// launches headless Chromium and waits for identity; default worst case is
+/// 24 s, configurable up to 45 s on the sidecar). 75 s gives headroom so the
+/// bridge can return `state:"error"` with a machine code instead of the HTTP
+/// request timing out first.
+pub const BRIDGE_LOGIN_VERIFY_TIMEOUT: Duration = Duration::from_secs(75);
+/// On-demand directory search fans out per connected account and must stay
+/// snappy enough for the "New chat" search-as-you-type sheet.
+pub const BRIDGE_DIRECTORY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Resolving/creating a direct chat can take a provider round-trip or a guild
+/// member search; bounded separately from the ordinary request timeout.
+pub const BRIDGE_DIRECT_CHAT_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Error)]
 pub enum BridgeError {
@@ -76,6 +95,19 @@ pub struct SendMessageRequest {
     /// JIDs the text mentions; `WhatsApp` draws them as tappable names.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<String>,
+    /// Ask the bridge to mark the group-wide `@all` mention when the server
+    /// expanded one. Omitted from the wire when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mention_all: bool,
+    /// Client-generated idempotency key. The bridge dedupes retries with the
+    /// same value and echoes it on the outbound message event so an echo can
+    /// be merged into the original row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -124,6 +156,14 @@ pub struct AccountLoginVerifyRequest {
     /// Token solved in the app's browser; relayed once and never stored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub captcha: Option<String>,
+    /// Browser cookies submitted during an interactive web sign-in. Mirrored
+    /// from `credentials.cookies` for bridges that read the top-level field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cookies: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage_state: Option<Value>,
 }
 
 /// A captcha the app has to solve in its own browser. `rqdata` and `rqtoken`
@@ -158,6 +198,19 @@ pub struct AccountLoginResult {
     /// Masked delivery target (e.g. `j***@gmail.com`), never a full address.
     #[serde(default)]
     pub destination: Option<String>,
+    /// Present when `state == "browser_required"` for WebView/browser-assisted
+    /// sign-in (Snapchat): the URL the app should open.
+    #[serde(default)]
+    pub login_url: Option<String>,
+    /// Browser user agent the WebView should present (Snapchat login/start).
+    #[serde(default)]
+    pub user_agent: Option<String>,
+    /// Cookie domains the WebView should harvest after sign-in.
+    #[serde(default)]
+    pub cookie_domains: Option<Vec<String>>,
+    /// Stable machine outcome code (for example `login_rejected`).
+    #[serde(default)]
+    pub code: Option<String>,
 }
 
 /// `POST /accounts/{id}/login/qr` body. The bridge only mints a code for the
@@ -221,8 +274,26 @@ pub struct InstagramFeedPage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramPostMedia {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub url: String,
+    pub thumbnail_url: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct InstagramReelItem {
     pub id: String,
+    /// `reel` for video posts/reels, `post` for photos and carousels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_id: Option<String>,
     pub caption: Option<String>,
     pub author: InstagramAuthor,
     pub taken_at: i64,
@@ -233,6 +304,9 @@ pub struct InstagramReelItem {
     pub width: u32,
     pub height: u32,
     pub duration_ms: u64,
+    /// Ordered photos/videos of a post or carousel (absent on older bridges).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<Vec<InstagramPostMedia>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -241,12 +315,110 @@ pub struct InstagramReelsPage {
     pub next_cursor: Option<String>,
 }
 
+/// One story item inside an Instagram Stories tray entry or user reel.
+/// Stories are rendered directly by the client and are never marked seen.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramStoryItem {
+    /// Full Instagram story id (`pk_owner`) when present, otherwise the pk.
+    pub id: String,
+    /// Numeric story media pk as a decimal string.
+    pub pk: String,
+    /// `image` or `video`.
+    pub media_type: String,
+    /// Direct CDN URL (https only).
+    pub url: String,
+    /// Poster frame for videos; null for images.
+    pub thumbnail_url: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub duration_ms: Option<u64>,
+    /// Unix timestamp in seconds.
+    pub taken_at: i64,
+    /// Unix timestamp in seconds when the story expires.
+    pub expiring_at: Option<i64>,
+    pub has_audio: bool,
+}
+
+/// One user's active Instagram Stories reel as returned by the bridge.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramStoryTrayItem {
+    pub user: InstagramAuthor,
+    /// Unix timestamp in seconds of the newest story item.
+    pub latest_taken_at: i64,
+    /// Unix timestamp in seconds when the reel expires.
+    pub expiring_at: Option<i64>,
+    pub media_count: u32,
+    /// Numeric `seen` state from Instagram (`reel.seen`).
+    pub seen_count: u32,
+    pub items: Vec<InstagramStoryItem>,
+}
+
+/// Response envelope for `GET /accounts/:accountId/instagram/stories` without
+/// `user_pk`: the full Stories tray.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramStoriesPage {
+    pub status: String,
+    pub tray: Vec<InstagramStoryTrayItem>,
+    pub fetched_at: String,
+}
+
+/// Response envelope for `GET /accounts/:accountId/instagram/stories` with
+/// `user_pk`: one user's active Stories reel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramUserStoryPage {
+    pub status: String,
+    pub reel: InstagramStoryTrayItem,
+    pub fetched_at: String,
+}
+
+/// Either envelope returned by the bridge's stories route. Serialization emits
+/// the inner object unchanged so the server can proxy it verbatim.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum InstagramStoriesResponse {
+    Tray(InstagramStoriesPage),
+    Reel(InstagramUserStoryPage),
+}
+
 /// Response wrapper for a single resolved Instagram media item. Mirrors the
 /// bridge's `{ "items": [...] }` envelope and the `items` shape of the feed
 /// and reels pages.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct InstagramMediaResponse {
     pub items: Vec<InstagramReelItem>,
+}
+
+/// Body for `POST /accounts/:accountId/instagram/media/like`. `media_id` may
+/// be a media pk, a full `pk_authorid` id or a shortcode; the bridge resolves
+/// and validates it. `liked` defaults to true when omitted.
+#[derive(Debug, Clone, Serialize)]
+pub struct InstagramMediaLikeRequest {
+    pub media_id: String,
+    pub liked: bool,
+}
+
+/// Bridge response for an Instagram like/unlike action. `media_id` is the
+/// canonical numeric media pk chosen by the bridge.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramMediaLikeResponse {
+    pub status: String,
+    pub media_id: String,
+    pub liked: bool,
+}
+
+/// Body for `POST /accounts/:accountId/instagram/media/save`. `saved`
+/// defaults to true when omitted.
+#[derive(Debug, Clone, Serialize)]
+pub struct InstagramMediaSaveRequest {
+    pub media_id: String,
+    pub saved: bool,
+}
+
+/// Bridge response for an Instagram save/unsave action.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramMediaSaveResponse {
+    pub status: String,
+    pub saved: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -269,6 +441,13 @@ pub struct AccountSendRequest {
     /// JIDs the text mentions. Ignored by bridges without mention support.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<String>,
+    /// Ask the bridge to mark the group-wide `@all` mention when the server
+    /// expanded one. Omitted from the wire when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mention_all: bool,
+    /// Client-generated idempotency key for bridges that can dedupe sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -277,6 +456,17 @@ struct ReactRequest<'a> {
     message_remote_id: &'a str,
     emoji: &'a str,
     remove: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct PinRequest<'a> {
+    remote_id: &'a str,
+    message_remote_id: &'a str,
+    pinned: bool,
+    duration_seconds: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sender_remote_id: Option<&'a str>,
+    from_me: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -312,9 +502,11 @@ pub struct BridgeStatus {
     pub remote_account_id: Option<String>,
     #[serde(default)]
     pub display_name: Option<String>,
-    /// Real capability set reported by the bridge; static matrix when absent.
+    /// Real capability set reported by the bridge, kept as raw JSON so
+    /// missing keys can be merged over stored account capabilities instead of
+    /// serde-defaulting newly added fields (for example `media_captions`).
     #[serde(default)]
-    pub capabilities: Option<crate::models::Capabilities>,
+    pub capabilities: Option<Value>,
     #[serde(default)]
     pub last_error: Option<String>,
     /// Stable reason for `last_error` when the bridge names one.
@@ -351,13 +543,48 @@ struct TypingRequest<'a> {
 }
 
 /// The mute route names the conversation `chat_id` because that is the shared
-/// bridge contract; for WhatsApp it is the remote JID.
+/// bridge contract; for WhatsApp it is the remote JID. `mode` is the new
+/// three-way level and overrides `muted`; `muted` stays for compatibility with
+/// older bridges (`true` => none, `false` => all).
 #[derive(Debug, Serialize)]
 struct MuteRequest<'a> {
     chat_id: &'a str,
     muted: bool,
+    mode: NotificationLevel,
     #[serde(skip_serializing_if = "Option::is_none")]
     seconds: Option<u64>,
+}
+
+/// Structured result of propagating a mute to a bridge. Valid requests a
+/// source cannot perform still answer 200 with `applied: false` and a stable
+/// `reason`, so the server keeps its local level and reports partial support.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MuteResult {
+    pub applied: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_mode: Option<NotificationLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl MuteResult {
+    fn local(reason: &str) -> Self {
+        Self {
+            applied: false,
+            platform_mode: None,
+            reason: Some(reason.to_owned()),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct MuteResponse {
+    #[serde(default)]
+    applied: bool,
+    #[serde(default)]
+    platform_mode: Option<NotificationLevel>,
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// Leave a group on an account-backed bridge. `remote_id` is the network
@@ -432,6 +659,82 @@ struct GroupSettingsRequest<'a> {
 #[derive(Debug, Serialize)]
 struct GroupLeaveRequest<'a> {
     group_id: &'a str,
+}
+
+/* ------------------------------------------------------------------------- */
+/* Unified directory search and direct chat start                            */
+/* ------------------------------------------------------------------------- */
+
+/// One contact returned by a bridge's `/directory/search`. Every identifier is
+/// optional because sources differ: `remote_id` is a send-ready chat target
+/// when known, `user_id` is the provider user id, `thread_id` is Meta's real
+/// thread id, and `existing_chat` reports whether the network already has a DM.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BridgeDirectoryContact {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_chat: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BridgeDirectoryResponse {
+    #[serde(default)]
+    contacts: Vec<BridgeDirectoryContact>,
+}
+
+/// Body for `POST .../chats/direct`. Only provided identifiers are sent; the
+/// bridge validates the identifier combination (for example phone conflicts).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BridgeDirectChatRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// Canonical direct chat returned by a bridge. For Meta existing threads
+/// `remote_id` is the real thread id; for a new Instagram peer it is the pk
+/// with `needs_send: true` (the first send creates the thread).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct BridgeDirectChat {
+    #[serde(default)]
+    pub remote_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub phone: Option<String>,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BridgeDirectChatResponse {
+    pub chat: BridgeDirectChat,
+    #[serde(default)]
+    pub created: bool,
+    #[serde(default)]
+    pub needs_send: Option<bool>,
 }
 
 /// Shared-secret HTTP client. The bridge binds loopback only and expects
@@ -536,7 +839,10 @@ impl BridgeClient {
             .json::<Avatar>()
             .await
             .map_err(BridgeError::Transport)?;
-        Ok(avatar.url)
+        Ok(avatar.url.and_then(|url| {
+            let trimmed = url.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }))
     }
 
     /// Ask the bridge for an account-scoped contact or group's current avatar URL.
@@ -564,7 +870,10 @@ impl BridgeClient {
             .json::<Avatar>()
             .await
             .map_err(BridgeError::Transport)?;
-        Ok(avatar.url)
+        Ok(avatar.url.and_then(|url| {
+            let trimmed = url.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        }))
     }
 
     pub async fn send_message(
@@ -572,8 +881,12 @@ impl BridgeClient {
         user_id: Uuid,
         request: &SendMessageRequest,
     ) -> Result<SendResult, BridgeError> {
-        self.post(&self.session_path(user_id, "send"), request)
-            .await
+        self.post_with_timeout(
+            &self.session_path(user_id, "send"),
+            request,
+            BRIDGE_SEND_TIMEOUT,
+        )
+        .await
     }
 
     pub async fn edit_message(
@@ -652,22 +965,25 @@ impl BridgeClient {
         .await
     }
 
-    /// Mute or unmute a chat on the network. `seconds` is the duration; `None`
-    /// leaves the bridge's own default for "until I say otherwise".
+    /// Set a chat's notification level on the network. `seconds` is the
+    /// duration; `None` leaves the bridge's own default for "until I say
+    /// otherwise". Returns the bridge's structured propagation result.
     pub async fn mute(
         &self,
         user_id: Uuid,
         remote_id: &str,
-        muted: bool,
+        mode: NotificationLevel,
         seconds: Option<u64>,
-    ) -> Result<(), BridgeError> {
-        self.post_empty(
+    ) -> Result<MuteResult, BridgeError> {
+        self.post_mute(
             &self.session_path(user_id, "chats/mute"),
             &MuteRequest {
                 chat_id: remote_id,
-                muted,
+                muted: mode == NotificationLevel::None,
+                mode,
                 seconds,
             },
+            mode,
         )
         .await
     }
@@ -826,6 +1142,20 @@ impl BridgeClient {
         .await
     }
 
+    /// Read-only Instagram Stories proxy. Without `user_pk` the bridge returns
+    /// the tray; with `user_pk` it returns that user's active reel.
+    pub async fn instagram_stories_account(
+        &self,
+        account_id: Uuid,
+        user_pk: Option<&str>,
+    ) -> Result<InstagramStoriesResponse, BridgeError> {
+        self.get_with_query(
+            &self.account_path(account_id, "instagram/stories"),
+            user_pk.map(|user_pk| vec![("user_pk", user_pk)]),
+        )
+        .await
+    }
+
     pub async fn instagram_media_account(
         &self,
         account_id: Uuid,
@@ -847,13 +1177,49 @@ impl BridgeClient {
             })
     }
 
+    pub async fn instagram_media_like_account(
+        &self,
+        account_id: Uuid,
+        media_id: &str,
+        liked: bool,
+    ) -> Result<InstagramMediaLikeResponse, BridgeError> {
+        self.post_structured(
+            &self.account_path(account_id, "instagram/media/like"),
+            &InstagramMediaLikeRequest {
+                media_id: media_id.to_owned(),
+                liked,
+            },
+        )
+        .await
+    }
+
+    pub async fn instagram_media_save_account(
+        &self,
+        account_id: Uuid,
+        media_id: &str,
+        saved: bool,
+    ) -> Result<InstagramMediaSaveResponse, BridgeError> {
+        self.post_structured(
+            &self.account_path(account_id, "instagram/media/save"),
+            &InstagramMediaSaveRequest {
+                media_id: media_id.to_owned(),
+                saved,
+            },
+        )
+        .await
+    }
+
     pub async fn send_account(
         &self,
         account_id: Uuid,
         request: &AccountSendRequest,
     ) -> Result<SendResult, BridgeError> {
-        self.post(&self.account_path(account_id, "send"), request)
-            .await
+        self.post_with_timeout(
+            &self.account_path(account_id, "send"),
+            request,
+            BRIDGE_SEND_TIMEOUT,
+        )
+        .await
     }
 
     pub async fn edit_account(
@@ -939,20 +1305,23 @@ impl BridgeClient {
     }
 
     /// Account-scoped mute, mirroring the other `/accounts/:id/...` commands.
+    /// Returns the bridge's structured propagation result.
     pub async fn mute_account(
         &self,
         account_id: Uuid,
         remote_id: &str,
-        muted: bool,
+        mode: NotificationLevel,
         seconds: Option<u64>,
-    ) -> Result<(), BridgeError> {
-        self.post_empty(
+    ) -> Result<MuteResult, BridgeError> {
+        self.post_mute(
             &self.account_path(account_id, "chats/mute"),
             &MuteRequest {
                 chat_id: remote_id,
-                muted,
+                muted: mode == NotificationLevel::None,
+                mode,
                 seconds,
             },
+            mode,
         )
         .await
     }
@@ -993,6 +1362,58 @@ impl BridgeClient {
                 message_remote_id,
                 emoji,
                 remove,
+            },
+        )
+        .await
+    }
+
+    /// Legacy WhatsApp session pin (chats without a bridge account).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn pin(
+        &self,
+        user_id: Uuid,
+        remote_id: &str,
+        message_remote_id: &str,
+        pinned: bool,
+        duration_seconds: u32,
+        sender_remote_id: Option<&str>,
+        from_me: bool,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.session_path(user_id, "messages/pin"),
+            &PinRequest {
+                remote_id,
+                message_remote_id,
+                pinned,
+                duration_seconds,
+                sender_remote_id,
+                from_me,
+            },
+        )
+        .await
+    }
+
+    /// Account-scoped pin, parallel to `react_account`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn pin_account(
+        &self,
+        account_id: Uuid,
+        remote_id: &str,
+        message_remote_id: &str,
+        pinned: bool,
+        duration_seconds: u32,
+        sender_remote_id: Option<&str>,
+        from_me: bool,
+    ) -> Result<(), BridgeError> {
+        self.post_empty(
+            &self.account_path(account_id, "pin"),
+            &PinRequest {
+                remote_id,
+                message_remote_id,
+                pinned,
+                duration_seconds,
+                sender_remote_id,
+                from_me,
             },
         )
         .await
@@ -1087,10 +1508,20 @@ impl BridgeClient {
         account_id: Uuid,
         request: &AccountLoginVerifyRequest,
     ) -> Result<AccountLoginResult, BridgeError> {
+        self.login_verify_account_with_timeout(account_id, request, BRIDGE_LOGIN_VERIFY_TIMEOUT)
+            .await
+    }
+
+    async fn login_verify_account_with_timeout(
+        &self,
+        account_id: Uuid,
+        request: &AccountLoginVerifyRequest,
+        timeout: Duration,
+    ) -> Result<AccountLoginResult, BridgeError> {
         self.post_structured_with_timeout(
             &self.account_path(account_id, "login/verify"),
             request,
-            BRIDGE_LOGIN_TIMEOUT,
+            timeout,
         )
         .await
     }
@@ -1111,6 +1542,72 @@ impl BridgeClient {
         account_id: Uuid,
     ) -> Result<AccountLoginResult, BridgeError> {
         self.get(&self.account_path(account_id, "login/qr")).await
+    }
+
+    /// Account-scoped directory search shared by WhatsApp, bridge-chat and Meta.
+    pub async fn directory_search_account(
+        &self,
+        account_id: Uuid,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<BridgeDirectoryContact>, BridgeError> {
+        let limit_text = limit.to_string();
+        let response: BridgeDirectoryResponse = self
+            .get_with_query_timeout(
+                &self.account_path(account_id, "directory/search"),
+                Some(vec![("q", query), ("limit", limit_text.as_str())]),
+                BRIDGE_DIRECTORY_TIMEOUT,
+            )
+            .await?;
+        Ok(response.contacts)
+    }
+
+    /// Legacy WhatsApp session directory search (keyed by server user id).
+    pub async fn directory_search_session(
+        &self,
+        user_id: Uuid,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<BridgeDirectoryContact>, BridgeError> {
+        let limit_text = limit.to_string();
+        let response: BridgeDirectoryResponse = self
+            .get_with_query_timeout(
+                &self.session_path(user_id, "directory/search"),
+                Some(vec![("q", query), ("limit", limit_text.as_str())]),
+                BRIDGE_DIRECTORY_TIMEOUT,
+            )
+            .await?;
+        Ok(response.contacts)
+    }
+
+    /// Resolve or create a direct chat on an account-backed bridge. Never sends
+    /// a message; `needs_send` (Meta) tells the caller the first send creates
+    /// the network thread.
+    pub async fn direct_chat_account(
+        &self,
+        account_id: Uuid,
+        request: &BridgeDirectChatRequest,
+    ) -> Result<BridgeDirectChatResponse, BridgeError> {
+        self.post_structured_with_timeout(
+            &self.account_path(account_id, "chats/direct"),
+            request,
+            BRIDGE_DIRECT_CHAT_TIMEOUT,
+        )
+        .await
+    }
+
+    /// Legacy WhatsApp session direct-chat resolve/create.
+    pub async fn direct_chat_session(
+        &self,
+        user_id: Uuid,
+        request: &BridgeDirectChatRequest,
+    ) -> Result<BridgeDirectChatResponse, BridgeError> {
+        self.post_structured_with_timeout(
+            &self.session_path(user_id, "chats/direct"),
+            request,
+            BRIDGE_DIRECT_CHAT_TIMEOUT,
+        )
+        .await
     }
 
     fn session_path(&self, user_id: Uuid, action: &str) -> String {
@@ -1137,6 +1634,28 @@ impl BridgeClient {
         R: DeserializeOwned,
     {
         let mut request = self.http.get(url);
+        if let Some(query) = query {
+            request = request.query(&query);
+        }
+        let response = request.send().await?;
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
+        }
+        response.json::<R>().await.map_err(BridgeError::Transport)
+    }
+
+    /// Like `get_with_query`, with an explicit per-request timeout. Error
+    /// envelopes are still parsed so callers see the bridge's stable code.
+    async fn get_with_query_timeout<R>(
+        &self,
+        url: &str,
+        query: Option<Vec<(&str, &str)>>,
+        timeout: Duration,
+    ) -> Result<R, BridgeError>
+    where
+        R: DeserializeOwned,
+    {
+        let mut request = self.http.get(url).timeout(timeout);
         if let Some(query) = query {
             request = request.query(&query);
         }
@@ -1223,6 +1742,27 @@ impl BridgeClient {
         response.json::<R>().await.map_err(BridgeError::Transport)
     }
 
+    /// POST a mute request and parse its `{status, applied, platform_mode?,
+    /// reason?}` body. Old bridges that answer an empty or status-only 200 are
+    /// treated as applied for all/none and unsupported for mentions; malformed
+    /// or unknown bodies are reported as `bridge_bad_response`, never trusted.
+    async fn post_mute<B>(
+        &self,
+        url: &str,
+        body: &B,
+        mode: NotificationLevel,
+    ) -> Result<MuteResult, BridgeError>
+    where
+        B: Serialize + ?Sized,
+    {
+        let response = self.http.post(url).json(body).send().await?;
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
+        }
+        let text = response.text().await.map_err(BridgeError::Transport)?;
+        Ok(parse_mute_response(&text, mode))
+    }
+
     async fn post_empty<B>(&self, url: &str, body: &B) -> Result<(), BridgeError>
     where
         B: Serialize + ?Sized,
@@ -1232,6 +1772,121 @@ impl BridgeClient {
             return Err(response_error(response).await);
         }
         Ok(())
+    }
+}
+
+/// Parse the body of a bridge mute response. Only an explicit `{applied: ...}`
+/// envelope or the known legacy shapes (empty body, `{status:"ok"}`, `{ok:true}`)
+/// are trusted; null, strings, arrays, invalid JSON and unexpected objects are
+/// `applied: false, reason: "bridge_bad_response"`.
+fn parse_mute_response(text: &str, mode: NotificationLevel) -> MuteResult {
+    let legacy = || {
+        if mode == NotificationLevel::Mentions {
+            MuteResult::local("mentions_only_unsupported")
+        } else {
+            MuteResult {
+                applied: true,
+                platform_mode: Some(mode),
+                reason: None,
+            }
+        }
+    };
+    let bad = || MuteResult {
+        applied: false,
+        platform_mode: None,
+        reason: Some("bridge_bad_response".to_owned()),
+    };
+    if text.trim().is_empty() {
+        return legacy();
+    }
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return bad();
+    };
+    let Some(object) = value.as_object() else {
+        return bad();
+    };
+    if object.contains_key("applied") {
+        return match serde_json::from_value::<MuteResponse>(value) {
+            Ok(parsed) => MuteResult {
+                applied: parsed.applied,
+                platform_mode: parsed.platform_mode,
+                reason: parsed.reason,
+            },
+            Err(_) => bad(),
+        };
+    }
+    let expected_legacy = !object.is_empty()
+        && object
+            .keys()
+            .all(|key| matches!(key.as_str(), "ok" | "status"))
+        && object
+            .get("ok")
+            .is_none_or(|value| value.as_bool() == Some(true))
+        && object
+            .get("status")
+            .is_none_or(|value| value.as_str() == Some("ok"));
+    if expected_legacy {
+        legacy()
+    } else {
+        bad()
+    }
+}
+
+/// Best-effort propagation of a chat's notification level to the bridge that
+/// owns it. Sources without a bridge mute API (SMS, local, Facebook Graph,
+/// Snapchat, and non-WhatsApp chats with no account) report `unsupported_source`
+/// immediately without any network call. Transport or HTTP failures return
+/// `applied: false, reason: "bridge_error"`; the local level is already stored
+/// by the caller and must never be rolled back.
+pub async fn propagate_chat_mute(
+    whatsapp: &BridgeClient,
+    bridge_chat: &BridgeClient,
+    bridge_meta: &BridgeClient,
+    user_id: Uuid,
+    chat: &Chat,
+    mode: NotificationLevel,
+) -> MuteResult {
+    let Some(remote_id) = chat.remote_id.as_deref().filter(|id| !id.trim().is_empty()) else {
+        return MuteResult::local("unsupported_source");
+    };
+    let result = match chat.source {
+        Source::Sms | Source::Local | Source::Facebook | Source::Snapchat => {
+            return MuteResult::local("unsupported_source")
+        }
+        Source::Whatsapp => match chat.account_id {
+            Some(account_id) => {
+                whatsapp
+                    .mute_account(account_id, remote_id, mode, None)
+                    .await
+            }
+            None => whatsapp.mute(user_id, remote_id, mode, None).await,
+        },
+        Source::Telegram | Source::Discord | Source::Slack | Source::Matrix => {
+            match chat.account_id {
+                Some(account_id) => {
+                    bridge_chat
+                        .mute_account(account_id, remote_id, mode, None)
+                        .await
+                }
+                None => return MuteResult::local("unsupported_source"),
+            }
+        }
+        Source::Instagram => match chat.account_id {
+            Some(account_id) => {
+                bridge_meta
+                    .mute_account(account_id, remote_id, mode, None)
+                    .await
+            }
+            None => return MuteResult::local("unsupported_source"),
+        },
+    };
+    match result {
+        Ok(result) => result,
+        Err(error) => {
+            let error: AppError = error.into();
+            tracing::debug!(code = error.code(), "bridge chat mute failed");
+            MuteResult::local("bridge_error")
+        }
     }
 }
 
@@ -1307,6 +1962,9 @@ impl From<BridgeError> for AppError {
                     message
                         .unwrap_or_else(|| "the WhatsApp poll is no longer available".to_owned()),
                 ),
+                _ if status == 429 => AppError::rate_limited(
+                    message.unwrap_or_else(|| "the bridge is rate limiting requests".to_owned()),
+                ),
                 _ => {
                     // The sidecar can echo request fragments in its body; never
                     // log the raw error text or response body.
@@ -1317,7 +1975,7 @@ impl From<BridgeError> for AppError {
             BridgeError::Status { status } => match status {
                 404 => AppError::not_found("the bridge resource was not found"),
                 410 => AppError::gone("the WhatsApp poll is no longer available"),
-                429 => AppError::too_many_requests("the bridge is rate limiting requests"),
+                429 => AppError::rate_limited("the bridge is rate limiting requests"),
                 _ => {
                     tracing::warn!(kind = "status", "bridge request failed");
                     AppError::bad_gateway("WhatsApp bridge is unavailable")
@@ -1343,7 +2001,13 @@ const fn bridge_error_kind(error: &BridgeError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::{Path, Query};
     use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
 
     fn rejected(status: u16, code: &str, message: &str) -> AppError {
         BridgeError::Rejected {
@@ -1352,6 +2016,108 @@ mod tests {
             message: Some(message.to_owned()),
         }
         .into()
+    }
+
+    #[test]
+    fn send_timeout_is_sixty_seconds_and_client_id_is_serialized() {
+        assert_eq!(BRIDGE_SEND_TIMEOUT, Duration::from_secs(60));
+        assert!(BRIDGE_SEND_TIMEOUT > BRIDGE_TIMEOUT);
+        let request = SendMessageRequest {
+            remote_id: "chat".to_owned(),
+            text: Some("hi".to_owned()),
+            reply_to_remote_id: None,
+            view_once: false,
+            media: None,
+            poll: None,
+            mentions: Vec::new(),
+            mention_all: false,
+            client_id: Some("client-1".to_owned()),
+        };
+        let wire = serde_json::to_value(&request).expect("serialize");
+        assert_eq!(wire["client_id"], "client-1");
+        let no_key = SendMessageRequest {
+            client_id: None,
+            ..request
+        };
+        let wire = serde_json::to_value(&no_key).expect("serialize");
+        assert!(wire.get("client_id").is_none());
+
+        // Account-scoped sends (including Snapchat) carry the same field.
+        let account_request = AccountSendRequest {
+            remote_id: "snap-peer".to_owned(),
+            kind: "text".to_owned(),
+            text: Some("hi".to_owned()),
+            media: None,
+            poll: None,
+            view_once: false,
+            reply_to: None,
+            thread_id: None,
+            mentions: Vec::new(),
+            mention_all: false,
+            client_id: Some("snap-client-1".to_owned()),
+        };
+        let wire = serde_json::to_value(&account_request).expect("serialize account send");
+        assert_eq!(wire["client_id"], "snap-client-1");
+        let account_no_key = AccountSendRequest {
+            client_id: None,
+            ..account_request
+        };
+        let wire = serde_json::to_value(&account_no_key).expect("serialize account send");
+        assert!(wire.get("client_id").is_none());
+    }
+
+    #[test]
+    fn login_timeouts_cover_snapchat_browser_verification() {
+        assert_eq!(BRIDGE_LOGIN_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(BRIDGE_LOGIN_VERIFY_TIMEOUT, Duration::from_secs(75));
+        assert!(BRIDGE_LOGIN_TIMEOUT >= Duration::from_secs(20));
+        assert!(BRIDGE_LOGIN_VERIFY_TIMEOUT >= Duration::from_secs(45));
+    }
+
+    #[tokio::test]
+    async fn login_verify_timeout_is_a_transport_timeout_not_a_hang() {
+        let app = Router::new().route(
+            "/accounts/{id}/login/verify",
+            post(|| async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                Json(serde_json::json!({
+                    "state": "connected",
+                    "detail": "too late",
+                    "credentials": {}
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = BridgeClient::new(&format!("http://{addr}"), "token").expect("client");
+        let error = client
+            .login_verify_account_with_timeout(
+                Uuid::new_v4(),
+                &AccountLoginVerifyRequest {
+                    source: "snapchat".to_owned(),
+                    credentials: serde_json::json!({}),
+                    code: None,
+                    password: None,
+                    captcha: None,
+                    cookies: None,
+                    user_agent: None,
+                    storage_state: None,
+                },
+                Duration::from_millis(30),
+            )
+            .await
+            .expect_err("slow verify must time out");
+        match &error {
+            BridgeError::Transport(inner) => assert!(inner.is_timeout(), "{inner:?}"),
+            other => panic!("unexpected error: {other:?}"),
+        }
+        let mapped: AppError = error.into();
+        assert_eq!(mapped.status(), StatusCode::BAD_GATEWAY);
     }
 
     #[test]
@@ -1408,9 +2174,573 @@ mod tests {
     }
 
     #[test]
+    fn mute_response_parsing_trusts_only_known_shapes() {
+        let none = NotificationLevel::None;
+        let mentions = NotificationLevel::Mentions;
+        // Empty body and known legacy acknowledgements are accepted.
+        assert_eq!(
+            parse_mute_response("", none),
+            MuteResult {
+                applied: true,
+                platform_mode: Some(none),
+                reason: None
+            }
+        );
+        assert_eq!(
+            parse_mute_response("{\"ok\":true}", none),
+            MuteResult {
+                applied: true,
+                platform_mode: Some(none),
+                reason: None
+            }
+        );
+        assert_eq!(
+            parse_mute_response("{\"status\":\"ok\"}", none),
+            MuteResult {
+                applied: true,
+                platform_mode: Some(none),
+                reason: None
+            }
+        );
+        assert_eq!(
+            parse_mute_response("{\"ok\":true}", mentions),
+            MuteResult {
+                applied: false,
+                platform_mode: None,
+                reason: Some("mentions_only_unsupported".to_owned())
+            }
+        );
+        // Structured envelopes keep their reported result.
+        assert_eq!(
+            parse_mute_response(
+                "{\"status\":\"ok\",\"applied\":false,\"reason\":\"mentions_only_unsupported\"}",
+                mentions
+            ),
+            MuteResult {
+                applied: false,
+                platform_mode: None,
+                reason: Some("mentions_only_unsupported".to_owned())
+            }
+        );
+        // Malformed, null, string, array and unknown JSON are never applied.
+        for body in [
+            "null",
+            "\"ok\"",
+            "[]",
+            "not json",
+            "{}",
+            "{\"ok\":false}",
+            "{\"status\":\"error\"}",
+            "{\"unexpected\":true}",
+            "{\"applied\":\"yes\"}",
+        ] {
+            let parsed = parse_mute_response(body, none);
+            assert!(!parsed.applied, "body {body:?} must not apply");
+            assert_eq!(
+                parsed.reason.as_deref(),
+                Some("bridge_bad_response"),
+                "body {body:?}"
+            );
+        }
+    }
+
+    #[test]
     fn login_not_supported_stays_conflict() {
         let error = rejected(409, "login_not_supported", "x");
         assert_eq!(error.status(), StatusCode::CONFLICT);
         assert_eq!(error.code(), "login_not_supported");
+    }
+
+    #[derive(Debug, Default)]
+    struct DirectoryCapture {
+        queries: Vec<(String, HashMap<String, String>)>,
+        directs: Vec<(String, serde_json::Value)>,
+    }
+
+    async fn mock_directory_bridge() -> (String, Arc<Mutex<DirectoryCapture>>) {
+        let capture = Arc::new(Mutex::new(DirectoryCapture::default()));
+        let query_sink_account = Arc::clone(&capture);
+        let query_sink_session = Arc::clone(&capture);
+        let direct_sink_account = Arc::clone(&capture);
+        let direct_sink_session = Arc::clone(&capture);
+        let app = Router::new()
+            .route(
+                "/accounts/{account}/directory/search",
+                get(
+                    move |Path(account): Path<String>,
+                          Query(query): Query<HashMap<String, String>>| {
+                        let sink = Arc::clone(&query_sink_account);
+                        async move {
+                            sink.lock()
+                                .expect("capture")
+                                .queries
+                                .push((format!("account:{account}"), query));
+                            Json(serde_json::json!({
+                                "status": "ok",
+                                "contacts": [{
+                                    "remote_id": "alice@s.whatsapp.net",
+                                    "user_id": "alice@s.whatsapp.net",
+                                    "title": "Alice",
+                                    "username": "alice",
+                                    "phone": "+420777111222",
+                                    "avatar_url": "https://cdn.example/a.jpg",
+                                    "existing_chat": true
+                                }]
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/sessions/{user}/directory/search",
+                get(
+                    move |Path(user): Path<String>,
+                          Query(query): Query<HashMap<String, String>>| {
+                        let sink = Arc::clone(&query_sink_session);
+                        async move {
+                            sink.lock()
+                                .expect("capture")
+                                .queries
+                                .push((format!("session:{user}"), query));
+                            Json(serde_json::json!({"status": "ok", "contacts": []}))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/accounts/{account}/chats/direct",
+                post(
+                    move |Path(account): Path<String>, Json(body): Json<serde_json::Value>| {
+                        let sink = Arc::clone(&direct_sink_account);
+                        async move {
+                            sink.lock()
+                                .expect("capture")
+                                .directs
+                                .push((format!("account:{account}"), body));
+                            Json(serde_json::json!({
+                                "status": "ok",
+                                "chat": {
+                                    "remote_id": "thread-1",
+                                    "title": "Alice",
+                                    "username": "alice",
+                                    "avatar_url": "https://cdn.example/a.jpg"
+                                },
+                                "created": true,
+                                "needs_send": true
+                            }))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/sessions/{user}/chats/direct",
+                post(
+                    move |Path(user): Path<String>, Json(body): Json<serde_json::Value>| {
+                        let sink = Arc::clone(&direct_sink_session);
+                        async move {
+                            sink.lock()
+                                .expect("capture")
+                                .directs
+                                .push((format!("session:{user}"), body));
+                            Json(serde_json::json!({
+                                "status": "ok",
+                                "chat": {"remote_id": "420777111222@s.whatsapp.net", "title": "Alice"},
+                                "created": false
+                            }))
+                        }
+                    },
+                ),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), capture)
+    }
+
+    #[tokio::test]
+    async fn directory_and_direct_chat_client_use_bridge_contract() {
+        let (url, capture) = mock_directory_bridge().await;
+        let client = BridgeClient::new(&url, "secret-token").expect("client");
+        let account_id = Uuid::new_v4();
+        let user_id = Uuid::new_v4();
+
+        let contacts = client
+            .directory_search_account(account_id, "alice", 7)
+            .await
+            .expect("account search");
+        assert_eq!(contacts.len(), 1);
+        assert_eq!(
+            contacts[0].remote_id.as_deref(),
+            Some("alice@s.whatsapp.net")
+        );
+        assert_eq!(contacts[0].title, "Alice");
+        assert_eq!(contacts[0].existing_chat, Some(true));
+        assert!(contacts[0].thread_id.is_none());
+
+        let session_contacts = client
+            .directory_search_session(user_id, "bob", 5)
+            .await
+            .expect("session search");
+        assert!(session_contacts.is_empty());
+
+        let request = BridgeDirectChatRequest {
+            remote_id: None,
+            user_id: None,
+            username: Some("alice".to_owned()),
+            phone: None,
+            title: Some("Alice".to_owned()),
+        };
+        let response = client
+            .direct_chat_account(account_id, &request)
+            .await
+            .expect("direct");
+        assert_eq!(response.chat.remote_id, "thread-1");
+        assert_eq!(response.chat.title, "Alice");
+        assert!(response.created);
+        assert_eq!(response.needs_send, Some(true));
+
+        let session_response = client
+            .direct_chat_session(user_id, &request)
+            .await
+            .expect("session direct");
+        assert_eq!(
+            session_response.chat.remote_id,
+            "420777111222@s.whatsapp.net"
+        );
+        assert!(!session_response.created);
+
+        let captured = capture.lock().expect("capture");
+        assert_eq!(captured.queries.len(), 2);
+        assert_eq!(captured.queries[0].0, format!("account:{account_id}"));
+        assert_eq!(
+            captured.queries[0].1.get("q").map(String::as_str),
+            Some("alice")
+        );
+        assert_eq!(
+            captured.queries[0].1.get("limit").map(String::as_str),
+            Some("7")
+        );
+        assert_eq!(captured.queries[1].0, format!("session:{user_id}"));
+        assert_eq!(captured.directs.len(), 2);
+        assert_eq!(captured.directs[0].0, format!("account:{account_id}"));
+        assert_eq!(captured.directs[0].1["username"], "alice");
+        assert_eq!(captured.directs[0].1["title"], "Alice");
+        assert!(captured.directs[0].1.get("phone").is_none());
+        assert_eq!(captured.directs[1].0, format!("session:{user_id}"));
+    }
+
+    #[tokio::test]
+    async fn directory_and_direct_chat_errors_keep_bridge_codes() {
+        let app = Router::new()
+            .route(
+                "/accounts/{account}/directory/search",
+                get(|| async {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(serde_json::json!({
+                            "error": {"code": "rate_limited", "message": "slow down"}
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/accounts/{account}/chats/direct",
+                post(|| async {
+                    (
+                        StatusCode::NOT_IMPLEMENTED,
+                        Json(serde_json::json!({
+                            "error": {"code": "unsupported_source", "message": "no people API"}
+                        })),
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = BridgeClient::new(&format!("http://{addr}"), "token").expect("client");
+        let account_id = Uuid::new_v4();
+        let search_error = client
+            .directory_search_account(account_id, "x", 10)
+            .await
+            .expect_err("rate limited");
+        match search_error {
+            BridgeError::Rejected {
+                status,
+                code,
+                message,
+            } => {
+                assert_eq!(status, 429);
+                assert_eq!(code.as_deref(), Some("rate_limited"));
+                assert_eq!(message.as_deref(), Some("slow down"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        let direct_error = client
+            .direct_chat_account(account_id, &BridgeDirectChatRequest::default())
+            .await
+            .expect_err("unsupported");
+        match direct_error {
+            BridgeError::Rejected {
+                status,
+                code,
+                message,
+            } => {
+                assert_eq!(status, 501);
+                assert_eq!(code.as_deref(), Some("unsupported_source"));
+                assert_eq!(message.as_deref(), Some("no people API"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn profile_picture_distinguishes_null_ok_and_transient_bridge_errors() {
+        let app = Router::new()
+            .route(
+                "/sessions/{user}/profile-picture",
+                get(|Query(query): Query<HashMap<String, String>>| async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    match remote_id.as_str() {
+                        "null" => (
+                            StatusCode::OK,
+                            Json(serde_json::json!({"remote_id": remote_id, "url": null})),
+                        )
+                            .into_response(),
+                        "empty" => (
+                            StatusCode::OK,
+                            Json(serde_json::json!({"remote_id": remote_id, "url": "  "})),
+                        )
+                            .into_response(),
+                        "spaced" => (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "remote_id": remote_id,
+                                "url": "  https://cdn.example/trimmed.jpg  "
+                            })),
+                        )
+                            .into_response(),
+                        "ok" => (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "remote_id": remote_id,
+                                "url": "https://cdn.example/a.jpg"
+                            })),
+                        )
+                            .into_response(),
+                        "rate" => (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(serde_json::json!({
+                                "error": {"code": "rate_limited", "message": "slow down"}
+                            })),
+                        )
+                            .into_response(),
+                        "rate-bare" => StatusCode::TOO_MANY_REQUESTS.into_response(),
+                        _ => (
+                            StatusCode::BAD_GATEWAY,
+                            Json(serde_json::json!({
+                                "error": {"code": "bridge_unavailable", "message": "offline"}
+                            })),
+                        )
+                            .into_response(),
+                    }
+                }),
+            )
+            .route(
+                "/accounts/{account}/profile-picture",
+                get(|Query(query): Query<HashMap<String, String>>| async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    if remote_id == "rate" {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(serde_json::json!({
+                                "error": {"code": "rate_limited", "message": "slow down"}
+                            })),
+                        )
+                            .into_response();
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({"remote_id": remote_id, "url": null})),
+                    )
+                        .into_response()
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = BridgeClient::new(&format!("http://{addr}"), "token").expect("client");
+        let user_id = Uuid::new_v4();
+        assert_eq!(
+            client.profile_picture(user_id, "null").await.expect("null"),
+            None
+        );
+        assert_eq!(
+            client
+                .profile_picture(user_id, "empty")
+                .await
+                .expect("empty"),
+            None
+        );
+        assert_eq!(
+            client
+                .profile_picture(user_id, "ok")
+                .await
+                .expect("ok")
+                .as_deref(),
+            Some("https://cdn.example/a.jpg")
+        );
+        assert_eq!(
+            client
+                .profile_picture(user_id, "spaced")
+                .await
+                .expect("spaced")
+                .as_deref(),
+            Some("https://cdn.example/trimmed.jpg")
+        );
+        let rate = client
+            .profile_picture(user_id, "rate")
+            .await
+            .expect_err("rate limited must be an error");
+        match &rate {
+            BridgeError::Rejected {
+                status,
+                code,
+                message,
+            } => {
+                assert_eq!(*status, 429);
+                assert_eq!(code.as_deref(), Some("rate_limited"));
+                assert_eq!(message.as_deref(), Some("slow down"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        let rate_app: AppError = rate.into();
+        assert_eq!(rate_app.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(rate_app.code(), "rate_limited");
+
+        // A proxy 429 without the bridge's JSON envelope still maps to
+        // rate_limited rather than a generic bad_gateway.
+        let bare_rate = client
+            .profile_picture(user_id, "rate-bare")
+            .await
+            .expect_err("bare 429 must be an error");
+        assert!(matches!(bare_rate, BridgeError::Status { status: 429 }));
+        let bare_rate_app: AppError = bare_rate.into();
+        assert_eq!(bare_rate_app.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(bare_rate_app.code(), "rate_limited");
+
+        let unavailable = client
+            .profile_picture(user_id, "unavailable")
+            .await
+            .expect_err("502 must be an error");
+        match &unavailable {
+            BridgeError::Rejected {
+                status,
+                code,
+                message,
+            } => {
+                assert_eq!(*status, 502);
+                assert_eq!(code.as_deref(), Some("bridge_unavailable"));
+                assert_eq!(message.as_deref(), Some("offline"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+        let unavailable_app: AppError = unavailable.into();
+        assert_eq!(unavailable_app.status(), StatusCode::BAD_GATEWAY);
+
+        let account_id = Uuid::new_v4();
+        assert_eq!(
+            client
+                .profile_picture_account(account_id, "null")
+                .await
+                .expect("account null"),
+            None
+        );
+        let account_rate = client
+            .profile_picture_account(account_id, "rate")
+            .await
+            .expect_err("account rate limited");
+        assert!(matches!(
+            account_rate,
+            BridgeError::Rejected { status: 429, .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn pin_calls_use_legacy_and_account_routes_with_the_documented_payload() {
+        let captured: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Default::default());
+        let mut app = Router::new();
+        for path in ["/sessions/{user}/messages/pin", "/accounts/{account}/pin"] {
+            let sink = Arc::clone(&captured);
+            app = app.route(
+                path,
+                post(move |Json(body): Json<Value>| {
+                    let sink = Arc::clone(&sink);
+                    async move {
+                        sink.lock().expect("capture").push((path.to_owned(), body));
+                        StatusCode::OK
+                    }
+                }),
+            );
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = BridgeClient::new(&format!("http://{addr}"), "token").expect("client");
+        let user_id = Uuid::new_v4();
+        let account_id = Uuid::new_v4();
+        client
+            .pin(
+                user_id,
+                "120363@g.us",
+                "msg-1",
+                true,
+                604_800,
+                Some("420@s.whatsapp.net"),
+                false,
+            )
+            .await
+            .expect("legacy pin");
+        client
+            .pin_account(
+                account_id,
+                "120363@g.us",
+                "msg-1",
+                false,
+                86_400,
+                None,
+                true,
+            )
+            .await
+            .expect("account pin");
+        let calls = captured.lock().expect("capture").clone();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].0.contains("/sessions/"));
+        assert_eq!(calls[0].1["remote_id"], "120363@g.us");
+        assert_eq!(calls[0].1["message_remote_id"], "msg-1");
+        assert_eq!(calls[0].1["pinned"], true);
+        assert_eq!(calls[0].1["duration_seconds"], 604_800);
+        assert_eq!(calls[0].1["sender_remote_id"], "420@s.whatsapp.net");
+        assert_eq!(calls[0].1["from_me"], false);
+        assert!(calls[1].0.contains("/accounts/"));
+        assert_eq!(calls[1].1["pinned"], false);
+        assert_eq!(calls[1].1["duration_seconds"], 86_400);
+        assert!(calls[1].1.get("sender_remote_id").is_none());
+        assert_eq!(calls[1].1["from_me"], true);
     }
 }

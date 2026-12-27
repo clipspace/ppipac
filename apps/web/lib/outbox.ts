@@ -1,0 +1,1008 @@
+import type { MediaKind, MediaRef, Message } from "@ppipac/contracts";
+
+import type { BetaMessage, BetaMessageCreate } from "@/lib/beta";
+import { isOptimisticId, sortMessages } from "@/lib/message-store";
+
+/**
+ * Persistent offline outbox helpers for the web client.
+ *
+ * Everything here is pure (apart from `Date.now()` defaults) so the queue
+ * ordering, retry classification, backoff and optimistic-row reconstruction can
+ * be tested in Node without a DOM. The browser storage lives in
+ * `lib/outbox-store.ts`.
+ */
+
+export type OutboxStatus = "queued" | "sending" | "failed";
+
+export type OutboxFailureKind =
+  | "network"
+  | "transient"
+  | "unknown"
+  | "auth"
+  | "locked"
+  | "permanent";
+
+export interface OutboxPendingFile {
+  name: string;
+  mime_type: string;
+  kind: MediaKind;
+  view_once: boolean;
+  size_bytes: number;
+}
+
+export interface OutboxEntry {
+  /** Idempotency key generated once when the user first sends. */
+  client_id: string;
+  /** Local optimistic row id (`local:...`) so the send reconciles in place. */
+  temporary_id: string;
+  chat_id: string;
+  /** Full send payload, including reply/mentions/view-once/thread/poll. */
+  body: BetaMessageCreate;
+  sender_id: string;
+  kind: BetaMessage["kind"] | "poll";
+  text: string | null;
+  media: MediaRef | null;
+  reply_to: string | null;
+  view_once: boolean;
+  thread_id: string | null;
+  mentions: string[];
+  mention_all: boolean;
+  source: BetaMessage["source"] | null;
+  account_id: string | null;
+  created_at: string;
+  updated_at: string;
+  attempts: number;
+  status: OutboxStatus;
+  next_attempt_at: string | null;
+  last_error: string | null;
+  /** Paused until vault unlock / fresh session; not picked by the worker. */
+  paused: boolean;
+  /** Metadata for a file not uploaded yet; the blob lives in IndexedDB. */
+  pending_file: OutboxPendingFile | null;
+}
+
+export interface NewOutboxEntry {
+  client_id: string;
+  temporary_id: string;
+  chat_id: string;
+  body: BetaMessageCreate;
+  sender_id: string;
+  kind: OutboxEntry["kind"];
+  text?: string | null;
+  media?: MediaRef | null;
+  reply_to?: string | null;
+  view_once?: boolean;
+  thread_id?: string | null;
+  mentions?: string[];
+  mention_all?: boolean;
+  source?: BetaMessage["source"] | null;
+  account_id?: string | null;
+  pending_file?: OutboxPendingFile | null;
+  created_at?: string;
+  status?: OutboxStatus;
+  attempts?: number;
+  next_attempt_at?: string | null;
+  last_error?: string | null;
+  paused?: boolean;
+  now?: number;
+}
+
+export const OUTBOX_BASE_BACKOFF_MS = 1_000;
+export const OUTBOX_MAX_BACKOFF_MS = 60_000;
+/** Unknown failures retry a few times with backoff, then become permanent. */
+export const OUTBOX_MAX_UNKNOWN_ATTEMPTS = 3;
+
+function iso(ms: number): string {
+  return new Date(ms).toISOString();
+}
+
+function matches(entry: OutboxEntry, id: string): boolean {
+  return entry.client_id === id || entry.temporary_id === id;
+}
+
+export function createOutboxEntry(input: NewOutboxEntry): OutboxEntry {
+  const now = input.now ?? Date.now();
+  const timestamp = iso(now);
+  const clientId = input.client_id.trim();
+  return {
+    client_id: clientId,
+    temporary_id: input.temporary_id,
+    chat_id: input.chat_id,
+    body: { ...input.body, client_id: clientId },
+    sender_id: input.sender_id,
+    kind: input.kind,
+    text: input.text ?? null,
+    media: input.media ?? null,
+    reply_to: input.reply_to ?? null,
+    view_once: input.view_once === true,
+    thread_id: input.thread_id ?? null,
+    mentions: input.mentions ? [...input.mentions] : [],
+    mention_all: input.mention_all === true,
+    source: input.source ?? null,
+    account_id: input.account_id ?? null,
+    created_at: input.created_at ?? timestamp,
+    updated_at: timestamp,
+    attempts: input.attempts ?? 0,
+    status: input.status ?? "queued",
+    next_attempt_at: input.next_attempt_at ?? null,
+    last_error: input.last_error ?? null,
+    paused: input.paused === true,
+    pending_file: input.pending_file ?? null,
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function isMediaRef(value: unknown): value is MediaRef {
+  return (
+    isRecord(value) &&
+    typeof value.id === "string" &&
+    typeof value.kind === "string" &&
+    typeof value.mime_type === "string"
+  );
+}
+
+function isPendingFile(value: unknown): value is OutboxPendingFile {
+  return (
+    isRecord(value) &&
+    typeof value.name === "string" &&
+    typeof value.mime_type === "string" &&
+    typeof value.kind === "string"
+  );
+}
+
+function isValidStatus(value: unknown): value is OutboxStatus {
+  return value === "queued" || value === "sending" || value === "failed";
+}
+
+function parseEntry(value: unknown): OutboxEntry | null {
+  if (!isRecord(value)) return null;
+  const body = value.body;
+  if (!isRecord(body)) return null;
+  if (
+    typeof value.client_id !== "string" ||
+    value.client_id.trim() === "" ||
+    typeof value.temporary_id !== "string" ||
+    value.temporary_id.trim() === "" ||
+    typeof value.chat_id !== "string" ||
+    value.chat_id.trim() === "" ||
+    typeof value.sender_id !== "string" ||
+    typeof value.kind !== "string"
+  ) {
+    return null;
+  }
+  const status = isValidStatus(value.status) ? value.status : "queued";
+  const created = typeof value.created_at === "string" ? value.created_at : iso(Date.now());
+  const updated = typeof value.updated_at === "string" ? value.updated_at : created;
+  const clientId = value.client_id.trim();
+  const rawMentions = Array.isArray(value.mentions)
+    ? value.mentions.filter((item): item is string => typeof item === "string")
+    : [];
+  const media = isMediaRef(value.media) ? value.media : null;
+  const pendingFile = isPendingFile(value.pending_file)
+    ? {
+        name: value.pending_file.name,
+        mime_type: value.pending_file.mime_type,
+        kind: value.pending_file.kind as MediaKind,
+        view_once: value.pending_file.view_once === true,
+        size_bytes:
+          typeof value.pending_file.size_bytes === "number"
+            ? value.pending_file.size_bytes
+            : 0,
+      }
+    : null;
+  const rawBody = body as unknown as BetaMessageCreate;
+  return {
+    client_id: clientId,
+    temporary_id: value.temporary_id,
+    chat_id: value.chat_id,
+    body: { ...rawBody, client_id: clientId },
+    sender_id: value.sender_id,
+    kind: value.kind as OutboxEntry["kind"],
+    text: typeof value.text === "string" ? value.text : null,
+    media,
+    reply_to: typeof value.reply_to === "string" ? value.reply_to : null,
+    view_once: value.view_once === true,
+    thread_id: typeof value.thread_id === "string" ? value.thread_id : null,
+    mentions: rawMentions,
+    mention_all: value.mention_all === true,
+    source:
+      typeof value.source === "string"
+        ? (value.source as BetaMessage["source"])
+        : null,
+    account_id: typeof value.account_id === "string" ? value.account_id : null,
+    created_at: created,
+    updated_at: updated,
+    attempts:
+      typeof value.attempts === "number" && Number.isFinite(value.attempts)
+        ? Math.max(0, Math.floor(value.attempts))
+        : 0,
+    status,
+    next_attempt_at:
+      typeof value.next_attempt_at === "string" ? value.next_attempt_at : null,
+    last_error: typeof value.last_error === "string" ? value.last_error : null,
+    paused: value.paused === true,
+    pending_file: pendingFile,
+  };
+}
+
+export function serializeOutboxEntries(entries: readonly OutboxEntry[]): string {
+  return JSON.stringify(entries);
+}
+
+export function parseOutboxEntries(raw: string | null | undefined): OutboxEntry[] {
+  if (!raw) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const seen = new Set<string>();
+  const entries: OutboxEntry[] = [];
+  for (const item of parsed) {
+    const entry = parseEntry(item);
+    if (!entry || seen.has(entry.client_id)) continue;
+    seen.add(entry.client_id);
+    entries.push(entry);
+  }
+  return entries;
+}
+
+/** A crash/reload during a send leaves `sending`; make it queued again. */
+export function recoverOutboxEntries(
+  entries: readonly OutboxEntry[],
+  nowMs = Date.now(),
+): OutboxEntry[] {
+  const timestamp = iso(nowMs);
+  const seen = new Set<string>();
+  const recovered: OutboxEntry[] = [];
+  for (const entry of entries) {
+    if (seen.has(entry.client_id)) continue;
+    seen.add(entry.client_id);
+    if (entry.status === "sending") {
+      recovered.push({
+        ...entry,
+        status: "queued",
+        next_attempt_at: null,
+        paused: false,
+        updated_at: timestamp,
+      });
+    } else if (entry.paused) {
+      recovered.push({
+        ...entry,
+        next_attempt_at: null,
+        paused: false,
+        updated_at: timestamp,
+      });
+    } else {
+      recovered.push(entry);
+    }
+  }
+  return recovered;
+}
+
+export function upsertOutboxEntry(
+  entries: readonly OutboxEntry[],
+  entry: OutboxEntry,
+): OutboxEntry[] {
+  const index = entries.findIndex((item) => item.client_id === entry.client_id);
+  if (index === -1) return [...entries, entry];
+  const next = [...entries];
+  const previous = entries[index];
+  next[index] = { ...entry, created_at: previous?.created_at ?? entry.created_at };
+  return next;
+}
+
+export function findOutboxEntry(
+  entries: readonly OutboxEntry[],
+  id: string,
+): OutboxEntry | null {
+  return entries.find((entry) => matches(entry, id)) ?? null;
+}
+
+export function removeOutboxEntry(
+  entries: readonly OutboxEntry[],
+  id: string,
+): OutboxEntry[] {
+  return entries.filter((entry) => !matches(entry, id));
+}
+
+/**
+ * Strict FIFO per chat: the first row is the chat's head and no later row in
+ * the same chat may overtake it (including failed, paused, sending or backing
+ * off heads). Different chats are independent, so a ready head of another
+ * chat can proceed while one chat waits.
+ */
+function outboxChatHeads(entries: readonly OutboxEntry[]): OutboxEntry[] {
+  const blockedChats = new Set<string>();
+  const heads: OutboxEntry[] = [];
+  for (const entry of entries) {
+    if (blockedChats.has(entry.chat_id)) continue;
+    blockedChats.add(entry.chat_id);
+    heads.push(entry);
+  }
+  return heads;
+}
+
+/** FIFO per chat: the first chat head whose backoff has elapsed. */
+export function nextOutboxEntry(
+  entries: readonly OutboxEntry[],
+  nowMs = Date.now(),
+): OutboxEntry | null {
+  for (const head of outboxChatHeads(entries)) {
+    if (head.status !== "queued" || head.paused) continue;
+    if (head.next_attempt_at === null) return head;
+    const at = Date.parse(head.next_attempt_at);
+    if (!Number.isFinite(at) || at <= nowMs) return head;
+  }
+  return null;
+}
+
+export function nextOutboxRetryAt(entries: readonly OutboxEntry[]): number | null {
+  let earliest: number | null = null;
+  for (const head of outboxChatHeads(entries)) {
+    if (head.status !== "queued" || head.paused || head.next_attempt_at === null) {
+      continue;
+    }
+    const at = Date.parse(head.next_attempt_at);
+    if (!Number.isFinite(at)) continue;
+    if (earliest === null || at < earliest) earliest = at;
+  }
+  return earliest;
+}
+
+/** Clear paused markers when the user asks to send now or auth is restored. */
+export function resumePausedOutboxEntries(
+  entries: readonly OutboxEntry[],
+  nowMs = Date.now(),
+): OutboxEntry[] {
+  const timestamp = iso(nowMs);
+  return entries.map((entry) =>
+    entry.status === "queued" && entry.paused
+      ? {
+          ...entry,
+          paused: false,
+          next_attempt_at: null,
+          updated_at: timestamp,
+        }
+      : entry,
+  );
+}
+
+export function outboxBackoffMs(attempts: number): number {
+  const count = Math.max(1, Math.floor(attempts));
+  return Math.min(
+    OUTBOX_MAX_BACKOFF_MS,
+    OUTBOX_BASE_BACKOFF_MS * 2 ** (count - 1),
+  );
+}
+
+export function markOutboxSending(
+  entries: readonly OutboxEntry[],
+  id: string,
+  nowMs = Date.now(),
+): OutboxEntry[] {
+  const timestamp = iso(nowMs);
+  return entries.map((entry) =>
+    matches(entry, id)
+      ? {
+          ...entry,
+          status: "sending",
+          attempts: entry.attempts + 1,
+          next_attempt_at: null,
+          paused: false,
+          updated_at: timestamp,
+        }
+      : entry,
+  );
+}
+
+export function markOutboxRetry(
+  entries: readonly OutboxEntry[],
+  id: string,
+  errorCode: string,
+  nowMs = Date.now(),
+): OutboxEntry[] {
+  const timestamp = iso(nowMs);
+  return entries.map((entry) =>
+    matches(entry, id)
+      ? {
+          ...entry,
+          status: "queued",
+          next_attempt_at: iso(nowMs + outboxBackoffMs(entry.attempts)),
+          last_error: errorCode,
+          paused: false,
+          updated_at: timestamp,
+        }
+      : entry,
+  );
+}
+
+/** Pause for vault lock or an expired session; no retry timer until unlocked. */
+export function markOutboxPaused(
+  entries: readonly OutboxEntry[],
+  id: string,
+  errorCode: string,
+  nowMs = Date.now(),
+): OutboxEntry[] {
+  const timestamp = iso(nowMs);
+  return entries.map((entry) =>
+    matches(entry, id)
+      ? {
+          ...entry,
+          status: "queued",
+          next_attempt_at: null,
+          last_error: errorCode,
+          paused: true,
+          updated_at: timestamp,
+        }
+      : entry,
+  );
+}
+
+export function markOutboxFailed(
+  entries: readonly OutboxEntry[],
+  id: string,
+  errorCode: string,
+  nowMs = Date.now(),
+): OutboxEntry[] {
+  const timestamp = iso(nowMs);
+  return entries.map((entry) =>
+    matches(entry, id)
+      ? {
+          ...entry,
+          status: "failed",
+          next_attempt_at: null,
+          last_error: errorCode,
+          paused: false,
+          updated_at: timestamp,
+        }
+      : entry,
+  );
+}
+
+/** Manual Try again: reuse the same client_id and send immediately. */
+export function retryOutboxEntry(
+  entries: readonly OutboxEntry[],
+  id: string,
+  nowMs = Date.now(),
+): OutboxEntry[] {
+  const timestamp = iso(nowMs);
+  return entries.map((entry) =>
+    matches(entry, id)
+      ? {
+          ...entry,
+          status: "queued",
+          attempts: 0,
+          next_attempt_at: timestamp,
+          last_error: null,
+          paused: false,
+          updated_at: timestamp,
+        }
+      : entry,
+  );
+}
+
+export function updateOutboxAfterUpload(
+  entries: readonly OutboxEntry[],
+  id: string,
+  media: MediaRef,
+  nowMs = Date.now(),
+): OutboxEntry[] {
+  const timestamp = iso(nowMs);
+  return entries.map((entry) =>
+    matches(entry, id)
+      ? {
+          ...entry,
+          media,
+          pending_file: null,
+          body: { ...entry.body, media_ids: [media.id] },
+          updated_at: timestamp,
+        }
+      : entry,
+  );
+}
+
+/** Move an entry's optimistic row id to the server row id after a 201 failed
+ * response reconciles the temp row in place, so later updates hit the row. */
+export function rekeyOutboxEntry(
+  entries: readonly OutboxEntry[],
+  id: string,
+  temporaryId: string,
+): OutboxEntry[] {
+  return entries.map((entry) =>
+    matches(entry, id) ? { ...entry, temporary_id: temporaryId } : entry,
+  );
+}
+
+export function outboxCounts(entries: readonly OutboxEntry[]): {
+  queued: number;
+  sending: number;
+  failed: number;
+  paused: number;
+} {
+  let queued = 0;
+  let sending = 0;
+  let failed = 0;
+  let paused = 0;
+  for (const entry of entries) {
+    if (entry.status === "queued") {
+      if (entry.paused) paused += 1;
+      else queued += 1;
+    } else if (entry.status === "sending") {
+      sending += 1;
+    } else {
+      failed += 1;
+    }
+  }
+  return { queued, sending, failed, paused };
+}
+
+interface ErrorShape {
+  status?: number;
+  code?: string;
+  kind?: string;
+  name?: string;
+  message?: string;
+}
+
+function errorShape(error: unknown): ErrorShape {
+  if (!error || typeof error !== "object") return {};
+  const record = error as Record<string, unknown>;
+  return {
+    ...(typeof record.status === "number" ? { status: record.status } : {}),
+    ...(typeof record.code === "string" ? { code: record.code } : {}),
+    ...(typeof record.kind === "string" ? { kind: record.kind } : {}),
+    ...(typeof record.name === "string" ? { name: record.name } : {}),
+    ...(typeof record.message === "string" ? { message: record.message } : {}),
+  };
+}
+
+const NETWORK_CODES = new Set([
+  "network_error",
+  "offline",
+  "timeout",
+  "econnrefused",
+  "server_unreachable",
+  "upload_aborted",
+]);
+
+const PERMANENT_CODES = new Set([
+  "bridge_config",
+  "unsupported_capability",
+  "unsupported",
+  "bad_request",
+  "invalid_request",
+  "validation_error",
+  "file_too_large",
+  "media_too_large",
+  "payload_too_large",
+  "media_type_unsupported",
+  "forbidden",
+  "not_found",
+  "account_not_found",
+  "conflict",
+  "gone",
+  "poll_closed",
+  "already_voted",
+  "media_upload_failed",
+  "upload_failed",
+  "media_fetch_failed",
+  "media_storage_failed",
+  "media_missing",
+]);
+
+const TRANSIENT_CODES = new Set([
+  "rate_limited",
+  "rate_limit",
+  "too_many_requests",
+  "throttled",
+  "http_429",
+  "http_408",
+  "bridge_unavailable",
+  "bridge_error",
+  "bridge_down",
+  "bridge_timeout",
+  "not_connected",
+  "unconfirmed",
+  "connection_error",
+  "econnreset",
+  "econnaborted",
+  "temporarily_unavailable",
+  "retry_later",
+  "service_unavailable",
+  "bad_gateway",
+  "gateway_timeout",
+  "internal_error",
+  "internal",
+  "server_error",
+  "overloaded",
+  "http_502",
+  "http_503",
+  "http_504",
+]);
+
+/** Classify a send/upload failure into retryable, paused or permanent. */
+export function classifySendFailure(
+  error: unknown,
+  options: { online?: boolean } = {},
+): OutboxFailureKind {
+  if (options.online === false) return "network";
+  const shape = errorShape(error);
+  const code = (shape.code ?? "").trim().toLowerCase();
+  const kind = (shape.kind ?? "").trim().toLowerCase();
+  const message = (shape.message ?? "").toLowerCase();
+  const status = shape.status;
+
+  if (
+    status === 401 ||
+    code === "unauthorized" ||
+    code === "http_401" ||
+    kind === "unauthorized"
+  ) {
+    return "auth";
+  }
+  if (
+    status === 423 ||
+    code === "locked" ||
+    code === "http_423" ||
+    kind === "locked"
+  ) {
+    return "locked";
+  }
+  if (
+    status === 0 ||
+    kind === "server_unreachable" ||
+    NETWORK_CODES.has(code)
+  ) {
+    return "network";
+  }
+  if (TRANSIENT_CODES.has(code)) return "transient";
+  if (PERMANENT_CODES.has(code)) return "permanent";
+  if (status !== undefined) {
+    if (status === 408 || status === 429) return "transient";
+    if (status >= 500) return "transient";
+    if (status >= 400) return "permanent";
+  }
+  if (
+    kind === "bridge_unavailable" ||
+    kind === "internal_error" ||
+    kind === "server_error"
+  ) {
+    return "transient";
+  }
+  if (code.startsWith("http_5")) return "transient";
+  if (code.startsWith("http_4")) return "permanent";
+  if (shape.name === "TypeError") return "network";
+  if (/(network|failed to fetch|offline|timed? ?out|load failed)/.test(message)) {
+    return "network";
+  }
+  // Unknown failures are not assumed to be network errors forever: the
+  // outbox retries them with backoff up to OUTBOX_MAX_UNKNOWN_ATTEMPTS.
+  return "unknown";
+}
+
+export type OutboxFailureDisposition = "retry" | "pause" | "fail";
+
+/** Decide what the worker does after an attempt; bounds unknown errors. */
+export function outboxFailureDisposition(
+  kind: OutboxFailureKind,
+  attempts: number,
+): OutboxFailureDisposition {
+  if (kind === "permanent") return "fail";
+  if (kind === "auth" || kind === "locked") return "pause";
+  if (kind === "unknown") {
+    return attempts >= OUTBOX_MAX_UNKNOWN_ATTEMPTS ? "fail" : "retry";
+  }
+  return "retry";
+}
+
+export function isRetryableFailure(kind: OutboxFailureKind): boolean {
+  return kind === "network" || kind === "transient" || kind === "unknown";
+}
+
+export function sendFailureCode(error: unknown): string {
+  const shape = errorShape(error);
+  const code = shape.code?.trim().toLowerCase();
+  if (code) return code;
+  const kind = shape.kind?.trim().toLowerCase();
+  if (kind) return kind;
+  if (shape.status !== undefined) {
+    return shape.status > 0 ? `http_${shape.status}` : "network_error";
+  }
+  if (shape.name === "TypeError") return "network_error";
+  return "send_failed";
+}
+
+export interface ServerSendError {
+  code: string;
+  message: string;
+}
+
+/** Read the server's `raw_metadata.send_error` from a 201 returned row. */
+export function parseServerSendError(
+  message: Pick<BetaMessage, "raw_metadata">,
+): ServerSendError | null {
+  const raw = message.raw_metadata;
+  if (!isRecord(raw)) return null;
+  const rawError = raw.send_error;
+  if (!isRecord(rawError)) return null;
+  const code =
+    typeof rawError.code === "string" && rawError.code.trim()
+      ? rawError.code.trim().toLowerCase()
+      : "send_failed";
+  const text =
+    typeof rawError.message === "string" && rawError.message.trim()
+      ? rawError.message.trim()
+      : code;
+  return { code, message: text };
+}
+
+export type ServerFailedAction = "reconcile" | "retry" | "pause" | "fail";
+
+export interface ServerFailedDecision {
+  action: ServerFailedAction;
+  code: string;
+  message: string;
+}
+
+/**
+ * Decide what to do when the send endpoint answers 201 with a row whose
+ * status is "failed". A remote id means the bridge dispatched it, so reconcile
+ * once. Without one, retryable source errors keep the entry queued under the
+ * same client_id; auth/locked pauses; permanent/unknown-exhausted fails.
+ */
+export function decideServerFailedMessage(
+  message: Pick<BetaMessage, "raw_metadata"> & { remote_id?: string | null },
+  attempts: number,
+): ServerFailedDecision {
+  const info = parseServerSendError(message) ?? {
+    code: "send_failed",
+    message: "Send failed",
+  };
+  const remoteId =
+    typeof message.remote_id === "string" && message.remote_id.trim().length > 0;
+  if (remoteId) return { action: "reconcile", ...info };
+  const kind = classifySendFailure({ code: info.code, message: info.message });
+  const disposition = outboxFailureDisposition(kind, attempts);
+  if (disposition === "pause") return { action: "pause", ...info };
+  if (disposition === "fail") return { action: "fail", ...info };
+  return { action: "retry", ...info };
+}
+
+export interface OutboxMessageOutboxMetadata {
+  queued: boolean;
+  paused: boolean;
+  error: string | null;
+}
+
+export function outboxMessageMetadata(
+  metadata: Message["raw_metadata"] | undefined,
+): OutboxMessageOutboxMetadata | null {
+  if (!isRecord(metadata)) return null;
+  const raw = metadata.outbox;
+  if (!isRecord(raw)) return null;
+  return {
+    queued: raw.queued === true,
+    paused: raw.paused === true,
+    error: typeof raw.error === "string" ? raw.error : null,
+  };
+}
+
+export function isOutboxQueuedMessage(
+  message: Pick<Message, "status" | "raw_metadata">,
+): boolean {
+  if (message.status !== "pending") return false;
+  const meta = outboxMessageMetadata(message.raw_metadata);
+  return meta?.queued === true && !meta.paused;
+}
+
+export function isOutboxPausedMessage(
+  message: Pick<Message, "status" | "raw_metadata">,
+): boolean {
+  if (message.status !== "pending") return false;
+  return outboxMessageMetadata(message.raw_metadata)?.paused === true;
+}
+
+export function sendErrorMetadata(
+  code: string,
+  at = new Date().toISOString(),
+): Message["raw_metadata"] {
+  return {
+    send_error: {
+      code,
+      message: "",
+      at,
+    },
+  };
+}
+
+export function queuedMetadata(
+  code: string | null,
+  at = new Date().toISOString(),
+): Message["raw_metadata"] {
+  return {
+    outbox: {
+      queued: true,
+      error: code,
+      at,
+    },
+  };
+}
+
+export function pausedMetadata(
+  code: string | null,
+  at = new Date().toISOString(),
+): Message["raw_metadata"] {
+  return {
+    outbox: {
+      queued: true,
+      paused: true,
+      error: code,
+      at,
+    },
+  };
+}
+
+export function markOptimisticQueued(
+  messages: Message[],
+  temporaryId: string,
+  code: string | null = null,
+  nowMs = Date.now(),
+): Message[] {
+  const metadata = queuedMetadata(code, iso(nowMs));
+  return messages.map((message) =>
+    message.id === temporaryId
+      ? { ...message, status: "pending", raw_metadata: metadata }
+      : message,
+  );
+}
+
+export function markOptimisticPaused(
+  messages: Message[],
+  temporaryId: string,
+  code: string | null = null,
+  nowMs = Date.now(),
+): Message[] {
+  const metadata = pausedMetadata(code, iso(nowMs));
+  return messages.map((message) =>
+    message.id === temporaryId
+      ? { ...message, status: "pending", raw_metadata: metadata }
+      : message,
+  );
+}
+
+export function attachOptimisticMedia(
+  messages: Message[],
+  temporaryId: string,
+  media: MediaRef,
+): Message[] {
+  return messages.map((message) =>
+    message.id === temporaryId
+      ? { ...message, media, kind: media.kind }
+      : message,
+  );
+}
+
+export function optimisticMessageFromEntry(
+  entry: OutboxEntry,
+  senderId: string,
+): BetaMessage {
+  const failed = entry.status === "failed";
+  const metadata: Message["raw_metadata"] = failed
+    ? sendErrorMetadata(entry.last_error ?? "send_failed", entry.updated_at)
+    : entry.paused && entry.status === "queued"
+      ? pausedMetadata(entry.last_error, entry.updated_at)
+      : queuedMetadata(entry.last_error, entry.updated_at);
+  const mentions = entry.mentions.length > 0 ? [...entry.mentions] : null;
+  return {
+    id: entry.temporary_id,
+    chat_id: entry.chat_id,
+    client_id: entry.client_id,
+    sender_id: senderId || entry.sender_id,
+    direction: "outgoing",
+    kind: entry.kind,
+    text: entry.text,
+    media: entry.media,
+    timestamp: entry.created_at,
+    edited_at: null,
+    deleted: false,
+    deleted_at: null,
+    deleted_reason: null,
+    view_once: entry.view_once,
+    viewed_at: null,
+    reply_to: entry.reply_to,
+    reactions: [],
+    status: failed ? "failed" : "pending",
+    raw_metadata: metadata,
+    ...(entry.source ? { source: entry.source } : {}),
+    account_id: entry.account_id,
+    ...(entry.thread_id ? { thread_id: entry.thread_id } : {}),
+    ...(mentions ? { pending_mentions: mentions } : {}),
+    ...(entry.mention_all ? { pending_mention_all: true } : {}),
+  };
+}
+
+/** Add optimistic rows for persisted entries that are not in the list yet. */
+export function mergeOutboxMessages(
+  messages: Message[],
+  entries: readonly OutboxEntry[],
+  senderId: string,
+): Message[] {
+  if (entries.length === 0) return messages;
+  let changed = false;
+  const next = [...messages];
+  for (const entry of entries) {
+    const exists = next.some(
+      (message) =>
+        message.id === entry.temporary_id ||
+        (entry.client_id !== "" && message.client_id === entry.client_id),
+    );
+    if (exists) continue;
+    next.push(optimisticMessageFromEntry(entry, senderId));
+    changed = true;
+  }
+  if (!changed) return messages;
+  return sortMessages(next);
+}
+
+export interface OutboxFlushGate {
+  flushing: boolean;
+  resumePending: boolean;
+}
+
+/**
+ * Single-worker gate: an explicit resume request while a flush is in flight is
+ * remembered so the worker reruns once the current pass finishes.
+ */
+export function requestOutboxFlush(
+  gate: OutboxFlushGate,
+  options: { resumePaused?: boolean } = {},
+): { gate: OutboxFlushGate; start: boolean } {
+  if (gate.flushing) {
+    return {
+      gate: {
+        flushing: true,
+        resumePending: gate.resumePending || options.resumePaused === true,
+      },
+      start: false,
+    };
+  }
+  return { gate: { flushing: true, resumePending: false }, start: true };
+}
+
+export function finishOutboxFlush(gate: OutboxFlushGate): {
+  gate: OutboxFlushGate;
+  rerun: boolean;
+} {
+  return {
+    gate: { flushing: false, resumePending: false },
+    rerun: gate.resumePending,
+  };
+}
+
+/**
+ * Entries already represented by a non-failed server-owned row with the same
+ * client_id. Failed server rows stay visible while their outbox entry remains
+ * as the chat's FIFO head until retry or delete.
+ */
+export function confirmedOutboxIds(
+  messages: readonly Message[],
+  entries: readonly OutboxEntry[],
+): string[] {
+  const confirmed: string[] = [];
+  for (const entry of entries) {
+    const found = messages.some(
+      (message) =>
+        message.client_id === entry.client_id &&
+        !isOptimisticId(message.id) &&
+        message.status !== "failed",
+    );
+    if (found) confirmed.push(entry.client_id);
+  }
+  return confirmed;
+}

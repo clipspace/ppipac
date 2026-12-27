@@ -35,6 +35,7 @@ import {
   reactionEmojiGroups,
   sameReactionEmoji,
 } from "@/lib/reaction-emoji";
+import type { CustomEmojiPalette } from "@/lib/custom-emoji-palette";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import { colors, radius } from "@/lib/theme";
@@ -120,12 +121,15 @@ export function ReactionGallery({
   reactions,
   userId,
   source,
+  customPalette,
   busy,
   onPick,
 }: {
   reactions: readonly Reaction[];
   userId?: string | null;
   source?: ChatSource | null;
+  /** Saved custom palette; ignored for restricted (Messenger) sources. */
+  customPalette?: CustomEmojiPalette | null;
   busy?: boolean;
   onPick: (emoji: string) => void;
 }) {
@@ -168,15 +172,19 @@ export function ReactionGallery({
 
   const items = useMemo<EmojiGridItem[]>(() => {
     if (results) return searchEmojiGridItems(results, columns);
-    const sections: EmojiSection[] = reactionEmojiGroups(source).map(
-      (group) => ({
-        id: group.id,
-        label: group.label,
-        entries: group.entries,
-      }),
-    );
+    const sections: EmojiSection[] = reactionEmojiGroups(
+      source,
+      false,
+      customPalette
+        ? { palette: customPalette, label: t("reaction.customPalette") }
+        : null,
+    ).map((group) => ({
+      id: group.id,
+      label: group.label,
+      entries: group.entries,
+    }));
     return groupedEmojiGridItems(sections, columns);
-  }, [columns, results, source]);
+  }, [columns, customPalette, results, source, t]);
 
   const trimmedQuery = query.trim();
 

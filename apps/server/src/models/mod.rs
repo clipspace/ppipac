@@ -13,6 +13,60 @@ use uuid::Uuid;
 
 use crate::mentions::MentionRef;
 
+/// Canonical allowlist of `Message.raw_metadata` keys kept when a client asks
+/// for `compact=1`. It mirrors the mobile reader whitelist
+/// (`apps/mobile/lib/raw-metadata.ts`) and the typed keys on
+/// `MessageRawMetadata` in `packages/contracts/src/index.ts`; the contracts
+/// list is the source of truth, so add new client-read keys there and here.
+/// Every other key is provider-specific payload and is stripped by compact.
+pub const COMPACT_RAW_METADATA_KEYS: &[&str] = &[
+    "transcript",
+    "ephemeral",
+    "expires_at",
+    "disappearing",
+    "media_group_id",
+    "media_group_role",
+    "caption_of",
+    "send_error",
+    "sms_error",
+    "media_unavailable_reason",
+    "media_unavailable_size",
+    "media_unavailable",
+    "forwarded_from",
+    "mention_jids",
+    "mention_all",
+    "mentions",
+    "view_once",
+    "call",
+    "call_id",
+    "status",
+    "is_video",
+    "is_group",
+    "caller_phone_number",
+    "instagram_post_url",
+    "instagram_shortcode",
+];
+
+/// Filter `raw_metadata` down to [`COMPACT_RAW_METADATA_KEYS`]. Returns
+/// `None` for non-object metadata or when no allowlisted key is present.
+#[must_use]
+pub fn compact_raw_metadata(raw: &Value) -> Option<Value> {
+    let Value::Object(source) = raw else {
+        return None;
+    };
+    let mut kept = serde_json::Map::new();
+    for key in COMPACT_RAW_METADATA_KEYS {
+        if let Some(value) = source.get(*key) {
+            kept.insert((*key).to_owned(), value.clone());
+        }
+    }
+    if kept.is_empty() {
+        None
+    } else {
+        Some(Value::Object(kept))
+    }
+}
+
 /// Generate a simple string-valued enum with serde + SQLite mapping helpers.
 macro_rules! wire_enum {
     ($name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
@@ -39,6 +93,18 @@ macro_rules! wire_enum {
             }
         }
     };
+}
+
+wire_enum!(NotificationLevel {
+    All => "all",
+    Mentions => "mentions",
+    None => "none",
+});
+
+impl Default for NotificationLevel {
+    fn default() -> Self {
+        Self::All
+    }
 }
 
 wire_enum!(StorageMode {
@@ -84,6 +150,11 @@ wire_enum!(Source {
     Matrix => "matrix",
     Instagram => "instagram",
     Facebook => "facebook",
+    Snapchat => "snapchat",
+    // The account's Android phone is the SMS gateway. Never advertised as a
+    // bridge source in `Source::ALL`: it has no bridge account, just a device
+    // token and a queue of SMS commands stored per user.
+    Sms => "sms",
     // Server-local rooms and their copies. Never advertised as a bridge
     // source in `Source::ALL`, but stored on local chats/messages so their
     // provenance matches the `local` wire label.
@@ -183,6 +254,28 @@ wire_enum!(DeliveryStatus {
     Read => "read",
     Failed => "failed",
 });
+
+wire_enum!(SmsCommandStatus {
+    Pending => "pending",
+    Claimed => "claimed",
+    Sent => "sent",
+    Delivered => "delivered",
+    Failed => "failed",
+    Expired => "expired",
+});
+
+impl SmsCommandStatus {
+    #[must_use]
+    pub const fn rank(self) -> i64 {
+        match self {
+            Self::Expired => 0,
+            Self::Pending | Self::Claimed => 1,
+            Self::Sent => 2,
+            Self::Delivered => 3,
+            Self::Failed => 0,
+        }
+    }
+}
 
 impl DeliveryStatus {
     /// Monotonic order of delivery progress. Receipts only move a message
@@ -311,9 +404,15 @@ pub struct Chat {
     pub last_message_at: Option<DateTime<Utc>>,
     pub unread_count: u32,
     pub archived: bool,
-    /// The user's own ppipac mute. Bridge metadata never writes this column:
-    /// a mute set on the phone lives in `muted_until` so the two cannot
-    /// clobber each other.
+    /// Per-chat notification level (`all`, `mentions`, `none`). `none` is a
+    /// full mute; `mentions` only delivers pushes for self mentions/@all/DMs
+    /// and must NOT set `muted`, so the inbox keeps unread/previews.
+    #[serde(default)]
+    pub notification_level: NotificationLevel,
+    /// The user's own ppipac mute flag. Kept in sync with
+    /// `notification_level == None` for changes made in ppipac; platform
+    /// mutes live in `muted_until` so unmuting on the phone cannot clear a
+    /// local mute (and vice versa).
     pub muted: bool,
     /// The network's mute, as the instant it expires. `None` means the network
     /// has no mute in force. Kept apart from `muted` on purpose: unmuting on
@@ -348,13 +447,31 @@ pub struct Chat {
 }
 
 impl Chat {
-    /// The mute the user actually experiences: ppipac's own flag, or a network
-    /// mute whose end instant is still in the future. Everything that decides
-    /// whether to notify or which button to show must use this, never `muted`
-    /// alone.
+    /// The notification level the user actually experiences. `mentions` and
+    /// an explicit local `none` are authoritative local choices; `all` is
+    /// narrowed to `none` while a network mute (`muted_until`) or the legacy
+    /// mute flag is in force. A network mute never overrides an explicit local
+    /// `mentions`. A platform-derived `none` (stored with `muted=false`, a
+    /// legacy representation of an active network mute) expires with
+    /// `muted_until` and resolves back to `all` without waiting for a new
+    /// bridge event; a local `none` (`muted=true`) never expires.
+    #[must_use]
+    pub fn effective_notification_level_at(&self, now: DateTime<Utc>) -> NotificationLevel {
+        effective_notification_level_at(self.notification_level, self.muted, self.muted_until, now)
+    }
+
+    /// [`Self::effective_notification_level_at`] against the wall clock.
+    #[must_use]
+    pub fn effective_notification_level(&self) -> NotificationLevel {
+        self.effective_notification_level_at(Utc::now())
+    }
+
+    /// The mute the user actually experiences: `none`, or the legacy mute
+    /// flag / a network mute whose end instant is still in the future.
+    /// `mentions` is deliberately not muted.
     #[must_use]
     pub fn is_muted_at(&self, now: DateTime<Utc>) -> bool {
-        muted_at(self.muted, self.muted_until, now)
+        self.effective_notification_level_at(now) == NotificationLevel::None
     }
 
     /// [`Self::is_muted_at`] against the wall clock.
@@ -369,6 +486,40 @@ impl Chat {
 #[must_use]
 pub fn muted_at(muted: bool, muted_until: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
     muted || muted_until.is_some_and(|until| until > now)
+}
+
+/// Effective notification level as a free function, mirroring
+/// [`Chat::effective_notification_level_at`].
+#[must_use]
+pub fn effective_notification_level_at(
+    level: NotificationLevel,
+    muted: bool,
+    muted_until: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> NotificationLevel {
+    match level {
+        NotificationLevel::Mentions => NotificationLevel::Mentions,
+        NotificationLevel::None => {
+            // A local `none` (`muted=true`) is indefinite. A stored
+            // platform-derived `none` (`muted=false` with `muted_until`) was
+            // only a mirror of the network mute; once the deadline passes it
+            // must resolve to `all` even if no bridge event arrives to rewrite
+            // the row. A stored `none` without a deadline remains an explicit
+            // local choice for backwards compatibility.
+            if !muted && muted_until.is_some_and(|until| until <= now) {
+                NotificationLevel::All
+            } else {
+                NotificationLevel::None
+            }
+        }
+        NotificationLevel::All => {
+            if muted_at(muted, muted_until, now) {
+                NotificationLevel::None
+            } else {
+                NotificationLevel::All
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -390,6 +541,53 @@ pub struct ChatParticipant {
     pub phone_number: Option<String>,
     /// `None` for a normal member.
     pub admin: Option<String>,
+}
+
+/// One phone registered as the account's SMS gateway. Token hashes never leave
+/// the server; the plaintext device token is returned once on registration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmsDevice {
+    pub device_id: String,
+    pub label: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<DateTime<Utc>>,
+}
+
+/// Input for storage's `create_sms_command`.
+#[derive(Debug, Clone)]
+pub struct NewSmsCommand {
+    pub id: Uuid,
+    pub device_id: String,
+    pub chat_id: Uuid,
+    pub message_id: Uuid,
+    pub client_id: Option<String>,
+    pub to: String,
+    pub body: String,
+    pub subscription_id: Option<i64>,
+}
+
+/// One queued outgoing SMS. The gateway phone polls pending commands, claims
+/// one with a short lease, sends it through Android's SmsManager, and acks the
+/// result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmsCommand {
+    pub id: Uuid,
+    pub device_id: String,
+    pub chat_id: Uuid,
+    pub message_id: Uuid,
+    pub client_id: Option<String>,
+    pub to: String,
+    pub body: String,
+    pub subscription_id: Option<i64>,
+    pub status: SmsCommandStatus,
+    pub error: Option<String>,
+    pub provider_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub claimed_at: Option<DateTime<Utc>>,
+    pub lease_expires_at: Option<DateTime<Utc>>,
+    pub acked_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
 }
 
 /// A message queued for later delivery. `text` is only populated on the API
@@ -517,6 +715,15 @@ pub struct Message {
     /// Set when the owner explicitly reveals deleted or view-once content.
     pub revealed_at: Option<DateTime<Utc>>,
     pub starred: bool,
+    /// When this message was pinned in its chat, or None when not pinned.
+    #[serde(default)]
+    pub pinned_at: Option<DateTime<Utc>>,
+    /// When the pin expires, or None when not pinned (or no expiry).
+    #[serde(default)]
+    pub pinned_until: Option<DateTime<Utc>>,
+    /// Local user id or network actor id that pinned the message.
+    #[serde(default)]
+    pub pinned_by: Option<String>,
     pub view_once: bool,
     pub viewed_at: Option<DateTime<Utc>>,
     pub reply_to: Option<Uuid>,
@@ -538,6 +745,22 @@ pub struct Message {
     /// Bridge account that owns the message. Null for legacy WhatsApp rows
     /// until they are migrated.
     pub account_id: Option<Uuid>,
+}
+
+/// One active pinned message summarized on a chat DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedMessageSummary {
+    pub id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
+    pub snippet: Option<String>,
+    pub kind: MessageKind,
+    pub pinned_at: DateTime<Utc>,
+    pub pinned_until: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -749,7 +972,15 @@ pub struct Capabilities {
     pub edits: bool,
     pub deletes: bool,
     pub native_polls: bool,
+    /// Whether the network accepts creating a native poll. Instagram user
+    /// sessions can read and vote in native polls but cannot create one yet.
+    #[serde(default = "default_true")]
+    pub native_poll_create: bool,
     pub local_polls: bool,
+    /// Whether media and text can travel as one network message. Sources that
+    /// cannot (Instagram private API) get a linked media+caption row pair.
+    #[serde(default = "default_true")]
+    pub media_captions: bool,
     pub read_receipts: bool,
     pub typing: bool,
     pub presence: bool,
@@ -759,6 +990,13 @@ pub struct Capabilities {
     /// Open a 1:1 direct chat with a group message's sender.
     #[serde(default)]
     pub private_reply: bool,
+    /// Pin a message to the chat with a timed expiry. Only WhatsApp.
+    #[serde(default)]
+    pub pin: bool,
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 impl Capabilities {
@@ -780,7 +1018,9 @@ impl Capabilities {
         edits: false,
         deletes: false,
         native_polls: false,
+        native_poll_create: false,
         local_polls: false,
+        media_captions: true,
         read_receipts: false,
         typing: false,
         presence: false,
@@ -788,6 +1028,7 @@ impl Capabilities {
         stickers: false,
         mentions: false,
         private_reply: false,
+        pin: false,
     };
 
     /// A 1:1 ppipac room. Text, media, typing, read receipts, edits, deletes,
@@ -819,7 +1060,9 @@ impl Capabilities {
         edits: true,
         deletes: true,
         native_polls: true,
+        native_poll_create: true,
         local_polls: true,
+        media_captions: true,
         read_receipts: true,
         typing: true,
         presence: true,
@@ -827,18 +1070,84 @@ impl Capabilities {
         stickers: true,
         mentions: true,
         private_reply: true,
+        pin: true,
     };
 
     #[must_use]
     pub const fn supports_polls(self) -> bool {
         self.native_polls || self.local_polls
     }
+
+    /// Whether `POST /chats/:id/polls` can create a poll here. Native polls
+    /// that the API can only display/vote on (Instagram user sessions) do not
+    /// count, and neither does a source without local poll support.
+    #[must_use]
+    pub const fn supports_poll_creation(self) -> bool {
+        (self.native_polls && self.native_poll_create) || self.local_polls
+    }
+
+    /// Capability defaults for an Instagram account backed by a personal user
+    /// session (the private mobile API), as opposed to an official Graph
+    /// Instagram professional account. The private API cannot attach a caption
+    /// to a media send (`media_captions: false`), can read and vote in native
+    /// polls but cannot create one, and does not send local poll cards.
+    #[must_use]
+    pub fn instagram_user() -> Self {
+        Self {
+            threads: false,
+            edits: false,
+            native_polls: true,
+            native_poll_create: false,
+            local_polls: false,
+            media_captions: false,
+            presence: false,
+            stickers: false,
+            mentions: false,
+            typing: false,
+            private_reply: false,
+            pin: false,
+            ..Self::FULL
+        }
+    }
+
+    /// Overlay the boolean fields present in `reported` onto this capability
+    /// set. Missing keys keep the stored/base value instead of falling back to
+    /// the serde default, so an older bridge that does not know a new
+    /// capability cannot reset it (for example Instagram user sessions must
+    /// keep `media_captions: false` when an old status omits the field).
+    pub fn merge_reported(&self, reported: &Value) -> Result<Self, serde_json::Error> {
+        let mut merged = serde_json::to_value(self)?;
+        if let (Some(base), Some(patch)) = (merged.as_object_mut(), reported.as_object()) {
+            for (key, value) in patch {
+                if base.contains_key(key) && value.is_boolean() {
+                    base.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        serde_json::from_value(merged)
+    }
+
+    /// Fill capability keys missing from a stored JSON object with `defaults`,
+    /// leaving every explicitly stored key untouched.
+    pub fn from_stored_with_defaults(
+        mut raw: Value,
+        defaults: Self,
+    ) -> Result<Self, serde_json::Error> {
+        if let (Some(object), Ok(Value::Object(defaults))) =
+            (raw.as_object_mut(), serde_json::to_value(defaults))
+        {
+            for (key, value) in defaults {
+                object.entry(key).or_insert(value);
+            }
+        }
+        serde_json::from_value(raw)
+    }
 }
 
 impl Source {
     /// Bridge sources advertised by `/sources`. `Local` is intentionally not
     /// in this list: it has no bridge account, credentials or connection.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Whatsapp,
         Self::Telegram,
         Self::Discord,
@@ -846,6 +1155,7 @@ impl Source {
         Self::Matrix,
         Self::Instagram,
         Self::Facebook,
+        Self::Snapchat,
     ];
 
     #[must_use]
@@ -858,6 +1168,8 @@ impl Source {
             Self::Matrix => "Matrix",
             Self::Instagram => "Instagram",
             Self::Facebook => "Facebook Messenger",
+            Self::Snapchat => "Snapchat",
+            Self::Sms => "SMS",
             Self::Local => "ppipac",
         }
     }
@@ -872,6 +1184,8 @@ impl Source {
             Self::Matrix => "https://ppipac.dev/docs/bridges#matrix",
             Self::Instagram => "https://ppipac.dev/docs/bridges#instagram",
             Self::Facebook => "https://ppipac.dev/docs/bridges#facebook",
+            Self::Snapchat => "https://ppipac.dev/docs/bridges#snapchat",
+            Self::Sms => "https://ppipac.dev/docs/sms",
             Self::Local => "",
         }
     }
@@ -893,12 +1207,14 @@ impl Source {
                 read_receipts: false,
                 presence: false,
                 private_reply: false,
+                pin: false,
                 ..Capabilities::FULL
             },
             // Discord and Matrix direct chats need a channel/room id from a
             // bridge call we do not have.
             Self::Discord | Self::Matrix => Capabilities {
                 private_reply: false,
+                pin: false,
                 ..Capabilities::FULL
             },
             // Block Kit "polls" are not a poll API; use local polls.
@@ -907,19 +1223,51 @@ impl Source {
                 typing: false,
                 stickers: false,
                 private_reply: false,
+                pin: false,
                 ..Capabilities::FULL
             },
             // Graph API limits: no threads, edits, presence, stickers,
-            // private replies.
+            // private replies or mention markup (Meta takes plain text; the
+            // bridge's own matrix says `mentions: false` for both).
             Self::Instagram | Self::Facebook => Capabilities {
                 threads: false,
                 edits: false,
                 native_polls: false,
+                native_poll_create: false,
+                media_captions: true,
                 presence: false,
                 stickers: false,
+                mentions: false,
                 private_reply: false,
+                pin: false,
                 ..Capabilities::FULL
             },
+            // Experimental Snapchat Web bridge. Default is no read receipts
+            // or viewing; reactions, edits, polls and attachments stay off.
+            // Quote replies and media travel; view-once snaps are received
+            // generically, while sending view-once stays WhatsApp-only.
+            Self::Snapchat => Capabilities {
+                attachments: false,
+                reactions: false,
+                threads: false,
+                edits: false,
+                deletes: false,
+                native_polls: false,
+                native_poll_create: false,
+                local_polls: false,
+                read_receipts: false,
+                typing: false,
+                presence: false,
+                voice: false,
+                stickers: false,
+                mentions: false,
+                private_reply: false,
+                pin: false,
+                ..Capabilities::FULL
+            },
+            // SMS is plain text handled by the phone gateway: no MMS/RCS,
+            // reactions, replies, edits, receipts, typing or polls.
+            Self::Sms => Capabilities::TEXT_ONLY,
             // Local rooms have their own matrix resolved per chat kind in the
             // API; the static fallback is the text-only lobby shape.
             Self::Local => Capabilities::TEXT_ONLY,
@@ -949,6 +1297,8 @@ impl Source {
             Self::Matrix => &MATRIX_CREDENTIALS,
             Self::Instagram => &INSTAGRAM_CREDENTIALS,
             Self::Facebook => &FACEBOOK_CREDENTIALS,
+            Self::Snapchat => &SNAPCHAT_CREDENTIALS,
+            Self::Sms => &[],
             Self::Local => &[],
         }
     }
@@ -1162,6 +1512,42 @@ const INSTAGRAM_CREDENTIALS: [CredentialField; 5] = [
     },
 ];
 
+// Snapchat signs in through the WebView/browser flow; these fields are
+// optional so an account can be created empty and finished by
+// `POST /accounts/{id}/login/*`. Cookies are a JSON array of cookie objects
+// (or a plain name->value map), stored encrypted and never logged.
+const SNAPCHAT_CREDENTIALS: [CredentialField; 3] = [
+    CredentialField {
+        name: "cookies",
+        label: "Cookies",
+        kind: "secret",
+        required: false,
+        secret: true,
+        help: Some(
+            "Cookies from a signed-in Snapchat web session; normally filled by the in-app browser.",
+        ),
+        when: Some("user"),
+    },
+    CredentialField {
+        name: "user_agent",
+        label: "Browser user agent",
+        kind: "string",
+        required: false,
+        secret: false,
+        help: Some("User agent of the browser that produced the cookies."),
+        when: Some("user"),
+    },
+    CredentialField {
+        name: "storage_state",
+        label: "Browser storage state",
+        kind: "secret",
+        required: false,
+        secret: true,
+        help: Some("Optional saved browser storage state for the bridge."),
+        when: Some("user"),
+    },
+];
+
 const FACEBOOK_CREDENTIALS: [CredentialField; 3] = [
     CredentialField {
         name: "page_access_token",
@@ -1201,6 +1587,20 @@ pub struct BridgeAccount {
     pub remote_account_id: Option<String>,
     pub status: AccountStatus,
     pub last_error: Option<String>,
+    /// Stable machine reason for `last_error` (for example `login_required`,
+    /// `checkpoint_required`, `temporarily_unavailable`). Absent on older rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_code: Option<String>,
+    /// Monotonic generation of the stored credentials (incremented on login and
+    /// rotated Instagram session updates); 0 for sources without versioning.
+    #[serde(default)]
+    pub credentials_version: u64,
+    /// True only when the user explicitly stopped/disconnected this account.
+    /// Crash, bridge restart, vault lock and bridge-reported disconnects leave
+    /// it false so resume starts the stored session again. Not part of the
+    /// public account payload.
+    #[serde(skip)]
+    pub user_disconnected: bool,
     pub capabilities: Capabilities,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -1233,10 +1633,12 @@ pub struct PollTotal {
 
 /// One person's visible ballot on a native poll.
 ///
-/// Only non-anonymous polls carry these. `id` is the network id (a WhatsApp
-/// JID); `name` is resolved from participants, contacts or earlier messages
-/// when the update is merged, and `options` are the stable option ids they
-/// selected.
+/// WhatsApp's "hide voter names" flag does not hide the ballots from a linked
+/// device, so anonymous polls carry these too; `anonymous` only tells clients
+/// how to label them. `id` is the network id (a WhatsApp JID); `name` is the
+/// bridge's push name/contact when it knows one, otherwise resolved here from
+/// participants, contacts or earlier messages, and `options` are the stable
+/// option ids they selected.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PollVoter {
     pub id: String,
@@ -1265,9 +1667,9 @@ pub struct Poll {
     #[serde(default, skip_serializing_if = "is_false")]
     pub counts_partial: bool,
     pub votes: Vec<PollVote>,
-    /// Native, non-anonymous polls only: who voted for what, as far as this
-    /// instance could see. Anonymous polls never carry identities, so this
-    /// stays empty and `totals` is the only tally.
+    /// Who voted for what on a native poll, as far as this instance could see.
+    /// Anonymous polls keep these too (the `anonymous` flag is a display
+    /// choice); a voter the server could not name is kept without a name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voters: Vec<PollVoter>,
     pub totals: Vec<PollTotal>,
@@ -1463,6 +1865,13 @@ mod tests {
         assert!(Source::Local.credential_fields().is_empty());
         assert!(Source::Local.capabilities().text);
         assert!(!Source::Local.capabilities().media);
+        assert_eq!(Source::Sms.as_str(), "sms");
+        assert_eq!(Source::parse("sms"), Some(Source::Sms));
+        assert_eq!(Source::Sms.label(), "SMS");
+        assert!(Source::Sms.credential_fields().is_empty());
+        assert_eq!(Source::Sms.capabilities(), Capabilities::TEXT_ONLY);
+        assert!(!Source::ALL.contains(&Source::Sms));
+        assert!(!Source::ALL.contains(&Source::Local));
         for status in [
             AccountStatus::Disconnected,
             AccountStatus::Connecting,
@@ -1505,6 +1914,50 @@ mod tests {
     }
 
     #[test]
+    fn notification_levels_combine_with_network_mutes_and_keep_mentions_unmuted() {
+        let now = Utc::now();
+        let future = now + chrono::Duration::hours(8);
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::All, false, Some(future), now),
+            NotificationLevel::None
+        );
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::All, false, None, now),
+            NotificationLevel::All
+        );
+        // A network mute does not override an explicit local mentions level.
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::Mentions, false, Some(future), now),
+            NotificationLevel::Mentions
+        );
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::None, false, None, now),
+            NotificationLevel::None
+        );
+        // A stored platform-derived `none` (muted=false) expires with its
+        // deadline and resolves to `all` without a bridge event.
+        let past = now - chrono::Duration::hours(1);
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::None, false, Some(future), now),
+            NotificationLevel::None
+        );
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::None, false, Some(past), now),
+            NotificationLevel::All
+        );
+        // A local `none` (`muted=true`) never expires.
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::None, true, Some(past), now),
+            NotificationLevel::None
+        );
+        // Explicit local mentions survives an expired platform deadline too.
+        assert_eq!(
+            effective_notification_level_at(NotificationLevel::Mentions, false, Some(past), now),
+            NotificationLevel::Mentions
+        );
+    }
+
+    #[test]
     fn instagram_offers_the_personal_and_the_official_paths() {
         let fields = Source::Instagram.credential_fields();
         let names: Vec<&str> = fields.iter().map(|field| field.name).collect();
@@ -1544,6 +1997,28 @@ mod tests {
                 "{source:?} still advertises a mode field"
             );
         }
+    }
+
+    #[test]
+    fn instagram_user_capability_defaults_match_private_api() {
+        let caps = Capabilities::instagram_user();
+        assert!(caps.media);
+        assert!(caps.text);
+        assert!(
+            caps.native_polls,
+            "IG user sessions can vote in native polls"
+        );
+        assert!(!caps.native_poll_create, "but cannot create them");
+        assert!(!caps.local_polls);
+        assert!(
+            !caps.media_captions,
+            "media+caption splits into linked rows"
+        );
+        assert!(!caps.typing);
+        // The Graph matrix stays caption-capable and without native polls.
+        assert!(Source::Instagram.capabilities().media_captions);
+        assert!(!Source::Instagram.capabilities().native_polls);
+        assert!(Source::Facebook.capabilities().media_captions);
     }
 
     #[test]
@@ -1597,6 +2072,9 @@ mod tests {
             deleted_reason: Some("deleted_for_everyone".to_owned()),
             revealed_at: None,
             starred: false,
+            pinned_at: None,
+            pinned_until: None,
+            pinned_by: None,
             view_once: false,
             viewed_at: None,
             reply_to: None,
@@ -1614,17 +2092,21 @@ mod tests {
 
     #[test]
     fn sources_advertise_a_capability_matrix() {
-        assert_eq!(Source::ALL.len(), 7);
+        assert_eq!(Source::ALL.len(), 8);
         for source in Source::ALL {
             let capabilities = source.capabilities();
             assert!(capabilities.text, "{source:?} must support text");
-            assert!(
+            assert_eq!(
                 capabilities.local_polls,
-                "every beta source gets local polls"
+                !matches!(source, Source::Snapchat),
+                "local poll matrix for {source:?}"
             );
             assert_eq!(
                 capabilities.native_polls,
-                !matches!(source, Source::Slack | Source::Instagram | Source::Facebook),
+                !matches!(
+                    source,
+                    Source::Slack | Source::Instagram | Source::Facebook | Source::Snapchat
+                ),
                 "native poll matrix for {source:?}"
             );
             // Voting as the account is a WhatsApp-only capability: the linked
@@ -1642,6 +2124,11 @@ mod tests {
                 matches!(source, Source::Whatsapp),
                 "private reply matrix for {source:?}"
             );
+            assert_eq!(
+                capabilities.pin,
+                matches!(source, Source::Whatsapp),
+                "pin matrix for {source:?}"
+            );
             assert!(!source.metadata().credential_fields.iter().any(|field| {
                 // Metadata may mark a field secret; it never carries values.
                 field.name.is_empty() || field.label.is_empty()
@@ -1652,7 +2139,19 @@ mod tests {
         assert!(Source::Discord.capabilities().threads);
         assert!(!Source::Discord.capabilities().private_reply);
         assert!(!Source::Instagram.capabilities().edits);
+        // Instagram user sessions send quote replies; Meta sources take plain
+        // text only, so no mention markup.
+        assert!(Source::Instagram.capabilities().replies);
+        assert!(!Source::Instagram.capabilities().mentions);
+        assert!(!Source::Facebook.capabilities().mentions);
         assert!(!Source::Local.capabilities().private_reply);
+        let snapchat = Source::Snapchat.capabilities();
+        assert!(snapchat.text && snapchat.media && snapchat.replies);
+        assert!(!snapchat.read_receipts && !snapchat.typing && !snapchat.presence);
+        assert!(!snapchat.reactions && !snapchat.edits && !snapchat.deletes);
+        assert!(!snapchat.native_polls && !snapchat.local_polls && !snapchat.stickers);
+        assert!(!snapchat.attachments && !snapchat.private_reply);
+        assert_eq!(Source::Snapchat.label(), "Snapchat");
     }
 
     #[test]
@@ -1769,5 +2268,34 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn capability_reported_merge_preserves_missing_new_fields() {
+        let base = Capabilities::instagram_user();
+        let legacy = serde_json::json!({
+            "text": true,
+            "media": false,
+            "native_polls": true,
+            "local_polls": false,
+        });
+        let merged = base.merge_reported(&legacy).expect("merge");
+        assert!(!merged.media, "reported field overrides base");
+        assert!(merged.native_polls);
+        assert!(!merged.media_captions, "missing key keeps stored value");
+        assert!(!merged.native_poll_create);
+        assert!(!merged.local_polls);
+
+        let raw = serde_json::json!({
+            "text": true,
+            "media": false,
+            "native_polls": true,
+            "local_polls": false,
+        });
+        let filled = Capabilities::from_stored_with_defaults(raw, base).expect("defaults");
+        assert!(!filled.media, "explicit stored value is preserved");
+        assert!(filled.native_polls);
+        assert!(!filled.media_captions);
+        assert!(!filled.native_poll_create);
     }
 }
