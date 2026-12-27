@@ -262,7 +262,10 @@ live in `deploy/systemd/ppipac-watchdog.{service,timer}` and are symlinked into
   - `whatsapp-logged-out` (grace 0) — bridge or DB state `error`; re-pair in the app.
   - `whatsapp-pairing` (grace 5 min) — pairing not finished.
   - `whatsapp-disconnected` (grace 3 min) — live `disconnected`; usually a locked
-    vault after a stack restart, so open the ppipac app to unlock.
+    vault after a stack restart, so open the ppipac app to unlock. **Muted by
+    default** (routine update/restart flap: tracked in state/log but no
+    alert or recovery notice on any channel); set
+    `PPIPAC_WATCHDOG_NOTIFY_WHATSAPP_DISCONNECTED=1` to re-enable.
   - `whatsapp-status-unknown` (grace 1 min) — bridge `/health` is up but the
     session status cannot be fetched (e.g. missing token, unresolved username,
     failed status call or unexpected bridge state).
@@ -288,6 +291,7 @@ live in `deploy/systemd/ppipac-watchdog.{service,timer}` and are symlinked into
   PPIPAC_WATCHDOG_GRACE_SCALE=0 node scripts/ppipac-watchdog.mjs \
     --simulate whatsapp-disconnected --dry-run                     # forced condition
   node scripts/ppipac-watchdog.mjs --test-notify "ppipac watchdog test"
+  node --test scripts/ppipac-watchdog.test.mjs                  # mute/alert tests
   journalctl --user -u ppipac-watchdog.service -n 20 --no-pager
   ```
   `--state PATH` / `--log PATH` (or `PPIPAC_WATCHDOG_STATE` /

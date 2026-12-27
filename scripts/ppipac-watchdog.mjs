@@ -71,6 +71,11 @@ const CONDITIONS = {
     priority: 4,
     tags: ["lock"],
     recoveryLabel: "WhatsApp session je znovu připojená",
+    // Routine after every stack restart/update: the vault stays locked until
+    // opened, so the session is briefly disconnected and then reconnects.
+    // Track it in state/log but do not notify unless explicitly re-enabled.
+    silent: true,
+    silentEnv: "PPIPAC_WATCHDOG_NOTIFY_WHATSAPP_DISCONNECTED",
   },
   "whatsapp-status-unknown": {
     title: "ppipac: stav WhatsApp nejde zjistit",
@@ -133,7 +138,8 @@ function usage() {
       "condition ids: " + CONDITION_ORDER.join(", "),
       "env: PPIPAC_WATCHDOG_USERS, PPIPAC_WATCHDOG_REMIND_SECONDS,",
       "     PPIPAC_WATCHDOG_GRACE_SCALE, PPIPAC_WATCHDOG_GRACE_SECONDS,",
-      "     PPIPAC_WATCHDOG_STATE, PPIPAC_WATCHDOG_LOG",
+      "     PPIPAC_WATCHDOG_STATE, PPIPAC_WATCHDOG_LOG,",
+      "     PPIPAC_WATCHDOG_NOTIFY_WHATSAPP_DISCONNECTED=1 (re-enable muted WA disconnect alerts)",
     ].join("\n"),
   );
 }
@@ -309,6 +315,12 @@ function graceSeconds(condId) {
   const scale = numericEnv("PPIPAC_WATCHDOG_GRACE_SCALE");
   const multiplier = scale === null ? 1 : Math.max(0, scale);
   return CONDITIONS[condId].grace * multiplier;
+}
+
+function notificationsEnabled(condId) {
+  const meta = CONDITIONS[condId];
+  if (!meta || !meta.silent) return true;
+  return meta.silentEnv ? numericEnv(meta.silentEnv) === 1 : false;
 }
 
 // ---------- lock ----------
@@ -1045,6 +1057,7 @@ async function runCycle(opts, paths) {
     const meta = CONDITIONS[condId];
     const observed = obs.has(condId);
     const o = obs.get(condId);
+    const notify = notificationsEnabled(condId);
 
     if (observed) {
       const activeCond = state.conditions[condId];
@@ -1055,7 +1068,7 @@ async function runCycle(opts, paths) {
         const needInitial = !activeCond.alertCount || !activeCond.lastAlertAt;
         const needReminder =
           !needInitial && nowMs - (Number.isFinite(lastMs) ? lastMs : 0) >= remindMs;
-        if (needInitial || needReminder) {
+        if ((needInitial || needReminder) && notify) {
           const type = needInitial ? "alert" : "reminder";
           const ordinal = (activeCond.alertCount || 0) + 1;
           actions.push({
@@ -1090,15 +1103,17 @@ async function runCycle(opts, paths) {
             alertCount: 0,
             detail: o.detail,
           };
-          actions.push({
-            type: "alert",
-            condId,
-            title: meta.title,
-            message: composeConditionMessage(condId, o, since, nowMs),
-            priority: meta.priority,
-            tags: meta.tags,
-            idempotencyKey: `${condId}:${Date.parse(since) || nowMs}:a1`,
-          });
+          if (notify) {
+            actions.push({
+              type: "alert",
+              condId,
+              title: meta.title,
+              message: composeConditionMessage(condId, o, since, nowMs),
+              priority: meta.priority,
+              tags: meta.tags,
+              idempotencyKey: `${condId}:${Date.parse(since) || nowMs}:a1`,
+            });
+          }
         }
       }
     } else {
@@ -1108,7 +1123,7 @@ async function runCycle(opts, paths) {
       delete state.pending[condId];
       const activeCond = state.conditions[condId];
       if (activeCond) {
-        if (activeCond.alertCount > 0) {
+        if (activeCond.alertCount > 0 && notify) {
           actions.push({
             type: "recovery",
             condId,
