@@ -2,10 +2,11 @@
  * Pure decisions for how the update gate reacts to a failed OTA check/fetch.
  *
  * Kept free of Expo and React so they can be tested in Node:
- * - a transient network/DNS failure never takes over the screen; automatic
- *   paths retry on reconnect/foreground and manual paths report it inline;
- * - a real failure (bad checksum, refused apply, installer) stays visible;
- * - a required release is always surfaced, even when it was a manual request.
+ * - a non-required transient network/DNS failure never takes over the screen;
+ *   automatic paths retry on reconnect/foreground and manual paths report it
+ *   inline;
+ * - a required release always surfaces (blocking with Try again even offline);
+ * - a real failure (bad checksum, refused apply, installer) stays visible.
  */
 import type { UpdateFailureStage } from "./update-install";
 import { looksLikeNetworkError } from "./update-resume";
@@ -27,15 +28,17 @@ export interface BlockingUpdateErrorInput {
 /**
  * Whether an OTA failure may show the blocking full-screen fallback.
  *
- * Transient network errors never block (the gate stays quiet and retries).
- * Manual checks already show their own inline/dialog error in Settings, so
- * they do not take over the screen unless the release is required.
+ * A required release always surfaces (even offline, with Try again). A
+ * non-required transient network error stays quiet and retries. Manual checks
+ * already show their own inline/dialog error in Settings, so they do not take
+ * over the screen unless the release is required. Real automatic failures
+ * (checksum, apply, installer) stay visible.
  */
 export function shouldShowBlockingUpdateError(
   input: BlockingUpdateErrorInput,
 ): boolean {
-  if (isTransientUpdateNetworkError(input.reason)) return false;
   if (input.required) return true;
+  if (isTransientUpdateNetworkError(input.reason)) return false;
   if (input.manual) return false;
   return true;
 }

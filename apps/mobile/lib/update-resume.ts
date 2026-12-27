@@ -263,14 +263,6 @@ const NETWORK_HINTS = [
   /fetch failed/i,
   /failed to fetch/i,
   /network request failed/i,
-  /failed to download remote update/i,
-  // `expo-updates` wraps native errors as "Call to function
-  // 'ExpoUpdates.checkForUpdateAsync' has been rejected." with the transport
-  // cause appended. A manifest check can only fail this way for transport
-  // reasons; fetch/apply wrappers are left to the specific hints above so a
-  // checksum or reload rejection is never misread as network trouble.
-  /call to function ['"]?expoupdates\.checkforupdateasync['"]? has been rejected/i,
-  /checkforupdateasync/i,
   /socket.*closed/i,
   /stream (?:reset|closed)/i,
   /unexpected end of (?:stream|file)/i,

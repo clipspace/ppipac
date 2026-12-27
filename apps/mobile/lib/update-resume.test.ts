@@ -241,10 +241,8 @@ describe("recognising a connection failure", () => {
     for (const message of [
       "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected. → Caused by: Unable to resolve host \"ppipac.solta.tech\": No address associated with hostname.",
       "java.net.UnknownHostException: Unable to resolve host \"ppipac.solta.tech\"",
-      "Failed to download remote update",
       "fetch failed: java.net.UnknownHostException: ppipac.solta.tech",
       "TypeError: Network request failed",
-      "checkForUpdateAsync",
       "java.net.ConnectException: Connection refused",
       "ENOTFOUND ppipac.solta.tech",
       "EAI_AGAIN",
@@ -258,6 +256,20 @@ describe("recognising a connection failure", () => {
       { cause: new Error("fetch failed") },
     );
     expect(looksLikeNetworkError(wrapped)).toBe(true);
+  });
+
+  it("does not classify expo-updates wrappers or manifest failures as network", () => {
+    for (const message of [
+      "Failed to download remote update",
+      "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.",
+      "checkForUpdateAsync",
+      "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected. → Caused by: Failed to download remote update: Manifest signature verification failed.",
+      "Failed to download remote update: manifest parse error",
+      "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected. → Caused by: Checksum mismatch for asset bundle.",
+      "Manifest signature is invalid",
+    ]) {
+      expect(looksLikeNetworkError(new Error(message))).toBe(false);
+    }
   });
 
   it("does not call a server answer, checksum or apply failure a network failure", () => {

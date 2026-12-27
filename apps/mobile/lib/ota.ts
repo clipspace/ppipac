@@ -50,7 +50,7 @@ export type JsUpdateResult =
   | "unavailable"
   | "wifi-only"
   /** The server could not be reached (DNS/network); not a fatal update error. */
-  | "offline";
+  | { status: "offline"; message: string };
 
 /** Persisted so the next screenshot can say when the last check ran. */
 const HISTORY_KEY = "ppipac.ota.history";
@@ -204,7 +204,9 @@ export async function downloadJsUpdate(
     await rememberCheck(null, message);
     // A DNS/connection blip is not a broken update: report it as transient so
     // the gate stays quiet instead of blocking the app with a fallback screen.
-    if (isTransientUpdateNetworkError(cause)) return "offline";
+    if (isTransientUpdateNetworkError(cause)) {
+      return { status: "offline", message };
+    }
     throw new UpdateFailureError("manifest", message);
   }
   const decision = decideJsUpdate({
@@ -229,7 +231,9 @@ export async function downloadJsUpdate(
         ? cause.message
         : translateCurrent("updates.jsDownloadFailed");
     await rememberCheck(null, message);
-    if (isTransientUpdateNetworkError(cause)) return "offline";
+    if (isTransientUpdateNetworkError(cause)) {
+      return { status: "offline", message };
+    }
     throw new UpdateFailureError("download", message);
   }
   await rememberCheck(null, null);

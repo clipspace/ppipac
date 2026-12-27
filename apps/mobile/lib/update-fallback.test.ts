@@ -13,7 +13,6 @@ describe("isTransientUpdateNetworkError", () => {
       "java.net.UnknownHostException: Unable to resolve host \"ppipac.solta.tech\"",
       "fetch failed: java.net.UnknownHostException: ppipac.solta.tech",
       "TypeError: Network request failed",
-      "Failed to download remote update",
       "The device is offline",
     ]) {
       expect(isTransientUpdateNetworkError(message)).toBe(true);
@@ -30,6 +29,11 @@ describe("isTransientUpdateNetworkError", () => {
       new UpdateFailureError("apply", "Android refused to reload the update."),
       new UpdateFailureError("installer", "No activity found to open installer."),
       new Error("The update server answered 404."),
+      new Error("Failed to download remote update"),
+      new Error(
+        "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected. → Caused by: Failed to download remote update: Manifest signature verification failed.",
+      ),
+      new Error("Failed to download remote update: manifest parse error"),
     ]) {
       expect(isTransientUpdateNetworkError(failure)).toBe(false);
     }
@@ -37,7 +41,7 @@ describe("isTransientUpdateNetworkError", () => {
 });
 
 describe("shouldShowBlockingUpdateError", () => {
-  it("never blocks on a transient DNS/offline failure", () => {
+  it("stays quiet on a non-required transient DNS/offline failure", () => {
     expect(
       shouldShowBlockingUpdateError({
         stage: "manifest",
@@ -49,7 +53,6 @@ describe("shouldShowBlockingUpdateError", () => {
       shouldShowBlockingUpdateError({
         stage: "download",
         reason: "fetch failed: java.net.UnknownHostException",
-        required: true,
       }),
     ).toBe(false);
     expect(
@@ -59,6 +62,24 @@ describe("shouldShowBlockingUpdateError", () => {
         manual: true,
       }),
     ).toBe(false);
+  });
+
+  it("surfaces a required release even on a transient network error", () => {
+    expect(
+      shouldShowBlockingUpdateError({
+        stage: "download",
+        reason: "fetch failed: java.net.UnknownHostException",
+        required: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowBlockingUpdateError({
+        stage: "manifest",
+        reason: "The device is offline",
+        required: true,
+        manual: true,
+      }),
+    ).toBe(true);
   });
 
   it("keeps real automatic failures visible (checksum/apply/installer)", () => {
