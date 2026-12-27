@@ -168,3 +168,32 @@ describe("outbox cache reconciliation", () => {
     expect(sentRows[0]?.chat.unread_count).toBe(0);
   });
 });
+
+describe("201 failed-then-sent server reconciliation", () => {
+  it("keeps one row when a retryable failed 201 row is later resent", () => {
+    const before = pages(optimistic());
+    const failedRow = server({
+      status: "failed",
+      raw_metadata: {
+        send_error: { code: "bridge_unavailable", message: "down", at: "x" },
+      },
+    });
+    const afterFailed = applyOutboxSentToPages(before, entry(), failedRow);
+    expect(afterFailed.pages[0]?.messages).toHaveLength(1);
+    expect(afterFailed.pages[0]?.messages[0]).toMatchObject({
+      id: "server-uuid",
+      status: "failed",
+    });
+    const resent = server({ status: "sent" });
+    const afterSent = applyOutboxSentToPages(
+      afterFailed,
+      entry(),
+      resent,
+    );
+    expect(afterSent.pages[0]?.messages).toHaveLength(1);
+    expect(afterSent.pages[0]?.messages[0]).toMatchObject({
+      id: "server-uuid",
+      status: "sent",
+    });
+  });
+});

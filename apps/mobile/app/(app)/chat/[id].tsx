@@ -172,7 +172,15 @@ import { setActiveChatForNotifications } from "@/lib/push";
 import { useAccounts, useSources } from "@/lib/use-beta";
 import { useOffline } from "@/lib/use-offline";
 import { offlineCopy, isOfflineNotice } from "@/lib/offline";
-import { isOutboxRetryableFailure, type OutboxMediaInput } from "@/lib/outbox";
+import {
+  decodeOutboxLocalMediaMarker,
+  encodeOutboxLocalMediaMarker,
+  isOutboxLocalMediaMarker,
+  isOutboxRetryableFailure,
+  type OutboxMediaInput,
+} from "@/lib/outbox";
+import { requiresJpegImageUpload } from "@/lib/media";
+import { outboxLocalMediaInput } from "@/lib/outbox-upload";
 import {
   cancelOutboxMessage,
   enqueueOutboxMessage,
@@ -1782,6 +1790,22 @@ export default function ConversationScreen() {
             ? current.map((message) => (matches(message) ? saved : message))
             : current,
         );
+      } else if (event.kind === "retrying" && event.serverMessage) {
+        const saved = event.serverMessage;
+        setThreadList((current) =>
+          current.some(
+            (message) =>
+              message.id === event.entry.optimistic_id ||
+              messageClientId(message) === event.entry.client_id,
+          )
+            ? current.map((message) =>
+                message.id === event.entry.optimistic_id ||
+                messageClientId(message) === event.entry.client_id
+                  ? saved
+                  : message,
+              )
+            : current,
+        );
       } else if (event.kind === "failed") {
         setThreadList((current) =>
           current.map((message) =>
@@ -1862,10 +1886,11 @@ export default function ConversationScreen() {
         body,
         media: outboxMediaFor(body, mediaHint, localMedia),
         optimisticId: temp.id,
+        convertImagesToJpeg: requiresJpegImageUpload(chat?.source, capabilities),
       });
       return result.entry ?? temp;
     },
-    [auth.user?.id, chatId, outboxMediaFor, t],
+    [auth.user?.id, capabilities, chat?.source, chatId, outboxMediaFor, t],
   );
 
   const send = useCallback(
@@ -1886,14 +1911,40 @@ export default function ConversationScreen() {
         ...jumpMessagesRef.current,
       ];
       const localMediaMarker = localMedia
-        ? `local-media:${localMedia.asset.uri}`
+        ? encodeOutboxLocalMediaMarker({
+            uri: localMedia.asset.uri,
+            name: localMedia.asset.name,
+            mime: localMedia.asset.type,
+            kind: localMedia.kind,
+            ...(localMedia.voiceNote ? { voiceNote: true } : {}),
+            ...((localMedia.viewOnce ?? outgoing.view_once)
+              ? { viewOnce: true }
+              : {}),
+            ...(typeof (localMedia.width ?? localMedia.asset.width) === "number"
+              ? { width: localMedia.width ?? localMedia.asset.width }
+              : {}),
+            ...(typeof (localMedia.height ?? localMedia.asset.height) === "number"
+              ? { height: localMedia.height ?? localMedia.asset.height }
+              : {}),
+            ...(typeof (localMedia.durationMs ?? localMedia.asset.durationMs) ===
+            "number"
+              ? { durationMs: localMedia.durationMs ?? localMedia.asset.durationMs }
+              : {}),
+            ...(typeof localMedia.asset.size === "number"
+              ? { size: localMedia.asset.size }
+              : {}),
+          })
         : null;
       const duplicateProbe =
         localMediaMarker && !outgoing.media_ids?.length
           ? { ...outgoing, media_ids: [localMediaMarker] }
           : outgoing;
       const duplicate = findDuplicateOutgoingSend(existingMessages, duplicateProbe);
-      if (duplicate) {
+      const retryableFailedDraft =
+        duplicate?.reason === "client_id" &&
+        duplicate.message.status === "failed" &&
+        duplicate.message.id.startsWith("local:");
+      if (duplicate && !retryableFailedDraft) {
         // Same staged media/caption (or idempotency key) is already in the
         // chat as a failed or in-flight outgoing row: focus the original
         // bubble instead of inserting a second optimistic row.
@@ -1983,7 +2034,9 @@ export default function ConversationScreen() {
               );
             } catch (cause) {
               markFailed(cause);
-              return undefined;
+              // Composer keeps the draft/staged media until the outbox entry
+              // is persisted; a rejected promise tells it to keep it.
+              throw cause;
             }
           });
         sendQueueRef.current = request;
@@ -2135,10 +2188,14 @@ export default function ConversationScreen() {
         showQuoteNotice(t("message.retryUnavailable"));
         return;
       }
-      if (offline && !getOutboxEntryByClientId(latest.client_id)) {
+      if (
+        offline &&
+        !getOutboxEntryByClientId(latest.client_id) &&
+        !isOutboxLocalMediaMarker(latest.pending_media_id)
+      ) {
         // Keep the failed bubble as it is; the text is still there to retry
-        // once the connection is back. Outbox-owned entries can be requeued
-        // offline and send themselves when the connection returns.
+        // once the connection is back. Outbox-owned entries and local-media
+        // bubbles can be requeued offline and send when the connection returns.
         setError(offlineCopy("send-message"));
         return;
       }
@@ -2213,6 +2270,130 @@ export default function ConversationScreen() {
                 focusExistingMessage(latest);
                 showQuoteNotice(t("message.retryUnavailable"));
               }
+            } finally {
+              markRetrying(false);
+            }
+          },
+          () => {
+            focusExistingMessage(latest);
+            showQuoteNotice(t("message.retrying"));
+          },
+        );
+        return;
+      }
+
+      // A failed bubble whose media never reached the outbox (copy/quota/
+      // storage error when sending offline) still carries its local asset
+      // marker. Retry by re-enqueueing that local file — never by posting the
+      // marker as a server media_id.
+      const localMarker = !captionTarget
+        ? decodeOutboxLocalMediaMarker(latest.pending_media_id, {
+            kind:
+              latest.kind === "voice"
+                ? "audio"
+                : latest.kind === "image" ||
+                    latest.kind === "video" ||
+                    latest.kind === "audio" ||
+                    latest.kind === "document" ||
+                    latest.kind === "sticker"
+                  ? latest.kind
+                  : "image",
+            viewOnce: latest.view_once,
+            voiceNote: latest.kind === "voice",
+          })
+        : null;
+      if (localMarker) {
+        setError(null);
+        void runLatchedRetry(
+          latch,
+          latchKey,
+          async () => {
+            markRetrying(true);
+            const patchPending = <T extends BetaMessage>(entry: T): T => ({
+              ...entry,
+              status: "pending" as const,
+              raw_metadata: null,
+            });
+            try {
+              const data = readMessagePages(
+                queryClient.getQueryData(queryKeys.messages(chatId)),
+              );
+              if (data) {
+                queryClient.setQueryData(
+                  queryKeys.messages(chatId),
+                  patchMessageInPlace(
+                    data,
+                    { id: latest.id, client_id: latest.client_id },
+                    { status: "pending", raw_metadata: null },
+                    ["failed", "pending"],
+                  ),
+                );
+              }
+              setJumpMessages((current) =>
+                current.map((entry) =>
+                  entry.id === latest.id ? patchPending(entry) : entry,
+                ),
+              );
+              setThreadList((current) =>
+                current.map((entry) =>
+                  entry.id === latest.id ||
+                  (latest.client_id &&
+                    messageClientId(entry) === latest.client_id)
+                    ? patchPending(entry)
+                    : entry,
+                ),
+              );
+              const userId = auth.user?.id;
+              if (!userId) throw new Error(t("err.noSessionToken"));
+              const clientId = latest.client_id ?? createClientId();
+              const body = {
+                client_id: clientId,
+                ...(latest.text ? { text: latest.text } : {}),
+                ...(latest.reply_to ? { reply_to: latest.reply_to } : {}),
+                ...(latest.thread_id ? { thread_id: latest.thread_id } : {}),
+                ...(latest.view_once || localMarker.viewOnce
+                  ? { view_once: true }
+                  : {}),
+                ...(latest.pending_mentions &&
+                latest.pending_mentions.length > 0
+                  ? { mentions: latest.pending_mentions }
+                  : {}),
+                ...(latest.pending_mention_all ? { mention_all: true } : {}),
+              } as BetaMessageCreate;
+              const result = await enqueueOutboxMessage({
+                userId,
+                chatId,
+                body,
+                optimisticId: latest.id,
+                convertImagesToJpeg: requiresJpegImageUpload(
+                  chat?.source,
+                  capabilities,
+                ),
+                media: [outboxLocalMediaInput(localMarker, latest.view_once)],
+              });
+              if (
+                result.duplicate === "message" &&
+                result.duplicateMessage
+              ) {
+                focusExistingMessage(result.duplicateMessage);
+                showQuoteNotice(t("message.sendAlreadyPending"));
+              }
+            } catch (cause) {
+              const data = readMessagePages(
+                queryClient.getQueryData(queryKeys.messages(chatId)),
+              );
+              if (data) {
+                queryClient.setQueryData(
+                  queryKeys.messages(chatId),
+                  patchMessageInPlace(
+                    data,
+                    { id: latest.id, client_id: latest.client_id },
+                    { status: "failed" },
+                    ["pending", "failed"],
+                  ),
+                );
+              }
+              setError(describeError(cause));
             } finally {
               markRetrying(false);
             }
@@ -2487,6 +2668,9 @@ export default function ConversationScreen() {
       );
     },
     [
+      auth.user?.id,
+      capabilities,
+      chat?.source,
       chatId,
       findLatestMessage,
       focusExistingMessage,

@@ -1380,6 +1380,7 @@ export const Composer = memo(function Composer({
     // see `inFlightRef` (and the cleared draft) immediately.
     inFlightRef.current = true;
     setSending(true);
+    let keepDraftClientIds = false;
     try {
       // Capture the staged items before clearDraft empties the strip so each
       // body's optimistic bubble is drawn as the right kind (video, voice...)
@@ -1399,22 +1400,37 @@ export const Composer = memo(function Composer({
         ...body,
         client_id: ids[index] ?? createClientId(),
       }));
-      clearDraft();
-      /*
-       * The reply is spent the moment its message exists (the optimistic insert
-       * happens synchronously inside `onSend`), not when the network settles: a
-       * later failure leaves the bubble to retry, and that retry carries its own
-       * `reply_to`. Releasing it here also drops the banner's height from the
-       * measured dock in the same frame as the draft. A rejected send never gets
-       * this far, so it keeps the banner.
-       */
-      if (
-        replyReducer({ target: replyTo }, { type: "send", created: bodies.length > 0 })
-          .target === null
-      ) {
-        onCancelReply();
+      // Offline/queued sends (and any draft holding a local, not-yet-uploaded
+      // asset) keep the draft and staged media until the chat screen confirms
+      // the outbox entry + media copies are persisted. Only then is the draft
+      // cleared; a failed copy leaves it in place with an error.
+      const durableQueue =
+        offline || readyItems.some((item) => item.asset !== undefined);
+      const releaseReplyIfSpent = () => {
+        /*
+         * The reply is spent the moment its message exists (the optimistic
+         * insert happens synchronously inside `onSend`), not when the network
+         * settles: a later failure leaves the bubble to retry, and that retry
+         * carries its own `reply_to`. Releasing it with the cleared draft also
+         * drops the banner's height from the measured dock in the same frame.
+         */
+        if (
+          replyReducer(
+            { target: replyTo },
+            { type: "send", created: bodies.length > 0 },
+          ).target === null
+        ) {
+          onCancelReply();
+        }
+      };
+      const finishSubmit = () => {
+        clearDraft();
+        releaseReplyIfSpent();
+        kickSendAnimation();
+      };
+      if (!durableQueue) {
+        finishSubmit();
       }
-      kickSendAnimation();
       const requests: Promise<unknown>[] = [];
       for (let index = 0; index < bodies.length; index += 1) {
         const body = bodies[index]!;
@@ -1452,10 +1468,26 @@ export const Composer = memo(function Composer({
           requests.push(Promise.reject(cause));
         }
       }
-      await Promise.allSettled(requests);
+      const results = await Promise.allSettled(requests);
+      if (durableQueue) {
+        const failure = results.find(
+          (result): result is PromiseRejectedResult =>
+            result.status === "rejected",
+        );
+        if (failure) {
+          keepDraftClientIds = true;
+          const message =
+            failure.reason instanceof Error && failure.reason.message
+              ? failure.reason.message
+              : t("composer.attachFailed");
+          setError(message);
+        } else {
+          finishSubmit();
+        }
+      }
     } finally {
       inFlightRef.current = false;
-      draftClientIdsRef.current = null;
+      if (!keepDraftClientIds) draftClientIdsRef.current = null;
       setSending(false);
     }
   }

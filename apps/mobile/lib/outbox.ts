@@ -58,6 +58,8 @@ export interface OutboxMedia {
   media_ref?: MediaRef;
   /** Byte count of the local copy, for quota accounting. */
   size_bytes?: number;
+  /** Whether the upload target requires JPEG bytes (prepare at enqueue). */
+  convert_images_to_jpeg?: boolean;
 }
 
 /** A local asset handed to the store at enqueue time. */
@@ -76,6 +78,7 @@ export interface OutboxMediaInput {
   height?: number;
   duration_ms?: number;
   size_bytes?: number;
+  convert_images_to_jpeg?: boolean;
 }
 
 export interface OutboxEntry {
@@ -151,7 +154,13 @@ const RETRYABLE_CODES = new Set([
   "network_error",
   "timeout",
   "bridge_unavailable",
+  "bridge_error",
+  "bridge_down",
+  "bridge_timeout",
   "not_connected",
+  "unconfirmed",
+  "connection_error",
+  "econnreset",
   "temporarily_unavailable",
   "retry_later",
   "rate_limited",
@@ -197,6 +206,20 @@ export function classifyOutboxFailure(error: unknown): OutboxFailureClass {
   if (PAUSED_CODES.has(code)) return "paused";
   if (status === 401 || status === 423) return "paused";
   if (code && RETRYABLE_CODES.has(code)) return "retryable";
+  const httpMatch = /^http_(\d{3})$/.exec(code);
+  if (httpMatch) {
+    const httpStatus = Number(httpMatch[1]);
+    if (httpStatus === 401 || httpStatus === 423) return "paused";
+    if (
+      httpStatus >= 500 ||
+      httpStatus === 408 ||
+      httpStatus === 425 ||
+      httpStatus === 429
+    ) {
+      return "retryable";
+    }
+    if (httpStatus >= 400) return "permanent";
+  }
   if (status === 0) {
     if (code === "network_error" || code === "timeout") return "retryable";
     return "permanent";
@@ -250,6 +273,191 @@ export function outboxSendErrorMetadata(
       at: new Date(now).toISOString(),
     },
   };
+}
+
+/* --------------------------------------------------- local media markers */
+
+export const OUTBOX_LOCAL_MEDIA_PREFIX = "local-media:";
+
+/** Metadata kept on the optimistic bubble until its local file is queued. */
+export interface OutboxLocalMediaMarker {
+  uri: string;
+  name: string;
+  mime: string;
+  kind: MediaKind;
+  voiceNote?: boolean;
+  viewOnce?: boolean;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+  size?: number;
+}
+
+function mimeForUri(uri: string): { mime: string; kind: MediaKind } {
+  const lower = uri.toLowerCase().split(/[?#]/)[0] ?? "";
+  const ext = lower.includes(".") ? lower.slice(lower.lastIndexOf(".") + 1) : "";
+  switch (ext) {
+    case "png":
+      return { mime: "image/png", kind: "image" };
+    case "gif":
+      return { mime: "image/gif", kind: "image" };
+    case "webp":
+      return { mime: "image/webp", kind: "image" };
+    case "heic":
+    case "heif":
+      return { mime: "image/heic", kind: "image" };
+    case "jpg":
+    case "jpeg":
+      return { mime: "image/jpeg", kind: "image" };
+    case "mp4":
+    case "m4v":
+      return { mime: "video/mp4", kind: "video" };
+    case "mov":
+      return { mime: "video/quicktime", kind: "video" };
+    case "m4a":
+      return { mime: "audio/mp4", kind: "audio" };
+    case "mp3":
+      return { mime: "audio/mpeg", kind: "audio" };
+    case "wav":
+      return { mime: "audio/wav", kind: "audio" };
+    case "ogg":
+      return { mime: "audio/ogg", kind: "audio" };
+    case "pdf":
+      return { mime: "application/pdf", kind: "document" };
+    default:
+      return { mime: "application/octet-stream", kind: "document" };
+  }
+}
+
+function fileNameFromUri(uri: string, fallback: string): string {
+  const clean = uri.split(/[?#]/)[0] ?? uri;
+  const base = clean.slice(clean.lastIndexOf("/") + 1);
+  if (!base || base.includes(":")) return fallback;
+  try {
+    return decodeURIComponent(base) || fallback;
+  } catch {
+    return base || fallback;
+  }
+}
+
+/** Encode the local asset details for a failed-bubble retry after a queue error. */
+export function encodeOutboxLocalMediaMarker(
+  media: OutboxLocalMediaMarker,
+): string {
+  const clean: OutboxLocalMediaMarker = {
+    uri: media.uri,
+    name: media.name,
+    mime: media.mime,
+    kind: media.kind,
+    ...(media.voiceNote ? { voiceNote: true } : {}),
+    ...(media.viewOnce ? { viewOnce: true } : {}),
+    ...(typeof media.width === "number" ? { width: media.width } : {}),
+    ...(typeof media.height === "number" ? { height: media.height } : {}),
+    ...(typeof media.durationMs === "number"
+      ? { durationMs: media.durationMs }
+      : {}),
+    ...(typeof media.size === "number" ? { size: media.size } : {}),
+  };
+  return `${OUTBOX_LOCAL_MEDIA_PREFIX}${JSON.stringify(clean)}`;
+}
+
+export function isOutboxLocalMediaMarker(
+  value: string | null | undefined,
+): boolean {
+  return typeof value === "string" && value.startsWith(OUTBOX_LOCAL_MEDIA_PREFIX);
+}
+
+/** Decode a local-media marker, also accepting the legacy `local-media:<uri>`. */
+export function decodeOutboxLocalMediaMarker(
+  value: string | null | undefined,
+  fallback: Partial<OutboxLocalMediaMarker> = {},
+): OutboxLocalMediaMarker | null {
+  if (!isOutboxLocalMediaMarker(value)) return null;
+  const rest = value!.slice(OUTBOX_LOCAL_MEDIA_PREFIX.length);
+  if (rest.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(rest) as Partial<OutboxLocalMediaMarker>;
+      if (typeof parsed.uri === "string" && parsed.uri.length > 0) {
+        const inferred = mimeForUri(parsed.uri);
+        return {
+          uri: parsed.uri,
+          name:
+            typeof parsed.name === "string" && parsed.name
+              ? parsed.name
+              : fileNameFromUri(parsed.uri, "attachment"),
+          mime:
+            typeof parsed.mime === "string" && parsed.mime
+              ? parsed.mime
+              : inferred.mime,
+          kind:
+            parsed.kind === "image" ||
+            parsed.kind === "video" ||
+            parsed.kind === "audio" ||
+            parsed.kind === "document" ||
+            parsed.kind === "sticker"
+              ? parsed.kind
+              : (fallback.kind ?? inferred.kind),
+          ...(parsed.voiceNote ? { voiceNote: true } : {}),
+          ...(parsed.viewOnce ? { viewOnce: true } : {}),
+          ...(typeof parsed.width === "number" ? { width: parsed.width } : {}),
+          ...(typeof parsed.height === "number" ? { height: parsed.height } : {}),
+          ...(typeof parsed.durationMs === "number"
+            ? { durationMs: parsed.durationMs }
+            : {}),
+          ...(typeof parsed.size === "number" ? { size: parsed.size } : {}),
+        };
+      }
+    } catch {
+      // Fall through to the legacy URI-only form.
+    }
+  }
+  const uri = rest.trim();
+  if (!uri) return null;
+  const inferred = mimeForUri(uri);
+  return {
+    uri,
+    name:
+      fallback.name ?? fileNameFromUri(uri, inferred.kind === "image" ? "photo.jpg" : "attachment"),
+    mime: fallback.mime ?? inferred.mime,
+    kind: fallback.kind ?? inferred.kind,
+    ...(fallback.voiceNote ? { voiceNote: true } : {}),
+    ...(fallback.viewOnce ? { viewOnce: true } : {}),
+    ...(typeof fallback.width === "number" ? { width: fallback.width } : {}),
+    ...(typeof fallback.height === "number" ? { height: fallback.height } : {}),
+    ...(typeof fallback.durationMs === "number"
+      ? { durationMs: fallback.durationMs }
+      : {}),
+    ...(typeof fallback.size === "number" ? { size: fallback.size } : {}),
+  };
+}
+
+/* ------------------------------------------------------ server send errors */
+
+export interface ServerSendError {
+  code: string;
+  message: string;
+}
+
+/** Read the server's `raw_metadata.send_error` from a 201 returned row. */
+export function parseServerSendError(
+  message: Pick<BetaMessage, "raw_metadata">,
+): ServerSendError | null {
+  const raw = message.raw_metadata;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rawError = (raw as Record<string, unknown>).send_error;
+  if (!rawError || typeof rawError !== "object" || Array.isArray(rawError)) {
+    return null;
+  }
+  const record = rawError as Record<string, unknown>;
+  const code =
+    typeof record.code === "string" && record.code.trim()
+      ? record.code.trim().toLowerCase()
+      : "send_failed";
+  const text =
+    typeof record.message === "string" && record.message.trim()
+      ? record.message.trim()
+      : code;
+  return { code, message: text };
 }
 
 /* ----------------------------------------------------------------- ordering */

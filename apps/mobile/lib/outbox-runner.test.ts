@@ -417,12 +417,90 @@ describe("outbox runner", () => {
     }
   });
 
-  it("treats HTTP 201 with a failed row as server-accepted (no retry loop)", async () => {
+  it("keeps retrying a 201 failed row with a retryable bridge error (same client id)", async () => {
     const h = setup();
     const failedRow = savedMessage(
       { client_id: "cid-e1", text: "hello" },
       {
         status: "failed",
+        raw_metadata: {
+          send_error: { code: "bridge_unavailable", message: "down", at: "x" },
+        },
+      },
+    );
+    h.api.sendMessage
+      .mockResolvedValueOnce(failedRow)
+      .mockResolvedValueOnce(savedMessage({ client_id: "cid-e1", text: "hello" }));
+    await h.runner.start("u1");
+    await addText(h, { id: "e1" });
+    await h.runner.flush();
+    const [queued] = h.store.getEntries("u1");
+    expect(queued).toMatchObject({
+      status: "queued",
+      attempts: 1,
+      last_error: "down",
+      next_attempt_at: h.now() + 2_000,
+    });
+    expect(h.timerDelay()).toBe(2_000);
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+    const retrying = h.results.find((event) => event.kind === "retrying");
+    expect(retrying?.kind === "retrying" && retrying.serverMessage?.id).toBe(
+      failedRow.id,
+    );
+    expect(h.results.some((event) => event.kind === "sent")).toBe(false);
+
+    h.advance(2_000);
+    await h.runner.flush();
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(2);
+    const firstBody = h.api.sendMessage.mock.calls[0]?.[1] as BetaMessageCreate;
+    const secondBody = h.api.sendMessage.mock.calls[1]?.[1] as BetaMessageCreate;
+    expect(firstBody.client_id).toBe("cid-e1");
+    expect(secondBody.client_id).toBe("cid-e1");
+    expect(h.store.getEntries("u1")).toEqual([]);
+    expect(h.timerDelay()).toBeNull();
+    expect(h.results.filter((event) => event.kind === "sent")).toHaveLength(1);
+  });
+
+  it("marks a 201 failed row with a permanent error failed and visible", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await addPhoto(h, { id: "perm201", client_id: "cid-perm201" });
+    h.api.sendMessage.mockResolvedValueOnce(
+      savedMessage(
+        { client_id: "cid-perm201", media_ids: ["media-1"] },
+        {
+          status: "failed",
+          raw_metadata: {
+            send_error: {
+              code: "unsupported_capability",
+              message: "bad format",
+              at: "x",
+            },
+          },
+        },
+      ),
+    );
+    await h.runner.flush();
+    const failed = h.store.getEntry("u1", "perm201")!;
+    expect(failed.status).toBe("failed");
+    expect(failed.last_error).toBe("bad format");
+    expect(h.timerDelay()).toBeNull();
+    const event = h.results.find((e) => e.kind === "failed");
+    expect(event?.kind === "failed" && event.code).toBe("unsupported_capability");
+    expect(
+      event?.kind === "failed" &&
+        (event.metadata as { send_error?: { code?: string } }).send_error?.code,
+    ).toBe("unsupported_capability");
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("removes a 201 failed row that already has a remote id (dispatched, reconciled)", async () => {
+    const h = setup();
+    const failedRow = savedMessage(
+      { client_id: "cid-e1", text: "hello" },
+      {
+        status: "failed",
+        remote_id: "wa-remote-1",
         raw_metadata: {
           send_error: { code: "bridge_unavailable", message: "down", at: "x" },
         },
@@ -435,8 +513,38 @@ describe("outbox runner", () => {
     expect(h.store.getEntries("u1")).toEqual([]);
     expect(h.timerDelay()).toBeNull();
     const sent = h.results.find((event) => event.kind === "sent");
-    expect(sent?.kind === "sent" && sent.message.status).toBe("failed");
+    expect(sent?.kind === "sent" && sent.message.id).toBe(failedRow.id);
     expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts a 201 sent row as sent", async () => {
+    const h = setup();
+    const sentRow = savedMessage({ client_id: "cid-e1", text: "hello" });
+    h.api.sendMessage.mockResolvedValueOnce(sentRow);
+    await h.runner.start("u1");
+    await addText(h, { id: "e1" });
+    await h.runner.flush();
+    expect(h.store.getEntries("u1")).toEqual([]);
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+    const sent = h.results.find((event) => event.kind === "sent");
+    expect(sent?.kind === "sent" && sent.message.id).toBe(sentRow.id);
+  });
+
+  it("does not re-upload media after a network failure in the send step", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await addPhoto(h, { id: "reuse-upload", client_id: "cid-reuse" });
+    h.api.sendMessage.mockRejectedValueOnce({ status: 0, code: "network_error" });
+    await h.runner.flush();
+    expect(h.api.uploadMedia).toHaveBeenCalledTimes(1);
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+    const queued = h.store.getEntry("u1", "reuse-upload")!;
+    expect(queued.media[0]?.uploaded_media_id).toBe("media-1");
+    h.advance(2_000);
+    await h.runner.flush();
+    expect(h.api.uploadMedia).toHaveBeenCalledTimes(1);
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(2);
+    expect(h.store.getEntry("u1", "reuse-upload")).toBeNull();
   });
 
   it("resumes a sending entry left over from a killed app", async () => {

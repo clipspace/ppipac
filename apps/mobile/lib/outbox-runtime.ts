@@ -31,6 +31,10 @@ import {
   type OutboxEnqueueResult,
 } from "./outbox";
 import {
+  prepareOutboxMediaInputs,
+  uploadOutboxMedia,
+} from "./outbox-upload";
+import {
   createOutboxRunner,
   type OutboxResultEvent,
 } from "./outbox-runner";
@@ -61,7 +65,6 @@ import type {
   BetaMessage,
   BetaMessageCreate,
   ChatRow,
-  UploadAsset,
 } from "./types";
 
 function createNativeFs(): OutboxFs {
@@ -95,6 +98,9 @@ function createNativeFs(): OutboxFs {
       }
       return null;
     },
+    async list(uri: string): Promise<readonly string[]> {
+      return FileSystem.readDirectoryAsync(uri);
+    },
   };
 }
 
@@ -126,28 +132,9 @@ const runner = createOutboxRunner({
   getUser: () => runnerUserId,
   isUnlocked: () => unlocked && runnerUserId !== null && authUserId === runnerUserId,
   uploadMedia: async (media) => {
-    const asset: UploadAsset = {
-      uri: media.local_uri,
-      name: media.file_name || "attachment",
-      type: media.mime || "application/octet-stream",
-      ...(typeof media.size_bytes === "number" && media.size_bytes > 0
-        ? { size: media.size_bytes }
-        : {}),
-      ...(typeof media.width === "number" ? { width: media.width } : {}),
-      ...(typeof media.height === "number" ? { height: media.height } : {}),
-      ...(typeof media.duration_ms === "number"
-        ? { durationMs: media.duration_ms }
-        : {}),
-    };
-    return api.uploadMedia(asset, {
-      kind: media.kind === "voice" ? "audio" : media.kind,
-      ...(media.voice_note || media.kind === "voice" ? { voiceNote: true } : {}),
-      ...(typeof media.width === "number" ? { width: media.width } : {}),
-      ...(typeof media.height === "number" ? { height: media.height } : {}),
-      ...(typeof media.duration_ms === "number"
-        ? { durationMs: media.duration_ms }
-        : {}),
-    });
+    // Reuse the composer's preparation + upload path: JPEG conversion/resize
+    // for JPEG-only sources, view_once, voice_note, width/height/duration.
+    return uploadOutboxMedia(media);
   },
   sendMessage: (chatId, body) => api.sendMessage(chatId, body),
   onResult: (event) => handleResult(event),
@@ -240,6 +227,20 @@ function handleResult(event: OutboxResultEvent): void {
         applyOutboxMediaUploadedToPages(data, event.entry, mediaId),
       );
     }
+  } else if (event.kind === "retrying" && event.serverMessage) {
+    // A 201 returned the server's failed row (bridge down, transient): keep
+    // the row reconciled in place while the outbox entry retries with backoff.
+    const message = event.serverMessage;
+    updateMessages(event.entry.chat_id, (data) =>
+      applyOutboxSentToPages(data, event.entry, message),
+    );
+    const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats);
+    if (rows) {
+      queryClient.setQueryData(
+        queryKeys.chats,
+        applyOutboxSentToChatRows(rows, event.entry, message),
+      );
+    }
   }
   for (const listener of [...resultListeners]) {
     try {
@@ -328,6 +329,7 @@ async function ensureRunnerFor(userId: string): Promise<void> {
   runnerUserId = userId;
   refreshSnapshot();
   await runner.start(userId);
+  await outboxStore.cleanupOrphans().catch(() => undefined);
   refreshSnapshot();
 }
 
@@ -338,13 +340,13 @@ async function applyAuthState(
   ensureStarted();
   if (status === "signed_out" || status === "needs_setup") {
     unlocked = false;
-    if (runnerUserId || authUserId) {
-      runner.stop();
-      runnerUserId = null;
-      authUserId = null;
-      cancelledClientIds.clear();
-      await outboxStore.clearAll();
-    }
+    runner.stop();
+    runnerUserId = null;
+    authUserId = null;
+    cancelledClientIds.clear();
+    // Always clear persisted outbox state on sign-out, even when the ids are
+    // already null (cold signed-out launch, account switch, restore failure).
+    await outboxStore.clearAll();
     refreshSnapshot();
     return;
   }
@@ -394,6 +396,9 @@ export function setOutboxAuthState(
 /** Called on AppState `active`: retry immediately (ignoring backoff). */
 export function onOutboxForeground(): void {
   if (!unlocked || !runnerUserId) return;
+  if (outboxStore.getPersistError(runnerUserId)) {
+    void outboxStore.retryPersist(runnerUserId).catch(() => undefined);
+  }
   void runner.kick({ ignoreBackoff: true }).catch(() => undefined);
 }
 
@@ -415,6 +420,8 @@ export interface EnqueueOutboxMessageInput {
   optimisticId?: string;
   /** Existing chat rows for the duplicate-media/content check. */
   messages?: readonly BetaMessage[];
+  /** Chat upload target requires JPEG bytes (Instagram user session). */
+  convertImagesToJpeg?: boolean;
 }
 
 function formatQuotaError(reason: "entries" | "bytes"): OutboxStoreError {
@@ -452,6 +459,13 @@ export async function enqueueOutboxMessage(
       });
     }
   }
+  // Prepare each local asset once before persisting it: JPEG conversion/resize
+  // for JPEG-only targets lands in the persisted outbox copy, so retries never
+  // re-encode or upload raw PNG/HEIC bytes.
+  const preparedMediaInputs = await prepareOutboxMediaInputs(
+    mediaInputs,
+    input.convertImagesToJpeg === true,
+  );
   const clientKey = (input.body.client_id ?? "").trim();
   const result = await outboxStore.enqueueEntry(
     user,
@@ -461,7 +475,7 @@ export async function enqueueOutboxMessage(
       body: restBody,
       ...(input.optimisticId ? { optimistic_id: input.optimisticId } : {}),
     },
-    mediaInputs,
+    preparedMediaInputs,
     { messages: input.messages },
   );
   if (result.reason) {

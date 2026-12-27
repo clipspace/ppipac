@@ -23,6 +23,7 @@ import {
   outboxErrorText,
   outboxSendBody,
   outboxSendErrorMetadata,
+  parseServerSendError,
   pauseOutboxEntries,
   requeueFailedOutboxEntry,
   resumePausedOutboxEntries,
@@ -51,6 +52,8 @@ export type OutboxResultEvent =
       entry: OutboxEntry;
       error: unknown;
       nextAttemptAt: number;
+      /** Server failed row returned by a 201 (e.g. bridge down), reconciled. */
+      serverMessage?: BetaMessage;
     }
   | { kind: "paused"; entry: OutboxEntry; error?: unknown }
   | {
@@ -369,6 +372,54 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
     // Cancelled while the HTTP request was in flight: do not resurrect the
     // row or emit a reconciliation.
     if (!store.getEntry(userId, entryId)) return "continue";
+
+    // The server always answers 201 Created. A 201 row with status "failed"
+    // carries raw_metadata.send_error (e.g. bridge_unavailable/not_connected):
+    // for retryable source failures without a remote id, keep the outbox entry
+    // queued so the next attempt claims/resends the same client_id row.
+    if (saved.status === "failed") {
+      const info = parseServerSendError(saved) ?? {
+        code: "send_failed",
+        message: outboxErrorText(new Error("Send failed")),
+      };
+      const retryError = new Error(info.message) as Error & { code: string };
+      retryError.code = info.code;
+      const remoteId =
+        typeof saved.remote_id === "string" && saved.remote_id.trim().length > 0;
+      if (remoteId) {
+        // The bridge already dispatched it (remote id exists): reconcile the
+        // failed row once instead of resending a possible duplicate.
+        await store.removeEntry(userId, entryId, { deleteMedia: true });
+        emit({ kind: "sent", entry: latest, message: saved });
+        return "continue";
+      }
+      const failureClass = classifyOutboxFailure(retryError);
+      if (failureClass === "paused" || paused || !deps.isUnlocked()) {
+        return failPaused(userId, latest, retryError);
+      }
+      if (failureClass === "retryable") {
+        const stamp = now();
+        await store.mutate(userId, (current) =>
+          markOutboxRetryable(current, entryId, retryError, stamp),
+        );
+        const updated = store.getEntry(userId, entryId);
+        if (updated) {
+          emit({
+            kind: "retrying",
+            entry: updated,
+            error: retryError,
+            nextAttemptAt: updated.next_attempt_at ?? stamp,
+            serverMessage: saved,
+          });
+        }
+        scheduleWake(userId);
+        return "return";
+      }
+      // Permanent source rejection (unsupported format, too large, bad
+      // request, reconnect needed): keep the entry failed and visible.
+      return failPermanent(userId, latest, retryError);
+    }
+
     await store.removeEntry(userId, entryId, { deleteMedia: true });
     emit({ kind: "sent", entry: latest, message: saved });
     return "continue";

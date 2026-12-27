@@ -1811,6 +1811,7 @@ export const cs: Record<TranslationKey, string> = {
   "offline.outboxSendNow": "Odeslat teď",
   "offline.outboxMediaMissing": "Příloha už v tomto zařízení není.",
   "offline.outboxQuota": "Ve frontě čeká příliš mnoho zpráv. Nejdřív nějaké odešlete nebo smažte.",
+  "offline.outboxPersistFailed": "Zprávu se nepodařilo uložit v tomto zařízení. Zkuste to znovu.",
   "schedule.dueToday": "Dnes v {time}",
   "schedule.dueTomorrow": "Zítra v {time}",
   "schedule.dueAt": "{day} v {time}",

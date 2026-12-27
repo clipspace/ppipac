@@ -20,8 +20,12 @@ import {
   outboxCounts,
   outboxErrorCode,
   outboxErrorText,
+  decodeOutboxLocalMediaMarker,
+  encodeOutboxLocalMediaMarker,
+  isOutboxLocalMediaMarker,
   outboxSendBody,
   outboxSendErrorMetadata,
+  parseServerSendError,
   pauseOutboxEntries,
   requeueFailedOutboxEntry,
   resetStaleOutboxEntries,
@@ -62,6 +66,12 @@ describe("failure classification", () => {
       { status: 0, code: "not_connected" },
       { status: 429, code: "rate_limited" },
       { status: 408, code: "timeout" },
+      { code: "unconfirmed" },
+      { code: "http_502" },
+      { code: "http_503" },
+      { code: "http_408" },
+      { code: "bridge_error" },
+      { code: "bridge_timeout" },
     ]) {
       expect(classifyOutboxFailure(error), JSON.stringify(error)).toBe(
         "retryable",
@@ -75,6 +85,7 @@ describe("failure classification", () => {
       { status: 423, code: "locked" },
       { status: 0, code: "locked" },
       { status: 400, code: "unauthorized" },
+      { code: "http_401" },
     ]) {
       expect(classifyOutboxFailure(error), JSON.stringify(error)).toBe(
         "paused",
@@ -453,5 +464,87 @@ describe("quota and counters", () => {
       failed: 1,
       sent: 1,
     });
+  });
+});
+
+describe("local media markers", () => {
+  it("round-trips the local asset metadata for failed-bubble retries", () => {
+    const marker = encodeOutboxLocalMediaMarker({
+      uri: "cache://shot.png",
+      name: "shot.png",
+      mime: "image/png",
+      kind: "image",
+      viewOnce: true,
+      width: 1200,
+      height: 800,
+      size: 321,
+    });
+    expect(isOutboxLocalMediaMarker(marker)).toBe(true);
+    expect(decodeOutboxLocalMediaMarker(marker)).toEqual({
+      uri: "cache://shot.png",
+      name: "shot.png",
+      mime: "image/png",
+      kind: "image",
+      viewOnce: true,
+      width: 1200,
+      height: 800,
+      size: 321,
+    });
+    const voice = encodeOutboxLocalMediaMarker({
+      uri: "cache://voice.m4a",
+      name: "voice.m4a",
+      mime: "audio/mp4",
+      kind: "audio",
+      voiceNote: true,
+      durationMs: 4200,
+    });
+    expect(decodeOutboxLocalMediaMarker(voice)).toMatchObject({
+      kind: "audio",
+      voiceNote: true,
+      durationMs: 4200,
+    });
+  });
+
+  it("decodes the legacy local-media:<uri> marker using the fallback kind", () => {
+    const decoded = decodeOutboxLocalMediaMarker(
+      "local-media:cache:///shot.png",
+      { kind: "video", viewOnce: true },
+    );
+    expect(decoded).toMatchObject({
+      uri: "cache:///shot.png",
+      name: "shot.png",
+      mime: "image/png",
+      kind: "video",
+      viewOnce: true,
+    });
+    expect(isOutboxLocalMediaMarker("outbox:cid-1")).toBe(false);
+    expect(decodeOutboxLocalMediaMarker(null)).toBeNull();
+    expect(decodeOutboxLocalMediaMarker("local-media:{bad json")).toMatchObject({
+      uri: "{bad json",
+    });
+  });
+});
+
+describe("server 201 failed rows", () => {
+  it("parses raw_metadata.send_error into a stable code and message", () => {
+    expect(
+      parseServerSendError({
+        raw_metadata: {
+          send_error: {
+            code: "Bridge_Unavailable",
+            message: "the bridge is down",
+            at: "x",
+          },
+        },
+      } as unknown as BetaMessage),
+    ).toEqual({ code: "bridge_unavailable", message: "the bridge is down" });
+    expect(
+      parseServerSendError({
+        raw_metadata: { send_error: { message: "  " } },
+      } as unknown as BetaMessage),
+    ).toEqual({ code: "send_failed", message: "send_failed" });
+    expect(
+      parseServerSendError({ raw_metadata: null } as unknown as BetaMessage),
+    ).toBeNull();
   });
 });

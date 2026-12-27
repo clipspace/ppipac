@@ -1756,6 +1756,7 @@ export const ko: Record<TranslationKey, string> = {
   "offline.outboxSendNow": "Send now",
   "offline.outboxMediaMissing": "The attachment is no longer on this device.",
   "offline.outboxQuota": "Too many messages are waiting to send. Send or delete some first.",
+  "offline.outboxPersistFailed": "Couldn't save the message on this device. Try again.",
   "schedule.dueToday": "오늘 {time}",
   "schedule.dueTomorrow": "내일 {time}",
   "schedule.dueAt": "{day} {time}",
