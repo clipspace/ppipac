@@ -17,6 +17,7 @@ export type OutboxStatus = "queued" | "sending" | "failed";
 export type OutboxFailureKind =
   | "network"
   | "transient"
+  | "unknown"
   | "auth"
   | "locked"
   | "permanent";
@@ -88,6 +89,8 @@ export interface NewOutboxEntry {
 
 export const OUTBOX_BASE_BACKOFF_MS = 1_000;
 export const OUTBOX_MAX_BACKOFF_MS = 60_000;
+/** Unknown failures retry a few times with backoff, then become permanent. */
+export const OUTBOX_MAX_UNKNOWN_ATTEMPTS = 3;
 
 function iso(ms: number): string {
   return new Date(ms).toISOString();
@@ -308,31 +311,67 @@ export function removeOutboxEntry(
   return entries.filter((entry) => !matches(entry, id));
 }
 
-/** FIFO: the first queued entry whose backoff has elapsed. */
+/**
+ * Strict FIFO per chat: the first non-failed row is the chat's head and no
+ * later row in the same chat may overtake it (including while the head is
+ * paused or backing off). Different chats are independent, so a ready head of
+ * another chat can proceed while one chat waits.
+ */
+function outboxChatHeads(entries: readonly OutboxEntry[]): OutboxEntry[] {
+  const blockedChats = new Set<string>();
+  const heads: OutboxEntry[] = [];
+  for (const entry of entries) {
+    if (entry.status === "failed") continue;
+    if (blockedChats.has(entry.chat_id)) continue;
+    blockedChats.add(entry.chat_id);
+    heads.push(entry);
+  }
+  return heads;
+}
+
+/** FIFO per chat: the first chat head whose backoff has elapsed. */
 export function nextOutboxEntry(
   entries: readonly OutboxEntry[],
   nowMs = Date.now(),
 ): OutboxEntry | null {
-  for (const entry of entries) {
-    if (entry.status !== "queued" || entry.paused) continue;
-    if (entry.next_attempt_at === null) return entry;
-    const at = Date.parse(entry.next_attempt_at);
-    if (!Number.isFinite(at) || at <= nowMs) return entry;
+  for (const head of outboxChatHeads(entries)) {
+    if (head.status !== "queued" || head.paused) continue;
+    if (head.next_attempt_at === null) return head;
+    const at = Date.parse(head.next_attempt_at);
+    if (!Number.isFinite(at) || at <= nowMs) return head;
   }
   return null;
 }
 
 export function nextOutboxRetryAt(entries: readonly OutboxEntry[]): number | null {
   let earliest: number | null = null;
-  for (const entry of entries) {
-    if (entry.status !== "queued" || entry.paused || entry.next_attempt_at === null) {
+  for (const head of outboxChatHeads(entries)) {
+    if (head.status !== "queued" || head.paused || head.next_attempt_at === null) {
       continue;
     }
-    const at = Date.parse(entry.next_attempt_at);
+    const at = Date.parse(head.next_attempt_at);
     if (!Number.isFinite(at)) continue;
     if (earliest === null || at < earliest) earliest = at;
   }
   return earliest;
+}
+
+/** Clear paused markers when the user asks to send now or auth is restored. */
+export function resumePausedOutboxEntries(
+  entries: readonly OutboxEntry[],
+  nowMs = Date.now(),
+): OutboxEntry[] {
+  const timestamp = iso(nowMs);
+  return entries.map((entry) =>
+    entry.status === "queued" && entry.paused
+      ? {
+          ...entry,
+          paused: false,
+          next_attempt_at: null,
+          updated_at: timestamp,
+        }
+      : entry,
+  );
 }
 
 export function outboxBackoffMs(attempts: number): number {
@@ -473,16 +512,23 @@ export function outboxCounts(entries: readonly OutboxEntry[]): {
   queued: number;
   sending: number;
   failed: number;
+  paused: number;
 } {
   let queued = 0;
   let sending = 0;
   let failed = 0;
+  let paused = 0;
   for (const entry of entries) {
-    if (entry.status === "queued") queued += 1;
-    else if (entry.status === "sending") sending += 1;
-    else failed += 1;
+    if (entry.status === "queued") {
+      if (entry.paused) paused += 1;
+      else queued += 1;
+    } else if (entry.status === "sending") {
+      sending += 1;
+    } else {
+      failed += 1;
+    }
   }
-  return { queued, sending, failed };
+  return { queued, sending, failed, paused };
 }
 
 interface ErrorShape {
@@ -578,13 +624,28 @@ export function classifySendFailure(
   if (/(network|failed to fetch|offline|timed? ?out|load failed)/.test(message)) {
     return "network";
   }
-  // Unknown failures are retried with backoff instead of silently losing a
-  // message; permanent server rejections arrive as HTTP 4xx and stop retries.
-  return "network";
+  // Unknown failures are not assumed to be network errors forever: the
+  // outbox retries them with backoff up to OUTBOX_MAX_UNKNOWN_ATTEMPTS.
+  return "unknown";
+}
+
+export type OutboxFailureDisposition = "retry" | "pause" | "fail";
+
+/** Decide what the worker does after an attempt; bounds unknown errors. */
+export function outboxFailureDisposition(
+  kind: OutboxFailureKind,
+  attempts: number,
+): OutboxFailureDisposition {
+  if (kind === "permanent") return "fail";
+  if (kind === "auth" || kind === "locked") return "pause";
+  if (kind === "unknown") {
+    return attempts >= OUTBOX_MAX_UNKNOWN_ATTEMPTS ? "fail" : "retry";
+  }
+  return "retry";
 }
 
 export function isRetryableFailure(kind: OutboxFailureKind): boolean {
-  return kind === "network" || kind === "transient";
+  return kind === "network" || kind === "transient" || kind === "unknown";
 }
 
 export function sendFailureCode(error: unknown): string {
@@ -602,6 +663,7 @@ export function sendFailureCode(error: unknown): string {
 
 export interface OutboxMessageOutboxMetadata {
   queued: boolean;
+  paused: boolean;
   error: string | null;
 }
 
@@ -613,6 +675,7 @@ export function outboxMessageMetadata(
   if (!isRecord(raw)) return null;
   return {
     queued: raw.queued === true,
+    paused: raw.paused === true,
     error: typeof raw.error === "string" ? raw.error : null,
   };
 }
@@ -621,7 +684,15 @@ export function isOutboxQueuedMessage(
   message: Pick<Message, "status" | "raw_metadata">,
 ): boolean {
   if (message.status !== "pending") return false;
-  return outboxMessageMetadata(message.raw_metadata)?.queued === true;
+  const meta = outboxMessageMetadata(message.raw_metadata);
+  return meta?.queued === true && !meta.paused;
+}
+
+export function isOutboxPausedMessage(
+  message: Pick<Message, "status" | "raw_metadata">,
+): boolean {
+  if (message.status !== "pending") return false;
+  return outboxMessageMetadata(message.raw_metadata)?.paused === true;
 }
 
 export function sendErrorMetadata(
@@ -650,6 +721,20 @@ export function queuedMetadata(
   };
 }
 
+export function pausedMetadata(
+  code: string | null,
+  at = new Date().toISOString(),
+): Message["raw_metadata"] {
+  return {
+    outbox: {
+      queued: true,
+      paused: true,
+      error: code,
+      at,
+    },
+  };
+}
+
 export function markOptimisticQueued(
   messages: Message[],
   temporaryId: string,
@@ -657,6 +742,20 @@ export function markOptimisticQueued(
   nowMs = Date.now(),
 ): Message[] {
   const metadata = queuedMetadata(code, iso(nowMs));
+  return messages.map((message) =>
+    message.id === temporaryId
+      ? { ...message, status: "pending", raw_metadata: metadata }
+      : message,
+  );
+}
+
+export function markOptimisticPaused(
+  messages: Message[],
+  temporaryId: string,
+  code: string | null = null,
+  nowMs = Date.now(),
+): Message[] {
+  const metadata = pausedMetadata(code, iso(nowMs));
   return messages.map((message) =>
     message.id === temporaryId
       ? { ...message, status: "pending", raw_metadata: metadata }
@@ -683,7 +782,9 @@ export function optimisticMessageFromEntry(
   const failed = entry.status === "failed";
   const metadata: Message["raw_metadata"] = failed
     ? sendErrorMetadata(entry.last_error ?? "send_failed", entry.updated_at)
-    : queuedMetadata(entry.last_error, entry.updated_at);
+    : entry.paused && entry.status === "queued"
+      ? pausedMetadata(entry.last_error, entry.updated_at)
+      : queuedMetadata(entry.last_error, entry.updated_at);
   const mentions = entry.mentions.length > 0 ? [...entry.mentions] : null;
   return {
     id: entry.temporary_id,

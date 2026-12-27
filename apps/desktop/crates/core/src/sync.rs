@@ -351,6 +351,7 @@ pub fn mark_outbox_queued(cache: &Cache, local_id: &str, code: &str) -> Result<O
             serde_json::json!({
                 "queued": true,
                 "retryable": true,
+                "paused": false,
                 "code": code,
                 "at": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
             }),
@@ -359,6 +360,67 @@ pub fn mark_outbox_queued(cache: &Cache, local_id: &str, code: &str) -> Result<O
     message.raw_metadata = Some(metadata);
     cache.upsert_message(&message)?;
     Ok(Some(message))
+}
+
+/// Pause an outgoing row after an auth/locked failure. It stays visible and
+/// keeps its client id, but the automatic worker ignores it until unlock or
+/// a fresh sign-in clears the paused marker.
+pub fn mark_outbox_paused(cache: &Cache, local_id: &str, code: &str) -> Result<Option<Message>> {
+    let Some(mut message) = cache.get_message(local_id)? else {
+        return Ok(None);
+    };
+    message.status = "pending".to_owned();
+    let mut metadata = message
+        .raw_metadata
+        .clone()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(object) = metadata.as_object_mut() {
+        object.remove("send_error");
+        object.insert(
+            "outbox".to_owned(),
+            serde_json::json!({
+                "queued": true,
+                "retryable": true,
+                "paused": true,
+                "code": code,
+                "at": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            }),
+        );
+    }
+    message.raw_metadata = Some(metadata);
+    cache.upsert_message(&message)?;
+    Ok(Some(message))
+}
+
+/// Clear paused markers after the vault is unlocked or a session is restored,
+/// promoting rows back to the automatic queue. Returns how many rows resumed.
+pub fn resume_outbox_paused(cache: &Cache) -> Result<usize> {
+    let mut resumed = 0;
+    for mut message in cache.load_outgoing_unsettled_messages()? {
+        if !crate::outbox::is_paused(&message) {
+            continue;
+        }
+        let Some(metadata) = message
+            .raw_metadata
+            .as_mut()
+            .and_then(|v| v.as_object_mut())
+        else {
+            continue;
+        };
+        let Some(outbox) = metadata.get_mut("outbox").and_then(|v| v.as_object_mut()) else {
+            continue;
+        };
+        outbox.insert("queued".to_owned(), serde_json::json!(true));
+        outbox.insert("retryable".to_owned(), serde_json::json!(true));
+        outbox.insert("paused".to_owned(), serde_json::json!(false));
+        outbox.insert(
+            "at".to_owned(),
+            serde_json::json!(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
+        );
+        cache.upsert_message(&message)?;
+        resumed += 1;
+    }
+    Ok(resumed)
 }
 
 /// Mark an outgoing row permanently failed with a structured `send_error` so
@@ -854,5 +916,28 @@ mod tests {
             == Some("http_400")));
         let unsettled = cache.load_outgoing_unsettled_messages().expect("list");
         assert_eq!(unsettled.len(), 1);
+    }
+
+    #[test]
+    fn paused_outbox_row_resumes_without_auto_retrying_while_paused() {
+        let cache = Cache::open_in_memory().expect("cache");
+        let mut local = optimistic_message_in("c1", "hi", None, false, "local", None, None);
+        local.client_id = Some("client-1".to_owned());
+        cache.upsert_message(&local).expect("local");
+
+        let paused = mark_outbox_paused(&cache, &local.id, "locked")
+            .expect("pause")
+            .expect("row");
+        assert!(crate::outbox::is_paused(&paused));
+        assert!(!crate::outbox::is_queued(&paused));
+        assert!(!crate::outbox::should_auto_retry(&paused));
+
+        let resumed = resume_outbox_paused(&cache).expect("resume");
+        assert_eq!(resumed, 1);
+        let stored = cache.get_message(&local.id).expect("get").expect("row");
+        assert!(!crate::outbox::is_paused(&stored));
+        assert!(crate::outbox::is_queued(&stored));
+        assert!(crate::outbox::should_auto_retry(&stored));
+        assert_eq!(resume_outbox_paused(&cache).expect("resume again"), 0);
     }
 }

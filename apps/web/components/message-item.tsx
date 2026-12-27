@@ -34,7 +34,7 @@ import { formatFullTimestamp, formatTime, linkify, messageSnippet, splitMentions
 import { useI18n } from "@/lib/i18n";
 import { captionRetryTarget } from "@/lib/media-group";
 import { isOptimisticId } from "@/lib/message-store";
-import { isOutboxQueuedMessage } from "@/lib/outbox";
+import { isOutboxPausedMessage, isOutboxQueuedMessage } from "@/lib/outbox";
 import { isMessagePinnedAt, PIN_DURATIONS } from "@/lib/pinned";
 import { canRetryMessage } from "@/lib/send-resilience";
 import { sendErrorTranslationKey } from "@/lib/send-error";
@@ -161,6 +161,7 @@ export function MessageItem({
   const hidden = message.deleted && !message.text && !message.media;
   const failed = message.status === "failed";
   const queuedOffline = isOutboxQueuedMessage(message);
+  const pausedOutbox = isOutboxPausedMessage(message);
   const caption = captionMessage;
   const captionFailed = caption?.status === "failed";
   const captionPending = caption?.status === "pending";
@@ -474,6 +475,14 @@ export function MessageItem({
             <span className="inline-flex items-center gap-1 text-danger">
               <AlertIcon className="h-3 w-3" />
               {STATUS_COPY.failed}
+            </span>
+          ) : pausedOutbox ? (
+            <span
+              className="inline-flex items-center gap-1 text-moss"
+              title="Unlock the vault or sign in again to send"
+            >
+              <ClockIcon className="h-3 w-3" />
+              Paused · unlock or sign in
             </span>
           ) : queuedOffline ? (
             <span

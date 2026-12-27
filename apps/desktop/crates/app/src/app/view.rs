@@ -1509,7 +1509,7 @@ impl App {
                 .push(space().height(Length::Fixed(4.0)))
                 .push(label(error.clone(), 10, theme::danger_color()));
         }
-        if self.outbox_queued_count > 0 || self.outbox_retrying {
+        if self.outbox_queued_count > 0 || self.outbox_paused_count > 0 || self.outbox_retrying {
             let outbox_text = if self.outbox_retrying {
                 if self.outbox_queued_count > 0 {
                     format!(
@@ -1519,7 +1519,7 @@ impl App {
                 } else {
                     "Retrying queued send…".to_owned()
                 }
-            } else {
+            } else if self.outbox_queued_count > 0 {
                 format!(
                     "{} queued {}. Sends automatically when online.",
                     self.outbox_queued_count,
@@ -1529,10 +1529,31 @@ impl App {
                         "messages"
                     }
                 )
+            } else {
+                String::new()
             };
-            header_column = header_column
-                .push(space().height(Length::Fixed(4.0)))
-                .push(label(outbox_text, 10, theme::moss()));
+            if !outbox_text.is_empty() {
+                header_column = header_column
+                    .push(space().height(Length::Fixed(4.0)))
+                    .push(label(outbox_text, 10, theme::moss()));
+            }
+            if self.outbox_paused_count > 0 {
+                header_column = header_column
+                    .push(space().height(Length::Fixed(4.0)))
+                    .push(label(
+                        format!(
+                            "{} paused {}. Unlock or sign in to send.",
+                            self.outbox_paused_count,
+                            if self.outbox_paused_count == 1 {
+                                "message"
+                            } else {
+                                "messages"
+                            }
+                        ),
+                        10,
+                        theme::moss(),
+                    ));
+            }
         }
 
         let header = container(header_column)
@@ -1848,6 +1869,8 @@ impl App {
                 let failed_caption = caption.is_some_and(|caption| caption.is_failed());
                 if failed_caption && !message.is_failed() {
                     " · caption failed".to_owned()
+                } else if outbox::is_paused(message) {
+                    " · Paused".to_owned()
                 } else if outbox::is_queued(message) {
                     " · Queued".to_owned()
                 } else {
@@ -1939,7 +1962,23 @@ impl App {
         if message.is_failed() {
             failed_rows.push((message, message.safe_send_error_detail()));
         }
-        if outbox::is_queued(message) {
+        if outbox::is_paused(message) {
+            body = body.push(label(
+                "Paused · unlock or sign in to send",
+                11,
+                bubble_muted,
+            ));
+            body = body.push(
+                row![quiet_action(
+                    "Delete",
+                    bubble_muted,
+                    outgoing,
+                    Message::DeleteFailed(message.id.clone()),
+                )]
+                .spacing(2)
+                .align_y(Alignment::Center),
+            );
+        } else if outbox::is_queued(message) {
             body = body.push(label("Queued · sends when online", 11, bubble_muted));
             body = body.push(
                 row![
@@ -2046,6 +2085,7 @@ impl App {
             && caps.edits
             && !message.is_failed()
             && !outbox::is_queued(message)
+            && !outbox::is_paused(message)
         {
             actions = actions.push(quiet_action(
                 "Edit",
@@ -2059,6 +2099,7 @@ impl App {
             && caps.deletes
             && !message.is_failed()
             && !outbox::is_queued(message)
+            && !outbox::is_paused(message)
         {
             actions = actions.push(quiet_action(
                 "Delete",

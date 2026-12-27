@@ -991,6 +991,8 @@ pub struct App {
     pub send_in_flight: bool,
     /// Cached outgoing rows waiting for automatic retry (queued or network failed).
     pub outbox_queued_count: usize,
+    /// Cached outgoing rows paused after auth/locked failures until unlock/sign-in.
+    pub outbox_paused_count: usize,
     /// True while an automatic outbox retry is in flight.
     pub outbox_retrying: bool,
     /// Earliest time the next automatic outbox retry may run (backoff gate).
@@ -1180,6 +1182,7 @@ impl App {
             failed_retry_errors: HashMap::new(),
             send_in_flight: false,
             outbox_queued_count: 0,
+            outbox_paused_count: 0,
             outbox_retrying: false,
             outbox_retry_at: None,
             outbox_attempts: HashMap::new(),
@@ -1764,6 +1767,7 @@ impl App {
                     };
                     let _ = self.store.save(&self.config);
                     self.outbox_retry_at = None;
+                    self.resume_paused_outbox();
                     self.refresh_outbox_status();
                     let retry = self.maybe_auto_retry();
                     Task::batch([select_task, retry])
@@ -1829,6 +1833,7 @@ impl App {
                         Task::none()
                     };
                     self.sync_state = SyncState::Live;
+                    self.resume_paused_outbox();
                     self.refresh_outbox_status();
                     if page.has_more {
                         if let Some(api) = self.api.clone() {
@@ -2121,7 +2126,7 @@ impl App {
                             kind if kind.is_paused() => {
                                 self.outbox_retry_at = None;
                                 let _ =
-                                    sync::mark_outbox_queued(&self.cache, &local_id, &error.code);
+                                    sync::mark_outbox_paused(&self.cache, &local_id, &error.code);
                                 self.reload_selected_messages();
                                 self.reload_chats();
                                 self.report_error(error.message);
@@ -4675,6 +4680,7 @@ impl App {
         self.mute_notice = None;
         self.send_in_flight = false;
         self.outbox_queued_count = 0;
+        self.outbox_paused_count = 0;
         self.outbox_retrying = false;
         self.outbox_retry_at = None;
         self.outbox_attempts.clear();
@@ -4720,6 +4726,7 @@ impl App {
         self.outbox_retrying = false;
         self.outbox_retry_at = None;
         self.outbox_attempts.clear();
+        self.resume_paused_outbox();
         self.refresh_outbox_status();
         self.details_open = false;
         self.drawer = Animation::new(0.0);
@@ -5910,16 +5917,39 @@ impl App {
     }
 
     fn refresh_outbox_status(&mut self) {
-        self.outbox_queued_count = self
-            .cache
-            .load_outgoing_unsettled_messages()
-            .map(|messages| {
-                messages
-                    .iter()
-                    .filter(|message| auto_retry_eligible(message))
-                    .count()
-            })
-            .unwrap_or(0);
+        let mut queued = 0;
+        let mut paused = 0;
+        if let Ok(messages) = self.cache.load_outgoing_unsettled_messages() {
+            for message in &messages {
+                if outbox::is_paused(message) {
+                    paused += 1;
+                } else if auto_retry_eligible(message) {
+                    queued += 1;
+                }
+            }
+        }
+        self.outbox_queued_count = queued;
+        self.outbox_paused_count = paused;
+    }
+
+    /// Promote paused auth/locked rows back to the queue once the vault and
+    /// session are usable again (unlock, sign-in, or a live reconnect).
+    fn resume_paused_outbox(&mut self) {
+        let unlocked = self
+            .user
+            .as_ref()
+            .is_some_and(|user| user.storage_mode == StorageMode::Plain)
+            || self.dek.is_some();
+        if self.screen != Screen::Workspace || self.user.is_none() || !unlocked {
+            return;
+        }
+        if let Ok(resumed) = sync::resume_outbox_paused(&self.cache) {
+            if resumed > 0 {
+                self.outbox_attempts.clear();
+                self.outbox_retry_at = None;
+            }
+        }
+        self.refresh_outbox_status();
     }
 
     fn next_outbox_attempt(&mut self, key: &str) -> u32 {
@@ -6188,10 +6218,10 @@ impl App {
         else {
             return self.retry_error(message_id, "That message is no longer available.");
         };
-        if !(local.is_failed() || outbox::is_queued(&local)) || !local.is_outgoing() {
+        if !retry_allowed(&local, self.send_in_flight) {
             return self.retry_error(
                 message_id,
-                "Only failed or queued outgoing messages can be retried.",
+                "Only failed, queued or interrupted outgoing messages can be retried.",
             );
         }
         let optimistic = sync::is_optimistic(&local);
@@ -6410,7 +6440,9 @@ impl App {
         let Some(local) = self.cache.get_message(message_id).ok().flatten() else {
             return Task::none();
         };
-        if local.direction != "outgoing" || !(local.is_failed() || outbox::is_queued(&local)) {
+        if local.direction != "outgoing"
+            || !(local.is_failed() || outbox::is_queued(&local) || outbox::is_paused(&local))
+        {
             return Task::none();
         }
         self.outbox_attempts.remove(message_id);
@@ -7312,6 +7344,13 @@ fn is_reserved_client_id(client_id: &str) -> bool {
     trimmed.starts_with("ppipac:") || trimmed.starts_with("caption:")
 }
 
+/// The retry handler accepts failed, queued, paused, or interrupted optimistic
+/// pending rows (same eligibility as the auto worker), but never while another
+/// send is actively in flight in this process.
+fn retry_allowed(local: &WireMessage, send_in_flight: bool) -> bool {
+    !send_in_flight && local.direction == "outgoing" && outbox::can_retry(local)
+}
+
 /// Auto-retry only plain text/media rows with a reusable client id. Linked
 /// caption pairs, polls and reserved client ids stay manual-retry only.
 fn auto_retry_eligible(message: &WireMessage) -> bool {
@@ -7858,5 +7897,56 @@ mod tests {
             Some("Snapchat did not accept these cookies.")
         );
         assert!(login.login_url.is_some());
+    }
+
+    #[test]
+    fn retry_allowed_accepts_interrupted_optimistic_but_not_in_flight() {
+        let mut interrupted = saved("local-1");
+        interrupted.direction = "outgoing".to_owned();
+        interrupted.status = "pending".to_owned();
+        interrupted.client_id = Some("client-1".to_owned());
+        interrupted.raw_metadata = Some(serde_json::json!({ "optimistic": true }));
+        assert!(auto_retry_eligible(&interrupted));
+        assert!(retry_allowed(&interrupted, false));
+        // An active send in this process must never be duplicated by the worker.
+        assert!(!retry_allowed(&interrupted, true));
+
+        let mut queued = interrupted.clone();
+        queued.raw_metadata = Some(serde_json::json!({
+            "optimistic": true,
+            "outbox": { "queued": true, "retryable": true, "paused": false }
+        }));
+        assert!(auto_retry_eligible(&queued));
+        assert!(retry_allowed(&queued, false));
+
+        let mut paused = interrupted.clone();
+        paused.raw_metadata = Some(serde_json::json!({
+            "optimistic": true,
+            "outbox": { "queued": true, "retryable": true, "paused": true, "code": "locked" }
+        }));
+        assert!(!auto_retry_eligible(&paused));
+        assert!(retry_allowed(&paused, false));
+    }
+
+    #[test]
+    fn paused_outbox_rows_wait_for_unlock_or_connect() {
+        let mut paused = saved("local-1");
+        paused.direction = "outgoing".to_owned();
+        paused.status = "pending".to_owned();
+        paused.kind = "text".to_owned();
+        paused.text = Some("hello".to_owned());
+        paused.client_id = Some("client-1".to_owned());
+        paused.raw_metadata = Some(serde_json::json!({
+            "optimistic": true,
+            "outbox": { "queued": true, "retryable": true, "paused": true, "code": "unauthorized" }
+        }));
+        assert!(!auto_retry_eligible(&paused));
+
+        let mut resumed = paused.clone();
+        resumed.raw_metadata = Some(serde_json::json!({
+            "optimistic": true,
+            "outbox": { "queued": true, "retryable": true, "paused": false, "code": "unauthorized" }
+        }));
+        assert!(auto_retry_eligible(&resumed));
     }
 }

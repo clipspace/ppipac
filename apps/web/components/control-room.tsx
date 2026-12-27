@@ -12,6 +12,7 @@ import { ApiError, api } from "@/lib/api";
 
 export interface OutboxBannerStatus {
   queued: number;
+  paused: number;
   failed: number;
   retrying: boolean;
 }
@@ -24,6 +25,7 @@ interface ControlRoomValue {
 
 const EMPTY_OUTBOX_STATUS: OutboxBannerStatus = {
   queued: 0,
+  paused: 0,
   failed: 0,
   retrying: false,
 };
@@ -53,6 +55,7 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
   const setOutboxStatus = useCallback((next: OutboxBannerStatus) => {
     setOutboxStatusState((current) =>
       current.queued === next.queued &&
+      current.paused === next.paused &&
       current.failed === next.failed &&
       current.retrying === next.retrying
         ? current
@@ -111,14 +114,22 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
   const showBanner =
     !online ||
     outboxStatus.queued > 0 ||
+    outboxStatus.paused > 0 ||
     outboxStatus.failed > 0 ||
     outboxStatus.retrying;
   const queuedLabel = `${outboxStatus.queued} queued ${
     outboxStatus.queued === 1 ? "message" : "messages"
   }`;
+  const pausedLabel = `${outboxStatus.paused} paused ${
+    outboxStatus.paused === 1 ? "message" : "messages"
+  }`;
   const failedLabel = `${outboxStatus.failed} failed ${
     outboxStatus.failed === 1 ? "message" : "messages"
   }`;
+  const canResume =
+    online &&
+    (outboxStatus.queued > 0 || outboxStatus.paused > 0) &&
+    !outboxStatus.retrying;
 
   return (
     <ControlRoomContext.Provider value={contextValue}>
@@ -147,21 +158,27 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
                     : `${queuedLabel}. ${
                         outboxStatus.queued === 1 ? "It" : "They"
                       } will send automatically.`
+                ) : outboxStatus.paused > 0 ? (
+                  `${pausedLabel}. Unlock or sign in, then try again.`
                 ) : outboxStatus.retrying ? (
                   "Retrying queued sends…"
                 ) : (
                   `${failedLabel}. Retry from the conversation.`
                 )}
               </span>
-              {online &&
-              outboxStatus.queued > 0 &&
-              !outboxStatus.retrying ? (
+              {outboxStatus.paused > 0 &&
+              (outboxStatus.queued > 0 || !online) ? (
+                <span className="text-moss">
+                  · {pausedLabel} (unlock or sign in)
+                </span>
+              ) : null}
+              {canResume ? (
                 <button
                   type="button"
                   onClick={() => outboxFlushRef.current?.()}
                   className="font-medium text-ink underline decoration-edge underline-offset-3 hover:decoration-signal"
                 >
-                  Send now
+                  {outboxStatus.queued > 0 ? "Send now" : "Try again"}
                 </button>
               ) : null}
               {outboxStatus.queued > 0 &&

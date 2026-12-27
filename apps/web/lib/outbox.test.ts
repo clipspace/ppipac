@@ -7,8 +7,10 @@ import {
   confirmedOutboxIds,
   createOutboxEntry,
   findOutboxEntry,
+  isOutboxPausedMessage,
   isOutboxQueuedMessage,
   isRetryableFailure,
+  markOptimisticPaused,
   markOptimisticQueued,
   markOutboxFailed,
   markOutboxPaused,
@@ -20,15 +22,18 @@ import {
   optimisticMessageFromEntry,
   outboxBackoffMs,
   outboxCounts,
+  outboxFailureDisposition,
   parseOutboxEntries,
   recoverOutboxEntries,
   removeOutboxEntry,
+  resumePausedOutboxEntries,
   retryOutboxEntry,
   sendFailureCode,
   serializeOutboxEntries,
   updateOutboxAfterUpload,
   upsertOutboxEntry,
   OUTBOX_MAX_BACKOFF_MS,
+  OUTBOX_MAX_UNKNOWN_ATTEMPTS,
   type NewOutboxEntry,
   type OutboxEntry,
 } from "./outbox";
@@ -150,20 +155,35 @@ describe("outbox persistence parsing", () => {
 });
 
 describe("outbox ordering and backoff", () => {
-  it("keeps FIFO order and skips future, failed, sending and paused rows", () => {
-    const first = entry({ client_id: "c1", temporary_id: "local:1" });
-    const second = entry({ client_id: "c2", temporary_id: "local:2" });
-    const third = entry({ client_id: "c3", temporary_id: "local:3" });
-    let entries = upsertOutboxEntry(upsertOutboxEntry(upsertOutboxEntry([], first), second), third);
-    entries = markOutboxRetry(entries, "c1", "network_error", 10_000);
-    expect(nextOutboxEntry(entries, 10_500)?.client_id).toBe("c2");
-    expect(nextOutboxEntry(entries, 12_000)?.client_id).toBe("c1");
+  it("keeps strict FIFO per chat without overtaking a retrying head", () => {
+    const first = entry({ client_id: "c1", temporary_id: "local:1", chat_id: "chat-1" });
+    const second = entry({ client_id: "c2", temporary_id: "local:2", chat_id: "chat-1" });
+    const parseTime = Date.parse("2026-12-27T10:00:00.000Z");
+    let entries = upsertOutboxEntry(upsertOutboxEntry([], first), second);
+    entries = markOutboxRetry(entries, "c1", "network_error", parseTime);
+    // c2 is ready, but c1 is still the head of chat-1 and backing off.
+    expect(nextOutboxEntry(entries, parseTime + 500)).toBeNull();
+    expect(nextOutboxRetryAt(entries)).toBe(parseTime + 1_000);
+    expect(nextOutboxEntry(entries, parseTime + 1_000)?.client_id).toBe("c1");
 
-    entries = markOutboxRetry(entries, "c2", "network_error", 10_000);
-    entries = markOutboxPaused(entries, "c3", "locked", 10_000);
-    expect(nextOutboxEntry(entries, 10_500)).toBeNull();
-    expect(nextOutboxEntry(entries, 30_000)?.client_id).toBe("c1");
-    expect(nextOutboxRetryAt(entries)).toBe(11_000);
+    // Another chat's ready head may proceed while chat-1 waits.
+    const other = entry({ client_id: "c3", temporary_id: "local:3", chat_id: "chat-2" });
+    const cross = upsertOutboxEntry(entries, other);
+    expect(nextOutboxEntry(cross, parseTime + 500)?.client_id).toBe("c3");
+  });
+
+  it("skips failed rows and paused chat heads block their chat", () => {
+    const failed = entry({ client_id: "c1", temporary_id: "local:1", chat_id: "chat-1" });
+    const next = entry({ client_id: "c2", temporary_id: "local:2", chat_id: "chat-1" });
+    let entries = upsertOutboxEntry(upsertOutboxEntry([], failed), next);
+    entries = markOutboxFailed(entries, "c1", "http_400", 1_000);
+    expect(nextOutboxEntry(entries, 2_000)?.client_id).toBe("c2");
+
+    entries = markOutboxPaused(entries, "c2", "locked", 2_000);
+    const behind = entry({ client_id: "c3", temporary_id: "local:3", chat_id: "chat-1" });
+    const blocked = upsertOutboxEntry(entries, behind);
+    expect(nextOutboxEntry(blocked, 99_000)).toBeNull();
+    expect(nextOutboxRetryAt(blocked)).toBeNull();
   });
 
   it("grows backoff exponentially and caps it", () => {
@@ -198,9 +218,21 @@ describe("failure classification", () => {
     expect(classifySendFailure({ status: 400, code: "bad_request" })).toBe("permanent");
     expect(classifySendFailure({ status: 403, code: "forbidden" })).toBe("permanent");
     expect(classifySendFailure({ status: 413, code: "file_too_large" })).toBe("permanent");
+    expect(classifySendFailure(new Error("totally unexpected"))).toBe("unknown");
     expect(isRetryableFailure("network")).toBe(true);
     expect(isRetryableFailure("transient")).toBe(true);
+    expect(isRetryableFailure("unknown")).toBe(true);
     expect(isRetryableFailure("permanent")).toBe(false);
+  });
+
+  it("bounds unknown failures and pauses auth or locked failures", () => {
+    expect(outboxFailureDisposition("unknown", 1)).toBe("retry");
+    expect(outboxFailureDisposition("unknown", OUTBOX_MAX_UNKNOWN_ATTEMPTS - 1)).toBe("retry");
+    expect(outboxFailureDisposition("unknown", OUTBOX_MAX_UNKNOWN_ATTEMPTS)).toBe("fail");
+    expect(outboxFailureDisposition("network", 99)).toBe("retry");
+    expect(outboxFailureDisposition("permanent", 1)).toBe("fail");
+    expect(outboxFailureDisposition("auth", 1)).toBe("pause");
+    expect(outboxFailureDisposition("locked", 1)).toBe("pause");
   });
 
   it("extracts stable error codes", () => {
@@ -227,10 +259,20 @@ describe("outbox state transitions", () => {
     entries = markOutboxPaused(entries, "client-1", "locked", 2_000);
     expect(entries[0]?.paused).toBe(true);
     expect(nextOutboxEntry(entries, 99_000)).toBeNull();
+    expect(outboxCounts(entries)).toEqual({ queued: 0, sending: 0, failed: 0, paused: 1 });
+    expect(outboxCounts(resumePausedOutboxEntries(entries, 2_500))).toEqual({
+      queued: 1,
+      sending: 0,
+      failed: 0,
+      paused: 0,
+    });
+    expect(nextOutboxEntry(resumePausedOutboxEntries(entries, 2_500), 2_500)?.client_id).toBe(
+      "client-1",
+    );
 
     entries = markOutboxFailed(entries, "client-1", "http_400", 2_000);
     expect(entries[0]?.status).toBe("failed");
-    expect(outboxCounts(entries)).toEqual({ queued: 0, sending: 0, failed: 1 });
+    expect(outboxCounts(entries)).toEqual({ queued: 0, sending: 0, failed: 1, paused: 0 });
 
     entries = retryOutboxEntry(entries, "client-1", 3_000);
     expect(entries[0]?.status).toBe("queued");
@@ -271,6 +313,7 @@ describe("optimistic row reconciliation", () => {
     const queued = optimisticMessageFromEntry(base, "user-1");
     expect(queued.status).toBe("pending");
     expect(isOutboxQueuedMessage(queued)).toBe(true);
+    expect(isOutboxPausedMessage(queued)).toBe(false);
     expect(queued.thread_id).toBe("t-1");
     expect(queued.reply_to).toBe("m-1");
     expect(queued.view_once).toBe(true);
@@ -316,5 +359,13 @@ describe("optimistic row reconciliation", () => {
     const withMedia = attachOptimisticMedia(queued, row.id, media);
     expect(withMedia[0]?.media?.id).toBe("media-1");
     expect(withMedia[0]?.kind).toBe("image");
+
+    const paused = markOptimisticPaused(queued, row.id, "locked", 5_000);
+    expect(isOutboxPausedMessage(paused[0]!)).toBe(true);
+    expect(isOutboxQueuedMessage(paused[0]!)).toBe(false);
+    const pausedEntry = markOutboxPaused([base], "client-1", "locked", 5_000)[0]!;
+    const hydratedPaused = optimisticMessageFromEntry(pausedEntry, "user-1");
+    expect(isOutboxPausedMessage(hydratedPaused)).toBe(true);
+    expect(isOutboxQueuedMessage(hydratedPaused)).toBe(false);
   });
 });

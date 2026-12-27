@@ -49,6 +49,12 @@ describe("send error mapping", () => {
       parseSendError({ send_error: { code: "file_too_large" } })?.detailKey,
     ).toBe("message.sendError.tooLarge");
     expect(
+      parseSendError({ send_error: { code: "media_storage_failed" } })?.detailKey,
+    ).toBe("message.sendError.upload");
+    expect(
+      parseSendError({ send_error: { code: "media_missing" } })?.detailKey,
+    ).toBe("message.sendError.upload");
+    expect(
       parseSendError({ send_error: { code: "weird", message: "photo upload failed" } })
         ?.detailKey,
     ).toBe("message.sendError.format");

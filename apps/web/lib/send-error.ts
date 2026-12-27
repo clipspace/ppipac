@@ -69,6 +69,8 @@ const UPLOAD_CODES = new Set([
   "media_fetch_failed",
   "media_download_failed",
   "download_failed",
+  "media_storage_failed",
+  "media_missing",
 ]);
 
 function classifySendError(

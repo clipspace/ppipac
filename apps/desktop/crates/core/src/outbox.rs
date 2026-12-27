@@ -129,10 +129,24 @@ fn metadata_object(message: &Message) -> Option<&serde_json::Map<String, Value>>
     message.raw_metadata.as_ref().and_then(Value::as_object)
 }
 
+/// True when an outgoing queued row is paused until unlock/sign-in.
+#[must_use]
+pub fn is_paused(message: &Message) -> bool {
+    if message.status != "pending" {
+        return false;
+    }
+    metadata_object(message)
+        .and_then(|metadata| metadata.get("outbox"))
+        .and_then(Value::as_object)
+        .and_then(|outbox| outbox.get("paused"))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
 /// True when the row is an outgoing optimistic message waiting in the outbox.
 #[must_use]
 pub fn is_queued(message: &Message) -> bool {
-    if message.status != "pending" {
+    if message.status != "pending" || is_paused(message) {
         return false;
     }
     metadata_object(message)
@@ -141,6 +155,19 @@ pub fn is_queued(message: &Message) -> bool {
         .and_then(|outbox| outbox.get("queued"))
         .and_then(Value::as_bool)
         == Some(true)
+}
+
+/// Rows the retry handler accepts: failed, queued, paused, or a pending
+/// optimistic row left behind by a crash/interruption.
+#[must_use]
+pub fn can_retry(message: &Message) -> bool {
+    if message.direction != "outgoing" || message.deleted {
+        return false;
+    }
+    message.is_failed()
+        || is_queued(message)
+        || is_paused(message)
+        || (message.status == "pending" && crate::sync::is_optimistic(message))
 }
 
 /// True when a failed outgoing message carries a retryable error code.
@@ -190,12 +217,16 @@ pub fn should_auto_retry(message: &Message) -> bool {
     {
         return false;
     }
+    if is_paused(message) {
+        return false;
+    }
     if is_queued(message) {
         return true;
     }
     if message.status == "pending" {
         // An optimistic pending row with a client_id that survived a restart
-        // or a crash was never settled; resend it idempotently.
+        // or a crash was never settled; resend it idempotently. An active
+        // in-process send is blocked by the app's `send_in_flight` guard.
         return crate::sync::is_optimistic(message);
     }
     message_auto_retryable(message)
@@ -402,5 +433,61 @@ mod tests {
         let mut keyless = message();
         keyless.client_id = None;
         assert!(!should_auto_retry(&keyless));
+    }
+
+    #[test]
+    fn paused_rows_are_not_auto_retried_but_can_be_resumed() {
+        let mut paused = message();
+        paused.raw_metadata = Some(json!({
+            "optimistic": true,
+            "outbox": { "queued": true, "retryable": true, "paused": true, "code": "locked" }
+        }));
+        assert!(is_paused(&paused));
+        assert!(!is_queued(&paused));
+        assert!(can_retry(&paused));
+        assert!(!should_auto_retry(&paused));
+
+        let mut resumed = paused.clone();
+        resumed.raw_metadata = Some(json!({
+            "optimistic": true,
+            "outbox": { "queued": true, "retryable": true, "paused": false, "code": "locked" }
+        }));
+        assert!(!is_paused(&resumed));
+        assert!(is_queued(&resumed));
+        assert!(should_auto_retry(&resumed));
+    }
+
+    #[test]
+    fn retry_handler_accepts_interrupted_optimistic_and_queued_rows() {
+        let mut interrupted = message();
+        interrupted.raw_metadata = Some(json!({ "optimistic": true }));
+        assert!(can_retry(&interrupted));
+        assert!(should_auto_retry(&interrupted));
+
+        let mut queued = message();
+        queued.raw_metadata = Some(json!({
+            "optimistic": true,
+            "outbox": { "queued": true, "retryable": true }
+        }));
+        assert!(can_retry(&queued));
+        assert!(should_auto_retry(&queued));
+
+        let mut failed = message();
+        failed.status = "failed".to_owned();
+        failed.raw_metadata = Some(json!({
+            "send_error": { "code": "timeout", "message": "", "at": "2026-12-27T10:00:00Z" }
+        }));
+        assert!(can_retry(&failed));
+        assert!(should_auto_retry(&failed));
+
+        let mut server_pending = message();
+        server_pending.id = "m1".to_owned();
+        server_pending.raw_metadata = None;
+        assert!(!can_retry(&server_pending));
+        assert!(!should_auto_retry(&server_pending));
+
+        let mut incoming = message();
+        incoming.direction = "incoming".to_owned();
+        assert!(!can_retry(&incoming));
     }
 }
