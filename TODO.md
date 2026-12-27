@@ -1,10 +1,15 @@
 # ppipac project status
 
-Last updated: 2026-12-27 (mobile self-update fallback now ignores transient
-network/DNS errors instead of blocking the app; automatic OTA checks stay
-Wi-Fi/ethernet-only and retry on foreground/network recovery, manual Settings
-checks report offline inline; remaining device validation: airplane-mode/DNS
-failure on a real phone. Branch `beta`)
+Last updated: 2026-12-27 (offline mode "WhatsApp-like queued send" on mobile/
+web/desktop, `client_id` idempotency across bridge-meta/bridge-chat/server,
+WhatsApp/sender avatar prewarm + mobile photo retry, and mobile self-update
+transient network/DNS fallback; all code complete on `beta`, backend deploy +
+mobile OTA 0.9.3 republish + device validation pending. Current test baselines:
+server 693/1 ignored, whatsapp-bridge 332, bridge-meta 291, bridge-chat 214,
+mobile 200 files / 2653 tests, web 32 files / 373 tests, desktop core 143 (+21
+`api_mock`, +6 `update_fixture`) / app 35 / ffi 22. Current OTA runtime still
+0.9.3 `95d7355e-3f04-57bb-a465-6435dc0cdd7c`; `latest.json` 0.9.3 / 63
+unchanged, APK sha `087ff2df…`. Branch `beta`)
 Earlier: 2026-12-26 (after `6fa861b`; WhatsApp "Pin to chat" feature
 deployed live 2026-12-26 22:57 CET and OTA runtime 0.9.3 republished with Pin
 to chat + flat mobile action sheet; final guards mobile `1c61ad4` / desktop
@@ -12,7 +17,7 @@ to chat + flat mobile action sheet; final guards mobile `1c61ad4` / desktop
 per-user lazy DB migration verification, real WhatsApp group pin/unpin live
 test, running-UI 409 pin_limit/403 copy, desktop `pinned_by`/pixel-scroll
 polish, web/desktop English labels, and prior Snapchat/WA re-pair/Drive OAuth/
-Resend/host offline items. Test baselines: server 685/1 ignored,
+Resend/host offline items. Test baselines then: server 685/1 ignored,
 whatsapp-bridge 332, mobile 193 files / 2556 tests, web 30 files / 353 tests,
 desktop core 132 (+21 `api_mock`, +6 `update_fixture`) / app 31 / ffi 22.
 Current OTA runtime 0.9.3 `95d7355e-3f04-57bb-a465-6435dc0cdd7c`; current
@@ -21,7 +26,8 @@ black-preview-on-open fix `e8f224e` + clipped heart/reaction-chip fixes
 `be6d903`; Snapchat live deploy 2026-12-26 ~01:32 CET with all six listeners
 and WA `WA_BROWSER=android`; vault locked pending PIN unlock; Snapchat
 real-account validation + WA re-pair pending)
-Branch: `beta` at `6fa861b` + docs. Shipped batches and test/deploy records
+Branch: `beta` at `7fd7801` + docs (offline/idempotency/avatar/update batch
+code complete; backend deploy and OTA 0.9.3 republish pending). Shipped batches and test/deploy records
 live in [DONE.md](DONE.md); per-client feature parity lives in
 [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 
@@ -405,9 +411,23 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      message-id retry/backfill or `remote_id`/`has_remote_id` exposure.
    - Old duplicate rows with different `remote_id`s are not hidden; historical
      duplicate-media cleanup optional.
-   - Bridge `client_id` dedupe is in-memory only (WhatsApp bridge; Snapchat
-     bridge 10 min TTL / 2000 entries); chat/meta bridges currently ignore
-     `client_id`.
+   - Bridge `client_id` dedupe is in-memory and per bridge process (10 min
+     TTL / 2000 entries): WhatsApp, Snapchat, bridge-meta and bridge-chat now
+     dedupe sends; reactions/votes requests do not yet carry `client_id`
+     (`ReactInput`/`VoteInput`, `ReactRequest`/`VoteRequest`), and scheduled/
+     poll creation pass `client_id: None`. Meta derives a stable IG numeric
+     token from `client_id` (same token across chats if the same `client_id`
+     is reused; server key is unique per chat, live IG dedupe unverified).
+   - Offline outbox limits: mobile has no background/headless task,
+     in-flight cancel may still deliver, cold kill before cache flush may hide
+     the optimistic row; web caption-retry is not queued (direct API, web
+     IndexedDB `media_storage_failed` handling exists); desktop offline
+     attachments are not queued (uploaded `media_ids` retry) and linked-
+     caption/poll rows are manual retry. Flaky tests observed under load:
+     server `rule_forward_caption_failure_is_reported_and_retry_sends_only_caption`,
+     `legacy_whatsapp_group_action_invalidates_and_prewarms_composite`, backup
+     `auto_tick` flake, web `appearance.test.ts` contrast timeout (run with
+     `--testTimeout=0`).
    - Instagram Stories don't call the IG seen API (local seen only).
    - Error row "Sent an attachment" existing won't self-heal.
    - Old Instagram voice-note fallback placeholder rows cannot be backfilled
@@ -559,6 +579,106 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
       syncs, LID/participant key, history pin state); `409 pin_limit`/403 copy
       in the running UI; desktop banner `pinned_by` display name + pixel scroll
       offset polish (documented limitations); web/desktop English labels.
+
+11. **Offline mode, `client_id` idempotency, avatar prewarm and update fallback
+    (code complete 2026-12-27; backend deploy + OTA 0.9.3 republish + device
+    validation pending).**
+    - **Offline mode ("WhatsApp-like queued send").**
+      - Mobile `211b079` + `7fd7801`: persistent per-user outbox kv-store
+        `ppipac.outbox.v1:<userId>` (atomic serialized writes, epochs, orphan
+        GC, cleanup on sent/fail/cancel/delete/logout, quota 200 entries /
+        512 MiB); media copied to `document/outbox/<entryId>/` and prepared via
+        `prepareUploadAsset`/`uploadAsset` persisted (JPEG convert/resize once,
+        `view_once`/voice flags preserved, retries never re-upload); runner
+        single-flight FIFO per chat/global, uploads media once storing
+        `media_id`, same `client_id` on retries; triggers connectivity/
+        `expo-network`/AppState/enqueue/banner/boot-after-hydrate+unlock;
+        backoff 2/5/15/60 s; classification retryable network/timeout/5xx/
+        `bridge_unavailable`/`not_connected` vs paused 401/423 (locked vault
+        pause/resume) vs permanent 4xx/413; `201` with `status:failed` kept
+        queued retryable via `parseServerSendError`/reconciled (no duplicate);
+        failed-with-remote-id reconciled; failed-bubble retry re-enqueues local
+        asset (no `local-media:` media_id); composer waits for durable persist
+        before clearing draft; offline attach/capture/record via local staging;
+        text/photo/video/voice/file/caption/reply/mentions/view-once/thread
+        paths; `OfflineBanner` queued/locked counts + Send now; 7
+        `offline.outbox*` keys × 19 locales; tests **200 files / 2653 tests**.
+        Limits: no background/headless task (foreground/backoff/on-resume
+        only); cancel while HTTP send is in flight can still deliver; cold kill
+        before cache flush may hide optimistic row until send/chat reopen;
+        permanent 4xx bubble after vault-lock cache purge may need refetch.
+      - Web `607d715` + `967507e`: per-user persisted outbox (localStorage
+        entries + IndexedDB blobs for not-yet-uploaded media), strict per-chat
+        FIFO, exponential backoff, classification network/transient/
+        auth-locked (paused shown separately, resumes on unlock/sign-in/
+        online/visibility/reconnect/manual)/unknown (max 3 attempts then
+        failed)/permanent; optimistic queued rows, retry/delete cleanup, banner
+        counts/"Paused · unlock or sign in"/"Send now"; `media_storage_failed`
+        when IndexedDB save fails; caption-retry remains direct immediate API
+        (limitation). Tests **32 files / 373 tests** with `--testTimeout=0`
+        (unrelated `appearance.test.ts` contrast test flaked ~20 s under load
+        with default timeout), Next build pass.
+      - Desktop `170cfd2` + `967507e`: core outbox classification/backoff/
+        candidates; queued metadata persisted in SQLite `raw_metadata` (no
+        schema migration); auto sequential retry of pending/queued/
+        network-failed rows with same `client_id`; `send_in_flight` guard;
+        paused auth/locked rows stored `paused:true` excluded from auto-retry
+        (no 1 s 401 loop), resumed on unlock/sign-in/sync/reconnect; permanent
+        failed manual retry; UI Queued actions Send now/Delete + banner
+        queued/paused counts. Tests core **143** (+21 `api_mock`, +6
+        `update_fixture`) / app **35** / ffi **22**. Limits: attachments upload
+        before compose (offline attach not queued; uploaded `media_ids` retry);
+        linked-caption/poll rows manual retry.
+    - **`client_id` idempotency for safe retries:** bridge-meta `78bac86` +
+      `9b7dd8e` (optional `client_id` ≤200 codepoints, stable IG token
+      `10^15 + (first8BytesBE(sha256(client_id)) & (2^63-1)) mod (2^63-10^15)`
+      for `client_context`/`mutation_token`/`offline_threading_id` across
+      text/reply/first-contact/photo/video/voice/reactions/votes; missing →
+      random numeric token; per-account `SendIdempotency` key
+      `JSON([remote_id, client_id])` TTL 10 min / 2000, in-flight coalesce,
+      rejections not cached; tests **291 / 21 files**); bridge-chat `58ab64d` +
+      `51a53a0` (`client_id` + `SendIdempotency` in `AccountManager.send`;
+      tests **214 / 13 files**); server `f94a720` (serializes `client_id` for
+      API send/forwards/poll/caption split/rule engine/scheduler; payload tests
+      meta+chat + split caption ids; **693 passed / 1 ignored**);
+      `docs/BETA-CONTRACT.md` documents optional `client_id` + idempotency +
+      stable token note. Follow-ups: reactions/votes requests don't carry
+      `client_id` (`ReactInput`/`VoteInput`, `ReactRequest`/`VoteRequest`);
+      scheduled/poll creation use `client_id: None`; same `client_id` across
+      chats shares IG token (server unique per chat; IG behavior untested);
+      provider-side IG stable-token dedupe unverified live; maps per bridge
+      process.
+    - **Avatar fixes (user report WA group initials):** root cause on-demand WA
+      bridge profile-picture lookups ~1 s per sender. Mobile `fb7df57` +
+      `a948fe1` initials placeholder + bounded 3 retries 1 s/3 s backoff with
+      cache-bust `&r=N` preserving `?v=&s=`, module-level `AvatarLoadTracker`
+      across remounts/scroll (no burst restart), `mark()` timestamp refresh,
+      reset on URL change/foreground (`clearAvatarFailures`); avatar tests **29**.
+      Server `f027dfd` + `1c3095e` prewarm on `GET /chats/:id/messages` and
+      `GET /chats/:id` for last 20 distinct incoming senders (bounded 4
+      concurrent per user/source/account, in-flight dedupe, 20 s batch / 8 s
+      per-sender timeout), legacy WA groups (`account_id=None`), fresh 7 d,
+      stale served immediately + background refresh up to 30 d, transient TTL
+      90 s no stale, variants s64/s128/s256, negative markers unchanged;
+      server **693 passed / 1 ignored**.
+    - **Update fallback fix** `dcd1224` + `f715246` (mobile-only JS/OTA; no
+      version bump/OTA/APK): transient classification only on real DNS/
+      offline/timeout/connection causes (not bare `checkForUpdateAsync`/
+      `Failed to download remote update` wrappers; manifest signature/parse/
+      checksum still fatal); transient errors no longer block app (quiet retry
+      on foreground/reconnect/hourly; manual Settings inline dialog); required
+      releases still block via `requiredRef` from `checkForMobileUpdate`/
+      `latest.json`; targeted tests **7 files / 82**.
+    - **Open follow-ups / validation:** deploy backend (server + bridge-meta
+      + bridge-chat) + mobile OTA 0.9.3 republish (APK/latest.json unchanged
+      until then), then device validation: airplane-mode offline sends, app
+      kill mid-queue, background limits, real `expo-network` reconnect, OTA
+      download; optional background task for outbox; reactions/votes +
+      scheduled/poll `client_id` follow-up; web caption retry queue; desktop
+      attachment offline queue; flaky tests to watch: server
+      `rule_forward_caption_failure_is_reported_and_retry_sends_only_caption`,
+      `legacy_whatsapp_group_action_invalidates_and_prewarms_composite`, backup
+      `auto_tick` flake, web `appearance.test.ts` timeout under load.
 
 ### Skipped platforms recorded (same-batch rule)
 

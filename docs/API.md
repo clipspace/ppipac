@@ -57,6 +57,21 @@ bridge protocol (not part of the public API).
 >   `direction:"outgoing"`; unmatched `receipt` events are buffered (120 s /
 >   512 per account). See [Beta multi-source API](#beta-multi-source-api) and
 >   [Internal bridge protocol](#internal-bridge-protocol).
+> - Safe `client_id` send idempotency across bridges (`78bac86`/`9b7dd8e`
+>   bridge-meta, `58ab64d`/`51a53a0` bridge-chat, server `f94a720`): optional
+>   `client_id` (≤200 codepoints) is forwarded through API send/forwards/poll/
+>   caption split/rule engine/scheduler; per-account idempotency maps key
+>   `JSON([remote_id, client_id])` (TTL 10 min / 2000 entries, in-flight
+>   coalesce, rejections not cached); Instagram derives stable numeric
+>   `client_context`/`mutation_token`/`offline_threading_id` tokens from
+>   `client_id`. See [Send a message](#send-a-message) and
+>   [Internal bridge protocol](#internal-bridge-protocol). Client-side offline
+>   outbox is implemented in mobile/web/desktop (code complete; deploy/OTA
+>   pending) with no API shape change.
+> - Avatar prewarm on `GET /api/v1/chats/{id}` and
+>   `GET /api/v1/chats/{id}/messages` (`f027dfd`/`1c3095e`): last 20 distinct
+>   incoming senders warmed with bounded concurrency, stale refresh; see
+>   [Internal bridge protocol](#internal-bridge-protocol).
 >
 > Check the OpenAPI file for exact request/response shapes.
 
@@ -897,7 +912,8 @@ Content-Type: application/json
   "text": "See you at 18:00",
   "media_ids": [],
   "reply_to": null,
-  "view_once": false
+  "view_once": false,
+  "client_id": "local-outbox-entry-123"
 }
 ```
 
@@ -908,6 +924,21 @@ room `media_ids` is accepted (one attachment): the attachment is copied into the
 peer's vault as a fresh media id, and the peer can download it with their own
 token. The local lobby stays text-only. Later delivery updates arrive as
 WebSocket `receipt` / `message.updated` events.
+
+`client_id` is an optional client-generated idempotency key (string, at most
+200 Unicode codepoints). Clients should reuse the same `client_id` when
+retrying a failed/queued send; it is echoed to the bridge so a retry cannot
+double-deliver remotely (server row merge plus in-memory bridge
+`SendIdempotency`, see [Internal bridge protocol](#internal-bridge-protocol)).
+The server serializes `client_id` for API sends, rule forwards, poll sends,
+Instagram caption split rows and scheduled sends. Known gap: scheduled/poll
+creation paths pass `client_id: None` today, and reaction/vote bridge requests
+do not carry it (`ReactRequest`/`VoteRequest`).
+
+Note for offline clients: a `201` response whose stored message has
+`status: "failed"` with a retryable error (for example bridge unavailable) is
+still a stored row and should be reconciled/kept queued rather than inserted
+again; retrying with the same `client_id` is safe.
 
 In a local 1:1 room `POST /api/v1/chats/:id/typing` never calls a bridge: it
 broadcasts the standard `typing` WebSocket event to the peer with the peer's own
@@ -1252,6 +1283,7 @@ and can map failures to structured errors.
   "text": "hello",
   "reply_to_remote_id": null,
   "view_once": false,
+  "client_id": "local-outbox-entry-123",
   "media": {
     "id": "8b2c…",
     "kind": "image",
@@ -1263,7 +1295,26 @@ and can map failures to structured errors.
 
 // SendResult
 { "remote_message_id": "3EB0…", "timestamp": "2026-12-02T18:00:00Z" }
+```
 
+`client_id` is optional (≤200 codepoints). Bridge-meta and bridge-chat keep a
+per-account in-memory `SendIdempotency` map keyed `JSON([remote_id, client_id])`
+(TTL 10 min, max 2000 entries): concurrent duplicates coalesce in flight,
+completed results are replayed for the same key, and rejected sends are not
+cached. Bridge-meta derives a stable numeric token for Instagram
+`client_context`/`mutation_token`/`offline_threading_id` from `client_id`:
+`10^15 + (first8BytesBE(sha256(client_id)) & (2^63-1)) mod (2^63-10^15)`
+(random numeric token when `client_id` is absent), applied across text, reply,
+first-contact, photo, video, voice, reactions and votes; the same `client_id`
+reused across chats therefore shares the same IG token (server idempotency keys
+are unique per chat), and provider-side stable-token dedupe is unverified live.
+Maps live per bridge process and are lost on restart. Known gaps: reaction/vote
+requests do not carry `client_id` (`ReactInput`/`VoteInput`,
+`ReactRequest`/`VoteRequest`), and scheduled/poll creation pass
+`client_id: None`. WhatsApp and Snapchat bridges keep their own in-memory
+`client_id` dedupe (10 min / 2000 entries).
+
+```json
 // EditRequest
 { "remote_id": "…", "message_remote_id": "…", "text": "edited" }
 
@@ -1425,7 +1476,14 @@ WhatsApp bridge bounds the whole lookup at 8 seconds and validates the JID shape
 The server distinguishes stable explicit misses (`NoAvatar`) from transient
 failures (short TTL), so a rate limit or timeout never becomes a permanently
 missing avatar; on ingest it may prewarm a bounded composite group avatar from
-member/recent-sender photos.
+member/recent-sender photos. Since `f027dfd`/`1c3095e` it also prewarms sender
+profile pictures on `GET /chats/:id/messages` and `GET /chats/:id` for the last
+20 distinct incoming senders (including legacy WhatsApp groups with
+`account_id=None`): bounded 4 concurrent lookups per user/source/account,
+in-flight dedupe, 20 s batch / 8 s per-sender timeout; fresh entries keep a 7 d
+TTL, stale entries are served immediately and refreshed in the background up
+to 30 d, transient failures get a 90 s TTL with no stale fallback, variants
+`?s=64|128|256`, negative markers unchanged.
 
 Incoming Instagram voice notes: bridge-meta treats `audio.duration` as
 milliseconds (preferring `duration_ms`, falling back to `duration` numeric or

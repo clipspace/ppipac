@@ -1,15 +1,31 @@
 # Client parity matrix — mobile · web · desktop
 
 Status: refreshed 2026-12-27 on `beta`.
-2026-12-27 mobile-only self-update note: transient DNS/network failures while
-checking/fetching a JavaScript update or `latest.json` no longer trigger the
-blocking "Update interrupted — update fallback" screen; automatic checks stay
-Wi-Fi/ethernet-only (`expo-network`; unknown/cellular blocked) and retry on
-foreground/reconnect/hourly, while Settings manual checks show an inline/dialog
-offline error. Real failures (checksum/apply/installer), required releases and
-the APK download/installer error screen are unchanged. Remaining validation:
-real-device airplane-mode/DNS-failure test; no version bump, OTA or APK was
-published in this batch. Earlier baseline 2026-12-26:
+2026-12-27 offline mode + idempotency + avatar/update batch: offline outbox
+queued send on mobile (`211b079`/`7fd7801`), web (`607d715`/`967507e`) and
+desktop (`170cfd2`/`967507e`); `client_id` send idempotency in bridge-meta
+(`78bac86`/`9b7dd8e`), bridge-chat (`58ab64d`/`51a53a0`) and server
+(`f94a720`); WhatsApp/sender avatar prewarm on server (`f027dfd`/`1c3095e`)
++ mobile initials/photo retry (`fb7df57`/`a948fe1`); mobile-only self-update
+transient-network fallback (`dcd1224`/`f715246`). **Code complete; backend
+deploy, mobile OTA 0.9.3 republish and device validation are pending** (no APK
+or `latest.json` change yet; OTA runtime still 0.9.3
+`95d7355e-3f04-57bb-a465-6435dc0cdd7c`). Test baselines: server **693 passed /
+1 ignored**, whatsapp-bridge **332**, bridge-meta **291 / 21 files**,
+bridge-chat **214 / 13 files**, snapchat-bridge **13 files / 140 tests**,
+mobile **200 files / 2653 tests**, web **32 files / 373 tests** (`--testTimeout=0`;
+unrelated `appearance.test.ts` contrast test flaked ~20 s under load) + Next
+build, desktop core **143** (+21 `api_mock`, +6 `update_fixture`) / app **35** /
+ffi **22**. Earlier 2026-12-27 mobile-only self-update note: transient DNS/
+network failures while checking/fetching a JavaScript update or `latest.json`
+no longer trigger the blocking "Update interrupted — update fallback" screen;
+classification only on real DNS/offline/timeout/connection causes (not bare
+`checkForUpdateAsync`/`Failed to download remote update` wrappers; manifest
+signature/parse/checksum still fatal); automatic checks stay Wi-Fi/ethernet-only
+and retry on foreground/reconnect/hourly, Settings manual checks show an inline/
+dialog offline error; required releases still block via `requiredRef`;
+targeted tests **7 files / 82**. Remaining validation: real-device airplane-
+mode/DNS-failure test. Earlier baseline 2026-12-26:
 2026-12-26 latest batch: WhatsApp "Pin to chat" across contract/server
 (`bc494cd`, `e46d8e5`), WhatsApp bridge (`f17be75`, `f87fa8d`), mobile
 (`d9909e8`) and web+desktop (`78c9b4a`), plus the flat mobile message action
@@ -126,7 +142,8 @@ Legend:
 | Instagram DM polls (read/vote; create unsupported) | **Yes** | **Yes** | **Yes** | Yes | Bridge ingest/vote + numeric expiry `3698be0`, `d80e116`, `6d02941`; mobile capability gating (`8150098`, `3bcf040`). Web poll capability gating + Instagram native voting (`7570c3c`, `c131c43`); desktop poll gating/IG voting (`bf5c65b`, `e802068`). |
 | Custom emoji reaction palette | **Yes** | **Yes** | **Yes** | Yes | Mobile editor/store/apply (`1d0c4f9`, `aebc680`, `4a6f63d`); server pref validate `8ea9f9f`. Web palette + quick emojis + settings editor (`7570c3c`, `fcaf88e`); desktop palette + settings editor + `/react` route fix (`bf5c65b`, `e802068`); preference key registry `0c08a9b`. |
 | WhatsApp LID merge, alias registration and deleted-chat sync hardening | **Server** | **Server** | **Server** | n/a | `5071120`, `0924b50`, `1867481`, `254d3bf`; also WhatsApp bridge no longer treats LID digits as phone numbers. LID-only DM send fallback remains a documented limit. |
-| Send latch, idempotent `client_id`, failed-send retry/delete tombstones | **Yes** | **Yes** | **Yes** | Yes | Server idempotent `client_id` existed; mobile hardened duplicate sends, status/retry, saved-row merges and delete tombstones (`557bf2f`, `0deda98`, `a0e5c88`, `582d88f`), then retry latch, in-place retry, dedupe by `client_id`/`remote_id`/`media_group`, unconfirmed copy and focus-original UX (`1412923`, `7e06388`, `87521f7`). Server/bridge fixes (`4b34026`, `8392c7a`: ACK 120 s, no-remote-id expiry `unconfirmed`, retry refuses `remote_id`, media timeout 60 s, `client_id` echo merge, WA client_id dedupe/echo tagging) are shared. Web `client_id` latch, retry/delete, `send_error`, reconcile, `deleted_chat_ids`/WS (`7570c3c`, `c131c43`); desktop `client_id`/latch/reconcile, Retry/Delete, `send_error`, `deleted_chat_ids`/`chat.deleted` cleanup + canonical follow (`bf5c65b`, `e802068`). Mobile `ce7e15c` maps session-inactive errors to a safe reconnect message. |
+| Send latch, idempotent `client_id`, failed-send retry/delete tombstones | **Yes** | **Yes** | **Yes** | Yes | Server idempotent `client_id` existed; mobile hardened duplicate sends, status/retry, saved-row merges and delete tombstones (`557bf2f`, `0deda98`, `a0e5c88`, `582d88f`), then retry latch, in-place retry, dedupe by `client_id`/`remote_id`/`media_group`, unconfirmed copy and focus-original UX (`1412923`, `7e06388`, `87521f7`). Server/bridge fixes (`4b34026`, `8392c7a`: ACK 120 s, no-remote-id expiry `unconfirmed`, retry refuses `remote_id`, media timeout 60 s, `client_id` echo merge, WA client_id dedupe/echo tagging) are shared. Web `client_id` latch, retry/delete, `send_error`, reconcile, `deleted_chat_ids`/WS (`7570c3c`, `c131c43`); desktop `client_id`/latch/reconcile, Retry/Delete, `send_error`, `deleted_chat_ids`/`chat.deleted` cleanup + canonical follow (`bf5c65b`, `e802068`). Mobile `ce7e15c` maps session-inactive errors to a safe reconnect message. 2026-12-27: optional `client_id` ≤200 codepoints now deduplicated across bridge-meta (`78bac86`/`9b7dd8e`: stable IG token `10^15 + (first8BytesBE(sha256(client_id)) & (2^63-1)) mod (2^63-10^15)` for `client_context`/`mutation_token`/`offline_threading_id`, per-account `SendIdempotency` `JSON([remote_id, client_id])` TTL 10 min / 2000, in-flight coalesce, rejections not cached; tests 291) and bridge-chat (`58ab64d`/`51a53a0`: `client_id` + `SendIdempotency` in `AccountManager.send`; tests 214); server (`f94a720`) serializes `client_id` for API send/forwards/poll/caption split/rule engine/scheduler (server 693/1 ignored). Gaps: reactions/votes requests don't carry `client_id` (`ReactInput`/`VoteInput`, `ReactRequest`/`VoteRequest`), scheduled/poll creation use `client_id: None`, same `client_id` across chats shares IG token, IG provider-side dedupe unverified live, maps per bridge process. |
+| Offline mode (queued send outbox) | **Yes** | **Yes** | **Yes** | Yes | Code complete 2026-12-27; backend deploy + OTA 0.9.3 republish + device validation pending. Mobile `211b079`+`7fd7801`: per-user `ppipac.outbox.v1:<userId>` kv-store (atomic serialized writes, epochs, orphan GC, cleanup on sent/fail/cancel/delete/logout, quota 200 entries/512 MiB); media copied to `document/outbox/<entryId>/` + `prepareUploadAsset`/`uploadAsset` persisted (JPEG convert/resize once, view_once/voice flags preserved, no re-upload on retry); single-flight FIFO per chat/global runner, upload once storing `media_id`, same `client_id` on retries; triggers connectivity/expo-network/AppState/enqueue/banner/boot-after-hydrate+unlock; backoff 2/5/15/60 s; retryable network/timeout/5xx/`bridge_unavailable`/`not_connected` vs paused 401/423 (locked vault pause/resume) vs permanent 4xx/413; `201 status:failed` kept queued via `parseServerSendError`/reconciled, failed-with-remote-id reconciled, failed-bubble retry re-enqueues local asset; composer waits for durable persist; offline attach/capture/record local staging; text/photo/video/voice/file/caption/reply/mentions/view-once/thread; `OfflineBanner` queued/locked counts + Send now; 7 `offline.outbox*` keys × 19 locales; tests 200 files/2653. Limits: no background/headless task, in-flight cancel may still deliver, cold kill before cache flush may hide optimistic row, permanent 4xx bubble after vault-lock cache purge may need refetch. Web `607d715`+`967507e`: per-user localStorage outbox + IndexedDB blobs, strict per-chat FIFO, exponential backoff, network/transient/auth-locked (paused separately, resumes on unlock/sign-in/online/visibility/reconnect/manual)/unknown (max 3 attempts)/permanent classification, optimistic queued rows, retry/delete cleanup, banner counts/"Paused · unlock or sign in"/"Send now", `media_storage_failed`; caption-retry remains direct immediate API (limitation); tests 32 files/373. Desktop `170cfd2`+`967507e`: core classification/backoff/candidates, queued metadata in SQLite `raw_metadata` (no migration), auto sequential retry with same `client_id`, `send_in_flight` guard, paused auth/locked rows `paused:true` excluded from auto-retry (no 1 s 401 loop) resumed on unlock/sign-in/sync/reconnect, permanent manual retry, UI Queued Send now/Delete + banner counts; core 143/app 35/ffi 22; limits: attachments upload before compose (offline attach not queued, uploaded `media_ids` retry), linked-caption/poll rows manual retry. |
 | Slack browser login via WebView session capture | **Yes** | **Mobile-only** | **Mobile-only** | Not now | Workspace → web login, capture `xoxc` + `d` cookie, SSO hosts, manual fallback, 28 keys (`0190fec`, `08d4570`). `a8f287b` adds hideable header/hint notes with floating back/manual-fallback/restore controls, error Notice + Reload, WebView kept mounted, `slack.hideHeader`/`discord.hideHeader` in 19 locales and shared `lib/login-chrome.ts`. Token/cookie live verify pending; web/desktop keep their existing account forms. |
 | Discord browser login via WebView token capture | **Yes** | **Mobile-only** | **Mobile-only** | Not now | `discord.com/login`, hCaptcha hosts, localStorage token capture, manual/captcha/bot fallback, 23 keys (`cc4863e`, `3c63c1f`); bridge diagnostics `185395b`. `a8f287b` adds hideable login chrome like Slack/Instagram (floating controls, Reload, WebView mounted). hCaptcha/token storage live verify pending; web/desktop keep their existing forms. |
 | Instagram Stories tray + viewer | **Yes** (server proxy + mobile UI) | **No** | **No** | Feed is mobile-only | Server proxy `790609d`, bridge-meta `78a4c0e`; mobile tray in Feed header/Reels button, segmented viewer auto-advance/hold/tap/swipe, local seen, SWR cache, 16 keys (`ea586e1`, `4a584bf`); `9d64038` adds profile pictures (https-only avatars) and horizontal swipe (next/previous, vertical reserved for dismiss); `47c3da8`/`d05ac07` restore reduced-motion and interrupted-swipe reset, keep tray visible during refresh and avoid overwriting persisted tray on empty refresh. Does not call IG seen API (local seen only); web/desktop have no Stories surface yet. |
@@ -144,7 +161,7 @@ Legend:
 | Instagram send collapse fix + Meta session reliability/self-heal | **Server** | **Server** | **Server** | n/a | Bridge-meta `d795a42`: numeric 19-digit monotonic `client_context`/`offline_threading_id`/`mutation_token` (replaces UUIDs collapsed to `"0"`/`"4153"`). `4058bd1`: no `connection: disconnected` on graceful shutdown. Server `0fd303b`/`cd79b6e`/`3048b13`: internal `bridge_accounts.user_disconnected` migration, explicit stop/logout lock + marker, Meta auto-resume on unlock unless user-stopped, transient/permanent start classification, single-flight lazy send self-heal + one retry bounded by `SEND_SELF_HEAL_TIMEOUT_MS` (15 s default, 100..19000 ms), never overrides explicit stop, no duplicate row. Bridge-meta `9dbfec2`: `last_error_code` on start failures. Rules-engine forward/caption self-heal follow-up in TODO. |
 | Instagram voice notes (duration + MIME) | **Yes** | **Yes** | **Yes** | Yes | Bridge-meta `0ff6831` + `cde1b28`: incoming `audio.duration` is milliseconds (prefer `duration_ms`, fallback `duration` numeric/string, clamp 1 h), not seconds; container sniffing Ogg/WAV/MP3/MP4/WebM before audio upload because IG CDNs mislabel voice notes; affected live `duration_ms` row repaired. Shared server/bridge behavior; old fallback placeholder rows cannot be backfilled. |
 | Instagram shared post/reel preview + carousel viewer | **Yes** | **Partial** | **Partial** | Yes | Shared post/reel media resolution server/bridge (`3698be0`, `d80e116`); mobile carousel viewer + hardened preview (`c5f258a`, `78a9869`). Web/desktop still lack the inline post carousel viewer (remaining gap). |
-| Profile photos, initials fallback, composite Instagram/WhatsApp group avatars | **Yes** | **Yes** | **No** | Yes | Bridge avatar refresh/composite avatars + honest misses (`3698be0`, `d80e116`, `bbbbfd6`, `1fbcdcb`, `1867481`); server `9cacc95` WhatsApp composite group avatars + transient/no-photo contract; WhatsApp bridge `81b85e7` explicit null vs 429/502; mobile cache-bust/retry (`8150098`, `3bcf040`, `582d88f`) plus search/avatar smoothness: stale-while-refresh New chat, stable keys/memo rows, InitialsAvatar under photo, `?s=` avatar variants, stale label gating, variant failure keys and token-keyed headers (`a313403`, `4c257db`); web profile photos + initials fallback (`b466e07`). Desktop carries `avatar_url` in models but does not render avatars yet (remaining gap). |
+| Profile photos, initials fallback, composite Instagram/WhatsApp group avatars | **Yes** | **Yes** | **No** | Yes | Bridge avatar refresh/composite avatars + honest misses (`3698be0`, `d80e116`, `bbbbfd6`, `1fbcdcb`, `1867481`); server `9cacc95` WhatsApp composite group avatars + transient/no-photo contract; WhatsApp bridge `81b85e7` explicit null vs 429/502; mobile cache-bust/retry (`8150098`, `3bcf040`, `582d88f`) plus search/avatar smoothness: stale-while-refresh New chat, stable keys/memo rows, InitialsAvatar under photo, `?s=` avatar variants, stale label gating, variant failure keys and token-keyed headers (`a313403`, `4c257db`); web profile photos + initials fallback (`b466e07`). 2026-12-27 WA group initials fix: root cause was on-demand WA bridge profile-picture lookups ~1 s per sender; mobile `fb7df57`+`a948fe1` shows initials placeholder + bounded 3 retries 1 s/3 s backoff with cache-bust `&r=N` preserving `?v=&s=`, module-level `AvatarLoadTracker` across remounts/scroll (no burst restart), `mark()` timestamp refresh and reset on URL change/foreground (`clearAvatarFailures`), avatar tests 29; server `f027dfd`+`1c3095e` prewarms avatars on `GET /chats/:id/messages` and `GET /chats/:id` for the last 20 distinct incoming senders (bounded 4 concurrent per user/source/account, in-flight dedupe, 20 s batch/8 s per-sender timeout), including legacy WA groups (`account_id=None`); fresh 7 d, stale served immediately + background refresh up to 30 d, transient TTL 90 s no stale, variants s64/s128/s256, negative markers unchanged; server 693 passed/1 ignored. Desktop carries `avatar_url` in models but does not render avatars yet (remaining gap). |
 | YORD appearance system restored (default look + appearance modes, palettes/custom, wallpaper, avatar shapes, emoji-only, Gen-Z prompt) | **Yes** | **Yes** | **Yes** | Yes | M3 baseline reverted 2026-12-24; `docs/M3-DESIGN.md` is retained only as the M3 spec if M3 is revisited (not current visual system). Mobile `47c3da8` + `d05ac07` (restores YORD appearance/fonts/native splash canvas, keeps Drive/Stories/call/retry fixes); web `8662768` + `3d6dd7b` + `3989963` (YORD restored, Drive UI ported); desktop `3c55924` + `ded8d68` (0.2.1). M3-only visual audit residuals are obsolete; web still lacks browser E2E. |
 | Google Drive encrypted per-user backups (settings UI + OAuth) | **Yes** | **Yes** | **No** (skipped) | Yes | Server `7af7925` (PPIPACBK encrypted archive, OAuth `drive.file`, auto/manual, retention, restore manual in `archive.rs`). Web UI `09c6403` + translations `d928fa6`; mobile UI `55be8cb` + translations `2393920`; copy/privacy/deep-link fixes `3b1309d`, `a37a494`, `fa003a4`, `249789e` (web `invalid_grant` reconnect parity, accurate metadata/plaintext-header privacy copy, mobile locked callback deep link + param clearing). All in 23:23 CET full deploy / mobile 0.9.x; desktop UI skipped in 0.2.0/0.2.1 (server endpoints shared, backlog §3). `BACKUP_TOKEN_KEY` in `deploy/.env`; `GOOGLE_CLIENT_ID/SECRET` missing → `drive_not_configured` (503) until user supplies OAuth client. |
 | Experimental multi-platform feed (Instagram + TikTok) + TikTok chats WebView fallback | **Yes** | **Mobile-only** | **Mobile-only** | Not now | Mobile P1–P5 feed/mix/actions/gestures/cache/save (`c6e3eb2`, `ee582ff`, `e6d5956`, `f0ab7f4`, fixes `b186f7d`, `02e578b`, `b0750db`, `a2a4670`); server Instagram like/save endpoints (`1659020`), TikTok oEmbed (`cfd0d19`). Web/desktop deliberately skipped: gesture-first phone surface; server APIs are reusable later. |
@@ -290,11 +307,26 @@ web+mobile) shipped on the relevant clients. Remaining:
    placeholder cannot be backfilled; `system.auto_lock_minutes=0` disables
    idle auto-lock for that account (manual lock still works); OpenAPI
    thumbnail `w` enum still 128/256/512 while server serves 1280; optional
-   view-once archive setting/UI note. Known limits: saved failed rows without
-   `client_id` not retryable (needs server message-id retry/backfill or
-   `remote_id`/`has_remote_id` exposure); old duplicate rows with different
-   `remote_id`s not hidden; WA/Snapchat bridge `client_id` dedupe in-memory
-   only and chat/meta bridges ignore `client_id`; IG Stories local seen only
+   view-once archive setting/UI note; 2026-12-27 offline/idempotency/avatar/
+   update batch pending backend deploy + OTA 0.9.3 republish + device
+   validation (airplane-mode offline sends, app kill mid-queue, background
+   limits, real expo-network reconnect, OTA download); optional background task
+   for mobile outbox; reactions/votes + scheduled/poll `client_id` follow-up;
+   web caption retry queue; desktop attachment offline queue; watch flaky tests
+   (server `rule_forward_caption_failure_is_reported_and_retry_sends_only_caption`,
+   `legacy_whatsapp_group_action_invalidates_and_prewarms_composite`, backup
+   `auto_tick` flake, web `appearance.test.ts` timeout under load). Known
+   limits: saved failed rows without `client_id` not retryable (needs server
+   message-id retry/backfill or `remote_id`/`has_remote_id` exposure); old
+   duplicate rows with different `remote_id`s not hidden; bridge `client_id`
+   dedupe in-memory/per-process only (WhatsApp, Snapchat, meta, chat bridges;
+   TTL 10 min / 2000; reactions/votes requests don't carry `client_id`,
+   scheduled/poll creation pass `client_id: None`, same `client_id` across chats
+   shares IG token, provider-side IG stable-token dedupe unverified live);
+   offline outbox limits (mobile no background task, in-flight cancel may
+   deliver, cold-kill cache flush caveat, permanent 4xx bubble after vault cache
+   purge; web caption retry not queued; desktop offline attach not queued,
+   linked-caption/poll manual retry); IG Stories local seen only
    (no IG seen API); Snapchat v1 (no stories, reactions/edits/deletes/polls/
    typing/presence, offline catch-up, persisted `client_id` idempotency,
    outgoing media replies only via non-empty caption follow-up, no view-once
@@ -302,6 +334,14 @@ web+mobile) shipped on the relevant clients. Remaining:
 
 ## 4. Verification notes
 
+- 2026-12-27 batch verification (code complete; deploy/OTA pending): server
+  **693 passed / 1 ignored** (avatar prewarm/legacy WA group + `client_id`
+  payload tests), bridge-meta **291 / 21 files**, bridge-chat **214 / 13
+  files**, mobile **200 files / 2653 tests** (offline outbox, avatar retry 29
+  tests, update fallback 7 files/82), web **32 files / 373 tests** with
+  `--testTimeout=0` (unrelated `appearance.test.ts` contrast test flaked ~20 s
+  under load with the default timeout) + Next build pass, desktop core **143**
+  (+21 `api_mock`, +6 `update_fixture`) / app **35** / ffi **22**.
 - Client status was checked against the `beta` tree at `6fa861b` and the
   commits named in the matrix. Tests after the pin batch and guard fixes: server **685 passed /
   1 ignored** (was **674 passed / 1 ignored** after `2ff6614`; was 673 after

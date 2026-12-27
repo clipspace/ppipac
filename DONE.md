@@ -6,21 +6,102 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
-### Mobile self-update ignores transient network/DNS fallback (2026-12-27)
+### Offline mode, client_id idempotency, avatar prewarm and self-update fallback (2026-12-27)
 
-- Mobile-only self-update UX fix (JS-only OTA; no backend/web/desktop change;
-  no version bump/OTA/APK): a transient DNS/offline error from
-  `ExpoUpdates.checkForUpdateAsync`/fetch or `latest.json` no longer opens the
-  blocking "Update interrupted — update fallback" screen. `looksLikeNetworkError`
-  now recognises wrapped ExpoUpdates/fetch/DNS/timeout messages (including
-  nested causes); `lib/ota.ts` returns `offline` for transient check/fetch
-  failures; `lib/update-fallback.ts` gates the blocking fallback (network never
-  blocks, checksum/apply/installer and required releases still surface, manual
-  Settings failures stay inline). Automatic checks remain Wi-Fi/ethernet-only
-  and retry on foreground, reconnect, or hourly poll; Settings manual check
-  shows an offline dialog with OK only instead of "Download & install".
-- Remaining validation: real-device airplane-mode/DNS-failure check (no
-  version bump, OTA or APK published in this batch).
+- **Status:** code complete on `beta`; backend deploy, mobile OTA 0.9.3
+  republish and device validation are still pending (follow-up doc commit will
+  record live state/OTA id). No APK/`latest.json` change.
+- **Mobile offline outbox (`211b079`, `7fd7801`):** persistent per-user outbox
+  in `ppipac.outbox.v1:<userId>` kv-store with atomic serialized writes,
+  epochs, orphan GC, cleanup on sent/fail/cancel/delete/logout, quota 200
+  entries / 512 MiB. Media is copied to `document/outbox/<entryId>/` and
+  prepared via `prepareUploadAsset`/`uploadAsset` then persisted (JPEG
+  convert/resize once; `view_once`/voice flags preserved; retries never
+  re-upload). Runner is single-flight FIFO per chat/global, uploads media once
+  storing `media_id`, retries preserve the same `client_id`; triggers are
+  connectivity/`expo-network`/AppState/enqueue/banner/boot-after-hydrate+unlock;
+  backoff 2/5/15/60 s. Classification: retryable network/timeout/5xx/
+  `bridge_unavailable`/`not_connected`; paused 401/423 (locked vault pause +
+  resume); permanent 4xx/413. `201` with `status:failed` is treated as a
+  retryable kept-queued row via `parseServerSendError`/reconciled (no
+  duplicate); failed-with-remote-id reconciled; failed-bubble retry re-enqueues
+  the local asset (never a `local-media:` media_id); composer waits for durable
+  outbox persist before clearing the draft; offline attach/capture/record work
+  via local staging; text/photo/video/voice/file/caption/reply/mentions/
+  view-once/thread paths covered. `OfflineBanner` shows queued/locked counts +
+  Send now; 7 `offline.outbox*` keys × 19 locales; tests **200 files / 2653
+  tests**. Limits: no background/headless task (foreground/backoff/on-resume
+  only); cancel while an HTTP send is already in flight can still deliver; cold
+  kill before cache flush may hide the optimistic row until send/chat reopen;
+  permanent 4xx bubble after vault-lock cache purge may need refetch.
+- **Web offline outbox (`607d715`, `967507e`):** per-user persisted outbox in
+  localStorage entries + IndexedDB blobs for not-yet-uploaded media; strict
+  per-chat FIFO, exponential backoff; classification network/transient/
+  auth-locked (paused shown separately, resumed on unlock/sign-in/online/
+  visibility/reconnect/manual)/unknown (max 3 attempts then failed)/permanent;
+  optimistic queued rows, retry/delete cleanup, banner counts /
+  "Paused · unlock or sign in" / "Send now"; `media_storage_failed` handling
+  when IndexedDB save fails. Caption-retry remains a direct immediate API call
+  (limitation: not queued offline). Tests **32 files / 373 tests** (run with
+  `--testTimeout=0`; unrelated `appearance.test.ts` contrast test flaked ~20 s
+  under load with the default timeout), Next build pass.
+- **Desktop offline outbox (`170cfd2`, `967507e`):** core outbox
+  classification/backoff/candidates; queued metadata persisted in SQLite
+  `raw_metadata` (no schema migration); auto sequential retry of pending/queued/
+  network-failed rows with the same `client_id`; `send_in_flight` guard; paused
+  auth/locked rows stored `paused:true` and excluded from auto-retry (no 1 s
+  401 loop), resumed on unlock/sign-in/sync/reconnect; permanent failed rows
+  manual retry only; UI Queued actions Send now/Delete + banner queued/paused
+  counts. Tests: core **143** (+21 `api_mock`, +6 `update_fixture`), app **35**,
+  ffi **22**. Limits: attachments upload before compose (offline attach is not
+  queued; uploaded `media_ids` retry), linked-caption/poll rows are manual
+  retry.
+- **`client_id` idempotency for safe retries:**
+  - bridge-meta `78bac86` + `9b7dd8e`: optional `client_id` ≤200 codepoints;
+    stable IG token = `10^15 + (first8BytesBE(sha256(client_id)) & (2^63-1))
+    mod (2^63-10^15)` used for `client_context`/`mutation_token`/
+    `offline_threading_id` across text/reply/first-contact/photo/video/voice/
+    reactions/votes (missing → random numeric token); per-account
+    `SendIdempotency` key `JSON([remote_id, client_id])`, TTL 10 min / 2000
+    entries, in-flight coalesce, rejections not cached. Tests **291 / 21
+    files**.
+  - bridge-chat `58ab64d` + `51a53a0`: `client_id` + `SendIdempotency` in
+    `AccountManager.send`. Tests **214 / 13 files**.
+  - server `f94a720`: `client_id` serialized for API send/forwards/poll/caption
+    split/rule engine/scheduler; payload tests for meta+chat and split caption
+    ids; server tests **693 passed / 1 ignored**. `docs/BETA-CONTRACT.md` now
+    documents optional `client_id`, idempotency semantics and the stable token
+    note.
+  - Known follow-ups/gaps: reactions/votes requests don't carry `client_id` to
+    bridges (`ReactInput`/`VoteInput`, `ReactRequest`/`VoteRequest`);
+    scheduled/poll creation use `client_id: None`; the same `client_id` across
+    chats shares the IG token (server key is unique per chat; IG behavior
+    untested); provider-side IG stable-token dedupe unverified live; idempotency
+    maps are per bridge process.
+- **Avatar fixes (user report: WA group initials):**
+  - Root cause: on-demand WA bridge profile-picture lookups cost ~1 s per
+    sender. Mobile `fb7df57` + `a948fe1`: initials placeholder under photo +
+    bounded 3 retries with 1 s/3 s backoff and cache-bust `&r=N` preserving
+    `?v=&s=`, module-level `AvatarLoadTracker` across remounts/scroll (no burst
+    restart), `mark()` timestamp refresh, reset on URL change/foreground
+    (`clearAvatarFailures`); avatar tests **29**.
+  - Server `f027dfd` + `1c3095e`: prewarm on `GET /chats/:id/messages` and
+    `GET /chats/:id` for the last 20 distinct incoming senders (bounded 4
+    concurrent per user/source/account, in-flight dedupe, 20 s batch / 8 s per
+    sender timeout), including legacy WA groups (`account_id=None`); fresh 7 d,
+    stale served immediately + background refresh up to 30 d, transient TTL
+    90 s with no stale, variants s64/s128/s256, negative markers unchanged;
+    server **693 passed / 1 ignored**.
+- **Self-update fallback fix (`dcd1224`, `f715246`, mobile-only JS/OTA; no
+  backend/web/desktop change, no version bump/OTA/APK):** transient
+  classification only on real DNS/offline/timeout/connection causes (not bare
+  `checkForUpdateAsync`/`Failed to download remote update` wrappers; manifest
+  signature/parse/checksum errors remain fatal); transient errors no longer
+  block the app (quiet retry on foreground/reconnect/hourly; manual Settings
+  check shows an inline/dialog offline error); required releases still block
+  via `requiredRef` from `checkForMobileUpdate`/`latest.json`; targeted tests
+  **7 files / 82 tests**. Remaining validation: real-device airplane-mode/DNS
+  failure.
 
 ### Pin feature live deploy, OTA 0.9.3 republish and desktop 0.2.2 release (`1c61ad4`, `34765b3`, `6fa861b`, 2026-12-26)
 
