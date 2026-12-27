@@ -91,7 +91,16 @@ export class AvatarFailureCache {
 
   /** Remember that `key` just failed, refreshing its place in eviction order. */
   mark(key: string, now: number = Date.now()): void {
-    const failures = (this.entries.get(key)?.failures ?? 0) + 1;
+    const existing = this.entries.get(key);
+    if (existing && now < existing.at + this.ttlFor(existing.failures)) {
+      // Several mounted avatars may share one key (e.g. the same group sender
+      // repeated in a message list) and report the same failure burst. Keep
+      // the existing backoff instead of escalating its TTL per duplicate.
+      this.entries.delete(key);
+      this.entries.set(key, existing);
+      return;
+    }
+    const failures = (existing?.failures ?? 0) + 1;
     this.entries.delete(key);
     this.entries.set(key, { at: now, failures });
     const cap = Math.max(1, Math.floor(this.limit));

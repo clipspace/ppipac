@@ -8,7 +8,6 @@ import { avatarRadius } from "@/lib/appearance-choices";
 import { useAvatarShape } from "@/lib/appearance-extras";
 import {
   avatarFailureRetryAfter,
-  avatarRetryUri,
   canFetchSenderAvatar,
   chatAvatarCacheKey,
   chatAvatarVersion,
@@ -17,6 +16,11 @@ import {
   senderAvatarCacheKey,
   subscribeAvatarFailures,
 } from "@/lib/avatars";
+import {
+  AVATAR_MAX_ATTEMPTS,
+  avatarLoadUri,
+  avatarRetryDelayMs,
+} from "@/lib/avatar-load";
 import { chatAvatarKind } from "@/lib/clip-pal-avatar";
 import { queryKeys, useCachedData } from "@/lib/query";
 import type { BetaChat, ChatRow } from "@/lib/types";
@@ -55,10 +59,15 @@ function Avatar({
   /** Circle / rounded / square, live from Appearance; circle by default. */
   const shape = useAvatarShape();
   const circleRef = useRef<ViewHandle>(null);
-  const [attempt, setAttempt] = useState(0);
-  const [failed, setFailed] = useState(
-    () => !allowed || isAvatarMissing(cacheKey),
+  const initiallyMissing = !allowed || isAvatarMissing(cacheKey);
+  const [attempt, setAttempt] = useState(() =>
+    initiallyMissing ? AVATAR_MAX_ATTEMPTS - 1 : 0,
   );
+  // Monotonic cache-buster for the current identity. It advances on every
+  // retry/foreground invalidation so expo-image gets a URL that cannot be
+  // answered by a native cache entry holding the failure.
+  const [bust, setBust] = useState(0);
+  const [failed, setFailed] = useState(initiallyMissing);
   const failedRef = useRef(failed);
   failedRef.current = failed;
 
@@ -68,24 +77,36 @@ function Avatar({
   // resource, so retry it immediately instead of inheriting the old failure.
   // `allowed` only reflects whether the chat/sender source supports photos
   // (or an explicit caller opt-out), never the media data-saver policy.
-  const avatarIdentity = useRef({ cacheKey, uri });
+  const avatarIdentity = useRef({ cacheKey, uri, allowed });
   useEffect(() => {
     const previous = avatarIdentity.current;
-    avatarIdentity.current = { cacheKey, uri };
-    setAttempt(0);
+    avatarIdentity.current = { cacheKey, uri, allowed };
+    const keyChanged = previous.cacheKey !== cacheKey;
+    const uriChanged = previous.uri !== uri;
+    const allowedChanged = previous.allowed !== allowed;
     if (!allowed) {
+      setAttempt(AVATAR_MAX_ATTEMPTS - 1);
+      setBust(0);
       setFailed(true);
       return;
     }
-    const keyChanged = previous.cacheKey !== cacheKey;
-    const uriChanged = previous.uri !== uri;
-    if (keyChanged || uriChanged) {
-      // Only a changed key without a changed URI consults that key's TTL; a
-      // new versioned URI always tries once right away.
-      setFailed(keyChanged && !uriChanged && isAvatarMissing(cacheKey));
+    if (allowedChanged || keyChanged || uriChanged) {
+      // Only a changed key without a changed URI (and without a freshly
+      // enabled source) consults that key's TTL; a new versioned URI always
+      // tries once right away.
+      const missing =
+        keyChanged &&
+        !uriChanged &&
+        !allowedChanged &&
+        isAvatarMissing(cacheKey);
+      setAttempt(missing ? AVATAR_MAX_ATTEMPTS - 1 : 0);
+      setBust(0);
+      setFailed(missing);
       return;
     }
-    setFailed(isAvatarMissing(cacheKey));
+    const missing = isAvatarMissing(cacheKey);
+    setAttempt((current) => (missing ? AVATAR_MAX_ATTEMPTS - 1 : current));
+    setFailed(missing);
   }, [allowed, cacheKey, uri]);
 
   // Foreground / realtime ready / account updates forget stale failures; only
@@ -95,30 +116,48 @@ function Avatar({
     () =>
       subscribeAvatarFailures(() => {
         if (!failedRef.current) return;
-        setAttempt((value) => value + 1);
+        setAttempt(0);
+        setBust((value) => value + 1);
         setFailed(!allowed || isAvatarMissing(cacheKey));
       }),
     [allowed, cacheKey],
   );
 
-  // Retry once the bounded failure TTL expires. The avatar stays on initials
-  // meanwhile, so a missing photo never loops on `onError`.
+  // Recover transient on-demand failures quickly (1s, then 3s, three attempts
+  // total) before resting on the bounded failure TTL. The avatar keeps showing
+  // initials meanwhile, and every retry uses a cache-busted URL so a native
+  // cached failure does not answer instead. After the quick budget is spent
+  // the failure is remembered and retried only when its TTL expires.
   useEffect(() => {
     if (!failed || !allowed) return;
+    if (attempt < AVATAR_MAX_ATTEMPTS - 1) {
+      const delay = avatarRetryDelayMs(attempt);
+      if (delay === null) return;
+      const timer = setTimeout(() => {
+        setAttempt(attempt + 1);
+        setBust((value) => value + 1);
+        setFailed(false);
+      }, delay);
+      return () => clearTimeout(timer);
+    }
     const remaining = avatarFailureRetryAfter(cacheKey);
     if (remaining <= 0) {
-      setAttempt((value) => value + 1);
+      // The remembered failure was cleared while mounted: retry immediately
+      // with a fresh bounded cycle and a new cache-busting URL.
+      setAttempt(0);
+      setBust((value) => value + 1);
       setFailed(false);
       return;
     }
     const timer = setTimeout(() => {
-      setAttempt((value) => value + 1);
+      setAttempt(0);
+      setBust((value) => value + 1);
       setFailed(false);
     }, remaining);
     return () => clearTimeout(timer);
-  }, [allowed, cacheKey, failed]);
+  }, [allowed, attempt, cacheKey, failed]);
 
-  const sourceUri = avatarRetryUri(uri, attempt);
+  const sourceUri = avatarLoadUri(uri, bust);
   // `mediaHeaders()` reads the module token, so a rotated credential must
   // invalidate the memo even when the avatar URL itself is unchanged.
   const authToken = getApiToken();
@@ -157,10 +196,12 @@ function Avatar({
   }, [shape, size, sourceUri, title, viewer]);
 
   const handleAvatarError = useCallback(() => {
-    markAvatarFailure(cacheKey);
+    if (attempt >= AVATAR_MAX_ATTEMPTS - 1) {
+      markAvatarFailure(cacheKey);
+    }
     failedRef.current = true;
     setFailed(true);
-  }, [cacheKey]);
+  }, [attempt, cacheKey]);
 
   const photo = (
     <InitialsAvatar
