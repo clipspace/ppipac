@@ -59499,18 +59499,17 @@ mod tests {
                 .as_secs()
                 .to_string()
         );
-        let sender_base = paths.sender_avatar_file(sender).expect("sender base");
         std::fs::OpenOptions::new()
             .write(true)
-            .open(&sender_base)
-            .expect("open sender base")
+            .open(&sender_ttl)
+            .expect("open sender ttl")
             .set_modified(
                 std::time::SystemTime::now()
                     - std::time::Duration::from_secs(
                         crate::storage::AVATAR_TRANSIENT_MISS_TTL.as_secs() + 30,
                     ),
             )
-            .expect("backdate sender");
+            .expect("backdate sender ttl");
         assert!(storage.cached_sender_avatar(sender).is_none());
     }
 
@@ -62008,8 +62007,8 @@ mod tests {
         // instead of turning the avatar into a miss.
         std::fs::OpenOptions::new()
             .write(true)
-            .open(&base_path)
-            .expect("open base")
+            .open(&ttl_path)
+            .expect("open sender ttl")
             .set_modified(
                 std::time::SystemTime::now()
                     - Duration::from_secs(crate::storage::AVATAR_TRANSIENT_MISS_TTL.as_secs() + 5),
@@ -62054,8 +62053,8 @@ mod tests {
         // bytes and removes the short-TTL sidecar.
         std::fs::OpenOptions::new()
             .write(true)
-            .open(&base_path)
-            .expect("open base")
+            .open(&ttl_path)
+            .expect("open sender ttl")
             .set_modified(
                 std::time::SystemTime::now()
                     - Duration::from_secs(crate::storage::AVATAR_TRANSIENT_MISS_TTL.as_secs() + 5),
