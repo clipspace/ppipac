@@ -57,7 +57,7 @@ export class SendIdempotency {
     const normalized = normalizeClientId(clientId);
     if (normalized === "") return operation();
     this.sweep();
-    const key = `${chatId}\u0000${normalized}`;
+    const key = JSON.stringify([chatId, normalized]);
     const recent = this.recent.get(key);
     if (recent !== undefined) {
       if (recent.expiresAt > this.now()) return copyResult(recent.result);
@@ -68,7 +68,7 @@ export class SendIdempotency {
 
     const promise = (async () => {
       const result = await operation();
-      this.remember(key, result);
+      this.remember(chatId, normalized, result);
       return result;
     })();
     this.inflight.set(key, promise);
@@ -84,7 +84,8 @@ export class SendIdempotency {
     return this.recent.size;
   }
 
-  private remember(key: string, result: SendResult): void {
+  private remember(chatId: string, clientId: string, result: SendResult): void {
+    const key = JSON.stringify([chatId, clientId]);
     const expiresAt = this.now() + this.ttlMs;
     this.recent.delete(key);
     this.recent.set(key, { result: copyResult(result), expiresAt });

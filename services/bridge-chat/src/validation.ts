@@ -79,6 +79,22 @@ export function optionalString(
   return value.length === 0 ? null : value;
 }
 
+/** Optional client_id bounded to 200 Unicode code points (matching the server). */
+export function optionalClientId(
+  record: Record<string, unknown>,
+): string | null {
+  const value = record["client_id"];
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") {
+    throw new BadRequestError("client_id must be a string or null");
+  }
+  const trimmed = value.trim();
+  if ([...trimmed].length > 200) {
+    throw new BadRequestError("client_id is too long");
+  }
+  return trimmed === "" ? null : trimmed;
+}
+
 export function optionalBoolean(
   record: Record<string, unknown>,
   field: string,
@@ -276,7 +292,7 @@ export function parseSendRequest(body: unknown): SendRequest {
 
   const replyTo = optionalString(record, "reply_to", 512) ??
     optionalString(record, "reply_to_remote_id", 512);
-  const clientId = optionalString(record, "client_id", 200)?.trim() || null;
+  const clientId = optionalClientId(record);
 
   return {
     remote_id: requireString(record, "remote_id", 512),
