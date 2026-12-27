@@ -215,8 +215,10 @@ migrated. New sources always have an account.
   scheduled sends; clients should reuse the same `client_id` when retrying a
   failed/queued send. Stored rows are reconciled by `client_id` and the bridge
   dedupes repeats in-memory (see "Internal bridge protocol"). Known gaps:
-  scheduled/poll creation currently pass `client_id: None`, and
-  reaction/vote requests do not carry `client_id`.
+  scheduled/poll creation currently pass `client_id: None`; bridge-meta's
+  session layer uses the stable token for reactions/votes, but server
+  `ReactInput`/`VoteInput` + `ReactRequest`/`VoteRequest` don't carry
+  `client_id` to the bridge.
 - `GET /api/v1/search` is now index-backed per user and accepts extra filters
   (`chat_id`, `kind`, `has_media`, `starred`, `is_group`, `since`, `until`,
   `offset`). `messages` stays for compatibility; `snippets`, `chats`, `mode`,
@@ -319,11 +321,12 @@ All use the same authenticated protocol (`x-bridge-token`):
   Bridge-meta derives a stable Instagram numeric token for
   `client_context`/`mutation_token`/`offline_threading_id` from `client_id`:
   `10^15 + (first8BytesBE(sha256(client_id)) & (2^63-1)) mod (2^63-10^15)`
-  (random numeric when absent), used for text/reply/first-contact/photo/video/
-  voice/reactions/votes. Same `client_id` across chats shares the IG token
+  (random numeric when absent), applied across text/reply/first-contact/photo/
+  video/voice and reactions/votes at session layer. Same
+  `client_id` across chats shares the IG token
   (server idempotency key is per chat); provider-side IG dedupe is unverified
-  live; maps are per bridge process. Reactions/votes requests don't carry
-  `client_id` (`ReactInput`/`VoteInput`, `ReactRequest`/`VoteRequest`) and
+  live; maps are per bridge process. Server `ReactInput`/`VoteInput` +
+  `ReactRequest`/`VoteRequest` don't carry `client_id` to the bridge and
   scheduled/poll creation use `client_id: None` (follow-ups).
 - `POST /accounts/:accountId/login/start` and
   `POST /accounts/:accountId/login/verify` (interactive login; Snapchat

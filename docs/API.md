@@ -64,14 +64,19 @@ bridge protocol (not part of the public API).
 >   `JSON([remote_id, client_id])` (TTL 10 min / 2000 entries, in-flight
 >   coalesce, rejections not cached); Instagram derives stable numeric
 >   `client_context`/`mutation_token`/`offline_threading_id` tokens from
->   `client_id`. See [Send a message](#send-a-message) and
+>   `client_id`; backend deployed live 2026-12-28 00:01 CET. Known gap:
+>   bridge-meta's session layer uses the stable token for reactions/votes, but
+>   server `ReactInput`/`VoteInput` + `ReactRequest`/`VoteRequest` don't carry
+>   `client_id` to the bridge; scheduled/poll creation use `client_id: None`.
+>   See [Send a message](#send-a-message) and
 >   [Internal bridge protocol](#internal-bridge-protocol). Client-side offline
->   outbox is implemented in mobile/web/desktop (code complete; deploy/OTA
->   pending) with no API shape change.
+>   outbox is implemented in mobile/web/desktop and deployed live 2026-12-28
+>   with no API shape change.
 > - Avatar prewarm on `GET /api/v1/chats/{id}` and
->   `GET /api/v1/chats/{id}/messages` (`f027dfd`/`1c3095e`): last 20 distinct
->   incoming senders warmed with bounded concurrency, stale refresh; see
->   [Internal bridge protocol](#internal-bridge-protocol).
+>   `GET /api/v1/chats/{id}/messages` (`f027dfd`/`1c3095e`, hardened
+>   `3b73043`/`7ef5820`/`7944de0`): last 20 distinct incoming senders warmed
+>   with bounded concurrency, stale refresh survives failed refreshes/backoff;
+>   see [Internal bridge protocol](#internal-bridge-protocol).
 >
 > Check the OpenAPI file for exact request/response shapes.
 
@@ -932,8 +937,10 @@ double-deliver remotely (server row merge plus in-memory bridge
 `SendIdempotency`, see [Internal bridge protocol](#internal-bridge-protocol)).
 The server serializes `client_id` for API sends, rule forwards, poll sends,
 Instagram caption split rows and scheduled sends. Known gap: scheduled/poll
-creation paths pass `client_id: None` today, and reaction/vote bridge requests
-do not carry it (`ReactRequest`/`VoteRequest`).
+creation paths pass `client_id: None` today; bridge-meta's session layer
+supports the stable token for reactions/votes, but server `ReactInput`/
+`VoteInput` + `ReactRequest`/`VoteRequest` don't carry `client_id` to the
+bridge.
 
 Note for offline clients: a `201` response whose stored message has
 `status: "failed"` with a retryable error (for example bridge unavailable) is
@@ -1308,11 +1315,12 @@ cached. Bridge-meta derives a stable numeric token for Instagram
 first-contact, photo, video, voice, reactions and votes; the same `client_id`
 reused across chats therefore shares the same IG token (server idempotency keys
 are unique per chat), and provider-side stable-token dedupe is unverified live.
-Maps live per bridge process and are lost on restart. Known gaps: reaction/vote
-requests do not carry `client_id` (`ReactInput`/`VoteInput`,
-`ReactRequest`/`VoteRequest`), and scheduled/poll creation pass
-`client_id: None`. WhatsApp and Snapchat bridges keep their own in-memory
-`client_id` dedupe (10 min / 2000 entries).
+Maps live per bridge process and are lost on restart. Bridge-meta's session
+layer uses the stable token for reactions/votes; the gap is that server
+`ReactInput`/`VoteInput` + `ReactRequest`/`VoteRequest` don't carry `client_id`
+to the bridge, and scheduled/poll creation pass `client_id: None`. WhatsApp and
+Snapchat bridges keep their own in-memory `client_id` dedupe (10 min / 2000
+entries).
 
 ```json
 // EditRequest
@@ -1482,8 +1490,12 @@ profile pictures on `GET /chats/:id/messages` and `GET /chats/:id` for the last
 `account_id=None`): bounded 4 concurrent lookups per user/source/account,
 in-flight dedupe, 20 s batch / 8 s per-sender timeout; fresh entries keep a 7 d
 TTL, stale entries are served immediately and refreshed in the background up
-to 30 d, transient failures get a 90 s TTL with no stale fallback, variants
-`?s=64|128|256`, negative markers unchanged.
+to 30 d, transient failures get a 90 s TTL with no stale fallback (after
+`3b73043`/`7ef5820` a stale avatar stays servable during the 90 s refresh
+backoff, the sidecar is written before mtime touch, stale bytes are
+recovered/served across failed refresh windows with backoff restarts; `7944de0`
+drives the backoff clock from sidecar mtime and never resurrects/extends a
+>30-day base), variants `?s=64|128|256`, negative markers unchanged.
 
 Incoming Instagram voice notes: bridge-meta treats `audio.duration` as
 milliseconds (preferring `duration_ms`, falling back to `duration` numeric or
