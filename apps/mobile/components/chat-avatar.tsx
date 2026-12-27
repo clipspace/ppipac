@@ -11,15 +11,20 @@ import {
   canFetchSenderAvatar,
   chatAvatarCacheKey,
   chatAvatarVersion,
+  forgetAvatarFailure,
   isAvatarMissing,
   markAvatarFailure,
   senderAvatarCacheKey,
   subscribeAvatarFailures,
 } from "@/lib/avatars";
 import {
-  AVATAR_MAX_ATTEMPTS,
   avatarLoadUri,
-  avatarRetryDelayMs,
+  beginAvatarLoad,
+  peekAvatarLoad,
+  recordAvatarFailure,
+  resetAvatarLoad,
+  resetAvatarLoadCycle,
+  type AvatarLoadPlan,
 } from "@/lib/avatar-load";
 import { chatAvatarKind } from "@/lib/clip-pal-avatar";
 import { queryKeys, useCachedData } from "@/lib/query";
@@ -27,6 +32,39 @@ import type { BetaChat, ChatRow } from "@/lib/types";
 import { useAvatarViewer, type AvatarRect, type ViewHandle } from "./avatar-viewer";
 import { ClipPalAvatar } from "./clip-pal-avatar";
 import { InitialsAvatar } from "./initials-avatar";
+
+type AvatarView = {
+  phase: "load" | "wait" | "exhausted";
+  attempt: number;
+  waitMs: number;
+};
+
+function viewFromResult(cacheKey: string, plan: AvatarLoadPlan): AvatarView {
+  if (plan.action === "wait") {
+    return { phase: "wait", attempt: plan.attempt, waitMs: plan.waitMs };
+  }
+  if (plan.action === "exhausted") {
+    return {
+      phase: "exhausted",
+      attempt: plan.attempt,
+      waitMs: avatarFailureRetryAfter(cacheKey),
+    };
+  }
+  return { phase: "load", attempt: plan.attempt, waitMs: 0 };
+}
+
+function initialAvatarView(cacheKey: string, allowed: boolean): AvatarView {
+  if (!allowed) return { phase: "exhausted", attempt: 0, waitMs: 0 };
+  const plan = peekAvatarLoad(cacheKey);
+  if (isAvatarMissing(cacheKey)) {
+    return {
+      phase: "exhausted",
+      attempt: plan.attempt,
+      waitMs: avatarFailureRetryAfter(cacheKey),
+    };
+  }
+  return viewFromResult(cacheKey, plan);
+}
 
 /**
  * A photo with coloured initials as the fallback. The server fetches the
@@ -59,15 +97,10 @@ function Avatar({
   /** Circle / rounded / square, live from Appearance; circle by default. */
   const shape = useAvatarShape();
   const circleRef = useRef<ViewHandle>(null);
-  const initiallyMissing = !allowed || isAvatarMissing(cacheKey);
-  const [attempt, setAttempt] = useState(() =>
-    initiallyMissing ? AVATAR_MAX_ATTEMPTS - 1 : 0,
+  const [view, setView] = useState<AvatarView>(() =>
+    initialAvatarView(cacheKey, allowed),
   );
-  // Monotonic cache-buster for the current identity. It advances on every
-  // retry/foreground invalidation so expo-image gets a URL that cannot be
-  // answered by a native cache entry holding the failure.
-  const [bust, setBust] = useState(0);
-  const [failed, setFailed] = useState(initiallyMissing);
+  const failed = !allowed || view.phase !== "load";
   const failedRef = useRef(failed);
   failedRef.current = failed;
 
@@ -84,80 +117,107 @@ function Avatar({
     const keyChanged = previous.cacheKey !== cacheKey;
     const uriChanged = previous.uri !== uri;
     const allowedChanged = previous.allowed !== allowed;
+    if (!keyChanged && !uriChanged && !allowedChanged) return;
     if (!allowed) {
-      setAttempt(AVATAR_MAX_ATTEMPTS - 1);
-      setBust(0);
-      setFailed(true);
+      setView({ phase: "exhausted", attempt: 0, waitMs: 0 });
       return;
     }
-    if (allowedChanged || keyChanged || uriChanged) {
-      // Only a changed key without a changed URI (and without a freshly
-      // enabled source) consults that key's TTL; a new versioned URI always
-      // tries once right away.
-      const missing =
-        keyChanged &&
-        !uriChanged &&
-        !allowedChanged &&
-        isAvatarMissing(cacheKey);
-      setAttempt(missing ? AVATAR_MAX_ATTEMPTS - 1 : 0);
-      setBust(0);
-      setFailed(missing);
+    const freshlyEnabled = allowedChanged && !previous.allowed;
+    if ((uriChanged && !keyChanged) || freshlyEnabled) {
+      resetAvatarLoad(cacheKey);
+    }
+    if (freshlyEnabled) {
+      forgetAvatarFailure(cacheKey);
+    }
+    const plan = peekAvatarLoad(cacheKey);
+    const freshResource = uriChanged || freshlyEnabled;
+    if (!freshResource && plan.action === "load" && isAvatarMissing(cacheKey)) {
+      // Known missing key: wait on the durable failure TTL instead of
+      // restarting a quick burst just because the component remounted.
+      setView({
+        phase: "exhausted",
+        attempt: plan.attempt,
+        waitMs: avatarFailureRetryAfter(cacheKey),
+      });
       return;
     }
-    const missing = isAvatarMissing(cacheKey);
-    setAttempt((current) => (missing ? AVATAR_MAX_ATTEMPTS - 1 : current));
-    setFailed(missing);
+    setView(viewFromResult(cacheKey, plan));
   }, [allowed, cacheKey, uri]);
 
   // Foreground / realtime ready / account updates forget stale failures; only
   // avatars that were actually showing initials retry then, so healthy photos
-  // do not all refetch.
+  // do not all refetch. `clearAvatarFailures` already reset waiting module
+  // state, so start the next cache-busted attempt immediately.
   useEffect(
     () =>
       subscribeAvatarFailures(() => {
-        if (!failedRef.current) return;
-        setAttempt(0);
-        setBust((value) => value + 1);
-        setFailed(!allowed || isAvatarMissing(cacheKey));
+        if (!failedRef.current || !allowed) return;
+        failedRef.current = true;
+        const result = beginAvatarLoad(cacheKey, Date.now());
+        setView(viewFromResult(cacheKey, result));
       }),
     [allowed, cacheKey],
   );
 
-  // Recover transient on-demand failures quickly (1s, then 3s, three attempts
-  // total) before resting on the bounded failure TTL. The avatar keeps showing
-  // initials meanwhile, and every retry uses a cache-busted URL so a native
-  // cached failure does not answer instead. After the quick budget is spent
-  // the failure is remembered and retried only when its TTL expires.
+  // Drive the module-level tracker. Attempts and backoff survive remounts and
+  // list scrolls (only one cache-busted URL per attempt, shared across mounted
+  // copies), the avatar keeps showing initials while waiting, and exhausted
+  // quick retries rest on the durable failure TTL before starting a fresh
+  // bounded cycle.
   useEffect(() => {
-    if (!failed || !allowed) return;
-    if (attempt < AVATAR_MAX_ATTEMPTS - 1) {
-      const delay = avatarRetryDelayMs(attempt);
-      if (delay === null) return;
+    if (!allowed) return;
+    const now = Date.now();
+
+    if (view.phase === "load") {
+      // Idempotent once this attempt is in flight; joins a request another
+      // mounted avatar started for the same URL.
+      const result = beginAvatarLoad(cacheKey, now);
+      if (result.action !== "load" || result.attempt !== view.attempt) {
+        setView(viewFromResult(cacheKey, result));
+      }
+      return;
+    }
+
+    if (view.phase === "wait") {
+      if (view.waitMs <= 0) {
+        const result = beginAvatarLoad(cacheKey, now);
+        setView(viewFromResult(cacheKey, result));
+        return;
+      }
       const timer = setTimeout(() => {
-        setAttempt(attempt + 1);
-        setBust((value) => value + 1);
-        setFailed(false);
-      }, delay);
+        const result = beginAvatarLoad(cacheKey, Date.now());
+        setView(viewFromResult(cacheKey, result));
+      }, view.waitMs);
       return () => clearTimeout(timer);
     }
+
     const remaining = avatarFailureRetryAfter(cacheKey);
     if (remaining <= 0) {
-      // The remembered failure was cleared while mounted: retry immediately
-      // with a fresh bounded cycle and a new cache-busting URL.
-      setAttempt(0);
-      setBust((value) => value + 1);
-      setFailed(false);
+      // The remembered failure expired/was cleared: start a fresh bounded
+      // cycle with the next cache-busting attempt counter.
+      resetAvatarLoadCycle(cacheKey);
+      const result = beginAvatarLoad(cacheKey, now);
+      setView(viewFromResult(cacheKey, result));
       return;
     }
     const timer = setTimeout(() => {
-      setAttempt(0);
-      setBust((value) => value + 1);
-      setFailed(false);
+      if (avatarFailureRetryAfter(cacheKey) > 0) {
+        // A duplicate error refreshed the failure window; keep waiting.
+        setView({
+          phase: "exhausted",
+          attempt: peekAvatarLoad(cacheKey).attempt,
+          waitMs: avatarFailureRetryAfter(cacheKey),
+        });
+        return;
+      }
+      resetAvatarLoadCycle(cacheKey);
+      const result = beginAvatarLoad(cacheKey, Date.now());
+      setView(viewFromResult(cacheKey, result));
     }, remaining);
     return () => clearTimeout(timer);
-  }, [allowed, attempt, cacheKey, failed]);
+  }, [allowed, cacheKey, view.phase, view.attempt, view.waitMs]);
 
-  const sourceUri = avatarLoadUri(uri, bust);
+  const sourceUri = avatarLoadUri(uri, view.attempt);
   // `mediaHeaders()` reads the module token, so a rotated credential must
   // invalidate the memo even when the avatar URL itself is unchanged.
   const authToken = getApiToken();
@@ -196,12 +256,15 @@ function Avatar({
   }, [shape, size, sourceUri, title, viewer]);
 
   const handleAvatarError = useCallback(() => {
-    if (attempt >= AVATAR_MAX_ATTEMPTS - 1) {
-      markAvatarFailure(cacheKey);
+    const now = Date.now();
+    const outcome = recordAvatarFailure(cacheKey, view.attempt, now);
+    if (outcome.final && !outcome.ignored) {
+      markAvatarFailure(cacheKey, now);
     }
     failedRef.current = true;
-    setFailed(true);
-  }, [attempt, cacheKey]);
+    const plan = peekAvatarLoad(cacheKey, now);
+    setView(viewFromResult(cacheKey, plan));
+  }, [cacheKey, view.attempt]);
 
   const photo = (
     <InitialsAvatar
@@ -263,9 +326,11 @@ export const ChatAvatar = memo(function ChatAvatar({
   }
 
   const version = chatAvatarVersion(chat, participants);
+  const cacheKey = chatAvatarCacheKey(chatId, version, size);
   return (
     <Avatar
-      cacheKey={chatAvatarCacheKey(chatId, version, size)}
+      key={cacheKey}
+      cacheKey={cacheKey}
       colorKey={chatId}
       uri={api.chatAvatarUri(chatId, version, size)}
       title={title}
@@ -303,9 +368,11 @@ export const SenderAvatar = memo(function SenderAvatar({
   onPress?: () => void;
 }) {
   const { t } = useI18n();
+  const cacheKey = senderAvatarCacheKey(chatId, senderId, size);
   const photo = (
     <Avatar
-      cacheKey={senderAvatarCacheKey(chatId, senderId, size)}
+      key={cacheKey}
+      cacheKey={cacheKey}
       colorKey={senderId || title}
       uri={api.senderAvatarUri(chatId, senderId, size)}
       title={title}

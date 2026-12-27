@@ -1,3 +1,4 @@
+import { invalidateAvatarLoadRetries } from "./avatar-load";
 import type { ChatSource } from "./types";
 
 /**
@@ -95,9 +96,10 @@ export class AvatarFailureCache {
     if (existing && now < existing.at + this.ttlFor(existing.failures)) {
       // Several mounted avatars may share one key (e.g. the same group sender
       // repeated in a message list) and report the same failure burst. Keep
-      // the existing backoff instead of escalating its TTL per duplicate.
+      // the backoff level instead of escalating per duplicate, but refresh the
+      // window to the latest report so the failure TTL never goes stale.
       this.entries.delete(key);
-      this.entries.set(key, existing);
+      this.entries.set(key, { at: now, failures: existing.failures });
       return;
     }
     const failures = (existing?.failures ?? 0) + 1;
@@ -134,6 +136,11 @@ export class AvatarFailureCache {
     return remaining;
   }
 
+  /** A successful load makes the remembered failure obsolete. */
+  forget(key: string): void {
+    this.entries.delete(key);
+  }
+
   clear(): void {
     this.entries.clear();
   }
@@ -165,6 +172,10 @@ export function isAvatarMissing(
   return failures.isMissing(key, now);
 }
 
+export function forgetAvatarFailure(key: string): void {
+  failures.forget(key);
+}
+
 export function avatarFailureEpoch(): number {
   return failureEpoch;
 }
@@ -183,7 +194,9 @@ export function subscribeAvatarFailures(listener: () => void): () => void {
  * so a photo that appeared after a transient 404 loads without a restart.
  */
 export function clearAvatarFailures(): void {
-  if (failures.size === 0) return;
+  const hadFailures = failures.size > 0;
+  const hadRetries = invalidateAvatarLoadRetries() > 0;
+  if (!hadFailures && !hadRetries) return;
   failures.clear();
   failureEpoch += 1;
   for (const listener of [...listeners]) listener();
