@@ -215,6 +215,8 @@ export interface SendRequest {
   view_once?: boolean;
   /** Request disappearing-message presentation where the source supports it. */
   ephemeral?: boolean;
+  /** Client-generated idempotency key for retry-safe outbound sends. */
+  client_id?: string | null;
 }
 
 export interface EditRequest {

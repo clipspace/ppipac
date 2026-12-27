@@ -276,6 +276,7 @@ export function parseSendRequest(body: unknown): SendRequest {
 
   const replyTo = optionalString(record, "reply_to", 512) ??
     optionalString(record, "reply_to_remote_id", 512);
+  const clientId = optionalString(record, "client_id", 200)?.trim() || null;
 
   return {
     remote_id: requireString(record, "remote_id", 512),
@@ -287,6 +288,7 @@ export function parseSendRequest(body: unknown): SendRequest {
     thread_id: optionalString(record, "thread_id", 512),
     view_once: optionalBoolean(record, "view_once", false),
     ephemeral: optionalBoolean(record, "ephemeral", false),
+    ...(clientId === null ? {} : { client_id: clientId }),
   };
 }
 
