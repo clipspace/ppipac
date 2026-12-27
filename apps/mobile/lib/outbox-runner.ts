@@ -1,0 +1,497 @@
+/**
+ * Single-worker outbox runner.
+ *
+ * One entry at a time, globally in creation order and FIFO within each chat:
+ * upload each media file once (storing its server `media_id` before moving
+ * on), then send the message with its stored `client_id`. Network/5xx failures
+ * back off (2 s → 5 s → 15 s → 60 s cap) without losing the entry; permanent
+ * failures mark the bubble failed; auth/vault locks pause the queue until
+ * unlock. All dependencies are injected so every path is testable in Node.
+ */
+
+import type { MediaRef } from "@ppipac/contracts";
+
+import {
+  classifyOutboxFailure,
+  markOutboxFailed,
+  markOutboxPaused,
+  markOutboxRetryable,
+  markOutboxSending,
+  markOutboxUploading,
+  nextOutboxWakeAt,
+  outboxErrorCode,
+  outboxErrorText,
+  outboxSendBody,
+  outboxSendErrorMetadata,
+  pauseOutboxEntries,
+  requeueFailedOutboxEntry,
+  resumePausedOutboxEntries,
+  selectNextOutboxEntry,
+  updateOutboxMedia,
+  findOutboxEntryByClientId,
+  findOutboxEntryById,
+  type OutboxEntry,
+  type OutboxMedia,
+} from "./outbox";
+import type { OutboxStore } from "./outbox-store";
+import type { BetaMessage, BetaMessageCreate } from "./types";
+
+export type OutboxResultEvent =
+  | { kind: "sent"; entry: OutboxEntry; message: BetaMessage }
+  | {
+      kind: "failed";
+      entry: OutboxEntry;
+      error: unknown;
+      code: string;
+      metadata: Record<string, unknown>;
+      message: string;
+    }
+  | {
+      kind: "retrying";
+      entry: OutboxEntry;
+      error: unknown;
+      nextAttemptAt: number;
+    }
+  | { kind: "paused"; entry: OutboxEntry; error?: unknown }
+  | {
+      kind: "media_uploaded";
+      entry: OutboxEntry;
+      mediaIndex: number;
+      media: OutboxMedia;
+    };
+
+export interface OutboxTimerHandle {
+  cancel(): void;
+}
+
+export type OutboxSchedule = (
+  callback: () => void,
+  delayMs: number,
+) => OutboxTimerHandle;
+
+export interface OutboxRunnerDeps {
+  store: OutboxStore;
+  getUser: () => string | null;
+  isUnlocked: () => boolean;
+  uploadMedia?: (
+    media: OutboxMedia,
+    entry: OutboxEntry,
+  ) => Promise<MediaRef>;
+  sendMessage: (
+    chatId: string,
+    body: BetaMessageCreate,
+    entry: OutboxEntry,
+  ) => Promise<BetaMessage>;
+  onResult?: (event: OutboxResultEvent) => void;
+  describeError?: (error: unknown) => string;
+  now?: () => number;
+  schedule?: OutboxSchedule;
+}
+
+function defaultSchedule(callback: () => void, delayMs: number): OutboxTimerHandle {
+  const handle = setTimeout(callback, Math.max(0, delayMs)) as ReturnType<
+    typeof setTimeout
+  > & { unref?: () => void };
+  handle.unref?.();
+  return {
+    cancel() {
+      clearTimeout(handle);
+    },
+  };
+}
+
+type ProcessOutcome = "continue" | "return";
+
+export interface OutboxRunner {
+  /** Bind the active user (boot / unlock). Loads entries and resets stale ones. */
+  start(userId: string): Promise<void>;
+  /** Detach the active user (sign-out). Cancels timers and stops the loop. */
+  stop(): void;
+  /** Pause for vault lock: live entries become `paused_locked`, timer stops. */
+  pause(): Promise<void>;
+  /** Resume after unlock: `paused_locked` becomes queued and sending resumes. */
+  resume(): Promise<void>;
+  /** Wake the worker (enqueue, connectivity returned, foreground, banner tap). */
+  kick(options?: { ignoreBackoff?: boolean }): Promise<void>;
+  flush(options?: { ignoreBackoff?: boolean }): Promise<void>;
+  /** Manual Try again for a failed/paused entry; same client id. */
+  retryEntry(entryIdOrClientId: string): Promise<boolean>;
+  /** Forget the scheduled wake (tests / teardown). */
+  cancelTimer(): void;
+  /** Scheduled wake time (epoch ms), or null when idle. */
+  scheduledAt(): number | null;
+  isPaused(): boolean;
+}
+
+export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
+  const store = deps.store;
+  const now = deps.now ?? (() => Date.now());
+  const schedule = deps.schedule ?? defaultSchedule;
+  const describeError =
+    deps.describeError ?? ((error: unknown) => outboxErrorText(error));
+
+  let activeUser: string | null = null;
+  let paused = false;
+  let generation = 0;
+  let flushing: Promise<void> | null = null;
+  let rerun = false;
+  let ignoreBackoffPending = false;
+  let timer: OutboxTimerHandle | null = null;
+  let timerAt: number | null = null;
+
+  function emit(event: OutboxResultEvent): void {
+    try {
+      deps.onResult?.(event);
+    } catch {
+      // A UI/reconcile listener must never break the queue.
+    }
+  }
+
+  function cancelTimer(): void {
+    if (timer) {
+      try {
+        timer.cancel();
+      } catch {
+        // Ignore timer cancellation failures.
+      }
+    }
+    timer = null;
+    timerAt = null;
+  }
+
+  function scheduleWake(userId: string): void {
+    const entries = store.getEntries(userId);
+    const at = nextOutboxWakeAt(entries, now());
+    if (at === null) {
+      cancelTimer();
+      return;
+    }
+    if (timer && timerAt !== null && timerAt <= at) return;
+    cancelTimer();
+    const delay = Math.max(0, at - now());
+    timerAt = at;
+    const currentGen = generation;
+    timer = schedule(() => {
+      timer = null;
+      timerAt = null;
+      if (currentGen !== generation) return;
+      if (activeUser !== userId) return;
+      void flush().catch(() => undefined);
+    }, delay);
+  }
+
+  async function failPermanent(
+    userId: string,
+    entry: OutboxEntry,
+    error: unknown,
+  ): Promise<ProcessOutcome> {
+    await store.mutate(userId, (current) =>
+      markOutboxFailed(current, entry.id, error),
+    );
+    const failed = store.getEntry(userId, entry.id);
+    // Permanent failures do not keep local copies; retries with already
+    // uploaded media reuse the stored server id.
+    await store.deleteEntryMedia(entry.id);
+    if (failed) {
+      const message = describeError(error);
+      emit({
+        kind: "failed",
+        entry: failed,
+        error,
+        code: outboxErrorCode(error),
+        metadata: outboxSendErrorMetadata(error, now()),
+        message,
+      });
+    }
+    return "continue";
+  }
+
+  async function failRetryable(
+    userId: string,
+    entry: OutboxEntry,
+    error: unknown,
+  ): Promise<ProcessOutcome> {
+    const stamp = now();
+    await store.mutate(userId, (current) =>
+      markOutboxRetryable(current, entry.id, error, stamp),
+    );
+    const updated = store.getEntry(userId, entry.id);
+    if (updated) {
+      emit({
+        kind: "retrying",
+        entry: updated,
+        error,
+        nextAttemptAt: updated.next_attempt_at ?? stamp,
+      });
+    }
+    scheduleWake(userId);
+    return "return";
+  }
+
+  async function failPaused(
+    userId: string,
+    entry: OutboxEntry,
+    error: unknown,
+  ): Promise<ProcessOutcome> {
+    await store.mutate(userId, (current) =>
+      markOutboxPaused(current, entry.id, error),
+    );
+    cancelTimer();
+    const updated = store.getEntry(userId, entry.id);
+    if (updated) emit({ kind: "paused", entry: updated, error });
+    return "return";
+  }
+
+  async function processEntry(
+    userId: string,
+    entryId: string,
+    entryGen: number,
+  ): Promise<ProcessOutcome> {
+    let entry = store.getEntry(userId, entryId);
+    if (!entry) return "continue";
+    const stillActive = () =>
+      entryGen === generation &&
+      activeUser === userId &&
+      !paused &&
+      deps.isUnlocked();
+
+    const pendingMedia = entry.media.some(
+      (media) => !media.uploaded_media_id && !media.media_ref?.id,
+    );
+    await store.mutate(userId, (current) =>
+      pendingMedia
+        ? markOutboxUploading(current, entryId)
+        : markOutboxSending(current, entryId),
+    );
+
+    // (a) Upload each attachment once, persisting the media id immediately.
+    for (let index = 0; index < entry.media.length; index += 1) {
+      const fresh = store.getEntry(userId, entryId);
+      if (!fresh) return "continue";
+      entry = fresh;
+      const media = entry.media[index];
+      if (!media) continue;
+      if (media.uploaded_media_id || media.media_ref?.id) continue;
+      if (!stillActive()) {
+        await store.mutate(userId, (current) =>
+          markOutboxPaused(current, entryId),
+        );
+        const pausedEntry = store.getEntry(userId, entryId);
+        if (pausedEntry) emit({ kind: "paused", entry: pausedEntry });
+        return "return";
+      }
+      const exists = await store
+        .mediaFileExists(media)
+        .catch(() => false);
+      if (!exists) {
+        const missing = new Error(
+          "The attachment is no longer on this device.",
+        );
+        (missing as Error & { code?: string }).code = "outbox_media_missing";
+        return failPermanent(userId, entry, missing);
+      }
+      if (!deps.uploadMedia) {
+        return failPermanent(
+          userId,
+          entry,
+          new Error("Media upload is not configured."),
+        );
+      }
+      let ref: MediaRef;
+      try {
+        ref = await deps.uploadMedia(media, entry);
+      } catch (cause) {
+        if (!store.getEntry(userId, entryId)) return "continue";
+        const failureClass = classifyOutboxFailure(cause);
+        if (failureClass === "paused" || paused || !deps.isUnlocked()) {
+          return failPaused(userId, entry, cause);
+        }
+        if (failureClass === "retryable") {
+          return failRetryable(userId, entry, cause);
+        }
+        return failPermanent(userId, entry, cause);
+      }
+      // Cancelled while the upload was in flight: never send the message.
+      if (!store.getEntry(userId, entryId)) return "continue";
+      const patch: Partial<OutboxMedia> = {
+        uploaded_media_id: ref.id,
+        media_ref: ref,
+        ...(typeof ref.size_bytes === "number" ? { size_bytes: ref.size_bytes } : {}),
+      };
+      await store.mutate(userId, (current) =>
+        updateOutboxMedia(current, entryId, index, patch),
+      );
+      const updated = store.getEntry(userId, entryId);
+      if (!updated) return "continue";
+      entry = updated;
+      const savedMedia = entry.media[index];
+      if (savedMedia) {
+        emit({
+          kind: "media_uploaded",
+          entry,
+          mediaIndex: index,
+          media: savedMedia,
+        });
+      }
+    }
+
+    // (b) Send with the stored client id and the uploaded media ids.
+    entry = store.getEntry(userId, entryId) ?? entry;
+    if (!store.getEntry(userId, entryId)) return "continue";
+    if (!stillActive()) {
+      await store.mutate(userId, (current) =>
+        markOutboxPaused(current, entryId),
+      );
+      const pausedEntry = store.getEntry(userId, entryId);
+      if (pausedEntry) emit({ kind: "paused", entry: pausedEntry });
+      return "return";
+    }
+    await store.mutate(userId, (current) =>
+      markOutboxSending(current, entryId),
+    );
+    const latest = store.getEntry(userId, entryId);
+    if (!latest) return "continue";
+    const body = outboxSendBody(latest);
+    let saved: BetaMessage;
+    try {
+      saved = await deps.sendMessage(latest.chat_id, body, latest);
+    } catch (cause) {
+      if (!store.getEntry(userId, entryId)) return "continue";
+      const failureClass = classifyOutboxFailure(cause);
+      if (failureClass === "paused" || paused || !deps.isUnlocked()) {
+        return failPaused(userId, latest, cause);
+      }
+      if (failureClass === "retryable") {
+        return failRetryable(userId, latest, cause);
+      }
+      return failPermanent(userId, latest, cause);
+    }
+    // Cancelled while the HTTP request was in flight: do not resurrect the
+    // row or emit a reconciliation.
+    if (!store.getEntry(userId, entryId)) return "continue";
+    await store.removeEntry(userId, entryId, { deleteMedia: true });
+    emit({ kind: "sent", entry: latest, message: saved });
+    return "continue";
+  }
+
+  async function runFlush(ignoreBackoff: boolean): Promise<void> {
+    let useIgnoreBackoff = ignoreBackoff;
+    while (true) {
+      const user = activeUser;
+      if (!user || paused || !deps.isUnlocked() || deps.getUser() !== user) {
+        return;
+      }
+      const entryGen = generation;
+      const entries = store.getEntries(user);
+      const entry = selectNextOutboxEntry(entries, now(), {
+        ignoreBackoff: useIgnoreBackoff,
+      });
+      if (!entry) {
+        scheduleWake(user);
+        return;
+      }
+      if (useIgnoreBackoff) cancelTimer();
+      const outcome = await processEntry(user, entry.id, entryGen);
+      if (entryGen !== generation) return;
+      if (outcome === "return") return;
+      // A successful/locally-failed entry consumed ignoreBackoff only for its
+      // own backoff; following entries may still use the same trigger.
+    }
+  }
+
+  function flush(options: { ignoreBackoff?: boolean } = {}): Promise<void> {
+    if (options.ignoreBackoff) ignoreBackoffPending = true;
+    if (flushing) {
+      rerun = true;
+      return flushing;
+    }
+    const ignore = ignoreBackoffPending;
+    ignoreBackoffPending = false;
+    const run = runFlush(ignore).finally(() => {
+      flushing = null;
+      if (rerun) {
+        rerun = false;
+        const nextIgnore = ignoreBackoffPending;
+        ignoreBackoffPending = false;
+        void flush({ ignoreBackoff: nextIgnore }).catch(() => undefined);
+      }
+    });
+    flushing = run;
+    return run;
+  }
+
+  async function start(userId: string): Promise<void> {
+    activeUser = userId;
+    paused = false;
+    generation += 1;
+    cancelTimer();
+    await store.loadUser(userId);
+  }
+
+  function stop(): void {
+    activeUser = null;
+    paused = false;
+    generation += 1;
+    cancelTimer();
+  }
+
+  async function pause(): Promise<void> {
+    paused = true;
+    cancelTimer();
+    const user = activeUser;
+    if (!user) return;
+    await store.mutate(user, (current) => pauseOutboxEntries(current));
+  }
+
+  async function resume(): Promise<void> {
+    paused = false;
+    const user = activeUser;
+    if (!user) return;
+    await store.mutate(user, (current) => resumePausedOutboxEntries(current));
+    await flush({ ignoreBackoff: true });
+  }
+
+  async function retryEntry(entryIdOrClientId: string): Promise<boolean> {
+    const user = activeUser ?? deps.getUser();
+    if (!user) return false;
+    if (!store.isLoaded(user)) await store.loadUser(user);
+    const entries = store.getEntries(user);
+    const entry =
+      findOutboxEntryById(entries, entryIdOrClientId) ??
+      findOutboxEntryByClientId(entries, entryIdOrClientId);
+    if (!entry) return false;
+    if (entry.status !== "failed" && entry.status !== "paused_locked") {
+      // Already queued/sending: just wake the worker.
+      if (!paused && deps.isUnlocked()) {
+        await flush({ ignoreBackoff: true });
+      }
+      return true;
+    }
+    await store.mutate(user, (current) =>
+      requeueFailedOutboxEntry(current, entry.id),
+    );
+    if (!paused && deps.isUnlocked()) {
+      await flush({ ignoreBackoff: true });
+    }
+    return true;
+  }
+
+  return {
+    start,
+    stop,
+    pause,
+    resume,
+    kick(options) {
+      return flush(options);
+    },
+    flush,
+    retryEntry,
+    cancelTimer,
+    scheduledAt(): number | null {
+      return timerAt;
+    },
+    isPaused(): boolean {
+      return paused;
+    },
+  };
+}

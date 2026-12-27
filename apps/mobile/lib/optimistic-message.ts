@@ -23,7 +23,7 @@ export function optimisticMessageKind(
   body: Pick<BetaMessageCreate, "media_ids">,
   media?: OptimisticMediaHint | null,
 ): BetaMessage["kind"] {
-  if (!body.media_ids || body.media_ids.length === 0) return "text";
+  if ((!body.media_ids || body.media_ids.length === 0) && !media) return "text";
   if (!media) return "image";
   if (media.kind === "voice") return "voice";
   if (media.kind === "audio" && media.voiceNote) return "voice";

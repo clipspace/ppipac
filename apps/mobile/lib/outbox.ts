@@ -1,0 +1,742 @@
+/**
+ * WhatsApp-like offline outbox: pure state machine.
+ *
+ * Every outgoing message that cannot leave the phone right now is persisted as
+ * one outbox entry with its own idempotency key (`client_id`) and, for media,
+ * a local copy in the document directory. The runner uploads each attachment
+ * once (recording the server `media_id` before the send), then posts the
+ * message with the same `client_id` on every retry, so a timeout after the
+ * server accepted the request reconciles instead of duplicating.
+ *
+ * Deliberately free of React Native / Expo imports so every rule below is
+ * testable in Node.
+ */
+
+import type { MediaKind, MediaRef } from "@ppipac/contracts";
+
+import { findDuplicateOutgoingSend } from "./send-dedupe";
+import { createClientId } from "./message-cache";
+import type {
+  BetaMessage,
+  BetaMessageCreate,
+  UploadAsset,
+} from "./types";
+
+export type OutboxStatus =
+  | "queued"
+  | "uploading"
+  | "sending"
+  | "sent"
+  | "failed"
+  | "paused_locked";
+
+/**
+ * The message body stored on an outbox entry. Media is not named here: it
+ * lives in `entry.media` so each file can be persisted, uploaded and retried
+ * independently. Once media is uploaded the send builds `media_ids` from the
+ * stored server media ids.
+ */
+export type OutboxMessageBody = Omit<BetaMessageCreate, "text" | "media_ids"> & {
+  text?: string;
+  media_ids?: string[];
+};
+
+export interface OutboxMedia {
+  file_name: string;
+  mime: string;
+  /** Persisted copy in the document directory (`outbox/<entryId>/<file>`). */
+  local_uri: string;
+  kind: MediaKind | "voice";
+  view_once?: boolean;
+  voice_note?: boolean;
+  width?: number;
+  height?: number;
+  duration_ms?: number;
+  /** Server media id once uploaded; retries never upload the same file twice. */
+  uploaded_media_id?: string;
+  /** Full server MediaRef once uploaded (fills the optimistic bubble later). */
+  media_ref?: MediaRef;
+  /** Byte count of the local copy, for quota accounting. */
+  size_bytes?: number;
+}
+
+/** A local asset handed to the store at enqueue time. */
+export interface OutboxMediaInput {
+  /** Local file URI (cache/gallery/camera/voice temp) to persist. */
+  asset?: UploadAsset;
+  /** Already-uploaded server media id (e.g. "attach existing photo"). */
+  uploaded_media_id?: string;
+  media_ref?: MediaRef;
+  kind: MediaKind | "voice";
+  file_name?: string;
+  mime?: string;
+  view_once?: boolean;
+  voice_note?: boolean;
+  width?: number;
+  height?: number;
+  duration_ms?: number;
+  size_bytes?: number;
+}
+
+export interface OutboxEntry {
+  id: string;
+  /** Idempotency key, generated once and reused for every retry. */
+  client_id: string;
+  user_id: string;
+  chat_id: string;
+  body: OutboxMessageBody;
+  media: OutboxMedia[];
+  created_at: number;
+  attempts: number;
+  status: OutboxStatus;
+  last_error?: string;
+  /** Epoch ms before which this entry must not be retried. */
+  next_attempt_at?: number;
+  /** Local optimistic cache row id (`local:...`) inserted by the screen. */
+  optimistic_id?: string;
+}
+
+export interface OutboxEntryInput {
+  id?: string;
+  client_id?: string;
+  user_id: string;
+  chat_id: string;
+  body: OutboxMessageBody;
+  media?: OutboxMedia[];
+  created_at?: number;
+  optimistic_id?: string;
+}
+
+export interface EnqueueOptions {
+  now?: number;
+  /** Message list used for the duplicate-media check. */
+  messages?: readonly BetaMessage[];
+  idFactory?: () => string;
+}
+
+export type OutboxEnqueueDuplicate = "client_id" | "message";
+export type OutboxQuotaReason = "entries" | "bytes";
+
+export interface OutboxEnqueueResult {
+  entries: OutboxEntry[];
+  entry: OutboxEntry | null;
+  duplicate: OutboxEnqueueDuplicate | null;
+  duplicateMessage?: BetaMessage | null;
+  reason?: OutboxQuotaReason;
+}
+
+/* ------------------------------------------------------------------ limits */
+
+export const OUTBOX_BACKOFF_MS = [2_000, 5_000, 15_000, 60_000] as const;
+export const OUTBOX_MAX_ENTRIES = 200;
+export const OUTBOX_MAX_BYTES = 512 * 1024 * 1024;
+
+/** Backoff after `attempts` consecutive retryable failures (1-based). */
+export function retryDelayMs(attempts: number): number {
+  const count = Number.isFinite(attempts) ? Math.floor(attempts) : 1;
+  if (count <= 0) return OUTBOX_BACKOFF_MS[0];
+  const index = Math.min(count - 1, OUTBOX_BACKOFF_MS.length - 1);
+  return OUTBOX_BACKOFF_MS[index]!;
+}
+
+export function nextAttemptAt(now: number, attempts: number): number {
+  return now + retryDelayMs(attempts);
+}
+
+/* ------------------------------------------------------------ classification */
+
+export type OutboxFailureClass = "retryable" | "paused" | "permanent";
+
+const RETRYABLE_CODES = new Set([
+  "network_error",
+  "timeout",
+  "bridge_unavailable",
+  "not_connected",
+  "temporarily_unavailable",
+  "retry_later",
+  "rate_limited",
+  "too_many_requests",
+  "service_unavailable",
+  "bad_gateway",
+  "gateway_timeout",
+]);
+
+const PAUSED_CODES = new Set([
+  "unauthorized",
+  "locked",
+  "session_locked",
+  "token_expired",
+  "vault_locked",
+]);
+
+function errorStatus(error: unknown): number | null {
+  if (!error || typeof error !== "object") return null;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === "number" ? status : null;
+}
+
+function errorCode(error: unknown): string {
+  if (!error || typeof error !== "object") return "";
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" ? code.trim().toLowerCase() : "";
+}
+
+/**
+ * What a failed upload/send means for the queued entry:
+ *
+ * - `retryable`: no route, timeout, 5xx, bridge down/not connected, rate limit.
+ *   Keep the entry queued and back off; it will send when the network returns.
+ * - `paused`: vault locked / auth rejected (401/423). Hold the entry until the
+ *   vault is unlocked, then resume with the same client id.
+ * - `permanent`: 4xx validation, too large, missing local file, unknown local
+ *   error. Mark the bubble failed with a reason; manual Try again retries it.
+ */
+export function classifyOutboxFailure(error: unknown): OutboxFailureClass {
+  const status = errorStatus(error);
+  const code = errorCode(error);
+  if (PAUSED_CODES.has(code)) return "paused";
+  if (status === 401 || status === 423) return "paused";
+  if (code && RETRYABLE_CODES.has(code)) return "retryable";
+  if (status === 0) {
+    if (code === "network_error" || code === "timeout") return "retryable";
+    return "permanent";
+  }
+  if (status === null) return "permanent";
+  if (status >= 500) return "retryable";
+  if (status === 408 || status === 425 || status === 429) return "retryable";
+  if (status >= 400 && status < 500) return "permanent";
+  return "permanent";
+}
+
+export function isOutboxRetryableFailure(error: unknown): boolean {
+  return classifyOutboxFailure(error) === "retryable";
+}
+
+export function isOutboxPausedFailure(error: unknown): boolean {
+  return classifyOutboxFailure(error) === "paused";
+}
+
+/** Short, stable code for the optimistic row's `send_error` metadata. */
+export function outboxErrorCode(error: unknown): string {
+  const code = errorCode(error);
+  if (code) return code;
+  const status = errorStatus(error);
+  if (status !== null && status >= 100) return `http_${status}`;
+  return "outbox_failed";
+}
+
+export function outboxErrorText(error: unknown): string {
+  if (error && typeof error === "object") {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === "string" && message.trim().length > 0) {
+      return message.trim();
+    }
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string" && code.trim().length > 0) return code.trim();
+  }
+  if (typeof error === "string" && error.trim().length > 0) return error.trim();
+  return "Send failed";
+}
+
+/** `send_error` metadata shape `lib/send-error.ts` already understands. */
+export function outboxSendErrorMetadata(
+  error: unknown,
+  now: number,
+): Record<string, unknown> {
+  return {
+    send_error: {
+      code: outboxErrorCode(error),
+      message: outboxErrorText(error),
+      at: new Date(now).toISOString(),
+    },
+  };
+}
+
+/* ----------------------------------------------------------------- ordering */
+
+/** Stable creation order: oldest first, insertion order breaks equal stamps. */
+export function orderOutboxEntries(entries: readonly OutboxEntry[]): OutboxEntry[] {
+  return entries
+    .map((entry, index) => ({ entry, index }))
+    .sort(
+      (left, right) =>
+        left.entry.created_at - right.entry.created_at ||
+        left.index - right.index,
+    )
+    .map(({ entry }) => entry);
+}
+
+/**
+ * Pick the next entry to send.
+ *
+ * Global order is creation order. Each chat is FIFO: if the oldest queued
+ * entry for a chat is waiting out its retry backoff, newer entries for the same
+ * chat wait behind it, while other chats keep moving. `ignoreBackoff` is for
+ * explicit triggers (connectivity returned, app foreground, manual retry).
+ */
+export function selectNextOutboxEntry(
+  entries: readonly OutboxEntry[],
+  now: number = Date.now(),
+  options: { ignoreBackoff?: boolean } = {},
+): OutboxEntry | null {
+  const blockedChats = new Set<string>();
+  for (const entry of orderOutboxEntries(entries)) {
+    if (entry.status !== "queued") continue;
+    if (blockedChats.has(entry.chat_id)) continue;
+    // The first live queued entry of a chat owns its chat's head-of-line slot.
+    blockedChats.add(entry.chat_id);
+    if (
+      !options.ignoreBackoff &&
+      entry.next_attempt_at !== undefined &&
+      entry.next_attempt_at > now
+    ) {
+      continue;
+    }
+    return entry;
+  }
+  return null;
+}
+
+/**
+ * Epoch ms of the earliest queued retry, or null when nothing is waiting.
+ * Only each chat's FIFO head matters: a backed-off head blocks its newer
+ * entries, so waking for them would spin without sending anything.
+ */
+export function nextOutboxWakeAt(
+  entries: readonly OutboxEntry[],
+  now: number = Date.now(),
+): number | null {
+  const seenChats = new Set<string>();
+  let earliest: number | null = null;
+  for (const entry of orderOutboxEntries(entries)) {
+    if (entry.status !== "queued") continue;
+    if (seenChats.has(entry.chat_id)) continue;
+    seenChats.add(entry.chat_id);
+    const at = entry.next_attempt_at;
+    if (at === undefined) return now;
+    if (earliest === null || at < earliest) earliest = at;
+  }
+  return earliest;
+}
+
+/* --------------------------------------------------------------- enqueue */
+
+function cloneBody(body: OutboxMessageBody): OutboxMessageBody {
+  const { media_ids: _mediaIds, ...rest } = body;
+  const cloned: OutboxMessageBody = { ...rest };
+  if (rest.mentions) cloned.mentions = [...rest.mentions];
+  if (rest.poll) {
+    cloned.poll = {
+      ...rest.poll,
+      options: [...rest.poll.options],
+    };
+  }
+  return cloned;
+}
+
+function cloneMedia(media: OutboxMedia): OutboxMedia {
+  return {
+    ...media,
+    ...(media.media_ref ? { media_ref: { ...media.media_ref } } : {}),
+  };
+}
+
+export function activeOutboxEntries(
+  entries: readonly OutboxEntry[],
+): OutboxEntry[] {
+  return entries.filter((entry) => entry.status !== "sent");
+}
+
+export function outboxMediaBytes(media: readonly OutboxMedia[]): number {
+  let total = 0;
+  for (const item of media) {
+    if (typeof item.size_bytes === "number" && Number.isFinite(item.size_bytes) && item.size_bytes > 0) {
+      total += item.size_bytes;
+    }
+  }
+  return total;
+}
+
+export function checkOutboxQuota(
+  entries: readonly OutboxEntry[],
+  additionalCount: number,
+  additionalBytes: number,
+): { ok: true } | { ok: false; reason: OutboxQuotaReason } {
+  const active = activeOutboxEntries(entries);
+  if (active.length + additionalCount > OUTBOX_MAX_ENTRIES) {
+    return { ok: false, reason: "entries" };
+  }
+  let bytes = 0;
+  for (const entry of active) bytes += outboxMediaBytes(entry.media);
+  if (bytes + additionalBytes > OUTBOX_MAX_BYTES) {
+    return { ok: false, reason: "bytes" };
+  }
+  return { ok: true };
+}
+
+export function outboxSignatureForDedupe(
+  body: OutboxMessageBody,
+  media: readonly OutboxMedia[],
+): Pick<BetaMessageCreate, "client_id" | "text" | "media_ids"> {
+  const mediaIds = media
+    .map((item) => item.uploaded_media_id ?? item.media_ref?.id)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+  return {
+    client_id: body.client_id,
+    text: body.text,
+    media_ids: mediaIds.length > 0 ? mediaIds : body.media_ids,
+  };
+}
+
+/**
+ * Add an entry to the outbox, deduping by `client_id` and (against the chat's
+ * existing message rows) by already-represented media/content.
+ */
+export function enqueueOutboxEntry(
+  entries: readonly OutboxEntry[],
+  input: OutboxEntryInput,
+  options: EnqueueOptions = {},
+): OutboxEnqueueResult {
+  const now = options.now ?? Date.now();
+  const clientId =
+    (input.client_id ?? "").trim() ||
+    (input.body.client_id ?? "").trim() ||
+    createClientId();
+  const existing = entries.find(
+    (entry) => entry.client_id.trim() === clientId,
+  );
+  if (existing) {
+    return {
+      entries: entries as OutboxEntry[],
+      entry: existing,
+      duplicate: "client_id",
+    };
+  }
+  const media = (input.media ?? []).map(cloneMedia);
+  const body = cloneBody({ ...input.body, client_id: clientId });
+  if (!body.client_id) body.client_id = clientId;
+  if (options.messages && options.messages.length > 0) {
+    const match = findDuplicateOutgoingSend(
+      options.messages,
+      outboxSignatureForDedupe(body, media),
+    );
+    if (match) {
+      return {
+        entries: entries as OutboxEntry[],
+        entry: null,
+        duplicate: "message",
+        duplicateMessage: match.message,
+      };
+    }
+  }
+  const quota = checkOutboxQuota(entries, 1, outboxMediaBytes(media));
+  if (!quota.ok) {
+    return {
+      entries: entries as OutboxEntry[],
+      entry: null,
+      duplicate: null,
+      reason: quota.reason,
+    };
+  }
+  const entry: OutboxEntry = {
+    id: input.id && input.id.trim() ? input.id.trim() : (options.idFactory ?? createClientId)(),
+    client_id: clientId,
+    user_id: input.user_id,
+    chat_id: input.chat_id,
+    body,
+    media,
+    created_at: input.created_at ?? now,
+    attempts: 0,
+    status: "queued",
+    ...(input.optimistic_id ? { optimistic_id: input.optimistic_id } : {}),
+  };
+  return {
+    entries: [...entries, entry],
+    entry,
+    duplicate: null,
+  };
+}
+
+/* ---------------------------------------------------------- transitions */
+
+function patchEntry(
+  entries: readonly OutboxEntry[],
+  id: string,
+  patch: (entry: OutboxEntry) => OutboxEntry,
+): OutboxEntry[] {
+  let changed = false;
+  const next = entries.map((entry) => {
+    if (entry.id !== id) return entry;
+    const updated = patch(entry);
+    if (updated !== entry) changed = true;
+    return updated;
+  });
+  return changed ? next : (entries as OutboxEntry[]);
+}
+
+export function markOutboxUploading(
+  entries: readonly OutboxEntry[],
+  id: string,
+): OutboxEntry[] {
+  return patchEntry(entries, id, (entry) =>
+    entry.status === "uploading" ? entry : { ...entry, status: "uploading" },
+  );
+}
+
+export function markOutboxSending(
+  entries: readonly OutboxEntry[],
+  id: string,
+): OutboxEntry[] {
+  return patchEntry(entries, id, (entry) =>
+    entry.status === "sending" ? entry : { ...entry, status: "sending" },
+  );
+}
+
+export function markOutboxSent(
+  entries: readonly OutboxEntry[],
+  id: string,
+): OutboxEntry[] {
+  return patchEntry(entries, id, (entry) =>
+    entry.status === "sent"
+      ? entry
+      : { ...entry, status: "sent", last_error: undefined },
+  );
+}
+
+export function markOutboxRetryable(
+  entries: readonly OutboxEntry[],
+  id: string,
+  error: unknown,
+  now: number = Date.now(),
+): OutboxEntry[] {
+  return patchEntry(entries, id, (entry) => {
+    const attempts = entry.attempts + 1;
+    return {
+      ...entry,
+      status: "queued",
+      attempts,
+      last_error: outboxErrorText(error),
+      next_attempt_at: nextAttemptAt(now, attempts),
+    };
+  });
+}
+
+export function markOutboxFailed(
+  entries: readonly OutboxEntry[],
+  id: string,
+  error: unknown,
+): OutboxEntry[] {
+  return patchEntry(entries, id, (entry) => ({
+    ...entry,
+    status: "failed",
+    last_error: outboxErrorText(error),
+    next_attempt_at: undefined,
+  }));
+}
+
+export function markOutboxPaused(
+  entries: readonly OutboxEntry[],
+  id: string,
+  error?: unknown,
+): OutboxEntry[] {
+  return patchEntry(entries, id, (entry) => ({
+    ...entry,
+    status: "paused_locked",
+    ...(error !== undefined ? { last_error: outboxErrorText(error) } : {}),
+    next_attempt_at: undefined,
+  }));
+}
+
+/** Pause every live entry when the vault locks or the session is locked. */
+export function pauseOutboxEntries(
+  entries: readonly OutboxEntry[],
+): OutboxEntry[] {
+  let changed = false;
+  const next = entries.map((entry) => {
+    if (
+      entry.status !== "queued" &&
+      entry.status !== "uploading" &&
+      entry.status !== "sending"
+    ) {
+      return entry;
+    }
+    changed = true;
+    return {
+      ...entry,
+      status: "paused_locked" as const,
+      next_attempt_at: undefined,
+    };
+  });
+  return changed ? next : (entries as OutboxEntry[]);
+}
+
+export function resumePausedOutboxEntries(
+  entries: readonly OutboxEntry[],
+): OutboxEntry[] {
+  let changed = false;
+  const next = entries.map((entry) => {
+    if (entry.status !== "paused_locked") return entry;
+    changed = true;
+    return {
+      ...entry,
+      status: "queued" as const,
+      next_attempt_at: undefined,
+    };
+  });
+  return changed ? next : (entries as OutboxEntry[]);
+}
+
+/** Manual Try again on a permanently failed outbox entry. */
+export function requeueFailedOutboxEntry(
+  entries: readonly OutboxEntry[],
+  id: string,
+): OutboxEntry[] {
+  return patchEntry(entries, id, (entry) => {
+    if (entry.status !== "failed" && entry.status !== "paused_locked") {
+      return entry;
+    }
+    return {
+      ...entry,
+      status: "queued",
+      attempts: 0,
+      last_error: undefined,
+      next_attempt_at: undefined,
+    };
+  });
+}
+
+export function updateOutboxMedia(
+  entries: readonly OutboxEntry[],
+  id: string,
+  index: number,
+  patch: Partial<OutboxMedia>,
+): OutboxEntry[] {
+  return patchEntry(entries, id, (entry) => {
+    const current = entry.media[index];
+    if (!current) return entry;
+    const media = entry.media.map((item, at) =>
+      at === index ? { ...item, ...patch } : item,
+    );
+    return { ...entry, media };
+  });
+}
+
+/**
+ * Reset entries left in `uploading`/`sending` by a killed app back to
+ * `queued`, so boot resumes them. Failed/sent/paused entries are untouched.
+ */
+export function resetStaleOutboxEntries(
+  entries: readonly OutboxEntry[],
+): OutboxEntry[] {
+  let changed = false;
+  const next = entries.map((entry) => {
+    if (entry.status !== "uploading" && entry.status !== "sending") {
+      return entry;
+    }
+    changed = true;
+    return {
+      ...entry,
+      status: "queued" as const,
+      next_attempt_at: undefined,
+    };
+  });
+  return changed ? next : (entries as OutboxEntry[]);
+}
+
+export function removeOutboxEntry(
+  entries: readonly OutboxEntry[],
+  id: string,
+): OutboxEntry[] {
+  if (!entries.some((entry) => entry.id === id)) {
+    return entries as OutboxEntry[];
+  }
+  return entries.filter((entry) => entry.id !== id);
+}
+
+export function findOutboxEntryById(
+  entries: readonly OutboxEntry[],
+  id: string,
+): OutboxEntry | null {
+  return entries.find((entry) => entry.id === id) ?? null;
+}
+
+export function findOutboxEntryByClientId(
+  entries: readonly OutboxEntry[],
+  clientId: string | null | undefined,
+): OutboxEntry | null {
+  const trimmed = typeof clientId === "string" ? clientId.trim() : "";
+  if (!trimmed) return null;
+  return entries.find((entry) => entry.client_id.trim() === trimmed) ?? null;
+}
+
+/* ------------------------------------------------------------- summaries */
+
+export interface OutboxCounts {
+  total: number;
+  queued: number;
+  uploading: number;
+  sending: number;
+  /** queued + uploading + sending: messages still waiting to leave. */
+  pending: number;
+  paused: number;
+  failed: number;
+  sent: number;
+}
+
+export function outboxCounts(
+  entries: readonly OutboxEntry[],
+): OutboxCounts {
+  const counts: OutboxCounts = {
+    total: entries.length,
+    queued: 0,
+    uploading: 0,
+    sending: 0,
+    pending: 0,
+    paused: 0,
+    failed: 0,
+    sent: 0,
+  };
+  for (const entry of entries) {
+    switch (entry.status) {
+      case "queued":
+        counts.queued += 1;
+        break;
+      case "uploading":
+        counts.uploading += 1;
+        break;
+      case "sending":
+        counts.sending += 1;
+        break;
+      case "paused_locked":
+        counts.paused += 1;
+        break;
+      case "failed":
+        counts.failed += 1;
+        break;
+      case "sent":
+        counts.sent += 1;
+        break;
+      default:
+        break;
+    }
+  }
+  counts.pending = counts.queued + counts.uploading + counts.sending;
+  return counts;
+}
+
+/** Build the send body from an entry once uploads have produced media ids. */
+export function outboxSendBody(entry: OutboxEntry): BetaMessageCreate {
+  const mediaIds = entry.media
+    .map((item) => item.uploaded_media_id ?? item.media_ref?.id)
+    .filter((id): id is string => typeof id === "string" && id.length > 0);
+  const { client_id: _ignored, ...rest } = entry.body;
+  const body: Record<string, unknown> = {
+    ...rest,
+    client_id: entry.client_id,
+  };
+  if (mediaIds.length > 0) body.media_ids = mediaIds;
+  for (const key of Object.keys(body)) {
+    if (body[key] === undefined) delete body[key];
+  }
+  return body as unknown as BetaMessageCreate;
+}

@@ -88,7 +88,7 @@ import {
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
-import { offlineCopy, isOfflineNotice } from "@/lib/offline";
+import { offlineCopy, isNetworkFailure, isOfflineNotice } from "@/lib/offline";
 import { initialUploadQueue, stagedGlyph } from "@/lib/share-intent";
 import {
   isPreviewable,
@@ -132,6 +132,17 @@ const composerPlaceholder = modeChrome.composerPlaceholder ?? colors.muted;
 const sendColor = modeChrome.sendColor ?? chromeTokens.sendColor;
 const sendInk = modeChrome.sendInk ?? chromeTokens.sendInk;
 
+/** Local media handed to the chat screen when a staging stayed offline. */
+export interface ComposerLocalMedia {
+  asset: UploadAsset;
+  kind: MediaKind;
+  voiceNote?: boolean;
+  viewOnce?: boolean;
+  width?: number;
+  height?: number;
+  durationMs?: number;
+}
+
 interface ComposerProps {
   replyTo: BetaMessage | null;
   editing: BetaMessage | null;
@@ -151,6 +162,7 @@ interface ComposerProps {
   onSend: (
     body: BetaMessageCreate,
     media?: OptimisticMediaHint,
+    localMedia?: ComposerLocalMedia,
   ) => void | Promise<unknown>;
   /** Queue the same message for later; absent when scheduling is unavailable. */
   onSchedule?: (body: BetaMessageCreate, at: Date) => void | Promise<unknown>;
@@ -217,8 +229,10 @@ const NO_PARTICIPANTS: ChatParticipant[] = [];
 interface Staged {
   /** Stable local key: a media id only exists once the upload has landed. */
   key: string;
-  /** The uploaded media; null while the upload is still running. */
+  /** The uploaded media; null while the upload is still running or offline. */
   media: MediaRef | null;
+  /** Local file kept in cache when staging happened offline (not uploaded yet). */
+  asset?: UploadAsset;
   name: string;
   /** Local asset URI so the preview appears before the upload finishes. */
   previewUri?: string;
@@ -502,7 +516,7 @@ export const Composer = memo(function Composer({
    * content.
    */
   const stagedReady = staged.filter(
-    (item): item is Staged & { media: MediaRef } => item.media !== null,
+    (item) => item.media !== null || item.asset !== undefined,
   );
   const canSend =
     !uploading &&
@@ -575,7 +589,7 @@ export const Composer = memo(function Composer({
    */
   const sharedUploaded = useRef(false);
   useEffect(() => {
-    if (sharedUploaded.current || offline) return;
+    if (sharedUploaded.current) return;
     const queued = initialUploadQueue(initialAssets, draftKey);
     if (queued.length === 0) return;
     sharedUploaded.current = true;
@@ -829,21 +843,39 @@ export const Composer = memo(function Composer({
   function stageUpload(
     asset: UploadAsset,
     kind: MediaKind,
-    options: { voiceNote?: boolean } = {},
+    options: { voiceNote?: boolean; local?: boolean } = {},
   ): string {
     const key = nextUploadKey();
     const next: Staged = {
       key,
       media: null,
+      ...(options.local ? { asset } : {}),
       name: asset.name,
       ...(isPreviewable(asset.type) ? { previewUri: asset.uri } : {}),
       kind,
       ...(options.voiceNote ? { voiceNote: true } : {}),
       ...(asset.size !== undefined ? { size: asset.size } : {}),
-      upload: UPLOAD_START,
+      upload: options.local ? { phase: "done", progress: 1 } : UPLOAD_START,
     };
     updateStaged((current) => [...current, next].slice(0, MAX_PHOTOS));
     return key;
+  }
+
+  /** An upload hit a dead network: keep the picked file locally for the outbox. */
+  function markStagedLocal(key: string, asset: UploadAsset) {
+    updateStaged((current) =>
+      current.map((item) =>
+        item.key === key
+          ? {
+              ...item,
+              asset,
+              media: null,
+              upload: { phase: "done", progress: 1 },
+              ...(isPreviewable(asset.type) ? { previewUri: asset.uri } : {}),
+            }
+          : item,
+      ),
+    );
   }
 
   /**
@@ -874,13 +906,15 @@ export const Composer = memo(function Composer({
    */
   async function uploadPhotos(assets: UploadAsset[]) {
     if (assets.length === 0) return;
-    if (offline) {
-      setError(offlineCopy("send-media"));
-      return;
-    }
     const batch = planPhotoBatch(assets, stagedRef.current.length, MAX_PHOTOS);
     if (batch.length === 0) return;
     setError(null);
+    if (offline) {
+      for (const asset of batch) {
+        stageUpload(asset, kindForMime(asset.type), { local: true });
+      }
+      return;
+    }
     const entries = batch.map((asset) => ({
       asset,
       key: stageUpload(asset, kindForMime(asset.type)),
@@ -904,6 +938,11 @@ export const Composer = memo(function Composer({
             });
             applyUpload(key, { type: "done" }, media);
           } catch (cause) {
+            if (isNetworkFailure(cause)) {
+              // The bytes stay on the phone; the outbox uploads when back.
+              markStagedLocal(key, asset);
+              continue;
+            }
             const message =
               cause instanceof Error ? cause.message : t("composer.attachFailed");
             applyUpload(key, { type: "failed", error: message });
@@ -926,17 +965,28 @@ export const Composer = memo(function Composer({
       setTimeout(() => setPickerOpen(true), SHEET_CLOSE_MS);
       return;
     }
+    let key: string | null = null;
+    let asset: UploadAsset | null = null;
     if (offline) {
-      // A file or a voice note has to be uploaded before it can be sent, so
-      // say it here rather than after the picker has already cost a detour.
-      setError(offlineCopy("send-media"));
+      try {
+        asset = source === "voice" ? await pickAudio() : await pickDocument();
+        if (!asset) return;
+        const kind: MediaKind =
+          source === "voice" ? "audio" : kindForMime(asset.type);
+        const localKey = stageUpload(asset, kind, { local: true });
+        updateStaged((current) => {
+          const stagedLocal = current.find((item) => item.key === localKey);
+          return stagedLocal ? [stagedLocal] : current;
+        });
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
+      }
       return;
     }
     beginUpload();
     setProgress(0);
-    let key: string | null = null;
     try {
-      const asset = source === "voice" ? await pickAudio() : await pickDocument();
+      asset = source === "voice" ? await pickAudio() : await pickDocument();
       if (!asset) return;
       const kind: MediaKind = source === "voice" ? "audio" : kindForMime(asset.type);
       const uploadKey = stageUpload(asset, kind);
@@ -958,6 +1008,14 @@ export const Composer = memo(function Composer({
         return uploaded ? [uploaded] : current;
       });
     } catch (cause) {
+      if (key && asset && isNetworkFailure(cause)) {
+        markStagedLocal(key, asset);
+        updateStaged((current) => {
+          const kept = current.find((item) => item.key === key);
+          return kept ? [kept] : current;
+        });
+        return;
+      }
       const message =
         cause instanceof Error ? cause.message : t("composer.attachFailed");
       if (key) applyUpload(key, { type: "failed", error: message });
@@ -972,10 +1030,6 @@ export const Composer = memo(function Composer({
     setPickerOpen(false);
     setError(null);
     if (photoRoom <= 0) return;
-    if (offline) {
-      setError(offlineCopy("send-media"));
-      return;
-    }
     try {
       const assets = await openGalleryPicker(photoRoom);
       await uploadPhotos(assets);
@@ -991,10 +1045,6 @@ export const Composer = memo(function Composer({
     setPickerOpen(false);
     setError(null);
     if (photoRoom <= 0) return;
-    if (offline) {
-      setError(offlineCopy("send-media"));
-      return;
-    }
     cameraOpeningRef.current = true;
     try {
       // Let the attachment sheet finish closing before pushing the camera
@@ -1123,12 +1173,6 @@ export const Composer = memo(function Composer({
   async function startRecording() {
     setAttachMenu(false);
     setError(null);
-    if (offline) {
-      // Recording is local, but the note cannot leave the phone; better to say
-      // so now than to discard a take that cannot be sent.
-      setError(offlineCopy("send-media"));
-      return;
-    }
     try {
       const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) {
@@ -1171,6 +1215,7 @@ export const Composer = memo(function Composer({
 
   async function stopRecording(discard: boolean) {
     if (!recording) return;
+    const durationMs = recordingPausedAt ?? recorderState.durationMillis;
     recordingRef.current = false;
     setRecording(false);
     setRecordingPausedAt(null);
@@ -1183,7 +1228,19 @@ export const Composer = memo(function Composer({
         uri,
         name: `voice-note-${Date.now()}.m4a`,
         type: "audio/mp4",
+        ...(Number.isFinite(durationMs) && durationMs > 0 ? { durationMs } : {}),
       };
+      if (offline) {
+        const localKey = stageUpload(asset, "audio", {
+          voiceNote: true,
+          local: true,
+        });
+        updateStaged((current) => {
+          const stagedLocal = current.find((item) => item.key === localKey);
+          return stagedLocal ? [stagedLocal] : current;
+        });
+        return;
+      }
       beginUpload();
       setProgress(0);
       const uploadKey = stageUpload(asset, "audio", { voiceNote: true });
@@ -1204,6 +1261,14 @@ export const Composer = memo(function Composer({
           return uploaded ? [uploaded] : current;
         });
       } catch (cause) {
+        if (isNetworkFailure(cause)) {
+          markStagedLocal(uploadKey, asset);
+          updateStaged((current) => {
+            const kept = current.find((item) => item.key === uploadKey);
+            return kept ? [kept] : current;
+          });
+          return;
+        }
         const message =
           cause instanceof Error ? cause.message : t("composer.recordingFailed");
         applyUpload(uploadKey, { type: "failed", error: message });
@@ -1224,9 +1289,9 @@ export const Composer = memo(function Composer({
    * the reply belong to the first one, the rest follow in the order they were
    * picked.
    */
-  function stagedReadyNow(): (Staged & { media: MediaRef })[] {
+  function stagedReadyNow(): Staged[] {
     return stagedRef.current.filter(
-      (item): item is Staged & { media: MediaRef } => item.media !== null,
+      (item) => item.media !== null || item.asset !== undefined,
     );
   }
 
@@ -1269,7 +1334,7 @@ export const Composer = memo(function Composer({
     }
     return ready.map((item, index) => ({
       ...(index === 0 && trimmed ? { text: trimmed } : {}),
-      media_ids: [item.media.id],
+      ...(item.media ? { media_ids: [item.media.id] } : {}),
       ...(index === 0 ? base : {}),
     } as BetaMessageCreate));
   }
@@ -1293,14 +1358,10 @@ export const Composer = memo(function Composer({
 
   async function submit() {
     if (!canSubmitNow()) return;
-    /*
-     * Keeping the draft is the point: nothing is cleared and nothing is queued
-     * for later. A queued send would need conflict handling (the message may
-     * be edited or deleted before it ever leaves), which is deliberately out of
-     * scope — the text simply stays in the composer where it was typed.
-     */
-    if (offline) {
-      setError(offlineCopy(editing ? "edit-message" : "send-message"));
+    // Sending queues in the outbox when offline; editing still needs a server
+    // round-trip and keeps the draft so nothing typed is lost.
+    if (offline && editing) {
+      setError(offlineCopy("edit-message"));
       return;
     }
     const trimmed = sendText(latestText.current);
@@ -1320,15 +1381,10 @@ export const Composer = memo(function Composer({
     inFlightRef.current = true;
     setSending(true);
     try {
-      // Capture the staged kinds before clearDraft empties the strip so each
-      // body's optimistic bubble is drawn as the right kind (video, voice...).
-      const mediaHints = new Map<string, OptimisticMediaHint>();
-      for (const item of stagedReadyNow()) {
-        mediaHints.set(item.media.id, {
-          kind: item.kind,
-          ...(item.voiceNote ? { voiceNote: true } : {}),
-        });
-      }
+      // Capture the staged items before clearDraft empties the strip so each
+      // body's optimistic bubble is drawn as the right kind (video, voice...)
+      // and offline picks hand their local file to the chat outbox.
+      const readyItems = stagedReadyNow();
       const draftBodies = buildBodies();
       if (draftBodies.length === 0) return;
       // The same draft reuses its ids; a media album gets one distinct id per
@@ -1360,14 +1416,38 @@ export const Composer = memo(function Composer({
       }
       kickSendAnimation();
       const requests: Promise<unknown>[] = [];
-      for (const body of bodies) {
-        const mediaId = body.media_ids?.[0];
-        const mediaHint = mediaId ? mediaHints.get(mediaId) : undefined;
+      for (let index = 0; index < bodies.length; index += 1) {
+        const body = bodies[index]!;
+        const item = readyItems[index];
+        const mediaHint: OptimisticMediaHint | undefined = item
+          ? {
+              kind: item.kind,
+              ...(item.voiceNote ? { voiceNote: true } : {}),
+            }
+          : undefined;
+        const localMedia: ComposerLocalMedia | undefined =
+          item?.asset !== undefined
+            ? {
+                asset: item.asset,
+                kind: item.kind,
+                ...(item.voiceNote ? { voiceNote: true } : {}),
+                ...(body.view_once ? { viewOnce: true } : {}),
+                ...(typeof item.asset.width === "number"
+                  ? { width: item.asset.width }
+                  : {}),
+                ...(typeof item.asset.height === "number"
+                  ? { height: item.asset.height }
+                  : {}),
+                ...(typeof item.asset.durationMs === "number"
+                  ? { durationMs: item.asset.durationMs }
+                  : {}),
+              }
+            : undefined;
         // Hand each body off synchronously, in pick order; the chat screen
         // serialises the network requests. The composer stays busy (button
         // disabled, spinner visible) until every body has settled.
         try {
-          requests.push(Promise.resolve(onSend(body, mediaHint)));
+          requests.push(Promise.resolve(onSend(body, mediaHint, localMedia)));
         } catch (cause) {
           requests.push(Promise.reject(cause));
         }
@@ -1391,6 +1471,10 @@ export const Composer = memo(function Composer({
       stagedReadyNow().length === 0
     ) {
       setError(t("composer.nothingToSchedule"));
+      return;
+    }
+    if (stagedReadyNow().some((item) => item.asset && !item.media)) {
+      setError(t("composer.uploadFailed"));
       return;
     }
     const bodies = buildBodies();
@@ -1547,7 +1631,7 @@ export const Composer = memo(function Composer({
                     </AppText>
                   ) : (
                     <AppText variant="micro">
-                      {formatBytes(item.media?.size_bytes ?? item.size ?? 0)}
+                      {formatBytes(item.media?.size_bytes ?? item.asset?.size ?? item.size ?? 0)}
                     </AppText>
                   )}
                 </View>

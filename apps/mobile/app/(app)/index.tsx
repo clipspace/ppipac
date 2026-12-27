@@ -656,7 +656,7 @@ export default function ChatListScreen() {
         />
       )}
 
-      {offline ? <OfflineBanner style={styles.offlineBanner} /> : null}
+      <OfflineBanner style={styles.offlineBanner} />
 
       <ScrollView
         horizontal

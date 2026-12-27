@@ -19,7 +19,8 @@ export type SendErrorDetailKey =
   | "message.sendError.session"
   | "message.sendError.network"
   | "message.sendError.unconfirmed"
-  | "message.sendError.generic";
+  | "message.sendError.generic"
+  | "offline.outboxMediaMissing";
 
 export interface SendErrorInfo {
   /** Normalized lowercase code, when the server supplied one. */
@@ -91,6 +92,7 @@ function classifySendError(
 ): SendErrorDetailKey {
   const message = rawMessage ?? "";
   if (code === "unconfirmed") return "message.sendError.unconfirmed";
+  if (code === "outbox_media_missing") return "offline.outboxMediaMissing";
   if (code && RATE_LIMIT_CODES.has(code)) return "message.sendError.rateLimited";
   if (code && BRIDGE_DOWN_CODES.has(code)) return "message.sendError.bridgeDown";
   if (code && NETWORK_CODES.has(code)) return "message.sendError.network";

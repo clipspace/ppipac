@@ -3,30 +3,47 @@ import { View, type StyleProp, type ViewStyle } from "react-native";
 
 import { offlineBanner } from "@/lib/offline";
 import { useI18n } from "@/lib/i18n";
+import { retryOutboxNow } from "@/lib/outbox-runtime";
 import { colors } from "@/lib/theme";
 import { useOffline } from "@/lib/use-offline";
+import { useOutbox } from "@/lib/use-outbox";
+import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
 import { Notice } from "./ui/notice";
 
 /**
- * One calm line while the server cannot be reached.
- *
- * It is derived from request outcomes, so it disappears by itself the moment
- * anything succeeds — including the retry below. It deliberately says nothing
- * about why (plane, DNS, server restart); the surfaces that need a reason say
- * it where the action was attempted, with `offlineCopy`.
+ * One calm line while the server cannot be reached, plus the outbox queue
+ * count: pending messages are delivered automatically when the connection is
+ * back, and the action flushes them (or checks the server) right away.
  */
 export function OfflineBanner({ style }: { style?: StyleProp<ViewStyle> }) {
   const { t } = useI18n();
   const { offline, lastContactAt, retry } = useOffline();
+  const { counts } = useOutbox();
   const [checking, setChecking] = useState(false);
+
+  const queued = counts.pending;
+  const locked = counts.paused;
+  const waiting = queued + locked;
 
   const check = useCallback(() => {
     setChecking(true);
-    void retry().finally(() => setChecking(false));
-  }, [retry]);
+    const task = waiting > 0 ? retryOutboxNow() : retry();
+    void task.finally(() => setChecking(false));
+  }, [retry, waiting]);
 
-  if (!offline) return null;
+  if (!offline && waiting === 0) return null;
+
+  const queueLabel =
+    queued > 0
+      ? t(queued === 1 ? "offline.outboxQueuedOne" : "offline.outboxQueuedOther", {
+          count: queued,
+        })
+      : locked > 0
+        ? t(locked === 1 ? "offline.outboxLockedOne" : "offline.outboxLockedOther", {
+            count: locked,
+          })
+        : null;
 
   return (
     <View style={style}>
@@ -37,13 +54,34 @@ export function OfflineBanner({ style }: { style?: StyleProp<ViewStyle> }) {
             onPress={check}
             disabled={checking}
             color={colors.ink}
-            accessibilityLabel={t("offline.tryAgainA11y")}
+            accessibilityLabel={
+              waiting > 0
+                ? t("offline.outboxSendNow")
+                : t("offline.tryAgainA11y")
+            }
           >
-            {checking ? t("offline.checking") : t("common.retry")}
+            {checking
+              ? t("offline.checking")
+              : waiting > 0
+                ? t("offline.outboxSendNow")
+                : t("common.retry")}
           </TextButton>
         }
       >
-        {offlineBanner(lastContactAt)}
+        {offline && queueLabel ? (
+          <View style={{ gap: 2 }}>
+            <AppText variant="meta" color={colors.moss}>
+              {offlineBanner(lastContactAt)}
+            </AppText>
+            <AppText variant="meta" color={colors.ink}>
+              {queueLabel}
+            </AppText>
+          </View>
+        ) : offline ? (
+          offlineBanner(lastContactAt)
+        ) : (
+          queueLabel ?? ""
+        )}
       </Notice>
     </View>
   );

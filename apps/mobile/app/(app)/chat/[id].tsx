@@ -42,7 +42,7 @@ import type {
 } from "@ppipac/contracts";
 import * as Clipboard from "expo-clipboard";
 
-import { Composer } from "@/components/composer";
+import { Composer, type ComposerLocalMedia } from "@/components/composer";
 import { ChatWallpaper } from "@/components/chat-wallpaper";
 import { ContactProfileSheet } from "@/components/contact-profile-sheet";
 import { DetailsSheet } from "@/components/details-sheet";
@@ -172,6 +172,14 @@ import { setActiveChatForNotifications } from "@/lib/push";
 import { useAccounts, useSources } from "@/lib/use-beta";
 import { useOffline } from "@/lib/use-offline";
 import { offlineCopy, isOfflineNotice } from "@/lib/offline";
+import { isOutboxRetryableFailure, type OutboxMediaInput } from "@/lib/outbox";
+import {
+  cancelOutboxMessage,
+  enqueueOutboxMessage,
+  getOutboxEntryByClientId,
+  retryOutboxMessage,
+  subscribeOutboxResult,
+} from "@/lib/outbox-runtime";
 import { rollbackPollVote } from "@/lib/poll-error";
 import { useRealtime, useTyping, removeCachedMessage } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
@@ -219,13 +227,19 @@ function optimisticMessage(
   mediaHint?: OptimisticMediaHint | null,
 ): BetaMessage {
   const timestamp = new Date().toISOString();
+  const effectiveClientId = body.client_id ?? clientId;
   return {
     id: `local:${Date.now()}:${Math.round(Math.random() * 1_000_000)}`,
     chat_id: chatId,
-    client_id: body.client_id ?? clientId,
+    client_id: effectiveClientId,
     // Local-only, so the media placeholder is only drawn for a real staged
-    // attachment and never for an empty ghost bubble.
-    pending_media_id: body.media_ids?.[0] ?? null,
+    // attachment and never for an empty ghost bubble. Offline media has no
+    // server id yet; the marker keeps the attachment pending state visible.
+    pending_media_id:
+      body.media_ids?.[0] ??
+      (mediaHint && !body.media_ids?.length
+        ? `outbox:${effectiveClientId}`
+        : null),
     sender_id: userId,
     direction: "outgoing",
     kind: optimisticMessageKind(body, mediaHint),
@@ -1753,14 +1767,113 @@ export default function ConversationScreen() {
     [chatId],
   );
 
-  const send = useCallback(
-    (body: BetaMessageCreate, mediaHint?: OptimisticMediaHint) => {
-      // The composer keeps the text and says why; this guard only stops a
-      // caller that skipped it from inserting a bubble that can never send.
-      if (offline) {
-        setError(offlineCopy("send-message"));
-        return;
+  useEffect(() => {
+    return subscribeOutboxResult((event) => {
+      if (event.entry.chat_id !== chatId) return;
+      if (event.kind === "sent") {
+        const saved = event.message;
+        const matches = (message: BetaMessage) =>
+          message.id === event.entry.optimistic_id ||
+          messageClientId(message) === event.entry.client_id ||
+          (saved.client_id !== undefined &&
+            message.client_id === saved.client_id);
+        setThreadList((current) =>
+          current.some(matches)
+            ? current.map((message) => (matches(message) ? saved : message))
+            : current,
+        );
+      } else if (event.kind === "failed") {
+        setThreadList((current) =>
+          current.map((message) =>
+            message.id === event.entry.optimistic_id ||
+            messageClientId(message) === event.entry.client_id
+              ? {
+                  ...message,
+                  status: "failed",
+                  raw_metadata: event.metadata,
+                }
+              : message,
+          ),
+        );
+        if (event.entry.body.thread_id) {
+          setThreadError(event.message);
+        }
       }
+    });
+  }, [chatId]);
+
+  const outboxMediaFor = useCallback(
+    (
+      body: BetaMessageCreate,
+      mediaHint: OptimisticMediaHint | undefined,
+      localMedia: ComposerLocalMedia | undefined,
+    ): OutboxMediaInput[] => {
+      if (localMedia) {
+        const asset = localMedia.asset;
+        return [
+          {
+            asset,
+            kind: localMedia.kind,
+            file_name: asset.name,
+            mime: asset.type,
+            ...(body.view_once ? { view_once: true } : {}),
+            ...(localMedia.voiceNote
+              ? { voice_note: true, kind: "voice" as const }
+              : {}),
+            ...(typeof (localMedia.width ?? asset.width) === "number"
+              ? { width: localMedia.width ?? asset.width }
+              : {}),
+            ...(typeof (localMedia.height ?? asset.height) === "number"
+              ? { height: localMedia.height ?? asset.height }
+              : {}),
+            ...(typeof (localMedia.durationMs ?? asset.durationMs) === "number"
+              ? { duration_ms: localMedia.durationMs ?? asset.durationMs }
+              : {}),
+            ...(typeof asset.size === "number" ? { size_bytes: asset.size } : {}),
+          },
+        ];
+      }
+      const mediaIds = body.media_ids ?? [];
+      return mediaIds.map((id) => ({
+        uploaded_media_id: id,
+        kind:
+          mediaHint?.kind === "voice"
+            ? ("voice" as const)
+            : (mediaHint?.kind ?? ("image" as const)),
+        ...(mediaHint?.voiceNote ? { voice_note: true } : {}),
+        ...(body.view_once ? { view_once: true } : {}),
+      }));
+    },
+    [],
+  );
+
+  const enqueueSendToOutbox = useCallback(
+    async (
+      body: BetaMessageCreate,
+      temp: BetaMessage,
+      mediaHint: OptimisticMediaHint | undefined,
+      localMedia: ComposerLocalMedia | undefined,
+    ) => {
+      const userId = auth.user?.id;
+      if (!userId) throw new Error(t("err.noSessionToken"));
+      const result = await enqueueOutboxMessage({
+        userId,
+        chatId,
+        body,
+        media: outboxMediaFor(body, mediaHint, localMedia),
+        optimisticId: temp.id,
+      });
+      return result.entry ?? temp;
+    },
+    [auth.user?.id, chatId, outboxMediaFor, t],
+  );
+
+  const send = useCallback(
+    (
+      body: BetaMessageCreate,
+      mediaHint?: OptimisticMediaHint,
+      localMedia?: ComposerLocalMedia,
+    ) => {
       setError(null);
       setScheduledFor(null);
       const clientId = body.client_id ?? createClientId();
@@ -1772,7 +1885,14 @@ export default function ConversationScreen() {
           : []),
         ...jumpMessagesRef.current,
       ];
-      const duplicate = findDuplicateOutgoingSend(existingMessages, outgoing);
+      const localMediaMarker = localMedia
+        ? `local-media:${localMedia.asset.uri}`
+        : null;
+      const duplicateProbe =
+        localMediaMarker && !outgoing.media_ids?.length
+          ? { ...outgoing, media_ids: [localMediaMarker] }
+          : outgoing;
+      const duplicate = findDuplicateOutgoingSend(existingMessages, duplicateProbe);
       if (duplicate) {
         // Same staged media/caption (or idempotency key) is already in the
         // chat as a failed or in-flight outgoing row: focus the original
@@ -1789,6 +1909,9 @@ export default function ConversationScreen() {
         clientId,
         mediaHint,
       );
+      if (localMediaMarker && !outgoing.media_ids?.length) {
+        temp.pending_media_id = localMediaMarker;
+      }
       if (cache) {
         queryClient.setQueryData(queryKeys.messages(chatId), insertMessage(cache, temp));
       } else {
@@ -1830,6 +1953,43 @@ export default function ConversationScreen() {
         void listRef.current?.scrollToOffset({ offset: 0, animated: true });
       }
 
+      const markFailed = (cause: unknown) => {
+        const data = readMessagePages(
+          queryClient.getQueryData(queryKeys.messages(chatId)),
+        );
+        if (data) {
+          queryClient.setQueryData(
+            queryKeys.messages(chatId),
+            patchMessage(data, temp.id, { status: "failed" }),
+          );
+        }
+        setError(describeError(cause));
+      };
+
+      // Offline (or a photo picked while offline): persist the message and its
+      // media copies in the outbox before the composer's send cycle settles.
+      // The runner uploads/sends it now when online, or automatically when the
+      // connection returns.
+      if (offline || localMedia) {
+        const request = sendQueueRef.current
+          .catch(() => undefined)
+          .then(async () => {
+            try {
+              return await enqueueSendToOutbox(
+                outgoing,
+                temp,
+                mediaHint,
+                localMedia,
+              );
+            } catch (cause) {
+              markFailed(cause);
+              return undefined;
+            }
+          });
+        sendQueueRef.current = request;
+        return request;
+      }
+
       // The optimistic bubble is already in the cache and the composer has
       // unlocked, so the request can run behind a short per-chat queue to keep
       // a photo batch in pick order. Retries reuse the same client_id, making
@@ -1851,17 +2011,24 @@ export default function ConversationScreen() {
           invalidateChatMedia(chatId);
           return saved;
         })
-        .catch((cause: unknown) => {
-          const data = readMessagePages(
-            queryClient.getQueryData(queryKeys.messages(chatId)),
-          );
-          if (data) {
-            queryClient.setQueryData(
-              queryKeys.messages(chatId),
-              patchMessage(data, temp.id, { status: "failed" }),
-            );
+        .catch(async (cause: unknown) => {
+          // A dead network or transient bridge/5xx failure is queued seamlessly
+          // instead of turning the bubble red: WhatsApp-like auto-send retries
+          // with the same client_id/uploaded media ids.
+          if (isOutboxRetryableFailure(cause)) {
+            try {
+              return await enqueueSendToOutbox(
+                outgoing,
+                temp,
+                mediaHint,
+                localMedia,
+              );
+            } catch (enqueueCause) {
+              markFailed(enqueueCause);
+              return undefined;
+            }
           }
-          setError(describeError(cause));
+          markFailed(cause);
         });
       sendQueueRef.current = request;
       return request;
@@ -1870,6 +2037,8 @@ export default function ConversationScreen() {
       auth.user?.id,
       chat,
       chatId,
+      describeError,
+      enqueueSendToOutbox,
       focusExistingMessage,
       holdTailPin,
       offline,
@@ -1966,9 +2135,10 @@ export default function ConversationScreen() {
         showQuoteNotice(t("message.retryUnavailable"));
         return;
       }
-      if (offline) {
+      if (offline && !getOutboxEntryByClientId(latest.client_id)) {
         // Keep the failed bubble as it is; the text is still there to retry
-        // once the connection is back.
+        // once the connection is back. Outbox-owned entries can be requeued
+        // offline and send themselves when the connection returns.
         setError(offlineCopy("send-message"));
         return;
       }
@@ -1994,6 +2164,66 @@ export default function ConversationScreen() {
           return next;
         });
       };
+
+      // An outbox-owned bubble (queued offline or permanently failed after a
+      // flush) retries through the queue with the same stored client_id, media
+      // ids and local files — even while offline it simply requeues.
+      const outboxEntry =
+        !captionTarget && latest.client_id
+          ? getOutboxEntryByClientId(latest.client_id)
+          : null;
+      if (outboxEntry) {
+        setError(null);
+        void runLatchedRetry(
+          latch,
+          latchKey,
+          async () => {
+            markRetrying(true);
+            setJumpMessages((current) =>
+              current.some(
+                (entry) =>
+                  entry.id === latest.id ||
+                  messageClientId(entry) === outboxEntry.client_id,
+              )
+                ? current.map((entry) =>
+                    entry.id === latest.id ||
+                    messageClientId(entry) === outboxEntry.client_id
+                      ? { ...entry, status: "pending", raw_metadata: null }
+                      : entry,
+                  )
+                : current,
+            );
+            setThreadList((current) =>
+              current.some(
+                (entry) =>
+                  entry.id === latest.id ||
+                  messageClientId(entry) === outboxEntry.client_id,
+              )
+                ? current.map((entry) =>
+                    entry.id === latest.id ||
+                    messageClientId(entry) === outboxEntry.client_id
+                      ? { ...entry, status: "pending", raw_metadata: null }
+                      : entry,
+                  )
+                : current,
+            );
+            try {
+              const ok = await retryOutboxMessage(outboxEntry.client_id);
+              if (!ok) {
+                focusExistingMessage(latest);
+                showQuoteNotice(t("message.retryUnavailable"));
+              }
+            } finally {
+              markRetrying(false);
+            }
+          },
+          () => {
+            focusExistingMessage(latest);
+            showQuoteNotice(t("message.retrying"));
+          },
+        );
+        return;
+      }
 
       void runLatchedRetry(
         latch,
@@ -2295,12 +2525,18 @@ export default function ConversationScreen() {
 
   const deleteMessage = useCallback(
     async (message: BetaMessage, forEveryone: boolean) => {
-      if (message.id.startsWith("local:") && message.status === "failed") {
-        // A failed optimistic bubble has no server UUID to pass to the delete
+      if (
+        message.id.startsWith("local:") &&
+        (message.status === "failed" || message.status === "pending")
+      ) {
+        // A local optimistic bubble has no server UUID to pass to the delete
         // endpoint. A timeout-after-accept may still have left a server row
         // keyed by this client_id, so tombstone it briefly to stop sync/HTTP
         // from resurrecting a row the user already dismissed.
         tombstoneFailedMessage(message);
+        if (message.client_id) {
+          await cancelOutboxMessage(message.client_id);
+        }
         removeCachedMessage(chatId, message.id);
         const remaining = readMessagePages(
           queryClient.getQueryData(queryKeys.messages(chatId)),
@@ -2636,10 +2872,6 @@ export default function ConversationScreen() {
         if (!threadId) setThreadError(null);
         return;
       }
-      if (offline) {
-        setThreadError(offlineCopy("send-message"));
-        return;
-      }
       setThreadSending(true);
       setThreadError(null);
       const clientId = createClientId();
@@ -2666,8 +2898,55 @@ export default function ConversationScreen() {
         });
       }
       setThreadList((current) => [...current, temp]);
-      void api
-        .sendMessage(chatId, body)
+
+      const markThreadFailed = (cause: unknown) => {
+        const data = readMessagePages(
+          queryClient.getQueryData(queryKeys.messages(chatId)),
+        );
+        if (data) {
+          queryClient.setQueryData(
+            queryKeys.messages(chatId),
+            patchMessage(data, temp.id, { status: "failed" }),
+          );
+        }
+        setThreadList((current) =>
+          current.map((message) =>
+            message.id === temp.id ? { ...message, status: "failed" } : message,
+          ),
+        );
+        setThreadError(describeError(cause));
+      };
+      const enqueueThreadReply = async () => {
+        const userId = auth.user?.id;
+        if (!userId) throw new Error(t("err.noSessionToken"));
+        return enqueueOutboxMessage({
+          userId,
+          chatId,
+          body,
+          media: [],
+          optimisticId: temp.id,
+        });
+      };
+
+      if (offline) {
+        const request = sendQueueRef.current
+          .catch(() => undefined)
+          .then(async () => {
+            try {
+              return await enqueueThreadReply();
+            } catch (cause) {
+              markThreadFailed(cause);
+              return undefined;
+            } finally {
+              setThreadSending(false);
+            }
+          });
+        sendQueueRef.current = request;
+        return;
+      }
+      const request = sendQueueRef.current
+        .catch(() => undefined)
+        .then(() => api.sendMessage(chatId, body))
         .then((saved) => {
           const data = readMessagePages(
             queryClient.getQueryData(queryKeys.messages(chatId)),
@@ -2689,26 +2968,31 @@ export default function ConversationScreen() {
           rememberChatMessage(saved);
           invalidateChatMedia(chatId);
         })
-        .catch((cause: unknown) => {
-          const data = readMessagePages(
-            queryClient.getQueryData(queryKeys.messages(chatId)),
-          );
-          if (data) {
-            queryClient.setQueryData(
-              queryKeys.messages(chatId),
-              patchMessage(data, temp.id, { status: "failed" }),
-            );
+        .catch(async (cause: unknown) => {
+          if (isOutboxRetryableFailure(cause)) {
+            try {
+              await enqueueThreadReply();
+              return;
+            } catch (enqueueCause) {
+              markThreadFailed(enqueueCause);
+              return;
+            }
           }
-          setThreadList((current) =>
-            current.map((message) =>
-              message.id === temp.id ? { ...message, status: "failed" } : message,
-            ),
-          );
-          setThreadError(describeError(cause));
+          markThreadFailed(cause);
         })
         .finally(() => setThreadSending(false));
+      sendQueueRef.current = request;
     },
-    [auth.user?.id, capabilities, chat, chatId, offline, rememberChatMessage, threadRoot],
+    [
+      auth.user?.id,
+      capabilities,
+      chat,
+      chatId,
+      offline,
+      rememberChatMessage,
+      t,
+      threadRoot,
+    ],
   );
 
   const toggleReactionFor = useCallback(
@@ -3441,7 +3725,7 @@ export default function ConversationScreen() {
       </View>
       <Rule />
 
-      {offline ? <OfflineBanner style={styles.errorWrap} /> : null}
+      <OfflineBanner style={styles.errorWrap} />
 
       {chat?.source === "local" ? (
         <View style={styles.localBanner}>

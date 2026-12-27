@@ -23,6 +23,7 @@ import { Unbounded_700Bold } from "@expo-google-fonts/unbounded/700Bold";
 import { AuthProvider } from "@/lib/auth";
 import { I18nProvider } from "@/lib/i18n";
 import { AutoLock, RestoreOnResume } from "@/components/auto-lock";
+import { OutboxBridge } from "@/components/outbox-bridge";
 import { AppErrorBoundary } from "@/components/error-boundary";
 import { DialogProvider } from "@/components/ui/dialog";
 import { PushBridge } from "@/components/push-bridge";
@@ -245,6 +246,7 @@ export default function RootLayout() {
                         </View>
                         <AutoLock />
                         <RestoreOnResume />
+                        <OutboxBridge />
                         <UpdateGate />
                         <PushBridge />
                       </ShareIntentRoot>
