@@ -351,9 +351,10 @@ export async function broadcastInstagramImageAttachment(
   target: InstagramBroadcastTarget,
   mediaId: string,
   replyFields: Record<string, string> | null,
+  mutationToken: string = numericInstagramToken(),
 ): Promise<unknown> {
   const form = {
-    ...commonBroadcastFields(ig, target, replyFields),
+    ...commonBroadcastFields(ig, target, replyFields, mutationToken),
     attachment_fbid: mediaId,
     allow_full_aspect_ratio: "true",
     is_x_transport_forward: "false",
@@ -375,8 +376,9 @@ export async function broadcastInstagramVideoAttachment(
   uploadId: string,
   dimensions: { width: number; height: number; durationMs: number },
   replyFields: Record<string, string> | null,
+  mutationToken: string = numericInstagramToken(),
 ): Promise<unknown> {
-  const token = numericInstagramToken();
+  const token = mutationToken;
   const width = Math.max(1, Math.round(dimensions.width || 720));
   const height = Math.max(1, Math.round(dimensions.height || 1280));
   const durationSec = Math.max(
@@ -432,12 +434,13 @@ export async function broadcastInstagramVoiceAttachment(
   mediaId: string,
   uploadId: string,
   replyFields: Record<string, string> | null,
+  mutationToken: string = numericInstagramToken(),
 ): Promise<unknown> {
   const waveform = Array.from({ length: 70 }, () =>
     Math.round((0.2 + Math.random() * 0.75) * 1_000) / 1_000,
   );
   const form: Record<string, string> = {
-    ...commonBroadcastFields(ig, target, replyFields),
+    ...commonBroadcastFields(ig, target, replyFields, mutationToken),
     attachment_fbid: mediaId,
     waveform: JSON.stringify(waveform),
     waveform_sampling_frequency_hz: "10",

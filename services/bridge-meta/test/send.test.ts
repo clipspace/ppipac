@@ -612,6 +612,30 @@ describe("Instagram Messaging send adapter", () => {
     });
   });
 
+  it("accepts an optional bounded client_id on sends", () => {
+    const withKey = parseSendRequest({
+      remote_id: CHAT_ID,
+      kind: "text",
+      text: "hello",
+      client_id: "  client-1  ",
+    });
+    expect(withKey.client_id).toBe("client-1");
+    const withoutKey = parseSendRequest({
+      remote_id: CHAT_ID,
+      kind: "text",
+      text: "hello",
+    });
+    expect(withoutKey.client_id).toBeUndefined();
+    expect(() =>
+      parseSendRequest({
+        remote_id: CHAT_ID,
+        kind: "text",
+        text: "hello",
+        client_id: "x".repeat(201),
+      }),
+    ).toThrow(/client_id is too long/);
+  });
+
   it("refuses Messenger templates", async () => {
     const graph = new FakeGraph();
     const adapter = new InstagramMessagingAdapter({ graphFactory: () => graph });

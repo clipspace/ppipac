@@ -125,6 +125,7 @@ export function parseSendRequest(body: unknown): SendRequest {
   }
   const quickReplies = parseQuickReplies(record["quick_replies"]);
   const template = parseTemplate(record["template"]);
+  const clientId = optionalString(record, "client_id", 200)?.trim() || null;
 
   if (
     text === null &&
@@ -147,6 +148,7 @@ export function parseSendRequest(body: unknown): SendRequest {
     thread_id: threadId,
     quick_replies: quickReplies,
     template,
+    ...(clientId === null ? {} : { client_id: clientId }),
   };
 }
 
@@ -394,11 +396,13 @@ export function parseReactRequest(body: unknown): ReactRequest {
   if (!remove && emoji === "") {
     throw new BadRequestError("emoji is required unless remove is true");
   }
+  const clientId = optionalString(record, "client_id", 200)?.trim() || null;
   return {
     remote_id: requireString(record, "remote_id", 256),
     message_remote_id: requireString(record, "message_remote_id", 256),
     emoji,
     remove,
+    ...(clientId === null ? {} : { client_id: clientId }),
   };
 }
 
@@ -459,6 +463,7 @@ export function parseVoteRequest(body: unknown): VoteRequest {
   ) {
     throw new BadRequestError("poll_timestamp_ms must be a non-negative number");
   }
+  const clientId = optionalString(record, "client_id", 200)?.trim() || null;
   return {
     remote_id: requireString(record, "remote_id", 256),
     message_remote_id: optionalString(record, "message_remote_id", 256),
@@ -468,6 +473,7 @@ export function parseVoteRequest(body: unknown): VoteRequest {
     ...(typeof pollTimestampMs === "number"
       ? { poll_timestamp_ms: pollTimestampMs }
       : {}),
+    ...(clientId === null ? {} : { client_id: clientId }),
   };
 }
 

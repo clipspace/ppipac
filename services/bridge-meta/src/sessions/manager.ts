@@ -61,6 +61,7 @@ import {
   type LoginInput,
   type LoginResult,
 } from "../login.js";
+import { SendIdempotency } from "../send-idempotency.js";
 
 export interface MetaSessionManagerOptions {
   config: MetaConfig;
@@ -71,6 +72,12 @@ export interface MetaSessionManagerOptions {
   userAdapters?: Partial<Record<MetaSource, MetaAdapter>>;
   /** Injectable private-API client factory for sign-in and session tests. */
   instagramClientFactory?: InstagramClientFactory;
+  /** Clock/TTL overrides for outbound send idempotency tests. */
+  sendIdempotencyOptions?: {
+    ttlMs?: number;
+    maxEntries?: number;
+    now?: () => number;
+  };
 }
 
 interface SessionEntry {
@@ -81,6 +88,7 @@ interface SessionEntry {
   internalBaseUrl: string;
   readonly session: MetaSession;
   readonly dispatcher: EventDispatcher;
+  readonly sendIdempotency: SendIdempotency;
   remoteIds: string[];
 }
 
@@ -141,12 +149,18 @@ export class MetaSessionManager {
   private readonly instagramLogin: InstagramLoginManager;
   private readonly sessions = new Map<string, SessionEntry>();
   private readonly remoteIndex = new Map<string, string>();
+  private readonly sendIdempotencyOptions: {
+    ttlMs?: number;
+    maxEntries?: number;
+    now?: () => number;
+  };
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | null = null;
 
   constructor(options: MetaSessionManagerOptions) {
     this.config = options.config;
     this.logger = options.logger;
+    this.sendIdempotencyOptions = options.sendIdempotencyOptions ?? {};
     this.server =
       options.server ??
       new HttpServerClient({
@@ -298,6 +312,7 @@ export class MetaSessionManager {
       internalBaseUrl: request.internal_base_url,
       session,
       dispatcher,
+      sendIdempotency: new SendIdempotency(this.sendIdempotencyOptions),
       remoteIds: [],
     };
     entryRef.current = entry;
@@ -361,7 +376,12 @@ export class MetaSessionManager {
   }
 
   async send(accountId: string, request: SendRequest): Promise<SendResult> {
-    return this.requireEntry(accountId).session.send(request);
+    const entry = this.requireEntry(accountId);
+    return entry.sendIdempotency.run(
+      request.remote_id,
+      request.client_id,
+      () => entry.session.send(request),
+    );
   }
 
   async edit(accountId: string, request: EditRequest): Promise<void> {

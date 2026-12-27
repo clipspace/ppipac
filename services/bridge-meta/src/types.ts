@@ -149,6 +149,8 @@ export interface SendRequest {
   thread_id: string | null;
   quick_replies: QuickReply[] | null;
   template: Record<string, unknown> | null;
+  /** Client-generated idempotency key for retry-safe outbound sends. */
+  client_id?: string | null;
 }
 
 export interface EditRequest {
@@ -258,6 +260,7 @@ export interface ReactRequest {
   message_remote_id: string;
   emoji: string;
   remove: boolean;
+  client_id?: string | null;
 }
 
 export interface VoteRequest {
@@ -267,6 +270,7 @@ export interface VoteRequest {
   option_texts?: string[];
   poll_id?: string | null;
   poll_timestamp_ms?: number | null;
+  client_id?: string | null;
 }
 
 export interface PollCloseRequest {

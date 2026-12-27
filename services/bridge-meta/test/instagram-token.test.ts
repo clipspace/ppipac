@@ -2,7 +2,11 @@
 import { IgApiClient } from "instagram-private-api";
 import { describe, expect, it, vi } from "vitest";
 
-import { numericInstagramToken } from "../src/instagram-user/tokens.js";
+import {
+  instagramSendToken,
+  numericInstagramToken,
+  numericInstagramTokenForClientId,
+} from "../src/instagram-user/tokens.js";
 
 const MAX_INT64 = 9_223_372_036_854_775_807n;
 const UUID_PATTERN =
@@ -31,6 +35,26 @@ describe("numericInstagramToken", () => {
     } finally {
       now.mockRestore();
     }
+  });
+
+  it("derives stable numeric tokens from client_id and falls back when absent", () => {
+    const first = numericInstagramTokenForClientId("client-1");
+    const second = numericInstagramTokenForClientId(" client-1 ");
+    const other = numericInstagramTokenForClientId("client-2");
+    expect(first).toBe(second);
+    expect(first).not.toBe(other);
+    for (const token of [first, other]) {
+      expect(token).toMatch(/^[0-9]{16,19}$/);
+      expect(BigInt(token)).toBeGreaterThanOrEqual(1_000_000_000_000_000n);
+      expect(BigInt(token)).toBeLessThanOrEqual(MAX_INT64);
+      expect(token).not.toMatch(UUID_PATTERN);
+    }
+    expect(instagramSendToken("client-1")).toBe(first);
+    const randomA = instagramSendToken(null);
+    const randomB = instagramSendToken(undefined);
+    expect(randomA).not.toBe(randomB);
+    expect(randomA).not.toBe(first);
+    expect(randomB).not.toBe(first);
   });
 
   it("overrides the library broadcast UUID with numeric form tokens", async () => {

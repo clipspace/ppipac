@@ -5435,10 +5435,10 @@ describe("Instagram numeric broadcast tokens", () => {
     expect(form).toBeDefined();
     const token = form?.["client_context"];
     expect(typeof token).toBe("string");
-    expect(String(token)).toMatch(/^[0-9]{19}$/);
-    expect(String(token)).not.toMatch(UUID_PATTERN);
+    expect(String(token)).toMatch(/^[0-9]{16,19}$/);
     expect(form?.["mutation_token"]).toBe(token);
     expect(form?.["offline_threading_id"]).toBe(token);
+    expect(String(token)).not.toMatch(UUID_PATTERN);
     for (const key of [
       "client_context",
       "mutation_token",
@@ -5483,6 +5483,131 @@ describe("Instagram numeric broadcast tokens", () => {
     quick_replies: null,
     template: null,
   };
+
+  it("reuses a stable client_id token across retries, replies, first contact and media", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [[thread([item("m1", "hello")])]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    vi.stubGlobal("fetch", uploadFetchMock());
+    try {
+      const stable = { ...sendBase, text: "stable text", client_id: "stable-1" };
+      client.nextBroadcastResult = { status: "ok", payload: { item_id: "out-s1" } };
+      await session.send(stable);
+      const retryToken = expectNumericTokenFields(client.broadcastCalls.at(-1)?.form);
+      client.nextBroadcastResult = { status: "ok", payload: { item_id: "out-s2" } };
+      await session.send({ ...stable, text: "retry text" });
+      expect(expectNumericTokenFields(client.broadcastCalls.at(-1)?.form)).toBe(
+        retryToken,
+      );
+
+      client.nextBroadcastResult = { status: "ok", payload: { item_id: "out-s3" } };
+      await session.send({ ...sendBase, text: "other", client_id: "stable-2" });
+      const otherToken = expectNumericTokenFields(client.broadcastCalls.at(-1)?.form);
+      expect(otherToken).not.toBe(retryToken);
+
+      client.nextBroadcastResult = { status: "ok", payload: { item_id: "out-s4" } };
+      await session.send({
+        ...stable,
+        text: "reply",
+        reply_to: "out-s1",
+      });
+      expect(expectNumericTokenFields(client.broadcastCalls.at(-1)?.form)).toBe(
+        retryToken,
+      );
+
+      (
+        session as unknown as { pendingPeers: Set<string> }
+      ).pendingPeers.add("9001");
+      client.nextRequestBody = {
+        status: "ok",
+        payload: {
+          item_id: "out-first",
+          thread_id: "t-new",
+          client_context: "1234567890123456789",
+        },
+      };
+      await session.send({ ...stable, remote_id: "9001", text: "first contact" });
+      expect(expectNumericTokenFields(client.reactionRequests.at(-1)?.form)).toBe(
+        retryToken,
+      );
+
+      const mediaBase = { ...sendBase, text: null, client_id: "stable-media" };
+      client.nextRequestBody = { status: "ok", payload: { item_id: "out-photo" } };
+      await session.send({
+        ...mediaBase,
+        kind: "image",
+        media: {
+          id: "media-image",
+          kind: "image",
+          mime_type: "image/jpeg",
+          file_name: "photo.jpg",
+          view_once: false,
+        },
+      });
+      const photoToken = expectNumericTokenFields(client.reactionRequests.at(-1)?.form);
+      client.nextRequestBody = { status: "ok", payload: { item_id: "out-photo-2" } };
+      await session.send({
+        ...mediaBase,
+        kind: "image",
+        media: {
+          id: "media-image",
+          kind: "image",
+          mime_type: "image/jpeg",
+          file_name: "photo.jpg",
+          view_once: false,
+        },
+      });
+      expect(expectNumericTokenFields(client.reactionRequests.at(-1)?.form)).toBe(
+        photoToken,
+      );
+      client.nextRequestBody = { status: "ok", payload: { item_id: "out-video" } };
+      await session.send({
+        ...mediaBase,
+        kind: "video",
+        media: {
+          id: "media-video",
+          kind: "video",
+          mime_type: "video/mp4",
+          file_name: "clip.mp4",
+          view_once: false,
+          duration_ms: 2_500,
+        },
+      });
+      expect(
+        expectNumericTokenFields(signedBodyForm(client.reactionRequests.at(-1)?.form)),
+      ).toBe(photoToken);
+      client.nextRequestBody = { status: "ok", payload: { item_id: "out-voice" } };
+      await session.send({
+        ...mediaBase,
+        kind: "voice",
+        media: {
+          id: "media-voice",
+          kind: "voice",
+          mime_type: "audio/mp4",
+          file_name: "voice.m4a",
+          view_once: false,
+          voice_note: true,
+        },
+      });
+      expect(expectNumericTokenFields(client.reactionRequests.at(-1)?.form)).toBe(
+        photoToken,
+      );
+
+      client.nextBroadcastResult = { status: "ok", payload: { item_id: "out-r1" } };
+      await session.send({ ...sendBase, text: "random one" });
+      const randomToken = expectNumericTokenFields(client.broadcastCalls.at(-1)?.form);
+      client.nextBroadcastResult = { status: "ok", payload: { item_id: "out-r2" } };
+      await session.send({ ...sendBase, text: "random two" });
+      expect(expectNumericTokenFields(client.broadcastCalls.at(-1)?.form)).not.toBe(
+        randomToken,
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      await session.stop();
+    }
+  });
 
   it("uses distinct numeric tokens for text, replies and first-contact sends", async () => {
     events = [];

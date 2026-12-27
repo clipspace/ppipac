@@ -100,7 +100,7 @@ import {
   uploadInstagramVideo,
   type InstagramSendMediaKind,
 } from "./media.js";
-import { numericInstagramToken } from "./tokens.js";
+import { instagramSendToken } from "./tokens.js";
 import {
   instagramPollNativeId,
   isPollLikeItem,
@@ -1322,6 +1322,7 @@ export class InstagramUserSession implements MetaSession {
   async send(request: SendRequest): Promise<SendResult> {
     const ig = this.requireReady();
     const media = request.media;
+    const sendToken = instagramSendToken(request.client_id);
     let response: unknown;
     let broadcastPath = "/api/v1/direct_v2/threads/broadcast/text/";
     let sent: { itemId: string; clientContext: string | null };
@@ -1374,6 +1375,7 @@ export class InstagramUserSession implements MetaSession {
             broadcastTarget,
             uploaded.mediaId,
             replyFields,
+            sendToken,
           );
         } else if (kind === "video") {
           if (mime !== "video/mp4") {
@@ -1399,6 +1401,7 @@ export class InstagramUserSession implements MetaSession {
               durationMs: media.duration_ms ?? 1_000,
             },
             replyFields,
+            sendToken,
           );
         } else {
           if (mime !== "audio/mp4" && mime !== "audio/x-m4a" && mime !== "audio/m4a") {
@@ -1419,6 +1422,7 @@ export class InstagramUserSession implements MetaSession {
             uploaded.mediaId,
             uploaded.uploadId,
             replyFields,
+            sendToken,
           );
         }
       } else if (request.text !== null && request.text !== undefined) {
@@ -1430,12 +1434,14 @@ export class InstagramUserSession implements MetaSession {
             target.peerId,
             text,
             replyFields,
+            sendToken,
           );
         } else {
           response = await this.broadcastWithReply(
             ig,
             target.threadId,
             replyFields,
+            sendToken,
             async (thread) => await thread.broadcastText(text),
           );
         }
@@ -1549,12 +1555,12 @@ export class InstagramUserSession implements MetaSession {
     ig: InstagramClient,
     remoteId: string,
     replyFields: Record<string, string> | null,
+    token: string,
     action: (
       thread: ReturnType<InstagramClient["entity"]["directThread"]>,
     ) => Promise<T>,
   ): Promise<T> {
     const thread = ig.entity.directThread(remoteId);
-    const token = numericInstagramToken();
     const tokenFields = {
       client_context: token,
       mutation_token: token,
@@ -1631,8 +1637,8 @@ export class InstagramUserSession implements MetaSession {
     peerId: string,
     text: string,
     replyFields: Record<string, string> | null,
+    mutationToken: string = instagramSendToken(null),
   ): Promise<unknown> {
-    const mutationToken = numericInstagramToken();
     const state = ig.state as unknown as {
       cookieCsrfToken?: string;
       uuid?: string;
@@ -1796,7 +1802,7 @@ export class InstagramUserSession implements MetaSession {
     // broadcasts): the endpoint requires reaction_status created/deleted,
     // item_type/node_type and the standard send fields alongside item_id,
     // thread_ids and emoji. The response is `{status:"ok", action:"item_ack"}`.
-    const mutationToken = numericInstagramToken();
+    const mutationToken = instagramSendToken(request.client_id);
     try {
       await ig.request.send({
         url: "/api/v1/direct_v2/threads/broadcast/reaction/",
@@ -1897,7 +1903,7 @@ export class InstagramUserSession implements MetaSession {
     const optionIndexes = selected.map((option) =>
       found.poll.options.findIndex((entry) => entry.id === option.id),
     );
-    const token = numericInstagramToken();
+    const token = instagramSendToken(request.client_id);
     const form: Record<string, string> = {
       action: "send_item",
       thread_ids: JSON.stringify([this.threadIdForRemote(request.remote_id)]),
