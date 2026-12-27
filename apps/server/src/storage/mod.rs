@@ -1313,8 +1313,21 @@ pub enum AvatarMissKind {
     NoAvatar,
 }
 
-/// Normal lifetime of cached avatar bytes (a week).
+/// Freshness of a cached sender avatar. Stale bytes are still valid for
+/// stale-while-revalidate serving until the longer sender cache TTL expires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SenderAvatarFreshness {
+    Fresh,
+    Stale,
+}
+
+/// Normal lifetime of cached chat avatar bytes (a week).
 const AVATAR_CACHE_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// Sender avatars use stale-while-revalidate: they are fresh for a week, then
+/// still served from disk (while a background refresh runs) for up to thirty
+/// days before a synchronous bridge/CDN lookup is required again.
+const SENDER_AVATAR_FRESH_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const SENDER_AVATAR_CACHE_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// Short window for transient avatar failures, so a reconnect or a recovered
 /// CDN link brings the photo back without hammering the bridge meanwhile.
 pub const AVATAR_TRANSIENT_MISS_TTL: Duration = Duration::from_secs(90);
@@ -5553,23 +5566,39 @@ impl UserStorage {
             return;
         };
         let ttl_path = self.paths.sender_avatar_ttl_file(remote_id);
-        Self::shorten_ttl_file(&base, ttl_path, ttl);
+        Self::shorten_ttl_file_for(
+            &base,
+            ttl_path,
+            ttl,
+            SENDER_AVATAR_CACHE_TTL,
+            SENDER_AVATAR_CACHE_TTL,
+        );
     }
 
     fn shorten_ttl_file(base: &Path, ttl_path: Option<PathBuf>, ttl: Duration) {
+        Self::shorten_ttl_file_for(base, ttl_path, ttl, AVATAR_CACHE_TTL, AVATAR_CACHE_TTL);
+    }
+
+    fn shorten_ttl_file_for(
+        base: &Path,
+        ttl_path: Option<PathBuf>,
+        ttl: Duration,
+        default_ttl: Duration,
+        max_ttl: Duration,
+    ) {
         let Some(ttl_path) = ttl_path else {
             return;
         };
         if !base.exists() {
             return;
         }
-        let current = Self::avatar_ttl_from_path(&ttl_path);
+        let current = Self::avatar_ttl_from_path_for(&ttl_path, default_ttl, max_ttl);
         // An invalid/zero sidecar already marks the cache expired; rewriting
         // it would promote the entry back into a fresh window.
         if current.is_zero() {
             return;
         }
-        let wanted = ttl.min(AVATAR_CACHE_TTL).max(Duration::from_secs(1));
+        let wanted = ttl.min(max_ttl).max(Duration::from_secs(1));
         let next = current.min(wanted);
         if next >= current && ttl_path.exists() {
             return;
@@ -5626,12 +5655,20 @@ impl UserStorage {
     }
 
     fn avatar_ttl_from_path(ttl_path: &Path) -> Duration {
+        Self::avatar_ttl_from_path_for(ttl_path, AVATAR_CACHE_TTL, AVATAR_CACHE_TTL)
+    }
+
+    fn avatar_ttl_from_path_for(
+        ttl_path: &Path,
+        default_ttl: Duration,
+        max_ttl: Duration,
+    ) -> Duration {
         match std::fs::read_to_string(ttl_path) {
             Ok(raw) => match raw.trim().parse::<u64>() {
                 Ok(0) | Err(_) => Duration::ZERO,
-                Ok(seconds) => Duration::from_secs(seconds).min(AVATAR_CACHE_TTL),
+                Ok(seconds) => Duration::from_secs(seconds).min(max_ttl),
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => AVATAR_CACHE_TTL,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => default_ttl,
             // A sidecar we cannot read must shorten/expire the entry, never
             // fall back to the long default.
             Err(_) => Duration::ZERO,
@@ -5651,6 +5688,33 @@ impl UserStorage {
         !ttl.is_zero() && age <= ttl
     }
 
+    fn sender_avatar_file_freshness(
+        path: &Path,
+        ttl_path: Option<PathBuf>,
+    ) -> Option<SenderAvatarFreshness> {
+        let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+        let age = SystemTime::now()
+            .duration_since(modified)
+            .unwrap_or_default();
+        // A TTL sidecar marks transient/shortened fallback bytes. Those must
+        // expire at their recorded TTL instead of being served stale.
+        if let Some(ttl_path) = ttl_path.filter(|ttl_path| ttl_path.exists()) {
+            let ttl = Self::avatar_ttl_from_path_for(
+                &ttl_path,
+                SENDER_AVATAR_CACHE_TTL,
+                SENDER_AVATAR_CACHE_TTL,
+            );
+            return (!ttl.is_zero() && age <= ttl).then_some(SenderAvatarFreshness::Fresh);
+        }
+        if age <= SENDER_AVATAR_FRESH_TTL {
+            Some(SenderAvatarFreshness::Fresh)
+        } else if age <= SENDER_AVATAR_CACHE_TTL {
+            Some(SenderAvatarFreshness::Stale)
+        } else {
+            None
+        }
+    }
+
     fn remove_avatar_variants(&self, chat_id: Uuid) {
         for size in AVATAR_VARIANT_SIZES {
             if let Some(path) = self.paths.avatar_variant_file(&chat_id.to_string(), size) {
@@ -5660,11 +5724,15 @@ impl UserStorage {
     }
 
     fn read_fresh_avatar_file(path: &Path) -> Option<Vec<u8>> {
+        Self::read_avatar_file_within(path, AVATAR_CACHE_TTL)
+    }
+
+    fn read_avatar_file_within(path: &Path, ttl: Duration) -> Option<Vec<u8>> {
         let modified = std::fs::metadata(path).ok()?.modified().ok()?;
         let age = SystemTime::now()
             .duration_since(modified)
             .unwrap_or_default();
-        if age > AVATAR_CACHE_TTL {
+        if age > ttl {
             return None;
         }
         std::fs::read(path).ok()
@@ -5946,14 +6014,29 @@ impl UserStorage {
     }
 
     /// The same cache, keyed by the participant's WhatsApp JID, for the small
-    /// photos next to group messages.
+    /// photos next to group messages. Valid stale bytes (older than the fresh
+    /// week, younger than the 30-day sender cache lifetime) are returned too so
+    /// callers can serve them while refreshing in the background; use
+    /// [`Self::cached_sender_avatar_with_freshness`] to distinguish them.
     pub fn cached_sender_avatar(&self, remote_id: &str) -> Option<Vec<u8>> {
+        self.cached_sender_avatar_with_freshness(remote_id)
+            .map(|(bytes, _freshness)| bytes)
+    }
+
+    /// Cached sender bytes plus whether they crossed the 7-day fresh window.
+    pub fn cached_sender_avatar_with_freshness(
+        &self,
+        remote_id: &str,
+    ) -> Option<(Vec<u8>, SenderAvatarFreshness)> {
         let path = self.paths.sender_avatar_file(remote_id)?;
         let ttl_path = self.paths.sender_avatar_ttl_file(remote_id);
-        if !Self::avatar_file_fresh(&path, ttl_path) {
-            return None;
-        }
-        std::fs::read(path).ok()
+        let freshness = Self::sender_avatar_file_freshness(&path, ttl_path)?;
+        std::fs::read(path).ok().map(|bytes| (bytes, freshness))
+    }
+
+    pub fn cached_sender_avatar_is_stale(&self, remote_id: &str) -> bool {
+        self.cached_sender_avatar_with_freshness(remote_id)
+            .is_some_and(|(_, freshness)| freshness == SenderAvatarFreshness::Stale)
     }
 
     pub fn store_sender_avatar(&self, remote_id: &str, bytes: &[u8]) -> Result<(), AppError> {
@@ -5993,7 +6076,7 @@ impl UserStorage {
             if ttl.is_zero() {
                 return Err(AppError::internal("invalid transient avatar ttl"));
             }
-            let ttl = ttl.min(AVATAR_CACHE_TTL).as_secs().max(1);
+            let ttl = ttl.min(SENDER_AVATAR_CACHE_TTL).as_secs().max(1);
             let ttl_file = ttl_file
                 .as_ref()
                 .ok_or_else(|| AppError::internal("invalid sender id"))?;
@@ -6033,8 +6116,12 @@ impl UserStorage {
         if !ttl_path.exists() {
             return false;
         }
-        let ttl = Self::avatar_ttl_from_path(&ttl_path);
-        !ttl.is_zero() && ttl < AVATAR_CACHE_TTL
+        let ttl = Self::avatar_ttl_from_path_for(
+            &ttl_path,
+            SENDER_AVATAR_CACHE_TTL,
+            SENDER_AVATAR_CACHE_TTL,
+        );
+        !ttl.is_zero() && ttl < SENDER_AVATAR_CACHE_TTL
     }
 
     /// Drop cached sender bytes and variants without leaving a negative marker
@@ -6065,11 +6152,11 @@ impl UserStorage {
     ) -> Option<Vec<u8>> {
         let base = self.paths.sender_avatar_file(remote_id)?;
         let ttl_path = self.paths.sender_avatar_ttl_file(remote_id);
-        if !Self::avatar_file_fresh(&base, ttl_path) {
-            return None;
-        }
+        // Stale bases stay servable while a refresh runs, so their resized
+        // variants stay valid too until the longer sender cache TTL expires.
+        Self::sender_avatar_file_freshness(&base, ttl_path)?;
         let path = self.paths.sender_avatar_variant_file(remote_id, size)?;
-        let raw = Self::read_fresh_avatar_file(&path)?;
+        let raw = Self::read_avatar_file_within(&path, SENDER_AVATAR_CACHE_TTL)?;
         Self::decode_avatar_variant(raw, expected_digest)
     }
 
@@ -13668,6 +13755,89 @@ mod tests {
                 & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[tokio::test]
+    async fn sender_avatar_stale_window_is_served_but_transient_sidecar_expires_cleanly() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let sender = "stale-sender@s.whatsapp.net";
+        let base = vec![1u8, 2, 3, 4];
+        let variant = vec![9u8, 8, 7];
+        let digest = "0123456789abcdef";
+
+        storage
+            .store_sender_avatar(sender, &base)
+            .expect("sender store");
+        assert_eq!(
+            storage.cached_sender_avatar_with_freshness(sender),
+            Some((base.clone(), SenderAvatarFreshness::Fresh))
+        );
+        assert!(!storage.cached_sender_avatar_is_stale(sender));
+        storage
+            .store_sender_avatar_variant(sender, 64, &variant, digest)
+            .expect("sender variant");
+
+        let base_path = storage
+            .paths
+            .sender_avatar_file(sender)
+            .expect("sender base path");
+        // Older than the 7-day fresh window but younger than the 30-day cache
+        // max: still served, now marked stale for background refresh.
+        let stale = SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&base_path)
+            .expect("open sender base")
+            .set_modified(stale)
+            .expect("backdate sender base");
+        assert_eq!(
+            storage.cached_sender_avatar_with_freshness(sender),
+            Some((base.clone(), SenderAvatarFreshness::Stale))
+        );
+        assert!(storage.cached_sender_avatar_is_stale(sender));
+        assert_eq!(storage.cached_sender_avatar(sender), Some(base.clone()));
+        assert_eq!(
+            storage.cached_sender_avatar_variant(sender, 64, digest),
+            Some(variant.clone()),
+            "stale sender base keeps its resized variant servable"
+        );
+
+        // Past the 30-day sender cache lifetime the bytes and variant expire.
+        let expired = SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&base_path)
+            .expect("open sender base")
+            .set_modified(expired)
+            .expect("expire sender base");
+        assert_eq!(storage.cached_sender_avatar_with_freshness(sender), None);
+        assert!(storage.cached_sender_avatar(sender).is_none());
+        assert!(storage
+            .cached_sender_avatar_variant(sender, 64, digest)
+            .is_none());
+
+        // A transient TTL sidecar expires at its recorded 90s window instead
+        // of being served stale until the 30-day maximum.
+        let transient_sender = "transient-sender@s.whatsapp.net";
+        storage
+            .store_sender_avatar_transient(transient_sender, &base)
+            .expect("transient sender store");
+        let transient_base = storage
+            .paths
+            .sender_avatar_file(transient_sender)
+            .expect("transient base path");
+        let old = SystemTime::now() - Duration::from_secs(AVATAR_TRANSIENT_MISS_TTL.as_secs() + 5);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&transient_base)
+            .expect("open transient base")
+            .set_modified(old)
+            .expect("backdate transient base");
+        assert_eq!(
+            storage.cached_sender_avatar_with_freshness(transient_sender),
+            None
+        );
+        assert!(storage.cached_sender_avatar(transient_sender).is_none());
     }
 
     #[tokio::test]

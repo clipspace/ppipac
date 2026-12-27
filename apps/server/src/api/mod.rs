@@ -63,7 +63,9 @@ use crate::models::{
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
 use crate::search::{SearchDocument, SearchFilters};
 use crate::state::{AppState, PendingReceiptRegistry};
-use crate::storage::{atomic_write_private, AvatarMissKind, UserPaths, UserStorage};
+use crate::storage::{
+    atomic_write_private, AvatarMissKind, SenderAvatarFreshness, UserPaths, UserStorage,
+};
 use crate::ws::{self, WsHub};
 
 const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
@@ -4013,6 +4015,12 @@ async fn get_chat(
         tracing::debug!(code = error.code(), "could not expire message pins");
     }
     let chat = load_chat(&storage, id).await?;
+    spawn_sender_avatar_prewarm(
+        Arc::clone(&state),
+        session.user.clone(),
+        Arc::clone(&storage),
+        chat.clone(),
+    );
     Ok(Json(
         chat_dto(&state, session.user.id, &storage, chat).await?,
     ))
@@ -5712,6 +5720,12 @@ async fn list_messages(
     if parse_optional_flag(query.compact.as_deref()) {
         compact_messages(&mut page.messages);
     }
+    spawn_sender_avatar_prewarm(
+        Arc::clone(&state),
+        session.user.clone(),
+        Arc::clone(&storage),
+        chat.clone(),
+    );
     Ok(Json(page))
 }
 
@@ -12422,6 +12436,267 @@ fn sender_avatar_gate(sender: &str) -> Arc<SenderAvatarGate> {
     }))
 }
 
+/// Most recent distinct senders one chat-open prewarm may inspect.
+const SENDER_AVATAR_PREWARM_MAX_SENDERS: u32 = 20;
+/// Concurrent sender-avatar lookups allowed per account/bridge.
+const SENDER_AVATAR_PREWARM_CONCURRENCY: usize = 4;
+/// Longest one background sender-avatar prewarm batch may run.
+const SENDER_AVATAR_PREWARM_TASK_TIMEOUT: Duration = Duration::from_secs(20);
+/// Longest one sender's prewarm/refresh lookup may take.
+const SENDER_AVATAR_PREWARM_PER_SENDER_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SenderAvatarPrewarmScope {
+    user_id: Uuid,
+    source: &'static str,
+    account_id: Option<Uuid>,
+}
+
+/// Global dedupe and per-account concurrency limits for background sender
+/// avatar prewarm / stale refresh work. The in-flight set is keyed by user and
+/// sender so concurrent chat opens (or a chat open racing an on-demand avatar
+/// request that went stale) never issue duplicate bridge lookups.
+struct SenderAvatarPrewarmRegistry {
+    in_flight: Mutex<HashSet<(Uuid, String)>>,
+    semaphores: Mutex<HashMap<SenderAvatarPrewarmScope, Arc<tokio::sync::Semaphore>>>,
+}
+
+fn sender_avatar_prewarm_registry() -> &'static SenderAvatarPrewarmRegistry {
+    use std::sync::OnceLock;
+    static REGISTRY: OnceLock<SenderAvatarPrewarmRegistry> = OnceLock::new();
+    REGISTRY.get_or_init(|| SenderAvatarPrewarmRegistry {
+        in_flight: Mutex::new(HashSet::new()),
+        semaphores: Mutex::new(HashMap::new()),
+    })
+}
+
+struct SenderAvatarPrewarmGuard {
+    user_id: Uuid,
+    sender: String,
+}
+
+impl Drop for SenderAvatarPrewarmGuard {
+    fn drop(&mut self) {
+        let mut in_flight = sender_avatar_prewarm_registry()
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        in_flight.remove(&(self.user_id, self.sender.clone()));
+    }
+}
+
+fn try_register_sender_avatar_prewarm(
+    user_id: Uuid,
+    sender: &str,
+) -> Option<SenderAvatarPrewarmGuard> {
+    let mut in_flight = sender_avatar_prewarm_registry()
+        .in_flight
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if in_flight.insert((user_id, sender.to_owned())) {
+        Some(SenderAvatarPrewarmGuard {
+            user_id,
+            sender: sender.to_owned(),
+        })
+    } else {
+        None
+    }
+}
+
+fn sender_avatar_prewarm_semaphore(user_id: Uuid, chat: &Chat) -> Arc<tokio::sync::Semaphore> {
+    let scope = SenderAvatarPrewarmScope {
+        user_id,
+        source: chat.source.as_str(),
+        account_id: chat.account_id,
+    };
+    let mut semaphores = sender_avatar_prewarm_registry()
+        .semaphores
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if semaphores.len() > 128 {
+        semaphores.retain(|_, semaphore| Arc::strong_count(semaphore) > 1);
+    }
+    Arc::clone(semaphores.entry(scope).or_insert_with(|| {
+        Arc::new(tokio::sync::Semaphore::new(
+            SENDER_AVATAR_PREWARM_CONCURRENCY,
+        ))
+    }))
+}
+
+/// Background sender-avatar prewarm is only meaningful for group chats on a
+/// bridge source that has a live profile-picture lookup and an owning account.
+fn sender_avatar_prewarm_supported(chat: &Chat) -> bool {
+    chat.kind == ChatKind::Group
+        && chat.account_id.is_some()
+        && matches!(chat.source, Source::Whatsapp | Source::Instagram)
+}
+
+/// Whether a sender needs a background lookup now, and whether the lookup is
+/// a stale refresh (true) or an initial warm (false). Fresh caches and fresh
+/// negative markers are left alone.
+fn sender_avatar_prewarm_needed(storage: &UserStorage, sender: &str) -> Option<bool> {
+    if storage.sender_avatar_marked_removed(sender) {
+        return None;
+    }
+    match storage.cached_sender_avatar_with_freshness(sender) {
+        Some((_, SenderAvatarFreshness::Fresh)) => None,
+        Some((_, SenderAvatarFreshness::Stale)) => Some(true),
+        None => {
+            if storage.sender_avatar_known_missing(sender) {
+                None
+            } else {
+                Some(false)
+            }
+        }
+    }
+}
+
+/// Resolve recent distinct senders of one group, bounded by the per-account
+/// semaphore and deduped globally per sender. Callers await this directly in
+/// tests; production triggers go through [`spawn_sender_avatar_prewarm`].
+async fn prewarm_sender_avatars(
+    state: &Arc<AppState>,
+    user: &User,
+    storage: &Arc<UserStorage>,
+    chat: &Chat,
+) {
+    if !sender_avatar_prewarm_supported(chat) {
+        return;
+    }
+    let senders = match storage
+        .recent_chat_sender_ids(chat.id, SENDER_AVATAR_PREWARM_MAX_SENDERS)
+        .await
+    {
+        Ok(senders) => senders,
+        Err(error) => {
+            tracing::debug!(
+                code = error.code(),
+                chat_id = %chat.id,
+                "could not list recent senders for avatar prewarm"
+            );
+            return;
+        }
+    };
+    let mut planned = Vec::new();
+    for sender in senders {
+        let Some(refresh) = sender_avatar_prewarm_needed(storage, &sender) else {
+            continue;
+        };
+        let Some(guard) = try_register_sender_avatar_prewarm(user.id, &sender) else {
+            continue;
+        };
+        planned.push((sender, refresh, guard));
+    }
+    if planned.is_empty() {
+        return;
+    }
+    use futures_util::StreamExt as _;
+    let semaphore = sender_avatar_prewarm_semaphore(user.id, chat);
+    let work = futures_util::stream::iter(planned.into_iter().map(|(sender, refresh, guard)| {
+        let state = Arc::clone(state);
+        let storage = Arc::clone(storage);
+        let user = user.clone();
+        let chat = chat.clone();
+        let semaphore = Arc::clone(&semaphore);
+        async move {
+            let _guard = guard;
+            let Ok(permit) = semaphore.acquire_owned().await else {
+                return;
+            };
+            let outcome = tokio::time::timeout(
+                SENDER_AVATAR_PREWARM_PER_SENDER_TIMEOUT,
+                resolve_sender_avatar(&state, &user, &storage, &chat, &sender, refresh),
+            )
+            .await;
+            match outcome {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => tracing::debug!(
+                    code = error.code(),
+                    sender = %sender,
+                    "sender avatar prewarm skipped"
+                ),
+                Err(_) => tracing::debug!(
+                    sender = %sender,
+                    "sender avatar prewarm timed out"
+                ),
+            }
+            drop(permit);
+        }
+    }))
+    .buffer_unordered(SENDER_AVATAR_PREWARM_CONCURRENCY);
+    work.for_each(|_| async {}).await;
+}
+
+/// Kick off a non-blocking bounded prewarm for a chat's recent group senders.
+fn spawn_sender_avatar_prewarm(
+    state: Arc<AppState>,
+    user: User,
+    storage: Arc<UserStorage>,
+    chat: Chat,
+) {
+    if !sender_avatar_prewarm_supported(&chat) {
+        return;
+    }
+    tokio::spawn(async move {
+        let outcome = tokio::time::timeout(
+            SENDER_AVATAR_PREWARM_TASK_TIMEOUT,
+            prewarm_sender_avatars(&state, &user, &storage, &chat),
+        )
+        .await;
+        if outcome.is_err() {
+            tracing::debug!(
+                chat_id = %chat.id,
+                "sender avatar prewarm timed out"
+            );
+        }
+    });
+}
+
+/// Refresh one stale sender avatar in the background, sharing the prewarm
+/// in-flight dedupe and per-account concurrency limit.
+fn spawn_sender_avatar_refresh(
+    state: Arc<AppState>,
+    user: User,
+    storage: Arc<UserStorage>,
+    chat: Chat,
+    sender: String,
+) {
+    if !matches!(
+        chat.source,
+        Source::Whatsapp | Source::Instagram | Source::Snapchat
+    ) {
+        return;
+    }
+    let Some(guard) = try_register_sender_avatar_prewarm(user.id, &sender) else {
+        return;
+    };
+    tokio::spawn(async move {
+        let _guard = guard;
+        let semaphore = sender_avatar_prewarm_semaphore(user.id, &chat);
+        let Ok(permit) = semaphore.acquire_owned().await else {
+            return;
+        };
+        let outcome = tokio::time::timeout(
+            SENDER_AVATAR_PREWARM_PER_SENDER_TIMEOUT,
+            resolve_sender_avatar(&state, &user, &storage, &chat, &sender, true),
+        )
+        .await;
+        match outcome {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => tracing::debug!(
+                code = error.code(),
+                sender = %sender,
+                "sender avatar stale refresh skipped"
+            ),
+            Err(_) => tracing::debug!(
+                sender = %sender,
+                "sender avatar stale refresh timed out"
+            ),
+        }
+        drop(permit);
+    });
+}
+
 #[cfg(test)]
 mod avatar_apply_test_hook {
     use std::collections::HashMap;
@@ -13607,15 +13882,17 @@ async fn notify_sender_avatar(
         .ok_or_else(unavailable)?;
     let storage = state.storage_for(&user).await?;
     let chat = storage.get_chat(chat_id).await?.ok_or_else(unavailable)?;
-    let base = resolve_sender_avatar(
-        &state,
-        &user,
-        &storage,
-        &chat,
-        &sender,
-        avatar_refresh_requested(&query),
-    )
-    .await?;
+    let refresh = avatar_refresh_requested(&query);
+    let base = resolve_sender_avatar(&state, &user, &storage, &chat, &sender, refresh).await?;
+    if !refresh && storage.cached_sender_avatar_is_stale(&sender) {
+        spawn_sender_avatar_refresh(
+            Arc::clone(&state),
+            user.clone(),
+            Arc::clone(&storage),
+            chat.clone(),
+            sender.clone(),
+        );
+    }
     let bytes =
         apply_avatar_variant(&storage, AvatarVariantTarget::Sender(&sender), size, base).await;
     Ok(avatar_response(&headers, bytes))
@@ -13896,15 +14173,18 @@ async fn sender_avatar(
         .get_chat(id)
         .await?
         .ok_or_else(|| AppError::not_found("chat not found"))?;
-    let base = resolve_sender_avatar(
-        &state,
-        &session.user,
-        &storage,
-        &chat,
-        &sender,
-        avatar_refresh_requested(&query),
-    )
-    .await?;
+    let refresh = avatar_refresh_requested(&query);
+    let base =
+        resolve_sender_avatar(&state, &session.user, &storage, &chat, &sender, refresh).await?;
+    if !refresh && storage.cached_sender_avatar_is_stale(&sender) {
+        spawn_sender_avatar_refresh(
+            Arc::clone(&state),
+            session.user.clone(),
+            Arc::clone(&storage),
+            chat.clone(),
+            sender.clone(),
+        );
+    }
     let bytes =
         apply_avatar_variant(&storage, AvatarVariantTarget::Sender(&sender), size, base).await;
     Ok(avatar_response(&headers, bytes))
@@ -13999,6 +14279,19 @@ async fn resolve_sender_avatar(
     ) {
         return Err(AppError::not_found("avatar not available"));
     }
+    // Fast path before the per-sender gate: fresh bytes (and stale bytes
+    // served while a background refresh is in flight) must answer without
+    // waiting behind a slow bridge lookup holding the sender gate.
+    if !refresh {
+        if let Some((bytes, _freshness)) = storage.cached_sender_avatar_with_freshness(sender) {
+            if !sender_avatar_is_removed(storage, chat, sender).await? {
+                return Ok(bytes);
+            }
+        }
+        if storage.sender_avatar_known_missing(sender) {
+            return Err(AppError::not_found("avatar not available"));
+        }
+    }
     let gate = sender_avatar_gate(sender);
     let _guard = gate.lock.lock().await;
     let sender_removed = sender_avatar_is_removed(storage, chat, sender).await?;
@@ -14012,7 +14305,9 @@ async fn resolve_sender_avatar(
     }
     if !sender_removed {
         if !refresh {
-            if let Some(bytes) = storage.cached_sender_avatar(sender) {
+            if let Some((bytes, _freshness)) = storage.cached_sender_avatar_with_freshness(sender) {
+                // Fresh bytes return immediately; stale bytes are also served
+                // immediately (callers/prewarm schedule the background refresh).
                 return Ok(bytes);
             }
         }
@@ -60555,6 +60850,847 @@ mod tests {
             crate::storage::AVATAR_TRANSIENT_MISS_TTL
                 .as_secs()
                 .to_string()
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_open_prewarm_is_non_blocking_and_warms_sender_avatar_variant() {
+        let photo = solid_png(128, 128);
+        let photo_cdn = photo.clone();
+        let cdn = Router::new().route(
+            "/avatar/{id}",
+            get(move |Path(_id): Path<String>| {
+                let photo = photo_cdn.clone();
+                async move { ([(CONTENT_TYPE, "image/png")], photo) }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let started_bridge = Arc::clone(&started);
+        let release_bridge = Arc::clone(&release);
+        let released_bridge = Arc::clone(&released);
+        let calls_bridge = Arc::clone(&calls);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let started = Arc::clone(&started_bridge);
+                let release = Arc::clone(&release_bridge);
+                let released = Arc::clone(&released_bridge);
+                let calls = Arc::clone(&calls_bridge);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    started.notify_one();
+                    while !released.load(std::sync::atomic::Ordering::SeqCst) {
+                        if tokio::time::timeout(Duration::from_secs(5), release.notified())
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    let url = format!("http://{cdn_addr}/avatar/{remote_id}");
+                    Json(json!({"remote_id": remote_id, "url": url})).into_response()
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "waprewarmopen").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999000111@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-prewarm-open@g.us".to_owned()),
+                title: "Prewarm".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        let sender = "blocked-sender@s.whatsapp.net";
+        seed_group_message(
+            &storage,
+            chat.id,
+            "prewarm-block-msg",
+            Some(sender),
+            Some("Blocked"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            Some(account.id),
+        )
+        .await;
+
+        // Opening the chat must return without waiting for the bridge prewarm.
+        let (status, _headers, _body) = tokio::time::timeout(
+            Duration::from_secs(2),
+            server.raw(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            )),
+        )
+        .await
+        .expect("chat-open must not block on avatar prewarm");
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .expect("chat-open prewarm must reach the bridge");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        released.store(true, std::sync::atomic::Ordering::SeqCst);
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if storage.cached_sender_avatar(sender).is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("prewarm must cache the sender avatar");
+
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/senders/{sender}/avatar?s=64", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "warm cache must serve the avatar without another bridge lookup"
+        );
+        let cached_variant = storage
+            .cached_sender_avatar_variant(sender, 64, &avatar_version(&photo))
+            .expect("64px variant cached");
+        assert_eq!(cached_variant, bytes);
+        let decoded = image::load_from_memory(&bytes).expect("decode variant");
+        assert_eq!((decoded.width(), decoded.height()), (64, 64));
+        assert!(
+            paths
+                .sender_avatar_variant_file(sender, 64)
+                .expect("variant path")
+                .exists(),
+            "warm cache request must persist the .s64 variant"
+        );
+    }
+
+    #[tokio::test]
+    async fn prewarm_sender_avatars_bounds_per_account_concurrency_and_dedupes_in_flight() {
+        let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let max_active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let active_bridge = Arc::clone(&active);
+        let max_active_bridge = Arc::clone(&max_active);
+        let calls_bridge = Arc::clone(&calls);
+        let started_bridge = Arc::clone(&started);
+        let gate_bridge = Arc::clone(&gate);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let active = Arc::clone(&active_bridge);
+                let max_active = Arc::clone(&max_active_bridge);
+                let calls = Arc::clone(&calls_bridge);
+                let started = Arc::clone(&started_bridge);
+                let gate = Arc::clone(&gate_bridge);
+                async move {
+                    let current = active.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    max_active.fetch_max(current, std::sync::atomic::Ordering::SeqCst);
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    started.notify_one();
+                    let _ = gate.acquire().await;
+                    active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    Json(json!({"remote_id": remote_id, "url": null}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (_token, user) = register_plain(&server, "waprewarmbound").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999000222@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-prewarm-bound@g.us".to_owned()),
+                title: "Bound".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        for index in 0..8 {
+            let sender = format!("bound-{index}@s.whatsapp.net");
+            seed_group_message(
+                &storage,
+                chat.id,
+                &format!("bound-msg-{index}"),
+                Some(&sender),
+                Some("Bound"),
+                Direction::Incoming,
+                Source::Whatsapp,
+                Some(account.id),
+            )
+            .await;
+        }
+        let state = Arc::clone(&server.state);
+        let storage_run = Arc::clone(&storage);
+        let user_run = user.clone();
+        let chat_run = chat.clone();
+        let run = tokio::spawn(async move {
+            prewarm_sender_avatars(&state, &user_run, &storage_run, &chat_run).await;
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if calls.load(std::sync::atomic::Ordering::SeqCst) >= 4 {
+                    break;
+                }
+                started.notified().await;
+            }
+        })
+        .await
+        .expect("prewarm must start four lookups");
+        tokio::task::yield_now().await;
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            4,
+            "only four bridge lookups may run at once for the account"
+        );
+        assert_eq!(active.load(std::sync::atomic::Ordering::SeqCst), 4);
+        gate.add_permits(8);
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("prewarm batch finishes")
+            .expect("prewarm task");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 8);
+        assert_eq!(
+            max_active.load(std::sync::atomic::Ordering::SeqCst),
+            4,
+            "concurrency limit is four per account"
+        );
+        assert_eq!(active.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Concurrent prewarm calls for one sender share a single in-flight
+        // bridge lookup instead of duplicating it.
+        let dedupe_started = Arc::new(tokio::sync::Notify::new());
+        let dedupe_release = Arc::new(tokio::sync::Notify::new());
+        let dedupe_released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dedupe_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let started_bridge = Arc::clone(&dedupe_started);
+        let release_bridge = Arc::clone(&dedupe_release);
+        let released_bridge = Arc::clone(&dedupe_released);
+        let calls_bridge = Arc::clone(&dedupe_calls);
+        let dedupe_bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let started = Arc::clone(&started_bridge);
+                let release = Arc::clone(&release_bridge);
+                let released = Arc::clone(&released_bridge);
+                let calls = Arc::clone(&calls_bridge);
+                async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    started.notify_one();
+                    while !released.load(std::sync::atomic::Ordering::SeqCst) {
+                        if tokio::time::timeout(Duration::from_secs(5), release.notified())
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    Json(json!({"remote_id": remote_id, "url": null}))
+                }
+            }),
+        );
+        let dedupe_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("dedupe bridge bind");
+        let dedupe_addr = dedupe_listener.local_addr().expect("dedupe addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(dedupe_listener, dedupe_bridge).await;
+        });
+        let dedupe_server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{dedupe_addr}");
+        })
+        .await;
+        let (_token, dedupe_user) = register_plain(&dedupe_server, "waprewarmdedupe").await;
+        let dedupe_account = make_account_with_remote_id(
+            &dedupe_server,
+            dedupe_user.id,
+            Source::Whatsapp,
+            "420999000333@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let dedupe_storage = dedupe_server
+            .state
+            .storage_for(&dedupe_user)
+            .await
+            .expect("storage");
+        let dedupe_chat = dedupe_storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-prewarm-dedupe@g.us".to_owned()),
+                title: "Dedupe".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(dedupe_account.id),
+            })
+            .await
+            .expect("chat");
+        let dedupe_sender = "dedupe-sender@s.whatsapp.net";
+        seed_group_message(
+            &dedupe_storage,
+            dedupe_chat.id,
+            "dedupe-msg",
+            Some(dedupe_sender),
+            Some("Dedupe"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            Some(dedupe_account.id),
+        )
+        .await;
+        let state = Arc::clone(&dedupe_server.state);
+        let storage_run = Arc::clone(&dedupe_storage);
+        let user_run = dedupe_user.clone();
+        let chat_run = dedupe_chat.clone();
+        let first = tokio::spawn(async move {
+            prewarm_sender_avatars(&state, &user_run, &storage_run, &chat_run).await;
+        });
+        tokio::time::timeout(Duration::from_secs(5), dedupe_started.notified())
+            .await
+            .expect("first prewarm reached the bridge");
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            prewarm_sender_avatars(
+                &dedupe_server.state,
+                &dedupe_user,
+                &dedupe_storage,
+                &dedupe_chat,
+            ),
+        )
+        .await
+        .expect("second prewarm must skip the in-flight sender and return");
+        assert_eq!(
+            dedupe_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "in-flight dedupe must keep concurrent opens to one bridge lookup"
+        );
+        dedupe_released.store(true, std::sync::atomic::Ordering::SeqCst);
+        dedupe_release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("first dedupe prewarm finishes")
+            .expect("task");
+        assert_eq!(dedupe_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn prewarm_fetches_only_missing_or_stale_senders_and_uses_lid_canonical_lookup() {
+        let photo = colored_png([70, 130, 210]);
+        let photo_cdn = photo.clone();
+        let cdn = Router::new().route(
+            "/avatar/{id}",
+            get(move |Path(_id): Path<String>| {
+                let photo = photo_cdn.clone();
+                async move { ([(CONTENT_TYPE, "image/png")], photo) }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let requested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let requested_bridge = Arc::clone(&requested);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let requested = Arc::clone(&requested_bridge);
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    requested.lock().expect("lock").push(remote_id.clone());
+                    let url = format!("http://{cdn_addr}/avatar/{remote_id}");
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (_token, user) = register_plain(&server, "waprewarmfilter").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999000444@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        storage
+            .upsert_chat_alias("123@lid", "420123@s.whatsapp.net", Some(account.id))
+            .await
+            .expect("alias");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-prewarm-filter@g.us".to_owned()),
+                title: "Filter".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        let fresh_sender = "fresh-sender@s.whatsapp.net";
+        let stale_sender = "stale-sender@s.whatsapp.net";
+        let missing_sender = "none-sender@s.whatsapp.net";
+        let fresh_bytes = colored_png([10, 20, 30]);
+        let stale_old = colored_png([200, 10, 20]);
+        storage
+            .store_sender_avatar(fresh_sender, &fresh_bytes)
+            .expect("fresh");
+        storage
+            .store_sender_avatar(stale_sender, &stale_old)
+            .expect("stale");
+        let stale_path = paths
+            .sender_avatar_file(stale_sender)
+            .expect("stale sender path");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&stale_path)
+            .expect("open stale")
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60))
+            .expect("backdate stale");
+        storage.mark_sender_avatar_missing(missing_sender, AvatarMissKind::NoAvatar);
+        for (index, sender) in [fresh_sender, stale_sender, "123@lid"]
+            .into_iter()
+            .enumerate()
+        {
+            seed_group_message(
+                &storage,
+                chat.id,
+                &format!("filter-msg-{index}"),
+                Some(sender),
+                Some("Filter"),
+                Direction::Incoming,
+                Source::Whatsapp,
+                Some(account.id),
+            )
+            .await;
+        }
+
+        prewarm_sender_avatars(&server.state, &user, &storage, &chat).await;
+        let seen = requested.lock().expect("lock").clone();
+        assert!(
+            seen.iter().any(|id| id == "420123@s.whatsapp.net"),
+            "LID sender must be looked up through its canonical PN: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|id| id == stale_sender),
+            "stale sender must be refreshed: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|id| id == "fresh-sender@s.whatsapp.net"
+                || id == missing_sender
+                || id == "123@lid"
+                || id == missing_sender),
+            "fresh cache/negative marker and raw LID must not be requested: {seen:?}"
+        );
+        assert_eq!(
+            seen.len(),
+            2,
+            "only stale and missing senders fetched: {seen:?}"
+        );
+        assert_eq!(
+            storage.cached_sender_avatar(fresh_sender),
+            Some(fresh_bytes),
+            "fresh sender cache is untouched"
+        );
+        assert_eq!(
+            storage.cached_sender_avatar(stale_sender),
+            Some(photo.clone()),
+            "stale sender is replaced by the refreshed photo"
+        );
+        assert_eq!(
+            storage.cached_sender_avatar("123@lid"),
+            Some(photo.clone()),
+            "LID sender bytes are cached under the client cache key"
+        );
+        assert!(
+            paths
+                .sender_avatar_file("123@lid")
+                .expect("lid cache path")
+                .exists(),
+            "cache file key keeps the sender id the client requests"
+        );
+        assert_eq!(
+            storage.sender_avatar_missing_kind(missing_sender),
+            Some(AvatarMissKind::NoAvatar),
+            "fresh negative marker is not fetched"
+        );
+    }
+
+    #[tokio::test]
+    async fn prewarm_transient_failure_is_short_lived_and_retried_later() {
+        let photo = colored_png([20, 180, 90]);
+        let photo_cdn = photo.clone();
+        let cdn = Router::new().route(
+            "/avatar/{id}",
+            get(move |Path(_id): Path<String>| {
+                let photo = photo_cdn.clone();
+                async move { ([(CONTENT_TYPE, "image/png")], photo) }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let mode = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mode_bridge = Arc::clone(&mode);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_bridge = Arc::clone(&calls);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let mode = Arc::clone(&mode_bridge);
+                let calls = Arc::clone(&calls_bridge);
+                async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    if mode.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"error": {
+                                "code": "rate_limited",
+                                "message": "slow down"
+                            }})),
+                        )
+                            .into_response();
+                    }
+                    let url = format!("http://{cdn_addr}/avatar/{remote_id}");
+                    Json(json!({"remote_id": remote_id, "url": url})).into_response()
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (_token, user) = register_plain(&server, "waprewarmtransient").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999000555@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-prewarm-transient@g.us".to_owned()),
+                title: "Transient".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        let sender = "transient-prewarm@s.whatsapp.net";
+        seed_group_message(
+            &storage,
+            chat.id,
+            "transient-prewarm-msg",
+            Some(sender),
+            Some("Transient"),
+            Direction::Incoming,
+            Source::Whatsapp,
+            Some(account.id),
+        )
+        .await;
+
+        prewarm_sender_avatars(&server.state, &user, &storage, &chat).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(storage.cached_sender_avatar(sender).is_none());
+        assert_eq!(
+            storage.sender_avatar_missing_kind(sender),
+            Some(AvatarMissKind::Transient),
+            "transient failure must not become the long no-avatar marker"
+        );
+        assert!(!storage.sender_avatar_marked_removed(sender));
+        let marker = paths
+            .sender_avatar_missing_file(sender)
+            .expect("sender marker path");
+        assert_eq!(
+            std::fs::read_to_string(&marker).expect("marker"),
+            "transient"
+        );
+
+        mode.store(1, std::sync::atomic::Ordering::SeqCst);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&marker)
+            .expect("open marker")
+            .set_modified(
+                std::time::SystemTime::now()
+                    - Duration::from_secs(crate::storage::AVATAR_TRANSIENT_MISS_TTL.as_secs() + 5),
+            )
+            .expect("expire marker");
+        assert!(!storage.sender_avatar_known_missing(sender));
+        prewarm_sender_avatars(&server.state, &user, &storage, &chat).await;
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "expired transient marker must allow a retry"
+        );
+        assert_eq!(storage.cached_sender_avatar(sender), Some(photo));
+        assert_eq!(storage.sender_avatar_missing_kind(sender), None);
+        assert!(!marker.exists());
+    }
+
+    #[tokio::test]
+    async fn stale_sender_avatar_serves_immediately_and_refreshes_in_background() {
+        let old_photo = solid_png(128, 128);
+        let new_photo = colored_png([30, 200, 120]);
+        let new_photo_cdn = new_photo.clone();
+        let cdn = Router::new().route(
+            "/new.png",
+            get(move || {
+                let photo = new_photo_cdn.clone();
+                async move { ([(CONTENT_TYPE, "image/png")], photo) }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let started_bridge = Arc::clone(&started);
+        let release_bridge = Arc::clone(&release);
+        let released_bridge = Arc::clone(&released);
+        let calls_bridge = Arc::clone(&calls);
+        let new_url = format!("http://{cdn_addr}/new.png");
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let started = Arc::clone(&started_bridge);
+                let release = Arc::clone(&release_bridge);
+                let released = Arc::clone(&released_bridge);
+                let calls = Arc::clone(&calls_bridge);
+                let new_url = new_url.clone();
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    started.notify_one();
+                    while !released.load(std::sync::atomic::Ordering::SeqCst) {
+                        if tokio::time::timeout(Duration::from_secs(5), release.notified())
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Json(json!({"remote_id": remote_id, "url": new_url})).into_response()
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wastaleserve").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999000666@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-stale-serve@g.us".to_owned()),
+                title: "Stale".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        let sender = "stale-serve@s.whatsapp.net";
+        storage
+            .store_sender_avatar(sender, &old_photo)
+            .expect("seed stale avatar");
+        let base_path = paths.sender_avatar_file(sender).expect("sender base path");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&base_path)
+            .expect("open base")
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60))
+            .expect("backdate stale");
+        assert!(storage.cached_sender_avatar_is_stale(sender));
+
+        let uri = format!("/api/v1/chats/{}/senders/{sender}/avatar?s=64", chat.id);
+        let (status, _headers, old_variant) = tokio::time::timeout(
+            Duration::from_secs(2),
+            server.raw(get_request(&uri, &token)),
+        )
+        .await
+        .expect("stale cache must answer without waiting for the bridge");
+        assert_eq!(status, StatusCode::OK);
+        let decoded = image::load_from_memory(&old_variant).expect("decode old variant");
+        assert_eq!((decoded.width(), decoded.height()), (64, 64));
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .expect("stale serve must trigger a background refresh");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            storage.cached_sender_avatar(sender),
+            Some(old_photo.clone()),
+            "old bytes stay cached until the refresh completes"
+        );
+
+        let (status, _headers, again) = tokio::time::timeout(
+            Duration::from_secs(1),
+            server.raw(get_request(&uri, &token)),
+        )
+        .await
+        .expect("second stale request must also be immediate");
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(again, old_variant);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "in-flight stale refresh is not duplicated"
+        );
+        assert_eq!(
+            storage.cached_sender_avatar_variant(sender, 64, &avatar_version(&old_photo)),
+            Some(old_variant)
+        );
+
+        released.store(true, std::sync::atomic::Ordering::SeqCst);
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if storage.cached_sender_avatar(sender) == Some(new_photo.clone()) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("background refresh must replace the stale avatar");
+        let (status, _headers, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/chats/{}/senders/{sender}/avatar", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, new_photo);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "refreshed avatar must then come from cache"
         );
     }
 
