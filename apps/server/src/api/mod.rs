@@ -12524,11 +12524,16 @@ fn sender_avatar_prewarm_semaphore(user_id: Uuid, chat: &Chat) -> Arc<tokio::syn
 }
 
 /// Background sender-avatar prewarm is only meaningful for group chats on a
-/// bridge source that has a live profile-picture lookup and an owning account.
+/// source that can resolve sender avatars. Legacy WhatsApp groups have no
+/// `account_id` but still resolve through the legacy `/sessions/{user}` bridge
+/// route, exactly like on-demand `resolve_sender_avatar`.
 fn sender_avatar_prewarm_supported(chat: &Chat) -> bool {
     chat.kind == ChatKind::Group
-        && chat.account_id.is_some()
-        && matches!(chat.source, Source::Whatsapp | Source::Instagram)
+        && match chat.source {
+            Source::Whatsapp => true,
+            Source::Instagram => chat.account_id.is_some(),
+            _ => false,
+        }
 }
 
 /// Whether a sender needs a background lookup now, and whether the lookup is
@@ -61005,6 +61010,158 @@ mod tests {
                 .exists(),
             "warm cache request must persist the .s64 variant"
         );
+    }
+
+    #[tokio::test]
+    async fn legacy_whatsapp_group_chat_open_prewarms_sender_avatars_without_account() {
+        let photo = colored_png([40, 170, 120]);
+        let photo_cdn = photo.clone();
+        let cdn = Router::new().route(
+            "/avatar/{id}",
+            get(move |Path(_id): Path<String>| {
+                let photo = photo_cdn.clone();
+                async move { ([(CONTENT_TYPE, "image/png")], photo) }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let max_active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let requested = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let active_bridge = Arc::clone(&active);
+        let max_active_bridge = Arc::clone(&max_active);
+        let calls_bridge = Arc::clone(&calls);
+        let started_bridge = Arc::clone(&started);
+        let gate_bridge = Arc::clone(&gate);
+        let requested_bridge = Arc::clone(&requested);
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let active = Arc::clone(&active_bridge);
+                let max_active = Arc::clone(&max_active_bridge);
+                let calls = Arc::clone(&calls_bridge);
+                let started = Arc::clone(&started_bridge);
+                let gate = Arc::clone(&gate_bridge);
+                let requested = Arc::clone(&requested_bridge);
+                async move {
+                    let current = active.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    max_active.fetch_max(current, std::sync::atomic::Ordering::SeqCst);
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    requested.lock().expect("lock").push(remote_id.clone());
+                    started.notify_one();
+                    let _ = gate.acquire().await;
+                    active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    let url = format!("http://{cdn_addr}/avatar/{remote_id}");
+                    Json(json!({"remote_id": remote_id, "url": url})).into_response()
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "walegacyprewarm").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-legacy-prewarm@g.us".to_owned()),
+                title: "Setxa".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("legacy group");
+        let mut senders = Vec::new();
+        for index in 0..6 {
+            let sender = format!("legacy-{index}@s.whatsapp.net");
+            senders.push(sender.clone());
+            seed_group_message(
+                &storage,
+                chat.id,
+                &format!("legacy-prewarm-msg-{index}"),
+                Some(&sender),
+                Some("Legacy"),
+                Direction::Incoming,
+                Source::Whatsapp,
+                None,
+            )
+            .await;
+        }
+
+        let (status, _headers, _body) = tokio::time::timeout(
+            Duration::from_secs(2),
+            server.raw(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            )),
+        )
+        .await
+        .expect("legacy chat-open must not block on avatar prewarm");
+        assert_eq!(status, StatusCode::OK);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if calls.load(std::sync::atomic::Ordering::SeqCst) >= 4 {
+                    break;
+                }
+                started.notified().await;
+            }
+        })
+        .await
+        .expect("legacy group prewarm must reach the legacy bridge");
+        tokio::task::yield_now().await;
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            4,
+            "legacy group prewarm must stay bounded to four concurrent lookups"
+        );
+        assert_eq!(active.load(std::sync::atomic::Ordering::SeqCst), 4);
+        gate.add_permits(6);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if senders
+                    .iter()
+                    .all(|sender| storage.cached_sender_avatar(sender).is_some())
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("legacy group prewarm must cache every recent sender");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 6);
+        assert_eq!(
+            max_active.load(std::sync::atomic::Ordering::SeqCst),
+            4,
+            "legacy bridge lookups respect the same per-account cap"
+        );
+        let seen = requested.lock().expect("lock").clone();
+        for sender in &senders {
+            assert!(
+                seen.iter().any(|id| id == sender),
+                "legacy sender {sender} must be looked up: {seen:?}"
+            );
+            assert_eq!(storage.cached_sender_avatar(sender), Some(photo.clone()));
+        }
     }
 
     #[tokio::test]
