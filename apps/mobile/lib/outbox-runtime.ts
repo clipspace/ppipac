@@ -406,24 +406,32 @@ export function setOutboxAuthState(
 export function onOutboxForeground(): void {
   if (!unlocked || !runnerUserId) return;
   const user = runnerUserId;
+  const trigger = () =>
+    runner.isPaused()
+      ? runner.resume().catch(() => undefined)
+      : runner.kick({ ignoreBackoff: true }).catch(() => undefined);
   if (outboxStore.getPersistError(user)) {
     void outboxStore
       .retryPersist(user)
       .then(async (ok) => {
         if (!ok) return;
         await outboxStore.cleanupOrphans().catch(() => undefined);
-        await runner.kick({ ignoreBackoff: true });
+        await trigger();
       })
       .catch(() => undefined);
     return;
   }
-  void runner.kick({ ignoreBackoff: true }).catch(() => undefined);
+  void trigger();
 }
 
 /** Manual banner action: probe the server, then flush queued entries. */
 export async function retryOutboxNow(): Promise<void> {
   await probeConnectivity().catch(() => false);
   if (!unlocked || !runnerUserId) return;
+  if (runner.isPaused()) {
+    await runner.resume().catch(() => undefined);
+    return;
+  }
   await runner.kick({ ignoreBackoff: true }).catch(() => undefined);
 }
 

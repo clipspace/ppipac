@@ -372,6 +372,15 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
     });
   }
 
+  /**
+   * Roll back to the last stable state after a failed persist, but never
+   * leave a live FIFO head stuck in uploading/sending: those are transient
+   * runner states and become queued again (the next retryPersist writes them).
+   */
+  function rollbackEntries(entries: readonly OutboxEntry[]): OutboxEntry[] {
+    return resetStaleOutboxEntries(entries);
+  }
+
   function getEntries(userId: string): OutboxEntry[] {
     return entriesByUser.get(userId) ?? [];
   }
@@ -781,7 +790,7 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
         if (!ok) {
           // Keep memory and storage consistent: roll the new entry back so
           // the composer/draft path reports the failure and can retry.
-          entriesByUser.set(userId, latest);
+          entriesByUser.set(userId, rollbackEntries(latest));
           if (mediaInputs.length > 0) await deleteEntryMedia(entryId);
           throw new OutboxStoreError(
             "persist_failed",
@@ -801,7 +810,7 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
         entriesByUser.set(userId, next);
         const ok = await persistWithRetry(userId, next);
         if (!ok) {
-          entriesByUser.set(userId, current);
+          entriesByUser.set(userId, rollbackEntries(current));
           throw new OutboxStoreError(
             "persist_failed",
             translateCurrent("offline.outboxPersistFailed"),
@@ -822,7 +831,7 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
         entriesByUser.set(userId, next);
         const ok = await persistWithRetry(userId, next);
         if (!ok) {
-          entriesByUser.set(userId, current);
+          entriesByUser.set(userId, rollbackEntries(current));
           throw new OutboxStoreError(
             "persist_failed",
             translateCurrent("offline.outboxPersistFailed"),
@@ -841,7 +850,7 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
         entriesByUser.set(userId, updated);
         const ok = await persistWithRetry(userId, updated);
         if (!ok) {
-          entriesByUser.set(userId, current);
+          entriesByUser.set(userId, rollbackEntries(current));
           throw new OutboxStoreError(
             "persist_failed",
             translateCurrent("offline.outboxPersistFailed"),
@@ -904,7 +913,7 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
         if (pendingClears.has(userId)) return removeWithRetry(userId);
         if (!entriesByUser.has(userId)) {
           // Never delete the stored queue just because it has not been loaded;
-          // retry the read instead.
+          // retry the read instead (load already resets stale sending rows).
           try {
             await ensureLoadedInTask(userId);
             notify();
@@ -913,7 +922,12 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
             return false;
           }
         }
-        return persistWithRetry(userId, getEntries(userId));
+        const current = getEntries(userId);
+        const sanitized = resetStaleOutboxEntries(current);
+        if (sanitized !== current) entriesByUser.set(userId, sanitized);
+        const ok = await persistWithRetry(userId, sanitized);
+        if (ok && sanitized !== current) notify();
+        return ok;
       });
     },
 

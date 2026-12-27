@@ -146,6 +146,7 @@ function setup(
     fs,
     outboxDir: OUTBOX_DIR,
     now: () => now,
+    logError: () => {},
   });
   const results: OutboxResultEvent[] = [];
   const uploads: Harness["uploads"] = [];
@@ -714,41 +715,147 @@ describe("outbox runner", () => {
     await h.runner.flush();
     expect(h.store.getEntry("u1", "e1")?.status).toBe("paused_locked");
     expect(h.results.some((event) => event.kind === "paused")).toBe(true);
-    // Locally unlocked: paused entries schedule a resumed retry (no deadlock).
-    expect(h.timerDelay()).toBe(2_000);
+    // Auth/locked pause never auto-retries on a timer while locally unlocked.
+    expect(h.timerDelay()).toBeNull();
+    expect(h.runner.isPaused()).toBe(true);
   });
 
-  it("schedules a resumed retry for a paused 201 failed row when still unlocked", async () => {
+  it("persistent paused 201 rows do not loop; resume on auth change or manual retry", async () => {
     const h = setup();
     await h.runner.start("u1");
     await addText(h, { id: "p1", client_id: "cid-p1" });
+    const unauthorized = () =>
+      savedMessage(
+        { client_id: "cid-p1", text: "hello" },
+        {
+          status: "failed",
+          raw_metadata: {
+            send_error: {
+              code: "unauthorized",
+              message: "auth expired",
+              at: "x",
+            },
+          },
+        },
+      );
+    h.api.sendMessage
+      .mockResolvedValueOnce(unauthorized())
+      .mockResolvedValueOnce(unauthorized())
+      .mockResolvedValueOnce(savedMessage({ client_id: "cid-p1", text: "hello" }));
+    await h.runner.flush();
+    const paused = h.store.getEntry("u1", "p1")!;
+    expect(paused.status).toBe("paused_locked");
+    expect(paused.attempts).toBe(1);
+    expect(h.results.some((event) => event.kind === "paused")).toBe(true);
+    expect(h.timerDelay()).toBeNull();
+    expect(h.runner.isPaused()).toBe(true);
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+
+    // No timer fired, no tight loop, kicks while paused stay quiet.
+    h.advance(10_000);
+    expect(h.timerDelay()).toBeNull();
+    await h.runner.kick({ ignoreBackoff: true });
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+
+    // Auth state-change/unlock trigger calls resume(): one more attempt, which
+    // is still unauthorized and pauses again without scheduling a timer.
+    await h.runner.resume();
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(2);
+    const stillPaused = h.store.getEntry("u1", "p1")!;
+    expect(stillPaused.status).toBe("paused_locked");
+    expect(stillPaused.attempts).toBe(2);
+    expect(h.timerDelay()).toBeNull();
+    expect(h.runner.isPaused()).toBe(true);
+
+    // Manual retry requeues just this entry, unfreezes the worker and sends.
+    expect(await h.runner.retryEntry("cid-p1")).toBe(true);
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(3);
+    expect(h.store.getEntries("u1")).toEqual([]);
+    expect(h.results.filter((event) => event.kind === "sent")).toHaveLength(1);
+  });
+
+  it("manual retry resumes only the retried entry, not every paused entry", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await addText(h, { id: "a1", client_id: "cid-a", chat_id: "c1", text: "a" });
+    await addText(h, { id: "b1", client_id: "cid-b", chat_id: "c2", text: "b" });
     h.api.sendMessage
       .mockResolvedValueOnce(
         savedMessage(
-          { client_id: "cid-p1", text: "hello" },
+          { client_id: "cid-a", text: "a" },
           {
             status: "failed",
             raw_metadata: {
-              send_error: {
-                code: "unauthorized",
-                message: "auth expired",
-                at: "x",
-              },
+              send_error: { code: "unauthorized", message: "no", at: "x" },
             },
           },
         ),
       )
-      .mockResolvedValueOnce(savedMessage({ client_id: "cid-p1", text: "hello" }));
+      .mockResolvedValue(savedMessage({ client_id: "cid-a", text: "a" }));
     await h.runner.flush();
-    expect(h.store.getEntry("u1", "p1")?.status).toBe("paused_locked");
-    expect(h.results.some((event) => event.kind === "paused")).toBe(true);
+    expect(h.store.getEntry("u1", "a1")?.status).toBe("paused_locked");
+    await h.store.mutate("u1", (entries) =>
+      entries.map((entry) =>
+        entry.id === "b1" ? { ...entry, status: "paused_locked" as const } : entry,
+      ),
+    );
+    // Retry only a1: b1 stays paused (no resumeAll spam), then auth change
+    // resumes b1 and sends it.
+    await h.runner.retryEntry("cid-a");
+    expect(h.store.getEntry("u1", "a1")).toBeNull();
+    expect(h.store.getEntry("u1", "b1")?.status).toBe("paused_locked");
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(2);
+    await h.runner.resume();
+    expect(h.store.getEntry("u1", "b1")).toBeNull();
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(3);
+  });
+
+  it("rolls back a failed sending→queued persist and continues FIFO after recovery", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await addText(h, {
+      id: "head",
+      client_id: "cid-head",
+      chat_id: "c1",
+      created_at: 100,
+      text: "first",
+    });
+    await addText(h, {
+      id: "next",
+      client_id: "cid-next",
+      chat_id: "c2",
+      created_at: 200,
+      text: "second",
+    });
+    let failWrites = false;
+    const realSetItem = h.kv.setItem.bind(h.kv);
+    h.kv.setItem = async (key, value) => {
+      if (failWrites) throw new Error("disk full");
+      return realSetItem(key, value);
+    };
+    h.api.sendMessage.mockImplementationOnce(async () => {
+      failWrites = true;
+      throw { status: 0, code: "network_error" };
+    });
+    await h.runner.flush();
+    // The failed sending→queued persist rolled the head back to queued, not a
+    // wedged sending/uploading state; runner scheduled a bounded retry.
+    expect(h.store.getEntry("u1", "head")?.status).toBe("queued");
+    expect(h.store.getPersistError("u1")).toBeTruthy();
     expect(h.timerDelay()).toBe(2_000);
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+    expect(h.api.sendMessage.mock.calls[0]?.[1].client_id).toBe("cid-head");
+
+    failWrites = false;
     h.advance(2_000);
     h.runTimer();
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(h.api.sendMessage).toHaveBeenCalledTimes(2);
     expect(h.store.getEntries("u1")).toEqual([]);
-    expect(h.results.filter((event) => event.kind === "sent")).toHaveLength(1);
+    expect(h.store.getPersistError("u1")).toBeNull();
+    expect(h.sends.map((send) => (send.body.text as string))).toEqual([
+      "first",
+      "second",
+    ]);
   });
 
   it("stops on a locked 201 failed row and resumes when unlock triggers resume()", async () => {

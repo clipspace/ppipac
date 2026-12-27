@@ -834,3 +834,51 @@ describe("store serialization, persistence failures and GC", () => {
     expect(result.entry?.media[0]?.convert_images_to_jpeg).toBe(true);
   });
 });
+
+describe("stale sending rollback recovery", () => {
+  it("sanitizes a failed sending→queued persist back to queued and retryPersist writes it", async () => {
+    const base = memoryKv();
+    let failWrites = false;
+    const kv: OutboxKv = {
+      ...base,
+      async setItem(key, value) {
+        if (failWrites) throw new Error("disk full");
+        return base.setItem(key, value);
+      },
+    };
+    const { store } = createStore(kv, memoryFs(), { logError: vi.fn() });
+    await store.enqueueEntry("u1", {
+      id: "e1",
+      client_id: "c1",
+      chat_id: "chat",
+      body: { client_id: "c1", text: "a" },
+    });
+    await store.mutate("u1", (entries) =>
+      entries.map((entry) => ({ ...entry, status: "sending" as const })),
+    );
+    expect(store.getEntry("u1", "e1")?.status).toBe("sending");
+    expect(JSON.parse(base.data.get(outboxStorageKey("u1"))!).entries[0].status).toBe(
+      "sending",
+    );
+    failWrites = true;
+    await expect(
+      store.mutate("u1", (entries) =>
+        entries.map((entry) => ({ ...entry, status: "failed" as const })),
+      ),
+    ).rejects.toMatchObject({ code: "persist_failed" });
+    // Rollback never leaves a live FIFO head stuck in sending.
+    expect(store.getEntry("u1", "e1")?.status).toBe("queued");
+    expect(store.getPersistError("u1")).toBeTruthy();
+    // Storage still has the old sending snapshot until retryPersist writes
+    // the sanitized queued state.
+    expect(JSON.parse(base.data.get(outboxStorageKey("u1"))!).entries[0].status).toBe(
+      "sending",
+    );
+    failWrites = false;
+    expect(await store.retryPersist("u1")).toBe(true);
+    expect(store.getPersistError("u1")).toBeNull();
+    expect(JSON.parse(base.data.get(outboxStorageKey("u1"))!).entries[0].status).toBe(
+      "queued",
+    );
+  });
+});

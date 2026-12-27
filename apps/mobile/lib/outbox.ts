@@ -761,6 +761,7 @@ export function markOutboxPaused(
   return patchEntry(entries, id, (entry) => ({
     ...entry,
     status: "paused_locked",
+    attempts: entry.attempts + 1,
     ...(error !== undefined ? { last_error: outboxErrorText(error) } : {}),
     next_attempt_at: undefined,
   }));

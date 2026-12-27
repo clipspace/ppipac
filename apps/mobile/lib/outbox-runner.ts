@@ -142,6 +142,7 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
   let ignoreBackoffPending = false;
   let timer: OutboxTimerHandle | null = null;
   let timerAt: number | null = null;
+  let persistFailureAttempts = 0;
 
   function emit(event: OutboxResultEvent): void {
     try {
@@ -232,30 +233,6 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
     return "return";
   }
 
-  function schedulePausedResume(userId: string, entry: OutboxEntry): void {
-    cancelTimer();
-    const delay = retryDelayMs(entry.attempts + 1);
-    const at = now() + delay;
-    timerAt = at;
-    const currentGen = generation;
-    timer = schedule(() => {
-      timer = null;
-      timerAt = null;
-      if (currentGen !== generation) return;
-      if (activeUser !== userId || paused || !deps.isUnlocked()) return;
-      void (async () => {
-        try {
-          await store.mutate(userId, (current) =>
-            resumePausedOutboxEntries(current),
-          );
-        } catch {
-          return;
-        }
-        await flush({ ignoreBackoff: true }).catch(() => undefined);
-      })();
-    }, delay);
-  }
-
   async function failPaused(
     userId: string,
     entry: OutboxEntry,
@@ -265,19 +242,12 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
       markOutboxPaused(current, entry.id, error),
     );
     cancelTimer();
+    // Auth/vault pause: stop the worker and wait for an explicit trigger
+    // (unlock/auth state change calling resume(), or a manual retry). Never
+    // auto-retry unauthorized/locked rows on a timer while locally unlocked.
+    paused = true;
     const updated = store.getEntry(userId, entry.id);
-    if (paused || !deps.isUnlocked()) {
-      // Auth/vault lock: stop the worker and wait for resume() on unlock.
-      paused = true;
-      if (updated) emit({ kind: "paused", entry: updated, error });
-      return "return";
-    }
-    // Server said auth/locked while local auth is still unlocked: pause this
-    // entry but schedule a resumed retry so it cannot deadlock forever.
-    if (updated) {
-      schedulePausedResume(userId, updated);
-      emit({ kind: "paused", entry: updated, error });
-    }
+    if (updated) emit({ kind: "paused", entry: updated, error });
     return "return";
   }
 
@@ -478,7 +448,32 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
         return;
       }
       if (useIgnoreBackoff) cancelTimer();
-      const outcome = await processEntry(user, entry.id, entryGen);
+      let outcome: ProcessOutcome;
+      try {
+        outcome = await processEntry(user, entry.id, entryGen);
+      } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code;
+        if (entryGen !== generation || activeUser !== user) return;
+        if (code === "persist_failed" || code === "read_failed") {
+          // Store rolled the failing transition back to a safe queued state.
+          // Retry later with bounded backoff instead of spinning or leaving a
+          // wedged FIFO head; no immediate scheduleWake while storage is down.
+          persistFailureAttempts += 1;
+          cancelTimer();
+          const delay = retryDelayMs(persistFailureAttempts);
+          const currentGen = generation;
+          timerAt = now() + delay;
+          timer = schedule(() => {
+            timer = null;
+            timerAt = null;
+            if (currentGen !== generation || activeUser !== user) return;
+            void flush().catch(() => undefined);
+          }, delay);
+          return;
+        }
+        return;
+      }
+      persistFailureAttempts = 0;
       if (entryGen !== generation) return;
       if (outcome === "return") return;
       // A successful/locally-failed entry consumed ignoreBackoff only for its
@@ -510,6 +505,7 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
   async function start(userId: string): Promise<void> {
     activeUser = userId;
     paused = false;
+    persistFailureAttempts = 0;
     generation += 1;
     cancelTimer();
     await store.loadUser(userId);
@@ -518,6 +514,7 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
   function stop(): void {
     activeUser = null;
     paused = false;
+    persistFailureAttempts = 0;
     generation += 1;
     cancelTimer();
   }
@@ -532,6 +529,7 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
 
   async function resume(): Promise<void> {
     paused = false;
+    persistFailureAttempts = 0;
     cancelTimer();
     const user = activeUser;
     if (!user) return;
@@ -549,8 +547,10 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
       findOutboxEntryByClientId(entries, entryIdOrClientId);
     if (!entry) return false;
     if (entry.status !== "failed" && entry.status !== "paused_locked") {
-      // Already queued/sending: just wake the worker.
-      if (!paused && deps.isUnlocked()) {
+      // Already queued/sending: just wake the worker (manual retry counts as
+      // an explicit trigger when unlocked).
+      if (deps.isUnlocked()) {
+        paused = false;
         await flush({ ignoreBackoff: true });
       }
       return true;
@@ -558,7 +558,11 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
     await store.mutate(user, (current) =>
       requeueFailedOutboxEntry(current, entry.id),
     );
-    if (!paused && deps.isUnlocked()) {
+    if (deps.isUnlocked()) {
+      // Manual retry is an explicit auth/trigger action: unfreeze the worker
+      // for this requeued entry without resuming other paused entries.
+      paused = false;
+      persistFailureAttempts = 0;
       await flush({ ignoreBackoff: true });
     }
     return true;
