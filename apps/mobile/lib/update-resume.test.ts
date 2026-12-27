@@ -231,7 +231,6 @@ describe("recognising a connection failure", () => {
       "Connection reset",
       "java.net.SocketTimeoutException: timeout",
       "Software caused connection abort",
-      "unexpected end of stream",
     ]) {
       expect(looksLikeNetworkError(new Error(message))).toBe(true);
     }
@@ -256,6 +255,46 @@ describe("recognising a connection failure", () => {
       { cause: new Error("fetch failed") },
     );
     expect(looksLikeNetworkError(wrapped)).toBe(true);
+  });
+
+  it("treats EOF/truncation as fatal unless a nested cause is clearly network", () => {
+    for (const message of [
+      "unexpected end of file",
+      "Unexpected end of stream",
+      "Unexpected end of JSON input",
+      "Failed to download remote update: unexpected end of file",
+      "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected. → Caused by: unexpected end of file",
+      "manifest parse error: unexpected end of file",
+      "Manifest JSON truncated",
+    ]) {
+      expect(looksLikeNetworkError(new Error(message))).toBe(false);
+      expect(looksLikeNetworkError(message)).toBe(false);
+    }
+    // Wrapped/top-level EOF with only a parse failure behind it stays fatal.
+    const manifestEof = new Error("Manifest parse error: unexpected end of file", {
+      cause: new Error("JSON.parse: unexpected end of input"),
+    });
+    expect(looksLikeNetworkError(manifestEof)).toBe(false);
+    const wrappedEof = new Error(
+      "Call to function 'ExpoUpdates.fetchUpdateAsync' has been rejected.",
+      { cause: new Error("unexpected end of file") },
+    );
+    expect(looksLikeNetworkError(wrappedEof)).toBe(false);
+
+    // EOF only becomes transient when a clearly network cause is nested.
+    const networkEof = new Error("unexpected end of stream", {
+      cause: new Error("Connection reset"),
+    });
+    expect(looksLikeNetworkError(networkEof)).toBe(true);
+    const wrappedNetworkEof = new Error(
+      "Call to function 'ExpoUpdates.fetchUpdateAsync' has been rejected.",
+      {
+        cause: new Error("unexpected end of file", {
+          cause: new Error("fetch failed"),
+        }),
+      },
+    );
+    expect(looksLikeNetworkError(wrappedNetworkEof)).toBe(true);
   });
 
   it("does not classify expo-updates wrappers or manifest failures as network", () => {

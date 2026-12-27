@@ -1,4 +1,7 @@
-import { invalidateAvatarLoadRetries } from "./avatar-load";
+import {
+  clearAvatarLoadStates,
+  invalidateAvatarLoadRetries,
+} from "./avatar-load";
 import type { ChatSource } from "./types";
 
 /**
@@ -83,12 +86,27 @@ export class AvatarFailureCache {
     string,
     { at: number; failures: number }
   >();
+  /**
+   * Failure streaks survive TTL expiry (when the active entry is pruned) so a
+   * retry that fails again escalates 60s -> 2min -> 4min ... instead of
+   * resetting to 60s every cycle. Cleared by success/forget/account reset.
+   */
+  private readonly streaks = new Map<string, number>();
 
   constructor(
     private readonly ttlMs: number = AVATAR_FAILURE_TTL_MS,
     private readonly limit: number = AVATAR_FAILURE_LIMIT,
     private readonly maxTtlMs: number = AVATAR_FAILURE_MAX_TTL_MS,
   ) {}
+
+  private trimStreaks(): void {
+    const cap = Math.max(1, Math.floor(this.limit));
+    while (this.streaks.size > cap) {
+      const oldest = this.streaks.keys().next().value;
+      if (oldest === undefined) break;
+      this.streaks.delete(oldest);
+    }
+  }
 
   /** Remember that `key` just failed, refreshing its place in eviction order. */
   mark(key: string, now: number = Date.now()): void {
@@ -100,17 +118,24 @@ export class AvatarFailureCache {
       // window to the latest report so the failure TTL never goes stale.
       this.entries.delete(key);
       this.entries.set(key, { at: now, failures: existing.failures });
+      this.streaks.delete(key);
+      this.streaks.set(key, existing.failures);
+      this.trimStreaks();
       return;
     }
-    const failures = (existing?.failures ?? 0) + 1;
+    const failures = (existing?.failures ?? this.streaks.get(key) ?? 0) + 1;
     this.entries.delete(key);
     this.entries.set(key, { at: now, failures });
+    this.streaks.delete(key);
+    this.streaks.set(key, failures);
     const cap = Math.max(1, Math.floor(this.limit));
     while (this.entries.size > cap) {
       const oldest = this.entries.keys().next().value;
       if (oldest === undefined) break;
       this.entries.delete(oldest);
+      this.streaks.delete(oldest);
     }
+    this.trimStreaks();
   }
 
   /** The current backoff for an entry: TTL doubled per repeat failure. */
@@ -139,10 +164,12 @@ export class AvatarFailureCache {
   /** A successful load makes the remembered failure obsolete. */
   forget(key: string): void {
     this.entries.delete(key);
+    this.streaks.delete(key);
   }
 
   clear(): void {
     this.entries.clear();
+    this.streaks.clear();
   }
 
   get size(): number {
@@ -198,6 +225,20 @@ export function clearAvatarFailures(): void {
   const hadRetries = invalidateAvatarLoadRetries() > 0;
   if (!hadFailures && !hadRetries) return;
   failures.clear();
+  failureEpoch += 1;
+  for (const listener of [...listeners]) listener();
+}
+
+/**
+ * Wipe all avatar failure/backoff and load-tracker state on logout, account
+ * switch or server change so one account's photo misses never suppress another
+ * account's avatars and no retry state leaks across sessions.
+ */
+export function resetAvatarCaches(): void {
+  const hadFailures = failures.size > 0;
+  const hadLoads = clearAvatarLoadStates() > 0;
+  failures.clear();
+  if (!hadFailures && !hadLoads) return;
   failureEpoch += 1;
   for (const listener of [...listeners]) listener();
 }
@@ -270,13 +311,3 @@ export function avatarVariantKey(
   return `${baseKey}:s=${avatarVariantSize(size)}`;
 }
 
-/**
- * Only a retried avatar gets a cache-busting query parameter: the first
- * request keeps the plain URL, while a retry after a failed image adds `v=N`
- * so a native image cache holding the old failure does not answer instead.
- */
-export function avatarRetryUri(uri: string, attempt: number): string {
-  if (!Number.isFinite(attempt) || attempt <= 0) return uri;
-  const separator = uri.includes("?") ? "&" : "?";
-  return `${uri}${separator}v=${Math.floor(attempt)}`;
-}

@@ -19,6 +19,8 @@ export interface InitialsAvatarProps {
   priority?: AvatarPriority;
   transition?: number;
   onError?: () => void;
+  /** Called when the photo has loaded and is being displayed. */
+  onLoad?: () => void;
   style?: StyleProp<ViewStyle>;
 }
 
@@ -40,6 +42,7 @@ export const InitialsAvatar = memo(
       priority = "normal",
       transition = 160,
       onError,
+      onLoad,
       style,
     },
     ref,
@@ -54,6 +57,11 @@ export const InitialsAvatar = memo(
       if (uri) setFailedUri(uri);
       onError?.();
     }, [onError, uri]);
+
+    const handleLoad = useCallback(() => {
+      setFailedUri((current) => (current === uri ? null : current));
+      onLoad?.();
+    }, [onLoad, uri]);
 
     const showPhoto = Boolean(uri) && failedUri !== uri;
     const radiusValue = radius ?? size / 2;
@@ -92,6 +100,7 @@ export const InitialsAvatar = memo(
             recyclingKey={uri}
             priority={priority}
             onError={handleError}
+            onLoad={handleLoad}
             accessibilityIgnoresInvertColors
           />
         ) : null}

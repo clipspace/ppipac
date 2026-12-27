@@ -43,6 +43,7 @@ import {
 } from "./api";
 import type { AuthStatus } from "./auth-route";
 import { success, warn } from "./haptics";
+import { resetAvatarCaches } from "./avatars";
 import { clearLinkPreviewCaches } from "./link-preview-client";
 import { clearFeedCache } from "./feed-cache";
 import { resetCustomEmojiPaletteForAccountChange } from "./custom-emoji-palette-store";
@@ -282,6 +283,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const clearSensitiveCaches = useCallback(() => {
     clearLinkPreviewCaches();
     resetCustomEmojiPaletteForAccountChange();
+    resetAvatarCaches();
     void clearFeedCache().catch(() => undefined);
     void purgeMediaCache().catch(() => undefined);
   }, []);

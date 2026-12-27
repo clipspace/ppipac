@@ -265,21 +265,57 @@ const NETWORK_HINTS = [
   /network request failed/i,
   /socket.*closed/i,
   /stream (?:reset|closed)/i,
-  /unexpected end of (?:stream|file)/i,
 ];
+
+/**
+ * EOF/truncation errors are ambiguous: a manifest or JSON parse can fail with
+ * "unexpected end of file" while the connection itself was fine. Treat them
+ * as transport failures only when a nested cause is clearly a network error.
+ */
+const EOF_HINTS = [
+  /unexpected end of (?:(?:file|input)\b|stream\b)/i,
+  /unexpected eof/i,
+  /\btruncated\b/i,
+];
+
+function errorMessage(error: unknown): string | null {
+  return error instanceof Error
+    ? error.message
+    : typeof error === "string"
+      ? error
+      : null;
+}
+
+/** Look through wrapped causes for an unambiguous network failure. */
+function hasClearNetworkCause(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 6 && current !== null && current !== undefined; depth += 1) {
+    if (isNetworkFailure(current)) return true;
+    const message = errorMessage(current);
+    if (message && NETWORK_HINTS.some((pattern) => pattern.test(message))) {
+      return true;
+    }
+    if (current instanceof Error && "cause" in current) {
+      current = (current as Error & { cause?: unknown }).cause;
+    } else {
+      break;
+    }
+  }
+  return false;
+}
 
 export function looksLikeNetworkError(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 6 && current !== null && current !== undefined; depth += 1) {
     if (isNetworkFailure(current)) return true;
-    const message =
-      current instanceof Error
-        ? current.message
-        : typeof current === "string"
-          ? current
-          : null;
-    if (message && NETWORK_HINTS.some((pattern) => pattern.test(message))) {
-      return true;
+    const message = errorMessage(current);
+    if (message) {
+      if (NETWORK_HINTS.some((pattern) => pattern.test(message))) {
+        return true;
+      }
+      if (EOF_HINTS.some((pattern) => pattern.test(message))) {
+        return hasClearNetworkCause(current);
+      }
     }
     if (current instanceof Error && "cause" in current) {
       current = (current as Error & { cause?: unknown }).cause;

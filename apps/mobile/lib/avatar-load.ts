@@ -262,6 +262,16 @@ export class AvatarLoadTracker {
    */
   recordSuccess(key: string, attempt?: number): void {
     const existing = this.entries.get(key);
+    if (
+      existing &&
+      attempt !== undefined &&
+      existing.inFlight !== null &&
+      existing.inFlight !== attempt
+    ) {
+      // A late success from a superseded attempt must not reset the attempt
+      // that is currently loading.
+      return;
+    }
     const raw = attempt ?? existing?.inFlight ?? existing?.lastFailedAttempt;
     if (raw === undefined || raw === null || !Number.isFinite(raw)) {
       this.entries.delete(key);

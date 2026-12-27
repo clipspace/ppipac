@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   AvatarFailureCache,
   avatarQueryString,
-  avatarRetryUri,
   avatarVariantKey,
   avatarVariantSize,
   canFetchSenderAvatar,
@@ -58,9 +57,6 @@ describe("avatar variant sizing and URL query params", () => {
     expect(avatarQueryString({ version: "group v2", size: 44 })).toBe(
       "?v=group%20v2&s=128",
     );
-    expect(avatarRetryUri(`/avatar${avatarQueryString({ size: 44 })}`, 1)).toBe(
-      "/avatar?s=128&v=1",
-    );
   });
 });
 
@@ -111,6 +107,23 @@ describe("avatar failure cache", () => {
     // A failure can be recorded again after a clear.
     cache.mark("chat:1", 102);
     expect(cache.isMissing("chat:1", 103)).toBe(true);
+  });
+
+  it("keeps escalating backoff after an expired entry was pruned", () => {
+    const cache = new AvatarFailureCache(60_000, 10, 10 * 60_000);
+    cache.mark("chat:1", 0);
+    expect(cache.retryAfter("chat:1", 60_000)).toBe(0);
+    expect(cache.size).toBe(0);
+    // The streak survives pruning, so the next failure doubles the TTL.
+    cache.mark("chat:1", 60_001);
+    expect(cache.retryAfter("chat:1", 60_001)).toBe(120_000);
+    expect(cache.retryAfter("chat:1", 180_001)).toBe(0);
+    cache.mark("chat:1", 180_002);
+    expect(cache.retryAfter("chat:1", 180_002)).toBe(240_000);
+    // A successful load forgets the streak and starts back at 60 s.
+    cache.forget("chat:1");
+    cache.mark("chat:1", 500_000);
+    expect(cache.retryAfter("chat:1", 500_000)).toBe(60_000);
   });
 });
 
@@ -174,21 +187,5 @@ describe("group avatar version", () => {
     expect(chatAvatarVersion({ kind: "group" }, [])).toBeNull();
     expect(chatAvatarVersion({ kind: "group" }, undefined)).toBeNull();
     expect(chatAvatarVersion(null, [{ id: "7" }])).toBeNull();
-  });
-});
-
-describe("avatar retry URL", () => {
-  it("keeps the first request URL untouched", () => {
-    expect(avatarRetryUri("https://x/avatar", 0)).toBe("https://x/avatar");
-    expect(avatarRetryUri("https://x/avatar", -1)).toBe("https://x/avatar");
-  });
-
-  it("cache-busts only retried requests, respecting existing query strings", () => {
-    expect(avatarRetryUri("https://x/avatar", 1)).toBe(
-      "https://x/avatar?v=1",
-    );
-    expect(avatarRetryUri("https://x/avatar?size=44", 2)).toBe(
-      "https://x/avatar?size=44&v=2",
-    );
   });
 });

@@ -22,6 +22,7 @@ import {
   beginAvatarLoad,
   peekAvatarLoad,
   recordAvatarFailure,
+  recordAvatarSuccess,
   resetAvatarLoad,
   resetAvatarLoadCycle,
   type AvatarLoadPlan,
@@ -255,6 +256,12 @@ function Avatar({
     });
   }, [shape, size, sourceUri, title, viewer]);
 
+  const handleAvatarLoad = useCallback(() => {
+    recordAvatarSuccess(cacheKey, view.attempt);
+    forgetAvatarFailure(cacheKey);
+    failedRef.current = false;
+  }, [cacheKey, view.attempt]);
+
   const handleAvatarError = useCallback(() => {
     const now = Date.now();
     const outcome = recordAvatarFailure(cacheKey, view.attempt, now);
@@ -276,6 +283,7 @@ function Avatar({
       uri={failed ? null : sourceUri}
       headers={headers}
       onError={handleAvatarError}
+      onLoad={handleAvatarLoad}
     />
   );
 

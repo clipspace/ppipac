@@ -34,6 +34,12 @@ describe("isTransientUpdateNetworkError", () => {
         "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected. → Caused by: Failed to download remote update: Manifest signature verification failed.",
       ),
       new Error("Failed to download remote update: manifest parse error"),
+      new Error("Failed to download remote update: unexpected end of file"),
+      new Error("Manifest parse error: unexpected end of file"),
+      new Error(
+        "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.",
+        { cause: new Error("unexpected end of file") },
+      ),
     ]) {
       expect(isTransientUpdateNetworkError(failure)).toBe(false);
     }

@@ -18,6 +18,8 @@ import {
   clearAvatarFailures,
   isAvatarMissing,
   markAvatarFailure,
+  resetAvatarCaches,
+  subscribeAvatarFailures,
 } from "./avatars";
 
 describe("avatar retry policy", () => {
@@ -257,6 +259,28 @@ describe("avatar load tracker", () => {
     });
   });
 
+  it("ignores a late success from a superseded attempt", () => {
+    const tracker = new AvatarLoadTracker();
+    tracker.begin("k", 0);
+    tracker.recordFailure("k", 0, 0);
+    tracker.begin("k", 1_000);
+    // Stale success for attempt 0 must not reset the attempt 1 state.
+    tracker.recordSuccess("k", 0);
+    expect(tracker.state("k")).toMatchObject({
+      failures: 1,
+      inFlight: 1,
+      nextAttempt: 2,
+      lastFailedAttempt: 0,
+    });
+    tracker.recordSuccess("k", 1);
+    expect(tracker.state("k")).toMatchObject({
+      failures: 0,
+      inFlight: 1,
+      nextAttempt: 2,
+      lastFailedAttempt: null,
+    });
+  });
+
   it("starts a fresh cycle after long-TTL reset while preserving cache-busting", () => {
     const tracker = new AvatarLoadTracker();
     tracker.begin("k", 0);
@@ -368,6 +392,42 @@ describe("avatar failure burst dedupe", () => {
     expect(peekAvatarLoad(key, 200)).toMatchObject({
       action: "load",
       attempt: 1,
+    });
+    resetAvatarLoad(key);
+  });
+
+  it("resetAvatarCaches wipes failure streaks and tracker state on logout/account change", () => {
+    clearAvatarLoadStates();
+    clearAvatarFailures();
+    const key = "sender:reset-test:42:s=64";
+    beginAvatarLoad(key, 0);
+    recordAvatarFailure(key, 0, 0);
+    beginAvatarLoad(key, 1_000);
+    recordAvatarFailure(key, 1, 1_000);
+    beginAvatarLoad(key, 4_000);
+    expect(recordAvatarFailure(key, 2, 4_000).final).toBe(true);
+    markAvatarFailure(key, 4_000);
+    expect(isAvatarMissing(key, 4_000)).toBe(true);
+    expect(peekAvatarLoad(key, 4_000).action).toBe("exhausted");
+
+    let notified = 0;
+    const unsubscribe = subscribeAvatarFailures(() => {
+      notified += 1;
+    });
+    resetAvatarCaches();
+    unsubscribe();
+
+    expect(notified).toBe(1);
+    expect(isAvatarMissing(key, 4_000)).toBe(false);
+    expect(avatarFailureRetryAfter(key, 4_000)).toBe(0);
+    expect(peekAvatarLoad(key, 4_000)).toMatchObject({
+      action: "load",
+      attempt: 0,
+    });
+    expect(beginAvatarLoad(key, 4_000)).toMatchObject({
+      action: "load",
+      attempt: 0,
+      leader: true,
     });
     resetAvatarLoad(key);
   });
