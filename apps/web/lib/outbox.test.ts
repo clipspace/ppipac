@@ -6,7 +6,9 @@ import {
   classifySendFailure,
   confirmedOutboxIds,
   createOutboxEntry,
+  decideServerFailedMessage,
   findOutboxEntry,
+  finishOutboxFlush,
   isOutboxPausedMessage,
   isOutboxQueuedMessage,
   isRetryableFailure,
@@ -24,8 +26,10 @@ import {
   outboxCounts,
   outboxFailureDisposition,
   parseOutboxEntries,
+  parseServerSendError,
   recoverOutboxEntries,
   removeOutboxEntry,
+  requestOutboxFlush,
   resumePausedOutboxEntries,
   retryOutboxEntry,
   sendFailureCode,
@@ -367,5 +371,112 @@ describe("optimistic row reconciliation", () => {
     const hydratedPaused = optimisticMessageFromEntry(pausedEntry, "user-1");
     expect(isOutboxPausedMessage(hydratedPaused)).toBe(true);
     expect(isOutboxQueuedMessage(hydratedPaused)).toBe(false);
+  });
+});
+
+describe("201 failed row decisions", () => {
+  it("parses raw_metadata.send_error into a stable code and message", () => {
+    expect(
+      parseServerSendError({
+        raw_metadata: {
+          send_error: { code: "Bridge_Unavailable", message: "down", at: "x" },
+        },
+      } as never),
+    ).toEqual({ code: "bridge_unavailable", message: "down" });
+    expect(
+      parseServerSendError({
+        raw_metadata: { send_error: { message: " " } },
+      } as never),
+    ).toEqual({ code: "send_failed", message: "send_failed" });
+    expect(parseServerSendError({ raw_metadata: null } as never)).toBeNull();
+  });
+
+  it("keeps retryable failed rows queued with the same client id", () => {
+    for (const code of [
+      "network_error",
+      "bridge_unavailable",
+      "not_connected",
+      "timeout",
+      "internal_error",
+    ]) {
+      const decision = decideServerFailedMessage(
+        { raw_metadata: { send_error: { code, message: "down", at: "x" } } },
+        1,
+      );
+      expect(decision.action, code).toBe("retry");
+      expect(decision.code).toBe(code);
+    }
+  });
+
+  it("reconciles remote ids, pauses auth/locked and fails permanent", () => {
+    expect(
+      decideServerFailedMessage(
+        {
+          remote_id: "wa-remote-1",
+          raw_metadata: {
+            send_error: { code: "bridge_unavailable", message: "down", at: "x" },
+          },
+        },
+        1,
+      ).action,
+    ).toBe("reconcile");
+    expect(
+      decideServerFailedMessage(
+        { raw_metadata: { send_error: { code: "locked", message: "", at: "x" } } },
+        1,
+      ).action,
+    ).toBe("pause");
+    expect(
+      decideServerFailedMessage(
+        { raw_metadata: { send_error: { code: "unsupported_capability", message: "", at: "x" } } },
+        1,
+      ).action,
+    ).toBe("fail");
+    expect(
+      decideServerFailedMessage(
+        { raw_metadata: { send_error: { code: "file_too_large", message: "", at: "x" } } },
+        1,
+      ).action,
+    ).toBe("fail");
+  });
+
+  it("bounds unknown 201 failed codes", () => {
+    const message = { raw_metadata: { send_error: { code: "weird", message: "", at: "x" } } };
+    expect(decideServerFailedMessage(message, 1).action).toBe("retry");
+    expect(decideServerFailedMessage(message, 2).action).toBe("retry");
+    expect(decideServerFailedMessage(message, 3).action).toBe("fail");
+  });
+});
+
+describe("outbox flush gate", () => {
+  it("queues a resume request raised while a flush is in flight", () => {
+    const first = requestOutboxFlush({ flushing: false, resumePending: false });
+    expect(first.start).toBe(true);
+    expect(first.gate).toEqual({ flushing: true, resumePending: false });
+
+    const during = requestOutboxFlush(first.gate, { resumePaused: true });
+    expect(during.start).toBe(false);
+    expect(during.gate).toEqual({ flushing: true, resumePending: true });
+
+    const done = finishOutboxFlush(during.gate);
+    expect(done.rerun).toBe(true);
+    expect(done.gate).toEqual({ flushing: false, resumePending: false });
+    expect(finishOutboxFlush(done.gate).rerun).toBe(false);
+  });
+});
+
+describe("confirmed outbox ids with 201 failed rows", () => {
+  it("keeps an active queued entry confirmed only by a non-failed server row", () => {
+    const queued = entry({ client_id: "c1", temporary_id: "local:1" });
+    const failedServer = {
+      ...(optimisticMessageFromEntry(queued, "user-1") as Message),
+      id: "server-failed",
+      status: "failed" as const,
+    };
+    expect(confirmedOutboxIds([failedServer], [queued])).toEqual([]);
+    const sentServer = { ...failedServer, id: "server-sent", status: "sent" as const };
+    expect(confirmedOutboxIds([sentServer], [queued])).toEqual(["c1"]);
+    const failedEntry = markOutboxFailed([queued], "c1", "http_400", 1_000)[0]!;
+    expect(confirmedOutboxIds([failedServer], [failedEntry])).toEqual(["c1"]);
   });
 });

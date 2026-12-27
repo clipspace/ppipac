@@ -37,8 +37,13 @@ pub fn apply_bootstrap(cache: &Cache, bootstrap: &BootstrapResponse) -> Result<S
         cache.upsert_chat_with_last(entry)?;
         report.chats += 1;
         if let Some(last_message) = &entry.last_message {
-            cache.upsert_message(last_message)?;
-            report.messages += 1;
+            // A local paused optimistic row owns its client_id until unlock or
+            // sign-in; do not let a failed server echo clear that state.
+            if !(last_message.is_failed() && find_paused_optimistic(cache, last_message).is_some())
+            {
+                cache.upsert_message(last_message)?;
+                report.messages += 1;
+            }
         }
     }
     for contact in &bootstrap.contacts {
@@ -93,6 +98,15 @@ fn preserve_pending_metadata(mut incoming: Message, optimistic: Option<&Message>
     incoming
 }
 
+fn find_paused_optimistic(cache: &Cache, message: &Message) -> Option<Message> {
+    let client_id = message.client_id.as_deref()?;
+    cache
+        .find_message_by_client_id(&message.chat_id, client_id)
+        .ok()
+        .flatten()
+        .filter(|existing| is_optimistic(existing) && crate::outbox::is_paused(existing))
+}
+
 pub fn apply_sync(cache: &Cache, sync: &SyncResponse) -> Result<SyncReport> {
     let mut report = SyncReport::default();
 
@@ -110,6 +124,15 @@ pub fn apply_sync(cache: &Cache, sync: &SyncResponse) -> Result<SyncReport> {
                 .flatten()
                 .filter(is_optimistic)
         });
+        if message.is_failed()
+            && optimistic
+                .as_ref()
+                .is_some_and(|existing| crate::outbox::is_paused(existing))
+        {
+            // Keep the paused local row; retrying after unlock/sign-in reuses
+            // its client_id and server-side idempotency claims the row.
+            continue;
+        }
         let message = preserve_pending_metadata(message.clone(), optimistic.as_ref());
         if let Some(client_id) = message.client_id.as_deref() {
             cache.remove_optimistic_for_client_id(&message.chat_id, client_id, &message.id)?;
@@ -152,6 +175,13 @@ pub fn apply_ws_event(cache: &Cache, event: &WsEvent) -> Result<bool> {
                     .flatten()
                     .filter(is_optimistic)
             });
+            if message.is_failed()
+                && optimistic
+                    .as_ref()
+                    .is_some_and(|existing| crate::outbox::is_paused(existing))
+            {
+                return Ok(false);
+            }
             let message = preserve_pending_metadata(message.clone(), optimistic.as_ref());
             if let Some(client_id) = message.client_id.as_deref() {
                 cache.remove_optimistic_for_client_id(&message.chat_id, client_id, &message.id)?;
@@ -939,5 +969,72 @@ mod tests {
         assert!(crate::outbox::is_queued(&stored));
         assert!(crate::outbox::should_auto_retry(&stored));
         assert_eq!(resume_outbox_paused(&cache).expect("resume again"), 0);
+    }
+
+    #[test]
+    fn sync_and_ws_failed_echoes_preserve_paused_optimistic_rows() {
+        use crate::models::{ChatWithLastMessage, SyncResponse};
+        let cache = Cache::open_in_memory().expect("cache");
+        cache.upsert_chat(&chat("c1")).expect("chat");
+        let mut local = optimistic_message_in("c1", "queued", None, false, "local", None, None);
+        local.client_id = Some("client-1".to_owned());
+        cache.upsert_message(&local).expect("local");
+        let paused = mark_outbox_paused(&cache, &local.id, "unauthorized")
+            .expect("pause")
+            .expect("row");
+        assert!(crate::outbox::is_paused(&paused));
+
+        let mut failed = message("m1", "c1", "2026-12-27T10:00:00Z", "queued");
+        failed.client_id = Some("client-1".to_owned());
+        failed.status = "failed".to_owned();
+        failed.raw_metadata = Some(serde_json::json!({
+            "send_error": { "code": "unauthorized", "message": "", "at": "x" }
+        }));
+
+        let sync = SyncResponse {
+            chats: Vec::new(),
+            messages: vec![failed.clone()],
+            contacts: Vec::new(),
+            accounts: Vec::new(),
+            whatsapp: None,
+            cursor: None,
+            has_more: false,
+            deleted_chat_ids: Vec::new(),
+        };
+        apply_sync(&cache, &sync).expect("sync");
+        let stored = cache.load_all_messages("c1").expect("messages");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].id, local.id);
+        assert!(crate::outbox::is_paused(&stored[0]));
+
+        apply_ws_event(&cache, &WsEvent::MessageNew(failed.clone())).expect("ws");
+        let stored = cache.load_all_messages("c1").expect("messages");
+        assert_eq!(stored.len(), 1);
+        assert!(crate::outbox::is_paused(&stored[0]));
+
+        let bootstrap = crate::models::BootstrapResponse {
+            user: crate::models::User {
+                id: "u1".to_owned(),
+                username: "user".to_owned(),
+                storage_mode: crate::models::StorageMode::Plain,
+                created_at: "2026-12-27T10:00:00Z".to_owned(),
+            },
+            chats: vec![ChatWithLastMessage {
+                chat: chat("c1"),
+                last_message: Some(failed),
+            }],
+            contacts: Vec::new(),
+            accounts: Vec::new(),
+            whatsapp: None,
+            cursor: None,
+            server_time: None,
+        };
+        apply_bootstrap(&cache, &bootstrap).expect("bootstrap");
+        let stored = cache.load_all_messages("c1").expect("messages");
+        assert_eq!(stored.len(), 1);
+        assert!(crate::outbox::is_paused(&stored[0]));
+        assert_eq!(resume_outbox_paused(&cache).expect("resume"), 1);
+        let resumed = cache.get_message(&local.id).expect("get").expect("row");
+        assert!(crate::outbox::is_queued(&resumed));
     }
 }

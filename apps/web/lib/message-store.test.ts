@@ -166,6 +166,29 @@ describe("message store", () => {
     ).toEqual(["saved"]);
   });
 
+  it("replaces a 201 failed server row with a later sent row by client_id", () => {
+    const failed = message({
+      id: "server-failed",
+      client_id: "client-1",
+      status: "failed",
+    });
+    const optimistic = message({
+      id: "local:abc",
+      client_id: "client-1",
+      status: "pending",
+    });
+    const sent = message({
+      id: "server-sent",
+      client_id: "client-1",
+      status: "sent",
+    });
+    expect(
+      replaceOptimistic([optimistic, failed], "local:abc", sent).map(
+        (item) => item.id,
+      ),
+    ).toEqual(["server-sent"]);
+  });
+
   it("drops tombstoned chats from the inbox", () => {
     const chats = [{ id: "a" }, { id: "b" }, { id: "c" }];
     expect(withoutDeletedChats(chats, ["b", "c"]).map((chat) => chat.id)).toEqual([

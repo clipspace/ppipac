@@ -995,8 +995,9 @@ pub struct App {
     pub outbox_paused_count: usize,
     /// True while an automatic outbox retry is in flight.
     pub outbox_retrying: bool,
-    /// Earliest time the next automatic outbox retry may run (backoff gate).
-    pub outbox_retry_at: Option<Instant>,
+    /// Per-row backoff gates (keyed by message id) so one chat's retrying head
+    /// does not block other chats.
+    pub outbox_retry_after: HashMap<String, Instant>,
     /// Per-row retry attempt counters for exponential backoff.
     pub outbox_attempts: HashMap<String, u32>,
     /// Client ids of failed rows the user deleted, so a late failed echo is
@@ -1184,7 +1185,7 @@ impl App {
             outbox_queued_count: 0,
             outbox_paused_count: 0,
             outbox_retrying: false,
-            outbox_retry_at: None,
+            outbox_retry_after: HashMap::new(),
             outbox_attempts: HashMap::new(),
             failed_tombstones: HashSet::new(),
             mention_picker_open: false,
@@ -1766,8 +1767,7 @@ impl App {
                         Task::none()
                     };
                     let _ = self.store.save(&self.config);
-                    self.outbox_retry_at = None;
-                    self.resume_paused_outbox();
+                    self.outbox_retry_after.clear();
                     self.refresh_outbox_status();
                     let retry = self.maybe_auto_retry();
                     Task::batch([select_task, retry])
@@ -1833,7 +1833,6 @@ impl App {
                         Task::none()
                     };
                     self.sync_state = SyncState::Live;
-                    self.resume_paused_outbox();
                     self.refresh_outbox_status();
                     if page.has_more {
                         if let Some(api) = self.api.clone() {
@@ -2074,12 +2073,17 @@ impl App {
                     Ok(message) => {
                         let failed = message.is_failed();
                         let detail = message.safe_send_error_detail();
-                        let _ = sync::reconcile_optimistic(&self.cache, &local_id, &message);
+                        if let Err(error) =
+                            sync::reconcile_optimistic(&self.cache, &local_id, &message)
+                        {
+                            self.persist_error("Could not persist the sent message", error);
+                        }
                         self.failed_retry_errors.remove(&local_id);
                         self.outbox_attempts.remove(&local_id);
+                        self.outbox_retry_after.remove(&local_id);
                         if !failed {
                             self.outbox_attempts.remove(&message.id);
-                            self.outbox_retry_at = None;
+                            self.outbox_retry_after.remove(&message.id);
                         }
                         self.reload_selected_messages();
                         self.reload_chats();
@@ -2088,8 +2092,10 @@ impl App {
                         if failed {
                             if outbox::message_auto_retryable(&message) {
                                 let attempts = self.next_outbox_attempt(&message.id);
-                                self.outbox_retry_at =
-                                    Some(Instant::now() + outbox::retry_backoff(attempts));
+                                self.outbox_retry_after.insert(
+                                    message.id.clone(),
+                                    Instant::now() + outbox::retry_backoff(attempts),
+                                );
                             }
                             if let Some(detail) = detail {
                                 self.report_error(format!(
@@ -2109,11 +2115,19 @@ impl App {
                         let mut follow_up = Task::none();
                         match error.kind {
                             kind if kind.is_retryable() => {
-                                let _ =
-                                    sync::mark_outbox_queued(&self.cache, &local_id, &error.code);
+                                if let Err(persist) =
+                                    sync::mark_outbox_queued(&self.cache, &local_id, &error.code)
+                                {
+                                    self.persist_error(
+                                        "Could not persist the queued message",
+                                        persist,
+                                    );
+                                }
                                 let attempts = self.next_outbox_attempt(&local_id);
-                                self.outbox_retry_at =
-                                    Some(Instant::now() + outbox::retry_backoff(attempts));
+                                self.outbox_retry_after.insert(
+                                    local_id.clone(),
+                                    Instant::now() + outbox::retry_backoff(attempts),
+                                );
                                 self.reload_selected_messages();
                                 self.reload_chats();
                                 if !was_auto {
@@ -2124,17 +2138,30 @@ impl App {
                                 }
                             }
                             kind if kind.is_paused() => {
-                                self.outbox_retry_at = None;
-                                let _ =
-                                    sync::mark_outbox_paused(&self.cache, &local_id, &error.code);
+                                self.outbox_retry_after.remove(&local_id);
+                                if let Err(persist) =
+                                    sync::mark_outbox_paused(&self.cache, &local_id, &error.code)
+                                {
+                                    self.persist_error(
+                                        "Could not persist the paused message",
+                                        persist,
+                                    );
+                                }
                                 self.reload_selected_messages();
                                 self.reload_chats();
                                 self.report_error(error.message);
                             }
                             _ => {
-                                let _ =
-                                    sync::mark_outbox_failed(&self.cache, &local_id, &error.code);
+                                if let Err(persist) =
+                                    sync::mark_outbox_failed(&self.cache, &local_id, &error.code)
+                                {
+                                    self.persist_error(
+                                        "Could not persist the failed message",
+                                        persist,
+                                    );
+                                }
                                 self.outbox_attempts.remove(&local_id);
+                                self.outbox_retry_after.remove(&local_id);
                                 self.failed_retry_errors.remove(&local_id);
                                 self.reload_selected_messages();
                                 self.reload_chats();
@@ -4588,6 +4615,17 @@ impl App {
         });
     }
 
+    /// Surface a local SQLite write failure instead of silently pretending the
+    /// outbox transition or reconciliation persisted.
+    fn persist_error(&mut self, context: &str, error: impl std::fmt::Display) {
+        let message = format!("{context}: {error}");
+        eprintln!("ppipac: {message}");
+        self.toast(
+            format!("Could not save the local message state. {message}"),
+            ToastTone::Error,
+        );
+    }
+
     /// Route typed API failures to the right state instead of leaving the UI
     /// pretending a locked or ended session is still usable.
     fn report_error(&mut self, error: String) {
@@ -4682,7 +4720,7 @@ impl App {
         self.outbox_queued_count = 0;
         self.outbox_paused_count = 0;
         self.outbox_retrying = false;
-        self.outbox_retry_at = None;
+        self.outbox_retry_after.clear();
         self.outbox_attempts.clear();
         self.failed_tombstones.clear();
         self.mention_picker_open = false;
@@ -4724,7 +4762,7 @@ impl App {
         self.screen = Screen::Workspace;
         mark_input();
         self.outbox_retrying = false;
-        self.outbox_retry_at = None;
+        self.outbox_retry_after.clear();
         self.outbox_attempts.clear();
         self.resume_paused_outbox();
         self.refresh_outbox_status();
@@ -5932,8 +5970,9 @@ impl App {
         self.outbox_paused_count = paused;
     }
 
-    /// Promote paused auth/locked rows back to the queue once the vault and
-    /// session are usable again (unlock, sign-in, or a live reconnect).
+    /// Promote paused auth/locked rows back to the queue only when auth state
+    /// actually changes (unlock, sign-in, session restore — `enter_workspace`).
+    /// Sync/bootstrap passes deliberately leave paused rows alone.
     fn resume_paused_outbox(&mut self) {
         let unlocked = self
             .user
@@ -5946,7 +5985,7 @@ impl App {
         if let Ok(resumed) = sync::resume_outbox_paused(&self.cache) {
             if resumed > 0 {
                 self.outbox_attempts.clear();
-                self.outbox_retry_at = None;
+                self.outbox_retry_after.clear();
             }
         }
         self.refresh_outbox_status();
@@ -5966,18 +6005,11 @@ impl App {
             return Task::none();
         }
         let now = Instant::now();
-        if let Some(at) = self.outbox_retry_at {
-            if now < at {
-                return Task::none();
-            }
-            self.outbox_retry_at = None;
-        }
-        let candidates: Vec<WireMessage> = self
+        let messages: Vec<WireMessage> = self
             .cache
             .load_outgoing_unsettled_messages()
             .unwrap_or_default()
             .into_iter()
-            .filter(|message| auto_retry_eligible(message))
             .filter(|message| {
                 !self.failed_tombstones.contains(&message.id)
                     && message
@@ -5986,7 +6018,9 @@ impl App {
                         .is_none_or(|id| !self.failed_tombstones.contains(id))
             })
             .collect();
-        let Some(candidate) = candidates.into_iter().next() else {
+        let Some(candidate) =
+            select_retry_candidate(&messages, &self.outbox_retry_after, now).cloned()
+        else {
             self.refresh_outbox_status();
             return Task::none();
         };
@@ -6001,7 +6035,10 @@ impl App {
             // `retry_failed` rejected the candidate (e.g. missing companion).
             // Back off instead of spinning on the same row.
             self.failed_retry_errors.remove(&message_id);
-            self.outbox_retry_at = Some(Instant::now() + outbox::retry_backoff(1));
+            self.outbox_retry_after.insert(
+                message_id.clone(),
+                Instant::now() + outbox::retry_backoff(1),
+            );
             Task::none()
         }
     }
@@ -6395,7 +6432,12 @@ impl App {
                 object.remove("outbox");
             }
         }
-        let _ = self.cache.upsert_message(&pending);
+        if let Err(error) = self.cache.upsert_message(&pending) {
+            return self.retry_error(
+                message_id,
+                &format!("Could not save the retry locally: {error}"),
+            );
+        }
         self.reload_selected_messages();
         let chat_id = local.chat_id.clone();
         let local_id = local.id.clone();
@@ -6446,13 +6488,19 @@ impl App {
             return Task::none();
         }
         self.outbox_attempts.remove(message_id);
+        self.outbox_retry_after.remove(message_id);
         if let Some(client_id) = local.client_id.clone() {
             self.failed_tombstones.insert(client_id);
         }
         self.failed_tombstones.insert(local.id.clone());
         let optimistic = sync::is_optimistic(&local);
-        let _ = self.cache.remove_message(&local.id);
-        let _ = self.cache.refresh_chat_last(&local.chat_id);
+        if let Err(error) = self.cache.remove_message(&local.id) {
+            self.persist_error("Could not remove the queued message locally", error);
+            return Task::none();
+        }
+        if let Err(error) = self.cache.refresh_chat_last(&local.chat_id) {
+            self.persist_error("Could not refresh the chat preview", error);
+        }
         self.reload_selected_messages();
         self.reload_chats();
         self.refresh_outbox_status();
@@ -6679,9 +6727,9 @@ impl App {
             RealtimeEvent::Connected => {
                 self.ws_state = WsState::Live;
                 self.sync_state = SyncState::Syncing;
-                // Reconnected: clear the backoff gate so queued sends flush as
+                // Reconnected: clear per-row backoff so queued sends flush as
                 // soon as the sync pass finishes.
-                self.outbox_retry_at = None;
+                self.outbox_retry_after.clear();
                 let Some(api) = self.api.clone() else {
                     return Task::none();
                 };
@@ -7351,6 +7399,18 @@ fn retry_allowed(local: &WireMessage, send_in_flight: bool) -> bool {
     !send_in_flight && local.direction == "outgoing" && outbox::can_retry(local)
 }
 
+/// Pick the next retry candidate: strict per-chat FIFO heads, with per-row
+/// backoff so one chat's retrying head does not stall other chats.
+fn select_retry_candidate<'a>(
+    messages: &'a [WireMessage],
+    retry_after: &HashMap<String, Instant>,
+    now: Instant,
+) -> Option<&'a WireMessage> {
+    outbox::select_auto_retry_head(messages, |message| {
+        auto_retry_eligible(message) && retry_after.get(&message.id).is_none_or(|at| now >= *at)
+    })
+}
+
 /// Auto-retry only plain text/media rows with a reusable client id. Linked
 /// caption pairs, polls and reserved client ids stay manual-retry only.
 fn auto_retry_eligible(message: &WireMessage) -> bool {
@@ -7948,5 +8008,65 @@ mod tests {
             "outbox": { "queued": true, "retryable": true, "paused": false, "code": "unauthorized" }
         }));
         assert!(auto_retry_eligible(&resumed));
+    }
+
+    #[test]
+    fn desktop_auto_retry_respects_per_chat_fifo_heads() {
+        let mut failed_head = saved("local-1");
+        failed_head.direction = "outgoing".to_owned();
+        failed_head.status = "failed".to_owned();
+        failed_head.chat_id = "c1".to_owned();
+        failed_head.client_id = Some("client-1".to_owned());
+        failed_head.timestamp = "2026-12-27T10:00:00Z".to_owned();
+        failed_head.raw_metadata = Some(serde_json::json!({
+            "send_error": { "code": "http_400", "message": "", "at": "x" }
+        }));
+
+        let mut later_same_chat = failed_head.clone();
+        later_same_chat.id = "local-2".to_owned();
+        later_same_chat.status = "pending".to_owned();
+        later_same_chat.client_id = Some("client-2".to_owned());
+        later_same_chat.timestamp = "2026-12-27T10:00:01Z".to_owned();
+        later_same_chat.raw_metadata = Some(serde_json::json!({ "optimistic": true }));
+
+        let mut other_chat = later_same_chat.clone();
+        other_chat.id = "local-3".to_owned();
+        other_chat.chat_id = "c2".to_owned();
+        other_chat.client_id = Some("client-3".to_owned());
+        other_chat.timestamp = "2026-12-27T10:00:02Z".to_owned();
+
+        let rows = vec![failed_head, later_same_chat, other_chat];
+        let picked = outbox::select_auto_retry_head(&rows, |message| auto_retry_eligible(message))
+            .expect("other chat head");
+        assert_eq!(picked.chat_id, "c2");
+        assert_eq!(picked.id, "local-3");
+    }
+
+    #[test]
+    fn backed_off_chat_head_does_not_stall_other_chats() {
+        let mut chat_a = saved("local-a");
+        chat_a.direction = "outgoing".to_owned();
+        chat_a.status = "pending".to_owned();
+        chat_a.chat_id = "c1".to_owned();
+        chat_a.client_id = Some("client-a".to_owned());
+        chat_a.timestamp = "2026-12-27T10:00:00Z".to_owned();
+        chat_a.raw_metadata = Some(serde_json::json!({ "optimistic": true }));
+
+        let mut chat_b = chat_a.clone();
+        chat_b.id = "local-b".to_owned();
+        chat_b.chat_id = "c2".to_owned();
+        chat_b.client_id = Some("client-b".to_owned());
+        chat_b.timestamp = "2026-12-27T10:00:01Z".to_owned();
+
+        let now = Instant::now();
+        let mut retry_after = HashMap::new();
+        retry_after.insert("local-a".to_owned(), now + Duration::from_secs(30));
+        let rows = vec![chat_a, chat_b];
+        let picked = select_retry_candidate(&rows, &retry_after, now).expect("chat b");
+        assert_eq!(picked.id, "local-b");
+        let picked_after =
+            select_retry_candidate(&rows, &retry_after, now + Duration::from_secs(31))
+                .expect("chat a after backoff");
+        assert_eq!(picked_after.id, "local-a");
     }
 }

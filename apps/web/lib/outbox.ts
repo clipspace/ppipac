@@ -560,6 +560,30 @@ const NETWORK_CODES = new Set([
   "upload_aborted",
 ]);
 
+const PERMANENT_CODES = new Set([
+  "unsupported_capability",
+  "unsupported",
+  "bad_request",
+  "invalid_request",
+  "validation_error",
+  "file_too_large",
+  "media_too_large",
+  "payload_too_large",
+  "media_type_unsupported",
+  "forbidden",
+  "not_found",
+  "account_not_found",
+  "conflict",
+  "gone",
+  "poll_closed",
+  "already_voted",
+  "media_upload_failed",
+  "upload_failed",
+  "media_fetch_failed",
+  "media_storage_failed",
+  "media_missing",
+]);
+
 const TRANSIENT_CODES = new Set([
   "rate_limited",
   "rate_limit",
@@ -569,6 +593,19 @@ const TRANSIENT_CODES = new Set([
   "http_408",
   "bridge_unavailable",
   "bridge_config",
+  "bridge_error",
+  "bridge_down",
+  "bridge_timeout",
+  "not_connected",
+  "unconfirmed",
+  "connection_error",
+  "econnreset",
+  "temporarily_unavailable",
+  "retry_later",
+  "service_unavailable",
+  "bad_gateway",
+  "gateway_timeout",
+  "internal_error",
   "http_502",
   "http_503",
   "http_504",
@@ -610,6 +647,7 @@ export function classifySendFailure(
     return "network";
   }
   if (TRANSIENT_CODES.has(code)) return "transient";
+  if (PERMANENT_CODES.has(code)) return "permanent";
   if (status !== undefined) {
     if (status === 408 || status === 429) return "transient";
     if (status >= 500) return "transient";
@@ -659,6 +697,62 @@ export function sendFailureCode(error: unknown): string {
   }
   if (shape.name === "TypeError") return "network_error";
   return "send_failed";
+}
+
+export interface ServerSendError {
+  code: string;
+  message: string;
+}
+
+/** Read the server's `raw_metadata.send_error` from a 201 returned row. */
+export function parseServerSendError(
+  message: Pick<BetaMessage, "raw_metadata">,
+): ServerSendError | null {
+  const raw = message.raw_metadata;
+  if (!isRecord(raw)) return null;
+  const rawError = raw.send_error;
+  if (!isRecord(rawError)) return null;
+  const code =
+    typeof rawError.code === "string" && rawError.code.trim()
+      ? rawError.code.trim().toLowerCase()
+      : "send_failed";
+  const text =
+    typeof rawError.message === "string" && rawError.message.trim()
+      ? rawError.message.trim()
+      : code;
+  return { code, message: text };
+}
+
+export type ServerFailedAction = "reconcile" | "retry" | "pause" | "fail";
+
+export interface ServerFailedDecision {
+  action: ServerFailedAction;
+  code: string;
+  message: string;
+}
+
+/**
+ * Decide what to do when the send endpoint answers 201 with a row whose
+ * status is "failed". A remote id means the bridge dispatched it, so reconcile
+ * once. Without one, retryable source errors keep the entry queued under the
+ * same client_id; auth/locked pauses; permanent/unknown-exhausted fails.
+ */
+export function decideServerFailedMessage(
+  message: Pick<BetaMessage, "raw_metadata"> & { remote_id?: string | null },
+  attempts: number,
+): ServerFailedDecision {
+  const info = parseServerSendError(message) ?? {
+    code: "send_failed",
+    message: "Send failed",
+  };
+  const remoteId =
+    typeof message.remote_id === "string" && message.remote_id.trim().length > 0;
+  if (remoteId) return { action: "reconcile", ...info };
+  const kind = classifySendFailure({ code: info.code, message: info.message });
+  const disposition = outboxFailureDisposition(kind, attempts);
+  if (disposition === "pause") return { action: "pause", ...info };
+  if (disposition === "fail") return { action: "fail", ...info };
+  return { action: "retry", ...info };
 }
 
 export interface OutboxMessageOutboxMetadata {
@@ -837,7 +931,46 @@ export function mergeOutboxMessages(
   return sortMessages(next);
 }
 
-/** Entries already represented by a server-owned row with the same client_id. */
+export interface OutboxFlushGate {
+  flushing: boolean;
+  resumePending: boolean;
+}
+
+/**
+ * Single-worker gate: an explicit resume request while a flush is in flight is
+ * remembered so the worker reruns once the current pass finishes.
+ */
+export function requestOutboxFlush(
+  gate: OutboxFlushGate,
+  options: { resumePaused?: boolean } = {},
+): { gate: OutboxFlushGate; start: boolean } {
+  if (gate.flushing) {
+    return {
+      gate: {
+        flushing: true,
+        resumePending: gate.resumePending || options.resumePaused === true,
+      },
+      start: false,
+    };
+  }
+  return { gate: { flushing: true, resumePending: false }, start: true };
+}
+
+export function finishOutboxFlush(gate: OutboxFlushGate): {
+  gate: OutboxFlushGate;
+  rerun: boolean;
+} {
+  return {
+    gate: { flushing: false, resumePending: false },
+    rerun: gate.resumePending,
+  };
+}
+
+/**
+ * Entries already represented by a server-owned row with the same client_id.
+ * A failed server row returned by a retryable 201 does not confirm an active
+ * queued entry; it is reconciled in place while the entry keeps retrying.
+ */
 export function confirmedOutboxIds(
   messages: readonly Message[],
   entries: readonly OutboxEntry[],
@@ -846,7 +979,9 @@ export function confirmedOutboxIds(
   for (const entry of entries) {
     const found = messages.some(
       (message) =>
-        message.client_id === entry.client_id && !isOptimisticId(message.id),
+        message.client_id === entry.client_id &&
+        !isOptimisticId(message.id) &&
+        !(message.status === "failed" && entry.status !== "failed"),
     );
     if (found) confirmed.push(entry.client_id);
   }

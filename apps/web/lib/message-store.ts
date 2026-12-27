@@ -48,8 +48,9 @@ export function upsertMessage(messages: Message[], message: Message): Message[] 
 /**
  * Swap a local optimistic message for the stored one. If the WebSocket beat
  * the HTTP response, the stored message is already present, so the temp row is
- * simply dropped. Matching also uses `client_id` so a temp row cannot linger
- * beside its saved echo.
+ * simply dropped. Matching also uses `client_id` so the temp row cannot linger
+ * beside its saved echo, and a retried server failed row is replaced by the
+ * later sent row with the same client_id.
  */
 export function replaceOptimistic(
   messages: Message[],
@@ -62,7 +63,7 @@ export function replaceOptimistic(
   const incoming = preserveLocalMediaCaption(saved, prior);
   const withoutTemp = messages.filter((item) => {
     if (item.id === temporaryId) return false;
-    if (clientId && isOptimisticId(item.id) && item.client_id === clientId) {
+    if (clientId && item.client_id === clientId && item.id !== incoming.id) {
       return false;
     }
     return true;

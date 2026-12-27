@@ -16,6 +16,8 @@ const MEDIA_DB = "ppipac-outbox";
 const MEDIA_STORE = "media";
 const memoryStrings = new Map<string, string>();
 const memoryBlobs = new Map<string, Blob>();
+/** Keys whose latest value lives only in memory because storage failed. */
+const memoryBackedKeys = new Set<string>();
 
 function hasLocalStorage(): boolean {
   return typeof window !== "undefined" && Boolean(window.localStorage);
@@ -26,12 +28,15 @@ function storageKey(userId: string): string {
 }
 
 function readRaw(key: string): string | null {
-  try {
-    if (hasLocalStorage()) {
-      return window.localStorage.getItem(key);
+  if (!memoryBackedKeys.has(key)) {
+    try {
+      if (hasLocalStorage()) {
+        const stored = window.localStorage.getItem(key);
+        if (stored !== null) return stored;
+      }
+    } catch {
+      memoryBackedKeys.add(key);
     }
-  } catch {
-    // Fall through to the in-memory fallback.
   }
   return memoryStrings.get(key) ?? null;
 }
@@ -39,18 +44,31 @@ function readRaw(key: string): string | null {
 function writeRaw(key: string, value: string): void {
   memoryStrings.set(key, value);
   try {
-    if (hasLocalStorage()) window.localStorage.setItem(key, value);
+    if (!hasLocalStorage()) {
+      memoryBackedKeys.add(key);
+      return;
+    }
+    window.localStorage.setItem(key, value);
+    memoryBackedKeys.delete(key);
   } catch {
-    // The in-memory copy keeps this tab working.
+    // Quota/private-mode failures keep this tab on the in-memory copy instead
+    // of reading a stale localStorage value back later.
+    memoryBackedKeys.add(key);
   }
 }
 
 function removeRaw(key: string): void {
   memoryStrings.delete(key);
   try {
-    if (hasLocalStorage()) window.localStorage.removeItem(key);
+    if (hasLocalStorage()) {
+      window.localStorage.removeItem(key);
+      memoryBackedKeys.delete(key);
+    } else {
+      memoryBackedKeys.add(key);
+    }
   } catch {
-    // Nothing else to clean up.
+    // The removal failed, so ignore any stale localStorage value on reads.
+    memoryBackedKeys.add(key);
   }
 }
 

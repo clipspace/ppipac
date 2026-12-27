@@ -232,6 +232,46 @@ pub fn should_auto_retry(message: &Message) -> bool {
     message_auto_retryable(message)
 }
 
+/// Pick the next eligible row while preserving strict FIFO per chat.
+///
+/// The oldest unsettled (pending/failed) outgoing row of each chat owns that
+/// chat's head slot; paused, failed or retrying heads block newer rows in the
+/// same chat, while other chats keep moving independently. Rows are ordered by
+/// timestamp then id so the result is deterministic.
+#[must_use]
+pub fn select_auto_retry_head<'a, F>(
+    messages: &'a [Message],
+    mut eligible: F,
+) -> Option<&'a Message>
+where
+    F: FnMut(&Message) -> bool,
+{
+    let mut ordered: Vec<&Message> = messages
+        .iter()
+        .filter(|message| {
+            message.direction == "outgoing"
+                && !message.deleted
+                && (message.status == "pending" || message.status == "failed")
+        })
+        .collect();
+    ordered.sort_by(|left, right| {
+        left.timestamp
+            .cmp(&right.timestamp)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    let mut blocked_chats = std::collections::HashSet::new();
+    for message in ordered {
+        if blocked_chats.contains(&message.chat_id) {
+            continue;
+        }
+        blocked_chats.insert(message.chat_id.clone());
+        if eligible(message) {
+            return Some(message);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,5 +529,60 @@ mod tests {
         let mut incoming = message();
         incoming.direction = "incoming".to_owned();
         assert!(!can_retry(&incoming));
+    }
+
+    #[test]
+    fn per_chat_fifo_blocks_later_rows_behind_failed_or_paused_heads() {
+        let mut head_failed = message();
+        head_failed.id = "m1".to_owned();
+        head_failed.chat_id = "c1".to_owned();
+        head_failed.timestamp = "2026-12-27T10:00:00Z".to_owned();
+        head_failed.status = "failed".to_owned();
+        head_failed.raw_metadata = Some(json!({
+            "send_error": { "code": "http_400", "message": "", "at": "x" }
+        }));
+
+        let mut later_same_chat = message();
+        later_same_chat.id = "local-2".to_owned();
+        later_same_chat.chat_id = "c1".to_owned();
+        later_same_chat.client_id = Some("client-2".to_owned());
+        later_same_chat.timestamp = "2026-12-27T10:00:01Z".to_owned();
+
+        let mut other_chat = message();
+        other_chat.id = "local-3".to_owned();
+        other_chat.chat_id = "c2".to_owned();
+        other_chat.client_id = Some("client-3".to_owned());
+        other_chat.timestamp = "2026-12-27T10:00:02Z".to_owned();
+
+        let rows = vec![
+            head_failed.clone(),
+            later_same_chat.clone(),
+            other_chat.clone(),
+        ];
+        let picked = select_auto_retry_head(&rows, should_auto_retry).expect("candidate");
+        assert_eq!(picked.id, "local-3");
+
+        // Even after c2 is gone, a failed head blocks newer rows in c1.
+        let only_c1 = vec![head_failed.clone(), later_same_chat.clone()];
+        assert!(select_auto_retry_head(&only_c1, should_auto_retry).is_none());
+
+        // A paused head blocks its chat too, but not other chats.
+        let mut paused_head = message();
+        paused_head.id = "local-4".to_owned();
+        paused_head.chat_id = "c3".to_owned();
+        paused_head.client_id = Some("client-4".to_owned());
+        paused_head.timestamp = "2026-12-27T10:00:00Z".to_owned();
+        paused_head.raw_metadata = Some(json!({
+            "optimistic": true,
+            "outbox": { "queued": true, "retryable": true, "paused": true }
+        }));
+        let mut c3_later = paused_head.clone();
+        c3_later.id = "local-5".to_owned();
+        c3_later.client_id = Some("client-5".to_owned());
+        c3_later.timestamp = "2026-12-27T10:00:01Z".to_owned();
+        c3_later.raw_metadata = Some(json!({ "optimistic": true }));
+        let rows = vec![paused_head, c3_later, other_chat];
+        let picked = select_auto_retry_head(&rows, should_auto_retry).expect("other chat");
+        assert_eq!(picked.id, "local-3");
     }
 }

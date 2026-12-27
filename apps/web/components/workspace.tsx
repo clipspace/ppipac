@@ -67,7 +67,9 @@ import {
   classifySendFailure,
   confirmedOutboxIds,
   createOutboxEntry,
+  decideServerFailedMessage,
   findOutboxEntry,
+  finishOutboxFlush,
   markOptimisticPaused,
   markOptimisticQueued,
   markOutboxFailed,
@@ -82,6 +84,7 @@ import {
   queuedMetadata,
   recoverOutboxEntries,
   removeOutboxEntry,
+  requestOutboxFlush,
   resumePausedOutboxEntries,
   retryOutboxEntry,
   sendErrorMetadata,
@@ -89,6 +92,7 @@ import {
   updateOutboxAfterUpload,
   upsertOutboxEntry,
   type OutboxEntry,
+  type OutboxFlushGate,
   type OutboxPendingFile,
 } from "@/lib/outbox";
 import {
@@ -187,7 +191,10 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const [outboxEntries, setOutboxEntries] = useState<OutboxEntry[]>([]);
   const [outboxFlushing, setOutboxFlushing] = useState(false);
   const outboxRef = useRef<OutboxEntry[]>([]);
-  const outboxFlushingRef = useRef(false);
+  const outboxFlushGateRef = useRef<OutboxFlushGate>({
+    flushing: false,
+    resumePending: false,
+  });
   const outboxUserIdRef = useRef<string | null>(null);
   const outboxHydratedForRef = useRef<string | null>(null);
   const outboxTimerRef = useRef<number | null>(null);
@@ -569,33 +576,67 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
 
   const flushOutbox = useCallback(
     async (options?: { resumePaused?: boolean }) => {
-      if (outboxFlushingRef.current) return;
       const uid = outboxUserIdRef.current;
       if (!uid || lockedRef.current || !userRef.current) return;
       if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-      if (options?.resumePaused) {
-        const pausedEntries = outboxRef.current.filter(
-          (entry) => entry.status === "queued" && entry.paused,
-        );
-        if (pausedEntries.length > 0) {
-          commitOutbox(resumePausedOutboxEntries(outboxRef.current, Date.now()));
-          for (const paused of pausedEntries) {
-            updateOutboxRows(paused.temporary_id, paused.chat_id, (current) =>
-              markOptimisticQueued(current, paused.temporary_id, null),
-            );
-          }
-        }
-      }
-      if (
-        !outboxRef.current.some(
-          (entry) => entry.status === "queued" && !entry.paused,
-        )
-      ) {
-        return;
-      }
-      outboxFlushingRef.current = true;
+      const requested = requestOutboxFlush(outboxFlushGateRef.current, options);
+      outboxFlushGateRef.current = requested.gate;
+      if (!requested.start) return;
       setOutboxFlushing(true);
       try {
+        if (options?.resumePaused) {
+          const pausedEntries = outboxRef.current.filter(
+            (entry) => entry.status === "queued" && entry.paused,
+          );
+          if (pausedEntries.length > 0) {
+            commitOutbox(resumePausedOutboxEntries(outboxRef.current, Date.now()));
+            for (const paused of pausedEntries) {
+              updateOutboxRows(paused.temporary_id, paused.chat_id, (current) =>
+                markOptimisticQueued(current, paused.temporary_id, null),
+              );
+            }
+          }
+        }
+        if (
+          !outboxRef.current.some(
+            (entry) => entry.status === "queued" && !entry.paused,
+          )
+        ) {
+          return;
+        }
+        const reconcileSavedRow = (entry: OutboxEntry, saved: BetaMessage) => {
+          setMessages((current) =>
+            activeChatIdRef.current === entry.chat_id
+              ? replaceOptimistic(current, entry.temporary_id, saved)
+              : current,
+          );
+          const openThreadId = threadParentRef.current
+            ? messageThreadId(threadParentRef.current)
+            : null;
+          if (saved.thread_id && openThreadId && saved.thread_id === openThreadId) {
+            setThreadMessages((current) =>
+              replaceOptimistic(current, entry.temporary_id, saved),
+            );
+          }
+          setPreviews((current) => ({
+            ...current,
+            [entry.chat_id]: messageSnippet(saved),
+          }));
+          setChats((current) =>
+            current.map((chat) =>
+              chat.id === entry.chat_id
+                ? {
+                    ...chat,
+                    last_message_at: saved.timestamp,
+                    unread_count:
+                      activeChatIdRef.current === entry.chat_id
+                        ? 0
+                        : chat.unread_count,
+                  }
+                : chat,
+            ),
+          );
+        };
         while (true) {
           if (lockedRef.current || !userRef.current) break;
           if (typeof navigator !== "undefined" && navigator.onLine === false) {
@@ -754,39 +795,72 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           if (!entry) continue;
           try {
             const saved = await api.sendMessage(entry.chat_id, entry.body);
+            if (saved.status === "failed") {
+              const decision = decideServerFailedMessage(
+                saved as BetaMessage & { remote_id?: string | null },
+                entry.attempts,
+              );
+              if (decision.action === "reconcile") {
+                commitOutbox(removeOutboxEntry(outboxRef.current, clientId));
+                void deleteOutboxMedia(uid, clientId);
+                reconcileSavedRow(entry, saved);
+                continue;
+              }
+              if (decision.action === "retry") {
+                commitOutbox(
+                  markOutboxRetry(
+                    outboxRef.current,
+                    clientId,
+                    decision.code,
+                    Date.now(),
+                  ),
+                );
+                reconcileSavedRow(entry, saved);
+                if (entry.attempts <= 1) {
+                  pushToastRef.current({
+                    message:
+                      "The source is unavailable. Message queued; it will retry automatically.",
+                    tone: "info",
+                  });
+                }
+                break;
+              }
+              if (decision.action === "pause") {
+                commitOutbox(
+                  markOutboxPaused(
+                    outboxRef.current,
+                    clientId,
+                    decision.code,
+                    Date.now(),
+                  ),
+                );
+                updateOutboxRows(entry.temporary_id, entry.chat_id, (current) =>
+                  markOptimisticPaused(current, entry.temporary_id, decision.code),
+                );
+                break;
+              }
+              commitOutbox(
+                markOutboxFailed(
+                  outboxRef.current,
+                  clientId,
+                  decision.code,
+                  Date.now(),
+                ),
+              );
+              reconcileSavedRow(entry, saved);
+              setPreviews((current) => ({
+                ...current,
+                [entry.chat_id]: "Message not sent",
+              }));
+              pushToastRef.current({
+                message: `${tRef.current("composer.messageNotSent")} You can retry from the message.`,
+                tone: "error",
+              });
+              continue;
+            }
             commitOutbox(removeOutboxEntry(outboxRef.current, clientId));
             void deleteOutboxMedia(uid, clientId);
-            setMessages((current) =>
-              activeChatIdRef.current === entry.chat_id
-                ? replaceOptimistic(current, entry.temporary_id, saved)
-                : current,
-            );
-            const openThreadId = threadParentRef.current
-              ? messageThreadId(threadParentRef.current)
-              : null;
-            if (saved.thread_id && openThreadId && saved.thread_id === openThreadId) {
-              setThreadMessages((current) =>
-                replaceOptimistic(current, entry.temporary_id, saved),
-              );
-            }
-            setPreviews((current) => ({
-              ...current,
-              [entry.chat_id]: messageSnippet(saved),
-            }));
-            setChats((current) =>
-              current.map((chat) =>
-                chat.id === entry.chat_id
-                  ? {
-                      ...chat,
-                      last_message_at: saved.timestamp,
-                      unread_count:
-                        activeChatIdRef.current === entry.chat_id
-                          ? 0
-                          : chat.unread_count,
-                    }
-                  : chat,
-              ),
-            );
+            reconcileSavedRow(entry, saved);
           } catch (error) {
             if (isApiError(error) && error.status === 401) {
               commitOutbox(
@@ -845,9 +919,16 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           }
         }
       } finally {
-        outboxFlushingRef.current = false;
+        const finished = finishOutboxFlush(outboxFlushGateRef.current);
+        outboxFlushGateRef.current = finished.gate;
         setOutboxFlushing(false);
-        scheduleOutboxTimer();
+        if (finished.rerun) {
+          window.setTimeout(() => {
+            void flushOutboxRef.current?.({ resumePaused: true });
+          }, 0);
+        } else {
+          scheduleOutboxTimer();
+        }
       }
     },
     [commitOutbox, scheduleOutboxTimer, updateOutboxRows],
