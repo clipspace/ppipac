@@ -161,6 +161,11 @@ const RETRYABLE_CODES = new Set([
   "unconfirmed",
   "connection_error",
   "econnreset",
+  "econnaborted",
+  "internal_error",
+  "internal",
+  "server_error",
+  "overloaded",
   "temporarily_unavailable",
   "retry_later",
   "rate_limited",
@@ -487,12 +492,15 @@ export function selectNextOutboxEntry(
   now: number = Date.now(),
   options: { ignoreBackoff?: boolean } = {},
 ): OutboxEntry | null {
-  const blockedChats = new Set<string>();
+  const seenChats = new Set<string>();
   for (const entry of orderOutboxEntries(entries)) {
+    if (entry.status === "sent") continue;
+    // Strict per-chat FIFO: the oldest non-sent entry of a chat is its head,
+    // even when paused/failed/sending/retrying; nothing newer in that chat may
+    // overtake it. Other chats still proceed independently.
+    if (seenChats.has(entry.chat_id)) continue;
+    seenChats.add(entry.chat_id);
     if (entry.status !== "queued") continue;
-    if (blockedChats.has(entry.chat_id)) continue;
-    // The first live queued entry of a chat owns its chat's head-of-line slot.
-    blockedChats.add(entry.chat_id);
     if (
       !options.ignoreBackoff &&
       entry.next_attempt_at !== undefined &&
@@ -517,9 +525,12 @@ export function nextOutboxWakeAt(
   const seenChats = new Set<string>();
   let earliest: number | null = null;
   for (const entry of orderOutboxEntries(entries)) {
-    if (entry.status !== "queued") continue;
+    if (entry.status === "sent") continue;
     if (seenChats.has(entry.chat_id)) continue;
     seenChats.add(entry.chat_id);
+    // A failed/paused/sending head blocks its chat until the user acts or the
+    // current attempt settles; it never schedules a retry timer for later rows.
+    if (entry.status !== "queued") continue;
     const at = entry.next_attempt_at;
     if (at === undefined) return now;
     if (earliest === null || at < earliest) earliest = at;

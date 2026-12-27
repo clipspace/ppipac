@@ -70,8 +70,11 @@ describe("failure classification", () => {
       { code: "http_502" },
       { code: "http_503" },
       { code: "http_408" },
+      { code: "http_500" },
       { code: "bridge_error" },
       { code: "bridge_timeout" },
+      { code: "internal_error" },
+      { status: 500, code: "internal_error" },
     ]) {
       expect(classifyOutboxFailure(error), JSON.stringify(error)).toBe(
         "retryable",
@@ -100,6 +103,8 @@ describe("failure classification", () => {
       { status: 409, code: "unsupported_capability" },
       { status: 413, code: "payload_too_large" },
       { status: 422, code: "unprocessable" },
+      { code: "bridge_config" },
+      { code: "http_400" },
       { status: 0, code: "not_configured" },
       { status: 0, code: "aborted" },
       new Error("local bug"),
@@ -319,14 +324,87 @@ describe("enqueue and ordering", () => {
 
   it("does not select paused, failed, sending or sent entries", () => {
     const entries = [
-      entry("a", { status: "paused_locked" }),
-      entry("b", { status: "failed" }),
-      entry("c", { status: "sending" }),
-      entry("d", { status: "uploading" }),
-      entry("e", { status: "sent" }),
-      entry("f", { status: "queued", created_at: 200 }),
+      entry("a", { chat_id: "c1", status: "paused_locked" }),
+      entry("b", { chat_id: "c2", status: "failed" }),
+      entry("c", { chat_id: "c3", status: "sending" }),
+      entry("d", { chat_id: "c4", status: "uploading" }),
+      entry("e", { chat_id: "c5", status: "sent" }),
+      entry("f", { chat_id: "c6", status: "queued", created_at: 200 }),
     ];
     expect(selectNextOutboxEntry(entries, 1_000)?.id).toBe("f");
+  });
+
+  it("enforces strict per-chat FIFO: failed/paused heads block later same-chat rows", () => {
+    const entries = [
+      entry("paused-head", {
+        chat_id: "c1",
+        status: "paused_locked",
+        created_at: 100,
+      }),
+      entry("behind-paused", {
+        chat_id: "c1",
+        status: "queued",
+        created_at: 200,
+      }),
+      entry("failed-head", {
+        chat_id: "c2",
+        status: "failed",
+        created_at: 110,
+      }),
+      entry("behind-failed", {
+        chat_id: "c2",
+        status: "queued",
+        created_at: 210,
+      }),
+      entry("sending-head", {
+        chat_id: "c3",
+        status: "sending",
+        created_at: 120,
+      }),
+      entry("behind-sending", {
+        chat_id: "c3",
+        status: "queued",
+        created_at: 220,
+      }),
+      entry("other-chat", {
+        chat_id: "c4",
+        status: "queued",
+        created_at: 300,
+      }),
+    ];
+    expect(selectNextOutboxEntry(entries, 1_000)?.id).toBe("other-chat");
+    // ignoreBackoff only skips a queued head's backoff; it never jumps a
+    // failed/paused head in the same chat.
+    expect(
+      selectNextOutboxEntry(entries, 1_000, { ignoreBackoff: true })?.id,
+    ).toBe("other-chat");
+    expect(
+      selectNextOutboxEntry(
+        entries.filter((item) => item.id !== "other-chat"),
+        1_000,
+        { ignoreBackoff: true },
+      ),
+    ).toBeNull();
+    expect(
+      nextOutboxWakeAt(
+        entries.filter((item) => item.id !== "other-chat"),
+        1_000,
+      ),
+    ).toBeNull();
+    // Retrying/backed-off head also blocks its chat while other chats proceed.
+    const backedOff = [
+      entry("head", {
+        chat_id: "c1",
+        status: "queued",
+        created_at: 100,
+        next_attempt_at: 5_000,
+      }),
+      entry("tail", { chat_id: "c1", status: "queued", created_at: 200 }),
+      entry("other", { chat_id: "c2", status: "queued", created_at: 150 }),
+    ];
+    expect(selectNextOutboxEntry(backedOff, 1_000)?.id).toBe("other");
+    expect(selectNextOutboxEntry(backedOff.slice(0, 2), 1_000)).toBeNull();
+    expect(selectNextOutboxEntry(backedOff.slice(0, 2), 1_000, { ignoreBackoff: true })?.id).toBe("head");
   });
 });
 

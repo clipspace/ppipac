@@ -26,6 +26,7 @@ import {
   parseServerSendError,
   pauseOutboxEntries,
   requeueFailedOutboxEntry,
+  retryDelayMs,
   resumePausedOutboxEntries,
   selectNextOutboxEntry,
   updateOutboxMedia,
@@ -192,9 +193,9 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
       markOutboxFailed(current, entry.id, error),
     );
     const failed = store.getEntry(userId, entry.id);
-    // Permanent failures do not keep local copies; retries with already
-    // uploaded media reuse the stored server id.
-    await store.deleteEntryMedia(entry.id);
+    // Keep the persisted media copy for failed entries so a failed-bubble
+    // retry can re-enqueue/retry the exact same local file. Local media is
+    // cleaned only on sent, cancel/delete, sign-out/clear or orphan GC.
     if (failed) {
       const message = describeError(error);
       emit({
@@ -231,6 +232,30 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
     return "return";
   }
 
+  function schedulePausedResume(userId: string, entry: OutboxEntry): void {
+    cancelTimer();
+    const delay = retryDelayMs(entry.attempts + 1);
+    const at = now() + delay;
+    timerAt = at;
+    const currentGen = generation;
+    timer = schedule(() => {
+      timer = null;
+      timerAt = null;
+      if (currentGen !== generation) return;
+      if (activeUser !== userId || paused || !deps.isUnlocked()) return;
+      void (async () => {
+        try {
+          await store.mutate(userId, (current) =>
+            resumePausedOutboxEntries(current),
+          );
+        } catch {
+          return;
+        }
+        await flush({ ignoreBackoff: true }).catch(() => undefined);
+      })();
+    }, delay);
+  }
+
   async function failPaused(
     userId: string,
     entry: OutboxEntry,
@@ -241,7 +266,18 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
     );
     cancelTimer();
     const updated = store.getEntry(userId, entry.id);
-    if (updated) emit({ kind: "paused", entry: updated, error });
+    if (paused || !deps.isUnlocked()) {
+      // Auth/vault lock: stop the worker and wait for resume() on unlock.
+      paused = true;
+      if (updated) emit({ kind: "paused", entry: updated, error });
+      return "return";
+    }
+    // Server said auth/locked while local auth is still unlocked: pause this
+    // entry but schedule a resumed retry so it cannot deadlock forever.
+    if (updated) {
+      schedulePausedResume(userId, updated);
+      emit({ kind: "paused", entry: updated, error });
+    }
     return "return";
   }
 
@@ -496,6 +532,7 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
 
   async function resume(): Promise<void> {
     paused = false;
+    cancelTimer();
     const user = activeUser;
     if (!user) return;
     await store.mutate(user, (current) => resumePausedOutboxEntries(current));

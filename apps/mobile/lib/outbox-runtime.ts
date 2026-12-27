@@ -328,7 +328,14 @@ async function ensureRunnerFor(userId: string): Promise<void> {
   runner.stop();
   runnerUserId = userId;
   refreshSnapshot();
-  await runner.start(userId);
+  try {
+    await runner.start(userId);
+  } catch {
+    // A transient storage read failure surfaced via getPersistError; do not
+    // cache an empty queue or run orphan GC. Foreground/enqueue retries load.
+    refreshSnapshot();
+    return;
+  }
   await outboxStore.cleanupOrphans().catch(() => undefined);
   refreshSnapshot();
 }
@@ -358,7 +365,7 @@ async function applyAuthState(
       }
       authUserId = nextUserId;
       await ensureRunnerFor(nextUserId);
-      await runner.pause();
+      await runner.pause().catch(() => undefined);
     } else if (runnerUserId) {
       await runner.pause();
     }
@@ -373,7 +380,7 @@ async function applyAuthState(
     await ensureRunnerFor(nextUserId);
     unlocked = true;
     refreshSnapshot();
-    await runner.resume();
+    await runner.resume().catch(() => undefined);
     return;
   }
   // booting / restore_failed: hold the queue paused until unlocked.
@@ -386,18 +393,29 @@ export function setOutboxAuthState(
   status: AuthStatus,
   userId: string | null,
 ): Promise<void> {
-  authQueue = authQueue.then(
-    () => applyAuthState(status, userId),
-    () => applyAuthState(status, userId),
-  );
+  authQueue = authQueue
+    .then(
+      () => applyAuthState(status, userId),
+      () => applyAuthState(status, userId),
+    )
+    .catch(() => undefined);
   return authQueue;
 }
 
 /** Called on AppState `active`: retry immediately (ignoring backoff). */
 export function onOutboxForeground(): void {
   if (!unlocked || !runnerUserId) return;
-  if (outboxStore.getPersistError(runnerUserId)) {
-    void outboxStore.retryPersist(runnerUserId).catch(() => undefined);
+  const user = runnerUserId;
+  if (outboxStore.getPersistError(user)) {
+    void outboxStore
+      .retryPersist(user)
+      .then(async (ok) => {
+        if (!ok) return;
+        await outboxStore.cleanupOrphans().catch(() => undefined);
+        await runner.kick({ ignoreBackoff: true });
+      })
+      .catch(() => undefined);
+    return;
   }
   void runner.kick({ ignoreBackoff: true }).catch(() => undefined);
 }

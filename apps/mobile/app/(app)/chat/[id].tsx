@@ -172,6 +172,7 @@ import { setActiveChatForNotifications } from "@/lib/push";
 import { useAccounts, useSources } from "@/lib/use-beta";
 import { useOffline } from "@/lib/use-offline";
 import { offlineCopy, isOfflineNotice } from "@/lib/offline";
+import { sendErrorDetail } from "@/lib/send-error";
 import {
   decodeOutboxLocalMediaMarker,
   encodeOutboxLocalMediaMarker,
@@ -1820,11 +1821,16 @@ export default function ConversationScreen() {
           ),
         );
         if (event.entry.body.thread_id) {
-          setThreadError(event.message);
+          // Never show the raw provider/server send_error message; map the
+          // code to the same friendly localized copy as the main chat bubble.
+          setThreadError(
+            sendErrorDetail({ raw_metadata: event.metadata, status: "failed" }) ??
+              t("message.sendError.generic"),
+          );
         }
       }
     });
-  }, [chatId]);
+  }, [chatId, t]);
 
   const outboxMediaFor = useCallback(
     (

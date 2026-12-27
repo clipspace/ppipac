@@ -59,7 +59,9 @@ export function applyOutboxFailedToPages(
       status: "failed",
       raw_metadata: failure.metadata,
     },
-    ["pending"],
+    // A retryable 201 failed row is already status "failed" on screen; a later
+    // permanent failure must replace its stale send_error metadata too.
+    ["pending", "failed"],
   );
 }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { parseSendError, sendErrorDetail } from "./send-error";
+import { outboxSendErrorMetadata } from "./outbox";
 import type { BetaMessage } from "./types";
 
 function failed(rawMetadata: BetaMessage["raw_metadata"]): BetaMessage {
@@ -149,5 +150,23 @@ describe("send error details", () => {
       code: "bridge_unavailable",
       at: "2026-12-20T10:00:00.000Z",
     });
+  });
+});
+
+describe("outbox failure detail mapping", () => {
+  it("maps outbox send_error metadata without quoting the raw provider message", () => {
+    const metadata = outboxSendErrorMetadata(
+      {
+        code: "bridge_unavailable",
+        message: "secret-token-123 provider said no",
+      },
+      1_700_000_000_000,
+    );
+    const detail = sendErrorDetail({
+      status: "failed",
+      raw_metadata: metadata,
+    });
+    expect(detail).toBe("The connection to this source is down.");
+    expect(detail).not.toContain("secret-token");
   });
 });

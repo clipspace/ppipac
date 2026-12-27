@@ -63,7 +63,8 @@ export class OutboxStoreError extends Error {
     | "media_copy_failed"
     | "quota_entries"
     | "quota_bytes"
-    | "persist_failed";
+    | "persist_failed"
+    | "read_failed";
 
   constructor(
     code: OutboxStoreError["code"],
@@ -227,6 +228,7 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
   const entriesByUser = new Map<string, OutboxEntry[]>();
   const persistErrors = new Map<string, unknown>();
   const pendingClears = new Set<string>();
+  const failedLoads = new Set<string>();
   const epochs = new Map<string, number>();
   const listeners = new Set<() => void>();
   const countListeners = new Set<() => void>();
@@ -327,18 +329,27 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
     const existing = entriesByUser.get(userId);
     if (existing) return existing;
     const epoch = epochOf(userId);
-    let raw: string | null = null;
-    let readFailed = false;
+    let raw: string | null;
     try {
       raw = await kv.getItem(outboxStorageKey(userId));
+      if (failedLoads.has(userId)) {
+        failedLoads.delete(userId);
+        persistErrors.delete(userId);
+      }
     } catch (cause) {
-      readFailed = true;
+      // Never cache an empty queue on a transient read error: that would let
+      // the next write overwrite the stored queue or let GC delete its media.
+      failedLoads.add(userId);
       persistErrors.set(userId, cause);
       try {
         logError(cause);
       } catch {
         // Ignore.
       }
+      throw new OutboxStoreError(
+        "read_failed",
+        translateCurrent("offline.outboxLoadFailed"),
+      );
     }
     if (epochOf(userId) !== epoch) {
       return entriesByUser.get(userId) ?? [];
@@ -346,7 +357,7 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
     const parsed = parseStored(raw);
     const reset = resetStaleOutboxEntries(parsed);
     entriesByUser.set(userId, reset);
-    if (!readFailed && raw !== null && reset !== parsed) {
+    if (raw !== null && reset !== parsed) {
       await persistWithRetry(userId, reset);
     }
     return reset;
@@ -541,6 +552,20 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
     const listDir = fs.list ? fs.list.bind(fs) : null;
     if (!outboxDir || !listDir) return stats;
     return enqueueWrite(async () => {
+      // Do not delete anything while a user's queue failed to load.
+      if (failedLoads.size > 0) return stats;
+      if (!kv.getAllKeys) return stats;
+      let keys: readonly string[];
+      try {
+        keys = await kv.getAllKeys();
+      } catch (cause) {
+        try {
+          logError(cause);
+        } catch {
+          // Ignore.
+        }
+        return stats;
+      }
       const base = outboxDir.endsWith("/") ? outboxDir : `${outboxDir}/`;
       const refs = new Map<string, Set<string>>();
       const addEntries = (entries: readonly OutboxEntry[]) => {
@@ -559,9 +584,6 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
         }
       };
       for (const entries of entriesByUser.values()) addEntries(entries);
-      const keys = kv.getAllKeys
-        ? await kv.getAllKeys().catch(() => [] as readonly string[])
-        : [];
       for (const key of keys) {
         if (!key.startsWith(OUTBOX_KEY_PREFIX)) continue;
         const userId = key.slice(OUTBOX_KEY_PREFIX.length);
@@ -569,12 +591,24 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
         let raw: string | null = null;
         try {
           raw = await kv.getItem(key);
-        } catch {
-          continue;
+        } catch (cause) {
+          // A read error makes the referenced-media set incomplete: abort GC.
+          try {
+            logError(cause);
+          } catch {
+            // Ignore.
+          }
+          return stats;
         }
         addEntries(parseStored(raw));
       }
-      const top = await listDir(base).catch(() => [] as readonly string[]);
+      let top: readonly string[];
+      try {
+        top = await listDir(base);
+      } catch {
+        // No outbox directory yet (or unreadable): nothing safe to remove.
+        return stats;
+      }
       for (const rawName of top) {
         const name = rawName.replace(/\/+$/, "").split("/").pop() ?? "";
         if (!name) continue;
@@ -763,12 +797,18 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
       return enqueueWrite(async () => {
         const current = await ensureLoadedInTask(userId);
         const next = transform(current);
-        if (next !== current) {
-          entriesByUser.set(userId, next);
-          await persistWithRetry(userId, next);
-          notify();
+        if (next === current) return current;
+        entriesByUser.set(userId, next);
+        const ok = await persistWithRetry(userId, next);
+        if (!ok) {
+          entriesByUser.set(userId, current);
+          throw new OutboxStoreError(
+            "persist_failed",
+            translateCurrent("offline.outboxPersistFailed"),
+          );
         }
-        return getEntries(userId);
+        notify();
+        return next;
       });
     },
 
@@ -780,7 +820,14 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
         const next = [...current];
         next[index] = entry;
         entriesByUser.set(userId, next);
-        await persistWithRetry(userId, next);
+        const ok = await persistWithRetry(userId, next);
+        if (!ok) {
+          entriesByUser.set(userId, current);
+          throw new OutboxStoreError(
+            "persist_failed",
+            translateCurrent("offline.outboxPersistFailed"),
+          );
+        }
         notify();
         return next;
       });
@@ -792,7 +839,14 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
         const updated = removeOutboxEntry(current, entryId);
         if (updated === current) return current;
         entriesByUser.set(userId, updated);
-        await persistWithRetry(userId, updated);
+        const ok = await persistWithRetry(userId, updated);
+        if (!ok) {
+          entriesByUser.set(userId, current);
+          throw new OutboxStoreError(
+            "persist_failed",
+            translateCurrent("offline.outboxPersistFailed"),
+          );
+        }
         if (removeOptions.deleteMedia !== false) {
           await deleteEntryMedia(entryId);
         }
@@ -807,6 +861,7 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
         const entries =
           entriesByUser.get(userId) ?? (await readStoredEntries(userId));
         entriesByUser.delete(userId);
+        failedLoads.delete(userId);
         await removeWithRetry(userId);
         for (const entry of entries) await deleteEntryMedia(entry.id);
         notify();
@@ -826,6 +881,7 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
         }
         for (const userId of users) bumpEpoch(userId);
         entriesByUser.clear();
+        failedLoads.clear();
         for (const userId of users) await removeWithRetry(userId);
         if (outboxDir) {
           try {
@@ -846,7 +902,17 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
     retryPersist(userId: string): Promise<boolean> {
       return enqueueWrite(async () => {
         if (pendingClears.has(userId)) return removeWithRetry(userId);
-        if (!entriesByUser.has(userId)) return removeWithRetry(userId);
+        if (!entriesByUser.has(userId)) {
+          // Never delete the stored queue just because it has not been loaded;
+          // retry the read instead.
+          try {
+            await ensureLoadedInTask(userId);
+            notify();
+            return true;
+          } catch {
+            return false;
+          }
+        }
         return persistWithRetry(userId, getEntries(userId));
       });
     },

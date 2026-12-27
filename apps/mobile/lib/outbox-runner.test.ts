@@ -484,6 +484,7 @@ describe("outbox runner", () => {
     const failed = h.store.getEntry("u1", "perm201")!;
     expect(failed.status).toBe("failed");
     expect(failed.last_error).toBe("bad format");
+    expect(h.fs.files.has(`${OUTBOX_DIR}perm201/photo.jpg`)).toBe(true);
     expect(h.timerDelay()).toBeNull();
     const event = h.results.find((e) => e.kind === "failed");
     expect(event?.kind === "failed" && event.code).toBe("unsupported_capability");
@@ -607,9 +608,9 @@ describe("outbox runner", () => {
     const failed = h.store.getEntry("u1", "perm")!;
     expect(failed.status).toBe("failed");
     expect(failed.last_error).toBe("nope");
-    // Local media copy removed on permanent failure; uploaded media id remains
-    // so a retry does not need the local file.
-    expect(h.fs.files.has(`${OUTBOX_DIR}${entry.id}/photo.jpg`)).toBe(false);
+    // The local media copy is retained for failed-bubble retries; cleanup
+    // happens on sent/cancel/delete/clear/orphan GC instead.
+    expect(h.fs.files.has(`${OUTBOX_DIR}${entry.id}/photo.jpg`)).toBe(true);
     expect(failed.media[0]?.uploaded_media_id).toBe("media-1");
     const failedEvent = h.results.find((event) => event.kind === "failed");
     expect(failedEvent?.kind).toBe("failed");
@@ -629,6 +630,52 @@ describe("outbox runner", () => {
     expect(h.api.uploadMedia).not.toHaveBeenCalled();
     expect(h.api.sendMessage.mock.calls[1]?.[1].client_id).toBe("cid-perm");
     expect(h.results.filter((event) => event.kind === "sent")).toHaveLength(1);
+    // Sent removes the entry and its retained media copy.
+    expect(h.fs.files.has(`${OUTBOX_DIR}${entry.id}/photo.jpg`)).toBe(false);
+  });
+
+  it("retains media after a permanent upload failure and re-enqueues it on retry/delete", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    const entry = await addPhoto(h, { id: "upfail", client_id: "cid-upfail" });
+    const localFile = `${OUTBOX_DIR}${entry.id}/photo.jpg`;
+    h.api.uploadMedia.mockRejectedValueOnce({
+      status: 413,
+      code: "payload_too_large",
+      message: "too large",
+    });
+    await h.runner.flush();
+    const failed = h.store.getEntry("u1", "upfail")!;
+    expect(failed.status).toBe("failed");
+    expect(failed.media[0]?.uploaded_media_id).toBeUndefined();
+    expect(h.fs.files.has(localFile)).toBe(true);
+    const failedEvent = h.results.find((event) => event.kind === "failed");
+    expect(failedEvent?.kind === "failed" && failedEvent.code).toBe(
+      "payload_too_large",
+    );
+    // Re-enqueue works because the local file is still present.
+    await h.runner.retryEntry("cid-upfail");
+    expect(h.api.uploadMedia).toHaveBeenCalledTimes(2);
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+    expect(h.store.getEntry("u1", "upfail")).toBeNull();
+    expect(h.fs.files.has(localFile)).toBe(false);
+
+    // Deleting/cancelling a failed entry removes its retained media copy.
+    const second = await addPhoto(h, {
+      id: "todelete",
+      client_id: "cid-todelete",
+    });
+    h.api.sendMessage.mockRejectedValueOnce({
+      status: 400,
+      code: "bad_request",
+      message: "nope",
+    });
+    await h.runner.flush();
+    const secondFile = `${OUTBOX_DIR}${second.id}/photo.jpg`;
+    expect(h.store.getEntry("u1", "todelete")?.status).toBe("failed");
+    expect(h.fs.files.has(secondFile)).toBe(true);
+    await h.store.removeEntry("u1", "todelete", { deleteMedia: true });
+    expect(h.fs.files.has(secondFile)).toBe(false);
   });
 
   it("marks a missing local file failed with a clear error instead of uploading", async () => {
@@ -667,7 +714,73 @@ describe("outbox runner", () => {
     await h.runner.flush();
     expect(h.store.getEntry("u1", "e1")?.status).toBe("paused_locked");
     expect(h.results.some((event) => event.kind === "paused")).toBe(true);
+    // Locally unlocked: paused entries schedule a resumed retry (no deadlock).
+    expect(h.timerDelay()).toBe(2_000);
+  });
+
+  it("schedules a resumed retry for a paused 201 failed row when still unlocked", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await addText(h, { id: "p1", client_id: "cid-p1" });
+    h.api.sendMessage
+      .mockResolvedValueOnce(
+        savedMessage(
+          { client_id: "cid-p1", text: "hello" },
+          {
+            status: "failed",
+            raw_metadata: {
+              send_error: {
+                code: "unauthorized",
+                message: "auth expired",
+                at: "x",
+              },
+            },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(savedMessage({ client_id: "cid-p1", text: "hello" }));
+    await h.runner.flush();
+    expect(h.store.getEntry("u1", "p1")?.status).toBe("paused_locked");
+    expect(h.results.some((event) => event.kind === "paused")).toBe(true);
+    expect(h.timerDelay()).toBe(2_000);
+    h.advance(2_000);
+    h.runTimer();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(2);
+    expect(h.store.getEntries("u1")).toEqual([]);
+    expect(h.results.filter((event) => event.kind === "sent")).toHaveLength(1);
+  });
+
+  it("stops on a locked 201 failed row and resumes when unlock triggers resume()", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await addText(h, { id: "p2", client_id: "cid-p2" });
+    h.api.sendMessage.mockImplementationOnce(async (_chatId, body) => {
+      h.setUnlocked(false);
+      return savedMessage(body, {
+        status: "failed",
+        raw_metadata: {
+          send_error: { code: "locked", message: "vault locked", at: "x" },
+        },
+      });
+    });
+    await h.runner.flush();
+    expect(h.store.getEntry("u1", "p2")?.status).toBe("paused_locked");
     expect(h.timerDelay()).toBeNull();
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+    // Kicks while still locked must not send.
+    await h.runner.flush({ ignoreBackoff: true });
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+    // Auth unlock trigger calls resume(): entry requeues and flushes.
+    h.setUnlocked(true);
+    await h.runner.resume();
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(2);
+    expect(h.store.getEntries("u1")).toEqual([]);
+    expect(
+      h.api.sendMessage.mock.calls.map(
+        (call) => (call[1] as BetaMessageCreate).client_id,
+      ),
+    ).toEqual(["cid-p2", "cid-p2"]);
   });
 
   it("cancelling while sending stops reconciliation and cleans media", async () => {

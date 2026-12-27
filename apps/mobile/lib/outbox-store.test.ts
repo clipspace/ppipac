@@ -581,7 +581,7 @@ describe("store serialization, persistence failures and GC", () => {
     expect(failing.store.getPersistError("u9")).toBeTruthy();
   });
 
-  it("keeps memory consistent on mutate write failure and retries persistence", async () => {
+  it("rolls back mutate/remove/replace on write failure and surfaces the error", async () => {
     const base = memoryKv();
     let failWrites = false;
     const logError = vi.fn();
@@ -592,26 +592,182 @@ describe("store serialization, persistence failures and GC", () => {
         return base.setItem(key, value);
       },
     };
-    const { store } = createStore(kv, memoryFs(), { logError });
-    await store.enqueueEntry("u1", {
-      id: "e1",
-      client_id: "c1",
-      chat_id: "chat",
-      body: { client_id: "c1", text: "a" },
-    });
+    const fs = memoryFs({ "cache://photo.jpg": "x".repeat(100) });
+    const { store } = createStore(kv, fs, { logError });
+    const created = await store.enqueueEntry(
+      "u1",
+      {
+        id: "e1",
+        client_id: "c1",
+        chat_id: "chat",
+        body: { client_id: "c1", text: "a" },
+      },
+      [mediaInput()],
+    );
+    const mediaUri = `${OUTBOX_DIR}e1/photo.jpg`;
+    expect(fs.files.has(mediaUri)).toBe(true);
     failWrites = true;
+    await expect(
+      store.mutate("u1", (entries) =>
+        entries.map((entry) => ({ ...entry, status: "sending" as const })),
+      ),
+    ).rejects.toMatchObject({ code: "persist_failed" });
+    expect(store.getEntry("u1", "e1")?.status).toBe("queued");
+    expect(store.getPersistError("u1")).toBeTruthy();
+    expect(JSON.parse(base.data.get(outboxStorageKey("u1"))!).entries[0].status).toBe(
+      "queued",
+    );
+
+    const replacement = {
+      ...created.entry!,
+      chat_id: "changed",
+    };
+    await expect(store.replaceEntry("u1", replacement)).rejects.toMatchObject({
+      code: "persist_failed",
+    });
+    expect(store.getEntry("u1", "e1")?.chat_id).toBe("chat");
+    expect(
+      JSON.parse(base.data.get(outboxStorageKey("u1"))!).entries[0].chat_id,
+    ).toBe("chat");
+
+    await expect(
+      store.removeEntry("u1", "e1", { deleteMedia: true }),
+    ).rejects.toMatchObject({ code: "persist_failed" });
+    expect(store.getEntry("u1", "e1")?.id).toBe("e1");
+    // Failed removal must not delete the retained media copy.
+    expect(fs.files.has(mediaUri)).toBe(true);
+
+    failWrites = false;
+    expect(await store.retryPersist("u1")).toBe(true);
+    expect(store.getPersistError("u1")).toBeNull();
     await store.mutate("u1", (entries) =>
       entries.map((entry) => ({ ...entry, status: "sending" as const })),
     );
     expect(store.getEntry("u1", "e1")?.status).toBe("sending");
+    expect(JSON.parse(base.data.get(outboxStorageKey("u1"))!).entries[0].status).toBe(
+      "sending",
+    );
+  });
+
+  it("never caches empty on a transient read error and skips GC until recovery", async () => {
+    const base = memoryKv();
+    const fs = memoryFs();
+    const referenced = `${OUTBOX_DIR}e1/photo.jpg`;
+    const orphan = `${OUTBOX_DIR}orphan/x.jpg`;
+    fs.files.set(referenced, "keep");
+    fs.files.set(orphan, "orphan");
+    fs.dirs.add(`${OUTBOX_DIR}e1/`);
+    fs.dirs.add(`${OUTBOX_DIR}orphan/`);
+    base.data.set(
+      outboxStorageKey("u1"),
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            id: "e1",
+            client_id: "c1",
+            user_id: "u1",
+            chat_id: "chat",
+            body: { client_id: "c1", text: "keep me" },
+            media: [
+              {
+                file_name: "photo.jpg",
+                mime: "image/jpeg",
+                local_uri: referenced,
+                kind: "image",
+                size_bytes: 4,
+              },
+            ],
+            created_at: 1,
+            attempts: 0,
+            status: "queued",
+          },
+        ],
+      }),
+    );
+    let failReads = 1;
+    const logError = vi.fn();
+    const kv: OutboxKv = {
+      ...base,
+      async getItem(key) {
+        if (failReads > 0) {
+          failReads -= 1;
+          throw new Error("io read");
+        }
+        return base.getItem(key);
+      },
+    };
+    const { store } = createStore(kv, fs, { logError });
+    await expect(store.loadUser("u1")).rejects.toMatchObject({
+      code: "read_failed",
+    });
+    expect(store.isLoaded("u1")).toBe(false);
+    expect(store.getEntries("u1")).toEqual([]);
     expect(store.getPersistError("u1")).toBeTruthy();
-    const stored = JSON.parse(base.data.get(outboxStorageKey("u1"))!);
-    expect(stored.entries[0].status).toBe("queued");
-    failWrites = false;
+    expect(logError).toHaveBeenCalled();
+
+    // Orphan GC must not delete anything while the queue could not load.
+    const skipped = await store.cleanupOrphans();
+    expect(skipped).toEqual({ removedDirs: 0, removedFiles: 0 });
+    expect(fs.files.has(referenced)).toBe(true);
+    expect(fs.files.has(orphan)).toBe(true);
+    expect(base.data.has(outboxStorageKey("u1"))).toBe(true);
+
+    // Retrying persistence reloads the stored queue instead of deleting it.
     expect(await store.retryPersist("u1")).toBe(true);
     expect(store.getPersistError("u1")).toBeNull();
-    const fixed = JSON.parse(base.data.get(outboxStorageKey("u1"))!);
-    expect(fixed.entries[0].status).toBe("sending");
+    expect(store.getEntries("u1").map((entry) => entry.id)).toEqual(["e1"]);
+    expect(base.data.has(outboxStorageKey("u1"))).toBe(true);
+    const gc = await store.cleanupOrphans();
+    expect(gc).toEqual({ removedDirs: 1, removedFiles: 0 });
+    expect(fs.files.has(referenced)).toBe(true);
+    expect(fs.files.has(orphan)).toBe(false);
+  });
+
+  it("aborts orphan GC on a read error for another user's stored queue", async () => {
+    const base = memoryKv();
+    const fs = memoryFs();
+    const media = `${OUTBOX_DIR}e9/photo.jpg`;
+    fs.files.set(media, "keep");
+    base.data.set(
+      outboxStorageKey("u9"),
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            id: "e9",
+            client_id: "c9",
+            user_id: "u9",
+            chat_id: "chat",
+            body: { client_id: "c9", text: "x" },
+            media: [
+              {
+                file_name: "photo.jpg",
+                mime: "image/jpeg",
+                local_uri: media,
+                kind: "image",
+                size_bytes: 4,
+              },
+            ],
+            created_at: 1,
+            attempts: 0,
+            status: "queued",
+          },
+        ],
+      }),
+    );
+    const kv: OutboxKv = {
+      ...base,
+      async getItem(key) {
+        if (key === outboxStorageKey("u9")) throw new Error("io read");
+        return base.getItem(key);
+      },
+    };
+    const { store } = createStore(kv, fs, { logError: vi.fn() });
+    await store.loadUser("u1");
+    const stats = await store.cleanupOrphans();
+    expect(stats).toEqual({ removedDirs: 0, removedFiles: 0 });
+    expect(fs.files.has(media)).toBe(true);
   });
 
   it("cleans orphan directories and stray files without touching referenced media", async () => {

@@ -197,3 +197,44 @@ describe("201 failed-then-sent server reconciliation", () => {
     });
   });
 });
+
+describe("failed metadata updates", () => {
+  it("replaces stale retryable send_error metadata when the entry fails permanently", () => {
+    const before = pages(
+      server({
+        status: "failed",
+        raw_metadata: {
+          send_error: {
+            code: "bridge_unavailable",
+            message: "old raw provider text",
+            at: "old",
+          },
+        },
+      }),
+    );
+    const metadata = {
+      send_error: {
+        code: "payload_too_large",
+        message: "too big",
+        at: "new",
+      },
+    };
+    const after = applyOutboxFailedToPages(before, entry(), {
+      code: "payload_too_large",
+      metadata,
+    });
+    expect(after.pages[0]?.messages).toHaveLength(1);
+    expect(after.pages[0]?.messages[0]).toMatchObject({
+      status: "failed",
+      raw_metadata: metadata,
+    });
+    // Delivered rows are never downgraded or rewritten.
+    const delivered = pages(server({ status: "delivered" }));
+    expect(
+      applyOutboxFailedToPages(delivered, entry(), {
+        code: "payload_too_large",
+        metadata,
+      }),
+    ).toBe(delivered);
+  });
+});
