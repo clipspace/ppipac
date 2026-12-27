@@ -8349,10 +8349,11 @@ async fn ensure_account_session_for_send(
 
 /// Send through an account bridge; on an explicit session-inactive rejection
 /// (which the bridge returns before dispatching a message), start the account
-/// once and retry at most once with the same stored request/row. bridge-meta
-/// and bridge-chat do not dedupe `client_id`; retrying is safe only because the
-/// classification above proves the first request never reached the session.
-/// The caller never inserts a second message row.
+/// once and retry at most once with the same stored request/row. The
+/// classification proves the first request never reached the session; the
+/// repeated `client_id` (and bridge-side idempotency where supported) keeps
+/// the retry safe across meta, chat, WhatsApp, and Snapchat. The caller never
+/// inserts a second message row.
 pub(crate) async fn send_account_with_self_heal(
     state: &AppState,
     user: &crate::models::User,
@@ -23542,6 +23543,83 @@ mod tests {
         assert_eq!(body["deleted"], true);
         assert!(body["text"].is_null());
         assert!(body["media"].is_null());
+    }
+
+    #[tokio::test]
+    async fn meta_and_chat_account_sends_forward_client_id_to_bridge() {
+        let (bridge_url, captured) = mock_account_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = bridge_url.clone();
+            config.bridge_chat_url = bridge_url;
+            config.scheduler_enabled = false;
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "cid-forward").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+
+        let meta_account =
+            make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
+        let meta_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-cid-thread".to_owned()),
+                title: "IG cid".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: Some(meta_account.id),
+            })
+            .await
+            .expect("meta chat");
+        let chat_account = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        let chat = seed_group_chat(
+            &storage,
+            "TG cid",
+            "-100cid",
+            Source::Telegram,
+            Some(chat_account.id),
+        )
+        .await;
+
+        let (status, meta_sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", meta_chat.id),
+                &json!({"text": "ig hello", "client_id": "meta-cid-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{meta_sent}");
+        let (status, chat_sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({"text": "tg hello", "client_id": "chat-cid-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{chat_sent}");
+
+        let captured = captured.lock().expect("capture");
+        assert_eq!(captured.sends.len(), 2, "{:?}", captured.sends);
+        let meta_send = captured
+            .sends
+            .iter()
+            .find(|body| body["remote_id"] == "ig-cid-thread")
+            .expect("meta send payload");
+        assert_eq!(meta_send["client_id"], "meta-cid-1", "{meta_send}");
+        let chat_send = captured
+            .sends
+            .iter()
+            .find(|body| body["remote_id"] == "-100cid")
+            .expect("chat send payload");
+        assert_eq!(chat_send["client_id"], "chat-cid-1", "{chat_send}");
     }
 
     #[tokio::test]
@@ -50958,8 +51036,16 @@ mod tests {
         let sends = captured.lock().expect("capture").clone();
         assert_eq!(sends.len(), 2, "{sends:?}");
         assert!(sends[0]["media"].is_object(), "{sends:?}");
+        assert_eq!(sends[0]["client_id"], "cap-send-1", "{sends:?}");
         assert!(sends[0].get("text").is_none_or(Value::is_null), "{sends:?}");
         assert_eq!(sends[1]["text"], "sunset caption", "{sends:?}");
+        assert_eq!(
+            sends[1]["client_id"],
+            crate::caption_split::split_caption_client_id(
+                Uuid::parse_str(&media_row_id).expect("media uuid")
+            ),
+            "{sends:?}"
+        );
         assert!(sends[1].get("media").is_none(), "{sends:?}");
 
         let (status, page) = server
