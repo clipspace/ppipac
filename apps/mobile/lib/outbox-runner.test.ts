@@ -963,4 +963,50 @@ describe("outbox runner", () => {
     expect(h.store.getEntry("u1", "t1")).toBeNull();
     expect(h.api.sendMessage.mock.calls[1]?.[1].client_id).toBe("cid-t1");
   });
+
+  it("keeps paused on a failed resume persist and retries resume after recovery", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await addText(h, { id: "rp1", client_id: "cid-rp1" });
+    h.api.sendMessage.mockResolvedValueOnce(
+      savedMessage(
+        { client_id: "cid-rp1", text: "hello" },
+        {
+          status: "failed",
+          raw_metadata: {
+            send_error: { code: "unauthorized", message: "auth", at: "x" },
+          },
+        },
+      ),
+    );
+    await h.runner.flush();
+    expect(h.store.getEntry("u1", "rp1")?.status).toBe("paused_locked");
+    expect(h.runner.isPaused()).toBe(true);
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+
+    let failWrites = false;
+    const realSetItem = h.kv.setItem.bind(h.kv);
+    h.kv.setItem = async (key, value) => {
+      if (failWrites) throw new Error("disk full");
+      return realSetItem(key, value);
+    };
+    failWrites = true;
+    await expect(h.runner.resume()).rejects.toMatchObject({
+      code: "persist_failed",
+    });
+    // Stay paused; rows stay paused_locked and no timer/kick can spin them.
+    expect(h.runner.isPaused()).toBe(true);
+    expect(h.store.getEntry("u1", "rp1")?.status).toBe("paused_locked");
+    expect(h.timerDelay()).toBeNull();
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+    await h.runner.kick({ ignoreBackoff: true });
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+
+    failWrites = false;
+    await h.runner.resume();
+    expect(h.runner.isPaused()).toBe(false);
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(2);
+    expect(h.store.getEntries("u1")).toEqual([]);
+    expect(h.results.filter((event) => event.kind === "sent")).toHaveLength(1);
+  });
 });

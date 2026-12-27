@@ -528,12 +528,24 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
   }
 
   async function resume(): Promise<void> {
-    paused = false;
-    persistFailureAttempts = 0;
     cancelTimer();
     const user = activeUser;
-    if (!user) return;
-    await store.mutate(user, (current) => resumePausedOutboxEntries(current));
+    if (!user) {
+      paused = false;
+      persistFailureAttempts = 0;
+      return;
+    }
+    try {
+      await store.mutate(user, (current) => resumePausedOutboxEntries(current));
+    } catch (error) {
+      // Persist failed while requeueing paused rows: stay paused so
+      // foreground/banner/auth triggers call resume() again instead of kick().
+      paused = true;
+      throw error;
+    }
+    if (activeUser !== user) return;
+    paused = false;
+    persistFailureAttempts = 0;
     await flush({ ignoreBackoff: true });
   }
 

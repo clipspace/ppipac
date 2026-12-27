@@ -182,6 +182,30 @@ const PAUSED_CODES = new Set([
   "token_expired",
   "vault_locked",
 ]);
+const PERMANENT_CODES = new Set([
+  "bridge_config",
+  "unsupported_capability",
+  "unsupported",
+  "bad_request",
+  "invalid_request",
+  "validation_error",
+  "file_too_large",
+  "media_too_large",
+  "payload_too_large",
+  "media_type_unsupported",
+  "forbidden",
+  "not_found",
+  "account_not_found",
+  "conflict",
+  "gone",
+  "poll_closed",
+  "already_voted",
+  "media_upload_failed",
+  "upload_failed",
+  "media_fetch_failed",
+  "media_storage_failed",
+  "media_missing",
+]);
 
 function errorStatus(error: unknown): number | null {
   if (!error || typeof error !== "object") return null;
@@ -210,6 +234,9 @@ export function classifyOutboxFailure(error: unknown): OutboxFailureClass {
   const code = errorCode(error);
   if (PAUSED_CODES.has(code)) return "paused";
   if (status === 401 || status === 423) return "paused";
+  // Permanent domain codes win over a 5xx status fallback (e.g. 502
+  // bridge_config is a configuration problem, not a transient outage).
+  if (code && PERMANENT_CODES.has(code)) return "permanent";
   if (code && RETRYABLE_CODES.has(code)) return "retryable";
   const httpMatch = /^http_(\d{3})$/.exec(code);
   if (httpMatch) {

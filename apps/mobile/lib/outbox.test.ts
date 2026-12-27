@@ -115,6 +115,27 @@ describe("failure classification", () => {
     }
   });
 
+  it("gives permanent domain codes precedence over a 5xx status fallback", () => {
+    expect(
+      classifyOutboxFailure({ status: 502, code: "bridge_config" }),
+    ).toBe("permanent");
+    expect(
+      classifyOutboxFailure({ status: 500, code: "internal_error" }),
+    ).toBe("retryable");
+    expect(
+      classifyOutboxFailure({ status: 503, code: "internal_error" }),
+    ).toBe("retryable");
+    expect(
+      classifyOutboxFailure({ status: 502, code: "bridge_unavailable" }),
+    ).toBe("retryable");
+    expect(
+      classifyOutboxFailure({ status: 500, code: "payload_too_large" }),
+    ).toBe("permanent");
+    expect(
+      classifyOutboxFailure({ status: 502, code: "unsupported_capability" }),
+    ).toBe("permanent");
+  });
+
   it("derives stable send_error metadata", () => {
     expect(outboxErrorCode({ status: 413, code: "payload_too_large" })).toBe(
       "payload_too_large",
