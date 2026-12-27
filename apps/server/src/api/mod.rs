@@ -61852,6 +61852,182 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_sender_avatar_backs_off_on_transient_refresh_failure_then_retries() {
+        let old_photo = colored_png([180, 120, 40]);
+        let new_photo = colored_png([40, 200, 160]);
+        let new_photo_cdn = new_photo.clone();
+        let cdn = Router::new().route(
+            "/new.png",
+            get(move || {
+                let photo = new_photo_cdn.clone();
+                async move { ([(CONTENT_TYPE, "image/png")], photo) }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let mode = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mode_bridge = Arc::clone(&mode);
+        let calls_bridge = Arc::clone(&calls);
+        let new_url = format!("http://{cdn_addr}/new.png");
+        let bridge = Router::new().route(
+            "/sessions/{user}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let mode = Arc::clone(&mode_bridge);
+                let calls = Arc::clone(&calls_bridge);
+                let new_url = new_url.clone();
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if mode.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                        return (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            Json(json!({"error": {
+                                "code": "rate_limited",
+                                "message": "slow down"
+                            }})),
+                        )
+                            .into_response();
+                    }
+                    Json(json!({"remote_id": remote_id, "url": new_url})).into_response()
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{bridge_addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wastalebackoff").await;
+        let account = make_account_with_remote_id(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            "420999000888@s.whatsapp.net",
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let paths = UserPaths::new(&server.state.config.data_dir, &user.username).expect("paths");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("wa-stale-backoff@g.us".to_owned()),
+                title: "Stale backoff".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: Some(account.id),
+            })
+            .await
+            .expect("chat");
+        let sender = "stale-backoff@s.whatsapp.net";
+        storage
+            .store_sender_avatar(sender, &old_photo)
+            .expect("seed stale avatar");
+        let base_path = paths.sender_avatar_file(sender).expect("sender base path");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&base_path)
+            .expect("open base")
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60))
+            .expect("backdate stale");
+        assert!(storage.cached_sender_avatar_is_stale(sender));
+
+        let uri = format!("/api/v1/chats/{}/senders/{sender}/avatar", chat.id);
+        let (status, _headers, bytes) = tokio::time::timeout(
+            Duration::from_secs(2),
+            server.raw(get_request(&uri, &token)),
+        )
+        .await
+        .expect("stale avatar must be served while refresh runs");
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, old_photo);
+
+        let ttl_path = paths
+            .sender_avatar_ttl_file(sender)
+            .expect("sender ttl path");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if calls.load(std::sync::atomic::Ordering::SeqCst) >= 1 && ttl_path.exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("failed background refresh must write the 90s backoff sidecar");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            std::fs::read_to_string(&ttl_path).expect("ttl"),
+            crate::storage::AVATAR_TRANSIENT_MISS_TTL
+                .as_secs()
+                .to_string()
+        );
+        assert_eq!(
+            storage.cached_sender_avatar_with_freshness(sender),
+            Some((old_photo.clone(), SenderAvatarFreshness::Fresh)),
+            "stale >7d bytes stay servable during the refresh backoff"
+        );
+        assert!(!storage.sender_avatar_known_missing(sender));
+        assert!(!paths
+            .sender_avatar_missing_file(sender)
+            .expect("missing marker path")
+            .exists());
+
+        // While backed off, serve the old bytes without retrying the bridge.
+        let (status, _headers, bytes) = tokio::time::timeout(
+            Duration::from_secs(1),
+            server.raw(get_request(&uri, &token)),
+        )
+        .await
+        .expect("backed-off stale avatar must answer immediately");
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, old_photo);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "backoff must suppress a tight refresh retry loop"
+        );
+
+        // Once the 90s backoff expires, the next request retries and stores
+        // the fresh photo (removing the short-TTL sidecar).
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&base_path)
+            .expect("open base")
+            .set_modified(
+                std::time::SystemTime::now()
+                    - Duration::from_secs(crate::storage::AVATAR_TRANSIENT_MISS_TTL.as_secs() + 5),
+            )
+            .expect("expire backoff");
+        assert!(storage.cached_sender_avatar(sender).is_none());
+        mode.store(1, std::sync::atomic::Ordering::SeqCst);
+        let (status, _headers, bytes) = server.raw(get_request(&uri, &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, new_photo);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "expired backoff must retry the bridge once"
+        );
+        assert_eq!(storage.cached_sender_avatar(sender), Some(new_photo));
+        assert!(!ttl_path.exists(), "successful refresh restores normal TTL");
+        assert!(!storage.cached_sender_avatar_is_stale(sender));
+    }
+
+    #[tokio::test]
     async fn historical_snapshot_cannot_resurrect_explicitly_removed_avatar() {
         let server = TestServer::new().await;
         let (_token, user) = register_plain(&server, "watombstone").await;

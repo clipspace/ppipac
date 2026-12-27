@@ -5560,7 +5560,10 @@ impl UserStorage {
         Self::shorten_ttl_file(&base, ttl_path, ttl);
     }
 
-    /// Shorten an existing cached sender avatar's remaining lifetime.
+    /// Shorten an existing cached sender avatar's remaining lifetime and
+    /// restart the short window from now. A stale (>7d) base would otherwise
+    /// still be older than the 90s sidecar TTL and expire immediately instead
+    /// of staying servable while the failed refresh backs off.
     pub fn shorten_sender_avatar_ttl(&self, remote_id: &str, ttl: Duration) {
         let Some(base) = self.paths.sender_avatar_file(remote_id) else {
             return;
@@ -5572,11 +5575,19 @@ impl UserStorage {
             ttl,
             SENDER_AVATAR_CACHE_TTL,
             SENDER_AVATAR_CACHE_TTL,
+            true,
         );
     }
 
     fn shorten_ttl_file(base: &Path, ttl_path: Option<PathBuf>, ttl: Duration) {
-        Self::shorten_ttl_file_for(base, ttl_path, ttl, AVATAR_CACHE_TTL, AVATAR_CACHE_TTL);
+        Self::shorten_ttl_file_for(
+            base,
+            ttl_path,
+            ttl,
+            AVATAR_CACHE_TTL,
+            AVATAR_CACHE_TTL,
+            false,
+        );
     }
 
     fn shorten_ttl_file_for(
@@ -5585,6 +5596,7 @@ impl UserStorage {
         ttl: Duration,
         default_ttl: Duration,
         max_ttl: Duration,
+        refresh_base_mtime: bool,
     ) {
         let Some(ttl_path) = ttl_path else {
             return;
@@ -5602,6 +5614,20 @@ impl UserStorage {
         let next = current.min(wanted);
         if next >= current && ttl_path.exists() {
             return;
+        }
+        if refresh_base_mtime {
+            // Measure the shortened sidecar TTL from the backoff start so even
+            // an 8-day-old stale base remains servable for the next 90s.
+            match std::fs::OpenOptions::new().write(true).open(base) {
+                Ok(file) => {
+                    if let Err(error) = file.set_modified(SystemTime::now()) {
+                        tracing::debug!(%error, "could not refresh sender avatar mtime");
+                    }
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "could not open sender avatar to refresh mtime");
+                }
+            }
         }
         let _ = atomic_write_private(&ttl_path, next.as_secs().to_string().as_bytes());
     }
@@ -13802,7 +13828,48 @@ mod tests {
             "stale sender base keeps its resized variant servable"
         );
 
-        // Past the 30-day sender cache lifetime the bytes and variant expire.
+        // A failed stale refresh shortens the cache lifetime to back off, but
+        // the shortened 90s window is measured from now so the old stale bytes
+        // remain servable instead of expiring immediately.
+        storage.shorten_sender_avatar_ttl(sender, AVATAR_TRANSIENT_MISS_TTL);
+        assert_eq!(
+            storage.cached_sender_avatar_with_freshness(sender),
+            Some((base.clone(), SenderAvatarFreshness::Fresh))
+        );
+        assert!(!storage.cached_sender_avatar_is_stale(sender));
+        assert_eq!(storage.cached_sender_avatar(sender), Some(base.clone()));
+        assert_eq!(
+            storage.cached_sender_avatar_variant(sender, 64, digest),
+            Some(variant.clone()),
+            "shortened stale base still serves its resized variant during backoff"
+        );
+        let ttl_path = storage
+            .paths
+            .sender_avatar_ttl_file(sender)
+            .expect("sender ttl path");
+        assert_eq!(
+            std::fs::read_to_string(&ttl_path).expect("ttl"),
+            AVATAR_TRANSIENT_MISS_TTL.as_secs().to_string()
+        );
+
+        // After the 90s backoff the entry expires, so the next request retries.
+        let backoff_expired =
+            SystemTime::now() - Duration::from_secs(AVATAR_TRANSIENT_MISS_TTL.as_secs() + 5);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&base_path)
+            .expect("open sender base")
+            .set_modified(backoff_expired)
+            .expect("expire backoff");
+        assert_eq!(storage.cached_sender_avatar_with_freshness(sender), None);
+        assert!(storage.cached_sender_avatar(sender).is_none());
+        assert!(storage
+            .cached_sender_avatar_variant(sender, 64, digest)
+            .is_none());
+
+        // Past the 30-day sender cache lifetime (no sidecar) the bytes and
+        // variant expire.
+        std::fs::remove_file(&ttl_path).expect("remove ttl sidecar");
         let expired = SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
         std::fs::OpenOptions::new()
             .write(true)
