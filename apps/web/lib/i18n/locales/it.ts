@@ -726,4 +726,12 @@ export const it: Record<TranslationKey, string> = {
   "avatar.save": "Salva",
   "avatar.share": "Condividi",
   "avatar.shareFailed": "Impossibile condividere la foto.",
+
+  "profile.displayName": "Nome visualizzato",
+  "profile.hint": "Gli altri vedono questo nome nelle chat ppipac. Lascialo vuoto per mostrare il tuo nome utente, che non cambia mai.",
+  "profile.save": "Salva nome",
+  "profile.saved": "Nome salvato.",
+  "profile.invalid": "Usa da 1 a 40 caratteri visibili.",
+  "profile.reserved": "Questo nome non è disponibile. Scegline un altro.",
+  "profile.failed": "Impossibile salvare il nome. Riprova.",
 };

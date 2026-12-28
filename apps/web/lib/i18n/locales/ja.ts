@@ -716,4 +716,12 @@ export const ja: Record<TranslationKey, string> = {
   "avatar.save": "保存",
   "avatar.share": "共有",
   "avatar.shareFailed": "写真を共有できませんでした。",
+
+  "profile.displayName": "表示名",
+  "profile.hint": "ppipacのチャットで他の人に表示される名前です。空にすると、変更されることのないユーザー名が表示されます。",
+  "profile.save": "名前を保存",
+  "profile.saved": "名前を保存しました。",
+  "profile.invalid": "表示できる文字を1～40文字で入力してください。",
+  "profile.reserved": "その名前は使用できません。別の名前を選んでください。",
+  "profile.failed": "名前を保存できませんでした。もう一度お試しください。",
 };

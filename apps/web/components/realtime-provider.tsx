@@ -50,7 +50,7 @@ const PING_INTERVAL_MS = 20_000;
 const ACTIVITY_TIMEOUT_MS = 55_000;
 
 export function RealtimeProvider({ children }: { children: React.ReactNode }) {
-  const { token, status, serverLocked, serverUnlocked } = useAuth();
+  const { token, status, serverLocked, serverUnlocked, userUpdated } = useAuth();
   const { pushToast } = useToast();
   const enabled = status === "unlocked";
 
@@ -121,6 +121,8 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
         serverLocked();
       } else if (event.type === "vault.unlocked") {
         serverUnlocked();
+      } else if (event.type === "user.updated") {
+        userUpdated(event.data);
       } else if (event.type === "whatsapp.status") {
         setBridgeStatus(event.data);
         if (event.data.state === "connected" || event.data.state === "disconnected") {
@@ -218,7 +220,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
         socket = null;
       }
     };
-  }, [token, enabled, retryNonce, pushToast, serverLocked, serverUnlocked]);
+  }, [token, enabled, retryNonce, pushToast, serverLocked, serverUnlocked, userUpdated]);
 
   const value = useMemo<RealtimeContextValue>(
     () => ({

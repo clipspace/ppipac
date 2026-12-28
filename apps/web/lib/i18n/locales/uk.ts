@@ -723,4 +723,12 @@ export const uk: Record<TranslationKey, string> = {
   "avatar.save": "Зберегти",
   "avatar.share": "Поділитися",
   "avatar.shareFailed": "Не вдалося поділитися фото.",
+
+  "profile.displayName": "Відображуване ім'я",
+  "profile.hint": "Це ім'я бачать інші в чатах ppipac. Залиште поле порожнім, щоб показувати ім'я користувача, яке ніколи не змінюється.",
+  "profile.save": "Зберегти ім'я",
+  "profile.saved": "Ім'я збережено.",
+  "profile.invalid": "Використовуйте від 1 до 40 видимих символів.",
+  "profile.reserved": "Це ім'я недоступне. Виберіть інше.",
+  "profile.failed": "Не вдалося зберегти ім'я. Спробуйте ще раз.",
 };

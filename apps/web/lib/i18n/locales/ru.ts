@@ -721,4 +721,12 @@ export const ru: Record<TranslationKey, string> = {
   "avatar.save": "Сохранить",
   "avatar.share": "Поделиться",
   "avatar.shareFailed": "Не удалось поделиться фото.",
+
+  "profile.displayName": "Отображаемое имя",
+  "profile.hint": "Это имя видят другие в чатах ppipac. Оставьте поле пустым, чтобы показывать имя пользователя, которое никогда не меняется.",
+  "profile.save": "Сохранить имя",
+  "profile.saved": "Имя сохранено.",
+  "profile.invalid": "Используйте от 1 до 40 видимых символов.",
+  "profile.reserved": "Это имя недоступно. Выберите другое.",
+  "profile.failed": "Не удалось сохранить имя. Попробуйте ещё раз.",
 };

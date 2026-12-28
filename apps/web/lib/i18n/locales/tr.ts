@@ -716,4 +716,12 @@ export const tr: Record<TranslationKey, string> = {
   "avatar.save": "Kaydet",
   "avatar.share": "Paylaş",
   "avatar.shareFailed": "Fotoğraf paylaşılamadı.",
+
+  "profile.displayName": "Görünen ad",
+  "profile.hint": "Diğer kişiler ppipac sohbetlerinde bu adı görür. Hiç değişmeyen kullanıcı adınızı göstermek için boş bırakın.",
+  "profile.save": "Adı kaydet",
+  "profile.saved": "Ad kaydedildi.",
+  "profile.invalid": "1 ile 40 arasında görünür karakter kullanın.",
+  "profile.reserved": "Bu ad kullanılamıyor. Başka bir ad seçin.",
+  "profile.failed": "Ad kaydedilemedi. Tekrar deneyin.",
 };

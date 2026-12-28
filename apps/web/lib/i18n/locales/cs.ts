@@ -741,4 +741,12 @@ export const cs: Record<TranslationKey, string> = {
   "avatar.save": "Uložit",
   "avatar.share": "Sdílet",
   "avatar.shareFailed": "Fotku se nepodařilo sdílet.",
+
+  "profile.displayName": "Zobrazované jméno",
+  "profile.hint": "Toto jméno vidí ostatní v ppipac chatech. Když ho necháte prázdné, ukáže se vaše uživatelské jméno, které se nikdy nemění.",
+  "profile.save": "Uložit jméno",
+  "profile.saved": "Jméno uloženo.",
+  "profile.invalid": "Použijte 1 až 40 viditelných znaků.",
+  "profile.reserved": "Toto jméno není dostupné. Zvolte jiné.",
+  "profile.failed": "Jméno se nepodařilo uložit. Zkuste to znovu.",
 };

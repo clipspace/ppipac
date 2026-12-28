@@ -630,4 +630,12 @@ export const ko: Record<TranslationKey, string> = {
   "avatar.save": "저장",
   "avatar.share": "공유",
   "avatar.shareFailed": "사진을 공유하지 못했습니다.",
+
+  "profile.displayName": "표시 이름",
+  "profile.hint": "다른 사람이 ppipac 채팅에서 보는 이름입니다. 비워 두면 절대 바뀌지 않는 사용자 이름이 표시됩니다.",
+  "profile.save": "이름 저장",
+  "profile.saved": "이름을 저장했습니다.",
+  "profile.invalid": "보이는 문자 1~40자를 사용하세요.",
+  "profile.reserved": "사용할 수 없는 이름입니다. 다른 이름을 선택하세요.",
+  "profile.failed": "이름을 저장하지 못했습니다. 다시 시도하세요.",
 };

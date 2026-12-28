@@ -9,6 +9,7 @@ import { AppearancePicker } from "@/components/appearance-picker";
 import { ConnectionsPanel } from "@/components/connections-panel";
 import { ControlRoom } from "@/components/control-room";
 import { DriveBackupSettings } from "@/components/drive-backup-settings";
+import { DisplayNameSettings } from "@/components/display-name-settings";
 import { ExportBackup } from "@/components/export-backup";
 import { InstanceSettings } from "@/components/instance-settings";
 import { LegalLinks } from "@/components/legal/legal-links";
@@ -55,7 +56,8 @@ function SettingsBody() {
             <h2 className="text-md font-semibold text-ink">
               {t("settings.account")}
             </h2>
-            <dl className="mt-3 space-y-2 text-sm">
+            <DisplayNameSettings />
+            <dl className="mt-5 space-y-2 text-sm">
               <div className="flex flex-wrap justify-between gap-2">
                 <dt className="text-moss">{t("auth.username")}</dt>
                 <dd className="font-medium text-ink">{user?.username ?? "—"}</dd>

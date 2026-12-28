@@ -613,4 +613,12 @@ export const genz: Record<TranslationKey, string> = {
   "avatar.save": "Save",
   "avatar.share": "Share",
   "avatar.shareFailed": "Sharing flopped.",
+
+  "profile.displayName": "Display name",
+  "profile.hint": "This is what everyone sees in ppipac chats. Leave it blank to go by your username, which is locked in forever.",
+  "profile.save": "Save name",
+  "profile.saved": "Name saved, slay.",
+  "profile.invalid": "Keep it 1 to 40 visible characters.",
+  "profile.reserved": "That name's off limits. Pick another.",
+  "profile.failed": "Saving flopped. Run it back.",
 };

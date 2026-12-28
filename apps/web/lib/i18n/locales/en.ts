@@ -749,6 +749,14 @@ export const en = {
   "avatar.save": "Save",
   "avatar.share": "Share",
   "avatar.shareFailed": "The photo could not be shared.",
+
+  "profile.displayName": "Display name",
+  "profile.hint": "Other people see this name in ppipac chats. Leave it empty to show your username, which never changes.",
+  "profile.save": "Save name",
+  "profile.saved": "Name saved.",
+  "profile.invalid": "Use 1 to 40 visible characters.",
+  "profile.reserved": "That name is not available. Choose another one.",
+  "profile.failed": "The name could not be saved. Try again.",
 } as const;
 
 export type TranslationKey = keyof typeof en;

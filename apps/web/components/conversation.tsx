@@ -22,6 +22,7 @@ import {
   formatTime,
   groupMessages,
 } from "@/lib/format";
+import { messageSenderName } from "@/lib/display-name";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import { isPlainEmojiOnlyMessage } from "@/lib/appearance-choices";
 import { isApiError, api } from "@/lib/api";
@@ -82,16 +83,6 @@ interface ConversationProps {
   onClosePoll: (message: Message) => Promise<void>;
   onOpenThread: (message: Message) => void;
   onCreatePoll: (request: PollCreateRequest) => Promise<void>;
-}
-
-function senderName(message: Message, chat: Chat): string {
-  if (message.direction === "outgoing") return "You";
-  const metadata = message.raw_metadata;
-  if (metadata && typeof metadata.sender_name === "string" && metadata.sender_name.trim()) {
-    return metadata.sender_name.trim();
-  }
-  if (chat.kind === "group" || chat.kind === "channel") return "Someone";
-  return chat.title;
 }
 
 export function Conversation({
@@ -624,7 +615,7 @@ export function Conversation({
                     const lastIndex = groupMessages.length - 1;
                     const firstMessage =
                       groupMessages[0] ?? groupMessages[lastIndex]!;
-                    const sender = senderName(firstMessage, chat);
+                    const sender = messageSenderName(firstMessage, chat);
                     const emojiOnlyGroup =
                       groupMessages.length > 0 &&
                       groupMessages.every((message) =>
@@ -675,7 +666,7 @@ export function Conversation({
                                 message={displayMessage}
                                 captionMessage={caption}
                                 chatTitle={chat.title}
-                                senderLabel={senderName(message, chat)}
+                                senderLabel={messageSenderName(message, chat)}
                                 replyMessage={
                                   message.reply_to
                                     ? messageById.get(message.reply_to) ?? null

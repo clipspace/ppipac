@@ -720,4 +720,12 @@ export const pl: Record<TranslationKey, string> = {
   "avatar.save": "Zapisz",
   "avatar.share": "Udostępnij",
   "avatar.shareFailed": "Nie udało się udostępnić zdjęcia.",
+
+  "profile.displayName": "Nazwa wyświetlana",
+  "profile.hint": "Inni widzą tę nazwę w czatach ppipac. Zostaw puste, aby pokazywać nazwę użytkownika, która nigdy się nie zmienia.",
+  "profile.save": "Zapisz nazwę",
+  "profile.saved": "Nazwa zapisana.",
+  "profile.invalid": "Użyj od 1 do 40 widocznych znaków.",
+  "profile.reserved": "Ta nazwa jest niedostępna. Wybierz inną.",
+  "profile.failed": "Nie udało się zapisać nazwy. Spróbuj ponownie.",
 };

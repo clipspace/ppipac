@@ -630,4 +630,12 @@ export const zh: Record<TranslationKey, string> = {
   "avatar.save": "保存",
   "avatar.share": "分享",
   "avatar.shareFailed": "无法分享照片。",
+
+  "profile.displayName": "显示名称",
+  "profile.hint": "其他人在 ppipac 聊天中会看到此名称。留空则显示您的用户名，用户名永远不会改变。",
+  "profile.save": "保存名称",
+  "profile.saved": "名称已保存。",
+  "profile.invalid": "请使用 1 到 40 个可见字符。",
+  "profile.reserved": "该名称不可用，请换一个。",
+  "profile.failed": "无法保存名称，请重试。",
 };

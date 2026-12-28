@@ -55,6 +55,7 @@ import {
   type SetupRequest,
   type UnlockRequest,
   type UnlockResponse,
+  type UpdateProfileResponse,
   type UsernameCheckRequest,
   type UsernameCheckResponse,
   type Vault,
@@ -567,6 +568,14 @@ export const api = {
     vault?: EncryptedVault;
   }): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>("/auth/password", { method: "POST", body });
+  },
+
+  /** `null` clears the name, so the username is shown again. */
+  updateProfile(displayName: string | null): Promise<UpdateProfileResponse> {
+    return request<UpdateProfileResponse>("/auth/profile", {
+      method: "PATCH",
+      body: { display_name: displayName },
+    });
   },
 
   replaceVault(vault: EncryptedVault): Promise<{ vault: Vault }> {

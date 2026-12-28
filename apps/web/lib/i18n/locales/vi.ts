@@ -716,4 +716,12 @@ export const vi: Record<TranslationKey, string> = {
   "avatar.save": "Lưu",
   "avatar.share": "Chia sẻ",
   "avatar.shareFailed": "Không thể chia sẻ ảnh.",
+
+  "profile.displayName": "Tên hiển thị",
+  "profile.hint": "Người khác thấy tên này trong các cuộc trò chuyện ppipac. Để trống để hiển thị tên người dùng của bạn, vốn không bao giờ thay đổi.",
+  "profile.save": "Lưu tên",
+  "profile.saved": "Đã lưu tên.",
+  "profile.invalid": "Dùng từ 1 đến 40 ký tự nhìn thấy được.",
+  "profile.reserved": "Tên đó không khả dụng. Hãy chọn tên khác.",
+  "profile.failed": "Không thể lưu tên. Hãy thử lại.",
 };

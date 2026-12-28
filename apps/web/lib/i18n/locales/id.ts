@@ -716,4 +716,12 @@ export const id: Record<TranslationKey, string> = {
   "avatar.save": "Simpan",
   "avatar.share": "Bagikan",
   "avatar.shareFailed": "Foto tidak dapat dibagikan.",
+
+  "profile.displayName": "Nama tampilan",
+  "profile.hint": "Orang lain melihat nama ini di obrolan ppipac. Kosongkan untuk menampilkan nama pengguna Anda, yang tidak pernah berubah.",
+  "profile.save": "Simpan nama",
+  "profile.saved": "Nama disimpan.",
+  "profile.invalid": "Gunakan 1 sampai 40 karakter yang terlihat.",
+  "profile.reserved": "Nama itu tidak tersedia. Pilih yang lain.",
+  "profile.failed": "Nama tidak dapat disimpan. Coba lagi.",
 };

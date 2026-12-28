@@ -727,4 +727,12 @@ export const fr: Record<TranslationKey, string> = {
   "avatar.save": "Enregistrer",
   "avatar.share": "Partager",
   "avatar.shareFailed": "Impossible de partager la photo.",
+
+  "profile.displayName": "Nom affiché",
+  "profile.hint": "Les autres voient ce nom dans les discussions ppipac. Laissez-le vide pour afficher votre nom d'utilisateur, qui ne change jamais.",
+  "profile.save": "Enregistrer le nom",
+  "profile.saved": "Nom enregistré.",
+  "profile.invalid": "Utilisez de 1 à 40 caractères visibles.",
+  "profile.reserved": "Ce nom n'est pas disponible. Choisissez-en un autre.",
+  "profile.failed": "Impossible d'enregistrer le nom. Réessayez.",
 };

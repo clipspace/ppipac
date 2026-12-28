@@ -15,6 +15,7 @@ import type {
   SetupRequest,
   StorageMode,
   User,
+  UserUpdatedEvent,
   Vault,
 } from "@ppipac/contracts";
 
@@ -25,6 +26,7 @@ import {
   isApiError,
   setApiToken,
 } from "@/lib/api";
+import { applyUserUpdate } from "@/lib/display-name";
 import {
   bytesToBase64,
   createVault,
@@ -100,6 +102,9 @@ interface AuthContextValue extends AuthState {
   invalidateSession: () => void;
   serverLocked: () => void;
   serverUnlocked: () => void;
+  userUpdated: (data: UserUpdatedEvent["data"]) => void;
+  /** `null` clears the name. Rejects with the server's error. */
+  updateDisplayName: (displayName: string | null) => Promise<User>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -236,6 +241,32 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     commit(next);
     persist(next);
   }, [commit, persist]);
+
+  const userUpdated = useCallback(
+    (data: UserUpdatedEvent["data"]) => {
+      const current = stateRef.current;
+      if (!current.user) return;
+      const user = applyUserUpdate(current.user, data);
+      if (user === current.user) return;
+      const next: AuthState = { ...current, user };
+      commit(next);
+      persist(next);
+    },
+    [commit, persist],
+  );
+
+  const updateDisplayName = useCallback(
+    async (displayName: string | null) => {
+      const { user } = await api.updateProfile(displayName);
+      userUpdated({
+        user_id: user.id,
+        username: user.username,
+        display_name: user.display_name ?? null,
+      });
+      return user;
+    },
+    [userUpdated],
+  );
 
   // Wire the non-React API helper to this provider. Declared before the boot
   // effect below so restore calls have their handlers in place.
@@ -660,6 +691,8 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       invalidateSession,
       serverLocked,
       serverUnlocked,
+      userUpdated,
+      updateDisplayName,
     }),
     [
       state,
@@ -675,6 +708,8 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       invalidateSession,
       serverLocked,
       serverUnlocked,
+      userUpdated,
+      updateDisplayName,
     ],
   );
 

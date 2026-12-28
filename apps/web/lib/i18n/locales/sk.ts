@@ -716,4 +716,12 @@ export const sk: Record<TranslationKey, string> = {
   "avatar.save": "Uložiť",
   "avatar.share": "Zdieľať",
   "avatar.shareFailed": "Fotku sa nepodarilo zdieľať.",
+
+  "profile.displayName": "Zobrazované meno",
+  "profile.hint": "Toto meno vidia ostatní v ppipac chatoch. Ak ho necháte prázdne, zobrazí sa vaše používateľské meno, ktoré sa nikdy nemení.",
+  "profile.save": "Uložiť meno",
+  "profile.saved": "Meno uložené.",
+  "profile.invalid": "Použite 1 až 40 viditeľných znakov.",
+  "profile.reserved": "Toto meno nie je dostupné. Zvoľte iné.",
+  "profile.failed": "Meno sa nepodarilo uložiť. Skúste to znova.",
 };

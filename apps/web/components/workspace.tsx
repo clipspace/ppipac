@@ -113,6 +113,7 @@ import {
   shouldPlayNotificationSound,
 } from "@/lib/notification-sound";
 import { usePreferences } from "@/lib/use-preferences";
+import { renameSender } from "@/lib/display-name";
 import { formatRelativeTime, messageSnippet } from "@/lib/format";
 import { formatDueTime } from "@/lib/scheduling";
 import type { RealtimeEvent } from "@/lib/ws";
@@ -2125,11 +2126,13 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
                   ...(account?.remote_account_id ? [account.remote_account_id] : []),
                   ...(bridgeStatus?.phone_number ? [bridgeStatus.phone_number] : []),
                 ],
-                names:
-                  displayName &&
+                names: [
+                  ...(user?.display_name ? [user.display_name] : []),
+                  ...(displayName &&
                   displayName.toLowerCase() !== sourceLabel.toLowerCase()
                     ? [displayName]
-                    : [],
+                    : []),
+                ],
               };
               if (
                 shouldNotifyInApp(chat, message, identity) &&
@@ -2289,6 +2292,12 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           if (current) applyPoll(current, data.poll);
           break;
         }
+        case "user.updated": {
+          // Titles arrive as `chat.updated`; open messages are renamed here.
+          setMessages((current) => renameSender(current, event.data));
+          setThreadMessages((current) => renameSender(current, event.data));
+          break;
+        }
         case "scheduled.updated": {
           if (event.data.status === "failed") {
             pushToast({
@@ -2327,6 +2336,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     loadChats,
     user?.id,
     user?.username,
+    user?.display_name,
     accountForChat,
     bridgeStatus,
     pushToast,

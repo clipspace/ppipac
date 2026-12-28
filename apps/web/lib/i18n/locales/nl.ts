@@ -716,4 +716,12 @@ export const nl: Record<TranslationKey, string> = {
   "avatar.save": "Opslaan",
   "avatar.share": "Delen",
   "avatar.shareFailed": "De foto kon niet worden gedeeld.",
+
+  "profile.displayName": "Weergavenaam",
+  "profile.hint": "Anderen zien deze naam in ppipac-chats. Laat leeg om je gebruikersnaam te tonen, die nooit verandert.",
+  "profile.save": "Naam opslaan",
+  "profile.saved": "Naam opgeslagen.",
+  "profile.invalid": "Gebruik 1 tot 40 zichtbare tekens.",
+  "profile.reserved": "Die naam is niet beschikbaar. Kies een andere.",
+  "profile.failed": "De naam kon niet worden opgeslagen. Probeer het opnieuw.",
 };
