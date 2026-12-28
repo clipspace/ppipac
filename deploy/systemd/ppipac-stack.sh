@@ -133,9 +133,19 @@ PIDS+=($!); echo "${PIDS[-1]}" > .run/web.pid
 if [[ "${CLIP_PAL_AGENT:-1}" != "0" ]]; then
   echo "ppipac-stack: starting clip pal agent"
   rotate_log .run/clip-pal-agent.log
-  flock -w 20 .run/clip-pal-agent.lock sh -c \
-    'echo $$ > .run/clip-pal-agent.pid; exec node scripts/clip-pal-agent.mjs' \
-    < /dev/null >> .run/clip-pal-agent.log 2>&1 &
+  # Restarted on its own: a crash or a manual kill of the agent must not take
+  # the server down with it, because that locks every vault.
+  (
+    trap 'kill "$child" 2>/dev/null; exit 0' TERM INT
+    while :; do
+      flock -F -w 20 .run/clip-pal-agent.lock sh -c \
+        'echo $$ > .run/clip-pal-agent.pid; exec node scripts/clip-pal-agent.mjs' \
+        < /dev/null >> .run/clip-pal-agent.log 2>&1 &
+      child=$!
+      wait "$child" || true
+      sleep 5
+    done
+  ) &
   PIDS+=($!)
 fi
 

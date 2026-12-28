@@ -26,11 +26,12 @@
 //
 // Coder mode: a DM classified as an explicit change request (see
 // scripts/lib/clip-pal-coder.mjs#classifyMessage) runs
-// scripts/clip-pal-coder.mjs: posts "On it: …", runs one non-interactive
-// opencode session in this repo (agent general, --auto, timeout), then replies
-// with summary + exact commit hash. CLIP_PAL_CODER=0 disables it (everything
-// stays on the chat model); CLIP_PAL_CODER_TIMEOUT_MS and CLIP_PAL_CODER_MODEL
-// tune the job. One job at a time, sequential inside this loop.
+// scripts/clip-pal-coder.mjs: the request, the recent conversation and its
+// images go into a durable queue (.run/clip-pal-jobs.json) and Claude Code works
+// through it in its own worktree (CLIP_PAL_CODER_ROOT, branch claude/clip-pal)
+// next to this loop, so chat replies keep coming. Jobs commit locally only;
+// somebody reviews, merges and deploys them. CLIP_PAL_CODER=0 disables it and
+// CLIP_PAL_CODER_TIMEOUT_MS limits one job (default 3 h).
 //
 // Admin research-agent mode: trusted accounts (same allowlist as coder mode,
 // scripts/lib/clip-pal-coder.mjs#canUseCoder) can DM explicit commands such as
@@ -40,15 +41,18 @@
 // and records the audit state in .run/clip-pal-research.json. Unknown/other
 // accounts get a plain denial; ordinary chat and coder routing are unchanged.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -68,7 +72,8 @@ import {
   parseMessageRow,
 } from "./lib/clip-pal-media.mjs";
 import {
-  buildCoderPrompt,
+  ackText,
+  buildClaudePrompt,
   canUseCoder,
   routeMessage,
 } from "./lib/clip-pal-coder.mjs";
@@ -86,7 +91,11 @@ import {
   postTypingIndicator,
   withTypingIndicator,
 } from "./lib/clip-pal-typing.mjs";
-import { runCoderJob } from "./clip-pal-coder.mjs";
+import {
+  createCoderQueue,
+  runCoderJob,
+  runOpencodeProcess,
+} from "./clip-pal-coder.mjs";
 import {
   applyResearchAdminCommand,
   researchConfig,
@@ -115,7 +124,13 @@ function parseArgs(argv) {
     coderTimeoutMs:
       Number(process.env.CLIP_PAL_CODER_TIMEOUT_MS) > 0
         ? Number(process.env.CLIP_PAL_CODER_TIMEOUT_MS)
-        : 20 * 60 * 1000,
+        : 3 * 60 * 60 * 1000,
+    coderQueue: join(repoRoot, ".run/clip-pal-jobs.json"),
+    coderRoot:
+      process.env.CLIP_PAL_CODER_ROOT || join(homedir(), "ai_slop/ppipac-klip"),
+    claudeBin:
+      process.env.CLIP_PAL_CLAUDE_BIN || join(homedir(), ".local/bin/claude"),
+    coderImages: join(homedir(), ".cache/clip-pal-jobs"),
   };
   const numeric = {
     "--interval": (value) => (options.intervalMs = value),
@@ -442,12 +457,75 @@ async function handleResearchAdminCommand(
   return postReply(options, target, `ppipac:reply:${message.id}`, reply);
 }
 
-async function handleMessage(
-  options,
-  message,
-  target,
-  { onCoderDone = () => {} } = {},
-) {
+const JOB_CONTEXT = 40;
+const JOB_IMAGES = 12;
+
+/** Recent conversation for a job, with its images copied to readable files. */
+function jobContext(options, message) {
+  const dir = join(options.coderImages, message.id);
+  const rows = sqliteQuery(options.db, CONTEXT_SQL, [message.chat_id, JOB_CONTEXT]);
+  let left = JOB_IMAGES;
+  // Newest first, so the image cap keeps the latest screenshots.
+  const context = rows.map(parseMessageRow).map((row) => {
+    const imagePaths = [];
+    for (const attachment of row.attachments) {
+      if (attachment.kind !== "image" || left <= 0) continue;
+      const source = mediaFilePath(options.db, attachment.mediaId);
+      if (!source || !existsSync(source)) continue;
+      const header = parseImageHeader(readFileSync(source));
+      if (!header) continue;
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const path = join(dir, `${attachment.mediaId}.${header.format}`);
+      copyFileSync(source, path);
+      imagePaths.push(path);
+      left -= 1;
+    }
+    return {
+      direction: row.direction,
+      sender_name: row.sender_name,
+      text: row.text,
+      imagePaths,
+    };
+  });
+  return { dir, context: context.reverse() };
+}
+
+/** The background queue that hands chat requests to Claude Code. */
+function coderQueueFor(options) {
+  return createCoderQueue({
+    path: options.coderQueue,
+    log,
+    onLimited: (job) =>
+      postReply(
+        options,
+        job.target,
+        `ppipac:coder-limit:${job.message.id}`,
+        "Claudovi došla kvóta. Úkol zůstává ve frontě a sám bude pokračovat, až se obnoví.",
+      ),
+    run: async (job, settle) => {
+      const outcome = await runCoderJob({
+        message: job.message,
+        repoRoot: options.coderRoot,
+        options: { ...options, genZ: job.genZ },
+        log,
+        ack: false,
+        claude: { bin: options.claudeBin, context: job.context, addDir: job.dir },
+        runner: (args) =>
+          runOpencodeProcess({
+            ...args,
+            spawnImpl: (...spawnArgs) => (options.coderChild = spawn(...spawnArgs)),
+          }),
+        post: (text, key) => postReply(options, job.target, key, text),
+        onJobDone: settle,
+      });
+      options.coderChild = null;
+      if (outcome === true) rmSync(job.dir, { recursive: true, force: true });
+      return outcome;
+    },
+  });
+}
+
+async function handleMessage(options, message, target) {
   const genZ = genZForUser(options, target);
   const adminCommand = parseResearchAdminCommand(message.text);
   if (adminCommand) {
@@ -465,31 +543,42 @@ async function handleMessage(
   const route = routeMessage(message, { coderEnabled });
   if (route === "coder") {
     if (options.dryRun) {
-      const coderPrompt = buildCoderPrompt(message.text, {
-        sender: message.sender_name || "user",
-        genZ,
-        attachments: message.attachments,
-      });
       log(
         `dry-run: would code rowid ${message.rowid} (${message.id}) ` +
           `for ${target || "unknown target"} in ${message.room}` +
           ` (gen z ${genZ ? "on" : "off"})`,
       );
-      log(`dry-run coder prompt:\n${coderPrompt}`);
+      log(
+        `dry-run coder prompt:\n${buildClaudePrompt(message.text, {
+          sender: message.sender_name || "user",
+          genZ,
+        })}`,
+      );
       return true;
     }
-    options.genZ = genZ;
-    return await withTypingIndicator(
-      (isTyping) => postTyping(isTyping, target),
-      () =>
-        runCoderJob({
-          message,
-          options,
-          log,
-          post: (text, key) => postReply(options, target, key, text),
-          onJobDone: onCoderDone,
-        }),
+    const { dir, context: jobLines } = jobContext(options, message);
+    const position = options.queue.add({
+      message: {
+        id: message.id,
+        rowid: message.rowid,
+        text: message.text,
+        sender_name: message.sender_name,
+      },
+      target,
+      genZ,
+      context: jobLines,
+      dir,
+    });
+    log(`coder rowid ${message.rowid} (${message.id}): queued at ${position}`);
+    postReply(
+      options,
+      target,
+      `ppipac:coder-ack:${message.id}`,
+      ackText(message.text, { genZ }) +
+        (position > 1 ? `\nVe frontě před tím: ${position - 1}.` : ""),
     );
+    void options.queue.pump();
+    return true;
   }
 
   const attachments = resolveAttachments(options.db, message);
@@ -527,6 +616,7 @@ async function handleMessage(
     async () => {
       const system = buildSystemPrompt(genZ, {
         coderEnabled,
+        jobs: options.queue?.status(),
       });
       let answer = { ok: false, error: "not attempted" };
       if (canTryVision) {
@@ -624,14 +714,7 @@ async function processBatch(options, cursor) {
   let handled = 0;
   for (const message of messages) {
     const target = targetFor(message.room, users, assistantId);
-    const markDone = () => {
-      delete cursor.failed[message.id];
-      cursor.rowid = message.rowid;
-      if (!options.dryRun) saveCursor(options.cursor, cursor);
-    };
-    const ok = await handleMessage(options, message, target, {
-      onCoderDone: markDone,
-    });
+    const ok = await handleMessage(options, message, target);
     if (!ok) {
       const attempts = (cursor.failed[message.id] || 0) + 1;
       if (attempts >= MAX_ATTEMPTS) {
@@ -707,10 +790,25 @@ async function main() {
     }
   }
 
+  if (!options.dryRun && options.coderEnabled) {
+    options.queue = coderQueueFor(options);
+    // Jobs a restart interrupted continue in the same Claude session.
+    void options.queue.pump();
+  }
+
   let stopping = false;
   for (const signal of ["SIGTERM", "SIGINT"]) {
     process.on(signal, () => {
       stopping = true;
+      if (options.coderChild?.pid) {
+        log(`${signal}: interrupting the running job, it continues after the next start`);
+        try {
+          process.kill(-options.coderChild.pid, "SIGTERM");
+        } catch {
+          // already gone
+        }
+        process.exit(0);
+      }
       log(`${signal}: stopping after the current message`);
     });
   }
@@ -727,6 +825,8 @@ async function main() {
     if (handled === 0 || stopping) await sleep(options.intervalMs);
   } while (!stopping);
   log("clip pal agent stopped");
+  // A queued job may still be waiting out a usage limit; it is on disk.
+  if (!options.once) process.exit(0);
 }
 
 main().catch((error) => {

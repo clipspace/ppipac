@@ -23,6 +23,8 @@ import {
   loadModelChains,
   loadModels,
   loadVisionModels,
+  DEFAULT_BASE_URLS,
+  DEFAULT_CHAIN,
   modelChain,
   modelSupportsVision,
   nextModel,
@@ -83,8 +85,9 @@ test("modelChain: primary first, then the subq-fallback plugin chain", () => {
 test("modelChain: default chain when the plugin has no options, de-duplicated", () => {
   const chain = modelChain({ model: "opencode/deepseek-v4.1-flash-free" });
   assert.equal(`${chain[0].providerID}/${chain[0].id}`, "opencode/deepseek-v4.1-flash-free");
-  assert.equal(`${chain[1].providerID}/${chain[1].id}`, "tokenrouter/deepseek/deepseek-v4.1-flash-1017-free");
-  assert.equal(chain.length, 3);
+  assert.equal(`${chain[1].providerID}/${chain[1].id}`, "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b");
+  assert.equal(chain.length, DEFAULT_CHAIN.length);
+  for (const ref of chain) assert.ok(DEFAULT_BASE_URLS[ref.providerID], ref.providerID);
 });
 
 /* ------------------------------------------------------------------------- */
