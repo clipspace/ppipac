@@ -71,6 +71,8 @@ import {
 } from "./realtime-batch";
 import { drainSmsCommands, drainSmsInbound, syncSmsOnOpen } from "./sms";
 import { subscribeSmsReceived } from "./sms-native";
+import { parseUserUpdated, type ProfileUser } from "./profile-name";
+import { applyUserUpdated } from "./profile-name-cache";
 import { bootstrapAll, syncDelta, updateChat } from "./sync";
 import type {
   AccountStatus,
@@ -138,7 +140,8 @@ export function useTyping(chatId: string): boolean {
 const SEEN_LIMIT = 1_000;
 
 export function RealtimeProvider({ children }: { children: ReactNode }) {
-  const { status, sessionToken, serverUrl, lockFromServer, user } = useAuth();
+  const { status, sessionToken, serverUrl, lockFromServer, user, adoptDisplayName } =
+    useAuth();
   const enabled = status === "unlocked" && Boolean(sessionToken) && Boolean(serverUrl);
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
@@ -319,11 +322,15 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
               ids: account?.remote_account_id
                 ? [account.remote_account_id]
                 : [],
-              names:
-                displayName &&
+              names: [
+                ...(displayName &&
                 displayName.toLowerCase() !== sourceLabel.toLowerCase()
                   ? [displayName]
-                  : [],
+                  : []),
+                ...(chat.source === "local" && user?.display_name
+                  ? [user.display_name]
+                  : []),
+              ],
             };
             const whatsapp = queryClient.getQueryData<WhatsAppStatus>(
               queryKeys.whatsapp,
@@ -592,6 +599,14 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           );
           return;
         }
+        case "user.updated": {
+          const event = parseUserUpdated(data);
+          if (!event) return;
+          adoptDisplayName(event.user_id, event.display_name);
+          applyUserUpdated(event, user?.id ?? null);
+          scheduleQueryCacheSave();
+          return;
+        }
         case "presence": {
           const event = data as {
             chat_id: string;
@@ -847,7 +862,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           return;
       }
     },
-    [forgetTyping, lockFromServer, remember, runDelta, setWhatsapp, user],
+    [adoptDisplayName, forgetTyping, lockFromServer, remember, runDelta, setWhatsapp, user],
   );
 
   /* -------------------------------------------------------- event batching */
@@ -922,6 +937,11 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         if (cancelled) return;
         bootOkRef.current = true;
         if (payload?.whatsapp) setWhatsapp(payload.whatsapp);
+        // The name may have changed elsewhere while this phone was away.
+        const profile: ProfileUser | undefined = payload?.user;
+        if (profile?.display_name !== undefined) {
+          adoptDisplayName(profile.id, profile.display_name);
+        }
         setPhase("live");
       } catch {
         if (cancelled) return;
@@ -934,7 +954,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [enabled, serverUrl, sessionToken, setWhatsapp]);
+  }, [adoptDisplayName, enabled, serverUrl, sessionToken, setWhatsapp]);
 
   /* ---------------------------------------------------------- socket life */
 

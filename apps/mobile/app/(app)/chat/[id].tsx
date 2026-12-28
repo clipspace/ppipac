@@ -226,6 +226,7 @@ import {
 import { senderKey, senderLabel } from "@/lib/sender-label";
 import { formatDueTime } from "@/lib/scheduling";
 import { readDraft, saveDraft, useDraft } from "@/lib/local-prefs";
+import { shownName } from "@/lib/profile-name";
 import { useI18n } from "@/lib/i18n";
 import {
   prependPrivateReplyQuote,
@@ -3051,7 +3052,7 @@ export default function ConversationScreen() {
       setPollBusyId(message.id);
       const optimistic = applyPollVote(message.poll, optionIds, {
         id: auth.user.id,
-        name: auth.user.username,
+        name: shownName(auth.user),
       });
       patchInCache({ ...message, poll: optimistic });
       try {

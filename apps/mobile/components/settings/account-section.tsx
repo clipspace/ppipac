@@ -8,6 +8,7 @@ import { Button, TextButton } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Sheet } from "@/components/ui/sheet";
+import { DisplayNameField } from "@/components/settings/display-name-field";
 import { SecretSheet } from "@/components/settings/secret-sheet";
 import { useAuth } from "@/lib/auth";
 import { formatFullTimestamp } from "@/lib/format";
@@ -17,6 +18,7 @@ import {
   deviceUnlock as readDeviceUnlock,
   type DeviceUnlock,
 } from "@/lib/quick-unlock";
+import { shownName, supportsDisplayName } from "@/lib/profile-name";
 import type { SecretKind } from "@/lib/secret-change";
 import { colors, fonts } from "@/lib/theme";
 
@@ -156,8 +158,13 @@ export function AccountSection() {
   return (
     <View style={styles.body}>
       <AppText variant="body" style={styles.username}>
-        {auth.user?.username ?? "—"}
+        {auth.user ? shownName(auth.user) : "—"}
       </AppText>
+      {auth.user && supportsDisplayName(auth.user) ? (
+        <AppText variant="meta">
+          {t("settings.account.loginName", { username: auth.user.username })}
+        </AppText>
+      ) : null}
       <AppText variant="meta">
         {auth.user?.created_at
           ? t("settings.account.created", {
@@ -165,6 +172,7 @@ export function AccountSection() {
             })
           : t("settings.account.detailsUnavailable")}
       </AppText>
+      {auth.user ? <DisplayNameField /> : null}
 
       <View style={styles.preferenceGroup}>
         <AppText variant="label">{t("auth.storageHeading")}</AppText>
