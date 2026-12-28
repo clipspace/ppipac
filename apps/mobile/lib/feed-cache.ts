@@ -45,7 +45,8 @@ export const FEED_IMPRESSIONS_KEY = "feed.impressions.v1";
 export const FEED_HIDDEN_KEY = "feed.hidden.v1";
 export { FEED_LIKES_KEY };
 export const FEED_CACHE_MAX_ENTRIES = 24;
-export const FEED_SEEN_LIMIT = 2000;
+/** Months of watching; Reels must not repeat a clip that fell off the end. */
+export const FEED_SEEN_LIMIT = 5000;
 export const FEED_IMPRESSIONS_LIMIT = 2000;
 export const FEED_HIDDEN_LIMIT = 1000;
 

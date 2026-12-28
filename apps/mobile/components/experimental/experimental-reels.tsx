@@ -1866,6 +1866,9 @@ export interface ExperimentalReelsProps {
   loadMoreError: string | null;
   onLoadMore: () => void;
   onRetryLoadMore: () => void;
+  /** Nothing unseen is left to load right now. */
+  caughtUp?: boolean;
+  onCheckAgain?: () => void;
   error: string | null;
   unavailableMessage: string | null;
   sessionExpired: boolean;
@@ -1908,6 +1911,8 @@ export function ExperimentalReels({
   loadMoreError,
   onLoadMore,
   onRetryLoadMore,
+  caughtUp = false,
+  onCheckAgain,
   error,
   unavailableMessage,
   sessionExpired,
@@ -2306,6 +2311,14 @@ export function ExperimentalReels({
       </View>
     ) : null;
 
+  // Said where it matters: on the last reel, or on the first one right after a
+  // pull to refresh that brought nothing new.
+  const showCaughtUp =
+    caughtUp &&
+    !loadingMore &&
+    !refreshing &&
+    (activeIndex === 0 || activeIndex >= posts.length - 1);
+
   return (
     <View style={styles.root} onLayout={handleLayout}>
       {pageHeight > 0 ? (
@@ -2354,12 +2367,28 @@ export function ExperimentalReels({
         <View style={styles.fill} />
       )}
 
-      {banner || loadingMore ? (
+      {banner || loadingMore || showCaughtUp ? (
         <View
           pointerEvents="box-none"
           style={[styles.bannerWrap, { top: insets.top + 64 }]}
         >
           {banner}
+          {showCaughtUp ? (
+            <View style={styles.caughtUpCard} accessibilityLiveRegion="polite">
+              <AppText
+                variant="label"
+                color={REEL_INK}
+                style={styles.centerText}
+              >
+                {t("experimental.reels.caughtUpTitle")}
+              </AppText>
+              {onCheckAgain ? (
+                <TextButton color={REEL_INK} onPress={onCheckAgain}>
+                  {t("experimental.reels.checkAgain")}
+                </TextButton>
+              ) : null}
+            </View>
+          ) : null}
           {loadingMore ? (
             <View style={styles.loadingMorePill}>
               <ActivityIndicator size="small" color={REEL_INK} />
@@ -2715,6 +2744,14 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
+  },
+  caughtUpCard: {
+    alignItems: "center",
+    maxWidth: 320,
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
+    borderRadius: radius.card,
+    backgroundColor: "rgba(0,0,0,0.65)",
   },
   loadingMorePill: {
     flexDirection: "row",
