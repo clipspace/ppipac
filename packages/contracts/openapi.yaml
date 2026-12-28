@@ -6197,7 +6197,7 @@ components:
     InstagramReelItem:
       type: object
       required:
-        [id, caption, author, taken_at, play_count, like_count, video_url, thumbnail_url, width, height, duration_ms]
+        [id, caption, author, taken_at, play_count, like_count, comment_count, video_url, thumbnail_url, width, height, duration_ms]
       properties:
         id:
           type: string
@@ -6210,7 +6210,10 @@ components:
           description: Unix timestamp in seconds reported by Instagram.
         play_count:
           type: [integer, "null"]
+          description: Null when Instagram did not report a believable view count.
         like_count:
+          type: [integer, "null"]
+        comment_count:
           type: [integer, "null"]
         video_url:
           type: string

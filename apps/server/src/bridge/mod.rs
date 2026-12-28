@@ -297,8 +297,12 @@ pub struct InstagramReelItem {
     pub caption: Option<String>,
     pub author: InstagramAuthor,
     pub taken_at: i64,
+    /// Null when Instagram did not report a believable view count.
     pub play_count: Option<u64>,
     pub like_count: Option<u64>,
+    /// Null when unknown, including on bridges that predate the field.
+    #[serde(default)]
+    pub comment_count: Option<u64>,
     pub video_url: String,
     pub thumbnail_url: Option<String>,
     pub width: u32,

@@ -536,8 +536,10 @@ export interface InstagramReelItem {
   author: InstagramBrowseAuthor;
   /** Unix timestamp in seconds. */
   taken_at: number;
+  /** Null when Instagram did not report a believable view count. */
   play_count: number | null;
   like_count: number | null;
+  comment_count: number | null;
   video_url: string;
   thumbnail_url: string | null;
   width: number;

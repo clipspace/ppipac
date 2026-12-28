@@ -85,6 +85,25 @@ function firstPositive(...values: Array<number | null | undefined>): number | nu
   return null;
 }
 
+/**
+ * View count of a video. Instagram fills only some of these fields and sends
+ * 0 in the others, so the first positive one wins. A zero is believed only
+ * when the like count is a known zero too; otherwise the count is unknown.
+ */
+function viewCount(raw: Json): number | null {
+  const counts = [
+    raw["play_count"],
+    raw["ig_play_count"],
+    raw["view_count"],
+    raw["video_view_count"],
+    raw["video_play_count"],
+    raw["fb_play_count"],
+  ].map(asCount);
+  const positive = firstPositive(...counts);
+  if (positive !== null) return positive;
+  return counts.includes(0) && asCount(raw["like_count"]) === 0 ? 0 : null;
+}
+
 /** Instagram sends microseconds in some timestamps; feed times are seconds. */
 function takenAtSeconds(value: unknown): number {
   const raw = asNumber(value);
@@ -367,9 +386,9 @@ export function normalizeInstagramReel(
     caption: captionText(media),
     author,
     taken_at: takenAtSeconds(media["taken_at"]),
-    play_count:
-      asCount(media["play_count"]) ?? asCount(media["view_count"]),
+    play_count: viewCount(media),
     like_count: asCount(media["like_count"]),
+    comment_count: asCount(media["comment_count"]),
     video_url: video.url,
     thumbnail_url: thumbnail?.url ?? fallbackThumbnail,
     width,
@@ -534,9 +553,9 @@ export function normalizeInstagramPost(
     caption: captionText(media),
     author,
     taken_at: takenAtSeconds(media["taken_at"]),
-    play_count:
-      asCount(media["play_count"]) ?? asCount(media["view_count"]),
+    play_count: viewCount(media),
     like_count: asCount(media["like_count"]),
+    comment_count: asCount(media["comment_count"]),
     video_url: firstVideo?.url ?? "",
     thumbnail_url: topThumbnail,
     width,

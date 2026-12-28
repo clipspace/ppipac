@@ -1942,8 +1942,10 @@ export interface InstagramReelItem {
   caption: string | null;
   author: InstagramAuthor;
   taken_at: number;
+  /** Null when Instagram did not report a believable view count. */
   play_count: number | null;
   like_count: number | null;
+  comment_count: number | null;
   /** First video URL (or `""` for a photo-only post). */
   video_url: string;
   thumbnail_url: string | null;
