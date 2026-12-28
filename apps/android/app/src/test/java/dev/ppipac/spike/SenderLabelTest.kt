@@ -1,13 +1,24 @@
 package dev.ppipac.spike
 
 import dev.ppipac.spike.data.UNKNOWN_MEMBER
+import dev.ppipac.spike.data.ChatParticipant
+import dev.ppipac.spike.data.Contact
+import dev.ppipac.spike.data.SenderContext
+import dev.ppipac.spike.data.SenderProfileInput
+import dev.ppipac.spike.data.buildContactDirectory
+import dev.ppipac.spike.data.hasSenderIdentity
+import dev.ppipac.spike.data.isGroupJid
+import dev.ppipac.spike.data.isPersonJid
 import dev.ppipac.spike.data.isWhatsAppPlaceholder
 import dev.ppipac.spike.data.senderKey
 import dev.ppipac.spike.data.senderLabel
+import dev.ppipac.spike.data.senderPhone
+import dev.ppipac.spike.data.senderProfile
 import dev.ppipac.spike.data.Message
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -94,6 +105,116 @@ class SenderLabelTest {
             senderKey(message(senderId = "420@s.whatsapp.net", senderName = "Someone else"), "Marta", direct = true),
         )
     }
+
+
+    @Test
+    fun aSavedContactOrLidAliasBeatsPushNameAndRejectsMaskedNames() {
+        val lid = "247570538430587@lid"
+        val pn = "420602051566@s.whatsapp.net"
+        val directory = buildContactDirectory(
+            listOf(
+                Contact(id = lid, name = "Jana Maršálová"),
+                Contact(id = pn, name = "+420∙∙∙∙∙∙∙66", phoneNumber = "420602051566"),
+            ),
+            listOf(ChatParticipant(id = lid, name = "Blbýsek 💀", phoneNumber = "+420602051566")),
+        )
+        val context = SenderContext(
+            chatTitle = "ppipac beta",
+            direct = false,
+            names = directory.names,
+            phones = directory.phones,
+        )
+        assertEquals(
+            "Jana Maršálová",
+            senderLabel(message(senderId = lid, senderName = "Blbýsek 💀"), context),
+        )
+        assertEquals(
+            "Jana Maršálová",
+            senderLabel(message(senderId = pn, senderName = "+420∙∙∙∙∙∙∙66"), context),
+        )
+        val phoneDir = buildContactDirectory(
+            listOf(
+                Contact(id = pn, name = "+420∙∙∙∙∙∙∙66", phoneNumber = "420602051566"),
+            ),
+            listOf(ChatParticipant(id = lid, name = "+420∙∙∙∙∙∙∙66", phoneNumber = "+420 602 051 566")),
+        )
+        assertEquals(
+            "+420 602 051 566",
+            senderLabel(
+                message(senderId = lid, senderName = "+420∙∙∙∙∙∙∙66"),
+                SenderContext("ppipac beta", false, phones = phoneDir.phones),
+            ),
+        )
+        assertEquals(
+            UNKNOWN_MEMBER,
+            senderLabel(
+                message(senderId = "999@lid", senderName = "247570538430587"),
+                context,
+            ),
+        )
+    }
+
+    @Test
+    fun directSenderUsesContactTitleThenDerivedPhoneOrSomeone() {
+        val lid = "247570538430587@lid"
+        val directory = buildContactDirectory(listOf(Contact(id = lid, name = "Jana Maršálová")))
+        assertEquals(
+            "Jana Maršálová",
+            senderLabel(
+                message(senderId = lid),
+                SenderContext("+420∙∙∙∙∙∙∙66", true, directory.names, directory.phones),
+            ),
+        )
+        assertEquals(
+            "Someone",
+            senderLabel(
+                message(senderId = lid),
+                SenderContext("247570538430587", true),
+            ),
+        )
+        assertEquals(
+            "+420 602 051 566",
+            senderLabel(
+                message(senderId = "420602051566@s.whatsapp.net"),
+                SenderContext("+420∙∙∙∙∙∙∙66", true),
+            ),
+        )
+    }
+
+    @Test
+    fun senderPhoneProfileAndJidHelpers() {
+        assertEquals("+420 602 051 566", senderPhone("420602051566@c.us"))
+        assertNull(senderPhone(lid(), null, "+420∙∙∙∙∙∙∙66"))
+        assertNull(senderPhone(lid(), ChatParticipant(id = lid(), phoneNumber = "+420∙∙∙∙∙∙∙66")))
+        assertEquals(
+            "Jana Maršálová",
+            senderProfile(
+                SenderProfileInput(
+                    senderId = lid(),
+                    senderName = "Blbýsek 💀",
+                    chatTitle = "ppipac beta",
+                    participant = ChatParticipant(id = lid(), name = "Blbýsek 💀"),
+                    contactName = "Jana Maršálová",
+                ),
+            ).name,
+        )
+        assertEquals(
+            "+420 602 051 566",
+            senderProfile(
+                SenderProfileInput(
+                    senderId = "420602051566@c.us",
+                    chatTitle = "ppipac beta",
+                ),
+            ).name,
+        )
+        assertTrue(isGroupJid("120@g.us"))
+        assertTrue(isPersonJid("420@s.whatsapp.net"))
+        assertTrue(hasSenderIdentity(message(senderId = "420@s.whatsapp.net")))
+        assertFalse(hasSenderIdentity(message(senderId = "120@g.us")))
+        assertFalse(hasSenderIdentity(message(senderId = "420@s.whatsapp.net", direction = "outgoing")))
+    }
+
+    private fun lid() = "247570538430587@lid"
 
     @Test
     fun whatsAppPlaceholdersAreWaitsNotContent() {

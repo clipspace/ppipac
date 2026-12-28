@@ -154,8 +154,10 @@ internal fun systemRowDecision(
     text: String?,
     hasMedia: Boolean,
     time: String,
+    unavailableViewOnceStub: Boolean = false,
+    unavailableMedia: Boolean = false,
 ): SystemRowDecision {
-    if (kind == "system") {
+    if (kind == "system" && !(unavailableViewOnceStub && unavailableMedia)) {
         if (text.isNullOrEmpty() || isReactionOnlyText(text)) {
             return SystemRowDecision.Skip
         }

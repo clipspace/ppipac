@@ -16,6 +16,8 @@ val RAW_METADATA_KEYS: List<String> = listOf(
     "sms_error",
     "media_unavailable_reason",
     "media_unavailable_size",
+    "content_type",
+    "media_unavailable",
     "forwarded_from",
     "mention_jids",
     "mention_all",

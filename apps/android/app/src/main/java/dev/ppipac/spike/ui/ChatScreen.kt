@@ -22,6 +22,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -112,10 +113,17 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -202,7 +210,15 @@ import dev.ppipac.spike.data.sameConversationGroup
 import dev.ppipac.spike.data.latestSeenByMessageId
 import dev.ppipac.spike.data.seenByForMessage
 import dev.ppipac.spike.data.selectedPollOptions
+import dev.ppipac.spike.data.ChatTitleLike
+import dev.ppipac.spike.data.SenderContext
+import dev.ppipac.spike.data.LinkPartKind
 import dev.ppipac.spike.data.SenderScheme
+import dev.ppipac.spike.data.chatMentionIndex
+import dev.ppipac.spike.data.linkify
+import dev.ppipac.spike.data.buildContactDirectory
+import dev.ppipac.spike.data.isUnavailableViewOnceStub
+import dev.ppipac.spike.data.resolveChatTitle
 import dev.ppipac.spike.data.senderColor
 import dev.ppipac.spike.data.senderKey
 import dev.ppipac.spike.data.senderLabel
@@ -272,22 +288,52 @@ fun ChatScreen(
     /** The poll composer sheet; its field state lives inside the sheet. */
     var pollOpen by remember { mutableStateOf(false) }
     val selfIds = remember(state.whatsappPhone) { groupSelfIds(state.whatsappPhone) }
-    val lookup = remember(state.participants, state.contacts) {
-        readerLookup(state.participants, state.contacts)
+    val chatRow = state.chats.firstOrNull { it.id == route.id }
+    val contactDirectory = remember(state.participants, state.contacts) {
+        buildContactDirectory(state.contacts, state.participants)
+    }
+    val chatTitle = remember(chatRow, route.title, contactDirectory) {
+        val resolved = if (chatRow != null) {
+            resolveChatTitle(chatRow, contactDirectory)
+        } else {
+            resolveChatTitle(
+                ChatTitleLike(
+                    id = route.id,
+                    title = route.title,
+                    kind = route.kind,
+                    source = route.source,
+                ),
+                contactDirectory,
+            )
+        }
+        resolved ?: "Conversation"
+    }
+    val lookup = remember(contactDirectory) {
+        ReaderLookup(contactDirectory.names, contactDirectory.phones)
+    }
+    val senderContext = remember(chatTitle, route.kind, contactDirectory) {
+        SenderContext(
+            chatTitle = chatTitle,
+            direct = route.kind == "direct",
+            names = contactDirectory.names,
+            phones = contactDirectory.phones,
+        )
+    }
+    val mentionNames = remember(state.contacts, state.participants, state.messages, contactDirectory) {
+        chatMentionIndex(state.contacts, state.participants, state.messages, contactDirectory)
     }
     var pinTarget by remember { mutableStateOf<Message?>(null) }
     var actionMessage by remember { mutableStateOf<Message?>(null) }
     var pinIndex by remember { mutableIntStateOf(0) }
     var pinClock by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val chatRow = state.chats.firstOrNull { it.id == route.id }
     val activePinned = remember(chatRow?.pinnedMessages, pinClock) {
         activePins(chatRow?.pinnedMessages, pinClock)
     }
     val safePinIndex = clampPinIndex(pinIndex, activePinned.size)
     val currentPin = activePinned.getOrNull(safePinIndex)
-    val pinAuthorContext = remember(route.title, route.kind, state.userId, lookup) {
+    val pinAuthorContext = remember(chatTitle, route.kind, state.userId, lookup) {
         PinAuthorContext(
-            chatTitle = route.title,
+            chatTitle = chatTitle,
             direct = route.kind == "direct",
             selfId = state.userId,
             names = lookup.names,
@@ -527,7 +573,7 @@ fun ChatScreen(
                         ),
                     ) {
                         Text(
-                            text = route.title,
+                            text = chatTitle,
                             style = MaterialTheme.typography.headlineSmall.copy(fontSize = 20.sp),
                             color = Ppipac.text,
                             maxLines = 1,
@@ -603,7 +649,8 @@ fun ChatScreen(
                             messages = state.messages,
                             hasOlder = state.hasOlder,
                             loadingOlder = state.loadingOlder,
-                            chatTitle = route.title,
+                            senderContext = senderContext,
+                            mentionNames = mentionNames,
                             source = route.source,
                             direct = route.kind == "direct",
                             userId = state.userId,
@@ -858,8 +905,8 @@ private sealed interface Row {
  * author is the resolved label, not the stored id — rows written by the older
  * bridge share the group JID, and the id alone would merge every member.
  */
-private fun sameGroup(older: Message, newer: Message, chatTitle: String, direct: Boolean): Boolean =
-    sameConversationGroup(older, newer) { message -> senderKey(message, chatTitle, direct) }
+private fun sameGroup(older: Message, newer: Message, context: SenderContext): Boolean =
+    sameConversationGroup(older, newer) { message -> senderKey(message, context) }
 
 /**
  * Chronological input, newest-first rows for a `reverseLayout` list: index 0
@@ -869,11 +916,11 @@ private fun sameGroup(older: Message, newer: Message, chatTitle: String, direct:
 private fun buildRows(
     messages: List<Message>,
     hasOlder: Boolean,
-    chatTitle: String,
-    direct: Boolean,
+    context: SenderContext,
 ): List<Row> {
     val rows = ArrayList<Row>(messages.size + 4)
-    val key: (Message) -> String = { message -> senderKey(message, chatTitle, direct) }
+    val direct = context.direct
+    val key: (Message) -> String = { message -> senderKey(message, context) }
     val albums = findAlbums(messages, key).associateBy { it.first }
     var lastDay: String? = null
     var index = 0
@@ -887,12 +934,22 @@ private fun buildRows(
         // `message-row.tsx` returns early for system rows (dropping bridge
         // noise) and for WhatsApp's "Waiting for this message" stand-in: both
         // are a centred notice, never a bubble.
+        val unavailableMedia = if (message.media == null &&
+            !message.deleted &&
+            message.status != "pending"
+        ) {
+            mediaUnavailableText(message.kind, message.mediaUnavailable, message.viewOnce)
+        } else {
+            null
+        }
         when (
             val notice = systemRowDecision(
                 message.kind,
                 message.text,
                 message.media != null,
                 messageTime(message.timestamp),
+                unavailableViewOnceStub = isUnavailableViewOnceStub(message),
+                unavailableMedia = unavailableMedia != null,
             )
         ) {
             is SystemRowDecision.Notice -> {
@@ -913,10 +970,10 @@ private fun buildRows(
             val newest = run.last()
             val older = messages.getOrNull(album.first - 1)
             val newer = messages.getOrNull(album.last + 1)
-            val lastOfGroup = newer == null || !sameGroup(newest, newer, chatTitle, direct)
-            val firstOfGroup = older == null || !sameGroup(older, oldest, chatTitle, direct)
+            val lastOfGroup = newer == null || !sameGroup(newest, newer, context)
+            val firstOfGroup = older == null || !sameGroup(older, oldest, context)
             val sender = if (!direct && oldest.direction == "incoming" && firstOfGroup) {
-                senderLabel(oldest, chatTitle, direct)
+                senderLabel(oldest, context)
             } else {
                 null
             }
@@ -928,10 +985,10 @@ private fun buildRows(
         // its newest (time, ticks, tail).
         val older = messages.getOrNull(index - 1)
         val newer = messages.getOrNull(index + 1)
-        val lastOfGroup = newer == null || !sameGroup(message, newer, chatTitle, direct)
-        val firstOfGroup = older == null || !sameGroup(older, message, chatTitle, direct)
+        val lastOfGroup = newer == null || !sameGroup(message, newer, context)
+        val firstOfGroup = older == null || !sameGroup(older, message, context)
         val sender = if (!direct && message.direction == "incoming" && firstOfGroup) {
-            senderLabel(message, chatTitle, direct)
+            senderLabel(message, context)
         } else {
             null
         }
@@ -949,7 +1006,8 @@ private fun MessageList(
     messages: List<Message>,
     hasOlder: Boolean,
     loadingOlder: Boolean,
-    chatTitle: String,
+    senderContext: SenderContext,
+    mentionNames: Map<String, String>,
     source: String,
     direct: Boolean,
     userId: String?,
@@ -969,8 +1027,8 @@ private fun MessageList(
     onActions: (Message) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val rows = remember(messages, hasOlder, chatTitle, direct) {
-        buildRows(messages, hasOlder, chatTitle, direct)
+    val rows = remember(messages, hasOlder, senderContext) {
+        buildRows(messages, hasOlder, senderContext)
     }
     // Beeper semantics: computed once per thread from the full loaded log, not
     // from the rendered window, so the line never jumps while scrolling.
@@ -1038,6 +1096,7 @@ private fun MessageList(
                         onVotePoll = onVotePoll,
                         onClosePoll = onClosePoll,
                         onOpenSeenBy = onOpenSeenBy,
+                        mentionNames = mentionNames,
                         highlighted = row.message.id == highlightMessageId,
                         onActions = onActions,
                     )
@@ -1332,6 +1391,53 @@ private fun AlbumRow(
     }
 }
 
+/** Bubble body with link and mention spans, as RN's `linkify()` in message-row. */
+@Composable
+private fun LinkifiedBody(
+    text: String,
+    names: Map<String, String>,
+    ink: Color,
+    linkInk: Color,
+    modifier: Modifier = Modifier,
+    onTextLayout: ((TextLayoutResult) -> Unit)? = null,
+) {
+    val annotated = remember(text, names, ink, linkInk) {
+        buildAnnotatedString {
+            for (part in linkify(text, names)) {
+                val start = length
+                val style = when (part.kind) {
+                    LinkPartKind.Link -> SpanStyle(color = linkInk, textDecoration = TextDecoration.Underline)
+                    LinkPartKind.Mention -> SpanStyle(color = linkInk, fontWeight = FontWeight.Medium)
+                    LinkPartKind.Text -> SpanStyle(color = ink)
+                }
+                withStyle(style) { append(part.value) }
+                if (part.kind == LinkPartKind.Link && part.href != null) {
+                    addStringAnnotation("URL", part.href, start, length)
+                }
+            }
+        }
+    }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val uriHandler = LocalUriHandler.current
+    Text(
+        text = annotated,
+        style = MaterialTheme.typography.bodyLarge,
+        modifier = modifier.pointerInput(annotated) {
+            detectTapGestures { position ->
+                val result = layout ?: return@detectTapGestures
+                val offset = result.getOffsetForPosition(position)
+                annotated.getStringAnnotations("URL", offset, offset).firstOrNull()?.let { annotation ->
+                    uriHandler.openUri(annotation.item)
+                }
+            }
+        },
+        onTextLayout = { result ->
+            layout = result
+            onTextLayout?.invoke(result)
+        },
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Bubble(
@@ -1347,6 +1453,7 @@ private fun Bubble(
     downloadProgress: Float,
     direct: Boolean,
     showSeenBy: Boolean,
+    mentionNames: Map<String, String>,
     onRetry: () -> Unit,
     onOpenMedia: (Message) -> Unit,
     onVotePoll: suspend (Message, List<String>) -> Unit,
@@ -1441,6 +1548,7 @@ private fun Bubble(
     // Body, timestamp and link ink from the bubble tokens, as message-row.tsx.
     // A bare emoji sits on the wall, so its stamp uses the wall-safe ink.
     val bodyInk = tokenColor(bubbleTextInk(tokens, outgoing))
+    val linkInk = tokenColor(bubbleLinkInk(tokens, outgoing))
     val metaInk = if (bareEmoji) Ppipac.mutedStrong else tokenColor(bubbleMetaInk(tokens, outgoing))
     val readTick = tokenColor(tickInk(variant, Ppipac.accentHex, "#53BDEB"))
     val screenWidth = LocalConfiguration.current.screenWidthDp
@@ -1659,10 +1767,11 @@ private fun Bubble(
                 }
                 if (body != null) {
                     if (placement == MetaPlacement.Stacked) {
-                        Text(
+                        LinkifiedBody(
                             text = body,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = if (message.deleted || sendingAttachment) Ppipac.muted else bodyInk,
+                            names = mentionNames,
+                            ink = if (message.deleted || sendingAttachment) Ppipac.muted else bodyInk,
+                            linkInk = linkInk,
                             onTextLayout = measureText,
                         )
                         if (showMeta) {
@@ -1680,10 +1789,11 @@ private fun Bubble(
                         }
                     } else {
                         Box {
-                            Text(
+                            LinkifiedBody(
                                 text = body,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = bodyInk,
+                                names = mentionNames,
+                                ink = bodyInk,
+                                linkInk = linkInk,
                                 modifier = Modifier.padding(
                                     end = with(density) { reservedMeta.toDp() },
                                 ),

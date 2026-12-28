@@ -18,6 +18,10 @@ data class MediaUnavailableMeta(
     val reason: String? = null,
     /** `media_unavailable_size`, the stanza size when the bridge knew it. */
     val sizeBytes: Double? = null,
+    /** `content_type`, e.g. `view_once_unavailable`. */
+    val contentType: String? = null,
+    /** True when `media_unavailable` is literally true. */
+    val markedUnavailable: Boolean = false,
 )
 
 /** What the placeholder says: a title and one explanatory line. */
@@ -68,7 +72,9 @@ fun mediaUnavailableText(
     val label = MEDIA_KIND_LABELS[kind]
     val rawReason = meta?.reason
     val parsed = if (rawReason == null) null else parseMediaReason(rawReason)
+    val contentType = meta?.contentType?.trim()?.lowercase(Locale.ROOT).orEmpty()
     val viewOnceUnavailable = parsed?.first == "view_once_unavailable" ||
+        contentType == "view_once_unavailable" ||
         (viewOnce && (parsed == null || label == null))
     if (label == null && !viewOnceUnavailable) return null
     if (viewOnceUnavailable) {
@@ -118,4 +124,32 @@ fun mediaUnavailableText(
         else ->
             MediaUnavailableText(subject, "This attachment was not archived.")
     }
+}
+
+/**
+ * True when a view-once row is really an unavailable stub that must render the
+ * neutral "View-once media" card instead of a generic system notice.
+ *
+ * The bridge stores a withheld view-once item as `kind: "system"` with
+ * `view_once: true`, neutral text, and `raw_metadata.content_type:
+ * "view_once_unavailable"` / `media_unavailable: true`. Real system notices
+ * never carry those markers, so they stay `SystemNotice` rows.
+ */
+fun isUnavailableViewOnceStub(message: Message): Boolean {
+    if (message.deleted || message.status == "pending" || message.media != null) return false
+    if (!message.viewOnce) return false
+    val meta = message.mediaUnavailable
+    val raw = message.rawMetadata
+    val contentType = meta?.contentType
+        ?: (raw?.get("content_type") as? String)
+    val rawReason = meta?.reason ?: (raw?.get("media_unavailable_reason") as? String)
+    val reason = rawReason?.let { parseMediaReason(it).first }
+    val marked = meta?.markedUnavailable == true ||
+        raw?.get("media_unavailable") == true ||
+        contentType?.trim()?.lowercase(Locale.ROOT) == "view_once_unavailable" ||
+        reason == "view_once_unavailable"
+    if (marked) return true
+    // A non-system view-once row with no attachment is the legacy stub shape;
+    // system rows only qualify when explicitly marked above.
+    return message.kind != "system"
 }

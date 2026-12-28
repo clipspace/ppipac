@@ -110,6 +110,30 @@ class ChatTokensTest {
     }
 
     @Test
+    fun unavailableViewOnceStubSystemRowFallsThroughToTheMediaCard() {
+        assertEquals(
+            SystemRowDecision.NotSystem,
+            systemRowDecision(
+                kind = "system",
+                text = "View-once media",
+                hasMedia = false,
+                time = "10:42",
+                unavailableViewOnceStub = true,
+                unavailableMedia = true,
+            ),
+        )
+        val notice = systemRowDecision(
+            kind = "system",
+            text = "View-once media",
+            hasMedia = false,
+            time = "10:42",
+            unavailableViewOnceStub = true,
+            unavailableMedia = false,
+        )
+        assertTrue(notice is SystemRowDecision.Notice)
+    }
+
+    @Test
     fun systemRowShowsTheNoticeWithTime() {
         val decision = systemRowDecision("system", "Anna joined", false, "10:42")
         assertTrue(decision is SystemRowDecision.Notice)

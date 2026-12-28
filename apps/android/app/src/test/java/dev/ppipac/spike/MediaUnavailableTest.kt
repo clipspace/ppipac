@@ -1,10 +1,14 @@
 package dev.ppipac.spike
 
 import dev.ppipac.spike.data.MediaUnavailableMeta
+import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.formatMediaSize
+import dev.ppipac.spike.data.isUnavailableViewOnceStub
 import dev.ppipac.spike.data.mediaUnavailableText
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The missing media placeholder from `lib/beta.ts`. */
@@ -114,5 +118,51 @@ class MediaUnavailableTest {
     fun onlyAMediaKindGetsAPlaceholder() {
         assertNull(mediaUnavailableText("text", null))
         assertNull(mediaUnavailableText("poll", MediaUnavailableMeta("unreadable")))
+    }
+
+    @Test
+    fun contentTypeViewOnceUnavailableGetsTheNeutralStub() {
+        val text = mediaUnavailableText(
+            "system",
+            MediaUnavailableMeta(contentType = "view_once_unavailable"),
+            viewOnce = true,
+        )
+        assertEquals("View-once media unavailable", text?.title)
+        assertTrue(text?.genericViewOnce == true)
+    }
+
+    @Test
+    fun systemViewOnceStubIsRecognizedOnlyWhenMarked() {
+        fun message(
+            kind: String = "system",
+            viewOnce: Boolean = true,
+            rawMetadata: Map<String, Any?>? = null,
+            mediaUnavailable: MediaUnavailableMeta? = null,
+            deleted: Boolean = false,
+            status: String = "sent",
+        ) = Message(
+            id = "m1",
+            chatId = "c1",
+            senderId = "u1",
+            senderName = null,
+            direction = "incoming",
+            kind = kind,
+            text = "View-once media",
+            timestamp = "2026-12-28T10:00:00Z",
+            status = status,
+            deleted = deleted,
+            viewOnce = viewOnce,
+            rawMetadata = rawMetadata,
+            mediaUnavailable = mediaUnavailable,
+        )
+        assertTrue(isUnavailableViewOnceStub(message(mediaUnavailable = MediaUnavailableMeta(contentType = "view_once_unavailable"))))
+        assertTrue(isUnavailableViewOnceStub(message(rawMetadata = mapOf("media_unavailable" to true))))
+        assertTrue(isUnavailableViewOnceStub(message(rawMetadata = mapOf("content_type" to "View_Once_Unavailable "))))
+        assertTrue(isUnavailableViewOnceStub(message(mediaUnavailable = MediaUnavailableMeta("view_once_unavailable"))))
+        assertTrue(isUnavailableViewOnceStub(message(kind = "video")))
+        assertFalse(isUnavailableViewOnceStub(message()))
+        assertFalse(isUnavailableViewOnceStub(message(viewOnce = false)))
+        assertFalse(isUnavailableViewOnceStub(message(deleted = true)))
+        assertFalse(isUnavailableViewOnceStub(message(status = "pending")))
     }
 }

@@ -342,8 +342,12 @@ internal fun JSONObject.toMessage(): Message = Message(
             reason = raw.optStringOrNull("media_unavailable_reason"),
             // RN tests `typeof … === "number"`: a string is ignored.
             sizeBytes = (raw.opt("media_unavailable_size") as? Number)?.toDouble(),
+            contentType = raw.optStringOrNull("content_type"),
+            markedUnavailable = raw.optBoolean("media_unavailable", false),
         )
-    }?.takeIf { it.reason != null || it.sizeBytes != null },
+    }?.takeIf {
+        it.reason != null || it.sizeBytes != null || it.contentType != null || it.markedUnavailable
+    },
     reads = optJSONArray("reads")?.toMessageReads() ?: emptyList(),
     pendingMediaId = optStringOrNull("pending_media_id"),
     rawMetadata = trimRawMetadata(optJSONObject("raw_metadata")?.let { RealtimeJson.toMap(it) }),

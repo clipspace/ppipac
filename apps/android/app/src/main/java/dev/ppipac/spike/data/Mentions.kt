@@ -43,14 +43,16 @@ internal fun mentionToken(value: String): String {
 
 private fun digitsOf(value: String): String = value.filter { it in '0'..'9' }
 
+private fun cleanName(name: String?): String? = validDisplayName(name)
+
 private fun nameFrom(index: Map<String, String>, token: String): String? =
-    index[token]?.takeIf { it.isNotEmpty() } ?: index[token.lowercase()]?.takeIf { it.isNotEmpty() }
+    cleanName(index[token]) ?: cleanName(index[token.lowercase()])
 
 /** Names in the index, longest first, for matching a localized `@Jakub Sixta`. */
 private fun indexedNames(index: Map<String, String>): List<String> =
     index.values
-        .map { it.trim() }
-        .filter { it.length > 1 && !DIGITS.matches(it) }
+        .mapNotNull { cleanName(it) }
+        .filter { it.length > 1 }
         .distinct()
         .sortedByDescending { it.length }
 
@@ -124,7 +126,7 @@ private fun segmentForToken(text: String, span: TokenSpan, index: Map<String, St
  * tokenizing, so the server's `@Jakub Sixta` stays one mention instead of
  * `@Jakub` plus a plain ` Sixta`.
  */
-internal fun mentionSegments(text: String, index: Map<String, String>): List<MentionSegment> {
+internal fun mentionSegments(text: String, index: Map<String, String> = emptyMap()): List<MentionSegment> {
     if (text.isEmpty()) return emptyList()
     val names = indexedNames(index)
     val segments = ArrayList<MentionSegment>()
@@ -191,8 +193,107 @@ internal fun mentionIndexFromRefs(mentions: List<MentionRef>): Map<String, Strin
     val index = HashMap<String, String>()
     for (mention in mentions) {
         val token = mentionToken(mention.token).trim()
-        val name = mention.name.trim()
-        if (token.isNotEmpty() && name.isNotEmpty()) index[token] = name
+        val name = cleanName(mention.name) ?: continue
+        if (token.isNotEmpty()) index[token] = name
     }
     return index
+}
+
+/** One person the mention index can be built from. */
+data class MentionSource(
+    val id: String? = null,
+    val phone: String? = null,
+    val name: String? = null,
+)
+
+/** Whether two mention indexes resolve the same tokens to the same names. */
+internal fun sameMentionIndex(left: Map<String, String>?, right: Map<String, String>?): Boolean {
+    if (left === right) return true
+    if (left == null || right == null) return false
+    if (left.size != right.size) return false
+    return left.all { (key, value) -> right[key] == value }
+}
+
+/**
+ * Build a token -> name index from any mix of participants, contacts and
+ * senders. A LID and its phone-number twin share one name, because a message
+ * can mention either form.
+ */
+internal fun buildMentionIndex(sources: List<MentionSource>): Map<String, String> {
+    val index = LinkedHashMap<String, String>()
+    val phoneNames = HashMap<String, String>()
+    for (source in sources) {
+        val clean = cleanName(source.name) ?: continue
+        val id = source.id?.trim().orEmpty()
+        val token = if (id.isEmpty()) "" else mentionToken(id).trim()
+        val phone = source.phone?.let { value -> value.filter { it in '0'..'9' } }.orEmpty()
+        val resolvedName = (if (token.isNotEmpty()) phoneNames[token] else null)
+            ?: (if (phone.isNotEmpty()) phoneNames[phone] else null)
+            ?: clean
+        if (token.isNotEmpty() && !index.containsKey(token)) index[token] = resolvedName
+        if (phone.length >= 7 && !phoneNames.containsKey(phone)) phoneNames[phone] = resolvedName
+        if (token.isNotEmpty() && DIGITS.matches(token) && token.length >= 7 && !phoneNames.containsKey(token)) {
+            phoneNames[token] = resolvedName
+        }
+    }
+    for (source in sources) {
+        val id = source.id?.trim().orEmpty()
+        if (id.isEmpty()) continue
+        val token = mentionToken(id).trim()
+        if (token.isEmpty() || index.containsKey(token)) continue
+        val phone = source.phone?.let { value -> value.filter { it in '0'..'9' } }.orEmpty()
+        val name = phoneNames[phone] ?: phoneNames[token]
+        if (name != null) index[token] = name
+    }
+    for ((phone, name) in phoneNames) {
+        if (!index.containsKey(phone)) index[phone] = name
+    }
+    return index
+}
+
+/** Build the chat's mention index from contacts, participants and messages. */
+internal fun chatMentionIndex(
+    contacts: List<Contact>,
+    participants: List<ChatParticipant>,
+    messages: List<Message>,
+    directory: ContactDirectory,
+): Map<String, String> {
+    val sources = ArrayList<MentionSource>()
+    for (contact in contacts) {
+        sources.add(
+            MentionSource(
+                id = contact.id,
+                phone = contact.phoneNumber,
+                name = directory.nameFor(contact.id) ?: contact.nickname,
+            ),
+        )
+    }
+    for (participant in participants) {
+        sources.add(
+            MentionSource(
+                id = participant.id,
+                phone = participant.phoneNumber,
+                name = directory.nameFor(participant.id) ?: participant.name,
+            ),
+        )
+    }
+    for (message in messages) {
+        for (mention in message.mentions) {
+            sources.add(
+                MentionSource(
+                    id = mention.token,
+                    name = directory.nameFor(mention.token) ?: mention.name,
+                ),
+            )
+        }
+        if (message.senderId.isNotBlank()) {
+            sources.add(
+                MentionSource(
+                    id = message.senderId,
+                    name = directory.nameFor(message.senderId) ?: message.senderName,
+                ),
+            )
+        }
+    }
+    return buildMentionIndex(sources)
 }
