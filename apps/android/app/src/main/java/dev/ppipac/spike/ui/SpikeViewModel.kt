@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -32,7 +33,9 @@ import dev.ppipac.spike.data.PlaybackTarget
 import dev.ppipac.spike.data.Poll
 import dev.ppipac.spike.data.PollCreate
 import dev.ppipac.spike.data.Realtime
+import dev.ppipac.spike.data.RealtimeBatch
 import dev.ppipac.spike.data.RealtimeEvents
+import dev.ppipac.spike.data.RealtimeJson
 import dev.ppipac.spike.data.UnlockKeyDecision
 import dev.ppipac.spike.data.UploadAsset
 import dev.ppipac.spike.data.UPLOAD_START
@@ -194,6 +197,9 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     private var markAllStatusJob: Job? = null
     private var catchUpJob: Job? = null
     private val seenEvents = RealtimeEvents.SeenEvents()
+    /** Realtime hints buffered for one short tick, as `eventQueue` in realtime.tsx. */
+    private val eventQueue = ArrayList<RealtimeBatch.Event>()
+    private var eventTimer: Job? = null
     /** Per-chat send serialisation, as `sendQueueRef` in `chat/[id].tsx`. */
     private val sendQueue = ChatSendQueue()
     /** Photo upload loops run one after another, as `uploadQueue` in `components/composer.tsx`. */
@@ -219,7 +225,47 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             state = state.copy(connection = connection)
             if (connection == Realtime.State.Open) refreshOpenChat()
         }
-        realtime.onEvent = ::handleEvent
+        realtime.onEvent = ::enqueueEvent
+    }
+
+    /**
+     * Buffer a socket hint for one short tick (or flush at the cap / on an
+     * immediate type), as `enqueueEvent`/`flushEvents` in lib/realtime.tsx.
+     */
+    private fun enqueueEvent(type: String, data: JSONObject?) {
+        eventQueue.add(RealtimeBatch.Event(type, RealtimeJson.toMap(data)))
+        if (RealtimeBatch.shouldFlushRealtimeEvent(type, eventQueue.size)) {
+            flushEvents()
+            return
+        }
+        if (eventTimer?.isActive != true) {
+            eventTimer = viewModelScope.launch {
+                delay(RealtimeBatch.REALTIME_BATCH_MS)
+                eventTimer = null
+                flushEvents()
+            }
+        }
+    }
+
+    private fun flushEvents() {
+        eventTimer?.cancel()
+        eventTimer = null
+        if (eventQueue.isEmpty()) return
+        val batch = RealtimeBatch.coalesceRealtimeEvents(eventQueue)
+        eventQueue.clear()
+        RealtimeBatch.runRealtimeEvents(
+            events = batch,
+            handle = { event -> handleEvent(event.type, RealtimeJson.toJson(event.data)) },
+            onError = { error, event ->
+                Log.w("ppipac", "realtime handler failed for ${event.type}", error)
+            },
+        )
+    }
+
+    private fun discardEvents() {
+        eventQueue.clear()
+        eventTimer?.cancel()
+        eventTimer = null
     }
 
     /* ------------------------------------------------------------- connect */
@@ -407,6 +453,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             state = state.copy(serverCheckPending = false)
             api.clearSession()
             realtime.stop()
+            discardEvents()
             clearMediaCaches()
             cache = cache?.copy(messages = emptyMap())
             scheduleSave(0L)
@@ -1669,13 +1716,26 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
 
             "chat.deleted" -> {
                 val id = data?.optString("chat_id") ?: return
+                val canonical = data.optString("canonical_chat_id")
                 state = state.copy(chats = state.chats.filterNot { it.id == id })
                 cache = cache?.let { it.copy(messages = it.messages - id) }
-                if ((state.route as? Route.Chat)?.id == id) back()
+                val openRoute = state.route as? Route.Chat
+                if (openRoute?.id == id) {
+                    if (canonical.isNotEmpty() && canonical != id) {
+                        // The chat was merged into a surviving one (LID alias):
+                        // follow the messages instead of dropping the reader in
+                        // the inbox, as chat.deleted does in realtime.tsx.
+                        val row = state.chats.firstOrNull { it.id == canonical }
+                        if (row != null) openChat(row) else back()
+                    } else {
+                        back()
+                    }
+                }
                 rememberWorkspace()
             }
 
             "vault.locked" -> {
+                discardEvents()
                 api.clearSession()
                 realtime.stop()
                 clearPendingServerUnlock()
@@ -1846,6 +1906,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        discardEvents()
         releaseOneShotFiles()
         saveJob?.cancel()
         realtime.stop()
