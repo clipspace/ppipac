@@ -68,7 +68,7 @@ class CacheFile(private val file: File) : CacheStore {
 
 object MessageCache {
 
-    const val VERSION = 12
+    const val VERSION = 13
     const val MAX_AGE_MS = 24L * 60 * 60 * 1000
     const val OPTIMISTIC_PREFIX = "local:"
     const val OUTGOING_MATCH_WINDOW_MS = 60_000L
@@ -92,7 +92,7 @@ object MessageCache {
      * stale-head refresh, that message's client idempotency key (v9), and the
      * per-chat notification level + network mute deadline (v10).
      */
-    private const val CHAT_FIELDS = 25
+    private const val CHAT_FIELDS = 27
     /**
      * Eleven message fields, the attachment ref the bubble draws, the
      * missing-attachment reason/size pair (v4), the poll JSON the card
@@ -1165,6 +1165,8 @@ object MessageCache {
             appendField(chat.notificationLevel.wire)
             appendField(chat.mutedUntil.orEmpty())
             appendField(encodePinnedMessages(chat.pinnedMessages))
+            appendField(chat.remoteId.orEmpty())
+            appendField(chat.labels.joinToString("\u001f"))
             append('\n')
         }
         cache.messages.forEach { (chatId, messages) ->
@@ -1254,6 +1256,8 @@ object MessageCache {
             ),
             mutedUntil = unescape(fields[23]).ifEmpty { null },
             pinnedMessages = decodePinnedMessages(unescape(fields[24])),
+            remoteId = unescape(fields[25]).ifEmpty { null },
+            labels = unescape(fields[26]).split('\u001f').filter { it.isNotEmpty() },
         )
     }
 

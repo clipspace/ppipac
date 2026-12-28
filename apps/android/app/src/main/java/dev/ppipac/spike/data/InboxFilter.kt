@@ -16,6 +16,7 @@ data class InboxFilterPrefs(
     val starred: Set<String> = emptySet(),
     val pinned: Set<String> = emptySet(),
     val labels: Map<String, List<String>> = emptyMap(),
+    val nicknames: Map<String, String> = emptyMap(),
 )
 
 data class InboxEmptyCopy(val title: String, val body: String)
@@ -84,10 +85,21 @@ internal fun visibleInboxChats(
     query: String,
     filter: InboxFilter,
     prefs: InboxFilterPrefs = InboxFilterPrefs(),
-    accountNames: Map<String, String> = emptyMap(),
+    contacts: List<Contact> = emptyList(),
+    deviceContacts: List<DeviceName> = emptyList(),
     nowMs: Long,
 ): List<Chat> {
-    val needle = query.trim().lowercase(Locale.ROOT)
+    val searchPrefs = prefs.labels.keys.union(prefs.nicknames.keys).associateWith { id ->
+        ContactSearchPrefs(
+            labels = prefs.labels[id].orEmpty(),
+            nickname = prefs.nicknames[id],
+        )
+    }
+    val searchOptions = ContactSearchOptions(
+        contacts = contacts,
+        prefs = searchPrefs,
+        deviceContacts = deviceContacts,
+    )
     val matching = chats.filter { chat ->
         val snoozed = isSnoozed(chat, nowMs)
         if (filter == InboxFilter.Snoozed) {
@@ -101,24 +113,17 @@ internal fun visibleInboxChats(
         }
         if (filter == InboxFilter.Archived && !chat.archived) return@filter false
         if (filter == InboxFilter.Starred && chat.id !in prefs.starred) return@filter false
-        if (needle.isEmpty()) return@filter true
-        val labels = prefs.labels[chat.id].orEmpty()
-        val haystack = buildList {
-            add(chat.title)
-            // Search must not expose what arrived in a muted conversation.
-            add(if (muted) "" else chat.preview.orEmpty())
-            add(if (muted) "" else chat.lastMessageText.orEmpty())
-            add(chat.source)
-            add(chat.accountId?.let { accountNames[it] }.orEmpty())
-            addAll(labels)
-        }.joinToString(" ").lowercase(Locale.ROOT)
-        haystack.contains(needle)
+        chatMatchesQuery(chat, query, searchOptions)
     }
 
     val pinned = prefs.pinned
     return matching.sortedWith(
         compareByDescending<Chat> { if (it.pinned || it.id in pinned) 1 else 0 }
-            .thenByDescending { parseInstant(it.lastMessageAt)?.toEpochMilli() ?: -1L }
+            .thenByDescending {
+                val chatAt = parseInstant(it.lastMessageAt)?.toEpochMilli() ?: -1L
+                val messageAt = parseInstant(it.lastMessageTimestamp)?.toEpochMilli() ?: -1L
+                maxOf(chatAt, messageAt)
+            }
             .thenBy { it.title.lowercase(Locale.ROOT) },
     )
 }

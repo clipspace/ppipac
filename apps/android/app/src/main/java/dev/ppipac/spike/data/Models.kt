@@ -70,6 +70,10 @@ data class Chat(
     val mutedUntil: String? = null,
     /** Active pinned messages in this chat, newest first (max 3). */
     val pinnedMessages: List<PinnedMessageSummary> = emptyList(),
+    /** Network peer id when the server exposes it (`Chat.remote_id`). */
+    val remoteId: String? = null,
+    /** Labels attached to the chat (`Chat.labels` in the contract). */
+    val labels: List<String> = emptyList(),
 )
 
 /**
@@ -110,6 +114,10 @@ data class Contact(
     val nickname: String? = null,
     val phoneNumber: String? = null,
     val avatarUrl: String? = null,
+    /** Optional bridge/API aliases (e.g. a PN/LID twin), when exposed. */
+    val username: String? = null,
+    val aliases: List<String> = emptyList(),
+    val aliasIds: List<String> = emptyList(),
 )
 
 /** What `/bootstrap` returns that the inbox screen reads. */
@@ -399,6 +407,15 @@ internal fun JSONObject.toChat(): Chat {
         notificationLevel = notificationLevelOf(optStringOrNull("notification_level"), rawMuted),
         mutedUntil = mutedUntil,
         pinnedMessages = optJSONArray("pinned_messages")?.toPinnedMessageSummaries() ?: emptyList(),
+        remoteId = optStringOrNull("remote_id"),
+        labels = optJSONArray("labels")?.let { array ->
+            buildList {
+                for (index in 0 until array.length()) {
+                    val label = array.optString(index, "").trim()
+                    if (label.isNotEmpty()) add(label)
+                }
+            }
+        } ?: emptyList(),
     )
 }
 
@@ -448,6 +465,7 @@ internal fun JSONObject.toContact(): Contact? {
         nickname = optStringOrNull("nickname"),
         phoneNumber = optStringOrNull("phone_number"),
         avatarUrl = optStringOrNull("avatar_url"),
+        username = optStringOrNull("username"),
     )
 }
 

@@ -78,6 +78,8 @@ import dev.ppipac.spike.data.Chat
 import dev.ppipac.spike.data.INBOX_CLEAR_FILTERS
 import dev.ppipac.spike.data.InboxFilter
 import dev.ppipac.spike.data.Realtime
+import dev.ppipac.spike.data.buildContactDirectory
+import dev.ppipac.spike.data.resolveChatTitle
 import dev.ppipac.spike.data.colorForKey
 import dev.ppipac.spike.data.inboxEmptyCopy
 import dev.ppipac.spike.data.inboxFilterLabel
@@ -125,8 +127,15 @@ fun InboxScreen(
     }
     val unreadTotal = remember(state.chats, nowMs) { inboxUnreadTotal(state.chats, nowMs) }
     val snoozedTotal = remember(state.chats, nowMs) { inboxSnoozedTotal(state.chats, nowMs) }
-    val visible = remember(state.chats, query, filter, nowMs) {
-        visibleInboxChats(state.chats, query, filter, nowMs = nowMs)
+    val directory = remember(state.contacts) { buildContactDirectory(state.contacts) }
+    val visible = remember(state.chats, state.contacts, query, filter, nowMs) {
+        visibleInboxChats(
+            state.chats,
+            query,
+            filter,
+            contacts = state.contacts,
+            nowMs = nowMs,
+        )
     }
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -178,6 +187,8 @@ fun InboxScreen(
                                     itemsIndexed(visible, key = { _, chat -> chat.id }) { index, chat ->
                                         ChatRow(
                                             chat = chat,
+                                            title = resolveChatTitle(chat, directory)
+                                                ?: "Conversation",
                                             entrance = entrance.value,
                                             entranceIndex = index,
                                             showDivider = index < visible.lastIndex,
@@ -660,6 +671,7 @@ private fun FabChecksGlyph() {
 @Composable
 private fun ChatRow(
     chat: Chat,
+    title: String,
     entrance: Float,
     entranceIndex: Int,
     showDivider: Boolean,
@@ -688,7 +700,7 @@ private fun ChatRow(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Avatar(chat.id, chat.title)
+            Avatar(chat.id, title)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
@@ -696,7 +708,7 @@ private fun ChatRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
-                        text = chat.title,
+                        text = title,
                         fontSize = 16.sp,
                         lineHeight = 21.sp,
                         fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,

@@ -106,7 +106,7 @@ class InboxFilterTest {
     }
 
     @Test
-    fun searchMatchesTitlePreviewLastTextSourceAccountAndLabels() {
+    fun searchMatchesTitlePreviewLastTextAndLabelsButNotSourceOrAccount() {
         val chats = listOf(
             chat("title", title = "Marta", at = "2026-12-19T05:00:00Z"),
             chat("preview", preview = "see the lease", at = "2026-12-19T04:00:00Z"),
@@ -116,15 +116,45 @@ class InboxFilterTest {
             chat("label", at = "2026-12-18T23:00:00Z"),
         )
         val prefs = InboxFilterPrefs(labels = mapOf("label" to listOf("family")))
-        val accounts = mapOf("acc1" to "Work bridge")
-        fun ids(query: String) = visibleInboxChats(chats, query, InboxFilter.All, prefs, accounts, now).map { it.id }
+        fun ids(query: String) =
+            visibleInboxChats(chats, query, InboxFilter.All, prefs = prefs, nowMs = now).map { it.id }
         assertEquals(listOf("title"), ids("  MARTA "))
         assertEquals(listOf("preview"), ids("lease"))
         assertEquals(listOf("text"), ids("invoice"))
-        assertEquals(listOf("source"), ids("instagram"))
-        assertEquals(listOf("account"), ids("work bridge"))
+        assertEquals(emptyList<String>(), ids("instagram"))
+        assertEquals(emptyList<String>(), ids("acc1"))
         assertEquals(listOf("label"), ids("family"))
         assertEquals(6, ids("").size)
+    }
+
+    @Test
+    fun searchFoldsDiacriticsAndResolvesLinkedContactsAndRemoteIds() {
+        val chats = listOf(
+            chat("diacritic", title = "Jáchym Šolta", at = "2026-12-19T05:00:00Z"),
+            chat("remote", title = "Project Alpha", at = "2026-12-19T04:00:00Z")
+                .copy(remoteId = "marie@lid"),
+        )
+        val contacts = listOf(
+            dev.ppipac.spike.data.Contact(
+                id = "marie@lid",
+                name = "Marie Nováková",
+                nickname = "Mamka",
+                phoneNumber = "+420 777 123 456",
+            ),
+        )
+        fun ids(query: String) = visibleInboxChats(
+            chats,
+            query,
+            InboxFilter.All,
+            contacts = contacts,
+            nowMs = now,
+        ).map { it.id }
+        assertEquals(listOf("diacritic"), ids("jachym solta"))
+        assertEquals(listOf("remote"), ids("marie novakova"))
+        assertEquals(listOf("remote"), ids("mamka"))
+        assertEquals(listOf("remote"), ids("777 123"))
+        assertEquals(listOf("remote"), ids("777123456"))
+        assertEquals(emptyList<String>(), ids("123"))
     }
 
     @Test
