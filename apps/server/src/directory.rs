@@ -189,6 +189,43 @@ fn looks_like_phone_query(value: &str) -> bool {
         })
 }
 
+/// Case- and diacritic-insensitive folding shared with the clients: strips
+/// combining marks and maps letters without a canonical decomposition
+/// (`ß -> ss`, `ł -> l`, `đ -> d`, ...). "Jachym Solta" matches "Jáchym Šolta".
+fn fold_search(value: &str) -> String {
+    let mut folded = String::with_capacity(value.len());
+    for character in value.chars().flat_map(char::to_lowercase) {
+        match character {
+            'ß' => folded.push_str("ss"),
+            'æ' => folded.push_str("ae"),
+            'œ' => folded.push_str("oe"),
+            'ø' => folded.push('o'),
+            'đ' | 'ð' | 'ď' => folded.push('d'),
+            'ł' | 'ĺ' | 'ľ' => folded.push('l'),
+            'ı' => folded.push('i'),
+            'þ' => folded.push_str("th"),
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' | 'ă' | 'ą' => folded.push('a'),
+            'č' | 'ć' | 'ĉ' | 'ċ' | 'ç' => folded.push('c'),
+            'é' | 'è' | 'ê' | 'ë' | 'ě' | 'ē' | 'ĕ' | 'ė' | 'ę' => folded.push('e'),
+            'í' | 'ì' | 'î' | 'ï' | 'ī' | 'ĭ' | 'į' | 'ǐ' => folded.push('i'),
+            'ň' | 'ñ' | 'ń' | 'ņ' => folded.push('n'),
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ő' | 'ō' | 'ŏ' | 'ǒ' => folded.push('o'),
+            'ř' | 'ŕ' | 'ŗ' => folded.push('r'),
+            'š' | 'ś' | 'ŝ' | 'ş' | 'ș' => folded.push('s'),
+            'ť' | 'ţ' | 'ŧ' | 'ț' => folded.push('t'),
+            'ú' | 'ù' | 'û' | 'ü' | 'ů' | 'ū' | 'ŭ' | 'ű' | 'ų' => folded.push('u'),
+            'ý' | 'ÿ' | 'ŷ' => folded.push('y'),
+            'ž' | 'ź' | 'ż' | 'ẑ' => folded.push('z'),
+            'ģ' => folded.push('g'),
+            'ķ' => folded.push('k'),
+            // Combining diacritical marks (already-decomposed input).
+            '\u{0300}'..='\u{036f}' => {}
+            other => folded.push(other),
+        }
+    }
+    folded
+}
+
 /// Rank one query against the display/identity fields of a contact or chat.
 ///
 /// Returns `None` when nothing matches; otherwise `0` for an exact match on a
@@ -202,9 +239,9 @@ pub fn query_rank(needle: &str, fields: &[Option<&str>]) -> Option<u8> {
     if needle.is_empty() {
         return None;
     }
-    let lower = needle.to_lowercase();
-    let without_at = lower.strip_prefix('@').unwrap_or(&lower);
-    let stripped = (!without_at.is_empty()).then_some(without_at);
+    let folded_needle = fold_search(needle);
+    let without_at = folded_needle.strip_prefix('@').unwrap_or(&folded_needle);
+    let stripped = (!without_at.is_empty()).then_some(without_at.to_owned());
     let phone_digits = if looks_like_phone_query(needle) {
         let digits = digits_only(needle);
         (digits.len() >= 4).then_some(digits)
@@ -224,18 +261,23 @@ pub fn query_rank(needle: &str, fields: &[Option<&str>]) -> Option<u8> {
         if value.is_empty() {
             continue;
         }
-        let value_lower = value.to_lowercase();
-        if value_lower == lower || stripped == Some(value_lower.as_str()) {
+        let value_folded = fold_search(value);
+        if value_folded == folded_needle || stripped.as_deref() == Some(value_folded.as_str()) {
             consider(0);
             continue;
         }
-        if value_lower.starts_with(&lower)
-            || stripped.is_some_and(|query| value_lower.starts_with(query))
+        if value_folded.starts_with(&folded_needle)
+            || stripped
+                .as_deref()
+                .is_some_and(|query| value_folded.starts_with(query))
         {
             consider(1);
             continue;
         }
-        if value_lower.contains(&lower) || stripped.is_some_and(|query| value_lower.contains(query))
+        if value_folded.contains(&folded_needle)
+            || stripped
+                .as_deref()
+                .is_some_and(|query| value_folded.contains(query))
         {
             consider(2);
         }
@@ -282,6 +324,19 @@ mod tests {
         assert_eq!(query_rank("777 123", &fields), Some(2));
         // Short digit queries are treated as text, not phone numbers.
         assert_eq!(query_rank("420", &fields), Some(2));
+    }
+
+    #[test]
+    fn ranking_folds_case_and_diacritics() {
+        let fields = [Some("Jáchym Šolta"), Some("Tadeáš Kótka")];
+        assert_eq!(query_rank("Jachym Solta", &fields), Some(0));
+        assert_eq!(query_rank("jachym", &fields), Some(1));
+        assert_eq!(query_rank("SOLTA", &fields), Some(2));
+        assert_eq!(query_rank("Kotka", &[Some("Tadeáš Kótka")]), Some(2));
+        // German and Polish special letters fold too.
+        assert_eq!(query_rank("strasse", &[Some("Straße")]), Some(0));
+        assert_eq!(query_rank("lukasz", &[Some("Łukasz")]), Some(0));
+        assert_eq!(query_rank("novak", &[Some("Novák")]), Some(0));
     }
 
     #[test]

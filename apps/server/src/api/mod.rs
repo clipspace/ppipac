@@ -44,6 +44,7 @@ use crate::bridge::{
     BridgeDirectoryContact, BridgeGroupMetadata, BridgeMedia, BridgeStatus, MuteResult,
     SendMessageRequest,
 };
+use crate::contact_names::{is_non_person_jid, valid_contact_name};
 use crate::crypto;
 use crate::db::{BridgeAccountUpdate, Database, NewReminder, NewScheduled};
 use crate::directory::{query_rank, DirectoryCacheKey};
@@ -5098,7 +5099,7 @@ async fn search_directory(
                     raw_title.to_owned()
                 }
             };
-            let rank = query_rank(
+            let Some(rank) = query_rank(
                 &q,
                 &[
                     Some(title.as_str()),
@@ -5108,8 +5109,11 @@ async fn search_directory(
                     user_id_value.as_deref(),
                     thread_id.as_deref(),
                 ],
-            )
-            .unwrap_or(2);
+            ) else {
+                // A bridge may over-return recent contacts for a query; never
+                // leak non-matching people into the directory result.
+                continue;
+            };
             let existing_network_chat = contact.existing_chat.unwrap_or(false);
             let action = if source == Source::Facebook {
                 "existing_only"
@@ -5697,6 +5701,10 @@ async fn patch_chat(
             input.draft,
         )
         .await?;
+    if input.title.is_some() {
+        // User-chosen title: contact/network repairs must leave it alone.
+        storage.set_chat_title_custom(id).await?;
+    }
     if requested_level == Some(NotificationLevel::All) && chat.muted_until.is_some() {
         // "Unmute" must clear the network's mute too, otherwise the effective
         // mute stays true and the button bounces straight back to "Muted".
@@ -16233,7 +16241,11 @@ async fn upsert_contacts_event(
     // metadata does; use it to repair a direct chat stuck on a phone number.
     let mut merges = Vec::new();
     let mut renames = Vec::new();
-    for contact in &contacts {
+    let mut kept_contacts = Vec::with_capacity(contacts.len());
+    for contact in contacts {
+        if is_non_person_jid(&contact.remote_id) {
+            continue;
+        }
         if let Some(lid) = contact.lid_remote_id.as_deref() {
             let outcome = storage
                 .learn_lid_alias(lid, &contact.remote_id, context.account_id)
@@ -16244,20 +16256,17 @@ async fn upsert_contacts_event(
                 merges.push((alias_id, canonical_id));
             }
         }
-        if let Some(name) = contact.name.as_deref() {
-            renames.push((contact.remote_id.clone(), name.to_owned()));
+        if let Some(name) = contact.name.as_deref().and_then(valid_contact_name) {
+            renames.push((contact.remote_id.clone(), name));
         }
-    }
-    let contacts = contacts
-        .into_iter()
-        .map(|contact| NewContact {
+        kept_contacts.push(NewContact {
             remote_id: Some(contact.remote_id),
             name: contact.name,
             phone_number: contact.phone_number,
             avatar_url: contact.avatar_url,
-        })
-        .collect();
-    storage.upsert_contacts(contacts).await?;
+        });
+    }
+    storage.upsert_contacts(kept_contacts).await?;
     for (remote_id, name) in renames {
         storage.rename_direct_chat(&remote_id, &name).await?;
     }
@@ -16970,8 +16979,17 @@ async fn handle_history_messages(
                 .map(|message| message.id),
             None => None,
         };
+        let sender_id = sanitized_sender_id(event.message.sender_remote_id.as_deref());
+        let sender_name = resolved_sender_name(
+            storage,
+            chat.id,
+            context.account_id,
+            sender_id.as_deref(),
+            event.message.sender_name.as_deref(),
+        )
+        .await?;
         let mut raw_metadata = event.raw_metadata;
-        if let Some(name) = event.message.sender_name.as_deref() {
+        if let Some(name) = sender_name.as_deref() {
             let object = raw_metadata.get_or_insert_with(|| json!({}));
             if let Some(map) = object.as_object_mut() {
                 map.insert("sender_name".to_owned(), Value::String(name.to_owned()));
@@ -17027,8 +17045,8 @@ async fn handle_history_messages(
                 id: None,
                 chat_id: chat.id,
                 remote_id: Some(event.message.remote_id.clone()),
-                sender_id: event.message.sender_remote_id.clone(),
-                sender_name: event.message.sender_name.clone(),
+                sender_id: sender_id.clone(),
+                sender_name: sender_name.clone(),
                 sender_avatar: event.message.sender_avatar.clone(),
                 direction: event.message.direction,
                 kind: event.message.kind,
@@ -17075,6 +17093,12 @@ async fn handle_history_messages(
             }
         }
     }
+    for message_id in &outcome.sender_backfills {
+        if let Some(message) = storage.get_message(*message_id).await? {
+            index_message(state, user_id, storage, &message).await;
+            affected_chats.insert(message.chat_id);
+        }
+    }
     for message_id in &outcome.media_upgrades {
         if let Some(message) = storage.get_message(*message_id).await? {
             affected_chats.insert(message.chat_id);
@@ -17088,6 +17112,36 @@ async fn handle_history_messages(
         "history message batch ingested"
     );
     Ok(affected_chats)
+}
+
+/// A person id from a bridge event: trimmed and never a group/broadcast JID.
+fn sanitized_sender_id(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty() && !is_non_person_jid(value))
+        .map(str::to_owned)
+}
+
+/// Resolve a message sender display name: keep a valid payload/push name,
+/// otherwise fall back to the saved contact name for the sender id.
+async fn resolved_sender_name(
+    storage: &UserStorage,
+    chat_id: Uuid,
+    account_id: Option<Uuid>,
+    sender_id: Option<&str>,
+    raw_name: Option<&str>,
+) -> Result<Option<String>, AppError> {
+    if let Some(name) = raw_name.and_then(valid_contact_name) {
+        return Ok(Some(name));
+    }
+    let Some(sender_id) = sender_id else {
+        return Ok(None);
+    };
+    if sender_id.trim().is_empty() || is_non_person_jid(sender_id) {
+        return Ok(None);
+    }
+    storage
+        .notification_sender_name(chat_id, sender_id, account_id)
+        .await
 }
 
 async fn handle_bridge_message(
@@ -17170,6 +17224,45 @@ async fn handle_bridge_message(
                 existing = load_message(storage, existing.id).await?;
             }
         }
+        // A replay can carry a fuller sender than the first copy (older
+        // bridges stored empty/groups as sender_id or a masked phone name).
+        let existing_id_valid =
+            !existing.sender_id.trim().is_empty() && !is_non_person_jid(&existing.sender_id);
+        let replay_sender_id = sanitized_sender_id(event.message.sender_remote_id.as_deref());
+        let effective_sender_id = if existing_id_valid {
+            Some(existing.sender_id.clone())
+        } else {
+            replay_sender_id.clone()
+        };
+        let replay_sender_name = resolved_sender_name(
+            storage,
+            chat.id,
+            context.account_id,
+            effective_sender_id.as_deref(),
+            event.message.sender_name.as_deref(),
+        )
+        .await?;
+        let existing_name_valid = existing
+            .sender_name
+            .as_deref()
+            .and_then(valid_contact_name)
+            .is_some();
+        let sender_id_fill = if existing_id_valid {
+            None
+        } else {
+            replay_sender_id.as_deref()
+        };
+        let sender_name_fill = if existing_name_valid {
+            None
+        } else {
+            replay_sender_name.as_deref()
+        };
+        let sender_backfilled = storage
+            .backfill_message_sender(existing.id, sender_id_fill, sender_name_fill)
+            .await?;
+        if sender_backfilled {
+            existing = load_message(storage, existing.id).await?;
+        }
         // A history replay or a retried pending event can carry media for a
         // message that was first stored while the upload failed. Upgrade the
         // existing row instead of dropping the bytes.
@@ -17230,9 +17323,10 @@ async fn handle_bridge_message(
         } else {
             echo_status
         };
-        let mut changed = storage
-            .promote_status(existing.id, effective_status)
-            .await?;
+        let mut changed = sender_backfilled
+            || storage
+                .promote_status(existing.id, effective_status)
+                .await?;
         if was_failed && effective_status != DeliveryStatus::Failed {
             clear_send_error(storage, existing.id).await?;
             changed = true;
@@ -17251,6 +17345,9 @@ async fn handle_bridge_message(
         }
         if changed {
             let updated = load_message(storage, existing.id).await?;
+            if sender_backfilled {
+                index_message(state, user_id, storage, &updated).await;
+            }
             broadcast_message(state, user_id, "message.updated", &updated);
         }
         return Ok(());
@@ -17343,11 +17440,22 @@ async fn handle_bridge_message(
         None => None,
     };
 
-    // `sender_name` is stored in its own column but is not part of the public
-    // Message contract; mirror it into the opaque metadata so clients can show
-    // a human name in groups without a schema change.
+    // Resolve the sender once: drop group/broadcast ids and masked names, fill
+    // from the saved contact name when the event only carried a placeholder.
+    let sender_id = sanitized_sender_id(event.message.sender_remote_id.as_deref());
+    let sender_name = resolved_sender_name(
+        storage,
+        chat.id,
+        context.account_id,
+        sender_id.as_deref(),
+        event.message.sender_name.as_deref(),
+    )
+    .await?;
+
+    // `sender_name` is stored in its own column and mirrored into metadata so
+    // clients can show a human name in groups without a schema change.
     let mut raw_metadata = event.raw_metadata;
-    if let Some(name) = event.message.sender_name.as_deref() {
+    if let Some(name) = sender_name.as_deref() {
         let object = raw_metadata.get_or_insert_with(|| json!({}));
         if let Some(map) = object.as_object_mut() {
             map.insert("sender_name".to_owned(), Value::String(name.to_owned()));
@@ -17393,8 +17501,8 @@ async fn handle_bridge_message(
             id: None,
             chat_id: chat.id,
             remote_id: Some(event.message.remote_id.clone()),
-            sender_id: event.message.sender_remote_id.clone(),
-            sender_name: event.message.sender_name.clone(),
+            sender_id: sender_id.clone(),
+            sender_name: sender_name.clone(),
             sender_avatar: event.message.sender_avatar.clone(),
             direction: event.message.direction,
             kind: event.message.kind,
@@ -38125,6 +38233,161 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bridge_replay_backfills_empty_sender_and_masked_names() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "replay-backfill").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        storage
+            .upsert_contacts(vec![NewContact {
+                remote_id: Some("420111@s.whatsapp.net".to_owned()),
+                name: Some("Anna Saved".to_owned()),
+                phone_number: Some("+420111".to_owned()),
+                avatar_url: None,
+            }])
+            .await
+            .expect("contact");
+        let group_remote = "120363042000000999@g.us";
+
+        // A live message first stored without a usable sender.
+        let first = json!({
+            "chat": {"remote_id": group_remote, "title": "Team", "kind": "group"},
+            "message": {
+                "remote_id": "wa-backfill-1",
+                "sender_remote_id": group_remote,
+                "sender_name": "+420∙∙∙∙∙∙∙11",
+                "timestamp": "2026-12-02T18:00:00Z",
+                "direction": "incoming",
+                "kind": "text",
+                "text": "hi there",
+            }
+        });
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-backfill-live-1",
+                first,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let stored = &body["messages"][0];
+        assert_eq!(stored["sender_id"], "");
+        assert!(stored.get("sender_name").is_none(), "{body}");
+
+        // Replay with a person id and no push name fills both from the contact.
+        let replay = json!({
+            "chat": {"remote_id": group_remote, "title": "Team", "kind": "group"},
+            "message": {
+                "remote_id": "wa-backfill-1",
+                "sender_remote_id": "420111@s.whatsapp.net",
+                "timestamp": "2026-12-02T18:00:00Z",
+                "direction": "incoming",
+                "kind": "text",
+                "text": "hi there",
+            }
+        });
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-backfill-live-2",
+                replay,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(body["messages"][0]["sender_id"], "420111@s.whatsapp.net");
+        assert_eq!(body["messages"][0]["sender_name"], "Anna Saved");
+
+        // Bulk history replay gets the same backfill on an existing row.
+        let history_first = json!({
+            "chats": [],
+            "contacts": [],
+            "messages": [{
+                "chat": {"remote_id": group_remote, "title": "Team", "kind": "group"},
+                "message": {
+                    "remote_id": "wa-backfill-hist-1",
+                    "sender_remote_id": "",
+                    "sender_name": "+420∙∙∙∙∙∙∙11",
+                    "timestamp": "2026-12-02T18:00:05Z",
+                    "direction": "incoming",
+                    "kind": "text",
+                    "text": "older history",
+                    "historical": true,
+                }
+            }]
+        });
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "history",
+                user.id,
+                "evt-backfill-hist-1",
+                history_first,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let history_replay = json!({
+            "chats": [],
+            "contacts": [],
+            "messages": [{
+                "chat": {"remote_id": group_remote, "title": "Team", "kind": "group"},
+                "message": {
+                    "remote_id": "wa-backfill-hist-1",
+                    "sender_remote_id": "420111@s.whatsapp.net",
+                    "sender_name": "Anna History",
+                    "timestamp": "2026-12-02T18:00:05Z",
+                    "direction": "incoming",
+                    "kind": "text",
+                    "text": "older history",
+                    "historical": true,
+                }
+            }]
+        });
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "history",
+                user.id,
+                "evt-backfill-hist-2",
+                history_replay,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        let history_message = body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|entry| entry["text"] == "older history")
+            .expect("history message");
+        assert_eq!(history_message["sender_id"], "420111@s.whatsapp.net");
+        assert_eq!(history_message["sender_name"], "Anna History");
+    }
+
+    #[tokio::test]
     async fn bridge_event_dedupe_only_after_successful_apply() {
         let server = TestServer::new().await;
         let (_token, user) = register_plain(&server, "dana").await;
@@ -58744,6 +59007,12 @@ mod tests {
                         "user_id": "420777111444@s.whatsapp.net",
                         "title": "Malice",
                         "phone": "+420777111444"
+                    },
+                    {
+                        "remote_id": "420777111555@s.whatsapp.net",
+                        "user_id": "420777111555@s.whatsapp.net",
+                        "title": "Zed",
+                        "phone": "+420777111555"
                     }
                 ]
             })),
@@ -58915,6 +59184,36 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK, "{other}");
         assert!(other["contacts"].as_array().expect("contacts").is_empty());
+    }
+
+    #[tokio::test]
+    async fn directory_search_folds_diacritics_in_local_chat_titles() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "dir-fold").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420999888777@s.whatsapp.net".to_owned()),
+                title: "Jáchym Šolta".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        server.state.invalidate_local_directory(user.id);
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/directory/search?q=Jachym%20Solta",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let contacts = body["contacts"].as_array().expect("contacts");
+        assert_eq!(contacts.len(), 1, "{body}");
+        assert_eq!(contacts[0]["title"], "Jáchym Šolta");
     }
 
     #[tokio::test]
