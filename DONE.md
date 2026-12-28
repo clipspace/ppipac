@@ -6,6 +6,126 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### UI/UX fixes, contact backfill, deploy, OTA republish and Kotlin port (2026-12-28 later)
+
+- **Live deploy 2026-12-28 03:47 CET** (backup
+  `/tmp/opencode/ppipac-deploy-20261228-034706`, 2.6G; old backups cleaned,
+  `/tmp` 549M free): `origin/beta` = `bb14ad8`; PIDs stack MainPID 2712680,
+  server 2712689:18090, WA 2712698:18091, web 2712716:18092 (BUILD_ID
+  `rO49OZW…`, NFD fold + `\p{L}` links + YORD), chat 2712704:18101, meta
+  2712707:18102, snapchat 2712713:18103; all health 200, logs clean, Caddy
+  unchanged; vault locked → user must unlock PIN (contact backfill migration +
+  WA reconnect happen on unlock); public health 200, `latest.json` 0.9.3/63
+  unchanged; DM sent.
+- **OTA runtime 0.9.3 republished with latest fixes** (APK/`latest.json`
+  unchanged: 0.9.3/63, 46,399,658 B, sha `087ff2df…`): id
+  `b130cff3-60fe-583f-ad27-7c13000cd609`, createdAt
+  `2026-12-28T02:45:34.623Z`, bundle 11,432,809 B, sha256-b64url
+  `0PiLKZly6etOwcBm5K9HJ28z2emKQZCgtqqklMUVQcc`, 42 assets; markers present
+  (`genericViewOnce`/`isUnavailableViewOnceStub`, `thumbnailWidthFor`/
+  `shouldUpgradeThumbnail`, `resolveDownloadFileName`,
+  `validDisplayName`/`buildContactDirectory`, `foldSearchText`,
+  `LinkPreview`/`extractUrls`, flying heart/pin/outbox retained); old
+  0.9.2/0.9.1 manifests 200; backup
+  `/tmp/opencode/ota-0.9.3-android-backup-pre-fixes`. Supersedes
+  `dddf7521-6a53-5b4a-ae24-582d510c4460`.
+- **Share/download fixes (`0071783`, server/bridge `174aca5` filename
+  normalization, `a59194a`):** MIME-derived download filenames when `file_name`
+  is null/`"file"`/extensionless (`resolveDownloadFileName`,
+  `extensionForMime`); server `to_ref`/parse_upload normalize; bridge uploaders
+  send MIME filenames (WA/meta/graph/snapchat/chat). Android API≥30 skips the
+  runtime permission (`a59194a` fixes Android 10 `AssetLegacyFactory`) while
+  API<30 keeps the permission flow; explicit Save retries denied + Open
+  settings; auto-save vs Save dedupe; sync export ref lock + module share
+  mutex; sheet fallback notice (`media.saveSheetFallback` × 19 locales);
+  `content://` VIEW intent fallback; opened view-once export freeze
+  `reveal=1`; kept label only when `keep_view_once`.
+- **WhatsApp view-once video + neutral stub (`73fba544`, `174aca5`,
+  `a59194a`):** bridge emits a neutral stub `{kind:"system", view_once:true,
+  text:"View-once media", raw_metadata.view_once_unavailable/media_unavailable}`
+  instead of misclassifying view-once video; mobile unavailable card renders
+  before `SystemNotice` (`isUnavailableViewOnceStub`); quote privacy for
+  live/stub view-once (`{conversation:"View-once media"}`, no inner
+  media/caption); server accepts `video/3gpp`/`video/3g2` as video; tests.
+  **WA Android pairing confirmed live** after re-pair: view-once photos now
+  work (video validation pending).
+- **Photo lag / history / media performance (`174aca5`, `37edd9f`, `a59194a`,
+  `bb14ad8`):** backend history batch ingest (chunks of 100, one
+  transaction/dedupe, single `chat.updated` + `sync(reason:history)` per chat),
+  WA creds limit 16 MiB + compaction (`processedHistoryMessages=200`,
+  message-secret=1000, save retry 1→60 s backoff, warn once), bridge event
+  queue 5000 + critical protection + low-priority eviction/throttled logs
+  (`bb14ad8`: live failed-media stays critical/retries bounded), history media
+  pauses after 25 failures, thumbnail 1280 cache hit skips base thumb/DB +
+  global semaphore 2; mobile album cap 6, responsive thumbnail buckets
+  `{128,256,512,1280}` (`thumbnailWidthFor`, no w=800),
+  `shouldUpgradeThumbnail` avoids 512→1280 double fetch, memoized
+  MediaView/MediaViewBody/AlbumRow, selector-based video visibility, stable
+  mention map/renderItem refs, no render-phase setState, memoized
+  sources/recyclingKey.
+- **Search glitch (`36ab26c` mobile/web, server `0957ec7`):** inbox no longer
+  matches account `display_name`/source labels (cause: IG account
+  `display_name` "Jáchym Šolta" matched every IG chat), global search
+  abort/generation invalidation on query change/clear/unmount, NFD + special
+  diacritic folding mobile/web/server `query_rank` + IG test, directory drops
+  non-matching bridge results (`unwrap_or(2)`→drop); desktop folding still a
+  gap.
+- **Link preview + bare domains (`d33444e`, `fb5ca7f`, server `0957ec7`):**
+  bare-domain scheme-optional detection/normalization to `https://` (mobile
+  link-preview/format/chat-media + web format + server `parse_request_url`
+  accepts scheme-less with SSRF intact), linkify clickable, card host/URL
+  fallback when no OG/error, Unicode-aware boundaries + IDN punycode
+  (`münich.com`/`české.cz`/`žluťoučký.cz` no partial `nich.com`), tests.
+- **Contact names / backfill (`2876ab6`, `0a22dab` mobile; `0957ec7`,
+  `8a6cc10`, `6cf72ca6`, `bb14ad8` server/bridge):** placeholder validation
+  (`∙•*●▪…`, phone-only/JID/LID/generic tokens), precedence saved contact >
+  verifiedName > notify/push > username, custom `title_custom` preserved
+  (legacy `title_custom=0` one-time rename policy documented), LID/PN merge
+  with nickname copy + `chat_aliases` mapping, non-person JIDs dropped from
+  contacts, `list_contacts`/participants/notifications/mentions/search valid
+  names, bridge top-level `message.participant` for group history authors,
+  replay/backfill existing rows, **backfill migration on user DB open**
+  (drops/merges/repairs titles/masked `sender_name`; idempotent transaction;
+  runs after vault unlock), mobile merged contact directory wired across chat
+  screen/rows/mentions/sheets/seen-by/reactions/pins/threads/calls/media
+  lists/notice copy; LID digits never formatted/dialable as phone; placeholder
+  chars aligned server; tests. Known limit: **5,501 old history group messages
+  have empty sender** (encrypted `raw_metadata`) and need history replay with
+  the fixed bridge; legacy custom titles tradeoff.
+- **Watchdog spam silenced (`06abc70`):** `whatsapp-disconnected` alert +
+  recovery no longer notified (state still logged; opt-in
+  `PPIPAC_WATCHDOG_NOTIFY_WHATSAPP_DISCONNECTED=1`); other alerts
+  (`stack-down`, `whatsapp-logged-out`, `whatsapp-pairing`,
+  `whatsapp-status-unknown`) remain; test `scripts/ppipac-watchdog.test.mjs`;
+  documented in `docs/DEPLOYMENT.md`.
+- **Daily social-platforms update automation (ops):** OpenCode automation
+  `aut_2b9d9ba6b001LVhjMd3802ysUq` "Daily social platforms update check
+  (orchestrator)" cron `0 5 * * *` Europe/Prague → orchestrator session
+  `ses_d4626465effeTAy5cw6wOaJhJL`; checks WhatsApp/Baileys,
+  Instagram/Messenger private API, Snapchat (Cloakchat/snapcap-native),
+  bridge-chat adapters, security advisories; posts per-platform report + max
+  one inbox DM if actionable, silent quiet days. Documented in
+  `docs/DEPLOYMENT.md`.
+- **Tests:** mobile **205 files / 2758 tests** (tsc clean final), server **715
+  passed / 1 ignored** (flaky under load:
+  `a_refused_locked_vault_push_is_not_recorded_as_applied`,
+  `backup::integration::auto_tick_tracks_changes_debounces_locked_and_resumes`),
+  whatsapp-bridge **347**, bridge-meta **293**, bridge-chat **214**,
+  snapchat-bridge **140**, web **34 files / 390 tests** + Next build; desktop
+  unchanged core **145** (+21 `api_mock`, +6 `update_fixture`) / app **37** /
+  ffi **22**; fmt/tsc clean.
+- **Kotlin port (parallel, ongoing):** worktree
+  `/home/jachym/ai_slop/ppipac-kotlin` branch `kotlin`, protocol
+  `docs/PORT-WORKER-PROMPT.md` + `docs/KOTLIN-PORT.md` +
+  `apps/android/port-status.json` (in that worktree); runs synced `beta` to
+  `2876ab6`/intake rows 69–88; ported slices rows 16 realtime, 69 outbox
+  (state machine+store/runner/runtime/composer), 19 media partial (cache
+  policy/JPEG wiring), 17 cache partial, 70 pin, 1 auth, 31 notifications, 21
+  polls, 29 receipts/contact names; JUnit ~596 green, debug APK ~15 MB; worker
+  #4 continuing rows 4 inbox, 5 chat, 71 camera, 72 Snapchat, 73 Drive. RN
+  inventory context (~130k LOC non-test, 28 screens, 118 components, 200 test
+  files/2652 tests at intake); Kotlin port is parallel, `beta` still ships.
+
 ### Offline mode deploy, OTA 0.9.3 republish, desktop 0.2.3 and WhatsApp unlink (2026-12-28)
 
 - **Live deploy 2026-12-28 00:01 CET** (backup

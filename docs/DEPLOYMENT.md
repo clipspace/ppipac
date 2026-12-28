@@ -273,7 +273,9 @@ live in `deploy/systemd/ppipac-watchdog.{service,timer}` and are symlinked into
   `NTFY_TOKEN`) and mail via `msmtp -a bot` to `jachym@solta.tech`; when the
   server health is OK it also sends a ppipac inbox DM through
   `scripts/agent-notify.mjs --user jachymsolta` (skipped for a stack-down alert;
-  `PPIPAC_WATCHDOG_INBOX_USER` overrides the DM target). First observation after
+  `PPIPAC_WATCHDOG_INBOX_USER` overrides the DM target). Mail currently fails
+  (`550 API key not authorized for bot.solta.tech`) but channels are
+  independent. First observation after
   the grace alerts immediately, reminders repeat every 6 h
   (`PPIPAC_WATCHDOG_REMIND_SECONDS`), and clearing a condition sends one recovery
   notice (`✅ ppipac zase funguje`). Recovery is only asserted when the live
@@ -302,3 +304,19 @@ live in `deploy/systemd/ppipac-watchdog.{service,timer}` and are symlinked into
 - **Disable:** `systemctl --user disable --now ppipac-watchdog.timer`; re-enable
   with `systemctl --user enable --now ppipac-watchdog.timer` after
   `systemctl --user daemon-reload`.
+
+## 10. Daily social-platforms update automation
+
+An OpenCode automation keeps the bridge/source adapters fresh:
+
+- **Automation:** `aut_2b9d9ba6b001LVhjMd3802ysUq` — "Daily social platforms
+  update check (orchestrator)" — cron `0 5 * * *` in `Europe/Prague`, targeting
+  orchestrator session `ses_d4626465effeTAy5cw6wOaJhJL`.
+- **Checks:** WhatsApp/Baileys, Instagram/Messenger private API, Snapchat
+  (Cloakchat/snapcap-native), bridge-chat adapters (Telegram/Discord/Slack/
+  Matrix) and security advisories.
+- **Reporting:** posts a per-platform report; sends at most one ppipac inbox DM
+  when something is actionable; stays silent on quiet days.
+- **Scope:** research/report only by default; it does not deploy or ship
+  releases. Follow its findings through the normal TODO/DONE review and test
+  matrix.

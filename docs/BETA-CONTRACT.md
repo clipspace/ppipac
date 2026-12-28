@@ -219,6 +219,26 @@ migrated. New sources always have an account.
   session layer uses the stable token for reactions/votes, but server
   `ReactInput`/`VoteInput` + `ReactRequest`/`VoteRequest` don't carry
   `client_id` to the bridge.
+- Contacts/messages naming rules (`2876ab6`, `0a22dab`, `0957ec7`,
+  `8a6cc10`, `6cf72ca6`, `bb14ad8`): placeholder/masked names
+  (`∙•*●▪…`, phone-only/JID/LID/generic tokens) are rejected; display-name
+  precedence is saved contact > verifiedName > notify/push > username, custom
+  `title_custom` is preserved (legacy `title_custom=0` one-time rename policy),
+  LID/PN merge copies nickname and maintains `chat_aliases`, non-person JIDs
+  are dropped from contacts; all of contacts/participants/notifications/
+  mentions/search emit valid names. A backfill migration runs on user DB open
+  after vault unlock (idempotent transaction repairing titles/masked
+  `sender_name`/drops/merges). Known limit: 5,501 old history group messages
+  keep empty sender until history replay.
+- Search: inbox search no longer matches account `display_name`/source labels;
+  `GET /api/v1/search` ranks with NFD + special diacritic folding (mobile/web
+  mirror via `foldSearchText`), and directory search drops non-matching bridge
+  results instead of appending them (`36ab26c`, `0957ec7`). Desktop search
+  folding/contact-name parity is still a gap.
+- Media filenames (`174aca5`): uploads with null/`"file"`/extensionless
+  `file_name` get a MIME-derived filename (`resolveDownloadFileName`,
+  `extensionForMime`), normalized by server `to_ref`/`parse_upload`; bridge
+  uploaders send MIME filenames.
 - `GET /api/v1/search` is now index-backed per user and accepts extra filters
   (`chat_id`, `kind`, `has_media`, `starred`, `is_group`, `since`, `until`,
   `offset`). `messages` stays for compatibility; `snippets`, `chats`, `mode`,
@@ -328,6 +348,19 @@ All use the same authenticated protocol (`x-bridge-token`):
   live; maps are per bridge process. Server `ReactInput`/`VoteInput` +
   `ReactRequest`/`VoteRequest` don't carry `client_id` to the bridge and
   scheduled/poll creation use `client_id: None` (follow-ups).
+- History/media/contact bridge hardening (`174aca5`, `bb14ad8`): `history`
+  events may carry message batches (chunks of 100 accepted in one transaction
+  with dedupe, one `chat.updated` + `sync(reason:history)` per chat); WhatsApp
+  credentials cap is 16 MiB with compaction on save
+  (`processedHistoryMessages=200`, message-secret=1000, retry backoff 1→60 s);
+  bridge event queue cap 5000 with critical protection/low-priority eviction
+  (live failed-media stays critical); history media pauses after 25 failures.
+  WhatsApp view-once video/unavailable media emits neutral stub
+  `{kind:"system", view_once:true, text:"View-once media",
+  raw_metadata:{view_once_unavailable:true|media_unavailable:true}}`, quotes
+  for live/stub view-once use `{conversation:"View-once media"}` with no inner
+  media/caption, `video/3gpp`/`video/3g2` are accepted as video, and group
+  history authors may arrive in the top-level `message.participant` field.
 - `POST /accounts/:accountId/login/start` and
   `POST /accounts/:accountId/login/verify` (interactive login; Snapchat
   browser/cookie handshake, see below)
