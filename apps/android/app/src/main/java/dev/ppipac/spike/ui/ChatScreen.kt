@@ -173,6 +173,11 @@ import dev.ppipac.spike.data.pollVoteAffordance
 import dev.ppipac.spike.data.pollVoteFailure
 import dev.ppipac.spike.data.pollVoterGroups
 import dev.ppipac.spike.data.readerLabel
+import dev.ppipac.spike.data.ReaderLookup
+import dev.ppipac.spike.data.SeenByOptions
+import dev.ppipac.spike.data.groupSelfIds
+import dev.ppipac.spike.data.normalizeReaders
+import dev.ppipac.spike.data.readerLookup
 import dev.ppipac.spike.data.sameBallot
 import dev.ppipac.spike.data.sameConversationGroup
 import dev.ppipac.spike.data.latestSeenByMessageId
@@ -243,6 +248,10 @@ fun ChatScreen(
     var seenByMessage by remember { mutableStateOf<Message?>(null) }
     /** The poll composer sheet; its field state lives inside the sheet. */
     var pollOpen by remember { mutableStateOf(false) }
+    val selfIds = remember(state.whatsappPhone) { groupSelfIds(state.whatsappPhone) }
+    val lookup = remember(state.participants, state.contacts) {
+        readerLookup(state.participants, state.contacts)
+    }
 
     /*
      * Return to the foreground: refresh the newest page and the read receipt,
@@ -529,6 +538,8 @@ fun ChatScreen(
                             chatTitle = route.title,
                             direct = route.kind == "direct",
                             userId = state.userId,
+                            selfIds = selfIds,
+                            lookup = lookup,
                             pollBusyId = state.pollBusyId,
                             downloadingMedia = state.downloadingMedia,
                             downloadProgress = state.downloadProgress,
@@ -613,7 +624,12 @@ fun ChatScreen(
 
     val openSeenBy = seenByMessage
     if (openSeenBy != null) {
-        SeenBySheet(message = openSeenBy, onClose = { seenByMessage = null })
+        SeenBySheet(
+            message = openSeenBy,
+            selfIds = selfIds,
+            lookup = lookup,
+            onClose = { seenByMessage = null },
+        )
     }
     if (pollOpen) {
         PollComposerSheet(
@@ -832,6 +848,8 @@ private fun MessageList(
     chatTitle: String,
     direct: Boolean,
     userId: String?,
+    selfIds: List<String>,
+    lookup: ReaderLookup,
     pollBusyId: String?,
     downloadingMedia: String?,
     downloadProgress: Float,
@@ -849,8 +867,8 @@ private fun MessageList(
     }
     // Beeper semantics: computed once per thread from the full loaded log, not
     // from the rendered window, so the line never jumps while scrolling.
-    val latestSeenBy = remember(messages, direct) {
-        latestSeenByMessageId(messages, direct = direct)
+    val latestSeenBy = remember(messages, direct, selfIds) {
+        latestSeenByMessageId(messages, direct = direct, selfIds = selfIds)
     }
 
     LazyColumn(
@@ -886,6 +904,8 @@ private fun MessageList(
                         lastOfGroup = row.lastOfGroup,
                         sender = row.sender,
                         userId = userId,
+                        selfIds = selfIds,
+                        lookup = lookup,
                         pollBusyId = pollBusyId,
                         downloadingMedia = downloadingMedia,
                         downloadProgress = downloadProgress,
@@ -1194,6 +1214,8 @@ private fun Bubble(
     lastOfGroup: Boolean,
     sender: String?,
     userId: String?,
+    selfIds: List<String>,
+    lookup: ReaderLookup,
     pollBusyId: String?,
     downloadingMedia: String?,
     downloadProgress: Float,
@@ -1209,14 +1231,18 @@ private fun Bubble(
     val tokens = PPIPAC_BUBBLE_TOKENS
     val variant = PPIPAC_VARIANT
     val frame = bubbleFrame(tokens, variant)
-    // `seenBy` in message-row.tsx: only our own group bubbles that were
-    // actually read get a reader line. A 1:1 keeps the plain ticks, an incoming
-    // bubble has nobody we could list, and a delivered-only bubble must never
-    // turn a delivery ack into "Seen by". With no readers the line disappears
-    // rather than claiming "Seen by 0". The line itself belongs only to the
-    // latest own message with receipts; every bubble keeps its ticks, and the
-    // ticks still open the reader list.
-    val seenBy = seenByForMessage(message, direct)
+    // `seenBy` in message-row.tsx: our own group bubbles show a reader line
+    // whenever the readers are real: a full read or a partial delivered/sent
+    // group read. A 1:1 keeps the plain ticks, an incoming bubble has nobody
+    // we could list, and failed/pending sends never claim readers. With no
+    // visible readers the line disappears rather than claiming "Seen by 0".
+    // The line itself belongs only to the latest own message with receipts;
+    // every bubble keeps its ticks, and the ticks still open the reader list.
+    val seenBy = seenByForMessage(
+        message,
+        direct,
+        SeenByOptions(names = lookup.names, phones = lookup.phones, selfIds = selfIds),
+    )
     val seenByLine = if (showSeenBy) seenBy else null
     val openSeenBy: (() -> Unit)? = if (seenBy != null) {
         ({ onOpenSeenBy(message) })
@@ -2391,8 +2417,14 @@ private fun RowTokens(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SeenBySheet(message: Message, onClose: () -> Unit) {
-    val readers = message.reads
+private fun SeenBySheet(
+    message: Message,
+    selfIds: List<String>,
+    lookup: ReaderLookup,
+    onClose: () -> Unit,
+) {
+    val ownIds = if (message.senderId.isNotEmpty()) selfIds + message.senderId else selfIds
+    val readers = normalizeReaders(message.reads, ownIds)
     val sheetState = rememberModalBottomSheetState()
     ModalBottomSheet(
         onDismissRequest = onClose,
@@ -2446,7 +2478,7 @@ private fun SeenBySheet(message: Message, onClose: () -> Unit) {
                             ),
                     ) {
                         Text(
-                            text = initials(readerLabel(reader)),
+                            text = initials(readerLabel(reader, lookup)),
                             style = MaterialTheme.typography.labelLarge,
                             color = Ppipac.ground,
                             fontWeight = FontWeight.SemiBold,
@@ -2454,7 +2486,7 @@ private fun SeenBySheet(message: Message, onClose: () -> Unit) {
                     }
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = readerLabel(reader),
+                            text = readerLabel(reader, lookup),
                             style = MaterialTheme.typography.bodyLarge,
                             color = Ppipac.text,
                             maxLines = 1,

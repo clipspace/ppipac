@@ -140,31 +140,37 @@ class Api {
         dek.fill(0)
     }
 
-    suspend fun inbox(): List<Pair<Chat, Message?>> {
+    suspend fun inbox(): Bootstrap {
         val json = JSONObject(request("GET", "/bootstrap"))
-        val chats = json.optJSONArray("chats") ?: return emptyList()
-        val rows = ArrayList<Pair<Chat, Message?>>(chats.length())
-        for (index in 0 until chats.length()) {
-            val row = chats.optJSONObject(index) ?: continue
-            val chatJson = row.optJSONObject("chat") ?: continue
-            val chat = chatJson.toChat()
-            val last = row.optJSONObject("last_message")?.toMessage()
-            rows.add(
-                chat.copy(
-                    preview = chatPreview(chat.preview, last),
-                    lastMessageId = last?.id,
-                    lastDirection = last?.direction,
-                    lastKind = last?.kind,
-                    lastMediaKind = last?.media?.kind,
-                    lastHasPoll = last?.poll != null,
-                    lastStatus = last?.status,
-                    lastMessageText = last?.text,
-                    lastMessageTimestamp = last?.timestamp,
-                    lastMessageClientId = last?.clientId,
-                ) to last,
-            )
+        val chats = json.optJSONArray("chats")
+        val rows = ArrayList<Pair<Chat, Message?>>(chats?.length() ?: 0)
+        if (chats != null) {
+            for (index in 0 until chats.length()) {
+                val row = chats.optJSONObject(index) ?: continue
+                val chatJson = row.optJSONObject("chat") ?: continue
+                val chat = chatJson.toChat()
+                val last = row.optJSONObject("last_message")?.toMessage()
+                rows.add(
+                    chat.copy(
+                        preview = chatPreview(chat.preview, last),
+                        lastMessageId = last?.id,
+                        lastDirection = last?.direction,
+                        lastKind = last?.kind,
+                        lastMediaKind = last?.media?.kind,
+                        lastHasPoll = last?.poll != null,
+                        lastStatus = last?.status,
+                        lastMessageText = last?.text,
+                        lastMessageTimestamp = last?.timestamp,
+                        lastMessageClientId = last?.clientId,
+                    ) to last,
+                )
+            }
         }
-        return rows.sortedByDescending { parseInstant(it.first.lastMessageAt)?.toEpochMilli() ?: 0L }
+        return Bootstrap(
+            chats = rows.sortedByDescending { parseInstant(it.first.lastMessageAt)?.toEpochMilli() ?: 0L },
+            contacts = json.optJSONArray("contacts")?.toContacts() ?: emptyList(),
+            whatsappPhone = json.optJSONObject("whatsapp")?.optStringOrNull("phone_number"),
+        )
     }
 
     suspend fun messages(chatId: String, before: String? = null, limit: Int = 50): MessagePage {

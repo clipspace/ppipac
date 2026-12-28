@@ -75,6 +75,26 @@ data class ChatParticipant(
     val admin: String? = null,
 )
 
+/**
+ * One row of the server's contact book (`Contact` in `packages/contracts`),
+ * read from `/bootstrap` for reader-label fallbacks. The full contact sync
+ * (nickname editing, avatars) is still unported.
+ */
+data class Contact(
+    val id: String,
+    val name: String? = null,
+    val nickname: String? = null,
+    val phoneNumber: String? = null,
+    val avatarUrl: String? = null,
+)
+
+/** What `/bootstrap` returns that the inbox screen reads. */
+data class Bootstrap(
+    val chats: List<Pair<Chat, Message?>>,
+    val contacts: List<Contact> = emptyList(),
+    val whatsappPhone: String? = null,
+)
+
 data class PollOption(val id: String, val text: String)
 
 data class PollVote(
@@ -336,6 +356,23 @@ internal fun JSONObject.toChatParticipant(): ChatParticipant? {
 internal fun JSONArray.toChatParticipants(): List<ChatParticipant> = buildList {
     for (index in 0 until length()) {
         add(optJSONObject(index)?.toChatParticipant() ?: continue)
+    }
+}
+
+internal fun JSONObject.toContact(): Contact? {
+    val id = optStringOrNull("id") ?: return null
+    return Contact(
+        id = id,
+        name = optStringOrNull("name"),
+        nickname = optStringOrNull("nickname"),
+        phoneNumber = optStringOrNull("phone_number"),
+        avatarUrl = optStringOrNull("avatar_url"),
+    )
+}
+
+internal fun JSONArray.toContacts(): List<Contact> = buildList {
+    for (index in 0 until length()) {
+        add(optJSONObject(index)?.toContact() ?: continue)
     }
 }
 

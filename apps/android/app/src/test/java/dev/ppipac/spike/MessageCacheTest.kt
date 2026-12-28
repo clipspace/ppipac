@@ -220,16 +220,88 @@ class MessageCacheTest {
     }
 
     @Test
-    fun readerNoticesMergeOnlyOnAReadReceipt() {
+    fun readerNoticesMergeOnAnyNonEmptyReceipt() {
         val notices = listOf(
             MessageReadNotice("m-1", MessageRead("a@s.whatsapp.net", "Ada", "2026-12-14T09:05:00Z")),
         )
         val messages = listOf(message())
-        assertSame(messages, MessageCache.applyReceiptEventReaders(messages, "delivered", notices))
-        assertSame(messages, MessageCache.applyReceiptEventReaders(messages, "sent", notices))
-        assertSame(messages, MessageCache.applyReceiptEventReaders(messages, "failed", notices))
-        val read = MessageCache.applyReceiptEventReaders(messages, "read", notices).single()
-        assertEquals(listOf("a@s.whatsapp.net"), read.reads.map { it.remoteId })
+        assertSame(messages, MessageCache.applyReceiptEventReaders(messages, emptyList()))
+        for (status in listOf("read", "delivered", "sent", "failed")) {
+            val merged = MessageCache.applyReceiptEventReaders(messages, notices).single()
+            assertEquals(listOf("a@s.whatsapp.net"), merged.reads.map { it.remoteId })
+        }
+        // A receipt event no longer takes a status: promotion stays in applyReceipt.
+        assertEquals("delivered", MessageCache.applyReceipt("sent", "delivered"))
+    }
+
+    @Test
+    fun partialDeliveredReadersKeepNamesAndSortOldestFirst() {
+        val messages = listOf(message(status = "delivered"))
+        val notices = listOf(
+            MessageReadNotice("m-1", MessageRead("222@lid", "Adam", "2026-12-11T16:36:00.000Z")),
+            MessageReadNotice("m-1", MessageRead("111@s.whatsapp.net", "Ina", "2026-12-11T16:35:30.000Z")),
+            MessageReadNotice("m-1", MessageRead("222@lid", null, "2026-12-11T16:37:00.000Z")),
+        )
+        val merged = MessageCache.applyReceiptReaders(messages, notices).single()
+        assertEquals("delivered", merged.status)
+        assertEquals(listOf("111@s.whatsapp.net", "222@lid"), merged.reads.map { it.remoteId })
+        assertEquals("Adam", merged.reads[1].name)
+        assertEquals("2026-12-11T16:37:00.000Z", merged.reads[1].readAt)
+    }
+
+    @Test
+    fun receiptReadersSkipBlankIdsAndFillMissingNames() {
+        val existing = listOf(
+            message(reads = listOf(MessageRead("a@s.whatsapp.net", null, "2026-12-14T09:06:00Z"))),
+        )
+        val merged = MessageCache.applyReceiptReaders(
+            existing,
+            listOf(
+                MessageReadNotice("m-1", MessageRead("  ", "Blank", "2026-12-14T09:07:00Z")),
+                MessageReadNotice("m-1", MessageRead(" a@s.whatsapp.net ", "Ada", "2026-12-14T09:05:00Z")),
+            ),
+        ).single()
+        assertEquals(1, merged.reads.size)
+        assertEquals("a@s.whatsapp.net", merged.reads.single().remoteId)
+        assertEquals("Ada", merged.reads.single().name)
+        assertEquals("2026-12-14T09:06:00Z", merged.reads.single().readAt)
+    }
+
+    @Test
+    fun savedSnapshotUnionsReadersInsteadOfDroppingThem() {
+        val live = message(
+            id = "m-1",
+            status = "delivered",
+            reads = listOf(
+                MessageRead("b@s.whatsapp.net", "B", "2026-12-14T09:06:00Z"),
+                MessageRead("a@s.whatsapp.net", "Ada", "2026-12-14T09:05:00Z"),
+            ),
+        )
+        val stale = message(id = "m-1", status = "sent", reads = emptyList())
+        val merged = MessageCache.insertMessage(listOf(live), stale).single()
+        assertEquals("delivered", merged.status)
+        assertEquals(listOf("a@s.whatsapp.net", "b@s.whatsapp.net"), merged.reads.map { it.remoteId })
+        assertEquals("Ada", merged.reads.first().name)
+    }
+
+    @Test
+    fun savedSnapshotMergesNewestReaderAndPreservesName() {
+        val live = message(
+            id = "m-1",
+            reads = listOf(MessageRead("a@s.whatsapp.net", "Ada", "2026-12-14T09:05:00Z")),
+        )
+        val incoming = message(
+            id = "m-1",
+            reads = listOf(
+                MessageRead("a@s.whatsapp.net", null, "2026-12-14T09:07:00Z"),
+                MessageRead("c@s.whatsapp.net", "C", "2026-12-14T09:06:00Z"),
+            ),
+        )
+        val merged = MessageCache.insertMessage(listOf(live), incoming).single()
+        assertEquals(listOf("c@s.whatsapp.net", "a@s.whatsapp.net"), merged.reads.map { it.remoteId })
+        val a = merged.reads.first { it.remoteId == "a@s.whatsapp.net" }
+        assertEquals("Ada", a.name)
+        assertEquals("2026-12-14T09:07:00Z", a.readAt)
     }
 
     @Test

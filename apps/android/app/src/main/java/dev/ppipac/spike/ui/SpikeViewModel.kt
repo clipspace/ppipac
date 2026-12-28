@@ -21,6 +21,7 @@ import dev.ppipac.spike.data.ChatParticipant
 import dev.ppipac.spike.data.ConnectivityChange
 import dev.ppipac.spike.data.ConnectivitySnapshot
 import dev.ppipac.spike.data.ConnectivityState
+import dev.ppipac.spike.data.Contact
 import dev.ppipac.spike.data.DemoData
 import dev.ppipac.spike.data.KEEP_VIEW_ONCE_DEFAULT
 import dev.ppipac.spike.data.MediaRef
@@ -146,6 +147,10 @@ data class UiState(
      * never "the group is empty".
      */
     val participants: List<ChatParticipant> = emptyList(),
+    /** Contact-book rows from `/bootstrap`, used for reader-label fallbacks. */
+    val contacts: List<Contact> = emptyList(),
+    /** WhatsApp account phone from `/bootstrap`; own reader ids derive from it. */
+    val whatsappPhone: String? = null,
     /**
      * The last `presence` frame per chat id, as `realtime.presence` in
      * `lib/realtime.tsx`. A chat with no frame reads as offline.
@@ -311,8 +316,8 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                val chats = try {
-                    api.inbox().map { it.first }
+                val bootstrap = try {
+                    api.inbox()
                 } catch (error: ApiException) {
                     if (cached == null) throw error
                     // Cached rows stay on screen; the banner says why they are stale.
@@ -325,11 +330,14 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     realtime.start(viewModelScope)
                     return@launch
                 }
+                val chats = bootstrap.chats.map { it.first }
 
                 state = state.copy(
                     busy = false,
                     signInStep = null,
                     chats = chats,
+                    contacts = bootstrap.contacts,
+                    whatsappPhone = bootstrap.whatsappPhone,
                     loadingChats = false,
                     route = Route.Inbox,
                     notice = null,
@@ -447,8 +455,14 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         state = state.copy(loadingChats = true)
         viewModelScope.launch {
             try {
-                val chats = api.inbox().map { it.first }
-                state = state.copy(chats = chats, loadingChats = false, failure = null)
+                val bootstrap = api.inbox()
+                state = state.copy(
+                    chats = bootstrap.chats.map { it.first },
+                    contacts = bootstrap.contacts,
+                    whatsappPhone = bootstrap.whatsappPhone,
+                    loadingChats = false,
+                    failure = null,
+                )
                 rememberWorkspace()
             } catch (error: Exception) {
                 /*
@@ -1542,7 +1556,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 // real read: a delivered/played ack never becomes "Seen by".
                 val reads = event.optJSONArray("reads")?.toMessageReadNotices() ?: emptyList()
                 state = state.copy(
-                    messages = MessageCache.applyReceiptEventReaders(withStatus, status, reads),
+                    messages = MessageCache.applyReceiptEventReaders(withStatus, reads),
                     // The inbox row draws its own tick, so patch the preview
                     // too (applyReceiptToChats) or it stays stale until a
                     // refetch.
@@ -1747,8 +1761,12 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun catchUp() {
         try {
-            val rows = api.inbox().map { it.first }
-            state = state.copy(chats = rows)
+            val bootstrap = api.inbox()
+            state = state.copy(
+                chats = bootstrap.chats.map { it.first },
+                contacts = bootstrap.contacts,
+                whatsappPhone = bootstrap.whatsappPhone,
+            )
             rememberWorkspace()
         } catch (_: Exception) {
             // The hint is best effort; REST stays the fallback.

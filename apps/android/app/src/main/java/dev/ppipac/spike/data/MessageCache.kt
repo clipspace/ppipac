@@ -283,7 +283,44 @@ object MessageCache {
             status = promoted,
             pending = existing.pending,
             failed = existing.failed && promoted == "failed",
+            reads = mergeSavedReads(existing.reads, incoming.reads),
         )
+    }
+
+    /**
+     * `mergeSavedReads()` in `apps/mobile/lib/message-cache.ts`: a stale saved
+     * snapshot must not drop readers a live receipt already merged. Readers
+     * are unioned by `remote_id`, the newer `read_at` wins while a missing
+     * name survives, sorted oldest-first then by id, and capped at
+     * [MAX_READERS].
+     */
+    internal fun mergeSavedReads(
+        existing: List<MessageRead>,
+        incoming: List<MessageRead>,
+    ): List<MessageRead> {
+        val byReader = LinkedHashMap<String, MessageRead>()
+        fun consider(row: MessageRead) {
+            val current = byReader[row.remoteId]
+            if (current == null) {
+                byReader[row.remoteId] = row
+                return
+            }
+            val currentAt = timeValue(current.readAt)
+            val rowAt = timeValue(row.readAt)
+            if (rowAt > currentAt) {
+                byReader[row.remoteId] = row.copy(name = row.name ?: current.name)
+            } else if (current.name.isNullOrEmpty() && !row.name.isNullOrEmpty()) {
+                byReader[row.remoteId] = current.copy(name = row.name)
+            }
+        }
+        for (row in existing) consider(row)
+        for (row in incoming) consider(row)
+        return byReader.values
+            .sortedWith { left, right ->
+                val byTime = timeValue(left.readAt).compareTo(timeValue(right.readAt))
+                if (byTime != 0) byTime else left.remoteId.compareTo(right.remoteId)
+            }
+            .take(MAX_READERS)
     }
 
     /**
@@ -665,10 +702,11 @@ object MessageCache {
      * `applyReceiptReaders()` in `apps/mobile/lib/message-cache.ts`.
      *
      * A group receipt arrives once per participant and a reconnect can replay
-     * one. Readers are keyed by `remote_id` per message: a replay with an older
-     * timestamp is ignored, a newer one replaces the row, and the list stays
-     * sorted oldest-first like the server's DTO. The merged list is capped at
-     * [MAX_READERS], as the server caps a message.
+     * one. Readers are keyed by `remote_id` per message: a row without an id
+     * is skipped, a replay with an older timestamp is ignored, a newer one
+     * replaces the row (keeping the old name when the newer row has none), and
+     * an older row can fill a missing name. The list stays sorted oldest-first
+     * like the server's DTO, capped at [MAX_READERS].
      *
      * Returns the same list when nothing changed, like RN's identity check.
      */
@@ -683,12 +721,28 @@ object MessageCache {
             if (incoming.isEmpty()) return@map message
             var rows = message.reads
             for (notice in incoming) {
-                val row = notice.read
+                val incomingRow = notice.read
+                val remoteId = incomingRow.remoteId.trim()
+                if (remoteId.isEmpty()) continue
+                val row = incomingRow.copy(remoteId = remoteId)
                 val index = rows.indexOfFirst { it.remoteId == row.remoteId }
                 if (index < 0) {
                     rows = rows + row
-                } else if (timeValue(row.readAt) > timeValue(rows[index].readAt)) {
-                    rows = rows.mapIndexed { i, existing -> if (i == index) row else existing }
+                    continue
+                }
+                val existing = rows[index]
+                if (timeValue(row.readAt) > timeValue(existing.readAt)) {
+                    rows = rows.mapIndexed { i, current ->
+                        if (i == index) {
+                            row.copy(name = row.name ?: current.name)
+                        } else {
+                            current
+                        }
+                    }
+                } else if (existing.name.isNullOrEmpty() && !row.name.isNullOrEmpty()) {
+                    rows = rows.mapIndexed { i, current ->
+                        if (i == index) current.copy(name = row.name) else current
+                    }
                 }
             }
             val sorted = rows.sortedBy { timeValue(it.readAt) }.take(MAX_READERS)
@@ -704,15 +758,16 @@ object MessageCache {
 
     /**
      * The receipt handler's reader rule in `apps/mobile/lib/realtime.tsx`:
-     * only a real `read` receipt merges its `reads` into the loaded log; a
-     * `sent`, `delivered` or `failed` ack never turns into a `Seen by` row.
+     * every non-empty `reads` array merges into the loaded log, whatever the
+     * receipt's status — partial group reads arrive with `delivered`/`sent`
+     * while only a complete read promotes the tick. Status promotion stays in
+     * [applyReceipt].
      */
     fun applyReceiptEventReaders(
         messages: List<Message>,
-        status: String,
         readers: List<MessageReadNotice>,
     ): List<Message> =
-        if (status == "read") applyReceiptReaders(messages, readers) else messages
+        if (readers.isNotEmpty()) applyReceiptReaders(messages, readers) else messages
 
     /** `null` for a missing, too old, wrong-version or corrupt cache. */
     fun decode(raw: String?, now: Long): CachedWorkspace? {

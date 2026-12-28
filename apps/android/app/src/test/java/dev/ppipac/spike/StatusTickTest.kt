@@ -3,6 +3,7 @@ package dev.ppipac.spike
 import dev.ppipac.spike.ui.TICK_START_OPACITY
 import dev.ppipac.spike.ui.TICK_START_SCALE
 import dev.ppipac.spike.ui.TICK_TRANSITION_MS
+import dev.ppipac.spike.ui.shouldPulseStatusChange
 import dev.ppipac.spike.ui.tickOpacity
 import dev.ppipac.spike.ui.tickScale
 import dev.ppipac.spike.ui.tickTransitionAnimates
@@ -15,10 +16,28 @@ import org.junit.Test
 class StatusTickTest {
 
     @Test
-    fun `a status change on the same message animates`() {
-        assertTrue(tickTransitionAnimates("m1", "sent", "m1", "delivered"))
-        assertTrue(tickTransitionAnimates("m1", "delivered", "m1", "read"))
-        assertTrue(tickTransitionAnimates("m1", "pending", "m1", "failed"))
+    fun `a non-routine status change on the same message animates`() {
+        assertTrue(tickTransitionAnimates("m1", "read", "m1", "sent"))
+        assertTrue(tickTransitionAnimates("m1", "delivered", "m1", "sent"))
+    }
+
+    @Test
+    fun `routine delivery upgrades stay still`() {
+        assertFalse(shouldPulseStatusChange("pending", "sent"))
+        assertFalse(shouldPulseStatusChange("sent", "delivered"))
+        assertFalse(shouldPulseStatusChange("delivered", "read"))
+        assertFalse(shouldPulseStatusChange("pending", "read"))
+        assertFalse(tickTransitionAnimates("m1", "sent", "m1", "delivered"))
+        assertFalse(tickTransitionAnimates("m1", "delivered", "m1", "read"))
+    }
+
+    @Test
+    fun `failed states stay still both entering and leaving`() {
+        assertFalse(shouldPulseStatusChange("pending", "failed"))
+        assertFalse(shouldPulseStatusChange("sent", "failed"))
+        assertFalse(shouldPulseStatusChange("failed", "pending"))
+        assertFalse(shouldPulseStatusChange("failed", "sent"))
+        assertFalse(tickTransitionAnimates("m1", "pending", "m1", "failed"))
     }
 
     @Test
@@ -28,12 +47,12 @@ class StatusTickTest {
 
     @Test
     fun `a recycled cell handed another message does not pulse`() {
-        assertFalse(tickTransitionAnimates("m1", "sent", "m2", "read"))
+        assertFalse(tickTransitionAnimates("m1", "read", "m2", "sent"))
     }
 
     @Test
     fun `reduced motion skips the pulse`() {
-        assertFalse(tickTransitionAnimates("m1", "sent", "m1", "read", reducedMotion = true))
+        assertFalse(tickTransitionAnimates("m1", "read", "m1", "sent", reducedMotion = true))
     }
 
     @Test
