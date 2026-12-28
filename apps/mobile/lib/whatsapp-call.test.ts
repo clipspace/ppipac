@@ -86,10 +86,14 @@ describe("dialablePhone", () => {
     expect(dialablePhone("0123456")).toBe("0123456");
   });
 
-  it("rejects strings with fewer than six digits", () => {
+  it("rejects strings with fewer than six digits or bare LIDs", () => {
     expect(dialablePhone("12345")).toBeNull();
     expect(dialablePhone("12-345")).toBeNull();
     expect(dialablePhone("123456")).toBe("123456");
+    expect(dialablePhone("420602051566")).toBe("420602051566");
+    expect(dialablePhone("125413296730353")).toBeNull();
+    expect(dialablePhone("28183659290703")).toBeNull();
+    expect(dialablePhone("+420∙∙∙∙∙∙∙66")).toBeNull();
   });
 
   it("rejects empty and non-string input", () => {
@@ -342,6 +346,42 @@ describe("whatsappCallPhone", () => {
         contacts: [contact({ id: "247570538430587@lid", name: "Anna" })],
       }),
     ).toBeNull();
+  });
+
+  it("never offers a call for a raw LID title or LID-only pseudo-phone", () => {
+    const lid = "125413296730353";
+    expect(
+      whatsappCallPhone({
+        chat: chat({ title: lid }),
+        contacts: [
+          contact({
+            id: `${lid}@lid`,
+            name: "Jana Maršálová",
+            phone_number: lid,
+          }),
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      whatsappCallPhone({
+        chat: chat({ title: lid }),
+        participants: [
+          participant({ id: `${lid}@lid`, phone_number: lid }),
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      whatsappCallPhone({
+        chat: chat({ title: lid }),
+        contacts: [
+          contact({
+            id: `${lid}@lid`,
+            name: "Jana Maršálová",
+            phone_number: "+420 602 051 566",
+          }),
+        ],
+      }),
+    ).toBe("+420 602 051 566");
   });
 
   it("matches a masked-title chat through remote_id/alias contact and rejects masked phone values", () => {

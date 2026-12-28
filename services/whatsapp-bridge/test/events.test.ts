@@ -293,6 +293,108 @@ describe("event queue pressure", () => {
     expect(isCriticalEvent(history)).toBe(false);
     expect(isCriticalEvent(connection)).toBe(true);
     expect(isCriticalEvent(receipt)).toBe(true);
+
+    const messagePayload = (
+      historical: boolean,
+      mediaUnavailable: boolean,
+    ) => ({
+      chat: {
+        remote_id: "15550002222@s.whatsapp.net",
+        title: "Ada",
+        kind: "direct" as const,
+      },
+      message: {
+        remote_id: "wa-media-1",
+        sender_remote_id: "15550002222@s.whatsapp.net",
+        sender_name: "Ada",
+        timestamp: "2026-12-14T09:35:00.000Z",
+        direction: "incoming" as const,
+        kind: "image" as const,
+        view_once: false,
+        historical,
+      },
+      raw_metadata: {
+        source: "baileys",
+        ...(mediaUnavailable ? { media_unavailable: true } : {}),
+      },
+    });
+    // A live failed-media message is a real user-visible row: keep critical.
+    expect(
+      isCriticalEvent(
+        createEventEnvelope(
+          userId,
+          "message",
+          messagePayload(false, true),
+          "live-media-failure",
+        ),
+      ),
+    ).toBe(true);
+    // Historical media-unavailable replay (flag or history-batch id) is low.
+    expect(
+      isCriticalEvent(
+        createEventEnvelope(
+          userId,
+          "message",
+          messagePayload(true, true),
+          "historical-media-failure",
+        ),
+      ),
+    ).toBe(false);
+    expect(
+      isCriticalEvent(
+        createEventEnvelope(
+          userId,
+          "message",
+          messagePayload(false, true),
+          "hist-abc123",
+        ),
+      ),
+    ).toBe(false);
+  });
+
+  it("counts pending retry timers against the queue limit", async () => {
+    const delivered: string[] = [];
+    const fetchImpl = (async (
+      _url: string | URL | Request,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const body = JSON.parse(String(init?.body)) as EventEnvelope;
+      if (body.event_id === "history-1" || body.event_id === "history-2") {
+        return new Response("down", { status: 503 });
+      }
+      delivered.push(body.event_id);
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    const dispatcher = new EventDispatcher({
+      token: "test-token",
+      retryAttempts: 1,
+      concurrency: 1,
+      queueLimit: 1,
+      retryBaseDelayMs: 200,
+      maxRetryDelayMs: 200,
+      fetchImpl,
+      logger,
+    });
+    const url = "http://127.0.0.1:1/events";
+    const userId = "2f1c0000-0000-4000-8000-000000000001";
+    const history = (id: string) =>
+      createEventEnvelope(
+        userId,
+        "history",
+        { chats: [], contacts: [], messages: [] },
+        id,
+      );
+
+    expect(dispatcher.enqueue(url, history("history-1"))).toBe(true);
+    await waitFor(() => dispatcher.size === 1);
+    // Give the failed delivery a tick to schedule its retry timer.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(dispatcher.size).toBe(1);
+    // The waiting retry occupies the single queue slot: another low-priority
+    // event must be dropped instead of stacking a second retry timer.
+    expect(dispatcher.enqueue(url, history("history-2"))).toBe(false);
+    expect(dispatcher.size).toBe(1);
+    dispatcher.close();
   });
 
   it("never drops critical events under pressure and evicts low-priority history", async () => {

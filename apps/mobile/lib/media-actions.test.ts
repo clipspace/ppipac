@@ -5,6 +5,7 @@ import {
   canShare,
   exportReveal,
   mediaExportable,
+  showsKeptViewOnceCopy,
   type MediaExportInput,
 } from "./media-actions";
 
@@ -137,5 +138,67 @@ describe("exportReveal", () => {
       true,
     );
     expect(exportReveal({ ...video, keepViewOnce: true })).toBe(false);
+  });
+});
+
+describe("showsKeptViewOnceCopy", () => {
+  it("only labels a spent view-once item when the account keeps archived copies", () => {
+    expect(
+      showsKeptViewOnceCopy({
+        viewOnce: true,
+        viewed: true,
+        opened: true,
+        revealed: false,
+        keepViewOnce: false,
+      }),
+    ).toBe(false);
+    expect(
+      showsKeptViewOnceCopy({
+        viewOnce: true,
+        viewed: false,
+        opened: true,
+        revealed: false,
+        keepViewOnce: false,
+      }),
+    ).toBe(false);
+    expect(
+      showsKeptViewOnceCopy({
+        viewOnce: true,
+        viewed: true,
+        opened: true,
+        revealed: false,
+        keepViewOnce: true,
+      }),
+    ).toBe(true);
+    expect(
+      showsKeptViewOnceCopy({
+        viewOnce: true,
+        viewed: false,
+        opened: false,
+        revealed: true,
+        keepViewOnce: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("never labels unopened view-once or ordinary media", () => {
+    expect(
+      showsKeptViewOnceCopy({
+        viewOnce: true,
+        viewed: false,
+        opened: false,
+        revealed: false,
+        keepViewOnce: true,
+      }),
+    ).toBe(false);
+    expect(
+      showsKeptViewOnceCopy({
+        viewOnce: false,
+        viewed: true,
+        opened: true,
+        revealed: true,
+        keepViewOnce: true,
+      }),
+    ).toBe(false);
   });
 });

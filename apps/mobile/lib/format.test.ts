@@ -113,6 +113,7 @@ describe("linkify", () => {
     for (const text of [
       "mail jakub@example.com",
       "foo.bar@example.com",
+      "foo@gmail.com",
       "localhost:3000",
       "127.0.0.1",
       "report.pdf",
@@ -122,6 +123,29 @@ describe("linkify", () => {
         true,
       );
     }
+  });
+
+  it("links full Unicode domains without partial suffixes", () => {
+    for (const domain of ["münich.com", "české.cz", "žluťoučký.cz"]) {
+      const links = linkify(`mrkni ${domain} dík`).filter(
+        (part) => part.type === "link",
+      );
+      expect(links, domain).toHaveLength(1);
+      expect(links[0]?.value, domain).toBe(domain);
+      expect(links[0]?.href, domain).toMatch(/^https:\/\//);
+      expect(
+        linkify(`mrkni ${domain} dík`).some(
+          (part) =>
+            part.type === "link" &&
+            (part.value.endsWith(".com") || part.value.endsWith(".cz")) &&
+            part.value !== domain,
+        ),
+        domain,
+      ).toBe(false);
+    }
+    expect(linkify("foo@gmail.com").every((part) => part.type === "text")).toBe(
+      true,
+    );
   });
 
   it("keeps every word of a plain Czech sentence in one text run", () => {

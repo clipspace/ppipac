@@ -2176,6 +2176,45 @@ const MEDIA_BEARING_KINDS: ReadonlySet<string> = new Set([
  * names a media kind (or is view-once) but has no attachment, and is not a
  * deleted tombstone or an in-flight optimistic send.
  */
+/**
+ * True when a view-once row is really an unavailable stub that must render the
+ * neutral "View-once media" card instead of a generic system notice.
+ *
+ * The bridge stores a withheld view-once item as `kind: "system"` with
+ * `view_once: true`, neutral text, and `raw_metadata.content_type:
+ * "view_once_unavailable"` / `media_unavailable: true`. Real system notices
+ * never carry those markers, so they stay `SystemNotice` rows.
+ */
+export function isUnavailableViewOnceStub(
+  message: Pick<
+    BetaMessage,
+    "media" | "deleted" | "status" | "kind" | "view_once" | "raw_metadata"
+  >,
+): boolean {
+  if (message.deleted || message.status === "pending" || message.media) {
+    return false;
+  }
+  if (!message.view_once) return false;
+  const raw = message.raw_metadata ?? {};
+  const contentType =
+    typeof raw.content_type === "string"
+      ? raw.content_type.trim().toLowerCase()
+      : "";
+  const rawReason =
+    typeof raw.media_unavailable_reason === "string"
+      ? raw.media_unavailable_reason
+      : null;
+  const reason = rawReason === null ? null : parseMediaReason(rawReason).reason;
+  const marked =
+    raw.media_unavailable === true ||
+    contentType === "view_once_unavailable" ||
+    reason === "view_once_unavailable";
+  if (marked) return true;
+  // A non-system view-once row with no attachment is the legacy stub shape;
+  // system rows only qualify when explicitly marked above.
+  return message.kind !== "system";
+}
+
 export function messageMissingMedia(
   message: Pick<
     BetaMessage,
@@ -2216,10 +2255,15 @@ export function mediaUnavailableText(
       ? raw.media_unavailable_reason
       : null;
   const parsed = rawReason === null ? null : parseMediaReason(rawReason);
+  const contentType =
+    typeof raw.content_type === "string"
+      ? raw.content_type.trim().toLowerCase()
+      : "";
   const kindLabelKey = MEDIA_KIND_LABELS[kind];
   const viewOnceMessage = options?.viewOnce === true;
   const viewOnceUnavailable =
     parsed?.reason === "view_once_unavailable" ||
+    contentType === "view_once_unavailable" ||
     (viewOnceMessage && (parsed === null || kindLabelKey === undefined));
   if (kindLabelKey === undefined && !viewOnceUnavailable) return null;
   if (viewOnceUnavailable) {

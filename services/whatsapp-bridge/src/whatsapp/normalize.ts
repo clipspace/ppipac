@@ -1056,6 +1056,70 @@ export function canonicalUserId(jid: string): string {
   return normalizeUserJid(jid);
 }
 
+/**
+ * Shared contact/display-name validation (mirrors the server rule): reject
+ * masked phone placeholders (`+420∙∙∙∙∙∙∙66`), phone-only values, raw JIDs,
+ * group/broadcast/newsletter ids and generic placeholders.
+ */
+const CONTACT_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set([
+  "unknown",
+  "unknown contact",
+  "contact",
+  "contact name",
+  "whatsapp",
+  "whatsapp user",
+  "user",
+  "unnamed",
+  "no name",
+  "null",
+  "undefined",
+  "none",
+  "n/a",
+  "na",
+  "pending",
+  "deleted",
+]);
+
+export function isNonPersonContactJid(id: string): boolean {
+  const lower = id.trim().toLowerCase();
+  return (
+    lower.endsWith("@g.us") ||
+    lower.endsWith("@broadcast") ||
+    lower.endsWith("@newsletter") ||
+    lower === "status@broadcast"
+  );
+}
+
+export function validContactName(
+  value: string | null | undefined,
+): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (trimmed === "" || trimmed.length > 200) return undefined;
+  if (/[∙•*●▪…]/u.test(trimmed)) return undefined;
+  const lower = trimmed.toLowerCase();
+  if (
+    isNonPersonContactJid(lower) ||
+    (lower.includes("@") &&
+      (lower.endsWith("@s.whatsapp.net") ||
+        lower.endsWith("@c.us") ||
+        lower.endsWith("@lid") ||
+        lower.endsWith("@hosted") ||
+        lower.endsWith("@hosted.lid")))
+  ) {
+    return undefined;
+  }
+  if (!/\p{L}/u.test(trimmed)) return undefined;
+  if (CONTACT_PLACEHOLDER_NAMES.has(lower)) return undefined;
+  return trimmed;
+}
+
+export function isPlaceholderContactName(
+  value: string | null | undefined,
+): boolean {
+  return validContactName(value) === undefined;
+}
+
 /** First non-empty, trimmed string of a short candidate list. */
 function firstText(
   values: Array<string | null | undefined>,
@@ -1119,10 +1183,10 @@ export function resolveMessageSender(input: MessageSenderInput): MessageSender {
   }
   const id = forms[0] ?? "";
   if (id === "") return { id: "", name: "" };
-  let name = firstText([input.pushName]);
+  let name = validContactName(input.pushName) ?? "";
   if (name === "") {
     for (const form of forms) {
-      name = firstText([input.nameFor?.(form)]);
+      name = validContactName(input.nameFor?.(form)) ?? "";
       if (name !== "") break;
     }
   }

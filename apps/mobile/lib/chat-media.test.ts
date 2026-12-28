@@ -111,6 +111,12 @@ describe("extractChatLinks", () => {
     expect(extractChatLinks("localhost:3000 report.pdf 127.0.0.1")).toEqual([]);
   });
 
+  it("includes full Unicode domains as one https link", () => {
+    expect(extractChatLinks("mrkni české.cz a foo@gmail.com")).toEqual([
+      { url: "https://xn--esk-dma0p.cz/", label: "xn--esk-dma0p.cz" },
+    ]);
+  });
+
   it("reads the host from ports, userinfo and IPv6 URLs", () => {
     expect(linkHost("https://user:pw@www.Example.com:8443/path")).toBe(
       "example.com",

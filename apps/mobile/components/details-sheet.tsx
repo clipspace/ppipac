@@ -24,6 +24,7 @@ import {
   resolveChatTitle,
   validDisplayName,
   validPhoneNumber,
+  validPhoneNumberForIdentity,
 } from "@/lib/contact-names";
 import { cachedDeviceContacts } from "@/lib/device-contacts";
 import { formatFullTimestamp } from "@/lib/format";
@@ -282,7 +283,7 @@ export function DetailsSheet({
       ? contactDirectory.phoneFor(chat.remote_id ?? chat.id)
       : null) ??
     (chat ? contactDirectory.phoneFor(chat.title) : null) ??
-    validPhoneNumber(contact?.phone_number) ??
+    validPhoneNumberForIdentity(contact?.id, contact?.phone_number) ??
     (chat ? validPhoneNumber(chat.title) : null);
 
   const callPhone = whatsappCallPhone({ chat, participants, contacts });
@@ -580,7 +581,10 @@ export function DetailsSheet({
                 const name = memberName(participant, contactDirectory);
                 const phone =
                   contactDirectory.phoneFor(participant.id) ??
-                  validPhoneNumber(participant.phone_number);
+                  validPhoneNumberForIdentity(
+                    participant.id,
+                    participant.phone_number,
+                  );
                 const role = memberRoleLabel(participant.admin);
                 const actions = isAdmin
                   ? groupMemberActions({ participant, selfIds, selfRole })
@@ -686,6 +690,7 @@ export function DetailsSheet({
           <ChatMediaTab
             chatId={chat.id}
             onOpenMessage={openMediaMessage}
+            contactDirectory={contactDirectory}
           />
         ) : (
           <>

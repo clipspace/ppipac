@@ -72,6 +72,18 @@ describe("normalizeUrl", () => {
     expect(normalizeUrl("photo.jpg")).toBeNull();
     expect(normalizeUrl("foo.123")).toBeNull();
   });
+
+  it("supports full IDN domains and normalizes them to punycode URLs", () => {
+    expect(normalizeUrl("münich.com")).toBe("https://xn--mnich-kva.com/");
+    expect(normalizeUrl("české.cz")).toBe("https://xn--esk-dma0p.cz/");
+    expect(normalizeUrl("žluťoučký.cz")).toBe(
+      "https://xn--luouk-uva4it5a4g.cz/",
+    );
+    expect(normalizeUrl("über.example.com/a")).toBe(
+      "https://xn--ber-goa.example.com/a",
+    );
+    expect(normalizeUrl("foo@gmail.com")).toBeNull();
+  });
 });
 
 describe("extractUrls", () => {
@@ -140,6 +152,19 @@ describe("extractUrls", () => {
     expect(extractUrls("http://example.com/x a.example.com")).toEqual([
       "http://example.com/x",
       "https://a.example.com/",
+    ]);
+  });
+
+  it("matches full Unicode domains without partial suffixes or emails", () => {
+    expect(extractUrls("münich.com")).toEqual(["https://xn--mnich-kva.com/"]);
+    expect(extractUrls("mrkni české.cz a žluťoučký.cz")).toEqual([
+      "https://xn--esk-dma0p.cz/",
+      "https://xn--luouk-uva4it5a4g.cz/",
+    ]);
+    expect(extractUrls("foo@gmail.com")).toEqual([]);
+    expect(extractUrls("napiš na münich.com, ne na nich.com")).toEqual([
+      "https://xn--mnich-kva.com/",
+      "https://nich.com/",
     ]);
   });
 });

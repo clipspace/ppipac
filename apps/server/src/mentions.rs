@@ -43,20 +43,15 @@ fn digits_only(value: &str) -> String {
     value.chars().filter(char::is_ascii_digit).collect()
 }
 
-/// Names that are really a masked phone number (`+420∙∙∙∙∙∙∙56`) are not names.
-fn clean_name(value: &str) -> Option<&str> {
-    let name = value.trim();
-    if name.is_empty() || !name.chars().any(char::is_alphabetic) {
-        return None;
-    }
-    Some(name)
+/// Names that are really a masked phone number (`+420∙∙∙∙∙∙∙56`) or a raw
+/// JID are not names. Shared with the storage/contact layer so every surface
+/// agrees on validity.
+fn clean_name(value: &str) -> Option<String> {
+    crate::contact_names::valid_contact_name(value)
 }
 
 fn is_group_jid(id: &str) -> bool {
-    id.ends_with("@g.us")
-        || id.ends_with("@broadcast")
-        || id.ends_with("@newsletter")
-        || id == "status@broadcast"
+    crate::contact_names::is_non_person_jid(id)
 }
 
 /// Whether a participant id can be sent to `WhatsApp` as a mention JID.

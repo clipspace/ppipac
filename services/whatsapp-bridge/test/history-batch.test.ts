@@ -168,4 +168,83 @@ describe("WhatsApp history batching", () => {
       await session.stop();
     }
   });
+
+  it("keeps the author of group history messages from top-level message.participant", async () => {
+    const emitted: Array<{ event: BridgeEventPayload; eventId?: string }> = [];
+    const groupJid = "120363041208266147@g.us";
+    const context: SessionContext = {
+      userId: "2f1c0000-0000-4000-8000-000000000001",
+      internalBaseUrl: "http://127.0.0.1:8080",
+      config: testConfig({ historyMessageBatchSize: 50 }),
+      logger: {
+        debug: () => {},
+        info: () => {},
+        warn: () => {},
+        error: () => {},
+      },
+      server: {
+        getCreds: async () => null,
+        saveCreds: async () => {},
+        deleteCreds: async () => {},
+        fetchMedia: async () => {
+          throw new Error("not used");
+        },
+        uploadMedia: async () => {
+          throw new Error("not used");
+        },
+        listMissingMedia: async () => [],
+      } as unknown as SessionContext["server"],
+      callbacks: {
+        onQr: () => {},
+        onPairingCode: () => {},
+        onStatus: () => {},
+        onEvent: (event, eventId) => emitted.push({ event, eventId }),
+        onDisconnect: () => {},
+      },
+    };
+    state.handlers.clear();
+    state.wsHandlers.clear();
+    const session = new BaileysWhatsAppAdapter().createSession(context);
+    await session.start();
+    try {
+      const internals = session as unknown as {
+        handleHistory: (history: {
+          chats: never[];
+          contacts: never[];
+          messages: Array<Record<string, unknown>>;
+        }) => Promise<void>;
+      };
+      const groupHistoryMessage = {
+        key: {
+          remoteJid: groupJid,
+          fromMe: false,
+          id: "HIST-GROUP-1",
+        },
+        participant: SENDER_JID,
+        messageTimestamp: 1_800_000_100,
+        pushName: "Alice",
+        message: { conversation: "group history" },
+      };
+      await internals.handleHistory({
+        chats: [],
+        contacts: [],
+        messages: [groupHistoryMessage],
+      });
+      const history = emitted.find(
+        (
+          entry,
+        ): entry is {
+          event: Extract<BridgeEventPayload, { type: "history" }>;
+          eventId?: string;
+        } => entry.event.type === "history",
+      );
+      expect(history).toBeDefined();
+      const entry = history?.event.data.messages[0];
+      expect(entry?.chat.remote_id).toBe(groupJid);
+      expect(entry?.message.sender_remote_id).toBe(SENDER_JID);
+      expect(entry?.message.sender_name).toBe("Alice");
+    } finally {
+      await session.stop();
+    }
+  });
 });

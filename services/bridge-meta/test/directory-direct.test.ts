@@ -339,6 +339,36 @@ describe("Instagram directory search", () => {
     }
   });
 
+  it("folds diacritics in directory search and keeps empty/self behaviour", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const JACHYM = {
+      pk: 43,
+      username: "jachym",
+      full_name: "Jáchym Šolta",
+    };
+    client.pages = [[makeThread("t-dia", [SELF, JACHYM])]];
+    const session = await startSession(client);
+    try {
+      const byFolded = await session.searchDirectory("Jachym Solta", 20);
+      expect(byFolded).toHaveLength(1);
+      expect(byFolded[0]).toMatchObject({
+        remote_id: "43",
+        title: "Jáchym Šolta",
+        username: "jachym",
+      });
+      const byHandle = await session.searchDirectory("@Jachym", 20);
+      expect(byHandle.map((contact) => contact.remote_id)).toEqual(["43"]);
+      // Empty query lists recent cached contacts, never the signed-in account.
+      const recent = await session.searchDirectory("", 20);
+      expect(recent.map((contact) => contact.remote_id)).toEqual(["43"]);
+      const self = await session.searchDirectory("Me", 20);
+      expect(self.some((contact) => contact.remote_id === "42")).toBe(false);
+    } finally {
+      await session.stop();
+    }
+  });
+
   it("does one exact username API lookup, caches it and keeps cached results on errors", async () => {
     events = [];
     const client = new FakeInstagram();

@@ -243,7 +243,20 @@ fn parse_request_url(raw: &str) -> Result<Url, PreviewError> {
     if trimmed.is_empty() || trimmed.len() > MAX_URL_LENGTH {
         return Err(PreviewError::InvalidUrl);
     }
-    let mut url = Url::parse(trimmed).map_err(|_| PreviewError::InvalidUrl)?;
+    // Accept a scheme-less `host.tld[/path]` pasted from a chat by defaulting
+    // to https, then run the exact same scheme/credential/SSRF/public-IP
+    // validation below (so `localhost`, loopback and private hosts stay blocked).
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else if let Some(rest) = trimmed.strip_prefix("//") {
+        format!("https://{rest}")
+    } else {
+        format!("https://{trimmed}")
+    };
+    if candidate.len() > MAX_URL_LENGTH {
+        return Err(PreviewError::InvalidUrl);
+    }
+    let mut url = Url::parse(&candidate).map_err(|_| PreviewError::InvalidUrl)?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err(PreviewError::InvalidUrl);
     }
@@ -1730,6 +1743,12 @@ mod tests {
             "https://user@example.com/",
             "not a url",
             "",
+            // Scheme-less input goes through the same SSRF/credential guard.
+            "localhost:8080/admin",
+            "127.0.0.1:8080/admin",
+            "10.0.0.5/secret",
+            "192.168.1.10/",
+            "example.com@127.0.0.1/",
         ] {
             assert!(parse_request_url(raw).is_err(), "{raw} must be rejected");
         }
@@ -1742,12 +1761,20 @@ mod tests {
             "http://93.184.216.34/",
             "https://8.8.8.8:8443/x",
             "https://[2606:4700:4700::1111]/",
+            // Scheme-less host.tld is treated as https.
+            "example.com/path?q=1#fragment",
+            "www.example.org",
+            "//example.net/a",
         ] {
             let url = parse_request_url(raw).unwrap_or_else(|_| panic!("{raw}"));
             assert!(validate_public_url(&url).is_ok(), "{raw}");
         }
         let cleaned = parse_request_url("https://example.com/path?q=1#fragment").unwrap();
         assert_eq!(cleaned.as_str(), "https://example.com/path?q=1");
+        let schemeless = parse_request_url("example.com/path?q=1#fragment").unwrap();
+        assert_eq!(schemeless.as_str(), "https://example.com/path?q=1");
+        let protocol_relative = parse_request_url("//example.net/a").unwrap();
+        assert_eq!(protocol_relative.as_str(), "https://example.net/a");
     }
 
     #[test]

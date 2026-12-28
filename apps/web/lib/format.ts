@@ -313,14 +313,20 @@ export interface LinkPart {
 
 const MAX_LINK_LENGTH = 2048;
 const EXPLICIT_LINK_SOURCE = String.raw`https?:\/\/[^\s<>"'\x60]+`;
-const BARE_DOMAIN_SOURCE = String.raw`(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{2,59})(?::\d{1,5})?(?:[/?#][^\s<>"'\x60]*)?`;
+const BARE_DOMAIN_SOURCE = String.raw`(?:[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]{0,61}[\p{L}\p{N}])?\.)+(?:[\p{L}]{2,63}|xn--[A-Za-z0-9-]{2,59})(?::\d{1,5})?(?:[/?#][^\s<>"'\x60]*)?`;
 const LINK_CANDIDATE_PATTERN = new RegExp(
   `(${EXPLICIT_LINK_SOURCE})|(${BARE_DOMAIN_SOURCE})`,
-  "gi",
+  "giu",
 );
 const LINK_TRAILING_DECORATION = /[.,;:!?*_~"'\u2019\u201d\u00bb\u2026]/;
-const BARE_HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-const BARE_HOST_TLD = /^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/i;
+const BARE_HOST_LABEL =
+  /^[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}])?$/u;
+const BARE_HOST_TLD = /^(?:[\p{L}]{2,63}|xn--[a-z0-9-]{2,59})$/u;
+const ASCII_HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const ASCII_HOST_TLD = /^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/i;
+const WORD_BEFORE_EXPLICIT = /[\p{L}\p{N}\p{M}_@]/u;
+const WORD_BEFORE_BARE = /[\p{L}\p{N}\p{M}_@/.:\\-]/u;
+const WORD_AFTER_BARE = /[\p{L}\p{N}\p{M}_@-]/u;
 // Filename suffixes and special-use TLDs that should stay plain text rather
 // than turning `notes.pdf` or `photo.jpg` into a clickable domain.
 const BLOCKED_BARE_TLDS = new Set([
@@ -361,8 +367,24 @@ function trimLinkCandidate(raw: string): string {
   return value;
 }
 
-function isValidBareHostname(host: string): boolean {
+function isValidNormalizedHostname(host: string): boolean {
   if (!host || host.length > 253) return false;
+  const lower = host.toLowerCase();
+  if (lower.endsWith(".")) return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(lower)) return false;
+  const labels = lower.split(".");
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (!ASCII_HOST_LABEL.test(label)) return false;
+  }
+  const tld = labels[labels.length - 1] ?? "";
+  if (!ASCII_HOST_TLD.test(tld)) return false;
+  if (BLOCKED_BARE_TLDS.has(tld)) return false;
+  return true;
+}
+
+function isValidBareHostname(host: string): boolean {
+  if (!host) return false;
   const lower = host.toLowerCase();
   if (lower === "localhost" || lower.endsWith(".localhost")) return false;
   if (lower.endsWith(".")) return false;
@@ -402,7 +424,13 @@ function parseBareDomain(raw: string): string | null {
   } catch {
     return null;
   }
-  if (url.protocol !== "https:" || url.username || url.password || !url.hostname) {
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    !url.hostname ||
+    !isValidNormalizedHostname(url.hostname)
+  ) {
     return null;
   }
   const href = url.toString();
@@ -428,11 +456,12 @@ function findLinkSpans(text: string): LinkSpan[] {
     const next = text[index + raw.length] ?? "";
     const isExplicit = /^https?:\/\//i.test(raw);
     if (isExplicit) {
-      if (previous && /[A-Za-z0-9_@]/.test(previous)) continue;
+      if (previous && WORD_BEFORE_EXPLICIT.test(previous)) continue;
     } else {
-      // Do not match the domain inside an email or a path/file lookalike.
-      if (previous && /[A-Za-z0-9_@/.:\\-]/.test(previous)) continue;
-      if (next && /[A-Za-z0-9_@-]/.test(next)) continue;
+      // Do not match the domain inside an email, a path/file lookalike or any
+      // Unicode word (`münich.com`, `české.cz` stay whole).
+      if (previous && WORD_BEFORE_BARE.test(previous)) continue;
+      if (next && WORD_AFTER_BARE.test(next)) continue;
     }
     const trimmed = trimLinkCandidate(raw);
     if (!trimmed || trimmed.length > MAX_LINK_LENGTH) continue;

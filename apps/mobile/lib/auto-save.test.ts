@@ -231,32 +231,41 @@ describe("saveIncomingMediaToDevice", () => {
 });
 
 describe("Android MediaStore permission gate and explicit-save dedupe", () => {
-  it("skips the runtime prompt on Android 10+ where MediaStore needs none", async () => {
+  it("skips the runtime prompt only on Android 11+ where AssetModernFactory writes without one", async () => {
     mocks.version = 30;
     expect(galleryPermissionRequired()).toBe(false);
     expect(await ensureGalleryPermission()).toBe(true);
-    expect(await saveFileToGallery("file:///cache/android10.jpg")).toBe("saved");
+    expect(await saveFileToGallery("file:///cache/android11.jpg")).toBe("saved");
     expect(mocks.requestPermissionsAsync).not.toHaveBeenCalled();
-    expect(mocks.create).toHaveBeenCalledWith("file:///cache/android10.jpg");
+    expect(mocks.create).toHaveBeenCalledWith("file:///cache/android11.jpg");
 
-    mocks.version = 29;
+    mocks.version = 31;
     resetAutoSaveState();
-    expect(await saveFileToGallery("file:///cache/android10b.jpg")).toBe("saved");
+    expect(await saveFileToGallery("file:///cache/android12.jpg")).toBe("saved");
     expect(mocks.requestPermissionsAsync).not.toHaveBeenCalled();
   });
 
-  it("keeps the permission prompt on Android 9 and iOS", async () => {
-    mocks.version = 28;
+  it("still asks for permission on Android 10 (API 29) and older", async () => {
+    // AssetLegacyFactory calls requireWritePermissions() below API 30.
+    mocks.version = 29;
     expect(galleryPermissionRequired()).toBe(true);
-    expect(await saveFileToGallery("file:///cache/old.jpg")).toBe("saved");
+    expect(await saveFileToGallery("file:///cache/android10.jpg")).toBe("saved");
     expect(mocks.requestPermissionsAsync).toHaveBeenCalledTimes(1);
 
+    mocks.version = 28;
+    resetAutoSaveState();
+    expect(galleryPermissionRequired()).toBe(true);
+    expect(await saveFileToGallery("file:///cache/old.jpg")).toBe("saved");
+    expect(mocks.requestPermissionsAsync).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the permission prompt on iOS", async () => {
     mocks.os = "ios";
     mocks.version = undefined;
     resetAutoSaveState();
     expect(galleryPermissionRequired()).toBe(true);
     expect(await saveFileToGallery("file:///cache/ios.jpg")).toBe("saved");
-    expect(mocks.requestPermissionsAsync).toHaveBeenCalledTimes(2);
+    expect(mocks.requestPermissionsAsync).toHaveBeenCalledTimes(1);
   });
 
   it("retries a background denial on an explicit Save tap instead of staying denied", async () => {

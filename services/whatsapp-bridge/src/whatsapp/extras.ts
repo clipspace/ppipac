@@ -25,6 +25,7 @@ import {
   timestampToMs,
   timestampToRfc3339,
   toE164,
+  validContactName,
 } from "./normalize.js";
 
 /**
@@ -64,9 +65,26 @@ export function contactEvent(
   // The server keys contacts by remote id; a `:device` suffix would create a
   // second row for the same person.
   const id = normalizeUserJid(contact.id);
+  // A group or channel is a chat, not a person; history sync lists every
+  // conversation under `contacts`, so never emit those as contact events.
+  const lowerId = id.toLowerCase();
+  if (
+    lowerId.endsWith("@g.us") ||
+    lowerId.endsWith("@broadcast") ||
+    lowerId.endsWith("@newsletter") ||
+    lowerId === "status@broadcast"
+  ) {
+    return null;
+  }
 
+  // Saved address-book name wins, then verified/business name, push
+  // (notify) name and username; a masked phone placeholder in any slot is
+  // skipped so a valid lower-priority name can take its place.
   const name =
-    contact.name ?? contact.notify ?? contact.verifiedName ?? contact.username;
+    validContactName(contact.name) ??
+    validContactName(contact.verifiedName) ??
+    validContactName(contact.notify) ??
+    validContactName(contact.username);
   const rawPhone =
     typeof contact.phoneNumber === "string" && contact.phoneNumber.trim() !== ""
       ? contact.phoneNumber.trim()
@@ -93,7 +111,7 @@ export function contactEvent(
     return {
       remote_id: remoteId,
       ...(remoteId === lid ? {} : { lid_remote_id: lid }),
-      ...(typeof name === "string" && name !== "" ? { name } : {}),
+      ...(name !== undefined ? { name } : {}),
       ...(phone !== null ? { phone_number: phone } : {}),
       ...(contact.imgUrl !== undefined ? { avatar_url: contact.imgUrl } : {}),
       ...(typeof contact.status === "string" && contact.status !== ""

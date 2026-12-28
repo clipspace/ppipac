@@ -75,6 +75,50 @@ describe("contact events", () => {
     expect(event).not.toHaveProperty("lid_remote_id");
   });
 
+  it("ignores a masked placeholder name and falls back to the next valid name", () => {
+    const event = contactEvent({
+      id: "420735232768@s.whatsapp.net",
+      name: "+420∙∙∙∙∙∙∙56",
+      notify: "Tadeáš Kótka",
+    });
+    expect(event?.name).toBe("Tadeáš Kótka");
+
+    const verified = contactEvent({
+      id: "420735232768@s.whatsapp.net",
+      name: "+420•••••••56",
+      verifiedName: "Tadeáš Kótka",
+      notify: "Tady",
+    });
+    expect(verified?.name).toBe("Tadeáš Kótka");
+
+    const maskedOnly = contactEvent({
+      id: "420735232768@s.whatsapp.net",
+      name: "+420******56",
+    });
+    expect(maskedOnly).not.toHaveProperty("name");
+  });
+
+  it("drops group, broadcast and newsletter contact rows", () => {
+    expect(
+      contactEvent({
+        id: "120363041208266147@g.us",
+        name: "Team",
+      }),
+    ).toBeNull();
+    expect(
+      contactEvent({
+        id: "123456@broadcast",
+        name: "Broadcast",
+      }),
+    ).toBeNull();
+    expect(
+      contactEvent({
+        id: "123456@newsletter",
+        name: "News",
+      }),
+    ).toBeNull();
+  });
+
   it("carries the LID twin of a PN contact so the server can alias it", () => {
     const event = contactEvent({
       id: "420735232768:3@s.whatsapp.net",

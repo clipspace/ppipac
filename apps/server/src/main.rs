@@ -10,6 +10,7 @@ mod backup;
 mod bridge;
 mod caption_split;
 mod config;
+mod contact_names;
 mod crypto;
 mod db;
 mod directory;
