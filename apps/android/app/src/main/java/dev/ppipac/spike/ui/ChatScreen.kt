@@ -511,10 +511,11 @@ fun ChatScreen(
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             Column(Modifier.fillMaxSize()) {
-                if (state.offline) {
+                if (state.offline || state.outbox.pending + state.outbox.paused > 0) {
                     OfflineBanner(
                         snapshot = state.connectivity,
                         checking = state.checkingConnection,
+                        outbox = state.outbox,
                         onRetry = onRetryConnection,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                     )
@@ -1263,7 +1264,15 @@ private fun Bubble(
     // `timeInside` in message-row.tsx: ppipac stamps one bubble per run
     // (`meta.everyBubble` is false), and a failed send always keeps its row.
     val showMeta = lastOfGroup || message.status == "failed" || message.failed
-    val body = message.text ?: if (message.deleted) "Message deleted" else null
+    val sendingAttachment = message.text.isNullOrEmpty() &&
+        message.media == null &&
+        message.status == "pending" &&
+        !message.pendingMediaId.isNullOrEmpty()
+    val body = message.text ?: when {
+        message.deleted -> "Message deleted"
+        sendingAttachment -> "Sending attachment"
+        else -> null
+    }
     // `missingMedia` in message-row.tsx: a history import skips media and a
     // live download can fail, so an attachment-less media row explains itself
     // instead of drawing an empty bubble. `mediaUnavailableText` answers null
@@ -1282,6 +1291,7 @@ private fun Bubble(
     // behind it is row 34 and defaults to on.
     val bareEmoji = message.media == null &&
         !message.deleted &&
+        !sendingAttachment &&
         !emojiOnlyBackground(message.text, enabled = true)
     // `bareSticker` in message-row.tsx: a sticker sits directly on the chat
     // background with no bubble padding or fill when it has no caption.
@@ -1325,6 +1335,7 @@ private fun Bubble(
     // the row below it.
     val timeCanHug = body != null &&
         !message.deleted &&
+        !sendingAttachment &&
         message.media == null &&
         !missingMedia &&
         message.status != "failed" &&
@@ -1519,7 +1530,7 @@ private fun Bubble(
                         Text(
                             text = body,
                             style = MaterialTheme.typography.bodyLarge,
-                            color = if (message.deleted) Ppipac.muted else bodyInk,
+                            color = if (message.deleted || sendingAttachment) Ppipac.muted else bodyInk,
                             onTextLayout = measureText,
                         )
                         if (showMeta) {

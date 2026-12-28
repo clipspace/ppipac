@@ -28,6 +28,41 @@ import dev.ppipac.spike.data.KEEP_VIEW_ONCE_DEFAULT
 import dev.ppipac.spike.data.MediaRef
 import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.MessageCache
+import dev.ppipac.spike.data.OutboxCounts
+import dev.ppipac.spike.data.OutboxEntry
+import dev.ppipac.spike.data.OutboxEntryInput
+import dev.ppipac.spike.data.OutboxFs
+import dev.ppipac.spike.data.OutboxKv
+import dev.ppipac.spike.data.OutboxMedia
+import dev.ppipac.spike.data.OutboxMediaInput
+import dev.ppipac.spike.data.OutboxMessageBody
+import dev.ppipac.spike.data.OutboxResultEvent
+import dev.ppipac.spike.data.OutboxRunner
+import dev.ppipac.spike.data.OutboxRunnerDeps
+import dev.ppipac.spike.data.OutboxScheduler
+import dev.ppipac.spike.data.OutboxStatus
+import dev.ppipac.spike.data.OutboxTimerHandle
+import dev.ppipac.spike.data.FileOutboxFs
+import dev.ppipac.spike.data.FileOutboxKv
+import dev.ppipac.spike.data.OutboxStore
+import dev.ppipac.spike.data.createOutboxRunner
+import dev.ppipac.spike.data.createOutboxStore
+import dev.ppipac.spike.data.outboxCounts
+import dev.ppipac.spike.data.outboxUploadAsset
+import dev.ppipac.spike.data.outboxUploadIsVoiceNote
+import dev.ppipac.spike.data.outboxUploadKind
+import dev.ppipac.spike.data.applyOutboxFailedToPages
+import dev.ppipac.spike.data.applyOutboxMediaUploadedToPages
+import dev.ppipac.spike.data.applyOutboxSentToChatRows
+import dev.ppipac.spike.data.applyOutboxSentToPages
+import dev.ppipac.spike.data.decodeOutboxLocalMediaMarker
+import dev.ppipac.spike.data.encodeOutboxLocalMediaMarker
+import dev.ppipac.spike.data.findOutboxEntryByClientId
+import dev.ppipac.spike.data.isOutboxLocalMediaMarker
+import dev.ppipac.spike.data.OutboxLocalMediaMarker
+import dev.ppipac.spike.data.OutboxLocalMediaMarkerFallback
+import dev.ppipac.spike.data.outboxLocalMediaInput
+import dev.ppipac.spike.data.OutboxFailureReconcile
 import dev.ppipac.spike.data.OfflineAction
 import dev.ppipac.spike.data.PlaybackTarget
 import dev.ppipac.spike.data.Poll
@@ -40,6 +75,7 @@ import dev.ppipac.spike.data.UnlockKeyDecision
 import dev.ppipac.spike.data.UploadAsset
 import dev.ppipac.spike.data.UPLOAD_START
 import dev.ppipac.spike.data.UploadEvent
+import dev.ppipac.spike.data.UploadPhase
 import dev.ppipac.spike.data.UploadState
 import dev.ppipac.spike.data.uploadReducer
 import dev.ppipac.spike.data.VaultCrypto
@@ -98,10 +134,23 @@ data class StagedMedia(
     /** The picker's byte count, shown while [media] is absent. */
     val size: Long? = null,
     val upload: UploadState = UPLOAD_START,
+    /** Local file kept when staging happened offline for the outbox. */
+    val asset: UploadAsset? = null,
 )
 
 /** The receipt line under the inbox header, from `index.tsx`. */
 data class MarkAllStatus(val text: String, val success: Boolean)
+
+/** One composer body before it becomes an optimistic row. */
+private data class ComposedSendBody(
+    val text: String?,
+    val media: MediaRef?,
+    val asset: UploadAsset?,
+    val kind: String,
+    val viewOnce: Boolean,
+)
+
+private data class SendPlan(val body: ComposedSendBody, val clientId: String)
 
 data class UiState(
     val route: Route = Route.Connect,
@@ -173,10 +222,13 @@ data class UiState(
      * `serverCheckPending` in `lib/auth.tsx`.
      */
     val serverCheckPending: Boolean = false,
+    /** Durable outbox entries for the signed-in user (row 69). */
+    val outboxEntries: List<OutboxEntry> = emptyList(),
 ) {
     val offline: Boolean get() = connectivity.state == ConnectivityState.Offline
+    val outbox: OutboxCounts get() = outboxCounts(outboxEntries)
     /** The staged items that hold real media, i.e. what a send can carry. */
-    val stagedReady: List<StagedMedia> get() = staged.filter { it.media != null }
+    val stagedReady: List<StagedMedia> get() = staged.filter { it.media != null || it.asset != null }
     val canSend: Boolean
         get() = !uploading && (draft.isNotBlank() || stagedReady.isNotEmpty())
 }
@@ -219,6 +271,56 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingServerDek: ByteArray? = null
     private var confirmingServerUnlock = false
 
+    /* ----------------------------------------------------------- outbox */
+    private val outboxStore: OutboxStore = createOutboxStore(
+        dev.ppipac.spike.data.OutboxStoreOptions(
+            kv = FileOutboxKv(File(application.filesDir, "outbox-kv")),
+            fs = FileOutboxFs(),
+            outboxDir = File(application.filesDir, "outbox").absolutePath + "/",
+            now = { System.currentTimeMillis() },
+        ),
+    )
+    private var outboxUserId: String? = null
+    private var outboxAuthUserId: String? = null
+    private var outboxUnlocked = false
+    private val outboxRunner: OutboxRunner = createOutboxRunner(
+        OutboxRunnerDeps(
+            store = outboxStore,
+            getUser = { outboxUserId },
+            isUnlocked = { outboxUnlocked && outboxUserId != null && outboxAuthUserId == outboxUserId },
+            uploadMedia = { media, _ ->
+                val asset = outboxUploadAsset(media)
+                api.uploadMedia(
+                    asset,
+                    outboxUploadKind(media),
+                    viewOnce = media.viewOnce,
+                )
+            },
+            sendMessage = { chatId, body, _ ->
+                api.send(
+                    chatId,
+                    body.text,
+                    body.mediaIds?.firstOrNull(),
+                    viewOnce = body.viewOnce == true,
+                    clientId = body.clientId,
+                )
+            },
+            onResult = ::handleOutboxResult,
+            describeError = { error -> outboxErrorTextOf(error) },
+            scheduler = OutboxScheduler { callback, delayMs ->
+                val job = viewModelScope.launch {
+                    if (delayMs > 0L) delay(delayMs)
+                    callback()
+                }
+                object : OutboxTimerHandle {
+                    override fun cancel() {
+                        job.cancel()
+                    }
+                }
+            },
+        ),
+    )
+
     var state by mutableStateOf(UiState())
         private set
 
@@ -229,6 +331,8 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             if (connection == Realtime.State.Open) refreshOpenChat()
         }
         realtime.onEvent = ::enqueueEvent
+        outboxStore.subscribe { refreshOutboxState() }
+        outboxStore.subscribeCount { refreshOutboxState() }
     }
 
     /**
@@ -340,6 +444,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     state = state.copy(vaultMs = System.currentTimeMillis() - now)
                 }
                 signedIn = true
+                attachOutboxUser(session.userId)
                 // A fresh session never inherits cached media bytes; the RN
                 // client purges both cache folders in adoptSession/dropSession.
                 clearMediaCaches()
@@ -371,6 +476,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                         chats = cached.chats,
                         loadingChats = false,
                         route = Route.Inbox,
+                        userId = session.userId,
                         connectivity = seedLastContact(state.connectivity, cached.savedAt),
                     )
                 }
@@ -384,6 +490,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                         busy = false,
                         signInStep = null,
                         loadingChats = false,
+                        userId = session.userId,
                         failure = if (isNetworkFailure(error)) null else describe(error),
                     )
                     realtime.start(viewModelScope)
@@ -433,8 +540,16 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         val next = applyOutcome(state.connectivity, change)
         if (next != state.connectivity) {
             state = state.copy(connectivity = next)
-            if (next.state == ConnectivityState.Online && state.serverCheckPending) {
-                viewModelScope.launch { confirmPendingServerUnlock() }
+            if (next.state == ConnectivityState.Online) {
+                if (state.serverCheckPending) {
+                    viewModelScope.launch { confirmPendingServerUnlock() }
+                }
+                if (outboxUnlocked && outboxUserId != null) {
+                    viewModelScope.launch {
+                        runCatching { outboxRunner.kick(ignoreBackoff = true) }
+                        refreshOutboxState()
+                    }
+                }
             }
         }
     }
@@ -443,6 +558,159 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     private fun clearPendingServerUnlock() {
         pendingServerDek?.fill(0)
         pendingServerDek = null
+    }
+
+    /* ------------------------------------------------------------ outbox */
+
+    private fun outboxErrorTextOf(error: Any?): String = when (error) {
+        is Throwable -> describe(error)
+        is Map<*, *> -> (error["message"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: dev.ppipac.spike.data.outboxErrorText(error)
+        else -> dev.ppipac.spike.data.outboxErrorText(error)
+    }
+
+    private fun refreshOutboxState() {
+        val user = outboxUserId ?: outboxAuthUserId
+        val entries = if (user != null) outboxStore.getEntries(user) else emptyList()
+        if (entries != state.outboxEntries) state = state.copy(outboxEntries = entries)
+    }
+
+    /** Bind the active user's outbox (or switch accounts, clearing the old queue). */
+    private fun attachOutboxUser(userId: String?) {
+        if (userId == null) return
+        viewModelScope.launch {
+            if (outboxAuthUserId != null && outboxAuthUserId != userId) {
+                outboxAuthUserId?.let { runCatching { outboxStore.clearUser(it) } }
+            }
+            outboxAuthUserId = userId
+            if (outboxUserId != userId) {
+                outboxRunner.stop()
+                outboxUserId = userId
+                refreshOutboxState()
+                try {
+                    outboxRunner.start(userId)
+                } catch (_: Exception) {
+                    refreshOutboxState()
+                    return@launch
+                }
+                runCatching { outboxStore.cleanupOrphans() }
+                refreshOutboxState()
+            }
+            outboxUnlocked = true
+            refreshOutboxState()
+            runCatching { outboxRunner.resume() }
+            refreshOutboxState()
+        }
+    }
+
+    /** Vault lock: keep the queue on disk but pause live entries. */
+    private fun pauseOutboxForLock() {
+        outboxUnlocked = false
+        viewModelScope.launch {
+            runCatching { outboxRunner.pause() }
+            refreshOutboxState()
+        }
+    }
+
+    /** App foreground: retry a failed persist, then wake/resume the queue. */
+    fun onForeground() {
+        val user = outboxUserId ?: return
+        if (!outboxUnlocked) return
+        viewModelScope.launch {
+            val persistError = outboxStore.getPersistError(user)
+            if (persistError != null) {
+                val ok = runCatching { outboxStore.retryPersist(user) }.getOrDefault(false)
+                if (!ok) return@launch
+                runCatching { outboxStore.cleanupOrphans() }
+            }
+            if (outboxRunner.isPaused()) {
+                runCatching { outboxRunner.resume() }
+            } else {
+                runCatching { outboxRunner.kick(ignoreBackoff = true) }
+            }
+            refreshOutboxState()
+        }
+    }
+
+    private suspend fun retryOutboxNow() {
+        if (outboxUserId == null || !outboxUnlocked) return
+        if (outboxRunner.isPaused()) {
+            runCatching { outboxRunner.resume() }
+        } else {
+            runCatching { outboxRunner.kick(ignoreBackoff = true) }
+        }
+        refreshOutboxState()
+    }
+
+    private fun patchOutboxChatFailure(
+        chats: List<Chat>,
+        entry: OutboxEntry,
+        metadata: Map<String, Any?>,
+    ): List<Chat> {
+        var changed = false
+        val next = chats.map { row ->
+            if (row.id != entry.chatId) return@map row
+            val matches = row.lastMessageClientId?.trim() == entry.clientId.trim() ||
+                (entry.optimisticId != null && row.lastMessageId == entry.optimisticId)
+            if (!matches) return@map row
+            changed = true
+            row.copy(lastStatus = "failed")
+        }
+        return if (changed) next else chats
+    }
+
+    private fun handleOutboxResult(event: OutboxResultEvent) {
+        when (event) {
+            is OutboxResultEvent.Sent -> {
+                state = state.copy(
+                    chats = applyOutboxSentToChatRows(state.chats, event.entry, event.message),
+                )
+                val open = patchSettledLog(event.entry.chatId) { messages ->
+                    applyOutboxSentToPages(messages, event.entry, event.message)
+                }
+                if (open) rememberWorkspace()
+            }
+            is OutboxResultEvent.Failed -> {
+                state = state.copy(
+                    chats = patchOutboxChatFailure(state.chats, event.entry, event.metadata),
+                )
+                val open = patchSettledLog(event.entry.chatId) { messages ->
+                    applyOutboxFailedToPages(
+                        messages,
+                        event.entry,
+                        OutboxFailureReconcile(event.code, event.metadata),
+                    )
+                }
+                if (open) {
+                    state = state.copy(failure = event.message)
+                    rememberWorkspace()
+                }
+            }
+            is OutboxResultEvent.MediaUploaded -> {
+                val mediaId = event.media.uploadedMediaId
+                if (!mediaId.isNullOrEmpty()) {
+                    val open = patchSettledLog(event.entry.chatId) { messages ->
+                        applyOutboxMediaUploadedToPages(messages, event.entry, mediaId)
+                    }
+                    if (open) rememberWorkspace()
+                }
+            }
+            is OutboxResultEvent.Retrying -> {
+                val serverMessage = event.serverMessage
+                if (serverMessage != null) {
+                    state = state.copy(
+                        chats = applyOutboxSentToChatRows(state.chats, event.entry, serverMessage),
+                    )
+                    val open = patchSettledLog(event.entry.chatId) { messages ->
+                        applyOutboxSentToPages(messages, event.entry, serverMessage)
+                    }
+                    if (open) rememberWorkspace()
+                }
+            }
+            is OutboxResultEvent.Paused -> Unit
+        }
+        refreshOutboxState()
+    // placeholder marker
     }
 
     /**
@@ -465,6 +733,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             pendingServerDek = null
             state = state.copy(serverCheckPending = false)
             api.clearSession()
+            pauseOutboxForLock()
             realtime.stop()
             discardEvents()
             clearMediaCaches()
@@ -476,15 +745,17 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** The banner's Retry: ask the server directly, like `probeConnectivity`. */
+    /** The banner's Retry: probe the server (or flush the outbox), like `probeConnectivity`/`retryOutboxNow`. */
     fun retryConnection() {
         if (state.checkingConnection) return
         state = state.copy(checkingConnection = true)
         viewModelScope.launch {
+            val waiting = state.outbox.pending + state.outbox.paused
             try {
                 api.health()
             } catch (error: ApiException) {
                 if (isNetworkFailure(error)) {
+                    if (waiting > 0) retryOutboxNow()
                     state = state.copy(checkingConnection = false)
                     return@launch
                 }
@@ -493,6 +764,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Exception) {
                 // Nothing learned; keep the last known state.
             }
+            if (waiting > 0) retryOutboxNow()
             state = state.copy(checkingConnection = false)
         }
     }
@@ -820,15 +1092,47 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun attachPhotos(uris: List<Uri>) {
         if (uris.isEmpty() || state.demo) return
-        if (state.offline) {
-            // The bytes have to leave the phone before the message can refer to
-            // them, so say it here instead of after a pointless copy.
-            state = state.copy(attachError = offlineCopy(OfflineAction.SendMedia))
-            return
-        }
         val batch = planPhotoBatch(uris, state.staged.size)
         if (batch.isEmpty()) return
         state = state.copy(attachError = null)
+        if (state.offline) {
+            // Offline picks keep the bytes locally for the outbox (markStagedLocal
+            // equivalent); they upload when the connection returns.
+            viewModelScope.launch {
+                try {
+                    val assets = withContext(Dispatchers.IO) {
+                        batch.map { uri ->
+                            readAsset(uri, "image/jpeg")
+                                ?: throw ApiException(0, "invalid_response", "The attachment could not be read.")
+                        }
+                    }
+                    var staged = state.staged
+                    for (asset in assets) {
+                        uploadSeq += 1
+                        val key = "upload-$uploadSeq"
+                        val item = StagedMedia(
+                            key = key,
+                            media = null,
+                            name = asset.name,
+                            kind = kindForMime(asset.type),
+                            size = asset.file.length(),
+                            upload = UploadState(UploadPhase.Done, 1f),
+                            asset = asset,
+                        )
+                        staged = (staged + item).take(MAX_PHOTO_ATTACHMENTS)
+                    }
+                    state = state.copy(staged = staged)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    state = state.copy(
+                        attachError = error.message
+                            ?: "The attachment could not be read.",
+                    )
+                }
+            }
+            return
+        }
         beginUpload()
         viewModelScope.launch {
             try {
@@ -860,6 +1164,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 uploadQueue.run {
                     for ((item, asset) in entries) {
                         state = state.copy(uploadProgress = 0)
+                        var keepLocal = false
                         try {
                             val media = api.uploadMedia(
                                 asset,
@@ -875,12 +1180,20 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: Exception) {
-                            val message = error.message
-                                ?: "The attachment did not upload. It is still attached; try again."
-                            applyUpload(item.key, UploadEvent.Failed(message))
-                            state = state.copy(attachError = message)
+                            if (isNetworkFailure(error)) {
+                                // The bytes stay on the phone; the outbox uploads when back.
+                                markStagedLocal(item.key, asset)
+                                keepLocal = true
+                            } else {
+                                val message = error.message
+                                    ?: "The attachment did not upload. It is still attached; try again."
+                                applyUpload(item.key, UploadEvent.Failed(message))
+                                state = state.copy(attachError = message)
+                            }
                         } finally {
-                            withContext(Dispatchers.IO) { asset.file.delete() }
+                            if (!keepLocal) {
+                                withContext(Dispatchers.IO) { asset.file.delete() }
+                            }
                         }
                     }
                 }
@@ -895,6 +1208,21 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 endUpload()
             }
         }
+    }
+
+    /** An upload hit a dead network: keep the local file for the outbox. */
+    private fun markStagedLocal(key: String, asset: UploadAsset) {
+        state = state.copy(
+            staged = state.staged.map { item ->
+                if (item.key != key) item
+                else item.copy(
+                    asset = asset,
+                    media = null,
+                    upload = UploadState(UploadPhase.Done, 1f),
+                    size = asset.file.length(),
+                )
+            },
+        )
     }
 
     /**
@@ -947,13 +1275,43 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun attachFile(uris: List<Uri>) {
         if (uris.isEmpty() || state.uploading || state.demo) return
+        state = state.copy(attachError = null, uploadProgress = 0)
         if (state.offline) {
-            // The bytes have to leave the phone before the message can refer to
-            // them, so say it here instead of after a pointless copy.
-            state = state.copy(attachError = offlineCopy(OfflineAction.SendMedia))
+            viewModelScope.launch {
+                try {
+                    val assets = withContext(Dispatchers.IO) {
+                        uris.map { uri ->
+                            readAsset(uri, null)
+                                ?: throw ApiException(0, "invalid_response", "The attachment could not be read.")
+                        }
+                    }
+                    for (asset in assets) {
+                        uploadSeq += 1
+                        val key = "upload-$uploadSeq"
+                        val item = StagedMedia(
+                            key = key,
+                            media = null,
+                            name = asset.name,
+                            kind = kindForMime(asset.type),
+                            size = asset.file.length(),
+                            upload = UploadState(UploadPhase.Done, 1f),
+                            asset = asset,
+                        )
+                        state = state.copy(
+                            staged = stripAfterNonPhotoLanded(state.staged + item, key) { it.key },
+                        )
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    state = state.copy(
+                        attachError = error.message
+                            ?: "The attachment could not be read.",
+                    )
+                }
+            }
             return
         }
-        state = state.copy(attachError = null, uploadProgress = 0)
         beginUpload()
         viewModelScope.launch {
             try {
@@ -981,6 +1339,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     item to asset
                 }
                 for ((item, asset) in entries) {
+                    var keepLocal = false
                     try {
                         val media = api.uploadMedia(
                             asset,
@@ -998,15 +1357,29 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                         state = state.copy(
                             staged = stripAfterNonPhotoLanded(state.staged, item.key) { it.key },
                         )
+                    } catch (error: CancellationException) {
+                        throw error
                     } catch (error: Exception) {
-                        val message = error.message
-                            ?: "The attachment did not upload. It is still attached; try again."
-                        applyUpload(item.key, UploadEvent.Failed(message))
-                        state = state.copy(attachError = message)
+                        if (isNetworkFailure(error)) {
+                            markStagedLocal(item.key, asset)
+                            keepLocal = true
+                            state = state.copy(
+                                staged = stripAfterNonPhotoLanded(state.staged, item.key) { it.key },
+                            )
+                        } else {
+                            val message = error.message
+                                ?: "The attachment did not upload. It is still attached; try again."
+                            applyUpload(item.key, UploadEvent.Failed(message))
+                            state = state.copy(attachError = message)
+                        }
                     } finally {
-                        withContext(Dispatchers.IO) { asset.file.delete() }
+                        if (!keepLocal) {
+                            withContext(Dispatchers.IO) { asset.file.delete() }
+                        }
                     }
                 }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 state = state.copy(
                     attachError = error.message
@@ -1041,7 +1414,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         return try {
             val input = resolver.openInputStream(uri) ?: return null
             input.use { source -> target.outputStream().use { sink -> source.copyTo(sink) } }
-            UploadAsset(target, name, type)
+            UploadAsset(target, name, type, size = target.length())
         } catch (error: Exception) {
             target.delete()
             throw error
@@ -1226,13 +1599,32 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun send() {
         val route = state.route as? Route.Chat ?: return
-        val bodies = messageBodies(
-            text = state.draft,
-            staged = state.stagedReady.mapNotNull { it.media },
-            viewOnce = state.viewOnce,
-            viewOnceAllowed = route.source == "whatsapp",
-        )
-        if (bodies.isEmpty()) return
+        val ready = state.stagedReady
+        val trimmed = state.draft.trim()
+        val firstKind = ready.firstOrNull()?.let { item ->
+            item.media?.kind ?: dev.ppipac.spike.data.kindForMime(item.asset?.type ?: "")
+        }
+        val markViewOnce = state.viewOnce &&
+            route.source == "whatsapp" &&
+            (firstKind == "image" || firstKind == "video" || firstKind == "audio")
+        val composed = if (ready.isEmpty()) {
+            if (trimmed.isEmpty()) emptyList()
+            else listOf(ComposedSendBody(trimmed, null, null, "text", false))
+        } else {
+            ready.mapIndexed { index, item ->
+                val media = item.media
+                val asset = if (media == null) item.asset else null
+                ComposedSendBody(
+                    text = if (index == 0) trimmed.ifEmpty { null } else null,
+                    media = media,
+                    asset = asset,
+                    kind = media?.kind
+                        ?: dev.ppipac.spike.data.kindForMime(asset?.type ?: ""),
+                    viewOnce = index == 0 && markViewOnce,
+                )
+            }
+        }
+        if (composed.isEmpty()) return
         if (state.demo) {
             val message = Message(
                 id = "demo-sent-${pending++}",
@@ -1240,8 +1632,8 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 senderId = "me",
                 senderName = null,
                 direction = "outgoing",
-                kind = "text",
-                text = bodies.first().text,
+                kind = composed.first().kind,
+                text = composed.first().text,
                 timestamp = java.time.Instant.now().toString(),
                 status = "sent",
                 deleted = false,
@@ -1250,26 +1642,71 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             patchChatPreview(message)
             return
         }
-        /*
-         * `submit()` in `components/composer.tsx` refuses every send while
-         * offline and keeps the draft, the staged chips and view-once where
-         * they are; `chat/[id].tsx`'s send guard says the same. Media would
-         * also have to reach the server before a message could refer to it.
-         */
-        if (state.offline) {
-            state = state.copy(failure = offlineCopy(OfflineAction.SendMessage))
+        val plans = composed.mapIndexedNotNull { _, body ->
+            val clientId = MessageCache.createClientId()
+            val localMarker = body.asset?.let { asset ->
+                encodeOutboxLocalMediaMarker(
+                    OutboxLocalMediaMarker(
+                        uri = asset.file.path,
+                        name = asset.name,
+                        mime = asset.type,
+                        kind = body.kind,
+                        viewOnce = body.viewOnce,
+                        width = asset.width,
+                        height = asset.height,
+                        durationMs = asset.durationMs,
+                        size = asset.size ?: asset.file.length(),
+                    ),
+                )
+            }
+            val probeMedia = body.media?.id?.let { listOf(it) }
+                ?: localMarker?.let { listOf(it) }
+            val duplicate = dev.ppipac.spike.data.findDuplicateOutgoingSend(
+                state.messages,
+                clientId,
+                body.text,
+                probeMedia,
+            )
+            if (duplicate != null) {
+                state = state.copy(
+                    failure = "This message is already in the chat — showing the original.",
+                )
+                null
+            } else {
+                SendPlan(body, clientId)
+            }
+        }
+        if (plans.isEmpty()) {
+            if (state.failure == "This message is already in the chat — showing the original.") {
+                state = state.copy(draft = "", staged = emptyList(), viewOnce = false)
+            }
             return
         }
-        val localIds = bodies.map { "local:${pending++}" }
-        val clientIds = bodies.map { MessageCache.createClientId() }
-        val optimistic = bodies.mapIndexed { index, body ->
+        val localIds = plans.map { "local:${pending++}" }
+        val optimistic = plans.mapIndexed { index, plan ->
+            val body = plan.body
+            val localMarker = body.asset?.let { asset ->
+                encodeOutboxLocalMediaMarker(
+                    OutboxLocalMediaMarker(
+                        uri = asset.file.path,
+                        name = asset.name,
+                        mime = asset.type,
+                        kind = body.kind,
+                        viewOnce = body.viewOnce,
+                        width = asset.width,
+                        height = asset.height,
+                        durationMs = asset.durationMs,
+                        size = asset.size ?: asset.file.length(),
+                    ),
+                )
+            }
             Message(
                 id = localIds[index],
                 chatId = route.id,
                 senderId = "me",
                 senderName = null,
                 direction = "outgoing",
-                kind = body.media?.kind ?: "text",
+                kind = body.kind,
                 text = body.text,
                 timestamp = java.time.Instant.now().toString(),
                 status = "pending",
@@ -1277,30 +1714,150 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 media = body.media,
                 viewOnce = body.viewOnce,
                 pending = true,
-                clientId = clientIds[index],
+                clientId = plan.clientId,
+                pendingMediaId = body.media?.id
+                    ?: localMarker
+                    ?: if (body.asset != null) "outbox:${plan.clientId}" else null,
             )
         }
+        val durableQueue = state.offline || plans.any { it.body.asset != null }
         var nextChats = state.chats
         optimistic.forEach { message ->
             nextChats = MessageCache.applyMessageToChats(nextChats, message, route.id)
         }
-        state = state.copy(
-            draft = "",
-            staged = emptyList(),
-            viewOnce = false,
-            attachError = null,
-            failure = null,
-            chats = nextChats,
-            messages = state.messages + optimistic,
-        )
-        /*
-         * Persist the optimistic rows and chat preview right away, as RN
-         * inserts the temp row into the query cache synchronously
-         * (`chat/[id].tsx`). If the reader leaves before `api.send` settles,
-         * the cached log already carries the `local:*` row the failure or echo
-         * patch looks for.
-         */
+        state = if (durableQueue) {
+            state.copy(
+                attachError = null,
+                failure = null,
+                chats = nextChats,
+                messages = state.messages + optimistic,
+            )
+        } else {
+            state.copy(
+                draft = "",
+                staged = emptyList(),
+                viewOnce = false,
+                attachError = null,
+                failure = null,
+                chats = nextChats,
+                messages = state.messages + optimistic,
+            )
+        }
         rememberWorkspace()
+        if (durableQueue) {
+            /*
+             * Offline (or local, not-yet-uploaded) sends persist the message
+             * and media copies in the outbox before the composer clears its
+             * draft; the runner uploads/sends now if online or on reconnect.
+             */
+            viewModelScope.launch {
+                sendQueue.run(route.id) {
+                    var failed = false
+                    for ((index, plan) in plans.withIndex()) {
+                        val localId = localIds[index]
+                        val body = plan.body
+                        try {
+                            val user = outboxUserId ?: state.userId
+                                ?: throw Exception("No session token.")
+                            val mediaInput = body.asset?.let { asset ->
+                                OutboxMediaInput(
+                                    asset = asset,
+                                    kind = body.kind,
+                                    fileName = asset.name,
+                                    mime = asset.type,
+                                    viewOnce = body.viewOnce,
+                                    sizeBytes = asset.size ?: asset.file.length(),
+                                    width = asset.width,
+                                    height = asset.height,
+                                    durationMs = asset.durationMs,
+                                )
+                            } ?: body.media?.let { media ->
+                                OutboxMediaInput(
+                                    uploadedMediaId = media.id,
+                                    mediaRef = media,
+                                    kind = media.kind,
+                                    fileName = media.fileName,
+                                    mime = media.mimeType,
+                                    viewOnce = body.viewOnce || media.viewOnce,
+                                    sizeBytes = media.sizeBytes,
+                                    width = media.width,
+                                    height = media.height,
+                                    durationMs = media.durationMs,
+                                )
+                            }
+                            val result = outboxStore.enqueueEntry(
+                                userId = user,
+                                input = OutboxEntryInput(
+                                    clientId = plan.clientId,
+                                    userId = user,
+                                    chatId = route.id,
+                                    body = OutboxMessageBody(
+                                        clientId = plan.clientId,
+                                        text = body.text,
+                                        viewOnce = body.viewOnce.takeIf { it },
+                                    ),
+                                    optimisticId = localId,
+                                ),
+                                mediaInputs = mediaInput?.let { listOf(it) } ?: emptyList(),
+                                options = dev.ppipac.spike.data.EnqueueOptions(
+                                    now = System.currentTimeMillis(),
+                                    messages = state.messages,
+                                ),
+                            )
+                            if (result.reason != null) {
+                                throw Exception(
+                                    "Too many messages are waiting to send. Send or delete some first.",
+                                )
+                            }
+                            if (result.duplicate != null && result.entry == null) {
+                                patchSettledLog(route.id) { messages ->
+                                    messages.filterNot { it.id == localId }
+                                }
+                            }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            failed = true
+                            val open = patchSettledLog(route.id) { messages ->
+                                messages.map {
+                                    if (it.id == localId) {
+                                        MessageCache.markFailed(it).copy(
+                                            rawMetadata = dev.ppipac.spike.data.outboxSendErrorMetadata(
+                                                error,
+                                                System.currentTimeMillis(),
+                                            ),
+                                        )
+                                    } else {
+                                        it
+                                    }
+                                }
+                            }
+                            state = state.copy(
+                                failure = describe(error).ifEmpty {
+                                    "Couldn't save the message on this device. Try again."
+                                },
+                            )
+                            if (open) rememberWorkspace()
+                        }
+                    }
+                    if (!failed) {
+                        state = state.copy(
+                            draft = "",
+                            staged = emptyList(),
+                            viewOnce = false,
+                            attachError = null,
+                            failure = null,
+                        )
+                        rememberWorkspace()
+                    }
+                    if (outboxUnlocked && outboxUserId != null) {
+                        runCatching { outboxRunner.kick(ignoreBackoff = false) }
+                    }
+                    refreshOutboxState()
+                }
+            }
+            return
+        }
         /*
          * The optimistic rows are on screen now. The network requests wait
          * behind this chat's queue, body after body, as the composer hands
@@ -1310,15 +1867,16 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
          */
         viewModelScope.launch {
             sendQueue.run(route.id) {
-                for ((index, body) in bodies.withIndex()) {
+                for ((index, plan) in plans.withIndex()) {
                     val localId = localIds[index]
+                    val body = plan.body
                     try {
                         val stored = api.send(
                             route.id,
                             body.text,
                             body.media?.id,
                             viewOnce = body.viewOnce,
-                            clientId = clientIds[index],
+                            clientId = plan.clientId,
                         )
                         patchChatPreview(stored)
                         if (patchSettledLog(route.id) { messages ->
@@ -1358,9 +1916,117 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         retry(message)
     }
 
-    /** Re-send one failed row; media keeps the id it was uploaded under. */
+    /** Re-send one failed row; outbox entries requeue, local markers re-enqueue. */
     private fun retry(message: Message) {
         val route = state.route as? Route.Chat ?: return
+        val outboxEntry = message.clientId?.let {
+            findOutboxEntryByClientId(state.outboxEntries, it)
+        }
+        if (outboxEntry != null) {
+            state = state.copy(
+                messages = MessageCache.patchMessageInPlace(
+                    messages = state.messages,
+                    targetId = message.id,
+                    targetClientId = message.clientId,
+                    onlyStatuses = setOf("failed", "pending"),
+                ) { item ->
+                    item.copy(status = "pending", pending = true, failed = false, rawMetadata = null)
+                },
+                failure = null,
+            )
+            rememberWorkspace()
+            viewModelScope.launch {
+                runCatching { outboxRunner.retryEntry(outboxEntry.id) }
+                refreshOutboxState()
+            }
+            return
+        }
+        val fallbackKind = when (message.kind) {
+            "voice" -> "audio"
+            "image", "video", "audio", "document", "sticker" -> message.kind
+            else -> "image"
+        }
+        val localMarker = decodeOutboxLocalMediaMarker(
+            message.pendingMediaId,
+            OutboxLocalMediaMarkerFallback(
+                kind = fallbackKind,
+                viewOnce = message.viewOnce,
+                voiceNote = message.kind == "voice",
+            ),
+        )
+        if (localMarker != null) {
+            val clientId = message.clientId ?: MessageCache.createClientId()
+            state = state.copy(
+                messages = MessageCache.patchMessageInPlace(
+                    messages = state.messages,
+                    targetId = message.id,
+                    targetClientId = message.clientId,
+                    onlyStatuses = setOf("failed", "pending"),
+                ) { item ->
+                    item.copy(
+                        status = "pending",
+                        pending = true,
+                        failed = false,
+                        clientId = item.clientId ?: clientId,
+                        rawMetadata = null,
+                    )
+                },
+                failure = null,
+            )
+            rememberWorkspace()
+            viewModelScope.launch {
+                sendQueue.run(route.id) {
+                    try {
+                        val user = outboxUserId ?: state.userId
+                            ?: throw Exception("No session token.")
+                        val result = outboxStore.enqueueEntry(
+                            userId = user,
+                            input = OutboxEntryInput(
+                                clientId = clientId,
+                                userId = user,
+                                chatId = route.id,
+                                body = OutboxMessageBody(
+                                    clientId = clientId,
+                                    text = message.text,
+                                    viewOnce = message.viewOnce.takeIf { it },
+                                ),
+                                optimisticId = message.id,
+                            ),
+                            mediaInputs = listOf(outboxLocalMediaInput(localMarker, message.viewOnce)),
+                            options = dev.ppipac.spike.data.EnqueueOptions(
+                                now = System.currentTimeMillis(),
+                                messages = state.messages,
+                            ),
+                        )
+                        if (result.reason != null) {
+                            throw Exception(
+                                "Too many messages are waiting to send. Send or delete some first.",
+                            )
+                        }
+                        if (outboxUnlocked && outboxUserId != null) {
+                            runCatching { outboxRunner.kick(ignoreBackoff = false) }
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        val open = patchSettledLog(route.id) { messages ->
+                            MessageCache.patchMessageInPlace(
+                                messages = messages,
+                                targetId = message.id,
+                                targetClientId = message.clientId,
+                                onlyStatuses = setOf("pending", "failed"),
+                            ) { MessageCache.markFailed(it) }
+                        }
+                        if (open) {
+                            state = state.copy(failure = describe(error))
+                            rememberWorkspace()
+                        }
+                    }
+                    refreshOutboxState()
+                }
+            }
+            return
+        }
         if (state.offline) {
             // Keep the failed bubble as it is; the text is still there to
             // retry once the connection is back (`chat/[id].tsx`).
@@ -1754,6 +2420,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             "vault.locked" -> {
                 discardEvents()
                 api.clearSession()
+                pauseOutboxForLock()
                 realtime.stop()
                 clearPendingServerUnlock()
                 clearMediaCaches()
@@ -1925,6 +2592,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         discardEvents()
         releaseOneShotFiles()
+        outboxRunner.stop()
         saveJob?.cancel()
         realtime.stop()
         super.onCleared()

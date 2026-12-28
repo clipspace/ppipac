@@ -29,6 +29,10 @@ data class UploadAsset(
     val file: java.io.File,
     val name: String,
     val type: String,
+    val size: Long? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val durationMs: Long? = null,
 )
 
 internal fun JSONObject.toMediaRef(): MediaRef = MediaRef(

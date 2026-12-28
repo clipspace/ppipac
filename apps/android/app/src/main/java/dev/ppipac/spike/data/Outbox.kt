@@ -63,6 +63,24 @@ data class OutboxMedia(
     val convertImagesToJpeg: Boolean = false,
 )
 
+data class OutboxMediaInput(
+    /** Local file to copy into the outbox before the draft is cleared. */
+    val asset: UploadAsset? = null,
+    /** Already-uploaded server media id (e.g. attach existing photo). */
+    val uploadedMediaId: String? = null,
+    val mediaRef: MediaRef? = null,
+    val kind: String,
+    val fileName: String? = null,
+    val mime: String? = null,
+    val viewOnce: Boolean? = null,
+    val voiceNote: Boolean? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val durationMs: Long? = null,
+    val sizeBytes: Long? = null,
+    val convertImagesToJpeg: Boolean = false,
+)
+
 data class OutboxEntry(
     val id: String,
     /** Idempotency key, generated once and reused for every retry. */

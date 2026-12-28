@@ -144,10 +144,11 @@ fun InboxScreen(
                     snoozedTotal = snoozedTotal,
                     onToggleHud = onToggleHud,
                 )
-                if (state.offline) {
+                if (state.offline || state.outbox.pending + state.outbox.paused > 0) {
                     OfflineBanner(
                         snapshot = state.connectivity,
                         checking = state.checkingConnection,
+                        outbox = state.outbox,
                         onRetry = onRetryConnection,
                         modifier = Modifier
                             .padding(horizontal = 16.dp)

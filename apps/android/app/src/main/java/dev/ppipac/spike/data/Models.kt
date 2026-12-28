@@ -200,6 +200,8 @@ data class Message(
     val pendingMediaId: String? = null,
     /** The server's provider metadata object, kept for send errors/media groups. */
     val rawMetadata: Map<String, Any?>? = null,
+    /** Provider-side id echoed on bridge rows (`Message.remote_id` when present). */
+    val remoteId: String? = null,
 )
 
 data class MessagePage(
@@ -307,6 +309,7 @@ internal fun JSONObject.toMessage(): Message = Message(
     reads = optJSONArray("reads")?.toMessageReads() ?: emptyList(),
     pendingMediaId = optStringOrNull("pending_media_id"),
     rawMetadata = optJSONObject("raw_metadata")?.let { RealtimeJson.toMap(it) },
+    remoteId = optStringOrNull("remote_id"),
 )
 
 /** One `MessageRead` row of a message's `reads`, null without a `remote_id`. */

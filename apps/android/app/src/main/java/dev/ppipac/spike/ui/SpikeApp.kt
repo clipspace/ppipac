@@ -4,11 +4,15 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 /**
  * Three screens, no navigation library: the route lives in the view model.
@@ -24,6 +28,17 @@ fun SpikeApp(viewModel: SpikeViewModel, modifier: Modifier = Modifier) {
     // System back leaves the conversation before it leaves the app, like the
     // router does in the Expo client.
     BackHandler(enabled = state.route is Route.Chat) { viewModel.back() }
+
+    // App foreground wakes the offline outbox (and retries a failed persist),
+    // as OutboxBridge's AppState `active` listener does.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.onForeground()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     PpipacDialogHost(dialogHost) {
         Crossfade(targetState = state.route, animationSpec = tween(160), label = "route") { route ->
