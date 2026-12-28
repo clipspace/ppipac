@@ -61,6 +61,13 @@ data class Chat(
      * saved echo's id swap (`applyMessageToChats` in `message-cache.ts`).
      */
     val lastMessageClientId: String? = null,
+    /**
+     * Per-chat notification level (`Chat.notification_level` in the contract);
+     * older servers omit it and the wire mute boolean stands in.
+     */
+    val notificationLevel: NotificationLevel = NotificationLevel.All,
+    /** Network mute deadline (`Chat.muted_until`), raw RFC 3339 or null. */
+    val mutedUntil: String? = null,
 )
 
 /**
@@ -106,7 +113,8 @@ data class PollVote(
 
 /**
  * One person's visible ballot on a native poll, `PollVoter` in
- * `apps/mobile/lib/types.ts`. Only non-anonymous polls carry these; the name is
+ * `apps/mobile/lib/types.ts`. Native polls carry these for anonymous polls
+ * too, as far as the bridge could see them; the name is
  * resolved by the server and may be missing for a voter the chat knows nothing
  * about.
  */
@@ -139,8 +147,8 @@ data class Poll(
     val countsPartial: Boolean = false,
     val votes: List<PollVote> = emptyList(),
     /**
-     * Who voted for what on a native, non-anonymous poll, as far as the bridge
-     * could see. Empty on anonymous polls: WhatsApp never sends those names.
+     * Who voted for what on a native poll, as far as the bridge could see;
+     * anonymous polls keep the identities the bridge supplied.
      */
     val voters: List<PollVoter> = emptyList(),
     val totals: List<PollTotal> = emptyList(),
@@ -325,22 +333,31 @@ internal fun JSONArray.toMessageReadNotices(): List<MessageReadNotice> = buildLi
     }
 }
 
-internal fun JSONObject.toChat(): Chat = Chat(
-    id = optString("id"),
-    title = optString("title", "Untitled"),
-    kind = optString("kind", "direct"),
-    unreadCount = optInt("unread_count", 0),
-    muted = optBoolean("muted", false) || optStringOrNull("muted_until") != null,
-    lastMessageAt = optStringOrNull("last_message_at"),
-    preview = optStringOrNull("last_message_preview"),
-    lastMessageId = null,
-    lastDirection = null,
-    source = optString("source", "whatsapp"),
-    archived = optBoolean("archived", false),
-    pinned = optBoolean("pinned", false),
-    snoozedUntil = optStringOrNull("snoozed_until"),
-    accountId = optStringOrNull("account_id"),
-)
+internal fun JSONObject.toChat(): Chat {
+    val rawMuted = optBoolean("muted", false)
+    val mutedUntil = optStringOrNull("muted_until")
+    return Chat(
+        id = optString("id"),
+        title = optString("title", "Untitled"),
+        kind = optString("kind", "direct"),
+        unreadCount = optInt("unread_count", 0),
+        // The wire `muted` is the server's effective full mute; an expired
+        // `muted_until` is resolved by effectiveNotificationLevel, not OR-ed
+        // in here.
+        muted = rawMuted,
+        lastMessageAt = optStringOrNull("last_message_at"),
+        preview = optStringOrNull("last_message_preview"),
+        lastMessageId = null,
+        lastDirection = null,
+        source = optString("source", "whatsapp"),
+        archived = optBoolean("archived", false),
+        pinned = optBoolean("pinned", false),
+        snoozedUntil = optStringOrNull("snoozed_until"),
+        accountId = optStringOrNull("account_id"),
+        notificationLevel = notificationLevelOf(optStringOrNull("notification_level"), rawMuted),
+        mutedUntil = mutedUntil,
+    )
+}
 
 /** One member row; an entry without an id is dropped rather than guessed at. */
 internal fun JSONObject.toChatParticipant(): ChatParticipant? {

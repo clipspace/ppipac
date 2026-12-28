@@ -8,6 +8,7 @@ import dev.ppipac.spike.data.MediaUnavailableMeta
 import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.MediaRef
 import dev.ppipac.spike.data.MessageCache
+import dev.ppipac.spike.data.NotificationLevel
 import dev.ppipac.spike.data.MessageRead
 import dev.ppipac.spike.data.MessageReadNotice
 import java.io.File
@@ -454,6 +455,26 @@ class MessageCacheTest {
         assertEquals(nasty, decoded.messages.getValue("chat-1").first().text)
         // An absent body is absent after the round trip, not an empty string.
         assertNull(decoded.messages.getValue("chat-1")[1].text)
+    }
+
+    @Test
+    fun notificationLevelAndMuteDeadlineSurviveTheCache() {
+        val mentions = chat().copy(
+            notificationLevel = NotificationLevel.Mentions,
+            mutedUntil = "2027-01-01T00:00:00Z",
+        )
+        val none = chat(id = "chat-2").copy(
+            muted = true,
+            notificationLevel = NotificationLevel.None,
+        )
+        val cache = CachedWorkspace(savedAt = now, chats = listOf(mentions, none))
+        val decoded = MessageCache.decode(MessageCache.encode(cache), now)
+        assertNotNull(decoded)
+        assertEquals(NotificationLevel.Mentions, decoded!!.chats[0].notificationLevel)
+        assertEquals("2027-01-01T00:00:00Z", decoded.chats[0].mutedUntil)
+        assertEquals(NotificationLevel.None, decoded.chats[1].notificationLevel)
+        assertNull(decoded.chats[1].mutedUntil)
+        assertEquals(cache, decoded)
     }
 
     @Test

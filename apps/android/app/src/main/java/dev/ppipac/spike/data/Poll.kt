@@ -552,7 +552,11 @@ fun voteErrorMessage(cause: Throwable, source: String? = null): String {
         if (cause.status == 0) {
             return if (cause.code == "timeout") "The server did not answer in time." else POLL_OFFLINE
         }
-        val bridgeDown = if (source != null && source != "whatsapp") POLL_BRIDGE_DOWN_OTHER else POLL_BRIDGE_DOWN
+        val bridgeDown = if (!source.isNullOrEmpty() && source != "whatsapp") {
+            POLL_BRIDGE_DOWN_OTHER
+        } else {
+            POLL_BRIDGE_DOWN
+        }
         when (cause.code) {
             "unsupported_capability" -> return "Voting isn't available for this chat."
             "poll_secret_unavailable" -> return POLL_SECRET_UNAVAILABLE

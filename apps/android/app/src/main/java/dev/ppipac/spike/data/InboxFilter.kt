@@ -28,7 +28,11 @@ internal fun isSnoozed(chat: Chat, nowMs: Long): Boolean {
 
 /** `index.tsx` unread total: chats (not messages) with unread > 0, unmuted and not snoozed. */
 internal fun inboxUnreadTotal(chats: List<Chat>, nowMs: Long): Int =
-    chats.count { !it.muted && !isSnoozed(it, nowMs) && it.unreadCount > 0 }
+    chats.count {
+        effectiveNotificationLevel(it, nowMs) != NotificationLevel.None &&
+            !isSnoozed(it, nowMs) &&
+            it.unreadCount > 0
+    }
 
 /** `index.tsx` snoozed total. */
 internal fun inboxSnoozedTotal(chats: List<Chat>, nowMs: Long): Int =
@@ -91,7 +95,8 @@ internal fun visibleInboxChats(
         } else if (snoozed) {
             return@filter false
         }
-        if (filter == InboxFilter.Unread && (chat.muted || chat.unreadCount == 0)) {
+        val muted = effectiveNotificationLevel(chat, nowMs) == NotificationLevel.None
+        if (filter == InboxFilter.Unread && (muted || chat.unreadCount == 0)) {
             return@filter false
         }
         if (filter == InboxFilter.Archived && !chat.archived) return@filter false
@@ -101,8 +106,8 @@ internal fun visibleInboxChats(
         val haystack = buildList {
             add(chat.title)
             // Search must not expose what arrived in a muted conversation.
-            add(if (chat.muted) "" else chat.preview.orEmpty())
-            add(if (chat.muted) "" else chat.lastMessageText.orEmpty())
+            add(if (muted) "" else chat.preview.orEmpty())
+            add(if (muted) "" else chat.lastMessageText.orEmpty())
             add(chat.source)
             add(chat.accountId?.let { accountNames[it] }.orEmpty())
             addAll(labels)

@@ -71,6 +71,9 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.ppipac.spike.data.CHAT_MENTIONS
+import dev.ppipac.spike.data.effectiveNotificationLevel
+import dev.ppipac.spike.data.NotificationLevel
 import dev.ppipac.spike.data.Chat
 import dev.ppipac.spike.data.INBOX_CLEAR_FILTERS
 import dev.ppipac.spike.data.InboxFilter
@@ -177,6 +180,7 @@ fun InboxScreen(
                                             entrance = entrance.value,
                                             entranceIndex = index,
                                             showDivider = index < visible.lastIndex,
+                                            nowMs = nowMs,
                                             onClick = { onOpenChat(chat) },
                                         )
                                     }
@@ -658,14 +662,18 @@ private fun ChatRow(
     entrance: Float,
     entranceIndex: Int,
     showDivider: Boolean,
+    nowMs: Long,
     onClick: () -> Unit,
 ) {
     // Eight rows is roughly one phone screen; beyond that the stagger would
     // only make the bottom of the list arrive late (RN caps the index at 8).
     val stagger = minOf(entranceIndex, 8) * 0.055f
     val progress = ((entrance - stagger) / (1f - stagger)).coerceIn(0f, 1f)
-    val marks = chat.rowMarks()
-    val unread = rowUnread(chat.muted, chat.unreadCount)
+    val level = effectiveNotificationLevel(chat, nowMs)
+    val muted = level == NotificationLevel.None
+    val mentionsOnly = level == NotificationLevel.Mentions
+    val marks = chat.rowMarks(nowMs)
+    val unread = rowUnread(muted, chat.unreadCount)
     Column {
         Row(
             modifier = Modifier
@@ -696,6 +704,7 @@ private fun ChatRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
+                    if (mentionsOnly) MentionsChip()
                     Spacer(Modifier.weight(1f))
                     Text(
                         text = inboxTime(chat.lastMessageAt),
@@ -714,7 +723,7 @@ private fun ChatRow(
                     marks.glyph?.let { PreviewGlyph(it) }
                     marks.receipt?.let { PreviewReceipt(it) }
                     Text(
-                        text = truncate(chat.rowPreviewText(), 90),
+                        text = truncate(chat.rowPreviewText(nowMs), 90),
                         fontSize = 13.5.sp,
                         lineHeight = 18.sp,
                         color = Ppipac.muted,
@@ -882,6 +891,33 @@ private fun DrawScope.drawCheck(ink: Color, stroke: Float, shift: Float) {
         lineTo(size.width * (0.84f + shift), size.height * 0.26f)
     }
     drawPath(path, ink, style = Stroke(width = stroke, cap = StrokeCap.Round))
+}
+
+/** The mentions-only chip copy (`chat.mentions` in `en.ts`). */
+internal const val CHAT_MENTIONS = "Mentions"
+
+/**
+ * `MentionsChip` in `chat-row.tsx`: 6 dp horizontal / 1 dp vertical padding,
+ * pill radius, raised fill, hairline ruleStrong border, 10/13 sp muted text.
+ */
+@Composable
+private fun MentionsChip() {
+    val shape = RoundedCornerShape(999.dp)
+    Box(
+        modifier = Modifier
+            .padding(0.dp)
+            .background(Ppipac.raised, shape)
+            .border(0.5.dp, Ppipac.ruleStrong, shape)
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+    ) {
+        Text(
+            text = CHAT_MENTIONS,
+            fontSize = 10.sp,
+            lineHeight = 13.sp,
+            color = Ppipac.muted,
+            maxLines = 1,
+        )
+    }
 }
 
 @Composable

@@ -27,6 +27,7 @@ import dev.ppipac.spike.data.pollVoteAffordance
 import dev.ppipac.spike.data.pollVoteCount
 import dev.ppipac.spike.data.pollVoterGroups
 import dev.ppipac.spike.data.pollVoterLabel
+import dev.ppipac.spike.data.pollVoteFailure
 import dev.ppipac.spike.data.pollVoterSummary
 import dev.ppipac.spike.data.sameBallot
 import dev.ppipac.spike.data.selectedPollOptions
@@ -512,6 +513,16 @@ class PollTest {
         )
         assertEquals(listOf("Ada", "Unknown voter ×2"), mixed.labels)
         assertEquals(0, mixed.extra)
+        // Duplicate names are collapsed and counted in extra; a zero cap
+        // leaves every voter in extra.
+        val duplicate = pollVoterSummary(
+            listOf(PollVoter("u1", "Ada", listOf("a")), PollVoter("u2", "Ada", listOf("a"))),
+        )
+        assertEquals(listOf("Ada"), duplicate.labels)
+        assertEquals(1, duplicate.extra)
+        val none = pollVoterSummary(voters, limit = 0)
+        assertEquals(emptyList<String>(), none.labels)
+        assertEquals(5, none.extra)
     }
 
     @Test
@@ -589,6 +600,18 @@ class PollTest {
             "The WhatsApp connection is down. Try again in a moment.",
             voteErrorMessage(ApiException(502, "x", "raw"), source = "whatsapp"),
         )
+        assertEquals(
+            "The WhatsApp connection is down. Try again in a moment.",
+            voteErrorMessage(ApiException(502, "x", "raw"), source = ""),
+        )
+        // PollVoteFailure passes the source through and restores the ballot copy.
+        val failure = pollVoteFailure(
+            listOf("o1"),
+            ApiException(409, "bridge_unavailable", "raw"),
+            source = "instagram",
+        )
+        assertEquals(listOf("o1"), failure.selected)
+        assertEquals("The connection to this source is down. Try again in a moment.", failure.error)
         // Errors the app raised itself keep their message: it is copy, not a server string.
         assertEquals("You're offline. Voting needs a connection.", voteErrorMessage(Exception("You're offline. Voting needs a connection.")))
         assertEquals("Your vote was not saved.", voteErrorMessage(Exception("")))

@@ -44,10 +44,24 @@ internal fun previewSemantics(
 internal fun Chat.previewMarks(): PreviewSemantics =
     previewSemantics(lastKind, lastMediaKind, lastHasPoll, lastDirection, lastStatus)
 
+/** The quiet preview copy a fully muted row shows (`chat.muted` in `en.ts`). */
+internal const val CHAT_MUTED = "Muted"
+
+/** The mentions-only chip copy (`chat.mentions` in `en.ts`). */
+internal const val CHAT_MENTIONS = "Mentions"
+
 /** `chat-row.tsx`: a muted row draws no preview glyph or receipt. */
-internal fun Chat.rowMarks(): PreviewSemantics =
-    if (muted) PreviewSemantics(null, null) else previewMarks()
+internal fun Chat.rowMarks(nowMs: Long = System.currentTimeMillis()): PreviewSemantics =
+    if (effectiveNotificationLevel(this, nowMs) == NotificationLevel.None) {
+        PreviewSemantics(null, null)
+    } else {
+        previewMarks()
+    }
 
 /** `chat-row.tsx`: a muted row's preview is the quiet "Muted" copy. */
-internal fun Chat.rowPreviewText(): String =
-    if (muted) "Muted" else preview.orEmpty()
+internal fun Chat.rowPreviewText(nowMs: Long = System.currentTimeMillis()): String =
+    if (effectiveNotificationLevel(this, nowMs) == NotificationLevel.None) {
+        CHAT_MUTED
+    } else {
+        preview.orEmpty()
+    }

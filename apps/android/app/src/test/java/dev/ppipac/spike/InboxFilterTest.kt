@@ -5,6 +5,7 @@ import dev.ppipac.spike.data.Chat
 import dev.ppipac.spike.data.InboxFilter
 import dev.ppipac.spike.data.InboxFilterPrefs
 import dev.ppipac.spike.data.MessageCache
+import dev.ppipac.spike.data.NotificationLevel
 import dev.ppipac.spike.data.inboxEmptyCopy
 import dev.ppipac.spike.data.inboxSnoozedTotal
 import dev.ppipac.spike.data.inboxUnreadTotal
@@ -33,6 +34,8 @@ class InboxFilterTest {
         pinned: Boolean = false,
         snoozedUntil: String? = null,
         accountId: String? = null,
+        notificationLevel: NotificationLevel = NotificationLevel.All,
+        mutedUntil: String? = null,
     ) = Chat(
         id = id,
         title = title,
@@ -49,6 +52,8 @@ class InboxFilterTest {
         snoozedUntil = snoozedUntil,
         accountId = accountId,
         lastMessageText = lastText,
+        notificationLevel = notificationLevel,
+        mutedUntil = mutedUntil,
     )
 
     @Test
@@ -133,6 +138,28 @@ class InboxFilterTest {
         )
         assertEquals(emptyList<String>(), visibleInboxChats(listOf(muted), "secret", InboxFilter.All, nowMs = now).map { it.id })
         assertEquals(listOf("muted"), visibleInboxChats(listOf(muted), "quiet", InboxFilter.All, nowMs = now).map { it.id })
+    }
+
+    @Test
+    fun mentionsOnlyChatsStayUnreadWhileAnActiveNetworkMuteSilences() {
+        val chats = listOf(
+            chat("mentions", unread = 2, notificationLevel = NotificationLevel.Mentions, preview = "hey @me"),
+            chat("future", unread = 3, notificationLevel = NotificationLevel.All, mutedUntil = "2030-01-01T00:00:00Z", preview = "hidden"),
+            chat("expired", unread = 1, notificationLevel = NotificationLevel.All, mutedUntil = "2020-01-01T00:00:00Z", preview = "visible"),
+        )
+        assertEquals(2, inboxUnreadTotal(chats, now))
+        assertEquals(
+            setOf("mentions", "expired"),
+            visibleInboxChats(chats, "", InboxFilter.Unread, nowMs = now).map { it.id }.toSet(),
+        )
+        assertEquals(
+            listOf("mentions"),
+            visibleInboxChats(chats, "@me", InboxFilter.All, nowMs = now).map { it.id },
+        )
+        assertEquals(
+            emptyList<String>(),
+            visibleInboxChats(chats, "hidden", InboxFilter.All, nowMs = now).map { it.id },
+        )
     }
 
     @Test

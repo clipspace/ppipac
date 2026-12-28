@@ -68,7 +68,7 @@ class CacheFile(private val file: File) : CacheStore {
 
 object MessageCache {
 
-    const val VERSION = 9
+    const val VERSION = 10
     const val MAX_AGE_MS = 24L * 60 * 60 * 1000
     const val OPTIMISTIC_PREFIX = "local:"
     const val OUTGOING_MATCH_WINDOW_MS = 60_000L
@@ -82,9 +82,10 @@ object MessageCache {
      * The row, the four preview-mark facts (v3), the inbox filter/search
      * fields (v7): archived, pinned, snoozed_until, account_id, source and the
      * newest message's text, the newest message's own timestamp (v8) for the
-     * stale-head refresh, and that message's client idempotency key (v9).
+     * stale-head refresh, that message's client idempotency key (v9), and the
+     * per-chat notification level + network mute deadline (v10).
      */
-    private const val CHAT_FIELDS = 22
+    private const val CHAT_FIELDS = 24
     /**
      * Eleven message fields, the attachment ref the bubble draws, the
      * missing-attachment reason/size pair (v4), the poll JSON the card
@@ -826,6 +827,8 @@ object MessageCache {
             appendField(chat.lastMessageText.orEmpty())
             appendField(chat.lastMessageTimestamp.orEmpty())
             appendField(chat.lastMessageClientId.orEmpty())
+            appendField(chat.notificationLevel.wire)
+            appendField(chat.mutedUntil.orEmpty())
             append('\n')
         }
         cache.messages.forEach { (chatId, messages) ->
@@ -904,6 +907,11 @@ object MessageCache {
             lastMessageText = unescape(fields[19]).ifEmpty { null },
             lastMessageTimestamp = unescape(fields[20]).ifEmpty { null },
             lastMessageClientId = unescape(fields[21]).ifEmpty { null },
+            notificationLevel = notificationLevelOf(
+                unescape(fields[22]),
+                fields[5] == "true",
+            ),
+            mutedUntil = unescape(fields[23]).ifEmpty { null },
         )
     }
 

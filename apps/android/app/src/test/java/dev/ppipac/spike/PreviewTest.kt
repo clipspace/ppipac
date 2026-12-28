@@ -2,6 +2,7 @@ package dev.ppipac.spike
 
 import dev.ppipac.spike.data.Chat
 import dev.ppipac.spike.data.MediaRef
+import dev.ppipac.spike.data.NotificationLevel
 import dev.ppipac.spike.data.MentionRef
 import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.Poll
@@ -168,5 +169,39 @@ class PreviewTest {
         val open = muted.copy(muted = false)
         assertEquals("hi", open.rowPreviewText())
         assertEquals("read", open.rowMarks().receipt)
+    }
+
+    @Test
+    fun aMentionsOnlyRowKeepsItsPreviewAndMarksUntilAMuteIsActive() {
+        val nowMs = 1_766_000_000_000L // 2025-12-15; before 2027 and after 2020.
+        val mentions = Chat(
+            id = "c1",
+            title = "Ada",
+            kind = "group",
+            unreadCount = 3,
+            muted = false,
+            lastMessageAt = "2026-12-14T10:00:00Z",
+            preview = "hi",
+            lastMessageId = "m1",
+            lastDirection = "outgoing",
+            lastKind = "text",
+            lastStatus = "read",
+            notificationLevel = NotificationLevel.Mentions,
+            mutedUntil = "2027-01-01T00:00:00Z",
+        )
+        assertEquals("hi", mentions.rowPreviewText(nowMs))
+        assertEquals("read", mentions.rowMarks(nowMs).receipt)
+
+        val expired = mentions.copy(
+            notificationLevel = NotificationLevel.All,
+            mutedUntil = "2020-01-01T00:00:00Z",
+        )
+        assertEquals("hi", expired.rowPreviewText(nowMs))
+        val future = mentions.copy(
+            notificationLevel = NotificationLevel.All,
+            mutedUntil = "2027-01-01T00:00:00Z",
+        )
+        assertEquals("Muted", future.rowPreviewText(nowMs))
+        assertEquals(PreviewSemantics(null, null), future.rowMarks(nowMs))
     }
 }

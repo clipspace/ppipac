@@ -132,7 +132,6 @@ import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.Poll
 import dev.ppipac.spike.data.PollCreate
 import dev.ppipac.spike.data.PollVoteAffordance
-import dev.ppipac.spike.data.PollVoter
 import dev.ppipac.spike.data.PollVoterGroup
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.UploadPhase
@@ -2057,8 +2056,9 @@ private fun PollCard(
 
 /**
  * The votes sheet behind "View votes", `Sheet` in `poll-card.tsx`: the poll
- * question, then one group per option with named voters (initials avatar and
- * name). Anonymous polls and polls without a named voter never open it.
+ * question, then one group per option with its voters (initials avatar and
+ * name, fallback label for nameless voters). Anonymous polls are included, and
+ * any poll with at least one voter opens it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
