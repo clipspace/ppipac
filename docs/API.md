@@ -77,6 +77,15 @@ bridge protocol (not part of the public API).
 >   `3b73043`/`7ef5820`/`7944de0`): last 20 distinct incoming senders warmed
 >   with bounded concurrency, stale refresh survives failed refreshes/backoff;
 >   see [Internal bridge protocol](#internal-bridge-protocol).
+> - Media filename normalization (`174aca5`), link-preview bare domains/IDN
+>   (`d33444e`/`fb5ca7f`/`0957ec7`), inbox search no longer matching account
+>   `display_name`/source labels + NFD/diacritic ranking + directory drop
+>   (`36ab26c`/`0957ec7`), contact-name validation/precedence/LID-PN alias merge
+>   + backfill migration on user DB open (`2876ab6`/`0a22dab`/`0957ec7`/
+>   `8a6cc10`/`6cf72ca6`/`bb14ad8`), history batch ingest + WA creds/queue caps,
+>   WA view-once video neutral stub/quote privacy (`73fba544`/`174aca5`/
+>   `a59194a`). Deployed live 2026-12-28 03:47 CET; see
+>   [Search](#beta-multi-source-api)/[Internal bridge protocol](#internal-bridge-protocol).
 >
 > Check the OpenAPI file for exact request/response shapes.
 
@@ -219,6 +228,11 @@ streaming caps, and proxies disabled. Preview images and favicons must be
 requested through the image route with the bearer token so the phone never
 contacts the third-party host directly. Successful results are cached in memory
 for 30 minutes; cache hits are free, misses are rate limited per account.
+Since `d33444e`/`fb5ca7f`/`0957ec7`, bare domains without a scheme are accepted
+and normalized to `https://` by `parse_request_url` (SSRF validation still
+applies); clients linkify the same bare domains and IDN hosts with Unicode-aware
+boundaries (punycode for `münich.com`/`české.cz`/`žluťoučký.cz`, no partial
+`nich.com` match).
 
 ### Rules
 
@@ -623,7 +637,13 @@ scan (newest 5,000 rows). A response carries `mode` (`index` or `scan`) and
 match count, then recency. `snippets` maps message id to plain text around the
 match, with `\u0001`/`\u0002` around the highlighted span — never HTML. `chats`
 maps chat id to `{id,title,kind,source,account_id}` so results render without a
-separate chat list. `has_more` and `next_offset` support paging.
+separate chat list. `has_more` and `next_offset` support paging. Since
+`0957ec7` query ranking folds NFD and special diacritics to ASCII equivalents
+(mobile/web mirror it via `foldSearchText`), and the inbox no longer matches
+account `display_name` or source labels (an Instagram account display name
+previously matched every Instagram chat); `/directory/search` drops
+non-matching bridge results instead of appending them. Desktop search folding
+and contact-name/contact-map parity remain gaps.
 
 An empty `q` is `400`. A filtered query with no hits returns empty maps/lists.
 A locked vault returns `423`. While the index is still building the server
@@ -1034,7 +1054,12 @@ image
 ```
 
 `201 { "media": { "id": "…", "kind": "image", "mime_type": "image/jpeg", … } }`.
-The id is used in `media_ids` when sending.
+The id is used in `media_ids` when sending. If `file_name` is null, `"file"` or
+extensionless, the server derives a filename from the MIME type
+(`resolveDownloadFileName`/`extensionForMime`, e.g. `photo.jpg`); `to_ref` and
+`parse_upload` normalize stored names and bridge uploaders send MIME-based
+filenames (`174aca5`). Downloads set `Content-Disposition` with that normalized
+name.
 
 ### Bootstrap and delta sync
 
@@ -1129,6 +1154,11 @@ Authorization: Bearer pp_…
   DEK and a `media.thumbnail` AAD bound to `<id>.w<width>`. Generation is
   single-flight per `(media, width)`; a 30 s lock timeout falls back to the
   base bytes and idle lock entries are released. Concurrent requests coalesce.
+  Since `174aca5` a 1280 cache hit skips the base thumbnail/DB lookup and
+  generation runs under a global semaphore of 2 to keep photo-heavy chats from
+  starving the server; mobile requests responsive buckets
+  `{128,256,512,1280}` (`thumbnailWidthFor`, no `w=800`, no 512→1280 double
+  fetch via `shouldUpgradeThumbnail`).
 - Requires an unlocked vault for encrypted accounts (`423`). Same auth,
   view-once and conditional caching rules as the base thumbnail: unopened
   incoming view-once media returns `403`, a spent view-once request returns
@@ -1420,7 +1450,7 @@ Event types and data:
 | `qr` | `qr`, `expires_at` |
 | `connection` | `state` (`disconnected\|pairing\|connected\|error`), `phone_number?`, `remote_account_id?`, `display_name?`, `capabilities?`, `last_error?`, `last_error_code?` |
 | `chat` | `remote_id`, `title`, `kind` |
-| `message` | `chat` (`remote_id`, `title`, `kind`), `message` (`remote_id`, `sender_remote_id`, `sender_name`, `timestamp`, `direction`, `kind`, `text?`, `media?`, `view_once`, `reply_to_remote_id?`, `status?`, `historical?`), `raw_metadata?` |
+| `message` | `chat` (`remote_id`, `title`, `kind`), `message` (`remote_id`, `sender_remote_id`, `sender_name`, `timestamp`, `direction`, `kind`, `text?`, `media?`, `view_once`, `reply_to_remote_id?`, `status?`, `historical?`), `raw_metadata?`; top-level `participant?` carries the group history author JID (server treats it as sender context; masked placeholders are rejected/ignored) |
 | `message_update` | `chat_remote_id`, `message_remote_id`, `text?`, `edited_at?`, `status?`, `reactions?` |
 | `message_delete` | `chat_remote_id`, `message_remote_id`, `deleted_at`, `reason?` |
 | `message_pin` | `chat_remote_id`, `message_remote_id`, `pinned`, `pinned_at`, `duration_seconds?`, `expires_at?`, `actor_remote_id?`, `actor_name?`, `from_me?` |
@@ -1428,8 +1458,8 @@ Event types and data:
 | `receipt` | `chat_remote_id`, `message_remote_ids[]`, `status` (`sent\|delivered\|read\|failed`), `timestamp` |
 | `presence` | `chat_remote_id`, `sender_remote_id`, `status` (`online\|offline`), `timestamp` |
 | `typing` | `chat_remote_id`, `sender_remote_id`, `is_typing`, `timestamp` |
-| `contacts` | `contacts[]` (`remote_id`, `name?`, `phone_number?`, `avatar_url?`) |
-| `history` | `chats[]`, `contacts[]`; messages are ignored and delivered individually |
+| `contacts` | `contacts[]` (`remote_id`, `name?`, `phone_number?`, `avatar_url?`); placeholder/phone-only/JID/LID/generic names rejected, non-person JIDs dropped |
+| `history` | `chats[]`, `contacts[]`; message batches accepted by `174aca5` (chunks of 100, one transaction/dedupe, single `chat.updated` + `sync(reason:history)` per chat) |
 
 Requirements:
 
@@ -1449,6 +1479,25 @@ Requirements:
   dedupe applies. `duration_seconds` is clamped to a 2592000 max with a 604800
   fallback, more than 3 pins are still kept for WhatsApp accuracy, and LID
   duplicate merge unions pin fields.
+- **History/media/contact hardening (`174aca5`, `bb14ad8`, `0957ec7`):** history
+  ingest is batched in chunks of 100 inside one transaction with dedupe and one
+  `chat.updated` + `sync(reason:history)` per chat; WhatsApp credentials limit
+  is 16 MiB with compaction on save (`processedHistoryMessages=200`,
+  message-secret=1000, retry backoff 1→60 s, warn once), and the bridge event
+  queue is 5000 with critical-event protection, low-priority eviction and
+  throttled logs (live failed-media stays critical/retries bounded). History
+  media pauses after 25 failures. WhatsApp view-once video/unknown media emits
+  a neutral stub `{kind:"system", view_once:true, text:"View-once media",
+  raw_metadata:{view_once_unavailable:true|media_unavailable:true}}`, and
+  quotes for live/stub view-once carry `{conversation:"View-once media"}` with
+  no inner media/caption; `video/3gpp` and `video/3g2` are accepted as video.
+  Contact validation rejects masked/placeholder names (`∙•*●▪…`), phone-only/
+  JID/LID/generic tokens; precedence is saved contact > verifiedName >
+  notify/push > username with custom `title_custom` preserved (legacy
+  `title_custom=0` one-time rename policy), LID/PN merge copies nickname and
+  maintains `chat_aliases`; the backfill migration runs on user DB open after
+  vault unlock (idempotent transaction repairing titles and masked
+  `sender_name`).
 
 Internal endpoint summary:
 
