@@ -732,6 +732,7 @@ function DriveBackupAccountSettings() {
             {status.last_error_code &&
             !(
               isReconnectCode(status.last_error_code) &&
+              status.media_enabled &&
               status.media?.reason === "access_revoked"
             ) ? (
               <div
