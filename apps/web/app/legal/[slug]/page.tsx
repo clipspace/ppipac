@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { DrivePrivacySection } from "@/components/drive-privacy";
 import { LegalMarkdown } from "@/components/legal/markdown";
 import { LegalLinks } from "@/components/legal/legal-links";
 import { getLegalDoc, LEGAL_DOCS } from "@/lib/legal-docs";
@@ -64,6 +65,8 @@ export default async function LegalDocumentPage({
       <article className="mt-8">
         <LegalMarkdown source={source} />
       </article>
+
+      {doc.slug === "privacy" ? <DrivePrivacySection /> : null}
 
       <div className="mt-10 border-t border-rule pt-5">
         <LegalLinks />

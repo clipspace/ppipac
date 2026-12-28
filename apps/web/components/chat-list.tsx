@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Chat, NotificationLevel } from "@ppipac/contracts";
 
 import { Avatar } from "@/components/avatar";
+import { DriveBackupCard } from "@/components/drive-backup-card";
 import { useConnections } from "@/components/connections-provider";
 import { NewChatDialog } from "@/components/new-chat-dialog";
 import { NotificationLevelPicker } from "@/components/notification-level-picker";
@@ -586,6 +587,8 @@ export function ChatList({
           </ul>
         )}
       </div>
+
+      <DriveBackupCard />
 
       <NewChatDialog
         open={newChatOpen}
