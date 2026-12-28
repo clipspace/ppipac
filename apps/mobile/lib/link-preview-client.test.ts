@@ -101,6 +101,22 @@ describe("linkPreviewImageSource", () => {
 });
 
 describe("fetchLinkPreview request state machine", () => {
+  it("normalizes a bare domain to an absolute https URL before requesting", async () => {
+    const { mock, calls } = deferredFetch();
+    vi.stubGlobal("fetch", mock);
+    const expected = "https://clipspace.djt-group.com/";
+    const pending = fetchLinkPreview("clipspace.djt-group.com");
+    expect(calls[0]?.url).toBe(
+      "https://ppipac.test/api/v1/link-preview?url=" +
+        encodeURIComponent(expected),
+    );
+    calls[0]?.resolve(responseFor(previewFor(expected)));
+    await expect(pending).resolves.toEqual(previewFor(expected));
+    expect(getCachedLinkPreview("clipspace.djt-group.com")).toEqual(
+      previewFor(expected),
+    );
+  });
+
   it("dedupes in-flight requests and sends auth, returning the cached preview", async () => {
     const { mock, calls } = deferredFetch();
     vi.stubGlobal("fetch", mock);

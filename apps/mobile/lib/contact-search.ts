@@ -13,6 +13,7 @@
  */
 
 import type { BetaChat, BetaMessage, ChatRow } from "./types";
+import { foldSearchText } from "./search-fold";
 
 export interface DeviceContactLike {
   name: string;
@@ -438,7 +439,7 @@ export function contactSearchFields(
 }
 
 function matchesText(texts: readonly string[], needle: string): boolean {
-  return texts.some((text) => text.toLowerCase().includes(needle));
+  return texts.some((text) => foldSearchText(text).includes(needle));
 }
 
 export function chatMatchesQuery(
@@ -448,7 +449,7 @@ export function chatMatchesQuery(
 ): boolean {
   const raw = query.trim();
   if (!raw) return true;
-  const needle = raw.toLowerCase();
+  const needle = foldSearchText(raw);
   const { texts, digits } = contactSearchFields(target, options);
   if (matchesText(texts, needle)) return true;
   const queryDigits = phoneQueryDigits(raw);

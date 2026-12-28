@@ -2,6 +2,11 @@ import { Linking } from "react-native";
 import type { ChatParticipant, Contact } from "@ppipac/contracts";
 
 import { callMessageInfo } from "./call-message";
+import {
+  buildContactDirectory,
+  contactDisplayName,
+  validDisplayName,
+} from "./contact-names";
 import { senderPhone } from "./sender-label";
 import type { BetaChat, BetaMessage } from "./types";
 
@@ -55,7 +60,11 @@ export async function openWhatsAppCall(
 }
 
 export interface WhatsAppCallPhoneInput {
-  chat: Pick<BetaChat, "source" | "kind" | "title"> | null | undefined;
+  chat:
+    | (Pick<BetaChat, "source" | "kind" | "title"> &
+        Partial<Pick<BetaChat, "id" | "remote_id">>)
+    | null
+    | undefined;
   participants?: readonly ChatParticipant[];
   contacts?: readonly Contact[];
   messages?: readonly BetaMessage[];
@@ -91,16 +100,27 @@ export function whatsappCallPhone(
   }
   const title = chat.title?.trim() ?? "";
   const titleDigits = digitsOnly(title);
-  const matchedContact = contacts.find((contact) => {
-    if (contact.name !== null && contact.name === title) return true;
-    if (titleDigits.length < MIN_DIALABLE_DIGITS) return false;
-    return (
-      contact.phone_number !== null &&
-      digitsOnly(contact.phone_number) === titleDigits
-    );
-  });
-  const contactById = (id: string) =>
-    contacts.find((contact) => contact.id === id);
+  const titlePhone =
+    titleDigits.length >= MIN_DIALABLE_DIGITS && PHONE_TITLE.test(title);
+  const directory = buildContactDirectory(contacts, participants);
+  const titleName = validDisplayName(title);
+  const identityContact =
+    directory.contactFor(chat.remote_id ?? null) ??
+    directory.contactFor(chat.id ?? null);
+  const titlePhoneContact = titlePhone
+    ? (directory.contactFor(title) ??
+      contacts.find(
+        (contact) =>
+          contact.phone_number !== null &&
+          digitsOnly(contact.phone_number) === titleDigits,
+      ))
+    : undefined;
+  const matchedByName =
+    titleName !== null
+      ? contacts.find((contact) => contactDisplayName(contact) === titleName)
+      : undefined;
+  const matchedContact =
+    titlePhoneContact ?? matchedByName ?? identityContact;
   const participantById = (id: string) =>
     participants.find((participant) => participant.id === id);
   const selfIds = new Set(
@@ -114,7 +134,10 @@ export function whatsappCallPhone(
   // (and often the shared phone) even when no message history is loaded yet.
   for (const participant of participants) {
     if (selfIds.has(participant.id)) continue;
-    const contactPhone = contactById(participant.id)?.phone_number ?? null;
+    const contactPhone =
+      directory.phoneFor(participant.id) ??
+      matchedContact?.phone_number ??
+      null;
     const resolved = acceptedPhone(
       senderPhone(participant.id, participant, contactPhone),
     );
@@ -141,7 +164,7 @@ export function whatsappCallPhone(
       senderPhone(
         senderId,
         participantById(senderId),
-        contactById(senderId)?.phone_number ??
+        directory.phoneFor(senderId) ??
           matchedContact?.phone_number ??
           null,
       ),
@@ -149,10 +172,26 @@ export function whatsappCallPhone(
     if (resolved) return resolved;
   }
 
-  // 4. The contact book row matched by name or phone-number title.
-  if (matchedContact?.phone_number) {
+  // 4. The contact book row matched by title/identity or phone digits.
+  if (matchedContact) {
     const resolved = acceptedPhone(
-      senderPhone(matchedContact.id, null, matchedContact.phone_number),
+      senderPhone(
+        matchedContact.id,
+        participantById(matchedContact.id),
+        directory.phoneFor(matchedContact.id) ??
+          matchedContact.phone_number,
+      ),
+    );
+    if (resolved) return resolved;
+  }
+
+  if (titlePhone) {
+    const resolved = acceptedPhone(
+      senderPhone(
+        chat.remote_id ?? title,
+        null,
+        directory.phoneFor(chat.remote_id ?? title) ?? title,
+      ),
     );
     if (resolved) return resolved;
   }

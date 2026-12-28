@@ -156,6 +156,36 @@ describe("buildConversationItems", () => {
     expect(albums[0]!.key).toBe("album-a");
   });
 
+  it("splits a long photo run into bounded albums so tiles mount in batches", () => {
+    const photo = (id: string) =>
+      message(id, {
+        kind: "image",
+        text: null,
+        media: { id: `m-${id}` } as BetaMessage["media"],
+      });
+    // Newest-first input: p8 is newest, p1 oldest. Each album is at most 6.
+    const ids = Array.from({ length: 8 }, (_, index) => `p${index + 1}`);
+    const newestFirst = [...ids].reverse().map(photo);
+    const albums = buildConversationItems(newestFirst).filter(
+      (item): item is Extract<ReturnType<typeof buildConversationItems>[number], { kind: "album" }> =>
+        item.kind === "album",
+    );
+    expect(albums).toHaveLength(2);
+    // Built newest-first, so the first album holds the six newest photos and
+    // the second holds the remaining two oldest.
+    expect(albums[0]!.messages.map((entry) => entry.id)).toEqual([
+      "p3",
+      "p4",
+      "p5",
+      "p6",
+      "p7",
+      "p8",
+    ]);
+    expect(albums[1]!.messages.map((entry) => entry.id)).toEqual(["p1", "p2"]);
+    expect(albums[0]!.key).toBe("album-p3");
+    expect(albums[1]!.key).toBe("album-p1");
+  });
+
   it("keeps reacted and read photos out of albums so their chrome is not lost", () => {
     const photo = (id: string, overrides: Partial<BetaMessage> = {}) =>
       message(id, {

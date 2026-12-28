@@ -343,4 +343,48 @@ describe("whatsappCallPhone", () => {
       }),
     ).toBeNull();
   });
+
+  it("matches a masked-title chat through remote_id/alias contact and rejects masked phone values", () => {
+    const lid = "247570538430587@lid";
+    expect(
+      whatsappCallPhone({
+        chat: chat({ title: "+420∙∙∙∙∙∙∙66", remote_id: lid }),
+        contacts: [
+          contact({
+            id: lid,
+            name: "+420∙∙∙∙∙∙∙66",
+            phone_number: "+420 602 051 566",
+          }),
+        ],
+      }),
+    ).toBe("+420 602 051 566");
+    expect(
+      whatsappCallPhone({
+        chat: chat({ title: "+420∙∙∙∙∙∙∙66" }),
+        participants: [
+          participant({ id: lid, phone_number: "+420∙∙∙∙∙∙∙66" }),
+        ],
+        contacts: [
+          contact({
+            id: lid,
+            name: "+420∙∙∙∙∙∙∙66",
+            phone_number: "+420 602 051 566",
+          }),
+        ],
+      }),
+    ).toBe("+420 602 051 566");
+    expect(
+      whatsappCallPhone({
+        chat: chat({ title: "+420∙∙∙∙∙∙∙66" }),
+        participants: [participant({ id: lid, phone_number: "+420∙∙∙∙∙∙∙66" })],
+        contacts: [
+          contact({
+            id: lid,
+            name: "+420∙∙∙∙∙∙∙66",
+            phone_number: "+420∙∙∙∙∙∙∙66",
+          }),
+        ],
+      }),
+    ).toBeNull();
+  });
 });

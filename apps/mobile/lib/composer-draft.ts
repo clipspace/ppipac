@@ -13,6 +13,8 @@
  * leaves as a message.
  */
 
+import { validDisplayName } from "./contact-names";
+
 export interface DraftSeedInput {
   /** Who owns the field right now: the chat, or the message being edited. */
   owner: string;
@@ -275,16 +277,16 @@ export function buildMentionIndex<
 ): MentionIndex<P> {
   const savedNames = new Map<string, string>();
   for (const contact of deviceContacts) {
-    if (!savedNames.has(contact.phoneDigits)) {
-      savedNames.set(contact.phoneDigits, contact.name);
+    const savedName = validDisplayName(contact.name);
+    if (savedName && !savedNames.has(contact.phoneDigits)) {
+      savedNames.set(contact.phoneDigits, savedName);
     }
   }
 
   const entries: MentionIndex<P> = [];
   for (const participant of participants) {
-    const rawName = participant.name;
-    if (!rawName || !rawName.trim()) continue;
-    const participantName = rawName.trim();
+    const participantName = validDisplayName(participant.name);
+    if (!participantName) continue;
     const fallbackId = participant.id.split("@")[0] ?? "";
     const fallbackDigits =
       !participant.phone_number && /^\d{6,}$/.test(fallbackId)

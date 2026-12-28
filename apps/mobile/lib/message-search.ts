@@ -5,27 +5,28 @@
  */
 
 import type { BetaMessage } from "./types";
+import { foldSearchText } from "./search-fold";
 
 /**
- * Case-insensitive match against the message text, sender name, transcript,
- * and rendered snippet. An empty query matches every message.
+ * Case- and diacritic-insensitive match against the message text, sender
+ * name, transcript, and rendered snippet. An empty query matches every
+ * message.
  */
 export function messageMatchesQuery(
   message: BetaMessage,
   query: string,
   snippet = "",
 ): boolean {
-  const needle = query.trim().toLowerCase();
+  const needle = foldSearchText(query.trim());
   if (!needle) return true;
-  return [
-    message.text ?? "",
-    message.sender_name ?? "",
-    message.transcript ?? "",
-    snippet,
-  ]
-    .join(" ")
-    .toLowerCase()
-    .includes(needle);
+  return foldSearchText(
+    [
+      message.text ?? "",
+      message.sender_name ?? "",
+      message.transcript ?? "",
+      snippet,
+    ].join(" "),
+  ).includes(needle);
 }
 
 /**

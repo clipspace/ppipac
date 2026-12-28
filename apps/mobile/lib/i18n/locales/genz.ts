@@ -1123,6 +1123,7 @@ export const genz: Record<TranslationKey, string> = {
   "media.saveKind": "Save {kind} 💾",
   "media.shareKind": "Share {kind} 📤",
   "media.savedToPhotos": "Saved to Photos ✅",
+  "media.saveSheetFallback": "Opened the system save sheet — choose where to save it.",
   "media.openedInNewTab": "The {kind} opened in a new tab — save it from there 🗂️",
   "media.saveKindFailed": "Couldn't save the {kind} 😬",
   "media.shareKindFailed": "Couldn't share the {kind} 📡",

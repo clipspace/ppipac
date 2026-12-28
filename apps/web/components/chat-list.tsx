@@ -26,6 +26,7 @@ import { sourceHasProfilePhotos } from "@/lib/avatars";
 import { formatRelativeTime, chatPreview } from "@/lib/format";
 import { isSnoozed, formatDueTime } from "@/lib/scheduling";
 import { isApiError } from "@/lib/api";
+import { chatMatchesInboxQuery } from "@/lib/chat-search";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 
 type Filter = "all" | "unread" | "archived" | "snoozed";
@@ -152,7 +153,7 @@ export function ChatList({
   );
 
   const visible = useMemo(() => {
-    const needle = query.trim().toLowerCase();
+    const needle = query.trim();
     return chats
       .filter((chat) => {
         const snoozed = isSnoozed(chat, nowMs);
@@ -175,25 +176,14 @@ export function ChatList({
           return false;
         }
         if (!needle) return true;
-        const source = SOURCE_LABELS[chatSourceId(chat)].toLowerCase();
-        const preview = chatPreview(chat, previews[chat.id]).toLowerCase();
-        const account = accounts.find(
-          (entry) => entry.id === chatAccountId(chat),
-        );
-        const accountName = account?.display_name.toLowerCase() ?? "";
-        return (
-          chat.title.toLowerCase().includes(needle) ||
-          source.includes(needle) ||
-          accountName.includes(needle) ||
-          preview.includes(needle)
-        );
+        return chatMatchesInboxQuery(chat, needle, previews[chat.id]);
       })
       .sort((a, b) => {
         const at = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
         const bt = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
         return bt - at;
       });
-  }, [accounts, accountFilter, chats, filter, nowMs, previews, query, sourceFilter]);
+  }, [accountFilter, chats, filter, nowMs, previews, query, sourceFilter]);
 
   return (
     <section

@@ -1,9 +1,14 @@
-import { useRef } from "react";
+import { useMemo, useRef } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import type { ChatParticipant, Contact } from "@ppipac/contracts";
 
 import type { BetaChat, BetaMessage, ChatSource } from "@/lib/types";
+import {
+  buildContactDirectory,
+  identityLookupKeys,
+  validDisplayName,
+} from "@/lib/contact-names";
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { openWhatsAppCall, whatsappCallPhone } from "@/lib/whatsapp-call";
@@ -16,26 +21,9 @@ import { Icon } from "./ui/icons";
 import { Rule } from "./ui/rule";
 import { Sheet } from "./ui/sheet";
 
-function digits(value: string): string {
-  return value.replace(/\D/g, "");
-}
-
-/**
- * The contact book row for a sender: exact id first, then the number part of
- * the JID. A LID contact often stores the LID itself as its phone, which is
- * fine for finding the name (the number stays hidden downstream).
- */
-function findContact(
-  contacts: readonly Contact[],
-  senderId: string,
-): Contact | undefined {
-  const exact = contacts.find((contact) => contact.id === senderId);
-  if (exact) return exact;
-  const user = digits(senderId.split("@")[0] ?? "");
-  if (user.length < 6) return undefined;
-  return contacts.find(
-    (contact) => digits(contact.phone_number ?? "") === user,
-  );
+function sharesIdentity(left: string, right: string): boolean {
+  const keys = new Set(identityLookupKeys(left));
+  return identityLookupKeys(right).some((key) => keys.has(key));
 }
 
 function adminLabel(admin: ChatParticipant["admin"]): string {
@@ -74,6 +62,10 @@ export function ContactProfileSheet({
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const directory = useMemo(
+    () => buildContactDirectory(contacts, participants),
+    [contacts, participants],
+  );
   // The Sheet animates out after `sender` is cleared, so the last person stays
   // on screen for that frame instead of flashing a placeholder.
   const lastSender = useRef<BetaMessage | null>(null);
@@ -83,15 +75,22 @@ export function ContactProfileSheet({
 
   const senderId = active.sender_id?.trim() ?? "";
   const participant =
-    participants.find((item) => item.id === senderId) ?? null;
-  const contact = findContact(contacts, senderId);
+    participants.find(
+      (item) =>
+        item.id === senderId ||
+        (senderId !== "" && sharesIdentity(item.id, senderId)),
+    ) ?? null;
+  const contact = directory.contactFor(senderId);
   const profile = senderProfile({
     senderId,
     senderName: active.sender_name,
     chatTitle,
     participant,
-    contactName: contact?.name,
-    contactPhone: contact?.phone_number,
+    contactName:
+      directory.nameFor(senderId) ??
+      validDisplayName(contact?.name) ??
+      validDisplayName(contact?.nickname),
+    contactPhone: directory.phoneFor(senderId) ?? contact?.phone_number,
   });
   const roleKey = adminLabel(profile.admin);
   const role = roleKey

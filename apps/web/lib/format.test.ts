@@ -145,6 +145,45 @@ describe("format helpers", () => {
     ]);
   });
 
+  it("links bare domains with https hrefs and keeps explicit http intact", () => {
+    expect(linkify("kdyžtak clipspace.djt-group.com")).toEqual([
+      { type: "text", value: "kdyžtak " },
+      {
+        type: "link",
+        value: "clipspace.djt-group.com",
+        href: "https://clipspace.djt-group.com/",
+      },
+    ]);
+    expect(linkify("www.example.com/a, dík")).toEqual([
+      {
+        type: "link",
+        value: "www.example.com/a",
+        href: "https://www.example.com/a",
+      },
+      { type: "text", value: ", dík" },
+    ]);
+    expect(linkify("http://example.com/Path")[0]).toEqual({
+      type: "link",
+      value: "http://example.com/Path",
+      href: "http://example.com/Path",
+    });
+  });
+
+  it("does not link emails, localhost, IPs or filenames", () => {
+    for (const text of [
+      "mail jakub@example.com",
+      "foo.bar@example.com",
+      "localhost:3000",
+      "127.0.0.1",
+      "report.pdf",
+      "file:///etc/passwd",
+    ]) {
+      expect(linkify(text).every((part) => part.type === "text"), text).toBe(
+        true,
+      );
+    }
+  });
+
   it("formats sizes, durations, and initials", () => {
     expect(formatBytes(512)).toBe("512 B");
     expect(formatBytes(1536)).toBe("1.5 KB");

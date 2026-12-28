@@ -1,6 +1,12 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import type { ChatParticipant } from "@ppipac/contracts";
 
+import {
+  lookupIdentityMap,
+  phoneFromIdentity,
+  validDisplayName,
+  validPhoneNumber,
+} from "./contact-names";
 import { formatPhone } from "./format";
 import { translate, translateCurrent } from "./i18n/locales";
 import type { BetaMessage } from "./types";
@@ -43,8 +49,8 @@ export function participantLabels(
 ): ReadonlyMap<string, string> {
   const labels = new Map<string, string>();
   for (const participant of participants) {
-    const name = participant.name?.trim() ?? "";
-    if (name !== "") labels.set(participant.id, name);
+    const name = validDisplayName(participant.name);
+    if (name !== null) labels.set(participant.id, name);
   }
   return labels;
 }
@@ -55,8 +61,14 @@ export function participantPhones(
 ): ReadonlyMap<string, string> {
   const phones = new Map<string, string>();
   for (const participant of participants) {
-    const phone = participant.phone_number?.trim() ?? "";
-    if (phone !== "") phones.set(participant.id, formatPhone(phone));
+    const id = participant.id.trim();
+    const phone = validPhoneNumber(participant.phone_number);
+    if (phone === null) continue;
+    if (/@(lid|hosted\.lid)$/i.test(id)) {
+      const lid = digits(id);
+      if (lid !== "" && digits(phone) === lid) continue;
+    }
+    phones.set(participant.id, phone);
   }
   return phones;
 }
@@ -66,9 +78,9 @@ export interface SenderContext {
   chatTitle: string;
   /** 1:1 chats know exactly who the other side is. */
   direct: boolean;
-  /** Participant id → member name, from group metadata. */
+  /** Participant/contact id or alias → valid saved or member name. */
   names?: ReadonlyMap<string, string>;
-  /** Participant id → readable phone, used only after every name. */
+  /** Participant/contact id or alias → readable phone, after every name. */
   phones?: ReadonlyMap<string, string>;
 }
 
@@ -80,9 +92,13 @@ export interface SenderContext {
  * already says "You", so direction wins before this runs.
  */
 function storedName(message: BetaMessage, context: SenderContext): string {
-  const name = message.sender_name?.trim() ?? "";
+  const name = validDisplayName(message.sender_name) ?? "";
   if (name === "") return "";
   if (!context.direct && name === context.chatTitle.trim()) return "";
+  const senderId = message.sender_id?.trim() ?? "";
+  if (/@lid$/i.test(senderId) && digits(name) === jidUserDigits(senderId)) {
+    return "";
+  }
   return name;
 }
 
@@ -99,13 +115,25 @@ export function senderLabel(
 ): string {
   if (message.direction === "outgoing") return translateCurrent("chat.you");
   const senderId = message.sender_id?.trim() ?? "";
-  const known = context.names?.get(senderId)?.trim() ?? "";
-  if (known !== "") return known;
+  const known = validDisplayName(lookupIdentityMap(context.names, senderId));
+  if (known !== null) return known;
   const stored = storedName(message, context);
   if (stored !== "") return stored;
-  const phone = context.phones?.get(senderId)?.trim() ?? "";
-  if (phone !== "") return phone;
-  return context.direct ? context.chatTitle : translateCurrent("beta.unknownMember");
+  const phone = validPhoneNumber(lookupIdentityMap(context.phones, senderId));
+  if (phone !== null) return phone;
+  if (context.direct) {
+    const title = validDisplayName(context.chatTitle);
+    if (
+      title !== null &&
+      title !== translateCurrent("chat.conversationFallback")
+    ) {
+      return title;
+    }
+    const derived = senderPhone(senderId);
+    if (derived !== null) return derived;
+    return translateCurrent("seen.someone");
+  }
+  return translateCurrent("beta.unknownMember");
 }
 
 /** Digits only, so `+420 606…` and `420606…` compare equal. */
@@ -139,16 +167,20 @@ export function senderPhone(
     const user = jidUserDigits(id);
     return user !== "" ? formatPhone(`+${user}`) : null;
   }
-  const shared = participant?.phone_number?.trim() ?? "";
-  const fallback = contactPhone?.trim() ?? "";
+  if (!id.includes("@")) {
+    const direct = phoneFromIdentity(id);
+    if (direct !== null) return direct;
+  }
+  const shared = validPhoneNumber(participant?.phone_number);
+  const fallback = validPhoneNumber(contactPhone);
   if (/@lid$/i.test(id)) {
     const lid = jidUserDigits(id);
-    if (shared !== "" && digits(shared) !== lid) return formatPhone(shared);
-    if (fallback !== "" && digits(fallback) !== lid) return formatPhone(fallback);
+    if (shared !== null && digits(shared) !== lid) return shared;
+    if (fallback !== null && digits(fallback) !== lid) return fallback;
     return null;
   }
-  if (shared !== "") return formatPhone(shared);
-  return fallback !== "" ? formatPhone(fallback) : null;
+  if (shared !== null) return shared;
+  return fallback;
 }
 
 export interface SenderProfile {
@@ -176,9 +208,9 @@ export function senderProfile(input: {
 }): SenderProfile {
   const senderId = input.senderId.trim();
   const phone = senderPhone(senderId, input.participant, input.contactPhone);
-  const contactName = input.contactName?.trim() ?? "";
-  const participantName = input.participant?.name?.trim() ?? "";
-  let stored = input.senderName?.trim() ?? "";
+  const contactName = validDisplayName(input.contactName) ?? "";
+  const participantName = validDisplayName(input.participant?.name) ?? "";
+  let stored = validDisplayName(input.senderName) ?? "";
   if (stored !== "" && stored === input.chatTitle.trim()) stored = "";
   if (
     stored !== "" &&

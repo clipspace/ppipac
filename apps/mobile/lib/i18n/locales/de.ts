@@ -1203,6 +1203,7 @@ export const de: Record<TranslationKey, string> = {
   "media.saveKind": "{kind} speichern",
   "media.shareKind": "{kind} teilen",
   "media.savedToPhotos": "In Fotos gespeichert",
+  "media.saveSheetFallback": "Opened the system save sheet — choose where to save it.",
   "media.openedInNewTab": "{kind} wurde in einem neuen Tab geöffnet — speichere es von dort.",
   "media.saveKindFailed": "{kind} konnte nicht gespeichert werden.",
   "media.shareKindFailed": "{kind} konnte nicht geteilt werden.",

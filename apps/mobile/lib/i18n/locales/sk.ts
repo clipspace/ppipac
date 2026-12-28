@@ -1191,6 +1191,7 @@ export const sk: Record<TranslationKey, string> = {
   "media.saveKind": "Uložiť {kind}",
   "media.shareKind": "Zdieľať {kind}",
   "media.savedToPhotos": "Uložené do Fotiek",
+  "media.saveSheetFallback": "Opened the system save sheet — choose where to save it.",
   "media.openedInNewTab": "{kind} sa otvoril v novej karte — uložte ho odtiaľ.",
   "media.saveKindFailed": "{kind} sa nepodarilo uložiť.",
   "media.shareKindFailed": "{kind} sa nepodarilo zdieľať.",

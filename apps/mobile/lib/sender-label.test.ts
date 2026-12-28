@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatParticipant } from "@ppipac/contracts";
 
 import type { BetaMessage } from "./types";
+import { buildContactDirectory } from "./contact-names";
 import {
   hasSenderIdentity,
   isGroupJid,
@@ -61,10 +62,14 @@ describe("participantLabels", () => {
       participant({ id: "1@lid", name: "Lucie", phone_number: "+420606666758" }),
       participant({ id: "2@lid", phone_number: "+420606666759" }),
       participant({ id: "3@lid" }),
+      participant({ id: "4@lid", name: "+420∙∙∙∙∙∙∙66" }),
+      participant({ id: "5@lid", name: "Unknown member" }),
     ]);
     expect(labels.get("1@lid")).toBe("Lucie");
     expect(labels.has("2@lid")).toBe(false);
     expect(labels.has("3@lid")).toBe(false);
+    expect(labels.has("4@lid")).toBe(false);
+    expect(labels.has("5@lid")).toBe(false);
   });
 });
 
@@ -73,9 +78,16 @@ describe("participantPhones", () => {
     const phones = participantPhones([
       participant({ id: "1@lid", phone_number: "+420606666758" }),
       participant({ id: "2@lid" }),
+      participant({
+        id: "247570538430587@lid",
+        phone_number: "247570538430587",
+      }),
+      participant({ id: "4@lid", phone_number: "+420∙∙∙∙∙∙∙66" }),
     ]);
     expect(phones.get("1@lid")).toBe("+420 606 666 758");
     expect(phones.has("2@lid")).toBe(false);
+    expect(phones.has("247570538430587@lid")).toBe(false);
+    expect(phones.has("4@lid")).toBe(false);
   });
 });
 
@@ -154,6 +166,95 @@ describe("senderLabel", () => {
       senderLabel(message({ direction: "outgoing", sender_id: "me" }), group),
     ).toBe("You");
   });
+
+  it("prefers a saved contact/LID alias over a stale push name and masked placeholders", () => {
+    const lid = "247570538430587@lid";
+    const pn = "420602051566@s.whatsapp.net";
+    const directory = buildContactDirectory(
+      [
+        { id: lid, name: "Jana Maršálová", phone_number: null },
+        { id: pn, name: "+420∙∙∙∙∙∙∙66", phone_number: "420602051566" },
+      ],
+      [{ id: lid, name: "Blbýsek 💀", phone_number: "+420602051566" }],
+    );
+    const context = {
+      ...group,
+      names: directory.names,
+      phones: directory.phones,
+    };
+    expect(
+      senderLabel(
+        message({ sender_id: lid, sender_name: "Blbýsek 💀" }),
+        context,
+      ),
+    ).toBe("Jana Maršálová");
+    expect(
+      senderLabel(
+        message({ sender_id: pn, sender_name: "+420∙∙∙∙∙∙∙66" }),
+        context,
+      ),
+    ).toBe("Jana Maršálová");
+  });
+
+  it("rejects masked stored names and falls back to a readable phone or unknown", () => {
+    const lid = "247570538430587@lid";
+    const directory = buildContactDirectory(
+      [
+        {
+          id: "420602051566@s.whatsapp.net",
+          name: "+420∙∙∙∙∙∙∙66",
+          phone_number: "420602051566",
+        },
+      ],
+      [{ id: lid, name: "+420∙∙∙∙∙∙∙66", phone_number: "+420 602 051 566" }],
+    );
+    const context = { ...group, phones: directory.phones };
+    expect(
+      senderLabel(
+        message({ sender_id: lid, sender_name: "+420∙∙∙∙∙∙∙66" }),
+        context,
+      ),
+    ).toBe("+420 602 051 566");
+    expect(
+      senderLabel(
+        message({ sender_id: "999@lid", sender_name: "247570538430587" }),
+        context,
+      ),
+    ).toBe(UNKNOWN_MEMBER);
+  });
+
+  it("resolves a direct chat title through the contact map before a masked title", () => {
+    const lid = "247570538430587@lid";
+    const directory = buildContactDirectory([
+      { id: lid, name: "Jana Maršálová" },
+    ]);
+    expect(
+      senderLabel(
+        message({ sender_id: lid, sender_name: null }),
+        {
+          chatTitle: "+420∙∙∙∙∙∙∙66",
+          direct: true,
+          names: directory.names,
+          phones: directory.phones,
+        },
+      ),
+    ).toBe("Jana Maršálová");
+    expect(
+      senderLabel(
+        message({ sender_id: lid, sender_name: null }),
+        { chatTitle: "247570538430587", direct: true },
+      ),
+    ).toBe("Someone");
+    expect(
+      senderLabel(
+        message({
+          sender_id: "420602051566@s.whatsapp.net",
+          sender_name: null,
+        }),
+        { chatTitle: "+420∙∙∙∙∙∙∙66", direct: true },
+      ),
+    ).toBe("+420 602 051 566");
+  });
 });
 
 describe("senderPhone", () => {
@@ -186,6 +287,19 @@ describe("senderPhone", () => {
       senderPhone(
         "247570538430587@lid",
         participant({ id: "247570538430587@lid", phone_number: "247570538430587" }),
+      ),
+    ).toBeNull();
+  });
+
+  it("rejects masked placeholder phones", () => {
+    expect(senderPhone("247570538430587@lid", null, "+420∙∙∙∙∙∙∙66")).toBeNull();
+    expect(
+      senderPhone(
+        "247570538430587@lid",
+        participant({
+          id: "247570538430587@lid",
+          phone_number: "+420∙∙∙∙∙∙∙66",
+        }),
       ),
     ).toBeNull();
   });
@@ -244,6 +358,44 @@ describe("senderProfile", () => {
         participant: participant({ id: base.senderId, admin: "admin" }),
       }).admin,
     ).toBe("admin");
+  });
+
+  it("rejects masked/placeholder contact, member and push names at each step", () => {
+    const masked = "+420∙∙∙∙∙∙∙66";
+    expect(
+      senderProfile({
+        ...base,
+        contactName: masked,
+        participant: participant({ id: base.senderId, name: masked }),
+        senderName: "Blbýsek 💀",
+      }).name,
+    ).toBe("Blbýsek 💀");
+    expect(
+      senderProfile({
+        ...base,
+        contactName: "Jana Maršálová",
+        participant: participant({ id: base.senderId, name: "Blbýsek 💀" }),
+        senderName: "Blbýsek 💀",
+      }).name,
+    ).toBe("Jana Maršálová");
+    expect(
+      senderProfile({
+        ...base,
+        contactName: masked,
+        participant: participant({ id: base.senderId, name: masked }),
+        senderName: masked,
+        contactPhone: "+420 602 051 566",
+      }).name,
+    ).toBe("+420 602 051 566");
+    expect(
+      senderProfile({
+        ...base,
+        senderId: "247570538430587@lid",
+        senderName: "247570538430587",
+        contactName: masked,
+        contactPhone: "+420∙∙∙∙∙∙∙66",
+      }),
+    ).toMatchObject({ name: UNKNOWN_MEMBER, phone: null });
   });
 });
 

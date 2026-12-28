@@ -2191,6 +2191,11 @@ export function messageMissingMedia(
 export interface MediaUnavailableText {
   title: string;
   detail: string;
+  /**
+   * The bridge withheld a view-once item without revealing whether it was a
+   * photo or a video; draw a neutral icon instead of a photo glyph.
+   */
+  genericViewOnce?: boolean;
 }
 
 /**
@@ -2218,18 +2223,15 @@ export function mediaUnavailableText(
     (viewOnceMessage && (parsed === null || kindLabelKey === undefined));
   if (kindLabelKey === undefined && !viewOnceUnavailable) return null;
   if (viewOnceUnavailable) {
-    // A view-once stub the bridge could not download still deserves an honest
-    // placeholder instead of an empty bubble: say it was view-once and that it
-    // could not be opened, reusing the existing view-once copy.
-    const label =
-      kindLabelKey === undefined
-        ? translateCurrent("format.viewOnceGeneric")
-        : translateCurrent("format.viewOnceMedia", {
-            kind: translateCurrent(kindLabelKey).toLowerCase(),
-          });
+    // The bridge can withhold a view-once item (especially video) before its
+    // media type is known: a stub labelled "photo" would be a lie. Always use
+    // the neutral view-once label here, regardless of the placeholder kind.
     return {
-      title: translateCurrent("beta.mediaUnavailableTitle", { label }),
+      title: translateCurrent("beta.mediaUnavailableTitle", {
+        label: translateCurrent("format.viewOnceGeneric"),
+      }),
       detail: translateCurrent("media.viewOnceOpenFailed"),
+      genericViewOnce: true,
     };
   }
   if (kindLabelKey === undefined) return null;

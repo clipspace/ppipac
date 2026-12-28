@@ -1204,6 +1204,7 @@ export const ru: Record<TranslationKey, string> = {
   "media.saveKind": "Сохранить: {kind}",
   "media.shareKind": "Поделиться: {kind}",
   "media.savedToPhotos": "Сохранено в галерею",
+  "media.saveSheetFallback": "Opened the system save sheet — choose where to save it.",
   "media.openedInNewTab": "Открыто в новой вкладке: {kind} — сохраните оттуда.",
   "media.saveKindFailed": "Не удалось сохранить: {kind}.",
   "media.shareKindFailed": "Не удалось поделиться: {kind}.",

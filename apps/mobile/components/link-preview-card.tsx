@@ -143,59 +143,68 @@ function LinkPreviewCardInner({
     [autoDownload, faviconFailed, preview],
   );
 
-  if (failed) return null;
+  const openUrl = (target: string) => {
+    void Linking.openURL(target).catch(() => undefined);
+  };
   const width = Math.max(80, Math.min(CARD_WIDTH, maxWidth));
+  const fallbackCard = (host: string, title: string, onPress: () => void) => (
+    <Pressable
+      onPress={onPress}
+      onLongPress={onLongPress}
+      delayLongPress={350}
+      accessibilityRole="link"
+      accessibilityLabel={t("a11y.linkPreviewOpen", { title })}
+      accessibilityHint={t("a11y.linkPreviewHint")}
+      style={({ pressed }) => [
+        styles.card,
+        { width },
+        pressed ? styles.pressed : null,
+      ]}
+    >
+      <View style={styles.body}>
+        <View style={styles.siteRow}>
+          <View style={styles.faviconFallback}>
+            <AppText
+              variant="micro"
+              color={colors.text}
+              style={styles.faviconLetter}
+            >
+              {host.trim().slice(0, 1).toUpperCase() || "•"}
+            </AppText>
+          </View>
+          <AppText
+            variant="micro"
+            color={colors.muted}
+            numberOfLines={1}
+            style={styles.siteName}
+          >
+            {host}
+          </AppText>
+        </View>
+        <AppText
+          variant="body"
+          color={colors.text}
+          numberOfLines={2}
+          style={styles.title}
+        >
+          {title}
+        </AppText>
+      </View>
+    </Pressable>
+  );
+
+  if (failed) {
+    if (!inViewport) return null;
+    // Fetch failures must not make the link disappear; keep a compact card
+    // that still opens the URL while the failure cooldown runs.
+    return fallbackCard(hostFromUrl(url), url, () => openUrl(url));
+  }
   if (!preview) {
     if (!inViewport) return null;
     if (!allowFetch) {
       // Data saver blocks the metadata request, but the link itself still
       // renders as a plain URL card; tapping it explicitly asks for the preview.
-      const host = hostFromUrl(url);
-      return (
-        <Pressable
-          onPress={() => setManualLoad(true)}
-          onLongPress={onLongPress}
-          delayLongPress={350}
-          accessibilityRole="link"
-          accessibilityLabel={t("a11y.linkPreviewOpen", { title: url })}
-          accessibilityHint={t("a11y.linkPreviewHint")}
-          style={({ pressed }) => [
-            styles.card,
-            { width },
-            pressed ? styles.pressed : null,
-          ]}
-        >
-          <View style={styles.body}>
-            <View style={styles.siteRow}>
-              <View style={styles.faviconFallback}>
-                <AppText
-                  variant="micro"
-                  color={colors.text}
-                  style={styles.faviconLetter}
-                >
-                  {host.trim().slice(0, 1).toUpperCase() || "•"}
-                </AppText>
-              </View>
-              <AppText
-                variant="micro"
-                color={colors.muted}
-                numberOfLines={1}
-                style={styles.siteName}
-              >
-                {host}
-              </AppText>
-            </View>
-            <AppText
-              variant="body"
-              color={colors.text}
-              numberOfLines={2}
-              style={styles.title}
-            >
-              {url}
-            </AppText>
-          </View>
-        </Pressable>
-      );
+      return fallbackCard(hostFromUrl(url), url, () => setManualLoad(true));
     }
     return <PreviewSkeleton width={width} />;
   }
@@ -203,16 +212,20 @@ function LinkPreviewCardInner({
   const hasMetadata = Boolean(
     preview.title || preview.description || preview.site_name || preview.image_url,
   );
-  if (!hasMetadata) return null;
+  const open = preview.final_url || preview.url;
+  if (!hasMetadata) {
+    if (!inViewport) return null;
+    // A reachable page with no Open Graph tags still deserves a tappable card.
+    return fallbackCard(hostLabel(preview), url, () => openUrl(open));
+  }
 
   const siteName = preview.site_name ?? hostLabel(preview);
   const title = preview.title ?? siteName;
   const description =
     preview.description && preview.description !== title ? preview.description : null;
-  const open = preview.final_url || preview.url;
 
   const openLink = () => {
-    void Linking.openURL(open).catch(() => undefined);
+    openUrl(open);
   };
 
   return (

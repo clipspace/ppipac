@@ -72,8 +72,12 @@ import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError, isUnsupported } from "@/lib/api";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
+import {
+  buildContactDirectory,
+  resolveChatTitle,
+  validPhoneNumber,
+} from "@/lib/contact-names";
 import { cachedDeviceContacts } from "@/lib/device-contacts";
-import { displayChatTitle } from "@/lib/sms-display";
 import { mergeReactionEcho, rollbackOwnReaction } from "@/lib/reaction-feedback";
 import {
   activePins,
@@ -205,17 +209,16 @@ import type {
   Poll,
   PollCreate,
 } from "@/lib/types";
-import { formatFullTimestamp, formatPhone, messageSnippet } from "@/lib/format";
+import { formatFullTimestamp, messageSnippet } from "@/lib/format";
 import { mergeSearchMessages, messageMatchesQuery } from "@/lib/message-search";
 import { buildViewerQueue } from "@/lib/media-viewer-queue";
 import { MediaViewerQueueProvider } from "@/lib/media-viewer-queue-context";
-import { buildMentionIndex, type MentionSource } from "@/lib/mentions";
 import {
-  participantLabels,
-  participantPhones,
-  senderKey,
-  senderLabel,
-} from "@/lib/sender-label";
+  buildMentionIndex,
+  sameMentionIndex,
+  type MentionSource,
+} from "@/lib/mentions";
+import { senderKey, senderLabel } from "@/lib/sender-label";
 import { formatDueTime } from "@/lib/scheduling";
 import { readDraft, saveDraft, useDraft } from "@/lib/local-prefs";
 import { useI18n } from "@/lib/i18n";
@@ -559,6 +562,8 @@ export default function ConversationScreen() {
   const [threadError, setThreadError] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const searchRef = useRef(search);
+  searchRef.current = search;
   const [serverSearch, setServerSearch] = useState<{
     query: string;
     messages: BetaMessage[];
@@ -661,11 +666,6 @@ export default function ConversationScreen() {
   });
 
   const chat: BetaChat | null = row?.chat ?? chatQuery.data ?? null;
-  // The phone's address book names an SMS number better than the server's
-  // formatted phone; other sources keep the server title untouched.
-  const chatTitle =
-    displayChatTitle(chat, cachedDeviceContacts()) ??
-    t("chat.conversationFallback");
   // Only the clip pal room is a primary destination: other chats must keep
   // their own reply-swipe gestures and never page between tabs.
   const clipPalRoom = isClipPalChat(chat);
@@ -729,6 +729,21 @@ export default function ConversationScreen() {
   const online = capabilities.presence ? (realtime.presence[chatId] ?? false) : false;
   const participants = participantsQuery.data ?? NO_PARTICIPANTS;
   const directChat = (chat?.kind ?? "direct") === "direct";
+  const contactDirectory = useMemo(
+    () => buildContactDirectory(contacts, participants),
+    [contacts, participants],
+  );
+  const chatTitle =
+    resolveChatTitle(chat, contactDirectory, cachedDeviceContacts()) ??
+    t("chat.conversationFallback");
+  const displayParticipants = useMemo(
+    () =>
+      participants.map((participant) => ({
+        ...participant,
+        name: contactDirectory.nameFor(participant.id),
+      })),
+    [participants, contactDirectory],
+  );
   // Muted, archived, left and snoozed chats stay quiet: no link-preview fetch.
   // Until chat metadata loads, stay conservative so a deep link into a muted
   // chat cannot fire requests from the first visible page.
@@ -746,7 +761,12 @@ export default function ConversationScreen() {
       : sourceLabel(chat?.source ?? "local")
     : chat?.source === "sms"
       ? // The title may be a saved contact name; keep the number visible.
-        `${sourceLabel("sms")} · ${formatPhone(chat.remote_id ?? chat.title)}`
+        [
+          sourceLabel("sms"),
+          validPhoneNumber(chat.remote_id ?? chat.title),
+        ]
+          .filter(Boolean)
+          .join(" · ")
       : capabilities.typing && typing
         ? t("chat.typing")
         : capabilities.presence
@@ -754,14 +774,8 @@ export default function ConversationScreen() {
             ? t("chat.online")
             : t("chat.offline")
           : sourceLabel(chat?.source ?? "local");
-  const participantNames = useMemo(
-    () => participantLabels(participants),
-    [participants],
-  );
-  const participantPhoneLabels = useMemo(
-    () => participantPhones(participants),
-    [participants],
-  );
+  const participantNames = contactDirectory.names;
+  const participantPhoneLabels = contactDirectory.phones;
   // Never list the signed-in account as a reader of its own group message.
   // The server filters it too, but cached/older receipts can still carry it.
   const selfIds = useMemo(
@@ -771,21 +785,12 @@ export default function ConversationScreen() {
       ),
     [account?.remote_account_id, realtime.whatsapp?.phone_number],
   );
-  // Reader labels: the server name wins; member/contact rows fill gaps for
-  // older readers stored without a name (and LID readers matched by id).
-  const readerLookup = useMemo(() => {
-    const names = new Map(participantNames);
-    const phones = new Map(participantPhoneLabels);
-    for (const contact of contacts) {
-      const name = contact.name?.trim() || contact.nickname?.trim() || "";
-      if (name !== "" && !names.has(contact.id)) names.set(contact.id, name);
-      const phone = contact.phone_number?.trim() ?? "";
-      if (phone !== "" && !phones.has(contact.id)) {
-        phones.set(contact.id, formatPhone(phone));
-      }
-    }
-    return { names, phones };
-  }, [contacts, participantNames, participantPhoneLabels]);
+  // Reader labels come from the same merged contact/participant directory:
+  // saved contacts and LID aliases win over older receipt rows without names.
+  const readerLookup = useMemo(
+    () => ({ names: contactDirectory.names, phones: contactDirectory.phones }),
+    [contactDirectory],
+  );
   // Active pinned messages for the banner, filtered locally so an expiry hides
   // immediately even if the server's expiry broadcast is still on its way.
   const pinAuthorContext = useMemo(
@@ -1055,7 +1060,11 @@ export default function ConversationScreen() {
     }
     return ids;
   }, [visibleMessages]);
+  const retryableCaptionIdsRef = useRef(retryableCaptionIds);
+  retryableCaptionIdsRef.current = retryableCaptionIds;
   const replies = useMemo(() => messageMap(mergedMessages), [mergedMessages]);
+  const repliesRef = useRef(replies);
+  repliesRef.current = replies;
   /**
    * Which genuinely new message ids should play the bubble entrance. The plan
    * lives at list level so FlashList recycling and scroll mounts never replay
@@ -1075,34 +1084,30 @@ export default function ConversationScreen() {
       revision: 0,
     };
   });
-  if (entrance.chatId !== chatId) {
-    const plan = planMessageEntrance(
-      createEntranceState(),
-      mergedMessages,
-      Date.now(),
-    );
-    setEntrance({
-      chatId,
-      state: plan.state,
-      source: mergedMessages,
-      ids: EMPTY_ENTRANCE_IDS,
-      revision: entrance.revision + 1,
+  // Advance the entrance plan in an effect instead of calling setState during
+  // render. The second commit carries the fresh ids for the newly added rows;
+  // existing memoized rows never re-render.
+  useEffect(() => {
+    setEntrance((current) => {
+      if (current.chatId === chatId && current.source === mergedMessages) {
+        return current;
+      }
+      const base =
+        current.chatId === chatId ? current.state : createEntranceState();
+      const plan = planMessageEntrance(base, mergedMessages, Date.now());
+      return {
+        chatId,
+        state: plan.state,
+        source: mergedMessages,
+        ids: current.chatId === chatId ? plan.animate : EMPTY_ENTRANCE_IDS,
+        revision: current.revision + 1,
+      };
     });
-  } else if (entrance.source !== mergedMessages) {
-    const plan = planMessageEntrance(
-      entrance.state,
-      mergedMessages,
-      Date.now(),
-    );
-    setEntrance({
-      chatId,
-      state: plan.state,
-      source: mergedMessages,
-      ids: plan.animate,
-      revision: entrance.revision + 1,
-    });
-  }
-  const entranceIds = entrance.ids;
+  }, [chatId, mergedMessages]);
+  const entranceIds =
+    entrance.chatId === chatId ? entrance.ids : EMPTY_ENTRANCE_IDS;
+  const entranceIdsRef = useRef(entranceIds);
+  entranceIdsRef.current = entranceIds;
   const entranceRevision = entrance.revision;
   useEffect(() => {
     if (entranceIds.size === 0) return;
@@ -1122,29 +1127,53 @@ export default function ConversationScreen() {
       latestSeenByMessageId(mergedMessages, { direct: directChat, selfIds }),
     [directChat, mergedMessages, selfIds],
   );
+  const latestSeenByIdRef = useRef(latestSeenById);
+  latestSeenByIdRef.current = latestSeenById;
   // WhatsApp writes a raw JID into the text (`@420776…`). Resolve it to a name
   // from the member list, from the names the server stored with each message,
   // and from whoever wrote in this chat, because older group metadata often
   // arrives without names.
-  const mentionNames = useMemo(() => {
+  const nextMentionNames = useMemo(() => {
     const sources: MentionSource[] = [];
-    for (const message of mergedMessages) {
-      for (const mention of message.mentions ?? []) {
-        sources.push({ id: mention.token, name: mention.name });
-      }
-      if (message.sender_id) {
-        sources.push({ id: message.sender_id, name: message.sender_name });
-      }
+    for (const contact of contacts) {
+      sources.push({
+        id: contact.id,
+        phone: contact.phone_number,
+        name: contactDirectory.nameFor(contact.id) ?? contact.nickname,
+      });
     }
-    for (const participant of participantsQuery.data ?? []) {
+    for (const participant of participants) {
       sources.push({
         id: participant.id,
         phone: participant.phone_number,
-        name: participant.name,
+        name: contactDirectory.nameFor(participant.id) ?? participant.name,
       });
     }
+    for (const message of mergedMessages) {
+      for (const mention of message.mentions ?? []) {
+        sources.push({
+          id: mention.token,
+          name: contactDirectory.nameFor(mention.token) ?? mention.name,
+        });
+      }
+      if (message.sender_id) {
+        sources.push({
+          id: message.sender_id,
+          name:
+            contactDirectory.nameFor(message.sender_id) ??
+            message.sender_name,
+        });
+      }
+    }
     return buildMentionIndex(sources);
-  }, [mergedMessages, participantsQuery.data]);
+  }, [contactDirectory, contacts, mergedMessages, participants]);
+  // Keep the previous Map when the resolved names are unchanged; a fresh Map
+  // identity on every sync defeats MessageRow's memo for every mounted row.
+  const stableMentionNamesRef = useRef(nextMentionNames);
+  if (!sameMentionIndex(stableMentionNamesRef.current, nextMentionNames)) {
+    stableMentionNamesRef.current = nextMentionNames;
+  }
+  const mentionNames = stableMentionNamesRef.current;
   const items = useMemo(
     () => buildConversationItems(visibleMessages, authorKey),
     [authorKey, visibleMessages],
@@ -1453,7 +1482,7 @@ export default function ConversationScreen() {
       setQuoteNotice(null);
       // A filtered list may hide the original even though it is loaded: clear
       // the filter, and jump straight when that was the only thing in the way.
-      if (search.trim()) {
+      if (searchRef.current.trim()) {
         setSearch("");
         if (
           mergedMessagesRef.current.some((message) => message.id === messageId)
@@ -1510,7 +1539,7 @@ export default function ConversationScreen() {
           showQuoteNotice(t("chat.messageFurtherUp"));
         });
     },
-    [chatId, search, showQuoteNotice, stopTailPin, t],
+    [chatId, showQuoteNotice, stopTailPin, t],
   );
 
   /**
@@ -2475,7 +2504,7 @@ export default function ConversationScreen() {
                 : (latest.mentions ?? [])
                     .map(
                       (mention) =>
-                        participants.find(
+                        displayParticipants.find(
                           (participant) =>
                             participant.id === mention.token ||
                             participant.id.startsWith(`${mention.token}@`),
@@ -2485,7 +2514,7 @@ export default function ConversationScreen() {
             const mentionIds =
               mappedMentions.length > 0
                 ? mappedMentions
-                : participants
+                : displayParticipants
                     .filter((participant) => {
                       const name = participant.name?.trim();
                       return Boolean(name && latest.text?.includes(`@${name}`));
@@ -2681,7 +2710,7 @@ export default function ConversationScreen() {
       findLatestMessage,
       focusExistingMessage,
       offline,
-      participants,
+      displayParticipants,
       rememberChatMessage,
       refreshNewestPage,
       showQuoteNotice,
@@ -3026,15 +3055,18 @@ export default function ConversationScreen() {
       // Threads only exist where a bridge already assigned a thread id; there
       // is no thread-creation endpoint and no bridge that mints thread ids.
       if (!threadId) return;
-      const root = flatMessages.find((candidate) => candidate.id === threadId) ?? message;
+      const loaded = flatMessagesRef.current;
+      const root = loaded.find((candidate) => candidate.id === threadId) ?? message;
       setThreadRoot(root);
       setThreadError(null);
-      setThreadList(threadReplies(flatMessages, threadId));
+      setThreadList(threadReplies(loaded, threadId));
       // Thread history rides the regular message list, filtered by thread_id.
       void api
         .messages(chatId, { thread_id: threadId, limit: 100 })
         .then((page) => {
-          setThreadList(threadReplies([...flatMessages, ...page.messages], threadId));
+          setThreadList(
+            threadReplies([...flatMessagesRef.current, ...page.messages], threadId),
+          );
         })
         .catch((cause: unknown) => {
           // Surface failures honestly: a 404/409 from the server is real feedback
@@ -3042,7 +3074,7 @@ export default function ConversationScreen() {
           setThreadError(describeError(cause));
         });
     },
-    [flatMessages, chatId],
+    [chatId],
   );
 
   const closeThread = useCallback(() => {
@@ -3549,16 +3581,19 @@ export default function ConversationScreen() {
             (entry) => entry.id === quoteFlashId,
           )}
           animateEntrance={
-            entranceIds.has(messageKey(primary)) ||
+            entranceIdsRef.current.has(messageKey(primary)) ||
             (captionMessage !== null &&
-              entranceIds.has(messageKey(captionMessage)))
+              entranceIdsRef.current.has(messageKey(captionMessage)))
           }
-          showSeenBy={itemMessages.some((entry) => entry.id === latestSeenById)}
+          showSeenBy={itemMessages.some(
+            (entry) => entry.id === latestSeenByIdRef.current,
+          )}
           accountBacked={pollVotingAccount}
           captionRetryable={
             captionMessage
-              ? retryableCaptionIds.has(captionMessage.id)
-              : item.kind === "message" && retryableCaptionIds.has(primary.id)
+              ? retryableCaptionIdsRef.current.has(captionMessage.id)
+              : item.kind === "message" &&
+                retryableCaptionIdsRef.current.has(primary.id)
           }
           retrying={
             retryingKeys.has(retryLatchKey(primary)) ||
@@ -3572,7 +3607,9 @@ export default function ConversationScreen() {
           }
           onQuotePress={onQuotePress}
           replyMessage={
-            primary.reply_to ? (replies.get(primary.reply_to) ?? null) : null
+            primary.reply_to
+              ? (repliesRef.current.get(primary.reply_to) ?? null)
+              : null
           }
           capabilities={capabilities}
           source={chat?.source ?? "local"}
@@ -3610,9 +3647,7 @@ export default function ConversationScreen() {
       chatTitle,
       closePoll,
       directChat,
-      entranceIds,
       highlightId,
-      latestSeenById,
       linkPreviewsDisabled,
       markViewed,
       mentionNames,
@@ -3627,9 +3662,7 @@ export default function ConversationScreen() {
       pollBusyId,
       pollVotingAccount,
       quoteFlashId,
-      replies,
       retry,
-      retryableCaptionIds,
       retryingKeys,
       revealForRow,
       threadCounts,
@@ -4173,7 +4206,7 @@ export default function ConversationScreen() {
               editing={editing}
               chatTitle={chatTitle}
               capabilities={capabilities}
-              participants={participants}
+              participants={displayParticipants}
               mentionAllAllowed={
                 chat?.kind === "group" && chat?.source === "whatsapp"
               }
@@ -4199,7 +4232,7 @@ export default function ConversationScreen() {
       <DetailsSheet
         open={detailsOpen}
         chat={chat}
-        participants={participants}
+        participants={displayParticipants}
         onClose={closeDetails}
         onSearch={() => {
           setDetailsOpen(false);
@@ -4229,7 +4262,7 @@ export default function ConversationScreen() {
         chatTitle={chatTitle}
         source={chat?.source ?? "local"}
         sender={profileSender}
-        participants={participants}
+        participants={displayParticipants}
         contacts={contacts}
         onClose={() => setProfileSender(null)}
       />
@@ -4300,6 +4333,9 @@ export default function ConversationScreen() {
         root={threadRoot}
         replies={threadList}
         chatTitle={chatTitle}
+        direct={directChat}
+        names={participantNames}
+        phones={participantPhoneLabels}
         sending={threadSending}
         error={threadError}
         onClose={closeThread}

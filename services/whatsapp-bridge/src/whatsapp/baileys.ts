@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 import makeWASocket, {
   BufferJSON,
@@ -551,6 +551,7 @@ class BaileysSession implements WhatsAppSession {
   private disposed = false;
   private dirty = false;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private saveFailures = 0;
 
   constructor(private readonly context: SessionContext) {
     this.logger =
@@ -1802,7 +1803,13 @@ class BaileysSession implements WhatsAppSession {
     if (this.disposed) return;
     this.dirty = true;
     if (this.saveTimer !== null) return;
-    const delay = this.context.config.credentialSaveDebounceMs;
+    const delay =
+      this.saveFailures > 0
+        ? credentialSaveRetryDelay(
+            this.saveFailures,
+            this.context.config.credentialSaveDebounceMs,
+          )
+        : this.context.config.credentialSaveDebounceMs;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       void this.persistNow();
@@ -1829,17 +1836,33 @@ class BaileysSession implements WhatsAppSession {
         this.context.userId,
         payload,
       );
+      if (this.saveFailures > 0) {
+        this.logger.info(
+          { attempts: this.saveFailures + 1 },
+          "WhatsApp credentials persisted again after a failure",
+        );
+      }
+      this.saveFailures = 0;
     } catch (error) {
       this.dirty = true;
-      this.logger.warn(
-        { error: safeErrorMessage(error) },
-        "failed to persist WhatsApp credentials",
+      this.saveFailures += 1;
+      // Log once per failure streak (not every retry): a credential blob over
+      // the server cap used to log a warning every ~1.3 s indefinitely.
+      if (this.saveFailures === 1) {
+        this.logger.warn(
+          { error: safeErrorMessage(error) },
+          "failed to persist WhatsApp credentials; retrying with backoff",
+        );
+      }
+      const delay = credentialSaveRetryDelay(
+        this.saveFailures,
+        this.context.config.credentialSaveDebounceMs,
       );
       if (!this.disposed && this.saveTimer === null) {
         this.saveTimer = setTimeout(() => {
           this.saveTimer = null;
           void this.persistNow();
-        }, Math.max(1_000, this.context.config.credentialSaveDebounceMs));
+        }, delay);
         this.saveTimer.unref?.();
       }
     }
@@ -1847,9 +1870,11 @@ class BaileysSession implements WhatsAppSession {
 
   private serializeAuthState(): SerializedAuthState | null {
     if (this.authState === null || this.keyStore === null) return null;
+    const keys = this.keyStore.snapshot();
+    compactCredsForSave(this.authState.creds, keys);
     const value = {
       creds: this.authState.creds,
-      keys: this.keyStore.snapshot(),
+      keys,
     };
     return JSON.parse(
       JSON.stringify(value, BufferJSON.replacer),
@@ -3714,6 +3739,8 @@ class BaileysSession implements WhatsAppSession {
             "history holds poll votes this bridge cannot decrypt",
           );
         }
+        let mediaFailures = 0;
+        let pauseHistoryMedia = false;
         for (const message of history.messages ?? []) {
           try {
             if (this.skipMediaDualUploadCompanion(message)) continue;
@@ -3728,10 +3755,29 @@ class BaileysSession implements WhatsAppSession {
             if (messageKindFromContent(content) === "system") continue;
             const data = await this.buildMessageEvent(message, {
               historical: true,
+              ...(pauseHistoryMedia ? { skipMediaDownload: true } : {}),
             });
+            const reason = data?.raw_metadata?.["media_unavailable_reason"];
+            if (
+              !pauseHistoryMedia &&
+              typeof reason === "string" &&
+              reason !== "history_skipped" &&
+              reason !== "history_archive_paused"
+            ) {
+              mediaFailures += 1;
+              if (mediaFailures >= 25) {
+                pauseHistoryMedia = true;
+                this.logger.warn(
+                  { mediaFailures },
+                  "pausing history media downloads after repeated failures",
+                );
+              }
+            }
             if (data !== null) {
+              // Do not emit one event per historical message: a 7k-message
+              // re-pair flooded the dispatcher queue and the server's sync
+              // delta. Chunk them into a small number of bulk events below.
               messages.push(data);
-              this.emit({ type: "message", data });
             }
           } catch (error) {
             this.logHandlerError("messaging-history.set[message]", error);
@@ -3742,13 +3788,37 @@ class BaileysSession implements WhatsAppSession {
       }
     }
 
-    // Batch summary for servers that prefer one history insert over replaying
-    // individual events. The dispatcher is at-least-once, so duplicates are
-    // expected and the server deduplicates by remote id.
-    this.emit({
-      type: "history",
-      data: { chats, contacts, messages },
-    });
+    // One history event (or a chunk of them) instead of per-message events.
+    // The server ingests each chunk in one transaction and emits one update
+    // per affected chat. Event ids are deterministic for the message content
+    // so a retried/replayed identical chunk dedupes on the server.
+    const batchSize = Math.max(
+      1,
+      this.context.config.historyMessageBatchSize,
+    );
+    const batches = messages.length === 0 ? [[]] : chunk(messages, batchSize);
+    for (const [index, batch] of batches.entries()) {
+      const data = {
+        chats: index === 0 ? chats : [],
+        contacts: index === 0 ? contacts : [],
+        messages: batch,
+      };
+      const eventId =
+        batch.length === 0
+          ? undefined
+          : `hist-${createHash("sha256")
+              .update(
+                batch
+                  .map(
+                    (entry) =>
+                      `${entry.chat.remote_id}:${entry.message.remote_id}`,
+                  )
+                  .join("|"),
+              )
+              .digest("hex")
+              .slice(0, 40)}`;
+      this.emit({ type: "history", data }, eventId);
+    }
   }
 
   /* ----------------------------------------------------------------------- */
@@ -3816,9 +3886,10 @@ class BaileysSession implements WhatsAppSession {
         sender_name: sender.name,
         timestamp: timestampToRfc3339(message.messageTimestamp),
         direction: message.key.fromMe === true ? "outgoing" : "incoming",
-        kind: "image",
+        // A withheld view-once item may be a photo or a video; claim neither.
+        kind: "system",
         view_once: true,
-        text: "View-once photo",
+        text: VIEW_ONCE_PLACEHOLDER_TEXT,
       },
       raw_metadata: {
         source: "baileys",
@@ -3835,7 +3906,12 @@ class BaileysSession implements WhatsAppSession {
 
   private async buildMessageEvent(
     message: WAMessage,
-    options: { historical: boolean; forceMedia?: boolean },
+    options: {
+      historical: boolean;
+      forceMedia?: boolean;
+      /** History batch gave up archiving after too many media failures. */
+      skipMediaDownload?: boolean;
+    },
   ): Promise<MessageEventData | null> {
     const { remoteId: chatId, lidRemoteId } = await this.resolveChatForKey(
       message.key,
@@ -3971,24 +4047,30 @@ class BaileysSession implements WhatsAppSession {
       // from history sync and the flag would otherwise skip it.
       const backfillTarget = this.backfillWaiters.has(messageId);
       const shouldDownload =
-        backfillTarget ||
-        // Stickers are tiny and look broken as a file card, so archive them
-        // even when the history import is told to skip media.
-        mediaInfo.kind === "sticker" ||
-        !options.historical ||
-        viewOnce ||
-        ephemeral.ephemeral ||
-        options.forceMedia === true ||
-        this.context.config.downloadHistoryMedia;
+        options.skipMediaDownload !== true &&
+        (backfillTarget ||
+          // Stickers are tiny and look broken as a file card, so archive them
+          // even when the history import is told to skip media.
+          mediaInfo.kind === "sticker" ||
+          !options.historical ||
+          viewOnce ||
+          ephemeral.ephemeral ||
+          options.forceMedia === true ||
+          this.context.config.downloadHistoryMedia);
       if (!shouldDownload) {
         // Never a silent drop: count it, and say which flag would fix it.
         mediaUnavailable = true;
-        mediaUnavailableReason = "history_skipped";
+        mediaUnavailableReason =
+          options.skipMediaDownload === true
+            ? "history_archive_paused"
+            : "history_skipped";
         mediaUnavailableSize = mediaInfo.fileLength ?? null;
         this.noteMediaSkippedHistory();
         this.logger.debug(
           { chatId, messageId, mediaKind: mediaInfo.kind },
-          "skipping history media; DOWNLOAD_HISTORY_MEDIA is not enabled",
+          options.skipMediaDownload === true
+            ? "skipping history media; archive paused after repeated failures"
+            : "skipping history media; DOWNLOAD_HISTORY_MEDIA is not enabled",
         );
       } else {
         let buffer: Buffer | null = null;
@@ -4526,8 +4608,8 @@ class BaileysSession implements WhatsAppSession {
     this.context.callbacks.onStatus({ ...status });
   }
 
-  private emit(event: BridgeEventPayload): void {
-    this.context.callbacks.onEvent(event);
+  private emit(event: BridgeEventPayload, eventId?: string): void {
+    this.context.callbacks.onEvent(event, eventId);
   }
 
   /**
@@ -5046,12 +5128,17 @@ class BaileysSession implements WhatsAppSession {
       contentType !== undefined &&
       (normalized as Record<string, unknown>)[contentType] !== undefined &&
       (normalized as Record<string, unknown>)[contentType] !== null;
-    if (!hasUsableContent) {
-      const viewOnce =
-        cached.key.isViewOnce === true ||
-        detectViewOnce(cached.message) ||
-        isUnavailableViewOnceStub(cached);
-      const key: WAMessageKey = {
+    // Quoting a live view-once photo/video must NEVER forward its inner media
+    // or caption as `quotedMessage`: WhatsApp clients show the quoted content,
+    // which would leak the one-time media to the recipient (and to every
+    // device/backup). Replace every view-once cached entry with a content-less
+    // placeholder that keeps only the key/type indicator.
+    const viewOnce =
+      cached.key.isViewOnce === true ||
+      detectViewOnce(cached.message) ||
+      isUnavailableViewOnceStub(cached);
+    if (viewOnce || !hasUsableContent) {
+      const key: WAMessageKey & { isViewOnce?: boolean } = {
         ...cached.key,
         remoteJid:
           cached.key.remoteJid === undefined || cached.key.remoteJid === null
@@ -5062,10 +5149,13 @@ class BaileysSession implements WhatsAppSession {
           cached.key.id === undefined || cached.key.id === null
             ? id
             : cached.key.id,
+        ...(viewOnce ? { isViewOnce: true } : {}),
       };
       return {
         key,
-        message: { conversation: viewOnce ? "View-once photo" : "" },
+        message: {
+          conversation: viewOnce ? VIEW_ONCE_PLACEHOLDER_TEXT : "",
+        },
       };
     }
     return cached;
@@ -5097,6 +5187,9 @@ class BaileysSession implements WhatsAppSession {
 /* ------------------------------------------------------------------------- */
 
 const VOTER_NAME_MAX_CHARS = 100;
+/** Neutral placeholder for view-once content WhatsApp withheld or we must not
+ * quote; it never claims to be a photo because it may be a video. */
+const VIEW_ONCE_PLACEHOLDER_TEXT = "View-once media";
 
 /**
  * Clean a voter label: strip control characters, trim, reject empty strings
@@ -5311,6 +5404,72 @@ export function clearUnregisteredIdentity(creds: AuthenticationCreds): boolean {
     changed = true;
   }
   return changed;
+}
+
+/** Keep only recent history-sync markers in the persisted creds blob. */
+export const MAX_PROCESSED_HISTORY_MESSAGES = 200;
+/** Keep only recent message-secret records (each can be ~100-200 bytes). */
+export const MAX_STORED_MESSAGE_SECRETS = 1000;
+
+/** Exponential credential save retry delay, capped at 60 s. */
+export function credentialSaveRetryDelay(
+  failures: number,
+  debounceMs: number,
+): number {
+  const base = Math.max(1_000, debounceMs);
+  const exponent = Math.min(Math.max(failures - 1, 0), 6);
+  return Math.min(60_000, base * 2 ** exponent);
+}
+
+/**
+ * Trim the two structures history sync inflates unconditionally:
+ * `creds.processedHistoryMessages` (one marker per synced message) and the
+ * key store's `message-secret` bucket (one record per message with a secret).
+ * Without this, a large history import pushes creds past the server limit and
+ * every save fails.
+ */
+export function compactCredsForSave(
+  creds: unknown,
+  keys: Record<string, Record<string, unknown>>,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): { trimmedHistoryMessages: number; trimmedMessageSecrets: number } {
+  let trimmedHistoryMessages = 0;
+  let trimmedMessageSecrets = 0;
+  if (isRecord(creds)) {
+    const processed = creds["processedHistoryMessages"];
+    if (Array.isArray(processed) && processed.length > MAX_PROCESSED_HISTORY_MESSAGES) {
+      trimmedHistoryMessages = processed.length - MAX_PROCESSED_HISTORY_MESSAGES;
+      processed.splice(0, trimmedHistoryMessages);
+    }
+  }
+  const secrets = keys["message-secret"];
+  if (isRecord(secrets)) {
+    const entries = Object.entries(secrets);
+    if (entries.length > MAX_STORED_MESSAGE_SECRETS) {
+      const keepIds = new Set<string>();
+      const withTimestamp: Array<[string, unknown, number]> = [];
+      for (const [id, record] of entries) {
+        const rec = isRecord(record) ? record : {};
+        const expiresAt = typeof rec["expiresAtS"] === "number" ? rec["expiresAtS"] : null;
+        if (expiresAt !== null && expiresAt > nowSeconds) {
+          keepIds.add(id);
+          continue;
+        }
+        const timestamp = typeof rec["timestampS"] === "number" ? rec["timestampS"] : 0;
+        withTimestamp.push([id, record, timestamp]);
+      }
+      const remaining = Math.max(0, MAX_STORED_MESSAGE_SECRETS - keepIds.size);
+      withTimestamp.sort((left, right) => right[2] - left[2]);
+      for (const [id] of withTimestamp.slice(0, remaining)) keepIds.add(id);
+      const next: Record<string, unknown> = {};
+      for (const [id, record] of entries) {
+        if (keepIds.has(id)) next[id] = record;
+      }
+      trimmedMessageSecrets = entries.length - Object.keys(next).length;
+      keys["message-secret"] = next;
+    }
+  }
+  return { trimmedHistoryMessages, trimmedMessageSecrets };
 }
 
 function parseStoredAuthState(value: unknown): SerializedAuthState {

@@ -106,10 +106,34 @@ export class HttpGraphClient implements GraphClient {
     input: GraphAttachmentInput,
   ): Promise<string> {
     const form = new FormData();
+    const mime = input.mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+    const extension =
+      ({
+        "image/jpeg": "jpg",
+        "image/jpg": "jpg",
+        "image/png": "png",
+        "image/webp": "webp",
+        "image/gif": "gif",
+        "video/mp4": "mp4",
+        "video/quicktime": "mov",
+        "video/webm": "webm",
+        "audio/mpeg": "mp3",
+        "audio/ogg": "ogg",
+        "audio/mp4": "m4a",
+        "audio/x-m4a": "m4a",
+        "application/pdf": "pdf",
+      } as Record<string, string>)[mime] ?? "bin";
+    const rawName = input.fileName?.trim() ?? "";
+    const uploadName =
+      rawName === "" || rawName.toLowerCase() === "file"
+        ? `file.${extension}`
+        : rawName.includes(".")
+          ? rawName
+          : `${rawName}.${extension}`;
     form.append(
       "filedata",
       new Blob([new Uint8Array(input.buffer)], { type: input.mimeType }),
-      input.fileName ?? "file",
+      uploadName,
     );
     form.append("is_reusable", "true");
 

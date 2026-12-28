@@ -361,6 +361,7 @@ describe("mention index", () => {
       member(2, "Šárka Dvořáková", "+420 777 123 456"),
       member(3, null),
       member(4, "   "),
+      member(5, "+420∙∙∙∙∙∙∙66", "+420 777 999 888"),
     ];
     const index = buildMentionIndex(people, [
       { name: "Žofie Černá", phoneDigits: "420777123456" },

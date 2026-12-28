@@ -11,7 +11,11 @@ import * as ImagePicker from "expo-image-picker";
 import * as Sharing from "expo-sharing";
 import type { MediaKind, MediaRef } from "@ppipac/contracts";
 
-import { saveFileToGallery } from "./auto-save";
+import {
+  galleryPermissionRequired,
+  saveFileToGallery,
+} from "./auto-save";
+import { createShareMutex } from "./export-guard";
 import { api } from "./api";
 import { translateCurrent } from "./i18n/locales";
 import type { Capabilities, ChatSource, UploadAsset } from "./types";
@@ -24,15 +28,189 @@ export function kindForMime(mime: string): MediaKind {
   return "document";
 }
 
-function extensionFor(mime: string): string {
-  if (mime.includes("jpeg") || mime.includes("jpg")) return "jpg";
-  if (mime.includes("png")) return "png";
-  if (mime.includes("webp")) return "webp";
-  if (mime.includes("gif")) return "gif";
-  if (mime.includes("mp4")) return "mp4";
-  if (mime.includes("mp3")) return "mp3";
-  if (mime.includes("pdf")) return "pdf";
+/**
+ * Map an image file extension to the MIME type the server should receive.
+ * Known extensions the server stores are safe to keep on a download target;
+ * missing or unknown ones fall back to one derived from the MIME type.
+ */
+const EXTENSION_MIME: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+  heic: "image/heic",
+  heif: "image/heif",
+  bmp: "image/bmp",
+  avif: "image/avif",
+  svg: "image/svg+xml",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  "3gp": "video/3gpp",
+  "3g2": "video/3gpp2",
+  mkv: "video/x-matroska",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/opus",
+  m4a: "audio/mp4",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  aac: "audio/aac",
+  flac: "audio/flac",
+  amr: "audio/amr",
+  pdf: "application/pdf",
+  zip: "application/zip",
+  rar: "application/vnd.rar",
+  "7z": "application/x-7z-compressed",
+  doc: "application/msword",
+  docx:
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx:
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  txt: "text/plain",
+  csv: "text/csv",
+  rtf: "application/rtf",
+  json: "application/json",
+  xml: "application/xml",
+  html: "text/html",
+  vcf: "text/vcard",
+  apk: "application/vnd.android.package-archive",
+};
+
+const MIME_EXTENSION: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/pjpeg": "jpg",
+  "image/png": "png",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/heic": "heic",
+  "image/heif": "heif",
+  "image/heic-sequence": "heic",
+  "image/heif-sequence": "heif",
+  "image/bmp": "bmp",
+  "image/x-ms-bmp": "bmp",
+  "image/avif": "avif",
+  "image/svg+xml": "svg",
+  "video/mp4": "mp4",
+  "video/x-m4v": "m4v",
+  "video/quicktime": "mov",
+  "video/webm": "webm",
+  "video/3gpp": "3gp",
+  "video/3gpp2": "3g2",
+  "video/x-matroska": "mkv",
+  "audio/ogg": "ogg",
+  "audio/opus": "opus",
+  "audio/mp4": "m4a",
+  "audio/x-m4a": "m4a",
+  "audio/m4a": "m4a",
+  "audio/mpeg": "mp3",
+  "audio/mp3": "mp3",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+  "audio/wave": "wav",
+  "audio/aac": "aac",
+  "audio/x-aac": "aac",
+  "audio/flac": "flac",
+  "audio/x-flac": "flac",
+  "audio/amr": "amr",
+  "application/pdf": "pdf",
+  "application/zip": "zip",
+  "application/x-zip-compressed": "zip",
+  "application/vnd.rar": "rar",
+  "application/x-rar-compressed": "rar",
+  "application/x-7z-compressed": "7z",
+  "application/msword": "doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+    "docx",
+  "application/vnd.ms-excel": "xls",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.ms-powerpoint": "ppt",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+    "pptx",
+  "text/plain": "txt",
+  "text/csv": "csv",
+  "text/rtf": "rtf",
+  "application/rtf": "rtf",
+  "application/json": "json",
+  "application/xml": "xml",
+  "text/xml": "xml",
+  "text/html": "html",
+  "text/vcard": "vcf",
+  "text/x-vcard": "vcf",
+  "application/vnd.android.package-archive": "apk",
+};
+
+/** Extension for a MIME type, or `bin` when nothing more specific is known. */
+export function extensionForMime(mime: string | null | undefined): string {
+  const normalized = (mime ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+  if (!normalized) return "bin";
+  const direct = MIME_EXTENSION[normalized];
+  if (direct) return direct;
+  if (normalized.startsWith("image/")) {
+    if (normalized.includes("jpeg") || normalized.includes("jpg")) return "jpg";
+    if (normalized.includes("png")) return "png";
+    if (normalized.includes("webp")) return "webp";
+    if (normalized.includes("gif")) return "gif";
+    if (normalized.includes("heic")) return "heic";
+    if (normalized.includes("heif")) return "heif";
+    return "jpg";
+  }
+  if (normalized.startsWith("video/")) {
+    if (normalized.includes("mp4")) return "mp4";
+    if (normalized.includes("quicktime")) return "mov";
+    if (normalized.includes("webm")) return "webm";
+    if (normalized.includes("3gpp2")) return "3g2";
+    if (normalized.includes("3gpp")) return "3gp";
+    return "mp4";
+  }
+  if (normalized.startsWith("audio/")) {
+    if (normalized.includes("ogg")) return "ogg";
+    if (normalized.includes("opus")) return "opus";
+    if (normalized.includes("m4a") || normalized.includes("mp4")) return "m4a";
+    if (normalized.includes("mpeg") || normalized.includes("mp3")) return "mp3";
+    if (normalized.includes("wav")) return "wav";
+    if (normalized.includes("aac")) return "aac";
+    return "mp3";
+  }
   return "bin";
+}
+
+/**
+ * A cache/download file name with a real extension.
+ *
+ * WhatsApp media rows often arrive with `file_name: null`, and the bridge's
+ * upload placeholder is literally `"file"`. Writing that into the cache gives
+ * Android's MediaStore no MIME/extension to index (invisible in the gallery)
+ * and hands the share sheet an extensionless file. Keep a trustworthy
+ * file_name; otherwise derive `${id}.${extForMime(mime)}`.
+ */
+export function resolveDownloadFileName(media: {
+  id: string;
+  file_name?: string | null;
+  mime_type?: string | null;
+}): string {
+  const mimeExt = extensionForMime(media.mime_type);
+  const raw = typeof media.file_name === "string" ? media.file_name.trim() : "";
+  // Only inspect the basename: a path-like name must not smuggle separators
+  // into the cache filename before sanitization.
+  const base = raw.split(/[\\/]/).pop()?.trim() ?? "";
+  const lower = base.toLowerCase();
+  if (base && lower !== "file" && lower !== "file.bin") {
+    const dot = base.lastIndexOf(".");
+    const ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+    if (ext && Object.prototype.hasOwnProperty.call(EXTENSION_MIME, ext)) {
+      return base;
+    }
+    // No extension or an unknown one (e.g. "file.unknown"): the MIME type is
+    // the better source of truth, falling back to the id below.
+  }
+  return `${media.id}.${mimeExt}`;
 }
 
 /**
@@ -59,7 +237,7 @@ export async function pickImages(limit = 10): Promise<UploadAsset[]> {
     const mime = asset.mimeType ?? "image/jpeg";
     return {
       uri: asset.uri,
-      name: asset.fileName ?? `photo-${Date.now()}.${extensionFor(mime)}`,
+      name: asset.fileName ?? `photo-${Date.now()}.${extensionForMime(mime)}`,
       type: mime,
       ...(asset.fileSize ? { size: asset.fileSize } : {}),
       ...(asset.file ? { file: asset.file } : {}),
@@ -87,7 +265,7 @@ export async function pickCameraImage(): Promise<UploadAsset | null> {
   const mime = asset.mimeType ?? "image/jpeg";
   return {
     uri: asset.uri,
-    name: asset.fileName ?? `photo-${Date.now()}.${extensionFor(mime)}`,
+    name: asset.fileName ?? `photo-${Date.now()}.${extensionForMime(mime)}`,
     type: mime,
     ...(asset.fileSize ? { size: asset.fileSize } : {}),
     ...(typeof asset.width === "number" && asset.width > 0
@@ -110,8 +288,10 @@ export async function archiveCapturedMedia(uri: string): Promise<void> {
   if (Platform.OS === "web") return;
   try {
     const MediaLibrary = await import("expo-media-library");
-    const permission = await MediaLibrary.requestPermissionsAsync(true);
-    if (!permission.granted) return;
+    if (galleryPermissionRequired()) {
+      const permission = await MediaLibrary.requestPermissionsAsync(true);
+      if (!permission.granted) return;
+    }
     await MediaLibrary.Asset.create(uri);
   } catch {
     // The capture is already in cache and will still upload.
@@ -534,12 +714,19 @@ export async function downloadMedia(
   const directory = cacheDirectoryFor(ephemeral ? "once" : "media");
   if (!directory) throw new Error(translateCurrent("media.noCacheDir"));
   await ensureCacheDirectory(directory);
-  const safeName = (media.file_name ?? `${media.id}.${extensionFor(media.mime_type)}`)
+  const resolvedName = resolveDownloadFileName(media);
+  const safeName = resolvedName
     .replace(/[^a-zA-Z0-9._-]/g, "_")
     .slice(-80);
+  // When the fallback name is already `<media.id>.<ext>`, do not repeat the
+  // id in the shared cache path; keep the historical `<id>-<name>` shape for
+  // real filenames like `clip.mp4`.
+  const sharedName = safeName.startsWith(`${media.id}.`)
+    ? safeName
+    : `${media.id}-${safeName}`;
   const target = ephemeral
     ? `${directory}${media.id}-${nextOneShotName()}-${safeName}`
-    : `${directory}${media.id}-${safeName}`;
+    : `${directory}${sharedName}`;
   const epoch = mediaCacheEpoch;
   const key = `${target}|${options.open ? "open" : ""}|${options.reveal ? "reveal" : ""}`;
   const existing = pendingMediaDownloads.get(key);
@@ -722,6 +909,36 @@ export async function downloadAuthenticatedFile(
   return result.uri;
 }
 
+/** One system share sheet at a time; a second call waits instead of throwing. */
+const shareMutex = createShareMutex();
+
+/**
+ * Android's `Linking.openURL(file://…)` cannot hand a private cache file to
+ * another app (FileUriExposedException). Turn it into a `content://` URI and a
+ * `VIEW` intent the system can grant read access to. Returns false when no app
+ * accepted it or the native module is unavailable.
+ */
+async function openWithAndroidViewIntent(
+  uri: string,
+  mimeType?: string,
+): Promise<boolean> {
+  if (Platform.OS !== "android") return false;
+  try {
+    const contentUri = await FileSystem.getContentUriAsync(uri);
+    // Lazy, so a build that predates the native module still falls back.
+    const IntentLauncher = await import("expo-intent-launcher");
+    await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
+      data: contentUri,
+      ...(mimeType ? { type: mimeType } : {}),
+      // FLAG_GRANT_READ_URI_PERMISSION: the viewer reads our cached copy.
+      flags: 1,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Hand a local file to the platform: the system share sheet on a device, a new
  * browser tab on the web (there is no share sheet there).
@@ -735,12 +952,28 @@ export async function shareFile(
   uri: string,
   options: { dialogTitle: string; mimeType?: string },
 ): Promise<"shared" | "opened"> {
-  if (Platform.OS !== "web" && (await Sharing.isAvailableAsync())) {
-    await Sharing.shareAsync(uri, {
-      dialogTitle: options.dialogTitle,
-      ...(options.mimeType ? { mimeType: options.mimeType } : {}),
-    });
-    return "shared";
+  if (Platform.OS !== "web") {
+    let available = false;
+    try {
+      available = await Sharing.isAvailableAsync();
+    } catch {
+      available = false;
+    }
+    if (available) {
+      const payload = {
+        dialogTitle: options.dialogTitle,
+        ...(options.mimeType ? { mimeType: options.mimeType } : {}),
+      };
+      await shareMutex.run(() => Sharing.shareAsync(uri, payload));
+      return "shared";
+    }
+  }
+  if (Platform.OS === "android") {
+    // A private cache file cannot be opened through a file:// URL on Android.
+    if (await openWithAndroidViewIntent(uri, options.mimeType)) {
+      return "opened";
+    }
+    throw new Error(translateCurrent("media.openFailed"));
   }
   await Linking.openURL(uri);
   return "opened";
@@ -770,21 +1003,10 @@ export async function playMediaFile(
   options: { mimeType?: string; dialogTitle?: string } = {},
 ): Promise<PlaybackTarget> {
   if (Platform.OS === "android") {
-    try {
-      const contentUri = await FileSystem.getContentUriAsync(uri);
-      // Lazy, so a build that predates the native module still falls back to
-      // the share sheet instead of failing at import time.
-      const IntentLauncher = await import("expo-intent-launcher");
-      await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
-        data: contentUri,
-        ...(options.mimeType ? { type: options.mimeType } : {}),
-        // FLAG_GRANT_READ_URI_PERMISSION: the player reads our cached copy.
-        flags: 1,
-      });
+    if (await openWithAndroidViewIntent(uri, options.mimeType)) {
       return "player";
-    } catch {
-      // No app accepted the intent; the share sheet can still hand it over.
     }
+    // No app accepted the intent; the share sheet can still hand it over.
   }
   const outcome = await shareFile(uri, {
     dialogTitle: options.dialogTitle ?? "Open video",
@@ -814,10 +1036,20 @@ export type SaveOutcome = "gallery" | "sheet" | "opened" | "denied";
  */
 export async function savePhotoFile(
   uri: string,
-  options: { dialogTitle: string; mimeType?: string },
+  options: {
+    dialogTitle: string;
+    mimeType?: string;
+    /** Dedupe key shared with auto-save (message id / media id). */
+    key?: string | null;
+  },
 ): Promise<SaveOutcome> {
   if (Platform.OS !== "web") {
-    const outcome = await saveFileToGallery(uri);
+    // An explicit Save tap retries a previously denied permission prompt
+    // instead of silently reusing a memoized background denial.
+    const outcome = await saveFileToGallery(uri, {
+      key: options.key ?? null,
+      retryDenied: true,
+    });
     if (outcome === "saved") return "gallery";
     if (outcome === "denied") return "denied";
   }

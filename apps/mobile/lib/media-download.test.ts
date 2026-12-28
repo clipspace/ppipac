@@ -43,7 +43,9 @@ vi.mock("./api", () => ({
 import {
   discardMediaDownload,
   downloadMedia,
+  extensionForMime,
   purgeMediaCache,
+  resolveDownloadFileName,
 } from "./media";
 
 const video: MediaRef = {
@@ -271,5 +273,120 @@ describe("downloadMedia", () => {
       "file:///cache/ppipac-once/",
       { idempotent: true },
     );
+  });
+});
+
+describe("resolveDownloadFileName and extensions", () => {
+  it("replaces a null, empty, generic or extensionless file_name with id+ext", () => {
+    expect(
+      resolveDownloadFileName({
+        id: "media-1",
+        file_name: null,
+        mime_type: "image/jpeg",
+      }),
+    ).toBe("media-1.jpg");
+    expect(
+      resolveDownloadFileName({
+        id: "media-2",
+        file_name: "file",
+        mime_type: "video/mp4",
+      }),
+    ).toBe("media-2.mp4");
+    expect(
+      resolveDownloadFileName({
+        id: "media-3",
+        file_name: "   ",
+        mime_type: "image/png",
+      }),
+    ).toBe("media-3.png");
+    expect(
+      resolveDownloadFileName({
+        id: "media-4",
+        file_name: "no-extension",
+        mime_type: "image/webp",
+      }),
+    ).toBe("media-4.webp");
+    expect(
+      resolveDownloadFileName({
+        id: "media-5",
+        file_name: "file.unknownext",
+        mime_type: "video/quicktime",
+      }),
+    ).toBe("media-5.mov");
+  });
+
+  it("keeps a real file name with a known extension", () => {
+    expect(
+      resolveDownloadFileName({
+        id: "media-1",
+        file_name: "clip.mp4",
+        mime_type: "video/mp4",
+      }),
+    ).toBe("clip.mp4");
+    expect(
+      resolveDownloadFileName({
+        id: "media-1",
+        file_name: "photo.PNG",
+        mime_type: "image/png",
+      }),
+    ).toBe("photo.PNG");
+    expect(
+      resolveDownloadFileName({
+        id: "media-1",
+        file_name: "../../etc/passwd.jpg",
+        mime_type: "image/jpeg",
+      }),
+    ).toBe("passwd.jpg");
+  });
+
+  it("maps common media and document MIME types to real extensions", () => {
+    expect(extensionForMime("image/jpeg")).toBe("jpg");
+    expect(extensionForMime("image/png")).toBe("png");
+    expect(extensionForMime("image/gif")).toBe("gif");
+    expect(extensionForMime("image/webp")).toBe("webp");
+    expect(extensionForMime("image/heic")).toBe("heic");
+    expect(extensionForMime("image/heif")).toBe("heif");
+    expect(extensionForMime("video/mp4")).toBe("mp4");
+    expect(extensionForMime("video/quicktime")).toBe("mov");
+    expect(extensionForMime("video/webm")).toBe("webm");
+    expect(extensionForMime("video/3gpp")).toBe("3gp");
+    expect(extensionForMime("video/3gpp2")).toBe("3g2");
+    expect(extensionForMime("audio/ogg")).toBe("ogg");
+    expect(extensionForMime("audio/opus")).toBe("opus");
+    expect(extensionForMime("audio/mp4")).toBe("m4a");
+    expect(extensionForMime("audio/mpeg")).toBe("mp3");
+    expect(extensionForMime("audio/wav")).toBe("wav");
+    expect(extensionForMime("audio/aac")).toBe("aac");
+    expect(extensionForMime("application/pdf")).toBe("pdf");
+    expect(extensionForMime("application/octet-stream")).toBe("bin");
+  });
+
+  it("downloads a null-named WhatsApp video to a cache path with a real extension", async () => {
+    downloadMocks.getInfoAsync.mockResolvedValue({ exists: false });
+    let target = "";
+    downloadMocks.createDownloadResumable.mockImplementation(
+      (_uri: string, nextTarget: string) => {
+        target = nextTarget;
+        return {
+          downloadAsync: async () => ({ status: 200, uri: nextTarget }),
+        };
+      },
+    );
+    await downloadMedia({
+      ...video,
+      id: "media-9",
+      file_name: null,
+      mime_type: "video/mp4",
+    });
+    expect(target).toBe("file:///cache/ppipac-media/media-9.mp4");
+
+    const generic = await downloadMedia({
+      ...video,
+      id: "media-10",
+      kind: "image",
+      file_name: "file",
+      mime_type: "image/jpeg",
+    });
+    expect(generic).toBe("file:///cache/ppipac-media/media-10.jpg");
   });
 });

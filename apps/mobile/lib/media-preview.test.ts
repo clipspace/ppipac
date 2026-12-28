@@ -103,5 +103,35 @@ describe("previewThumbnailAvailable", () => {
     expect(
       previewThumbnailAvailable({ kind: "image", thumbnail_available: false }, false),
     ).toBe(false);
+    expect(
+      previewThumbnailAvailable({ kind: "video", thumbnail_available: true }, true),
+    ).toBe(true);
+    expect(
+      previewThumbnailAvailable({ kind: "video", thumbnail_available: false }, true),
+    ).toBe(false);
+  });
+});
+
+describe("view-once video waiting card -> open -> keep path", () => {
+  it("hides preview until the tap, then allows a kept reveal and export", () => {
+    const base = {
+      viewOnce: true,
+      viewed: false,
+      opened: false,
+      revealed: false,
+      keepViewOnce: true,
+      thumbnailAvailable: true,
+    };
+    // Waiting card: a video poster must not be drawn before the confirmed open.
+    expect(mediaPreview(base)).toBe("placeholder");
+    expect(needsReveal(base)).toBe(false);
+    // After local open, the saved copy stays revealable without waiting for the
+    // server's viewed_at broadcast.
+    expect(mediaPreview({ ...base, opened: true })).toBe("normal");
+    expect(needsReveal({ ...base, opened: true, viewed: true })).toBe(true);
+    // With keep off the spent clip collapses to the consumed placeholder.
+    expect(mediaPreview({ ...base, opened: true, keepViewOnce: false })).toBe(
+      "consumed",
+    );
   });
 });

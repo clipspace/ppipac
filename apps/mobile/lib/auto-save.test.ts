@@ -2,8 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   os: "android",
+  version: undefined as number | undefined,
   requestPermissionsAsync: vi.fn(),
   create: vi.fn(),
+  openSettings: vi.fn(),
 }));
 
 vi.mock("react-native", () => ({
@@ -11,6 +13,12 @@ vi.mock("react-native", () => ({
     get OS() {
       return mocks.os;
     },
+    get Version() {
+      return mocks.version;
+    },
+  },
+  Linking: {
+    openSettings: mocks.openSettings,
   },
 }));
 
@@ -22,9 +30,11 @@ vi.mock("expo-media-library", () => ({
 import {
   autoSaveMediaKey,
   ensureGalleryPermission,
+  galleryPermissionRequired,
   isAutoSavePermissionDenied,
   isGalleryPermissionGranted,
   noteAutoSaveSetting,
+  openGallerySettings,
   resetAutoSaveState,
   resetGalleryPermission,
   saveFileToGallery,
@@ -44,8 +54,10 @@ const incomingPhoto = {
 beforeEach(() => {
   resetAutoSaveState();
   mocks.os = "android";
+  mocks.version = undefined;
   mocks.requestPermissionsAsync.mockReset().mockResolvedValue({ granted: true });
   mocks.create.mockReset().mockResolvedValue(undefined);
+  mocks.openSettings.mockReset().mockResolvedValue(undefined);
 });
 
 describe("autoSaveMediaKey", () => {
@@ -215,5 +227,80 @@ describe("saveIncomingMediaToDevice", () => {
     });
     expect(mocks.requestPermissionsAsync).toHaveBeenCalledTimes(2);
     expect(mocks.create).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Android MediaStore permission gate and explicit-save dedupe", () => {
+  it("skips the runtime prompt on Android 10+ where MediaStore needs none", async () => {
+    mocks.version = 30;
+    expect(galleryPermissionRequired()).toBe(false);
+    expect(await ensureGalleryPermission()).toBe(true);
+    expect(await saveFileToGallery("file:///cache/android10.jpg")).toBe("saved");
+    expect(mocks.requestPermissionsAsync).not.toHaveBeenCalled();
+    expect(mocks.create).toHaveBeenCalledWith("file:///cache/android10.jpg");
+
+    mocks.version = 29;
+    resetAutoSaveState();
+    expect(await saveFileToGallery("file:///cache/android10b.jpg")).toBe("saved");
+    expect(mocks.requestPermissionsAsync).not.toHaveBeenCalled();
+  });
+
+  it("keeps the permission prompt on Android 9 and iOS", async () => {
+    mocks.version = 28;
+    expect(galleryPermissionRequired()).toBe(true);
+    expect(await saveFileToGallery("file:///cache/old.jpg")).toBe("saved");
+    expect(mocks.requestPermissionsAsync).toHaveBeenCalledTimes(1);
+
+    mocks.os = "ios";
+    mocks.version = undefined;
+    resetAutoSaveState();
+    expect(galleryPermissionRequired()).toBe(true);
+    expect(await saveFileToGallery("file:///cache/ios.jpg")).toBe("saved");
+    expect(mocks.requestPermissionsAsync).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a background denial on an explicit Save tap instead of staying denied", async () => {
+    mocks.requestPermissionsAsync.mockResolvedValue({ granted: false });
+    await saveIncomingMediaToDevice({
+      message: incomingPhoto,
+      media: incomingPhoto.media,
+      uri: "file:///cache/one.jpg",
+      enabled: true,
+    });
+    expect(isAutoSavePermissionDenied()).toBe(true);
+    expect(mocks.create).not.toHaveBeenCalled();
+
+    mocks.requestPermissionsAsync.mockResolvedValue({ granted: true });
+    expect(
+      await saveFileToGallery("file:///cache/one.jpg", { retryDenied: true }),
+    ).toBe("saved");
+    expect(mocks.requestPermissionsAsync).toHaveBeenCalledTimes(2);
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("dedupes an explicit Save against an already auto-saved message", async () => {
+    await saveIncomingMediaToDevice({
+      message: incomingPhoto,
+      media: incomingPhoto.media,
+      uri: "file:///cache/photo.jpg",
+      enabled: true,
+    });
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+
+    expect(
+      await saveFileToGallery("file:///cache/photo.jpg", { key: "m1" }),
+    ).toBe("saved");
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to Android VIEW when the kit has no gallery module and permission is skipped", async () => {
+    mocks.version = 34;
+    expect(await saveFileToGallery("file:///cache/x.jpg")).toBe("saved");
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens system settings through the shared helper", async () => {
+    await openGallerySettings();
+    expect(mocks.openSettings).toHaveBeenCalledTimes(1);
   });
 });

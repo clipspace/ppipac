@@ -1191,6 +1191,7 @@ export const nl: Record<TranslationKey, string> = {
   "media.saveKind": "{kind} opslaan",
   "media.shareKind": "{kind} delen",
   "media.savedToPhotos": "Opgeslagen in Foto's",
+  "media.saveSheetFallback": "Opened the system save sheet — choose where to save it.",
   "media.openedInNewTab": "De {kind} is geopend in een nieuw tabblad — sla het daar op.",
   "media.saveKindFailed": "De {kind} kon niet worden opgeslagen.",
   "media.shareKindFailed": "De {kind} kon niet worden gedeeld.",

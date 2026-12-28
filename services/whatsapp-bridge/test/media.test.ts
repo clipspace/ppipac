@@ -121,6 +121,11 @@ describe("voice note waveform", () => {
     expect(request.body).toContain('name="waveform"');
     expect(request.body).toContain("[5,6,7]");
     expect(request.body).not.toContain("BQYH");
+    // A nullable filename must still carry a MIME-derived extension instead
+    // of the placeholder `"file"`.
+    expect(request.body).toContain('filename="file.ogg"');
+    expect(request.body).toContain('name="file_name"');
+    expect(request.body).not.toContain('filename="file"');
 
     // The bridge re-attaches the push-to-talk flag the server does not store.
     expect(uploaded).toMatchObject({

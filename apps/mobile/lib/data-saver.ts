@@ -94,6 +94,67 @@ export function chatPhotoThumbnailWidth(input: {
   return CHAT_PHOTO_DATA_SAVER_WIDTH;
 }
 
+/** Standard server thumbnail buckets; small tiles avoid requesting 1280 px. */
+export const THUMBNAIL_WIDTH_BUCKETS = [256, 512, 800, 1280] as const;
+
+export type ThumbnailSurface = "chat" | "album" | "sticker";
+
+/**
+ * Request width for one thumbnail cell, bucketed to the server's cached sizes.
+ *
+ * - Album tiles are small, non-zoomable grid cells: 256 or 512 px based on
+ *   `tileWidth * DPR`, never 1280 px.
+ * - Chat bubbles (and video posters) ask for min(1280, boxWidth * DPR * 1.5)
+ *   rounded up to the next bucket, so a phone-sized bubble does not fetch the
+ *   same 1280 px original preview as a wide desktop window.
+ * - Data-saver / metered connections cap every surface at 512 px (album tiles
+ *   may still use 256 px when they are genuinely tiny).
+ */
+export function thumbnailWidthFor(
+  kind: ThumbnailSurface | string,
+  boxWidth: number,
+  dpr: number,
+  dataSaver: boolean,
+): number {
+  const safeWidth = Number.isFinite(boxWidth) && boxWidth > 0 ? boxWidth : 320;
+  const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  if (kind === "album") {
+    const target = safeWidth * safeDpr;
+    return target <= 256 ? 256 : CHAT_PHOTO_DATA_SAVER_WIDTH;
+  }
+  const cap = dataSaver
+    ? CHAT_PHOTO_DATA_SAVER_WIDTH
+    : CHAT_PHOTO_THUMB_WIDTH;
+  if (cap <= CHAT_PHOTO_DATA_SAVER_WIDTH) {
+    return CHAT_PHOTO_DATA_SAVER_WIDTH;
+  }
+  const target = Math.min(cap, safeWidth * safeDpr * 1.5);
+  if (target <= 512) return 512;
+  if (target <= 800) return 800;
+  return Math.min(1280, cap);
+}
+
+/**
+ * Whether a newly computed target width should replace the one currently in
+ * use. Cold start can briefly see `unknown` network (512 px) and then resolve
+ * to Wi-Fi (1280 px); swapping the source key after the smaller image already
+ * loaded would download the same photo twice and flash it. Once a visible
+ * thumbnail has loaded, keep its width. Before it loads, follow the current
+ * budget (so a flip to metered data still drops a pending 1280 px request to
+ * the 512 px data-saver variant).
+ */
+export function shouldUpgradeThumbnail(input: {
+  currentWidth: number;
+  nextWidth: number;
+  loaded: boolean;
+}): boolean {
+  const { currentWidth, nextWidth, loaded } = input;
+  if (!Number.isFinite(nextWidth) || nextWidth <= 0) return false;
+  if (!Number.isFinite(currentWidth) || currentWidth <= 0) return true;
+  if (loaded) return false;
+  return nextWidth !== currentWidth;
+}
+
 /**
  * Whether link-preview metadata (and its favicon/image) may be fetched
  * automatically on this connection. An explicit tap (`manual`) overrides the

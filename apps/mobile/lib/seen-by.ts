@@ -1,3 +1,8 @@
+import {
+  lookupIdentityMap,
+  validDisplayName,
+  validPhoneNumber,
+} from "./contact-names";
 import type { DeliveryStatus } from "@ppipac/contracts";
 
 import { formatPhone } from "./format";
@@ -124,12 +129,13 @@ export function normalizeReaders<T extends ReaderLike>(
  */
 export function readerLabel(reader: ReaderLike, lookup: ReaderLookup = {}): string {
   const name =
-    reader.name?.trim() ||
-    lookup.names?.get(reader.remote_id)?.trim() ||
-    "";
-  if (name) return name;
-  const phone = lookup.phones?.get(reader.remote_id)?.trim() ?? "";
-  if (phone) return phone;
+    validDisplayName(reader.name) ??
+    validDisplayName(lookupIdentityMap(lookup.names, reader.remote_id));
+  if (name !== null) return name;
+  const phone = validPhoneNumber(
+    lookupIdentityMap(lookup.phones, reader.remote_id),
+  );
+  if (phone !== null) return phone;
   const token = reader.remote_id.split(/[@:]/)[0] ?? "";
   if (reader.remote_id.endsWith("@s.whatsapp.net") && /^\d+$/.test(token)) {
     return formatPhone(`+${token}`);

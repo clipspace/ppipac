@@ -7,6 +7,7 @@ import type { MediaKind } from "@ppipac/contracts";
 
 import { callMessageInfo, callMessageLabelKey } from "./call-message";
 import { translateCurrent } from "./i18n/locales";
+import { findLinks } from "./link-preview";
 import {
   mentionIndexFromRefs,
   mentionSegments,
@@ -335,7 +336,6 @@ export function linkify(
   text: string,
   names?: ReadonlyMap<string, string>,
 ): Array<{ type: "text" | "link" | "mention"; value: string; href?: string }> {
-  const pattern = /https?:\/\/[^\s<]+[^\s.,;:!?)\]]/gi;
   const parts: Array<{
     type: "text" | "link" | "mention";
     value: string;
@@ -347,12 +347,11 @@ export function linkify(
     }
   };
   let cursor = 0;
-  for (const match of text.matchAll(pattern)) {
-    const index = match.index ?? 0;
-    const value = match[0] ?? "";
-    addText(text.slice(cursor, index));
-    parts.push({ type: "link", value, href: value });
-    cursor = index + value.length;
+  for (const link of findLinks(text)) {
+    if (link.start < cursor) continue;
+    addText(text.slice(cursor, link.start));
+    parts.push({ type: "link", value: link.text, href: link.href });
+    cursor = link.end;
   }
   addText(text.slice(cursor));
   return parts.length > 0 ? parts : [{ type: "text", value: text }];

@@ -30,6 +30,8 @@ describe("in-chat message search", () => {
     });
     expect(messageMatchesQuery(target, "BUDGET")).toBe(true);
     expect(messageMatchesQuery(target, "nová")).toBe(true);
+    expect(messageMatchesQuery(target, "novakova")).toBe(true);
+    expect(messageMatchesQuery(target, "MARIE NOVAKOVA")).toBe(true);
     expect(messageMatchesQuery(target, "lunch")).toBe(true);
     expect(messageMatchesQuery(target, "lunch", "cropped lunch preview")).toBe(
       true,
@@ -39,6 +41,14 @@ describe("in-chat message search", () => {
     );
     expect(messageMatchesQuery(target, "zzz")).toBe(false);
     expect(messageMatchesQuery(target, "   ")).toBe(true);
+  });
+
+  it("folds diacritics in message text and snippets", () => {
+    const target = message("m1", "2026-01-01T10:00:00.000Z", {
+      text: "Příliš žluťoučký kůň",
+    });
+    expect(messageMatchesQuery(target, "prilis zlutoucky kun")).toBe(true);
+    expect(messageMatchesQuery(target, "Zlutoucky", "Kůň v ohradě")).toBe(true);
   });
 
   it("merges local and server hits, dedupes by id and keeps local entries", () => {

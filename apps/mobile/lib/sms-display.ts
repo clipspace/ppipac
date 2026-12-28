@@ -9,6 +9,7 @@
  */
 
 import type { ChatSource } from "./types";
+import { validDisplayName } from "./contact-names";
 
 export interface SmsContactLike {
   name: string;
@@ -60,7 +61,7 @@ export function smsContactName(
       best = contact;
     }
   }
-  return best ? best.name.trim() || null : null;
+  return best ? validDisplayName(best.name) : null;
 }
 
 /**

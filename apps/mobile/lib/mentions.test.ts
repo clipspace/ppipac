@@ -7,6 +7,7 @@ import {
   mentionSegments,
   mentionSnippet,
   mentionToken,
+  sameMentionIndex,
 } from "./mentions";
 
 const names = new Map<string, string>([
@@ -123,6 +124,41 @@ describe("buildMentionIndex", () => {
       { id: "125413296730353@lid", name: "Jakub Sixta" },
     ]);
     expect(index.get("125413296730353")).toBe("Jakub Sixta");
+  });
+
+  it("prefers a valid contact-map name over a push/masked name and rejects placeholders", () => {
+    const index = buildMentionIndex([
+      { id: "133616499732656@lid", phone: "+420777627319", name: "Jakub Sixta" },
+      { id: "420777627319@s.whatsapp.net", name: "Blbýsek 💀" },
+      { id: "420777604766@s.whatsapp.net", name: "+420∙∙∙∙∙∙∙66" },
+      { id: "125413296730353@lid", name: "Unknown member" },
+    ]);
+    expect(index.get("133616499732656")).toBe("Jakub Sixta");
+    expect(index.get("420777627319")).toBe("Jakub Sixta");
+    expect(index.has("420777604766")).toBe(false);
+    expect(index.has("125413296730353")).toBe(false);
+    expect(
+      mentionIndexFromRefs([{ token: "420777627319", name: "+420∙∙∙∙∙∙∙66" }]),
+    ).toEqual(new Map());
+    expect(
+      mentionSegments("@420777627319", {
+        "420777627319": "+420∙∙∙∙∙∙∙66",
+      })[0],
+    ).toMatchObject({ display: "+420777627319", resolved: false });
+  });
+
+  it("compares indexes by content so a re-sync keeps the same Map identity", () => {
+    const a = buildMentionIndex([{ id: "1@lid", name: "Anna" }]);
+    const b = buildMentionIndex([{ id: "1@lid", name: "Anna" }]);
+    expect(sameMentionIndex(a, a)).toBe(true);
+    expect(sameMentionIndex(a, b)).toBe(true);
+    expect(
+      sameMentionIndex(a, buildMentionIndex([{ id: "1@lid", name: "Bob" }])),
+    ).toBe(false);
+    expect(
+      sameMentionIndex(a, buildMentionIndex([{ id: "2@lid", name: "Anna" }])),
+    ).toBe(false);
+    expect(sameMentionIndex(null, b)).toBe(false);
   });
 });
 

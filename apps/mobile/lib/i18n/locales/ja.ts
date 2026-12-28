@@ -1191,6 +1191,7 @@ export const ja: Record<TranslationKey, string> = {
   "media.saveKind": "{kind} を保存",
   "media.shareKind": "{kind} を共有",
   "media.savedToPhotos": "写真に保存しました",
+  "media.saveSheetFallback": "Opened the system save sheet — choose where to save it.",
   "media.openedInNewTab": "{kind} を新しいタブで開きました — そこから保存してください。",
   "media.saveKindFailed": "{kind} を保存できませんでした。",
   "media.shareKindFailed": "{kind} を共有できませんでした。",

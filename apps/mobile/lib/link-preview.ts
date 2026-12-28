@@ -50,8 +50,27 @@ export interface LinkPreviewContext {
 
 export const MAX_PREVIEW_URLS_PER_MESSAGE = 3;
 const MAX_URL_LENGTH = 2048;
-const URL_PATTERN = /https?:\/\/[^\s<>"'`]+/gi;
+const EXPLICIT_URL_SOURCE = String.raw`https?:\/\/[^\s<>"'\x60]+`;
+// Scheme-less web domains: labels + a real-looking TLD (letters >= 2 or a
+// punycode `xn--` label), optional port and optional path/query/fragment.
+const BARE_DOMAIN_SOURCE = String.raw`(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{2,59})(?::\d{1,5})?(?:[/?#][^\s<>"'\x60]*)?`;
+const LINK_CANDIDATE_PATTERN = new RegExp(
+  `(${EXPLICIT_URL_SOURCE})|(${BARE_DOMAIN_SOURCE})`,
+  "gi",
+);
 const TRAILING_DECORATION = /[.,;:!?*_~"'\u2019\u201d\u00bb\u2026]/;
+const BARE_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const BARE_TLD = /^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/i;
+// Common filename suffixes and special-use TLDs that are not useful links:
+// `photo.jpg` or `notes.pdf` must not turn into a website preview.
+const BLOCKED_BARE_TLDS = new Set([
+  "7z", "apk", "avi", "bin", "bmp", "cjs", "csv", "css", "dll", "dmg", "doc",
+  "docx", "exe", "flac", "gif", "gz", "htm", "html", "ico", "internal", "ipa",
+  "iso", "jpeg", "jpg", "js", "json", "jsx", "local", "localhost", "log",
+  "md", "mjs", "mkv", "mov", "mp3", "mp4", "ogg", "pdf", "png", "ppt", "pptx",
+  "rar", "rtf", "svg", "tar", "ts", "tsx", "txt", "wav", "webm", "webp", "xls",
+  "xlsx", "xml", "yaml", "yml", "zip",
+]);
 const KINDS: readonly LinkPreviewKind[] = ["website", "video", "image", "article"];
 
 function countChar(value: string, char: string): number {
@@ -85,11 +104,78 @@ function trimUrlCandidate(raw: string): string {
   return value;
 }
 
-/**
- * Normalize an absolute http(s) URL for cache keys and API requests. Rejects
- * credentials, non-web schemes, fragments and overly long values.
- */
-export function normalizeUrl(raw: string): string | null {
+function isValidBareHostname(host: string): boolean {
+  if (!host || host.length > 253) return false;
+  const lower = host.toLowerCase();
+  if (lower === "localhost" || lower.endsWith(".localhost")) return false;
+  if (lower.endsWith(".")) return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(lower)) return false;
+  const labels = lower.split(".");
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (!BARE_LABEL.test(label)) return false;
+  }
+  const tld = labels[labels.length - 1] ?? "";
+  if (!BARE_TLD.test(tld)) return false;
+  if (BLOCKED_BARE_TLDS.has(tld)) return false;
+  return true;
+}
+
+function splitAuthority(
+  authority: string,
+): { host: string; port: string | null } | null {
+  if (!authority || authority.includes("@")) return null;
+  const colon = authority.indexOf(":");
+  if (colon < 0) return { host: authority, port: null };
+  if (authority.indexOf(":", colon + 1) >= 0) return null;
+  const host = authority.slice(0, colon);
+  const port = authority.slice(colon + 1);
+  if (!/^\d{1,5}$/.test(port)) return null;
+  const portNumber = Number(port);
+  if (portNumber < 1 || portNumber > 65535) return null;
+  return { host, port };
+}
+
+interface ParsedWebUrl {
+  /** Normalized URL for cache keys and API requests (fragment stripped). */
+  url: string;
+  /** Absolute URL to open from a link; keeps fragments and explicit text. */
+  href: string;
+}
+
+function parseBareDomainCandidate(raw: string): ParsedWebUrl | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_URL_LENGTH) return null;
+  if (/[\s<>"'\x60\\]/.test(trimmed)) return null;
+  const authorityEnd = trimmed.search(/[/?#]/);
+  const authority =
+    authorityEnd < 0 ? trimmed : trimmed.slice(0, authorityEnd);
+  const split = splitAuthority(authority);
+  if (!split || !isValidBareHostname(split.host)) return null;
+  let url: URL;
+  try {
+    url = new URL(`https://${trimmed}`);
+  } catch {
+    return null;
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    !url.hostname
+  ) {
+    return null;
+  }
+  const href = url.toString();
+  url.hash = "";
+  const normalized = url.toString();
+  if (href.length > MAX_URL_LENGTH || normalized.length > MAX_URL_LENGTH) {
+    return null;
+  }
+  return { url: normalized, href };
+}
+
+function parseExplicitUrl(raw: string): ParsedWebUrl | null {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_URL_LENGTH) return null;
   let url: URL;
@@ -99,18 +185,96 @@ export function normalizeUrl(raw: string): string | null {
     return null;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  if (url.username || url.password) return null;
-  if (!url.hostname) return null;
+  // Keep the text the user typed as the opening target: an explicit http://
+  // URL stays http:// and its casing/query/fragment are untouched.
+  const href = trimmed;
+  if (url.username || url.password || !url.hostname) {
+    return { url: "", href };
+  }
   url.hash = "";
   const normalized = url.toString();
-  if (normalized.length > MAX_URL_LENGTH) return null;
-  return normalized;
+  if (normalized.length > MAX_URL_LENGTH) return { url: "", href };
+  return { url: normalized, href };
 }
 
 /**
- * Extract up to `limit` unique http(s) URLs from a message. Trailing
- * punctuation and wrapping quotes are stripped, email addresses and embedded
- * lookalikes are ignored, and duplicates collapse to the first occurrence.
+ * Normalize an absolute http(s) URL, or a scheme-less domain promoted to
+ * `https://`, for cache keys and API requests. Rejects credentials, non-web
+ * schemes, fragments and overly long values.
+ */
+export function normalizeUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_URL_LENGTH) return null;
+  if (/^https?:\/\//i.test(trimmed)) {
+    return parseExplicitUrl(trimmed)?.url || null;
+  }
+  return parseBareDomainCandidate(trimmed)?.url ?? null;
+}
+
+/** Normalize a bare domain like `clipspace.djt-group.com` to an https URL. */
+export function normalizeBareDomainUrl(raw: string): string | null {
+  return parseBareDomainCandidate(raw)?.url ?? null;
+}
+
+export interface DetectedLink {
+  /** Original text as written (trailing punctuation removed). */
+  text: string;
+  /** Normalized absolute URL for previews/API, or null if not previewable. */
+  url: string | null;
+  /** Absolute URL to open (explicit text preserved; bare domains prefixed). */
+  href: string;
+  /** Start offset in the source text. */
+  start: number;
+  /** End offset in the source text (exclusive). */
+  end: number;
+}
+
+/**
+ * Find explicit http(s) URLs and scheme-less domains in running text. Emails,
+ * embedded lookalikes, file paths, localhost and filename-like strings are
+ * skipped; trailing sentence punctuation is left outside the match.
+ */
+export function findLinks(text: string | null | undefined): DetectedLink[] {
+  if (!text) return [];
+  const found: DetectedLink[] = [];
+  for (const match of text.matchAll(LINK_CANDIDATE_PATTERN)) {
+    const raw = match[0] ?? "";
+    if (!raw) continue;
+    const index = match.index ?? 0;
+    const previous = index > 0 ? text[index - 1] ?? "" : "";
+    const next = text[index + raw.length] ?? "";
+    const isExplicit = /^https?:\/\//i.test(raw);
+    if (isExplicit) {
+      // `user@https://...` or `wordhttps://...` is not a standalone link.
+      if (previous && /[A-Za-z0-9_@]/.test(previous)) continue;
+    } else {
+      // Not the domain of an email (`user@example.com`), the local part before
+      // `@`, a path segment (`/etc/example.com`), or a word continuation.
+      if (previous && /[A-Za-z0-9_@/.:\\-]/.test(previous)) continue;
+      if (next && /[A-Za-z0-9_@-]/.test(next)) continue;
+    }
+    const trimmed = trimUrlCandidate(raw);
+    if (!trimmed) continue;
+    const parsed = isExplicit
+      ? parseExplicitUrl(trimmed)
+      : parseBareDomainCandidate(trimmed);
+    if (!parsed) continue;
+    found.push({
+      text: trimmed,
+      url: parsed.url || null,
+      href: parsed.href,
+      start: index,
+      end: index + trimmed.length,
+    });
+  }
+  return found;
+}
+
+/**
+ * Extract up to `limit` unique http(s) URLs from a message. Scheme-less
+ * domains are promoted to `https://`. Trailing punctuation and wrapping quotes
+ * are stripped, email addresses and embedded lookalikes are ignored, and
+ * duplicates collapse to the first occurrence.
  */
 export function extractUrls(
   text: string | null | undefined,
@@ -120,16 +284,12 @@ export function extractUrls(
   const found: string[] = [];
   const seen = new Set<string>();
   const capped = Math.max(0, limit);
-  for (const match of text.matchAll(URL_PATTERN)) {
+  if (capped === 0) return [];
+  for (const link of findLinks(text)) {
     if (found.length >= capped) break;
-    const index = match.index ?? 0;
-    const previous = index > 0 ? text[index - 1] ?? "" : "";
-    // `user@https://...` or `wordhttps://...` is not a standalone link.
-    if (previous && /[A-Za-z0-9_@]/.test(previous)) continue;
-    const normalized = normalizeUrl(trimUrlCandidate(match[0] ?? ""));
-    if (!normalized || seen.has(normalized)) continue;
-    seen.add(normalized);
-    found.push(normalized);
+    if (!link.url || seen.has(link.url)) continue;
+    seen.add(link.url);
+    found.push(link.url);
   }
   return found;
 }

@@ -11,10 +11,16 @@ import { Rule } from "@/components/ui/rule";
 import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
 import { openChat } from "@/lib/chat-nav";
+import {
+  buildContactDirectory,
+  resolveChatTitle,
+} from "@/lib/contact-names";
+import { cachedDeviceContacts } from "@/lib/device-contacts";
 import { messageSnippet } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { queryKeys, useCachedData } from "@/lib/query";
 import { colors, radius } from "@/lib/theme";
+import type { Contact } from "@ppipac/contracts";
 import type { BetaMessage, ChatRow } from "@/lib/types";
 
 function formatSavedAt(timestamp: string): string {
@@ -27,6 +33,11 @@ export default function SavedScreen() {
   const router = useRouter();
   const { t } = useI18n();
   const rows = useCachedData<ChatRow[]>(queryKeys.chats);
+  const contacts = useCachedData<Contact[]>(queryKeys.contacts) ?? [];
+  const contactDirectory = useMemo(
+    () => buildContactDirectory(contacts),
+    [contacts],
+  );
   const [messages, setMessages] = useState<BetaMessage[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -140,7 +151,13 @@ export default function SavedScreen() {
         ) : null}
         {messages.map((message) => {
           const row = chatById.get(message.chat_id);
-          const title = row?.chat.title ?? t("saved.unknownConversation");
+          const title = row
+            ? (resolveChatTitle(
+                row.chat,
+                contactDirectory,
+                cachedDeviceContacts(),
+              ) ?? t("saved.unknownConversation"))
+            : t("saved.unknownConversation");
           const source = row?.chat.source ?? message.source ?? "local";
           return (
             <View key={message.id} style={styles.item}>

@@ -36,6 +36,7 @@ const state = vi.hoisted(() => ({
   socket: undefined as FakeSocket | undefined,
   handlers: new Map<string, (payload: unknown) => void>(),
   wsHandlers: new Map<string, (payload: unknown) => void>(),
+  downloadBuffer: Buffer.from([0, 1, 2, 3]),
 }));
 
 vi.mock("baileys", async (importOriginal) => {
@@ -82,12 +83,14 @@ vi.mock("baileys", async (importOriginal) => {
       version: [2, 3000, 0] as [number, number, number],
       isLatest: true,
     }),
+    downloadMediaMessage: vi.fn(async () => state.downloadBuffer),
   };
 });
 
 function context(
   events: BridgeEventPayload[],
   warnings: Array<Record<string, unknown>>,
+  serverOverrides: Partial<SessionContext["server"]> = {},
 ): SessionContext {
   return {
     userId: "2f1c0000-0000-4000-8000-000000000001",
@@ -112,6 +115,7 @@ function context(
         throw new Error("not used");
       },
       listMissingMedia: async () => [],
+      ...serverOverrides,
     } as unknown as SessionContext["server"],
     callbacks: {
       onQr: () => {},
@@ -126,11 +130,12 @@ function context(
 async function startedSession(
   events: BridgeEventPayload[],
   warnings: Array<Record<string, unknown>>,
+  serverOverrides: Partial<SessionContext["server"]> = {},
 ) {
   state.handlers.clear();
   state.wsHandlers.clear();
   const session = new BaileysWhatsAppAdapter().createSession(
-    context(events, warnings),
+    context(events, warnings, serverOverrides),
   );
   await session.start();
   return session;
@@ -180,9 +185,9 @@ describe("unavailable view-once stubs", () => {
         sender_remote_id: "15550001111@s.whatsapp.net",
         sender_name: "Alice",
         direction: "incoming",
-        kind: "image",
+        kind: "system",
         view_once: true,
-        text: "View-once photo",
+        text: "View-once media",
       });
       expect(event.data.message.media).toBeUndefined();
       expect(event.data.raw_metadata).toMatchObject({
@@ -267,7 +272,7 @@ describe("unavailable view-once stubs", () => {
         remote_id: RAW_ID,
         sender_remote_id: "420792266257@s.whatsapp.net",
         sender_name: "Carol",
-        kind: "image",
+        kind: "system",
         view_once: true,
       });
       expect(event.data.message.media).toBeUndefined();
@@ -327,6 +332,218 @@ describe("unavailable view-once stubs", () => {
   });
 });
 
+describe("view-once video intake and outbound", () => {
+  it("upserts a viewOnceMessageV2 video as kind video with mime and duration", async () => {
+    const events: BridgeEventPayload[] = [];
+    const warnings: Array<Record<string, unknown>> = [];
+    const uploads: Array<Record<string, unknown>> = [];
+    const session = await startedSession(events, warnings, {
+      uploadMedia: async (_base, _user, input) => {
+        uploads.push(input as unknown as Record<string, unknown>);
+        return {
+          id: "2f1c0000-0000-4000-8000-000000000099",
+          kind: input.kind,
+          mime_type: input.mimeType,
+          file_name: input.fileName ?? "file.mp4",
+          size_bytes: input.buffer.length,
+          width: input.width,
+          height: input.height,
+          duration_ms: input.durationMs,
+          thumbnail_available: false,
+          view_once: input.viewOnce,
+        } as never;
+      },
+    });
+    try {
+      const handler = state.handlers.get("messages.upsert");
+      if (handler === undefined) throw new Error("messages.upsert not wired");
+      const mediaKey = new Uint8Array(32).fill(7);
+      handler({
+        type: "notify",
+        messages: [
+          {
+            key: {
+              remoteJid: DIRECT_JID,
+              fromMe: false,
+              id: "VIEW-ONCE-VIDEO-1",
+            },
+            messageTimestamp: 1_800_000_500,
+            pushName: "Alice",
+            message: {
+              viewOnceMessageV2: {
+                message: {
+                  videoMessage: {
+                    mimetype: "video/mp4",
+                    seconds: 7,
+                    mediaKey,
+                    url: "https://mmg.whatsapp.net/v.mp4",
+                    directPath: "/v.mp4",
+                    viewOnce: true,
+                    caption: "secret video caption",
+                  },
+                },
+              },
+            },
+          },
+        ],
+      });
+      await waitFor(() => messageEvents(events).length === 1);
+      const event = messageEvents(events)[0];
+      if (event === undefined) throw new Error("missing message event");
+      expect(event.data.message).toMatchObject({
+        remote_id: "VIEW-ONCE-VIDEO-1",
+        kind: "video",
+        view_once: true,
+        text: "secret video caption",
+      });
+      expect(event.data.message.media).toMatchObject({
+        kind: "video",
+        mime_type: "video/mp4",
+        duration_ms: 7_000,
+        view_once: true,
+      });
+      expect(uploads).toHaveLength(1);
+      expect(uploads[0]).toMatchObject({
+        kind: "video",
+        mimeType: "video/mp4",
+        durationMs: 7_000,
+        viewOnce: true,
+      });
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("sends a view-once video with viewOnce:true on the wire", async () => {
+    const events: BridgeEventPayload[] = [];
+    const warnings: Array<Record<string, unknown>> = [];
+    const session = await startedSession(events, warnings, {
+      fetchMedia: async () => ({
+        buffer: Buffer.from([9, 8, 7, 6]),
+        contentType: "video/mp4",
+      }),
+    });
+    try {
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+      await session.send({
+        remote_id: DIRECT_JID,
+        text: "caption",
+        reply_to_remote_id: null,
+        view_once: true,
+        media: {
+          id: "2f1c0000-0000-4000-8000-000000000098",
+          kind: "video",
+          mime_type: "video/mp4",
+          file_name: "clip.mp4",
+          view_once: false,
+        },
+        poll: null,
+      });
+      const call = socket.sendMessage.mock.calls.at(-1);
+      expect(call?.[0]).toBe(DIRECT_JID);
+      const content = call?.[1] as Record<string, unknown>;
+      expect(content["video"]).toBeInstanceOf(Buffer);
+      expect(content["mimetype"]).toBe("video/mp4");
+      expect(content["viewOnce"]).toBe(true);
+      expect(content["caption"]).toBe("caption");
+    } finally {
+      await session.stop();
+    }
+  });
+});
+
+describe("quoted view-once privacy", () => {
+  it("never forwards inner media or caption when quoting a live view-once photo or video", async () => {
+    const events: BridgeEventPayload[] = [];
+    const warnings: Array<Record<string, unknown>> = [];
+    const session = await startedSession(events, warnings);
+    try {
+      const handler = state.handlers.get("messages.upsert");
+      if (handler === undefined) throw new Error("messages.upsert not wired");
+      handler({
+        type: "notify",
+        messages: [
+          {
+            key: { remoteJid: DIRECT_JID, fromMe: false, id: "LIVE-VO-PHOTO" },
+            messageTimestamp: 1_800_000_600,
+            pushName: "Alice",
+            message: {
+              viewOnceMessageV2: {
+                message: {
+                  imageMessage: {
+                    mimetype: "image/jpeg",
+                    caption: "TOP-SECRET-PHOTO-CAPTION",
+                    viewOnce: true,
+                    url: "https://mmg.whatsapp.net/p.jpg",
+                    directPath: "/p.jpg",
+                    // No mediaKey: the archive path fails fast, but the raw
+                    // stanza (with caption) is still cached for quoting.
+                  },
+                },
+              },
+            },
+          },
+          {
+            key: { remoteJid: DIRECT_JID, fromMe: false, id: "LIVE-VO-VIDEO" },
+            messageTimestamp: 1_800_000_601,
+            pushName: "Alice",
+            message: {
+              viewOnceMessageV2: {
+                message: {
+                  videoMessage: {
+                    mimetype: "video/mp4",
+                    caption: "TOP-SECRET-VIDEO-CAPTION",
+                    viewOnce: true,
+                    url: "https://mmg.whatsapp.net/v.mp4",
+                    directPath: "/v.mp4",
+                  },
+                },
+              },
+            },
+          },
+        ],
+      });
+      await waitFor(() => messageEvents(events).length === 2);
+
+      const socket = state.socket;
+      if (socket === undefined) throw new Error("socket was not created");
+      for (const id of ["LIVE-VO-PHOTO", "LIVE-VO-VIDEO"]) {
+        await session.send({
+          remote_id: DIRECT_JID,
+          text: "reply",
+          reply_to_remote_id: id,
+          view_once: false,
+          media: null,
+          poll: null,
+        });
+        const options = socket.sendMessage.mock.calls.at(-1)?.[2] as
+          | {
+              quoted?: {
+                key: Record<string, unknown>;
+                message: Record<string, unknown>;
+              };
+            }
+          | undefined;
+        expect(options?.quoted?.key).toMatchObject({
+          remoteJid: DIRECT_JID,
+          id,
+          fromMe: false,
+        });
+        expect(options?.quoted?.message).toEqual({
+          conversation: "View-once media",
+        });
+        const serialized = JSON.stringify(options?.quoted?.message ?? {});
+        expect(serialized).not.toContain("imageMessage");
+        expect(serialized).not.toContain("videoMessage");
+        expect(serialized).not.toContain("TOP-SECRET");
+      }
+    } finally {
+      await session.stop();
+    }
+  });
+});
+
 describe("replying to cached content-less stubs", () => {
   it("quotes an unavailable view-once stub with a synthetic conversation", async () => {
     const events: BridgeEventPayload[] = [];
@@ -379,7 +596,7 @@ describe("replying to cached content-less stubs", () => {
         participantAlt,
       });
       expect(options?.quoted?.message).toEqual({
-        conversation: "View-once photo",
+        conversation: "View-once media",
       });
       const normalized = normalizeMessageContent(options?.quoted?.message);
       expect(getContentType(normalized)).toBe("conversation");
@@ -395,7 +612,7 @@ describe("replying to cached content-less stubs", () => {
       );
       expect(
         built.message.extendedTextMessage?.contextInfo?.quotedMessage,
-      ).toEqual({ conversation: "View-once photo" });
+      ).toEqual({ conversation: "View-once media" });
       expect(
         built.message.extendedTextMessage?.contextInfo?.stanzaId,
       ).toBe(VIEW_ONCE_ID);

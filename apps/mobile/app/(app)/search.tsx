@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import { FlashList } from "@shopify/flash-list";
@@ -14,13 +21,10 @@ import { Screen } from "@/components/ui/screen";
 import { api, describeError } from "@/lib/api";
 import { openChat as openChatRoute } from "@/lib/chat-nav";
 import { formatRelativeTime } from "@/lib/format";
+import { SearchController } from "@/lib/search-controller";
 import { useI18n } from "@/lib/i18n";
 import { colors, fonts, layout } from "@/lib/theme";
-import type {
-  BetaMessage,
-  SearchChatHit,
-  SearchResponse,
-} from "@/lib/types";
+import type { BetaMessage, SearchChatHit } from "@/lib/types";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 
 const LIST_PADDING_BOTTOM = 24;
@@ -156,76 +160,29 @@ export default function SearchScreen() {
   const { t } = useI18n();
   const keyboardInset = useKeyboardInset();
   const [query, setQuery] = useState("");
-  const [response, setResponse] = useState<SearchResponse | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const requestRef = useRef(0);
-
-  const run = useCallback(async (term: string, offset: number, append: boolean) => {
-    const needle = term.trim();
-    if (!needle) {
-      setResponse(null);
-      setError(null);
-      setLoading(false);
-      return;
-    }
-    const request = ++requestRef.current;
-    if (append) setLoadingMore(true);
-    else setLoading(true);
-    setError(null);
-    try {
-      const page = await api.search({ q: needle, offset, limit: 30 });
-      if (requestRef.current !== request) return;
-      setResponse((current) =>
-        append && current
-          ? {
-              ...page,
-              chats: current.chats,
-              chat_refs: { ...current.chat_refs, ...page.chat_refs },
-              snippets: { ...current.snippets, ...page.snippets },
-              messages: [
-                ...current.messages,
-                ...page.messages.filter(
-                  (message) =>
-                    !current.messages.some((existing) => existing.id === message.id),
-                ),
-              ],
-            }
-          : page,
-      );
-    } catch (cause) {
-      if (requestRef.current !== request) return;
-      setError(describeError(cause));
-    } finally {
-      if (requestRef.current === request) {
-        setLoading(false);
-        setLoadingMore(false);
-      }
-    }
-  }, []);
+  const controllerRef = useRef<SearchController | null>(null);
+  if (controllerRef.current === null) {
+    controllerRef.current = new SearchController({
+      search: (request, signal) => api.search({ ...request, signal }),
+      describeError,
+    });
+  }
+  const controller = controllerRef.current;
+  const { response, loading, loadingMore, error } = useSyncExternalStore(
+    controller.subscribe,
+    controller.getSnapshot,
+    controller.getSnapshot,
+  );
 
   useEffect(() => {
-    const needle = query.trim();
-    if (!needle) {
-      setResponse(null);
-      setError(null);
-      setLoading(false);
-      return;
-    }
-    const handle = setTimeout(() => {
-      void run(needle, 0, false);
-    }, 280);
-    return () => clearTimeout(handle);
-  }, [query, run]);
+    controller.setQuery(query);
+  }, [controller, query]);
+
+  useEffect(() => () => controller.cancel(), [controller]);
 
   const loadMore = useCallback(() => {
-    if (!response?.has_more || loading || loadingMore) return;
-    if (response.next_offset === null) return;
-    const needle = query.trim();
-    if (!needle) return;
-    void run(needle, response.next_offset, true);
-  }, [loading, loadingMore, query, response]);
+    controller.loadMore();
+  }, [controller]);
 
   const open = useCallback(
     (message: BetaMessage) => {

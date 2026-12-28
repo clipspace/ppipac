@@ -1,5 +1,11 @@
 import type { Reaction } from "@ppipac/contracts";
 
+import {
+  identityLookupKeys,
+  lookupIdentityMap,
+  validDisplayName,
+  validPhoneNumber,
+} from "./contact-names";
 import { formatPhone } from "./format";
 import { translateCurrent } from "./i18n/locales";
 import { reactionEmojiKey } from "./reaction-emoji";
@@ -36,12 +42,16 @@ function lookupValue(
   id: string,
 ): string {
   if (!lookup) return "";
-  const map = lookup as ReadonlyMap<string, string>;
-  const value =
-    typeof map.get === "function"
-      ? map.get(id)
-      : (lookup as Readonly<Record<string, string | undefined>>)[id];
-  return typeof value === "string" ? value.trim() : "";
+  if (lookup instanceof Map) {
+    const value = lookupIdentityMap(lookup, id);
+    return typeof value === "string" ? value.trim() : "";
+  }
+  const record = lookup as Readonly<Record<string, string | undefined>>;
+  for (const key of [id, ...identityLookupKeys(id)]) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  }
+  return "";
 }
 
 /**
@@ -59,10 +69,10 @@ function reactorLabel(
     const you = options.youLabel?.trim();
     return you || translateCurrent("chat.you");
   }
-  const name = lookupValue(options.names, id);
-  if (name) return name;
-  const phone = lookupValue(options.phones, id);
-  if (phone) return phone;
+  const name = validDisplayName(lookupValue(options.names, id));
+  if (name !== null) return name;
+  const phone = validPhoneNumber(lookupValue(options.phones, id));
+  if (phone !== null) return phone;
   const token = id.split(/[@:]/)[0] ?? "";
   if (id.endsWith("@s.whatsapp.net") && /^\d+$/.test(token)) {
     return formatPhone(`+${token}`);

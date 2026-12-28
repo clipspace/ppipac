@@ -1205,6 +1205,7 @@ export const uk: Record<TranslationKey, string> = {
   "media.saveKind": "Зберегти {kind}",
   "media.shareKind": "Поділитися: {kind}",
   "media.savedToPhotos": "Збережено у «Фото»",
+  "media.saveSheetFallback": "Opened the system save sheet — choose where to save it.",
   "media.openedInNewTab": "Відкрито в новій вкладці: {kind} — збережіть його звідти.",
   "media.saveKindFailed": "Не вдалося зберегти: {kind}.",
   "media.shareKindFailed": "Не вдалося поділитися: {kind}.",

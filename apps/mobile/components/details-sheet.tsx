@@ -1,5 +1,5 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
@@ -18,7 +18,15 @@ import {
   type ChatGroupState,
   type GroupMemberAction,
 } from "@/lib/beta";
-import { formatFullTimestamp, formatPhone } from "@/lib/format";
+import {
+  buildContactDirectory,
+  contactForChat,
+  resolveChatTitle,
+  validDisplayName,
+  validPhoneNumber,
+} from "@/lib/contact-names";
+import { cachedDeviceContacts } from "@/lib/device-contacts";
+import { formatFullTimestamp } from "@/lib/format";
 import { tapLight } from "@/lib/haptics";
 import { openChat } from "@/lib/chat-nav";
 import { openWhatsAppCall, whatsappCallPhone } from "@/lib/whatsapp-call";
@@ -170,6 +178,13 @@ export function DetailsSheet({
   const dialog = useDialog();
   const { t } = useI18n();
   const contacts = useCachedData<Contact[]>(queryKeys.contacts) ?? [];
+  const contactDirectory = useMemo(
+    () => buildContactDirectory(contacts, participants),
+    [contacts, participants],
+  );
+  const resolvedChatTitle =
+    resolveChatTitle(chat, contactDirectory, cachedDeviceContacts()) ??
+    (chat ? t("chat.conversationFallback") : null);
   const { accounts } = useCachedAccounts();
   const account = accountForChat(chat, accounts);
   const { prefs, toggleStar, setPin, setLabels } = useChatPrefs();
@@ -257,15 +272,18 @@ export function DetailsSheet({
     }
   }
 
-  const contact = chat
-    ? contacts.find(
-        (item) =>
-          item.name === chat.title ||
-          (item.phone_number !== null &&
-            chat.title.replace(/[\s()-]/g, "") ===
-              item.phone_number.replace(/[\s()-]/g, "")),
-      )
-    : undefined;
+  const contact = chat ? contactForChat(chat, contactDirectory) : null;
+  const contactName =
+    validDisplayName(contact?.name) ??
+    validDisplayName(contact?.nickname) ??
+    resolvedChatTitle;
+  const contactPhone =
+    (chat
+      ? contactDirectory.phoneFor(chat.remote_id ?? chat.id)
+      : null) ??
+    (chat ? contactDirectory.phoneFor(chat.title) : null) ??
+    validPhoneNumber(contact?.phone_number) ??
+    (chat ? validPhoneNumber(chat.title) : null);
 
   const callPhone = whatsappCallPhone({ chat, participants, contacts });
 
@@ -329,8 +347,8 @@ export function DetailsSheet({
       participant.admin === "superadmin" ? 0 : participant.admin ? 1 : 2;
     const byRank = rank(a) - rank(b);
     if (byRank !== 0) return byRank;
-    return (a.name ?? a.phone_number ?? a.id).localeCompare(
-      b.name ?? b.phone_number ?? b.id,
+    return memberName(a, contactDirectory).localeCompare(
+      memberName(b, contactDirectory),
     );
   });
 
@@ -406,7 +424,7 @@ export function DetailsSheet({
 
   function memberAction(participant: ChatParticipant, action: GroupMemberAction) {
     if (!chat) return;
-    const name = memberName(participant);
+    const name = memberName(participant, contactDirectory);
     const run = () =>
       void runGroupAction(`${action}:${participant.id}`, () =>
         api.updateGroupParticipants(chat.id, action, [participant.id]),
@@ -472,7 +490,7 @@ export function DetailsSheet({
             onPress={onClose}
           />
           <AppText variant="section" style={styles.headerTitle} numberOfLines={1}>
-            {chat?.title ?? t("details.chatInfo")}
+            {resolvedChatTitle ?? t("details.chatInfo")}
           </AppText>
         </View>
       }
@@ -480,7 +498,12 @@ export function DetailsSheet({
       <View style={styles.content}>
         <View style={styles.identity}>
           {chat ? (
-            <ChatAvatar chatId={chat.id} title={chat.title} size={96} enlarge />
+            <ChatAvatar
+              chatId={chat.id}
+              title={resolvedChatTitle ?? chat.title}
+              size={96}
+              enlarge
+            />
           ) : null}
           {subtitle ? (
             <AppText variant="micro" style={styles.identityMeta}>
@@ -554,7 +577,10 @@ export function DetailsSheet({
           <>
             <View style={styles.memberList}>
               {sortedParticipants.map((participant) => {
-                const name = memberName(participant);
+                const name = memberName(participant, contactDirectory);
+                const phone =
+                  contactDirectory.phoneFor(participant.id) ??
+                  validPhoneNumber(participant.phone_number);
                 const role = memberRoleLabel(participant.admin);
                 const actions = isAdmin
                   ? groupMemberActions({ participant, selfIds, selfRole })
@@ -585,9 +611,9 @@ export function DetailsSheet({
                         <AppText variant="body" numberOfLines={1}>
                           {name}
                         </AppText>
-                        {participant.name && participant.phone_number ? (
+                        {phone && name !== phone ? (
                           <AppText variant="micro" numberOfLines={1}>
-                            {formatPhone(participant.phone_number)}
+                            {phone}
                           </AppText>
                         ) : null}
                       </View>
@@ -685,8 +711,10 @@ export function DetailsSheet({
                     <SettingsRow
                       icon="chat"
                       label={t("details.groupName")}
-                      value={group?.subject ?? chat.title}
-                      onPress={() => setNameDraft(group?.subject ?? chat.title)}
+                      value={group?.subject ?? resolvedChatTitle ?? chat.title}
+                      onPress={() =>
+                        setNameDraft(group?.subject ?? chat.title)
+                      }
                     />
                     {descriptionDraft === null ? (
                       <SettingsRow
@@ -760,11 +788,9 @@ export function DetailsSheet({
 
             {!isGroup ? (
               <Section title={t("details.sectionContact")}>
-                <InfoLine>{contact?.name ?? chat?.title ?? "—"}</InfoLine>
-                {contact?.phone_number ? (
-                  <InfoLine>{formatPhone(contact.phone_number)}</InfoLine>
-                ) : chat?.title.match(/^\+?\d[\d\s()-]{6,}$/) ? (
-                  <InfoLine>{formatPhone(chat.title)}</InfoLine>
+                <InfoLine>{contactName ?? "—"}</InfoLine>
+                {contactPhone ? (
+                  <InfoLine>{contactPhone}</InfoLine>
                 ) : (
                   <InfoLine>{t("details.noPhone")}</InfoLine>
                 )}
@@ -1038,6 +1064,7 @@ export function DetailsSheet({
           <MemberSheet
             chatId={chat.id}
             participant={member}
+            directory={contactDirectory}
             onClose={() => setMember(null)}
           />
         ) : null}

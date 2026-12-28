@@ -35,9 +35,42 @@ describe("normalizeUrl", () => {
     expect(normalizeUrl("gopher://example.com/")).toBeNull();
     expect(normalizeUrl("mailto:someone@example.com")).toBeNull();
     expect(normalizeUrl("https://user:pass@example.com/")).toBeNull();
-    expect(normalizeUrl("example.com/path")).toBeNull();
     expect(normalizeUrl("   ")).toBeNull();
     expect(normalizeUrl(`https://example.com/${"a".repeat(2050)}`)).toBeNull();
+  });
+
+  it("promotes bare domains to https and keeps explicit http intact", () => {
+    expect(normalizeUrl("example.com")).toBe("https://example.com/");
+    expect(normalizeUrl("example.com/path")).toBe("https://example.com/path");
+    expect(normalizeUrl("www.example.com/path")).toBe(
+      "https://www.example.com/path",
+    );
+    expect(normalizeUrl("clipspace.djt-group.com")).toBe(
+      "https://clipspace.djt-group.com/",
+    );
+    expect(normalizeUrl("sub.domain.co.uk:8080/x?y=1#z")).toBe(
+      "https://sub.domain.co.uk:8080/x?y=1",
+    );
+    expect(normalizeUrl("example.xn--p1ai/a")).toBe(
+      "https://example.xn--p1ai/a",
+    );
+    expect(normalizeUrl("http://example.com/Path?a=1")).toBe(
+      "http://example.com/Path?a=1",
+    );
+  });
+
+  it("rejects emails, localhost, IPs, bad ports and filename-like strings", () => {
+    expect(normalizeUrl("user@example.com")).toBeNull();
+    expect(normalizeUrl("localhost")).toBeNull();
+    expect(normalizeUrl("localhost:3000")).toBeNull();
+    expect(normalizeUrl("foo.localhost/x")).toBeNull();
+    expect(normalizeUrl("127.0.0.1")).toBeNull();
+    expect(normalizeUrl("192.168.1.10:8080")).toBeNull();
+    expect(normalizeUrl("example.com:99999/x")).toBeNull();
+    expect(normalizeUrl("example.com:0")).toBeNull();
+    expect(normalizeUrl("report.pdf")).toBeNull();
+    expect(normalizeUrl("photo.jpg")).toBeNull();
+    expect(normalizeUrl("foo.123")).toBeNull();
   });
 });
 
@@ -81,6 +114,34 @@ describe("extractUrls", () => {
     expect(extractUrls("")).toEqual([]);
     expect(extractUrls("no links here, just email a@b.co")).toEqual([]);
   });
+
+  it("extracts bare domains from Czech chat text and normalizes them", () => {
+    expect(extractUrls("kdyžtak clipspace.djt-group.com")).toEqual([
+      "https://clipspace.djt-group.com/",
+    ]);
+    expect(
+      extractUrls(
+        "mrkni www.example.com/a, sub.domain.co.uk:8080/x?y=1#z a (example.org) dík",
+      ),
+    ).toEqual([
+      "https://www.example.com/a",
+      "https://sub.domain.co.uk:8080/x?y=1",
+      "https://example.org/",
+    ]);
+    expect(extractUrls("example.com/story.")).toEqual([
+      "https://example.com/story",
+    ]);
+    expect(extractUrls("napiš na jakub@example.com nebo example.com")).toEqual([
+      "https://example.com/",
+    ]);
+    expect(extractUrls("foo.bar@example.com /etc/example.com localhost:3000 127.0.0.1 report.pdf")).toEqual(
+      [],
+    );
+    expect(extractUrls("http://example.com/x a.example.com")).toEqual([
+      "http://example.com/x",
+      "https://a.example.com/",
+    ]);
+  });
 });
 
 describe("message preview decision", () => {
@@ -88,6 +149,18 @@ describe("message preview decision", () => {
     const message = textMessage("Look at https://example.com/story");
     expect(shouldShowLinkPreview(message)).toBe(true);
     expect(previewUrlForMessage(message)).toBe("https://example.com/story");
+  });
+
+  it("accepts bare-domain links in plain text", () => {
+    const message = textMessage("kdyžtak clipspace.djt-group.com");
+    expect(shouldShowLinkPreview(message)).toBe(true);
+    expect(previewUrlForMessage(message)).toBe(
+      "https://clipspace.djt-group.com/",
+    );
+    expect(
+      previewUrlForMessage(textMessage("www.example.com/path")),
+    ).toBe("https://www.example.com/path");
+    expect(shouldShowLinkPreview(textMessage("mail me@example.com"))).toBe(false);
   });
 
   it("rejects messages without links and non-text kinds", () => {

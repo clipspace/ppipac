@@ -861,6 +861,84 @@ pub struct Media {
     pub transcription_status: Option<String>,
 }
 
+/// File extension (without the dot) for a MIME type we accept, used when a
+/// bridge/import omits a usable filename or leaves a placeholder like `"file"`.
+#[must_use]
+pub fn file_extension_for_mime(mime_type: &str) -> Option<&'static str> {
+    let mime = mime_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match mime.as_str() {
+        "image/jpeg" | "image/jpg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "image/heic" => Some("heic"),
+        "image/heif" => Some("heif"),
+        "video/mp4" => Some("mp4"),
+        "video/webm" => Some("webm"),
+        "video/quicktime" => Some("mov"),
+        "video/3gpp" => Some("3gp"),
+        "video/3g2" => Some("3g2"),
+        "audio/mpeg" => Some("mp3"),
+        "audio/ogg" => Some("ogg"),
+        "audio/opus" => Some("opus"),
+        "audio/wav" => Some("wav"),
+        "audio/webm" => Some("webm"),
+        "audio/mp4" | "audio/x-m4a" => Some("m4a"),
+        "audio/aac" => Some("aac"),
+        "application/pdf" => Some("pdf"),
+        "text/plain" => Some("txt"),
+        "application/octet-stream" => Some("bin"),
+        _ => None,
+    }
+}
+
+/// True when a client-supplied filename is empty or the multipart placeholder
+/// `"file"` that browsers/bridges emit when they have no real name.
+#[must_use]
+pub fn is_placeholder_file_name(file_name: &str) -> bool {
+    let trimmed = file_name.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("file")
+}
+
+/// Normalize an uploaded filename for storage: trim it and turn empty/`"file"`
+/// placeholders into `None` so a later ref can derive a real extension.
+#[must_use]
+pub fn normalize_upload_file_name(file_name: Option<&str>) -> Option<String> {
+    let trimmed = file_name?.trim();
+    if is_placeholder_file_name(trimmed) {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+/// Serialize a filename for a `MediaRef`, covering legacy rows that stored the
+/// placeholder `"file"` or an extensionless name. A real name keeps its bytes;
+/// a placeholder or extensionless name gets the extension implied by the MIME.
+#[must_use]
+pub fn media_file_name_for_ref(file_name: Option<&str>, mime_type: &str) -> Option<String> {
+    let usable = file_name
+        .map(str::trim)
+        .filter(|name| !is_placeholder_file_name(name));
+    let has_extension = |name: &str| {
+        name.rsplit_once('.')
+            .is_some_and(|(stem, ext)| !stem.is_empty() && !ext.is_empty())
+    };
+    match usable {
+        Some(name) if has_extension(name) => Some(name.to_owned()),
+        Some(name) => match file_extension_for_mime(mime_type) {
+            Some(extension) => Some(format!("{name}.{extension}")),
+            None => Some(name.to_owned()),
+        },
+        None => file_extension_for_mime(mime_type).map(|extension| format!("file.{extension}")),
+    }
+}
+
 impl Media {
     #[must_use]
     pub fn to_ref(&self) -> MediaRef {
@@ -868,7 +946,7 @@ impl Media {
             id: self.id,
             kind: self.kind,
             mime_type: self.mime_type.clone(),
-            file_name: self.file_name.clone(),
+            file_name: media_file_name_for_ref(self.file_name.as_deref(), &self.mime_type),
             size_bytes: self.size_bytes,
             width: self.width,
             height: self.height,

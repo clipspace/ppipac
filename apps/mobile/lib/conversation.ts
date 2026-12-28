@@ -52,6 +52,13 @@ const GROUP_WINDOW_MS = 5 * 60 * 1000;
  * together without scanning the whole history for an orphan caption.
  */
 const MAX_MEDIA_GROUP_GAP = 8;
+/**
+ * Largest grid one album bubble may mount. A history import can contain
+ * hundreds of consecutive photos; folding the whole run into one album mounts
+ * every tile (and requests every thumbnail) at once. Split into extra album
+ * rows of at most this many tiles.
+ */
+export const MAX_ALBUM_MESSAGES = 6;
 
 function timeValue(message: BetaMessage): number {
   const value = new Date(message.timestamp).getTime();
@@ -222,7 +229,7 @@ export function buildConversationItems(
       // photo already collected into this album.
       const run: BetaMessage[] = [message];
       let end = index + 1;
-      while (end < messagesNewestFirst.length) {
+      while (end < messagesNewestFirst.length && run.length < MAX_ALBUM_MESSAGES) {
         if (consumed.has(end)) {
           end += 1;
           continue;

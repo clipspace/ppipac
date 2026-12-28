@@ -38,13 +38,42 @@ interface DeliveryTask {
 }
 
 const DEFAULT_CONCURRENCY = 1;
-const DEFAULT_QUEUE_LIMIT = 1000;
+const DEFAULT_QUEUE_LIMIT = 5000;
+/** Critical events may overrun a full queue by this many slots. */
+const CRITICAL_QUEUE_RESERVE = 1000;
 const DEFAULT_RETRY_BASE_MS = 250;
 const DEFAULT_MAX_RETRY_MS = 8000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 
 /** Statuses worth a retry: the request never reached the handler, or it asked us to come back. */
 const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([408, 425, 429]);
+
+/**
+ * Events that must never be sacrificed to a full queue: connection state,
+ * receipts and live state changes. History chunks and media-unavailable
+ * replays are the first to go under pressure.
+ */
+export function isCriticalEvent(envelope: EventEnvelope): boolean {
+  switch (envelope.type) {
+    case "history":
+    case "status":
+    case "newsletter":
+    case "typing":
+    case "presence":
+      return false;
+    case "message": {
+      const data = envelope.data as unknown as {
+        message?: { historical?: boolean };
+        raw_metadata?: Record<string, unknown>;
+      };
+      if (data.message?.historical === true) return false;
+      if (data.raw_metadata?.["media_unavailable"] === true) return false;
+      return true;
+    }
+    default:
+      return true;
+  }
+}
 
 /**
  * Build the beta event envelope.
@@ -103,6 +132,8 @@ export class EventDispatcher {
   private readonly retryTimers = new Set<ReturnType<typeof setTimeout>>();
   private active = 0;
   private closed = false;
+  private lastDropWarnAt = 0;
+  private droppedSinceWarn = 0;
 
   constructor(options: EventDispatcherOptions) {
     this.token = options.token;
@@ -140,19 +171,52 @@ export class EventDispatcher {
       return false;
     }
     if (this.size >= this.queueLimit) {
+      if (isCriticalEvent(envelope)) {
+        // Make room by evicting the oldest low-priority task (history/media
+        // failure/typing), never a connection or receipt.
+        const evictIndex = this.pending.findIndex(
+          (task) => !isCriticalEvent(task.envelope),
+        );
+        if (evictIndex >= 0) {
+          const [evicted] = this.pending.splice(evictIndex, 1);
+          if (evicted !== undefined) {
+            this.noteDropped("low-priority", evicted.envelope);
+          }
+        } else if (
+          this.pending.length + this.active >=
+          this.queueLimit + CRITICAL_QUEUE_RESERVE
+        ) {
+          this.noteDropped("critical-overflow", envelope);
+          return false;
+        }
+      } else {
+        this.noteDropped("low-priority", envelope);
+        return false;
+      }
+    }
+    this.pending.push({ url, envelope, failures: 0 });
+    this.pump();
+    return true;
+  }
+
+  /** Rate-limit queue-drop warnings during a history storm. */
+  private noteDropped(reason: string, envelope: EventEnvelope): void {
+    this.droppedSinceWarn += 1;
+    const now = Date.now();
+    if (this.lastDropWarnAt === 0 || now - this.lastDropWarnAt >= 1_000) {
       this.logger.warn(
         {
           eventType: envelope.type,
           eventId: envelope.event_id,
           userId: envelope.user_id,
+          reason,
+          dropped: this.droppedSinceWarn,
         },
         "event queue is full; dropping event",
       );
-      return false;
+      this.lastDropWarnAt = now;
+      this.droppedSinceWarn = 0;
     }
-    this.pending.push({ url, envelope, failures: 0 });
-    this.pump();
-    return true;
   }
 
   close(): void {

@@ -97,6 +97,17 @@ describe("dictionary completeness", () => {
     };
     expect(translate("cs", "common.cancel", undefined, partial)).toBe("Cancel");
   });
+
+  it("keeps view-once media labels usable for photo and video in every locale", () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      expect(
+        dictionaries[locale]?.["format.viewOnceMedia"],
+        locale,
+      ).toContain("{kind}");
+      expect(dictionaries[locale]?.["media.kind.video"]?.trim(), locale).toBeTruthy();
+      expect(dictionaries[locale]?.["media.kind.photo"]?.trim(), locale).toBeTruthy();
+    }
+  });
 });
 
 describe("welcome copy", () => {
