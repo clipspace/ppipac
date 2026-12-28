@@ -57,6 +57,9 @@ function metadataBase(): URL {
   }
 }
 
+// Browsers keep favicons long past their cache headers; raise it with a new icon.
+const ICON_VERSION = "?v=2";
+
 export const metadata: Metadata = {
   metadataBase: metadataBase(),
   title: {
@@ -69,13 +72,13 @@ export const metadata: Metadata = {
   manifest: "/manifest.webmanifest",
   icons: {
     icon: [
-      { url: "/brand/favicon.svg", type: "image/svg+xml" },
-      { url: "/brand/app/favicon-32.png", sizes: "32x32", type: "image/png" },
-      { url: "/brand/app/favicon-16.png", sizes: "16x16", type: "image/png" },
+      { url: `/brand/favicon.svg${ICON_VERSION}`, type: "image/svg+xml" },
+      { url: `/brand/app/favicon-32.png${ICON_VERSION}`, sizes: "32x32", type: "image/png" },
+      { url: `/brand/app/favicon-16.png${ICON_VERSION}`, sizes: "16x16", type: "image/png" },
     ],
     apple: [
       {
-        url: "/brand/app/apple-touch-icon-180.png",
+        url: `/brand/app/apple-touch-icon-180.png${ICON_VERSION}`,
         sizes: "180x180",
         type: "image/png",
       },

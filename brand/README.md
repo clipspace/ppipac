@@ -63,8 +63,9 @@ brand/
     ppipac-app-icon.svg          rounded racing-green app tile
     ppipac-app-icon-square.svg   full-bleed, no rounded corners
     ppipac-app-icon-light.svg    cream tile, racing-green spectacles
+    ppipac-app-icon-maskable.svg full-bleed, spectacles in the safe zone
     ppipac-app-icon-mono.svg     transparent single-colour
-    favicon.svg                  cream tile, dark-mode media query
+    favicon.svg                  racing-green tile, drawn for 16 to 32 px
     android-adaptive-foreground.svg
     android-adaptive-background.svg
   app/
@@ -172,17 +173,16 @@ splash, docs cover, press.
   inside the central 66% safe zone. `android-monochrome-432.png` is the themed
   layer.
 - Web/PWA: `icon-192.png`, `icon-512.png`, `maskable-512.png`.
-- The app icon is a racing-green tile with brass wire and a cream bridge loop.
+- The app icon is a racing-green tile with brass spectacles.
   Do not add text, badges, or a second colour.
 - Minimum app icon size: 48 px. At 16-32 px use the favicon, not the full icon.
 
 ### Favicon
 
-`brand/logo/favicon.svg` and the 16/32 px PNGs are a cream tile with the
-racing-green spectacles and brass bridge loop. The SVG switches to a
-racing-green tile with brass wire and a cream loop in dark mode. If the browser
-does not support SVG favicons, serve the 32 px PNG; it is the light version and
-remains visible on dark tabs because the tile is cream.
+`brand/logo/favicon.svg` and the 16/32 px PNGs are the app icon redrawn with
+heavier strokes for small sizes: a racing-green tile with brass spectacles, the
+same in light and dark mode. When it changes, raise `ICON_VERSION` in
+`apps/web/app/layout.tsx`, because browsers cache favicons for a long time.
 
 ### Don't
 

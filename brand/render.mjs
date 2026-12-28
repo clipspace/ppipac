@@ -66,6 +66,7 @@ const sources = {
   appIcon: "ppipac-app-icon.svg",
   appIconSquare: "ppipac-app-icon-square.svg",
   appIconLight: "ppipac-app-icon-light.svg",
+  appIconMaskable: "ppipac-app-icon-maskable.svg",
   appIconMono: "ppipac-app-icon-mono.svg",
   favicon: "favicon.svg",
   adaptiveBackground: "android-adaptive-background.svg",
@@ -121,7 +122,7 @@ await render("favicon", app("favicon-32.png"), 32, 32, { alpha: true });
 await render("appIconSquare", app("apple-touch-icon-180.png"), 180, 180);
 await render("appIconSquare", app("icon-192.png"), 192, 192);
 await render("appIconSquare", app("icon-512.png"), 512, 512);
-await render("appIconSquare", app("maskable-512.png"), 512, 512);
+await render("appIconMaskable", app("maskable-512.png"), 512, 512);
 await render("appIconSquare", app("ios-1024.png"), 1024, 1024);
 await render("adaptiveForeground", app("android-adaptive-foreground-432.png"), 432, 432, {
   alpha: true,
