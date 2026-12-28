@@ -20,6 +20,7 @@ import Animated, {
 
 import { ChatRowItem } from "@/components/chat-row";
 import { AddAppsLauncher } from "@/components/add-apps";
+import { DriveBackupCard } from "@/components/drive-backup-card";
 import { FabMenu } from "@/components/fab-menu";
 import { GenZPrompt } from "@/components/gen-z-prompt";
 import { NotificationLevelSheet } from "@/components/notification-level-sheet";
@@ -949,6 +950,9 @@ export default function ChatListScreen() {
           keyExtractor={rowKey}
           renderItem={renderRow}
           ItemSeparatorComponent={Separator}
+          ListHeaderComponent={
+            <DriveBackupCard hidden={filter !== "all" || Boolean(query.trim())} />
+          }
           ListEmptyComponent={empty}
           contentContainerStyle={listContentStyle}
           refreshControl={
