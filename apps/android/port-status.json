@@ -502,9 +502,9 @@
     {
       "id": "screen.snapchat-source",
       "title": "Snapchat experimental source",
-      "status": "not started",
-      "commit": null,
-      "notes": "New in beta 06abc70 (e0f9d29, 4e15751, 54bd090, 9c2d019, fc09804, 462531c, 93ddd80, 8e4cefc, a50912c, 72142a7, f2b5b85, 6703c06, f28685a, 2ff6614): ChatSource adds snapchat, SOURCE_METADATA.snapchat (text/media/replies, other capabilities false), bridge /login/start (browser_required, login_url, user_agent, cookie_domains) and /login/verify cookie/storage-state input, BRIDGE_TOKEN_SNAPCHAT, lib/snapchat-session.ts cookie parsing/expiry/auth classification, snapchat-login-sheet.tsx, accounts/add-apps Snapchat row, server-side snapchat-bridge sidecar (send idempotency, receipts, self-message sync, logout drains)."
+      "status": "in progress",
+      "commit": "this commit",
+      "notes": "New in beta 06abc70 (e0f9d29, 4e15751, 54bd090, 9c2d019, fc09804, 462531c, 93ddd80, 8e4cefc, a50912c, 72142a7, f2b5b85, 6703c06, f28685a, 2ff6614): ChatSource adds snapchat, SOURCE_METADATA.snapchat (text/media/replies, other capabilities false), bridge /login/start (browser_required, login_url, user_agent, cookie_domains) and /login/verify cookie/storage-state input, BRIDGE_TOKEN_SNAPCHAT, lib/snapchat-session.ts cookie parsing/expiry/auth classification, snapchat-login-sheet.tsx, accounts/add-apps Snapchat row, server-side snapchat-bridge sidecar (send idempotency, receipts, self-message sync, logout drains). Ported in this commit (pure rules): Snapchat.kt carries lib/snapchat-session.ts (constants/copy, navigation allow-list/classification, auth paths/login/signed-in URL detection, cookie origins/expiry/cookie normalization+harvesting with __Host- pinning and expiry drop, auth-cookie presence, sign-in readiness, web session/verify request, login config defaults/validation, bridge error/code/account-failure copy, redaction/issue line, recovery state machine, probe parsing); tests in SnapchatTest. Remaining: Snapchat login sheet WebView + cookie reader/clear, accounts/add-apps row, snapchat capability metadata wiring, deep-link/callback handling, page probe script injection."
     },
     {
       "id": "screen.drive-backup",
