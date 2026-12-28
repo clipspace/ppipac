@@ -2601,6 +2601,7 @@ export const de: Record<TranslationKey, string> = {
   "snapchat.reload": "Reload",
   "snapchat.cookiesFailed": "Could not read Snapchat's cookies. Try again.",
   "snapchat.finishSignInHint": "Finish signing in on Snapchat's page.",
+  "snapchat.googleBlocked": "Google erlaubt keine Anmeldung innerhalb von Apps. Melde dich mit deinem Snapchat-Benutzernamen oder deiner E-Mail und deinem Passwort an. Noch kein Passwort? Tippe auf der Snapchat-Seite auf „Passwort vergessen“, um eins festzulegen.",
   "snapchat.signInAgain": "Sign in again",
   "snapchat.finishing": "Connecting your Snapchat account…",
   "snapchat.hideHeader": "Hide header",

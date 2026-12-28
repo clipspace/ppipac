@@ -2532,6 +2532,7 @@ export const ko: Record<TranslationKey, string> = {
   "snapchat.reload": "Reload",
   "snapchat.cookiesFailed": "Could not read Snapchat's cookies. Try again.",
   "snapchat.finishSignInHint": "Finish signing in on Snapchat's page.",
+  "snapchat.googleBlocked": "Google은 앱 안에서의 로그인을 허용하지 않습니다. Snapchat 사용자 이름 또는 이메일과 비밀번호를 사용하세요. 비밀번호가 없다면 Snapchat 페이지에서 비밀번호 찾기를 눌러 설정하세요.",
   "snapchat.signInAgain": "Sign in again",
   "snapchat.finishing": "Connecting your Snapchat account…",
   "snapchat.hideHeader": "Hide header",

@@ -2589,6 +2589,7 @@ export const sk: Record<TranslationKey, string> = {
   "snapchat.reload": "Reload",
   "snapchat.cookiesFailed": "Could not read Snapchat's cookies. Try again.",
   "snapchat.finishSignInHint": "Finish signing in on Snapchat's page.",
+  "snapchat.googleBlocked": "Google nedovoľuje prihlásenie vnútri aplikácií. Prihláste sa používateľským menom alebo e-mailom a heslom k Snapchatu. Heslo ešte nemáte? Nastavíte si ho na stránke Snapchatu cez „Zabudnuté heslo“.",
   "snapchat.signInAgain": "Sign in again",
   "snapchat.finishing": "Connecting your Snapchat account…",
   "snapchat.hideHeader": "Hide header",

@@ -2589,6 +2589,7 @@ export const ja: Record<TranslationKey, string> = {
   "snapchat.reload": "Reload",
   "snapchat.cookiesFailed": "Could not read Snapchat's cookies. Try again.",
   "snapchat.finishSignInHint": "Finish signing in on Snapchat's page.",
+  "snapchat.googleBlocked": "Google はアプリ内でのサインインを許可していません。Snapchat のユーザー名またはメールアドレスとパスワードを使ってください。パスワードがない場合は、Snapchat のページで「パスワードを忘れた場合」をタップして設定できます。",
   "snapchat.signInAgain": "Sign in again",
   "snapchat.finishing": "Connecting your Snapchat account…",
   "snapchat.hideHeader": "Hide header",

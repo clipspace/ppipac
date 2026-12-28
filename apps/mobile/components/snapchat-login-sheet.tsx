@@ -180,7 +180,7 @@ const EMPTY_READINESS: SnapchatSignInReadiness = {
  *
  * The WebView presents the bridge's desktop Chrome user agent so Snapchat Web
  * serves the full login flow. The person signs in on Snapchat's real page
- * (email/OTP, captcha or Google if the WebView allows it), then ppipac reads
+ * (username or email and password; Google blocks its sign-in here), then ppipac reads
  * the resulting Snapchat cookies through the native cookie reader and sends
  * them once to login/verify. No password ever reaches ppipac.
  */
@@ -328,6 +328,7 @@ export function SnapchatLoginSheet({
     setReadiness(nextReadiness);
     if (nextReadiness.ready && phaseRef.current === "signingIn") {
       setTimedOut(false);
+      setError(null);
       setPhase("detected");
     }
   }
@@ -640,6 +641,10 @@ export function SnapchatLoginSheet({
                       { isTopFrame: request?.isTopFrame !== false },
                     );
                     if (decision.kind === "allow") return true;
+                    if (decision.kind === "googleSignIn") {
+                      setError(t("snapchat.googleBlocked"));
+                      return false;
+                    }
                     if (decision.kind === "external") {
                       void Linking.openURL(decision.url).catch((cause) => {
                         noteIssue("external-link", cause);

@@ -2532,6 +2532,7 @@ export const zh: Record<TranslationKey, string> = {
   "snapchat.reload": "Reload",
   "snapchat.cookiesFailed": "Could not read Snapchat's cookies. Try again.",
   "snapchat.finishSignInHint": "Finish signing in on Snapchat's page.",
+  "snapchat.googleBlocked": "Google 不允许在应用内登录。请改用 Snapchat 用户名或邮箱和密码登录。还没有密码？请在 Snapchat 页面上点按“忘记密码”进行设置。",
   "snapchat.signInAgain": "Sign in again",
   "snapchat.finishing": "Connecting your Snapchat account…",
   "snapchat.hideHeader": "Hide header",

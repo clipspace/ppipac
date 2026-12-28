@@ -2589,6 +2589,7 @@ export const vi: Record<TranslationKey, string> = {
   "snapchat.reload": "Reload",
   "snapchat.cookiesFailed": "Could not read Snapchat's cookies. Try again.",
   "snapchat.finishSignInHint": "Finish signing in on Snapchat's page.",
+  "snapchat.googleBlocked": "Google không cho phép đăng nhập bên trong ứng dụng. Hãy dùng tên người dùng hoặc email và mật khẩu Snapchat. Chưa có mật khẩu? Nhấn Quên mật khẩu trên trang Snapchat để đặt mật khẩu.",
   "snapchat.signInAgain": "Sign in again",
   "snapchat.finishing": "Connecting your Snapchat account…",
   "snapchat.hideHeader": "Hide header",

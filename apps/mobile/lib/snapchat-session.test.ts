@@ -192,6 +192,17 @@ describe("Snapchat navigation allow-list", () => {
 });
 
 describe("Snapchat signed-in detection", () => {
+  it("keeps the person on Snapchat's page when Google sign-in would be refused", () => {
+    const google = "https://accounts.google.com/v3/signin/identifier?flowName=x";
+    expect(classifySnapchatNavigation(google)).toEqual({ kind: "googleSignIn" });
+    expect(classifySnapchatNavigation(google, { isTopFrame: false })).toEqual({
+      kind: "allow",
+    });
+    expect(
+      classifySnapchatNavigation("https://www.google.com/recaptcha/api2/anchor"),
+    ).toEqual({ kind: "allow" });
+  });
+
   it("recognises web.snapchat.com and the welcome landing pages", () => {
     for (const url of [
       "https://web.snapchat.com/",

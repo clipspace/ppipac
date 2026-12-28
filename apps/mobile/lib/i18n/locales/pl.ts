@@ -2603,6 +2603,7 @@ export const pl: Record<TranslationKey, string> = {
   "snapchat.reload": "Reload",
   "snapchat.cookiesFailed": "Could not read Snapchat's cookies. Try again.",
   "snapchat.finishSignInHint": "Finish signing in on Snapchat's page.",
+  "snapchat.googleBlocked": "Google nie pozwala logować się wewnątrz aplikacji. Użyj nazwy użytkownika lub adresu e-mail i hasła do Snapchata. Nie masz jeszcze hasła? Ustaw je na stronie Snapchata, wybierając „Nie pamiętam hasła”.",
   "snapchat.signInAgain": "Sign in again",
   "snapchat.finishing": "Connecting your Snapchat account…",
   "snapchat.hideHeader": "Hide header",

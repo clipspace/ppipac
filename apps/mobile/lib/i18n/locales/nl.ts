@@ -2589,6 +2589,7 @@ export const nl: Record<TranslationKey, string> = {
   "snapchat.reload": "Reload",
   "snapchat.cookiesFailed": "Could not read Snapchat's cookies. Try again.",
   "snapchat.finishSignInHint": "Finish signing in on Snapchat's page.",
+  "snapchat.googleBlocked": "Google staat aanmelden binnen apps niet toe. Gebruik je Snapchat-gebruikersnaam of e-mailadres en wachtwoord. Nog geen wachtwoord? Tik op de pagina van Snapchat op Wachtwoord vergeten om er een in te stellen.",
   "snapchat.signInAgain": "Sign in again",
   "snapchat.finishing": "Connecting your Snapchat account…",
   "snapchat.hideHeader": "Hide header",

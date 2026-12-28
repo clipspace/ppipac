@@ -2595,6 +2595,7 @@ export const en = {
   "snapchat.reload": "Reload",
   "snapchat.cookiesFailed": "Could not read Snapchat's cookies. Try again.",
   "snapchat.finishSignInHint": "Finish signing in on Snapchat's page.",
+  "snapchat.googleBlocked": "Google doesn't allow signing in inside apps. Use your Snapchat username or email and password instead. No password yet? Tap Forgot password on Snapchat's page to set one.",
   "snapchat.signInAgain": "Sign in again",
   "snapchat.finishing": "Connecting your Snapchat account…",
   "snapchat.hideHeader": "Hide header",
