@@ -1298,7 +1298,7 @@ export const MessageRow = memo(function MessageRow({
   // fail. Say so instead of leaving an empty bubble that reads as a grey bar.
   // A view-once stub can also arrive with no media at all, regardless of kind.
   const missingMedia = messageMissingMedia(message);
-  // The bridge stores a synthetic "View-once photo" line on an unavailable
+  // The bridge stores a neutral synthetic view-once line on an unavailable
   // stub; the placeholder card below already says what it was, so do not draw
   // that line again as a duplicate caption.
   const unavailableViewOnce = missingMedia && Boolean(message.view_once);
@@ -2048,13 +2048,15 @@ export const MessageRow = memo(function MessageRow({
               <View style={styles.missingMediaIcon}>
                 <Icon
                   name={
-                    message.kind === "video"
-                      ? "video"
-                      : message.kind === "audio" || message.kind === "voice"
-                        ? "audio"
-                        : message.kind === "document"
-                          ? "document"
-                          : "image"
+                    unavailableMedia.genericViewOnce
+                      ? "eye"
+                      : message.kind === "video"
+                        ? "video"
+                        : message.kind === "audio" || message.kind === "voice"
+                          ? "audio"
+                          : message.kind === "document"
+                            ? "document"
+                            : "image"
                   }
                   size={18}
                   color={colors.muted}
@@ -2580,18 +2582,7 @@ const ALBUM_GAP = 2;
  * decides the run; this only draws it, so the composer keeps sending one body
  * per photo and each photo keeps its own viewer.
  */
-export function AlbumRow({
-  messages,
-  showMeta,
-  showTime,
-  direct = false,
-  senderName,
-  source,
-  quoteHighlighted = false,
-  onViewed,
-  onActions,
-  onSenderPress,
-}: {
+interface AlbumRowProps {
   /** Oldest first. */
   messages: BetaMessage[];
   showMeta: boolean;
@@ -2605,7 +2596,47 @@ export function AlbumRow({
   onActions: (message: BetaMessage) => void;
   /** Tapping the sender's avatar opens that person's profile. */
   onSenderPress?: (message: BetaMessage) => void;
-}) {
+}
+
+function sameAlbumMessages(
+  previous: BetaMessage[],
+  next: BetaMessage[],
+): boolean {
+  if (previous === next) return true;
+  if (previous.length !== next.length) return false;
+  for (let index = 0; index < previous.length; index += 1) {
+    if (previous[index] !== next[index]) return false;
+  }
+  return true;
+}
+
+function albumRowPropsEqual(prev: AlbumRowProps, next: AlbumRowProps): boolean {
+  return (
+    prev.showMeta === next.showMeta &&
+    prev.showTime === next.showTime &&
+    prev.direct === next.direct &&
+    prev.senderName === next.senderName &&
+    prev.source === next.source &&
+    prev.quoteHighlighted === next.quoteHighlighted &&
+    prev.onViewed === next.onViewed &&
+    prev.onActions === next.onActions &&
+    prev.onSenderPress === next.onSenderPress &&
+    sameAlbumMessages(prev.messages, next.messages)
+  );
+}
+
+export const AlbumRow = memo(function AlbumRow({
+  messages,
+  showMeta,
+  showTime,
+  direct = false,
+  senderName,
+  source,
+  quoteHighlighted = false,
+  onViewed,
+  onActions,
+  onSenderPress,
+}: AlbumRowProps) {
   const { width: screenWidth } = useWindowDimensions();
   const oldest = messages[0]!;
   const newest = messages[messages.length - 1]!;
@@ -2767,7 +2798,7 @@ export function AlbumRow({
       </View>
     </View>
   );
-}
+}, albumRowPropsEqual);
 
 /** The active mode's bubble box, resolved once for the style table below. */
 const frame = bubbleFrame(bubbleTokens, variant);

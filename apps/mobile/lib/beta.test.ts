@@ -1686,30 +1686,34 @@ describe("missing media placeholder", () => {
   });
 
   it("explains an unavailable view-once stub instead of a generic missing file", () => {
+    // A withheld view-once stub may be a video, so the label stays neutral
+    // even when the placeholder kind says "image".
+    const expected = {
+      title: "View-once media unavailable",
+      detail: "This view-once media could not be opened. It may have already been viewed.",
+      genericViewOnce: true,
+    };
     expect(
       mediaUnavailableText("image", {
         media_unavailable: true,
         media_unavailable_reason: "view_once_unavailable",
       }),
-    ).toEqual({
-      title: "View-once photo unavailable",
-      detail: "This view-once media could not be opened. It may have already been viewed.",
-    });
-    // Unknown kinds still get the view-once placeholder when the message says so.
+    ).toEqual(expected);
     expect(
-      mediaUnavailableText("unknown", null, { viewOnce: true }),
-    ).toEqual({
-      title: "View-once media unavailable",
-      detail: "This view-once media could not be opened. It may have already been viewed.",
-    });
+      mediaUnavailableText("video", {
+        media_unavailable: true,
+        media_unavailable_reason: "view_once_unavailable",
+      }),
+    ).toEqual(expected);
+    // Unknown kinds still get the view-once placeholder when the message says so.
+    expect(mediaUnavailableText("unknown", null, { viewOnce: true })).toEqual(
+      expected,
+    );
     expect(
       mediaUnavailableText("unknown", {
         media_unavailable_reason: "view_once_unavailable",
       }),
-    ).toEqual({
-      title: "View-once media unavailable",
-      detail: "This view-once media could not be opened. It may have already been viewed.",
-    });
+    ).toEqual(expected);
     // A view-once message with an unknown kind and any other reason never
     // falls through to a blank bubble.
     expect(
@@ -1718,9 +1722,13 @@ describe("missing media placeholder", () => {
         { media_unavailable_reason: "fetch_failed(404)" },
         { viewOnce: true },
       ),
+    ).toEqual(expected);
+    // Ordinary unavailable media keeps its kind-specific title/icon.
+    expect(
+      mediaUnavailableText("image", { media_unavailable: true }),
     ).toEqual({
-      title: "View-once media unavailable",
-      detail: "This view-once media could not be opened. It may have already been viewed.",
+      title: "Photo unavailable",
+      detail: "This attachment was not archived.",
     });
   });
 

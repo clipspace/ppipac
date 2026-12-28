@@ -153,6 +153,12 @@ describe("chatPreview", () => {
       view_once: true,
     } as unknown as Parameters<typeof messageSnippet>[0];
     expect(messageSnippet(viewOnce)).toBe("View-once photo");
+    const video = {
+      ...viewOnce,
+      kind: "video",
+      media: { kind: "video" },
+    } as unknown as Parameters<typeof messageSnippet>[0];
+    expect(messageSnippet(video)).toBe("View-once video");
     expect(
       messageSnippet({ ...viewOnce, media: null, text: "still secret" } as unknown as Parameters<typeof messageSnippet>[0]),
     ).toBe("View-once media");
