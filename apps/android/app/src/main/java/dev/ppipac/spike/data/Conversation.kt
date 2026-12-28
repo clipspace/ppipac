@@ -16,6 +16,9 @@ import kotlin.math.roundToInt
  */
 internal const val GROUP_WINDOW_MS = 5 * 60_000L
 
+/** Largest grid one album bubble may mount (beta 37edd9f). */
+internal const val MAX_ALBUM_MESSAGES = 6
+
 internal fun sameConversationGroup(
     older: Message,
     newer: Message,
@@ -64,7 +67,11 @@ internal fun findAlbums(
             continue
         }
         var end = index + 1
-        while (end < messages.size && sameAlbum(messages[end - 1], messages[end], senderKey)) {
+        while (
+            end < messages.size &&
+            end - index < MAX_ALBUM_MESSAGES &&
+            sameAlbum(messages[end - 1], messages[end], senderKey)
+        ) {
             end += 1
         }
         if (end - index > 1) {

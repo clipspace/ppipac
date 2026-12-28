@@ -12,7 +12,11 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.ppipac.spike.data.AndroidJpegConverter
 import dev.ppipac.spike.data.Api
+import dev.ppipac.spike.data.defaultChatCapabilities
+import dev.ppipac.spike.data.prepareUploadAsset
+import dev.ppipac.spike.data.requiresJpegImageUpload
 import dev.ppipac.spike.data.ApiException
 import dev.ppipac.spike.data.CacheFile
 import dev.ppipac.spike.data.CacheStore
@@ -299,6 +303,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     private var confirmingServerUnlock = false
 
     /* ----------------------------------------------------------- outbox */
+    private val jpegConverter = AndroidJpegConverter(File(application.cacheDir, "uploads"))
     private val outboxStore: OutboxStore = createOutboxStore(
         dev.ppipac.spike.data.OutboxStoreOptions(
             kv = FileOutboxKv(File(application.filesDir, "outbox-kv")),
@@ -320,11 +325,21 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             isUnlocked = { outboxUnlocked && outboxUserId != null && outboxAuthUserId == outboxUserId },
             uploadMedia = { media, _ ->
                 val asset = outboxUploadAsset(media)
-                api.uploadMedia(
-                    asset,
-                    outboxUploadKind(media),
-                    viewOnce = media.viewOnce,
-                )
+                val kind = outboxUploadKind(media)
+                val prepared = prepareForUpload(asset, kind, media.convertImagesToJpeg)
+                try {
+                    api.uploadMedia(
+                        prepared,
+                        kind,
+                        viewOnce = media.viewOnce,
+                        voiceNote = outboxUploadIsVoiceNote(media),
+                        width = prepared.width ?: media.width,
+                        height = prepared.height ?: media.height,
+                        durationMs = prepared.durationMs ?: media.durationMs,
+                    )
+                } finally {
+                    if (prepared.file.absolutePath != asset.file.absolutePath) prepared.file.delete()
+                }
             },
             sendMessage = { chatId, body, _ ->
                 api.send(
@@ -1110,6 +1125,47 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         state = state.copy(viewOnce = value)
     }
 
+    private suspend fun prepareForUpload(
+        asset: UploadAsset,
+        kind: String,
+        convertImagesToJpeg: Boolean,
+    ): UploadAsset = withContext(Dispatchers.Default) {
+        prepareUploadAsset(
+            asset = asset,
+            kind = kind,
+            convertImagesToJpeg = convertImagesToJpeg,
+            converter = jpegConverter,
+        )
+    }
+
+    private suspend fun uploadPreparedAsset(
+        asset: UploadAsset,
+        kind: String,
+        viewOnce: Boolean = false,
+        voiceNote: Boolean = false,
+        convertImagesToJpeg: Boolean = false,
+        onProgress: (Int) -> Unit = {},
+    ): MediaRef {
+        val prepared = prepareForUpload(asset, kind, convertImagesToJpeg)
+        try {
+            return api.uploadMedia(
+                prepared,
+                kind,
+                viewOnce = viewOnce,
+                voiceNote = voiceNote,
+                width = prepared.width ?: asset.width,
+                height = prepared.height ?: asset.height,
+                durationMs = prepared.durationMs ?: asset.durationMs,
+                onProgress = onProgress,
+            )
+        } finally {
+            if (prepared.file.absolutePath != asset.file.absolutePath) prepared.file.delete()
+        }
+    }
+
+    private fun convertImagesForSource(source: String?): Boolean =
+        requiresJpegImageUpload(source, defaultChatCapabilities(source).mediaCaptions)
+
     /* ------------------------------------------------------------ attachments */
 
     /**
@@ -1197,10 +1253,11 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                         state = state.copy(uploadProgress = 0)
                         var keepLocal = false
                         try {
-                            val media = api.uploadMedia(
-                                asset,
-                                item.kind,
+                            val media = uploadPreparedAsset(
+                                asset = asset,
+                                kind = item.kind,
                                 viewOnce = false,
+                                convertImagesToJpeg = convertImagesForSource((state.route as? Route.Chat)?.source),
                             ) { percent ->
                                 viewModelScope.launch {
                                     applyUpload(item.key, UploadEvent.Progress(percent))
@@ -1372,10 +1429,11 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 for ((item, asset) in entries) {
                     var keepLocal = false
                     try {
-                        val media = api.uploadMedia(
-                            asset,
-                            item.kind,
+                        val media = uploadPreparedAsset(
+                            asset = asset,
+                            kind = item.kind,
                             viewOnce = false,
+                            convertImagesToJpeg = convertImagesForSource((state.route as? Route.Chat)?.source),
                         ) { percent ->
                             viewModelScope.launch {
                                 applyUpload(item.key, UploadEvent.Progress(percent))
@@ -1835,7 +1893,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Whether the current chat/source advertises the pin capability. */
     fun canPin(message: Message): Boolean =
-        canPinMessage((state.route as? Route.Chat)?.source == "whatsapp", message)
+        canPinMessage(defaultChatCapabilities((state.route as? Route.Chat)?.source).pin, message)
 
     /* ----------------------------------------------------------------- chat */
 
@@ -2001,33 +2059,46 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                         try {
                             val user = outboxUserId ?: state.userId
                                 ?: throw Exception("No session token.")
-                            val mediaInput = body.asset?.let { asset ->
-                                OutboxMediaInput(
-                                    asset = asset,
-                                    kind = body.kind,
-                                    fileName = asset.name,
-                                    mime = asset.type,
-                                    viewOnce = body.viewOnce,
-                                    sizeBytes = asset.size ?: asset.file.length(),
-                                    width = asset.width,
-                                    height = asset.height,
-                                    durationMs = asset.durationMs,
-                                )
-                            } ?: body.media?.let { media ->
-                                OutboxMediaInput(
-                                    uploadedMediaId = media.id,
-                                    mediaRef = media,
-                                    kind = media.kind,
-                                    fileName = media.fileName,
-                                    mime = media.mimeType,
-                                    viewOnce = body.viewOnce || media.viewOnce,
-                                    sizeBytes = media.sizeBytes,
-                                    width = media.width,
-                                    height = media.height,
-                                    durationMs = media.durationMs,
-                                )
+                            val convertJpeg = convertImagesForSource(route.source)
+                            var preparedTemp: File? = null
+                            val mediaInput = try {
+                                body.asset?.let { asset ->
+                                    val prepared = prepareForUpload(asset, body.kind, convertJpeg)
+                                    if (prepared.file.absolutePath != asset.file.absolutePath) {
+                                        preparedTemp = prepared.file
+                                    }
+                                    OutboxMediaInput(
+                                        asset = prepared,
+                                        kind = body.kind,
+                                        fileName = prepared.name,
+                                        mime = prepared.type,
+                                        viewOnce = body.viewOnce,
+                                        sizeBytes = prepared.file.length(),
+                                        width = prepared.width ?: asset.width,
+                                        height = prepared.height ?: asset.height,
+                                        durationMs = prepared.durationMs ?: asset.durationMs,
+                                        convertImagesToJpeg = convertJpeg && body.kind == "image",
+                                    )
+                                } ?: body.media?.let { media ->
+                                    OutboxMediaInput(
+                                        uploadedMediaId = media.id,
+                                        mediaRef = media,
+                                        kind = media.kind,
+                                        fileName = media.fileName,
+                                        mime = media.mimeType,
+                                        viewOnce = body.viewOnce || media.viewOnce,
+                                        sizeBytes = media.sizeBytes,
+                                        width = media.width,
+                                        height = media.height,
+                                        durationMs = media.durationMs,
+                                    )
+                                }
+                            } catch (error: Exception) {
+                                preparedTemp?.delete()
+                                throw error
                             }
-                            val result = outboxStore.enqueueEntry(
+                            val result = try {
+                                outboxStore.enqueueEntry(
                                 userId = user,
                                 input = OutboxEntryInput(
                                     clientId = plan.clientId,
@@ -2041,11 +2112,14 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                                     optimisticId = localId,
                                 ),
                                 mediaInputs = mediaInput?.let { listOf(it) } ?: emptyList(),
-                                options = dev.ppipac.spike.data.EnqueueOptions(
-                                    now = System.currentTimeMillis(),
-                                    messages = state.messages,
-                                ),
-                            )
+                                    options = dev.ppipac.spike.data.EnqueueOptions(
+                                        now = System.currentTimeMillis(),
+                                        messages = state.messages,
+                                    ),
+                                )
+                            } finally {
+                                preparedTemp?.delete()
+                            }
                             if (result.reason != null) {
                                 throw Exception(
                                     "Too many messages are waiting to send. Send or delete some first.",
@@ -2221,25 +2295,51 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     try {
                         val user = outboxUserId ?: state.userId
                             ?: throw Exception("No session token.")
-                        val result = outboxStore.enqueueEntry(
-                            userId = user,
-                            input = OutboxEntryInput(
-                                clientId = clientId,
+                        val baseInput = outboxLocalMediaInput(localMarker, message.viewOnce)
+                        val convertJpeg = convertImagesForSource(route.source)
+                        val baseAsset = baseInput.asset
+                        var preparedTemp: File? = null
+                        val input = if (baseAsset != null) {
+                            val prepared = prepareForUpload(baseAsset, baseInput.kind, convertJpeg)
+                            if (prepared.file.absolutePath != baseAsset.file.absolutePath) {
+                                preparedTemp = prepared.file
+                            }
+                            baseInput.copy(
+                                asset = prepared,
+                                fileName = prepared.name,
+                                mime = prepared.type,
+                                sizeBytes = prepared.file.length(),
+                                width = prepared.width ?: baseInput.width,
+                                height = prepared.height ?: baseInput.height,
+                                durationMs = prepared.durationMs ?: baseInput.durationMs,
+                                convertImagesToJpeg = convertJpeg && baseInput.kind == "image",
+                            )
+                        } else {
+                            baseInput
+                        }
+                        val result = try {
+                            outboxStore.enqueueEntry(
                                 userId = user,
-                                chatId = route.id,
-                                body = OutboxMessageBody(
+                                input = OutboxEntryInput(
                                     clientId = clientId,
-                                    text = message.text,
-                                    viewOnce = message.viewOnce.takeIf { it },
+                                    userId = user,
+                                    chatId = route.id,
+                                    body = OutboxMessageBody(
+                                        clientId = clientId,
+                                        text = message.text,
+                                        viewOnce = message.viewOnce.takeIf { it },
+                                    ),
+                                    optimisticId = message.id,
                                 ),
-                                optimisticId = message.id,
-                            ),
-                            mediaInputs = listOf(outboxLocalMediaInput(localMarker, message.viewOnce)),
-                            options = dev.ppipac.spike.data.EnqueueOptions(
-                                now = System.currentTimeMillis(),
-                                messages = state.messages,
-                            ),
-                        )
+                                mediaInputs = listOf(input),
+                                options = dev.ppipac.spike.data.EnqueueOptions(
+                                    now = System.currentTimeMillis(),
+                                    messages = state.messages,
+                                ),
+                            )
+                        } finally {
+                            preparedTemp?.delete()
+                        }
                         if (result.reason != null) {
                             throw Exception(
                                 "Too many messages are waiting to send. Send or delete some first.",

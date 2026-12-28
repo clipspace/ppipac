@@ -73,7 +73,7 @@ class MediaTest {
     @Test
     fun aDownloadKeepsASafeTailOfTheServerName() {
         assertEquals("photo.jpg", downloadFileName(media()))
-        assertEquals("no_name_here.pdf", downloadFileName(media(name = "no/name:here.pdf")))
+        assertEquals("name_here.pdf", downloadFileName(media(name = "no/name:here.pdf")))
         // No server name: the media id and an extension carry the file.
         assertEquals("media-1.jpg", downloadFileName(media(name = null)))
         assertEquals("media-1.mp4", downloadFileName(media(name = null, mime = "video/mp4")))

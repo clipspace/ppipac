@@ -21,7 +21,12 @@ data class MediaUnavailableMeta(
 )
 
 /** What the placeholder says: a title and one explanatory line. */
-data class MediaUnavailableText(val title: String, val detail: String)
+data class MediaUnavailableText(
+    val title: String,
+    val detail: String,
+    /** A withheld view-once item: draw a neutral eye icon, not a photo glyph. */
+    val genericViewOnce: Boolean = false,
+)
 
 /** `MEDIA_KIND_LABELS`: only a kind with a label has a placeholder. */
 private val MEDIA_KIND_LABELS = mapOf(
@@ -29,6 +34,7 @@ private val MEDIA_KIND_LABELS = mapOf(
     "sticker" to "Sticker",
     "video" to "Video",
     "audio" to "Audio",
+    "voice" to "Audio",
     "document" to "Document",
 )
 
@@ -54,14 +60,33 @@ private fun parseMediaReason(value: String): Pair<String, Int?> {
     return match.groupValues[1] to match.groupValues[2].toIntOrNull()
 }
 
-fun mediaUnavailableText(kind: String, meta: MediaUnavailableMeta?): MediaUnavailableText? {
-    val label = MEDIA_KIND_LABELS[kind] ?: return null
-    val size = formatMediaSize(meta?.sizeBytes)
-    val subject = if (size == null) label else "$label ($size)"
+fun mediaUnavailableText(
+    kind: String,
+    meta: MediaUnavailableMeta?,
+    viewOnce: Boolean = false,
+): MediaUnavailableText? {
+    val label = MEDIA_KIND_LABELS[kind]
     val rawReason = meta?.reason
+    val parsed = if (rawReason == null) null else parseMediaReason(rawReason)
+    val viewOnceUnavailable = parsed?.first == "view_once_unavailable" ||
+        (viewOnce && (parsed == null || label == null))
+    if (label == null && !viewOnceUnavailable) return null
+    if (viewOnceUnavailable) {
+        // The bridge can withhold a view-once item (especially video) before
+        // its media type is known: always say the neutral view-once label and
+        // draw a neutral eye icon instead of guessing a photo.
+        return MediaUnavailableText(
+            title = "View-once media unavailable",
+            detail = "This view-once media could not be opened. It may have already been viewed.",
+            genericViewOnce = true,
+        )
+    }
+    val safeLabel = label ?: return null
+    val size = formatMediaSize(meta?.sizeBytes)
+    val subject = if (size == null) safeLabel else "$safeLabel ($size)"
     if (rawReason == null) {
         return MediaUnavailableText(
-            title = "$label unavailable",
+            title = "$safeLabel unavailable",
             detail = "This attachment was not archived.",
         )
     }

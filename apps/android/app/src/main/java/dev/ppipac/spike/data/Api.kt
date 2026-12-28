@@ -220,15 +220,30 @@ class Api {
         asset: UploadAsset,
         kind: String,
         viewOnce: Boolean = false,
+        voiceNote: Boolean = false,
+        width: Int? = null,
+        height: Int? = null,
+        durationMs: Long? = null,
         onProgress: (Int) -> Unit = {},
     ): MediaRef = withContext(Dispatchers.IO) {
         val current = token ?: throw ApiException(401, "unauthorized", "No session token.")
         val type = asset.type.ifBlank { "application/octet-stream" }
+        val fields = uploadFormFields(
+            UploadFieldOptions(
+                kind = kind,
+                viewOnce = viewOnce,
+                voiceNote = voiceNote,
+                width = width,
+                height = height,
+                durationMs = durationMs,
+            ),
+        )
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("file", asset.name, ProgressRequestBody(asset.file, type.toMediaType(), onProgress))
-            .addFormDataPart("kind", kind)
-            .apply { if (viewOnce) addFormDataPart("view_once", "true") }
+            .apply {
+                for ((name, value) in fields) addFormDataPart(name, value)
+            }
             .build()
         val request = Request.Builder()
             .url("$baseUrl/api/v1/media")

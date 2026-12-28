@@ -183,12 +183,12 @@ class MediaDownloadTest {
         val media = media(name = "my/clip.mp4")
         val first = mediaDownloadTarget(directory, media, oneShotSuffix(1_700_000_000_000, 1, "abcdef"))
         val second = mediaDownloadTarget(directory, media, oneShotSuffix(1_700_000_000_000, 2, "abcdef"))
-        assertEquals("m1-${1_700_000_000_000L.toString(36)}-1-abcdef-my_clip.mp4", first.name)
+        assertEquals("m1-${1_700_000_000_000L.toString(36)}-1-abcdef-clip.mp4", first.name)
         assertNotEquals(first, second)
         assertTrue(first.parentFile == directory)
         // Shared downloads keep the stable target name for the cache hit.
         assertEquals(
-            "m1-my_clip.mp4",
+            "m1-clip.mp4",
             mediaDownloadTarget(File("/tmp/cache/ppipac-media"), media, null).name,
         )
     }

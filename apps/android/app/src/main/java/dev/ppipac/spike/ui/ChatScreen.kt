@@ -141,6 +141,7 @@ import dev.ppipac.spike.data.PinnedMessageSummary
 import dev.ppipac.spike.data.activePins
 import dev.ppipac.spike.data.canPinMessage
 import dev.ppipac.spike.data.clampPinIndex
+import dev.ppipac.spike.data.defaultChatCapabilities
 import dev.ppipac.spike.data.isMessagePinned
 import dev.ppipac.spike.data.parseInstant
 import dev.ppipac.spike.data.pinAuthorName
@@ -621,7 +622,7 @@ fun ChatScreen(
                             highlightMessageId = state.highlightMessageId,
                             onActions = { message ->
                                 if (isMessagePinned(message) ||
-                                    canPinMessage(route.source == "whatsapp", message)
+                                    canPinMessage(defaultChatCapabilities(route.source).pin, message)
                                 ) {
                                     actionMessage = message
                                 }
@@ -720,7 +721,7 @@ fun ChatScreen(
     }
     actionMessage?.let { active ->
         val pinned = isMessagePinned(active)
-        val pinAllowed = canPinMessage(route.source == "whatsapp", active)
+        val pinAllowed = canPinMessage(defaultChatCapabilities(route.source).pin, active)
         MessagePinActionSheet(
             pinned = pinned,
             pinAllowed = pinAllowed,
@@ -1400,7 +1401,7 @@ private fun Bubble(
         !message.deleted &&
         message.status != "pending"
     ) {
-        mediaUnavailableText(message.kind, message.mediaUnavailable)
+        mediaUnavailableText(message.kind, message.mediaUnavailable, message.viewOnce)
     } else {
         null
     }
@@ -1987,6 +1988,22 @@ private fun VideoDownloadOverlay(progress: Float) {
  * initial: material-icons-core has no image/video/audio/document icon and the
  * build deliberately does not add material-icons-extended.
  */
+/** Neutral eye icon for a withheld view-once placeholder. */
+@Composable
+private fun EyeGlyph(color: Color, size: Dp, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        drawOval(
+            color = color,
+            topLeft = Offset(w * 0.08f, h * 0.28f),
+            size = androidx.compose.ui.geometry.Size(w * 0.84f, h * 0.44f),
+            style = Stroke(width = w * 0.1f),
+        )
+        drawCircle(color = color, radius = w * 0.13f, center = Offset(w * 0.5f, h * 0.5f))
+    }
+}
+
 @Composable
 private fun MissingMediaCard(kind: String, text: MediaUnavailableText) {
     Row(
@@ -2003,12 +2020,16 @@ private fun MissingMediaCard(kind: String, text: MediaUnavailableText) {
                 .clip(RoundedCornerShape(9.dp))
                 .background(Ppipac.tintSoft),
         ) {
-            Text(
-                text = mediaKindLabel(kind).take(1),
-                style = MaterialTheme.typography.labelSmall,
-                color = Ppipac.muted,
-                fontWeight = FontWeight.SemiBold,
-            )
+            if (text.genericViewOnce) {
+                EyeGlyph(color = Ppipac.muted, size = 18.dp)
+            } else {
+                Text(
+                    text = mediaKindLabel(kind).take(1),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Ppipac.muted,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
         Column(
             verticalArrangement = Arrangement.spacedBy(1.dp),

@@ -117,30 +117,115 @@ fun kindForMime(mime: String): String {
     }
 }
 
-/** `extensionFor()` from `lib/media.ts`, used to name a download. */
-internal fun extensionFor(mime: String): String {
-    val type = mime.lowercase(Locale.US)
-    return when {
-        "jpeg" in type || "jpg" in type -> "jpg"
-        "png" in type -> "png"
-        "webp" in type -> "webp"
-        "gif" in type -> "gif"
-        "mp4" in type -> "mp4"
-        "mp3" in type -> "mp3"
-        "pdf" in type -> "pdf"
-        else -> "bin"
+private val MIME_EXTENSIONS = mapOf(
+    "image/jpeg" to "jpg",
+    "image/jpg" to "jpg",
+    "image/pjpeg" to "jpg",
+    "image/png" to "png",
+    "image/gif" to "gif",
+    "image/webp" to "webp",
+    "image/heic" to "heic",
+    "image/heif" to "heif",
+    "image/bmp" to "bmp",
+    "image/avif" to "avif",
+    "image/svg+xml" to "svg",
+    "video/mp4" to "mp4",
+    "video/m4v" to "m4v",
+    "video/quicktime" to "mov",
+    "video/webm" to "webm",
+    "video/3gpp" to "3gp",
+    "video/3gpp2" to "3g2",
+    "video/x-matroska" to "mkv",
+    "audio/ogg" to "ogg",
+    "audio/oga" to "oga",
+    "audio/opus" to "opus",
+    "audio/mp4" to "m4a",
+    "audio/x-m4a" to "m4a",
+    "audio/mpeg" to "mp3",
+    "audio/mp3" to "mp3",
+    "audio/wav" to "wav",
+    "audio/x-wav" to "wav",
+    "audio/aac" to "aac",
+    "application/pdf" to "pdf",
+)
+
+private val TRUSTED_EXTENSIONS = setOf(
+    "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "avif", "svg",
+    "mp4", "m4v", "mov", "webm", "3gp", "3g2", "mkv",
+    "ogg", "oga", "opus", "m4a", "mp3", "wav", "aac", "pdf",
+)
+
+/** `extensionForMime()` from `lib/media.ts`: a real extension for a MIME type. */
+internal fun extensionForMime(mime: String?): String {
+    val normalized = (mime ?: "").substringBefore(';').trim().lowercase(Locale.ROOT)
+    if (normalized.isEmpty()) return "bin"
+    MIME_EXTENSIONS[normalized]?.let { return it }
+    if (normalized.startsWith("image/")) {
+        return when {
+            "jpeg" in normalized || "jpg" in normalized -> "jpg"
+            "png" in normalized -> "png"
+            "webp" in normalized -> "webp"
+            "gif" in normalized -> "gif"
+            "heic" in normalized -> "heic"
+            "heif" in normalized -> "heif"
+            else -> "jpg"
+        }
     }
+    if (normalized.startsWith("video/")) {
+        return when {
+            "mp4" in normalized -> "mp4"
+            "quicktime" in normalized -> "mov"
+            "webm" in normalized -> "webm"
+            "3gpp2" in normalized -> "3g2"
+            "3gpp" in normalized -> "3gp"
+            else -> "mp4"
+        }
+    }
+    if (normalized.startsWith("audio/")) {
+        return when {
+            "ogg" in normalized -> "ogg"
+            "opus" in normalized -> "opus"
+            "m4a" in normalized || "mp4" in normalized -> "m4a"
+            "mpeg" in normalized || "mp3" in normalized -> "mp3"
+            "wav" in normalized -> "wav"
+            "aac" in normalized -> "aac"
+            else -> "mp3"
+        }
+    }
+    return "bin"
+}
+
+internal fun extensionFor(mime: String): String = extensionForMime(mime)
+
+/**
+ * `resolveDownloadFileName()` from `lib/media.ts` (beta 0071783): a real
+ * basename with a known extension survives; a null/empty/generic
+ * `file`/`file.bin`/extensionless name falls back to `<id>.<mime-ext>`.
+ */
+fun resolveDownloadFileName(
+    id: String,
+    fileName: String?,
+    mimeType: String?,
+): String {
+    val mimeExt = extensionForMime(mimeType)
+    val raw = fileName?.trim().orEmpty()
+    val base = raw.split('/', '\\').lastOrNull()?.trim().orEmpty()
+    val lower = base.lowercase(Locale.ROOT)
+    if (base.isNotEmpty() && lower != "file" && lower != "file.bin") {
+        val dot = base.lastIndexOf('.')
+        val ext = if (dot > 0) base.substring(dot + 1).lowercase(Locale.ROOT) else ""
+        if (ext.isNotEmpty() && ext in TRUSTED_EXTENSIONS) return base
+    }
+    return "$id.$mimeExt"
 }
 
 /**
- * The name a downloaded file lands under: the server's own name when it has
- * one, otherwise the media id and an extension. Path separators and anything
- * outside `[A-Za-z0-9._-]` become `_`, and the tail is what survives, exactly
- * like `downloadMedia()` in `lib/media.ts`.
+ * The name a downloaded file lands under: `resolveDownloadFileName` with the
+ * cache safe-tail sanitization (`[^A-Za-z0-9._-]` -> `_`, tail 80).
  */
 fun downloadFileName(media: MediaRef): String {
-    val raw = media.fileName ?: "${media.id}.${extensionFor(media.mimeType)}"
-    return raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").takeLast(80)
+    val resolved = resolveDownloadFileName(media.id, media.fileName, media.mimeType)
+    return resolved.replace(Regex("[^a-zA-Z0-9._-]"), "_").takeLast(80)
 }
 
 /**
@@ -208,8 +293,13 @@ internal fun mediaDownloadTarget(
     oneShotSuffix: String?,
 ): File {
     val safeName = downloadFileName(media)
-    val name = if (oneShotSuffix == null) {
+    val sharedName = if (safeName.startsWith("${media.id}.")) {
+        safeName
+    } else {
         "${media.id}-$safeName"
+    }
+    val name = if (oneShotSuffix == null) {
+        sharedName
     } else {
         "${media.id}-$oneShotSuffix-$safeName"
     }
