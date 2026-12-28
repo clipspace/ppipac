@@ -598,6 +598,12 @@ export interface InstagramFeedItem {
   taken_at: string | null;
   like_count: number;
   comment_count: number;
+  /**
+   * Set when Instagram did not report the count (null or absent); the numeric
+   * field is then a placeholder 0 that must not be shown as a real count.
+   */
+  like_count_unknown?: true;
+  comment_count_unknown?: true;
   media: InstagramFeedMedia[];
   /** Optional public fields; older servers omit them. */
   shortcode?: string | null;
@@ -609,8 +615,12 @@ export interface InstagramReelItem {
   caption: string;
   author: InstagramAuthor;
   taken_at: string | null;
+  /** 0 also stands for "not reported"; see `like_count_unknown`. */
   play_count: number;
   like_count: number;
+  like_count_unknown?: true;
+  /** Absent when the server did not report a comment count. */
+  comment_count?: number;
   video_url: string;
   thumbnail_url: string | null;
   width: number | null;
@@ -661,6 +671,25 @@ export interface InstagramStoriesTrayItem {
 export interface InstagramStoriesPage {
   tray: InstagramStoriesTrayItem[];
   fetched_at: string | null;
+}
+
+export interface InstagramComment {
+  id: string;
+  author: InstagramAuthor;
+  text: string;
+  /** Epoch seconds, or null when Instagram did not send a usable time. */
+  created_at: number | null;
+  like_count: number | null;
+  reply_count: number;
+  /** Top-level comment this one replies to, or null. */
+  parent_id: string | null;
+}
+
+export interface InstagramCommentsPage {
+  items: InstagramComment[];
+  next_cursor: string | null;
+  /** Total reported by Instagram; null when unknown (always for replies). */
+  comment_count: number | null;
 }
 
 export interface InstagramMediaLikeResult {

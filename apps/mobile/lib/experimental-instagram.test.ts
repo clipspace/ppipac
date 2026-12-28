@@ -17,6 +17,7 @@ import {
   INSTAGRAM_PERSONAL_SESSION_REQUIRED,
   instagramRelativeTime,
   isPersonalInstagramAccount,
+  knownCountLabel,
   mergeInstagramPage,
   normalizeCursor,
   normalizeInstagramFeedPage,
@@ -24,6 +25,7 @@ import {
   normalizeInstagramReelsPage,
   pickInstagramAccount,
   reelShouldPlay,
+  viewCountLabel,
   walkInstagramNextPage,
 } from "./experimental-instagram";
 import type { BridgeAccount } from "./types";
@@ -870,5 +872,21 @@ describe("view helpers", () => {
     expect(reelShouldPlay(1, 2, true, true)).toBe(false);
     expect(reelShouldPlay(1, 1, false, true)).toBe(false);
     expect(reelShouldPlay(1, 1, true, false)).toBe(false);
+  });
+});
+
+describe("count labels", () => {
+  it("shows a reported zero but never an unknown count", () => {
+    expect(knownCountLabel(0)).toBe("0");
+    expect(knownCountLabel(12_400)).toBe(compactInstagramCount(12_400));
+    for (const value of [undefined, null, Number.NaN, -1]) {
+      expect(knownCountLabel(value)).toBeNull();
+    }
+  });
+
+  it("never shows zero views", () => {
+    expect(viewCountLabel(0)).toBeNull();
+    expect(viewCountLabel(null)).toBeNull();
+    expect(viewCountLabel(7)).toBe("7");
   });
 });
