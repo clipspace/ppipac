@@ -1,6 +1,10 @@
 package dev.ppipac.spike.ui
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -103,3 +107,134 @@ fun epochIsCurrent(startedAt: Long, current: Long): Boolean = startedAt == curre
  */
 fun shouldRetryRestoreOnActive(status: AuthStatus): Boolean =
     status == AuthStatus.RestoreFailed
+
+/* ---------------------------------------------------------- boot gathering */
+
+data class BootAuthReaders<C, S>(
+    val refreshQuickUnlock: suspend () -> Unit,
+    val loadServerUrl: suspend () -> C,
+    val readSession: suspend () -> S,
+)
+
+data class BootAuthReads<C, S>(
+    val configured: C?,
+    val stored: S?,
+)
+
+/**
+ * Run the three independent local boot reads at once instead of one after the
+ * other. The URL and session readers are defensive: a failure reads as absent.
+ * A quick-unlock failure still propagates so the caller's restore error path
+ * stays the same.
+ */
+suspend fun <C, S> gatherBootAuth(readers: BootAuthReaders<C, S>): BootAuthReads<C, S> =
+    coroutineScope {
+        val quick = async { readers.refreshQuickUnlock() }
+        val configured = async {
+            try {
+                readers.loadServerUrl()
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val stored = async {
+            try {
+                readers.readSession()
+            } catch (_: Exception) {
+                null
+            }
+        }
+        quick.await()
+        BootAuthReads(configured.await(), stored.await())
+    }
+
+/**
+ * A value that may turn out not to be needed (e.g. the OS keystore DEK while
+ * the session check is still in flight). Whoever owns the value must [dispose]
+ * on every early return; a load that resolves after disposal is handed
+ * straight to the disposer so a secret is never stranded.
+ */
+class PrefetchedValue<T> internal constructor(
+    scope: CoroutineScope,
+    load: suspend () -> T,
+    private val dispose: (T) -> Unit,
+) {
+    private enum class State { Pending, Ready, Taken, Disposed }
+
+    private var state = State.Pending
+    private var value: T? = null
+
+    /** Resolves when the load settled; never fails. */
+    val job: Job = scope.launch {
+        val result = try {
+            load()
+        } catch (_: Exception) {
+            return@launch
+        }
+        val release = synchronized(this@PrefetchedValue) {
+            if (state == State.Pending) {
+                value = result
+                state = State.Ready
+                false
+            } else {
+                true
+            }
+        }
+        if (release) dispose(result)
+    }
+
+    /** Use the value once. Call after awaiting [job]. */
+    fun take(): T? = synchronized(this) {
+        when (state) {
+            State.Ready -> {
+                state = State.Taken
+                val result = value
+                value = null
+                result
+            }
+            State.Pending -> {
+                state = State.Taken
+                null
+            }
+            else -> null
+        }
+    }
+
+    /** Abandon the value; a late resolution is disposed immediately. */
+    fun dispose() {
+        val toDispose = synchronized(this) {
+            val ready = if (state == State.Ready) value else null
+            value = null
+            state = State.Disposed
+            ready
+        }
+        if (toDispose != null) dispose(toDispose)
+    }
+}
+
+fun <T> prefetchValue(
+    scope: CoroutineScope,
+    load: suspend () -> T,
+    dispose: (T) -> Unit,
+): PrefetchedValue<T> = PrefetchedValue(scope, load, dispose)
+
+/**
+ * A restore generation's DEK prefetch slot. A timeout/unmount can zeroize a
+ * ready key right away even while the keystore read is still hanging, and a
+ * value that resolves later is disposed on arrival.
+ */
+class PrefetchScope<T>(private val scope: CoroutineScope) {
+    private var active: PrefetchedValue<T>? = null
+
+    /** Start the scope's prefetch, disposing any previous one first. */
+    fun start(load: suspend () -> T, dispose: (T) -> Unit): PrefetchedValue<T> {
+        active?.dispose()
+        return prefetchValue(scope, load, dispose).also { active = it }
+    }
+
+    /** Abandon whatever the scope holds now. Safe after the caller took it. */
+    fun dispose() {
+        active?.dispose()
+        active = null
+    }
+}
