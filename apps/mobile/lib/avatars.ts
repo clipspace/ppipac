@@ -65,6 +65,50 @@ export function avatarQueryString(options: {
   return parts.length > 0 ? `?${parts.join("&")}` : "";
 }
 
+const AVATAR_PATH =
+  /^\/api\/v1\/chats\/[^/?#]+(?:\/senders\/[^/?#]+)?\/avatar(?:\?|$)/;
+
+/** Whether a URL is one of this server's own avatar routes. */
+export function isServerAvatarUri(uri: string, apiBaseUrl: string): boolean {
+  const base = apiBaseUrl.replace(/\/+$/, "");
+  return (
+    base !== "" &&
+    uri.startsWith(`${base}/`) &&
+    AVATAR_PATH.test(uri.slice(base.length))
+  );
+}
+
+/**
+ * Full-quality variant of a list avatar, for the viewer only. The resize (`s`)
+ * and retry (`r`) parameters belong to the thumbnail; the version stays, and
+ * `size=full` keeps the two variants apart in every cache. Older servers ignore
+ * it. Null for anything that is not an avatar route of this server.
+ */
+export function fullAvatarUri(uri: string, apiBaseUrl: string): string | null {
+  if (!isServerAvatarUri(uri, apiBaseUrl)) return null;
+  const [path = "", query = ""] = uri.split("?", 2);
+  const kept = query
+    .split("&")
+    .filter((part) => part !== "" && !/^(?:s|r|size)=/.test(part));
+  return `${path}?${[...kept, "size=full"].join("&")}`;
+}
+
+/** Use the first URL that loads; the last failure is reported when none does. */
+export async function firstLoadable<T>(
+  uris: readonly string[],
+  load: (uri: string) => Promise<T>,
+): Promise<T> {
+  let failure: unknown = new Error("no url");
+  for (const uri of uris) {
+    try {
+      return await load(uri);
+    } catch (error) {
+      failure = error;
+    }
+  }
+  throw failure;
+}
+
 /** Repeated failures back off exponentially up to this ceiling. */
 export const AVATAR_FAILURE_MAX_TTL_MS = 30 * 60_000;
 /** Upper bound on remembered failures; oldest entries are evicted first. */
