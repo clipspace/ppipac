@@ -61,6 +61,7 @@ import {
 } from "./lib/clip-pal-media.mjs";
 import {
   buildCoderPrompt,
+  canUseCoder,
   routeMessage,
 } from "./lib/clip-pal-coder.mjs";
 import {
@@ -388,11 +389,13 @@ async function handleMessage(
   { onCoderDone = () => {} } = {},
 ) {
   const genZ = genZForUser(options, target);
+  // Everyone gets chat replies; only trusted accounts may start agent jobs.
+  const coderEnabled = options.coderEnabled && canUseCoder(target);
   // A media message whose caption is a clear coding task still goes to the
   // coder worker (it sees the text caption, never the pixels); media-only and
   // ordinary chat captions stay on the chat model. Route before resolving
   // image bytes so coder jobs don't hold media buffers during opencode runs.
-  const route = routeMessage(message, { coderEnabled: options.coderEnabled });
+  const route = routeMessage(message, { coderEnabled });
   if (route === "coder") {
     if (options.dryRun) {
       const coderPrompt = buildCoderPrompt(message.text, {
@@ -439,7 +442,7 @@ async function handleMessage(
     context,
     current,
     message.sender_name || "user",
-    { genZ, canSeeImages: false, coderEnabled: options.coderEnabled },
+    { genZ, canSeeImages: false, coderEnabled },
   );
 
   if (options.dryRun) {
@@ -456,7 +459,7 @@ async function handleMessage(
     (isTyping) => postTyping(isTyping, target),
     async () => {
       const system = buildSystemPrompt(genZ, {
-        coderEnabled: options.coderEnabled,
+        coderEnabled,
       });
       let answer = { ok: false, error: "not attempted" };
       if (canTryVision) {
@@ -467,7 +470,7 @@ async function handleMessage(
           {
             genZ,
             canSeeImages: true,
-            coderEnabled: options.coderEnabled,
+            coderEnabled,
           },
         );
         answer = await runChain(

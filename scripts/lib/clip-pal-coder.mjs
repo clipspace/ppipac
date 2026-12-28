@@ -72,6 +72,26 @@ const AMBIGUOUS_ACTION_START_RE =
 const CODE_SIGNAL_RE =
   /\b(?:rep(?:o|u|a|em|ozitari\w*)|app(?:ka|ky|ku|ce|kou|ek|s)?|apk(?:a|y|u|ou|em)?|aplikac\w*|ppipac|kod\w*|soubor\w*|commit\w*|build\w*|opencode|deploy\w*|readme|test(?:y|u|em|ov\w*|ovat|uj|ing|s|er\w*)?|branch|beta|worktree\w*|git\w*|script\w*|skript\w*|endpoint\w*|backend\w*|frontend\w*|api|npm|node\w*|mjs|tsx?|typecheck|ui)\b/;
 
+export const DEFAULT_CODER_USERS = ["jachymsolta", "ockotajny", "dandul"];
+
+/**
+ * Accounts that may start agent jobs. `CLIP_PAL_CODER_USERS` (comma separated
+ * usernames) replaces the default; an empty value allows nobody.
+ */
+export function coderUsers(env = process.env) {
+  const raw = env.CLIP_PAL_CODER_USERS;
+  const names = raw === undefined ? DEFAULT_CODER_USERS : raw.split(",");
+  return new Set(names.map((name) => name.trim().toLowerCase()).filter(Boolean));
+}
+
+/**
+ * May this account start agent jobs? `username` must come from the server's
+ * users table, never from a display name. Unknown senders are refused.
+ */
+export function canUseCoder(username, allowed = coderUsers()) {
+  return typeof username === "string" && allowed.has(username.toLowerCase());
+}
+
 /**
  * Where one incoming message should go: "coder" or "chat". Media attachments
  * never force chat by themselves: an explicit coding caption ("oprav v kódu

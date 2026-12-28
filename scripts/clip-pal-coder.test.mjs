@@ -7,8 +7,10 @@ import { test } from "node:test";
 import {
   ackText,
   buildCoderPrompt,
+  canUseCoder,
   classifyMessage,
   cleanCoderOutput,
+  coderUsers,
   formatCoderReply,
   opencodeArgs,
   routeMessage,
@@ -435,4 +437,19 @@ test("runCoderJob: mock runner posts ack then final reply, no real opencode", as
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("canUseCoder: only Jáchym and Daniel may start agents", () => {
+  const allowed = coderUsers({});
+  for (const name of ["jachymsolta", "ockotajny", "dandul", "Dandul"]) {
+    assert.equal(canUseCoder(name, allowed), true, name);
+  }
+  for (const name of ["clippal", "somebody", "dandul2", "", null, undefined]) {
+    assert.equal(canUseCoder(name, allowed), false, String(name));
+  }
+});
+
+test("coderUsers: env replaces the default and empty means nobody", () => {
+  assert.deepEqual([...coderUsers({ CLIP_PAL_CODER_USERS: " Eva, jan " })], ["eva", "jan"]);
+  assert.equal(canUseCoder("dandul", coderUsers({ CLIP_PAL_CODER_USERS: "" })), false);
 });

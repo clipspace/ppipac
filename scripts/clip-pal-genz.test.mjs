@@ -54,7 +54,7 @@ test("system prompt: coder capability is only promised when coder is enabled", (
   const disabled = buildSystemPrompt(false, { coderEnabled: false });
   assert.ok(!/opencode/i.test(disabled));
   assert.ok(!/can start[\s\S]*coding/i.test(disabled));
-  assert.match(disabled, /coding is turned off/i);
+  assert.match(disabled, /agents are not available in this chat/i);
   assert.equal(buildSystemPrompt(false), enabled);
 
   const disabledGenZ = buildSystemPrompt(true, { coderEnabled: false });
@@ -70,7 +70,7 @@ test("system prompt: coder capability is only promised when coder is enabled", (
     { coderEnabled: false },
   );
   assert.ok(!/start app coding tasks/i.test(normalTailDisabled));
-  assert.match(normalTailDisabled, /coding is disabled/i);
+  assert.match(normalTailDisabled, /not available to this\s+account/i);
 });
 
 test("Gen Z examples stay positive and never contradict the no-tools rule", () => {
