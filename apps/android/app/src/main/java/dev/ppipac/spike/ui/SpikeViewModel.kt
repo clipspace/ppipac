@@ -58,6 +58,7 @@ import dev.ppipac.spike.data.needsReveal
 import dev.ppipac.spike.data.toMessageReadNotices
 import dev.ppipac.spike.data.offlineCopy
 import dev.ppipac.spike.data.parseInstant
+import dev.ppipac.spike.data.pruneMediaCacheOnce
 import dev.ppipac.spike.data.rollbackPollVote
 import dev.ppipac.spike.data.chatPreview
 import dev.ppipac.spike.data.seedLastContact
@@ -212,6 +213,8 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     private var uploadSeq = 0
     /** One-shot view-once downloads waiting to be discarded on viewer close. */
     private val oneShotFiles = HashSet<File>()
+    /** Media cache pruning runs at most once per app session, as RN's `started`. */
+    private var mediaPruned = false
     /** A locally verified DEK waiting for its server unlock confirmation. */
     private var pendingServerDek: ByteArray? = null
     private var confirmingServerUnlock = false
@@ -340,6 +343,16 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                 // A fresh session never inherits cached media bytes; the RN
                 // client purges both cache folders in adoptSession/dropSession.
                 clearMediaCaches()
+                if (!mediaPruned) {
+                    mediaPruned = true
+                    withContext(Dispatchers.IO) {
+                        try {
+                            pruneMediaCacheOnce(cacheRoot())
+                        } catch (_: Exception) {
+                            // The cache is only an optimization.
+                        }
+                    }
+                }
 
                 /*
                  * Hydrate before the network answers, so the last conversation

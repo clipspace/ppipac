@@ -117,7 +117,7 @@ fun kindForMime(mime: String): String {
 internal fun extensionFor(mime: String): String {
     val type = mime.lowercase(Locale.US)
     return when {
-        "jpeg" in type -> "jpg"
+        "jpeg" in type || "jpg" in type -> "jpg"
         "png" in type -> "png"
         "webp" in type -> "webp"
         "gif" in type -> "gif"
