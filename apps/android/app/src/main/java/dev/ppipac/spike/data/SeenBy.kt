@@ -257,12 +257,7 @@ fun participantLabels(participants: List<ChatParticipant>): Map<String, String> 
 fun participantPhones(participants: List<ChatParticipant>): Map<String, String> = buildMap {
     for (participant in participants) {
         val id = participant.id.trim()
-        val phone = validPhoneNumber(participant.phoneNumber) ?: continue
-        if (Regex("@(lid|hosted\\.lid)$", RegexOption.IGNORE_CASE).containsMatchIn(id)) {
-            val lid = id.substringBefore('@').substringBefore(':').filter { it in '0'..'9' }
-            val phoneDigits = phone.filter { it in '0'..'9' }
-            if (lid.isNotEmpty() && phoneDigits == lid) continue
-        }
+        val phone = validPhoneNumberForIdentity(id, participant.phoneNumber) ?: continue
         put(participant.id, phone)
     }
 }
@@ -280,7 +275,7 @@ fun readerLookup(
     for (contact in contacts) {
         val name = validDisplayName(contact.name) ?: validDisplayName(contact.nickname)
         if (name != null && !names.containsKey(contact.id)) names[contact.id] = name
-        val phone = validPhoneNumber(contact.phoneNumber)
+        val phone = validPhoneNumberForIdentity(contact.id, contact.phoneNumber)
         if (phone != null && !phones.containsKey(contact.id)) {
             phones[contact.id] = phone
         }

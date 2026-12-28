@@ -71,5 +71,23 @@ class SeenByContactNameTest {
         assertEquals("Ina", lookup.names["420606000000"])
         assertEquals("+420 606 000 000", lookup.phones["420606000000"])
         assertTrue(lookup.names.values.none { it.contains("∙") })
+        // Bare 14-15 digit LID blobs are never dialable phone labels.
+        assertEquals(
+            "Someone",
+            readerLabel(
+                MessageRead("247570538430587@lid"),
+                ReaderLookup(phones = mapOf("247570538430587@lid" to "125413296730353")),
+            ),
+        )
+        val echoed = readerLookup(
+            emptyList(),
+            listOf(Contact("247570538430587@lid", name = "Ina", phoneNumber = "247570538430587")),
+        )
+        assertFalse(echoed.phones.containsKey("247570538430587@lid"))
+        val maskedPunctuation = listOf<ChatParticipant>(
+            ChatParticipant("1@lid", name = "+420●▪…66", phoneNumber = "+420……66"),
+        )
+        assertTrue(participantLabels(maskedPunctuation).isEmpty())
+        assertTrue(participantPhones(maskedPunctuation).isEmpty())
     }
 }
