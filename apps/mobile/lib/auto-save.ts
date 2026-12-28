@@ -74,16 +74,18 @@ export function resetAutoSaveState(): void {
 /**
  * Whether writing to the gallery still needs a runtime permission prompt.
  *
- * Android 10+ (API 29) lets MediaStore insert app-owned media without any
- * storage permission, and on Android 11/12 the legacy `WRITE_EXTERNAL_STORAGE`
- * permission is restricted anyway: asking for it there turns a save that
- * would just work into a denial. Older Android and iOS keep the prompt.
+ * The installed expo-media-library picks `AssetModernFactory` at Android 11
+ * (API 30 / `Build.VERSION_CODES.R`) and `AssetLegacyFactory` below it; the
+ * legacy factory calls `requireWritePermissions()` on create. So Android 10
+ * (API 29) still needs the prompt, while Android 11+ writes through MediaStore
+ * without one (and the legacy storage permission is restricted there anyway).
+ * Older Android and iOS keep the prompt.
  */
 export function galleryPermissionRequired(): boolean {
   if (Platform.OS === "web") return false;
   if (Platform.OS === "android") {
     const version = Platform.Version;
-    if (typeof version === "number" && version >= 29) return false;
+    if (typeof version === "number" && version >= 30) return false;
   }
   return true;
 }

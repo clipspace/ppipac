@@ -53,6 +53,7 @@ import {
 import {
   ephemeralLabel,
   groupReactions,
+  isUnavailableViewOnceStub,
   mediaUnavailableText,
   messageMissingMedia,
   supports,
@@ -1308,6 +1309,7 @@ export const MessageRow = memo(function MessageRow({
   // stub; the placeholder card below already says what it was, so do not draw
   // that line again as a duplicate caption.
   const unavailableViewOnce = missingMedia && Boolean(message.view_once);
+  const unavailableViewOnceStub = isUnavailableViewOnceStub(message);
   // The bridge stores why the file is missing; show that instead of a generic
   // "not archived" for every case.
   const unavailableMedia = missingMedia
@@ -1588,10 +1590,12 @@ export const MessageRow = memo(function MessageRow({
     );
   }
 
-  if (message.kind === "system") {
+  if (message.kind === "system" && !(unavailableViewOnceStub && unavailableMedia)) {
     // Old bridge builds stored encrypted add-ons as empty system rows, and
     // WhatsApp's duplicate reaction copies as an emoji in a system row. Both
-    // are noise; skip them (new rows are no longer stored at all).
+    // are noise; skip them (new rows are no longer stored at all). An
+    // unavailable view-once stub is stored as kind "system" too, but it falls
+    // through to the media card instead of becoming a generic notice.
     if (!message.text || isReactionOnlyText(message.text)) return null;
     return (
       <SystemNotice

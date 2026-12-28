@@ -30,6 +30,7 @@ import {
   loginPhaseFor,
   loginRequestFor,
   loginWaitsForCaptcha,
+  isUnavailableViewOnceStub,
   mediaUnavailableText,
   messageMissingMedia,
   mergePollTotals,
@@ -1732,6 +1733,74 @@ describe("missing media placeholder", () => {
     });
   });
 
+  it("recognises the bridge's system-kind view-once stub from content_type/media_unavailable", () => {
+    // Even without the legacy reason string, content_type marks the stub.
+    expect(
+      mediaUnavailableText("system", {
+        media_unavailable: true,
+        content_type: "view_once_unavailable",
+      }),
+    ).toEqual({
+      title: "View-once media unavailable",
+      detail: "This view-once media could not be opened. It may have already been viewed.",
+      genericViewOnce: true,
+    });
+    expect(
+      mediaUnavailableText("image", {
+        content_type: "view_once_unavailable",
+      }),
+    ).toEqual({
+      title: "View-once media unavailable",
+      detail: "This view-once media could not be opened. It may have already been viewed.",
+      genericViewOnce: true,
+    });
+    expect(
+      isUnavailableViewOnceStub({
+        media: null,
+        deleted: false,
+        status: "delivered",
+        kind: "system",
+        view_once: true,
+        raw_metadata: {
+          media_unavailable: true,
+          content_type: "view_once_unavailable",
+        },
+      }),
+    ).toBe(true);
+    // A real system notice (no view-once stub markers) stays a notice.
+    expect(
+      isUnavailableViewOnceStub({
+        media: null,
+        deleted: false,
+        status: "delivered",
+        kind: "system",
+        view_once: false,
+        raw_metadata: null,
+      }),
+    ).toBe(false);
+    expect(
+      isUnavailableViewOnceStub({
+        media: null,
+        deleted: false,
+        status: "delivered",
+        kind: "system",
+        view_once: true,
+        raw_metadata: null,
+      }),
+    ).toBe(false);
+    // A media-bearing view-once row with no attachment is a stub too.
+    expect(
+      isUnavailableViewOnceStub({
+        media: null,
+        deleted: false,
+        status: "delivered",
+        kind: "image",
+        view_once: true,
+        raw_metadata: null,
+      }),
+    ).toBe(true);
+  });
+
   it("shows the missing-media placeholder for a view-once stub with no media", () => {
     const base = {
       media: null,
@@ -1742,6 +1811,8 @@ describe("missing media placeholder", () => {
     };
     expect(messageMissingMedia(base)).toBe(true);
     expect(messageMissingMedia({ ...base, kind: "text" })).toBe(true);
+    // The bridge stores unavailable view-once stubs as kind "system".
+    expect(messageMissingMedia({ ...base, kind: "system" })).toBe(true);
     expect(messageMissingMedia({ ...base, status: "pending" })).toBe(false);
     expect(messageMissingMedia({ ...base, deleted: true })).toBe(false);
     expect(

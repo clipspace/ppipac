@@ -70,6 +70,21 @@ export function exportReveal(input: MediaExportInput): boolean {
   return false;
 }
 
+/**
+ * Whether the viewer should say the server keeps an archived copy of a
+ * view-once item. That copy only exists when `keep_view_once` is on and the
+ * item has actually been viewed/opened or explicitly revealed.
+ */
+export function showsKeptViewOnceCopy(
+  input: Pick<
+    MediaExportInput,
+    "viewOnce" | "viewed" | "opened" | "revealed" | "keepViewOnce"
+  >,
+): boolean {
+  if (!input.viewOnce || !input.keepViewOnce) return false;
+  return input.viewed || input.opened || input.revealed;
+}
+
 /** Save and Share are gated by the same rule; kept as two names so a future
  * difference (e.g. sharing a sticker but not saving it) has one place to live. */
 export function canSave(input: MediaExportInput): boolean {

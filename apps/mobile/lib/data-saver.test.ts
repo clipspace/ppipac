@@ -113,11 +113,23 @@ describe("thumbnailWidthFor", () => {
     expect(thumbnailWidthFor("album", 300, 3, false)).toBe(512);
   });
 
-  it("buckets chat bubbles by rendered width and DPR", () => {
-    expect(thumbnailWidthFor("chat", 200, 2, false)).toBe(800);
+  it("buckets chat bubbles by rendered width and DPR using server widths only", () => {
+    expect(thumbnailWidthFor("chat", 200, 2, false)).toBe(512);
     expect(thumbnailWidthFor("chat", 120, 2, false)).toBe(512);
     expect(thumbnailWidthFor("chat", 320, 3, false)).toBe(1280);
-    expect(thumbnailWidthFor("chat", 260, 2, false)).toBe(800);
+    expect(thumbnailWidthFor("chat", 260, 2, false)).toBe(512);
+    for (const surface of ["chat", "album", "sticker"] as const) {
+      for (const width of [40, 90, 140, 200, 260, 320, 500]) {
+        for (const dpr of [1, 2, 3]) {
+          for (const dataSaver of [false, true]) {
+            expect(
+              [128, 256, 512, 1280],
+              `${surface}/${width}/${dpr}/${dataSaver}`,
+            ).toContain(thumbnailWidthFor(surface, width, dpr, dataSaver));
+          }
+        }
+      }
+    }
   });
 
   it("keeps the 512 px data-saver cap on metered connections", () => {

@@ -64,7 +64,7 @@ import {
   savePhotoFile,
   shareFile,
 } from "@/lib/media";
-import { canSave, canShare, exportReveal } from "@/lib/media-actions";
+import { canSave, canShare, exportReveal, showsKeptViewOnceCopy } from "@/lib/media-actions";
 import { mediaPreview, needsReveal, previewThumbnailAvailable } from "@/lib/media-preview";
 import {
   viewerChromeShouldAutoHide,
@@ -2196,7 +2196,13 @@ const MediaViewBody = memo(function MediaViewBody({
                             : t("media.doubleTapToZoom")}
                         </AppText>
                       )}
-                      {activeViewOnce && (activeAlreadyViewed || activeOpened) ? (
+                      {showsKeptViewOnceCopy({
+                        viewOnce: activeViewOnce,
+                        viewed: activeAlreadyViewed,
+                        opened: activeOpened,
+                        revealed: activeRevealed,
+                        keepViewOnce,
+                      }) ? (
                         <AppText variant="micro" numberOfLines={1}>
                           {t("composer.viewOnceKept")}
                         </AppText>

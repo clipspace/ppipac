@@ -94,8 +94,8 @@ export function chatPhotoThumbnailWidth(input: {
   return CHAT_PHOTO_DATA_SAVER_WIDTH;
 }
 
-/** Standard server thumbnail buckets; small tiles avoid requesting 1280 px. */
-export const THUMBNAIL_WIDTH_BUCKETS = [256, 512, 800, 1280] as const;
+/** Server-supported `?w=` thumbnail buckets (see apps/server/src/api/mod.rs). */
+export const THUMBNAIL_WIDTH_BUCKETS = [128, 256, 512, 1280] as const;
 
 export type ThumbnailSurface = "chat" | "album" | "sticker";
 
@@ -130,7 +130,9 @@ export function thumbnailWidthFor(
   }
   const target = Math.min(cap, safeWidth * safeDpr * 1.5);
   if (target <= 512) return 512;
-  if (target <= 800) return 800;
+  // The server has 512 and 1280 variants, not 800: mid-sized requests use the
+  // base 512 px preview and only genuinely large bubbles fetch 1280 px.
+  if (target <= 800) return 512;
   return Math.min(1280, cap);
 }
 
