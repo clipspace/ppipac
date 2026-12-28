@@ -5,6 +5,8 @@ FROM rust:1.100-bookworm AS builder
 WORKDIR /build
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY apps/server ./apps/server
+# assistant.rs embeds the avatar at compile time.
+COPY brand/assistant/clip-pal.png ./brand/assistant/clip-pal.png
 RUN cargo build --release -p ppipac-server
 
 FROM debian:bookworm-slim AS runtime

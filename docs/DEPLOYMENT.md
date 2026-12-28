@@ -134,9 +134,9 @@ For a reboot-safe install use Docker Compose or a systemd unit:
   `ppipac-bridge-*`), `Restart=always`, `EnvironmentFile=deploy/.env`,
   `WorkingDirectory` set, and `After=network-online.target`.
 
-Build the web with `NEXT_PUBLIC_API_URL=$PUBLIC_URL`. A correctly deployed
-instance needs no `NEXT_PUBLIC_API_URL` at runtime: the client uses
-same-origin `/api/*` by default.
+Build the web with an empty `NEXT_PUBLIC_API_URL`. The client then calls
+same-origin `/api/*`, so sign-in works on every hostname that serves the web.
+Baking `PUBLIC_URL` in breaks every other hostname through CORS.
 
 ## 4. First run (do this immediately)
 

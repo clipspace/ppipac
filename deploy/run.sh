@@ -50,7 +50,7 @@ echo "building…"
 cargo build --release -q
 npm run build --workspace @ppipac/contracts >/dev/null
 npm run build --workspace @ppipac/client-core >/dev/null
-NEXT_PUBLIC_API_URL="$PUBLIC_URL" npm run build --workspace @ppipac/web >/dev/null
+NEXT_PUBLIC_API_URL= npm run build --workspace @ppipac/web >/dev/null
 npm run build --workspace @ppipac/whatsapp-bridge >/dev/null
 npm --prefix services/bridge-chat run build >/dev/null
 npm --prefix services/bridge-meta run build >/dev/null
