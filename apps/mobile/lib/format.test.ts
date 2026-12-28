@@ -84,6 +84,46 @@ describe("linkify", () => {
     expect(parts.every((part) => part.type === "text")).toBe(true);
   });
 
+  it("linkifies bare domains with an https href and keeps the display text", () => {
+    expect(linkify("kdyžtak clipspace.djt-group.com")).toEqual([
+      { type: "text", value: "kdyžtak " },
+      {
+        type: "link",
+        value: "clipspace.djt-group.com",
+        href: "https://clipspace.djt-group.com/",
+      },
+    ]);
+    expect(linkify("www.example.com/a, dík")).toEqual([
+      {
+        type: "link",
+        value: "www.example.com/a",
+        href: "https://www.example.com/a",
+      },
+      { type: "text", value: ", dík" },
+    ]);
+    const explicit = linkify("http://example.com/Path")[0];
+    expect(explicit).toEqual({
+      type: "link",
+      value: "http://example.com/Path",
+      href: "http://example.com/Path",
+    });
+  });
+
+  it("leaves emails, localhost and filenames as plain text", () => {
+    for (const text of [
+      "mail jakub@example.com",
+      "foo.bar@example.com",
+      "localhost:3000",
+      "127.0.0.1",
+      "report.pdf",
+      "file:///etc/passwd",
+    ]) {
+      expect(linkify(text).every((part) => part.type === "text"), text).toBe(
+        true,
+      );
+    }
+  });
+
   it("keeps every word of a plain Czech sentence in one text run", () => {
     expect(linkify("já ho znám ze školy")).toEqual([
       { type: "text", value: "já ho znám ze školy" },

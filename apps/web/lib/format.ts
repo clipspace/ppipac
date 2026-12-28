@@ -311,28 +311,173 @@ export interface LinkPart {
   href?: string;
 }
 
-const LINK_PATTERN = /https?:\/\/[^\s<>"']+/giu;
-const TRAILING_PUNCTUATION = /[.,:;!?)\]}]+$/;
+const MAX_LINK_LENGTH = 2048;
+const EXPLICIT_LINK_SOURCE = String.raw`https?:\/\/[^\s<>"'\x60]+`;
+const BARE_DOMAIN_SOURCE = String.raw`(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{2,59})(?::\d{1,5})?(?:[/?#][^\s<>"'\x60]*)?`;
+const LINK_CANDIDATE_PATTERN = new RegExp(
+  `(${EXPLICIT_LINK_SOURCE})|(${BARE_DOMAIN_SOURCE})`,
+  "gi",
+);
+const LINK_TRAILING_DECORATION = /[.,;:!?*_~"'\u2019\u201d\u00bb\u2026]/;
+const BARE_HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const BARE_HOST_TLD = /^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/i;
+// Filename suffixes and special-use TLDs that should stay plain text rather
+// than turning `notes.pdf` or `photo.jpg` into a clickable domain.
+const BLOCKED_BARE_TLDS = new Set([
+  "7z", "apk", "avi", "bin", "bmp", "cjs", "csv", "css", "dll", "dmg", "doc",
+  "docx", "exe", "flac", "gif", "gz", "htm", "html", "ico", "internal", "ipa",
+  "iso", "jpeg", "jpg", "js", "json", "jsx", "local", "localhost", "log",
+  "md", "mjs", "mkv", "mov", "mp3", "mp4", "ogg", "pdf", "png", "ppt", "pptx",
+  "rar", "rtf", "svg", "tar", "ts", "tsx", "txt", "wav", "webm", "webp", "xls",
+  "xlsx", "xml", "yaml", "yml", "zip",
+]);
 
-/** Split text into safe text and http(s) link parts. No HTML is produced. */
+function countLinkChar(value: string, char: string): number {
+  let count = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    if (value[index] === char) count += 1;
+  }
+  return count;
+}
+
+function trimLinkCandidate(raw: string): string {
+  let value = raw;
+  for (let guard = 0; guard < 12 && value.length > 0; guard += 1) {
+    const last = value[value.length - 1] ?? "";
+    if (LINK_TRAILING_DECORATION.test(last)) {
+      value = value.slice(0, -1);
+      continue;
+    }
+    if (
+      (last === ")" && countLinkChar(value, ")") > countLinkChar(value, "(")) ||
+      (last === "]" && countLinkChar(value, "]") > countLinkChar(value, "[")) ||
+      (last === "}" && countLinkChar(value, "}") > countLinkChar(value, "{"))
+    ) {
+      value = value.slice(0, -1);
+      continue;
+    }
+    break;
+  }
+  return value;
+}
+
+function isValidBareHostname(host: string): boolean {
+  if (!host || host.length > 253) return false;
+  const lower = host.toLowerCase();
+  if (lower === "localhost" || lower.endsWith(".localhost")) return false;
+  if (lower.endsWith(".")) return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(lower)) return false;
+  const labels = lower.split(".");
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (!BARE_HOST_LABEL.test(label)) return false;
+  }
+  const tld = labels[labels.length - 1] ?? "";
+  if (!BARE_HOST_TLD.test(tld)) return false;
+  if (BLOCKED_BARE_TLDS.has(tld)) return false;
+  return true;
+}
+
+function parseBareDomain(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_LINK_LENGTH) return null;
+  if (/[\s<>"'\x60\\]/.test(trimmed)) return null;
+  const authorityEnd = trimmed.search(/[/?#]/);
+  const authority = authorityEnd < 0 ? trimmed : trimmed.slice(0, authorityEnd);
+  if (!authority || authority.includes("@")) return null;
+  const colon = authority.indexOf(":");
+  let host = authority;
+  if (colon >= 0) {
+    if (authority.indexOf(":", colon + 1) >= 0) return null;
+    host = authority.slice(0, colon);
+    const port = authority.slice(colon + 1);
+    if (!/^\d{1,5}$/.test(port)) return null;
+    const portNumber = Number(port);
+    if (portNumber < 1 || portNumber > 65535) return null;
+  }
+  if (!isValidBareHostname(host)) return null;
+  let url: URL;
+  try {
+    url = new URL(`https://${trimmed}`);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || url.username || url.password || !url.hostname) {
+    return null;
+  }
+  const href = url.toString();
+  return href.length <= MAX_LINK_LENGTH ? href : null;
+}
+
+interface LinkSpan {
+  /** Original text as written (trailing punctuation removed). */
+  text: string;
+  /** Absolute href; bare domains are promoted to https://. */
+  href: string;
+  start: number;
+  end: number;
+}
+
+function findLinkSpans(text: string): LinkSpan[] {
+  const spans: LinkSpan[] = [];
+  for (const match of text.matchAll(LINK_CANDIDATE_PATTERN)) {
+    const raw = match[0] ?? "";
+    if (!raw) continue;
+    const index = match.index ?? 0;
+    const previous = index > 0 ? text[index - 1] ?? "" : "";
+    const next = text[index + raw.length] ?? "";
+    const isExplicit = /^https?:\/\//i.test(raw);
+    if (isExplicit) {
+      if (previous && /[A-Za-z0-9_@]/.test(previous)) continue;
+    } else {
+      // Do not match the domain inside an email or a path/file lookalike.
+      if (previous && /[A-Za-z0-9_@/.:\\-]/.test(previous)) continue;
+      if (next && /[A-Za-z0-9_@-]/.test(next)) continue;
+    }
+    const trimmed = trimLinkCandidate(raw);
+    if (!trimmed || trimmed.length > MAX_LINK_LENGTH) continue;
+    if (isExplicit) {
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
+      } catch {
+        continue;
+      }
+      spans.push({
+        text: trimmed,
+        href: trimmed,
+        start: index,
+        end: index + trimmed.length,
+      });
+      continue;
+    }
+    const href = parseBareDomain(trimmed);
+    if (!href) continue;
+    spans.push({
+      text: trimmed,
+      href,
+      start: index,
+      end: index + trimmed.length,
+    });
+  }
+  return spans;
+}
+
+/**
+ * Split text into safe text and http(s) link parts. Scheme-less domains are
+ * promoted to `https://` hrefs while their visible text stays as written. No
+ * HTML is produced.
+ */
 export function linkify(text: string): LinkPart[] {
   const parts: LinkPart[] = [];
   let cursor = 0;
-  for (const match of text.matchAll(LINK_PATTERN)) {
-    const raw = match[0];
-    const index = match.index ?? 0;
-    const trailing = raw.match(TRAILING_PUNCTUATION)?.[0] ?? "";
-    const link = trailing ? raw.slice(0, -trailing.length) : raw;
-    if (!link) continue;
-
-    if (index > cursor) {
-      parts.push({ type: "text", value: text.slice(cursor, index) });
+  for (const link of findLinkSpans(text)) {
+    if (link.start < cursor) continue;
+    if (link.start > cursor) {
+      parts.push({ type: "text", value: text.slice(cursor, link.start) });
     }
-    parts.push({ type: "link", value: link, href: link });
-    if (trailing) {
-      parts.push({ type: "text", value: trailing });
-    }
-    cursor = index + raw.length;
+    parts.push({ type: "link", value: link.text, href: link.href });
+    cursor = link.end;
   }
   if (cursor < text.length) {
     parts.push({ type: "text", value: text.slice(cursor) });

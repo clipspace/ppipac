@@ -99,6 +99,18 @@ describe("extractChatLinks", () => {
     ]);
   });
 
+  it("includes bare domains normalized to https", () => {
+    expect(
+      extractChatLinks(
+        "kdyžtak clipspace.djt-group.com, www.Example.com/a and mail a@b.co",
+      ),
+    ).toEqual([
+      { url: "https://clipspace.djt-group.com/", label: "clipspace.djt-group.com" },
+      { url: "https://www.example.com/a", label: "example.com" },
+    ]);
+    expect(extractChatLinks("localhost:3000 report.pdf 127.0.0.1")).toEqual([]);
+  });
+
   it("reads the host from ports, userinfo and IPv6 URLs", () => {
     expect(linkHost("https://user:pw@www.Example.com:8443/path")).toBe(
       "example.com",

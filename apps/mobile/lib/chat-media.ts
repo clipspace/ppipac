@@ -7,6 +7,7 @@
  * message bubble is the same link listed in the Media tab.
  */
 
+import { findLinks } from "./link-preview";
 import { translate, type TranslationKey } from "./i18n/locales";
 import type {
   ChatMediaCounts,
@@ -100,15 +101,15 @@ export interface ExtractedChatLink {
 }
 
 /**
- * Extract unique http(s) URLs from text in order, trimming trailing sentence
- * punctuation (and a wrapping `>`) the same way `linkify` does.
+ * Extract unique http(s) URLs and scheme-less domains from text in order,
+ * trimming trailing sentence punctuation the same way `linkify` does. Bare
+ * domains are promoted to `https://`.
  */
 export function extractChatLinks(text: string): ExtractedChatLink[] {
-  const pattern = /https?:\/\/[^\s<]*[^\s.,;:!?)\]>]/gi;
   const links: ExtractedChatLink[] = [];
   const seen = new Set<string>();
-  for (const match of text.matchAll(pattern)) {
-    const url = match[0] ?? "";
+  for (const link of findLinks(text)) {
+    const url = link.href;
     if (!url || seen.has(url)) continue;
     const label = linkHost(url);
     if (!label) continue;
