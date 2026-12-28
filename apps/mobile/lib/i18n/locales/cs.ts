@@ -1189,6 +1189,7 @@ export const cs: Record<TranslationKey, string> = {
   "media.saveKind": "Uložit {kind}",
   "media.shareKind": "Sdílet {kind}",
   "media.savedToPhotos": "Uloženo do Fotek",
+  "media.saveSheetFallback": "Otevřel se systémový panel uložení — vyberte, kam to uložit.",
   "media.openedInNewTab": "{kind} se otevřel v nové kartě — uložte ho odtamtud.",
   "media.saveKindFailed": "{kind} se nepodařilo uložit.",
   "media.shareKindFailed": "{kind} se nepodařilo sdílet.",

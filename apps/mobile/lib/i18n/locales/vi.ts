@@ -1191,6 +1191,7 @@ export const vi: Record<TranslationKey, string> = {
   "media.saveKind": "Lưu {kind}",
   "media.shareKind": "Chia sẻ {kind}",
   "media.savedToPhotos": "Đã lưu vào Ảnh",
+  "media.saveSheetFallback": "Opened the system save sheet — choose where to save it.",
   "media.openedInNewTab": "{kind} đã mở trong thẻ mới — hãy lưu từ đó.",
   "media.saveKindFailed": "Không thể lưu {kind}.",
   "media.shareKindFailed": "Không thể chia sẻ {kind}.",

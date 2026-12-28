@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { canSave, canShare, mediaExportable, type MediaExportInput } from "./media-actions";
+import {
+  canSave,
+  canShare,
+  exportReveal,
+  mediaExportable,
+  type MediaExportInput,
+} from "./media-actions";
 
 const ordinary: MediaExportInput = {
   hasMedia: true,
@@ -88,5 +94,48 @@ describe("canSave / canShare", () => {
     expect(mediaExportable(spent)).toBe(false);
     expect(mediaExportable({ ...spent, keepViewOnce: true })).toBe(true);
     expect(mediaExportable({ ...spent, revealed: true })).toBe(true);
+  });
+});
+
+describe("exportReveal", () => {
+  it("freezes reveal=1 for an opened view-once media the server keeps", () => {
+    // `opened` alone is enough: the export must not wait for `viewed_at` to
+    // arrive over the socket and hit a 410 window in between.
+    expect(
+      exportReveal({ ...viewOnce, opened: true, keepViewOnce: true }),
+    ).toBe(true);
+    expect(
+      exportReveal({ ...viewOnce, viewed: true, keepViewOnce: true }),
+    ).toBe(true);
+    expect(
+      exportReveal({ ...viewOnce, viewed: true, opened: true, keepViewOnce: true }),
+    ).toBe(true);
+  });
+
+  it("never reveals an unopened, spent-unkept or ordinary item", () => {
+    expect(exportReveal({ ...viewOnce, keepViewOnce: true })).toBe(false);
+    expect(exportReveal({ ...viewOnce, opened: true, keepViewOnce: false })).toBe(
+      false,
+    );
+    expect(exportReveal({ ...ordinary, opened: true })).toBe(false);
+    expect(exportReveal({ ...ordinary, viewed: true })).toBe(false);
+  });
+
+  it("keeps reveal for an explicitly revealed archived copy", () => {
+    expect(
+      exportReveal({ ...viewOnce, deleted: true, revealed: true }),
+    ).toBe(true);
+    expect(
+      exportReveal({ ...ordinary, deleted: true, revealed: true }),
+    ).toBe(true);
+  });
+
+  it("covers a video view-once export the same way as a photo", () => {
+    const video: MediaExportInput = { ...viewOnce, kind: "video" };
+    expect(canSave({ ...video, opened: true, keepViewOnce: true })).toBe(true);
+    expect(exportReveal({ ...video, opened: true, keepViewOnce: true })).toBe(
+      true,
+    );
+    expect(exportReveal({ ...video, keepViewOnce: true })).toBe(false);
   });
 });

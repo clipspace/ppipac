@@ -1191,6 +1191,7 @@ export const id: Record<TranslationKey, string> = {
   "media.saveKind": "Simpan {kind}",
   "media.shareKind": "Bagikan {kind}",
   "media.savedToPhotos": "Disimpan ke Foto",
+  "media.saveSheetFallback": "Opened the system save sheet — choose where to save it.",
   "media.openedInNewTab": "{kind} dibuka di tab baru — simpan dari sana.",
   "media.saveKindFailed": "{kind} tidak dapat disimpan.",
   "media.shareKindFailed": "{kind} tidak dapat dibagikan.",

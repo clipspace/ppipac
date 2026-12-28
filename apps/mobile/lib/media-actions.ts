@@ -59,6 +59,17 @@ export function mediaExportable(input: MediaExportInput): boolean {
   return true;
 }
 
+export function exportReveal(input: MediaExportInput): boolean {
+  if (!mediaExportable(input)) return false;
+  if (input.revealed) return true;
+  // Opened view-once media kept on the server lives behind `reveal=1`. Freeze
+  // that for the whole export: waiting for `viewed_at` to arrive over the
+  // socket would leave a window where the first request is spent with `open=0`
+  // and the server answers 410.
+  if (input.viewOnce) return input.viewed || input.opened;
+  return false;
+}
+
 /** Save and Share are gated by the same rule; kept as two names so a future
  * difference (e.g. sharing a sticker but not saving it) has one place to live. */
 export function canSave(input: MediaExportInput): boolean {

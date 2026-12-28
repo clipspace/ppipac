@@ -1196,6 +1196,7 @@ export const en = {
   "media.saveKind": "Save {kind}",
   "media.shareKind": "Share {kind}",
   "media.savedToPhotos": "Saved to Photos",
+  "media.saveSheetFallback": "Opened the system save sheet — choose where to save it.",
   "media.openedInNewTab": "The {kind} opened in a new tab — save it from there.",
   "media.saveKindFailed": "The {kind} could not be saved.",
   "media.shareKindFailed": "The {kind} could not be shared.",

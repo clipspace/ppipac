@@ -1209,6 +1209,7 @@ export const pt: Record<TranslationKey, string> = {
   "media.saveKind": "Guardar {kind}",
   "media.shareKind": "Partilhar {kind}",
   "media.savedToPhotos": "Guardado em Fotos",
+  "media.saveSheetFallback": "Opened the system save sheet — choose where to save it.",
   "media.openedInNewTab": "{kind} abriu num novo separador — guarde-o a partir daí.",
   "media.saveKindFailed": "Não foi possível guardar {kind}.",
   "media.shareKindFailed": "Não foi possível partilhar {kind}.",

@@ -9,7 +9,7 @@
  * remount or viewer swipe.
  */
 
-import { Platform } from "react-native";
+import { Linking, Platform } from "react-native";
 
 import {
   shouldSaveIncomingToDevice,
@@ -41,6 +41,7 @@ let permissionRequest: Promise<boolean> | null = null;
 let lastSettingEnabled: boolean | null = null;
 const savedKeys = new Set<string>();
 const inFlight = new Map<string, Promise<void>>();
+const galleryWrites = new Map<string, Promise<GallerySaveOutcome>>();
 
 async function loadMediaLibrary(): Promise<MediaLibraryModule | null> {
   if (mediaLibrary !== undefined) return mediaLibrary;
@@ -63,10 +64,37 @@ async function loadMediaLibrary(): Promise<MediaLibraryModule | null> {
 export function resetAutoSaveState(): void {
   savedKeys.clear();
   inFlight.clear();
+  galleryWrites.clear();
   permissionState = "unknown";
   permissionRequest = null;
   lastSettingEnabled = null;
   mediaLibrary = undefined;
+}
+
+/**
+ * Whether writing to the gallery still needs a runtime permission prompt.
+ *
+ * Android 10+ (API 29) lets MediaStore insert app-owned media without any
+ * storage permission, and on Android 11/12 the legacy `WRITE_EXTERNAL_STORAGE`
+ * permission is restricted anyway: asking for it there turns a save that
+ * would just work into a denial. Older Android and iOS keep the prompt.
+ */
+export function galleryPermissionRequired(): boolean {
+  if (Platform.OS === "web") return false;
+  if (Platform.OS === "android") {
+    const version = Platform.Version;
+    if (typeof version === "number" && version >= 29) return false;
+  }
+  return true;
+}
+
+/** Open this app's system settings so a denied user can grant Photos access. */
+export async function openGallerySettings(): Promise<void> {
+  try {
+    await Linking.openSettings();
+  } catch {
+    // No settings activity: the denial copy already explained the next step.
+  }
 }
 
 /**
@@ -118,6 +146,7 @@ export function isAutoSavePermissionDenied(): boolean {
 
 /** Shared memoized gallery write permission used by auto-save and explicit saves. */
 export async function ensureGalleryPermission(): Promise<boolean> {
+  if (!galleryPermissionRequired()) return true;
   if (permissionState === "granted") return true;
   if (permissionState === "denied") return false;
   if (permissionRequest) return permissionRequest;
@@ -144,6 +173,19 @@ export async function ensureGalleryPermission(): Promise<boolean> {
 
 export type GallerySaveOutcome = "saved" | "denied" | "unavailable";
 
+export interface GallerySaveOptions {
+  /**
+   * Message/media dedupe key. Shared between background auto-save and the
+   * explicit Save button so the same asset never lands in the gallery twice.
+   */
+  key?: string | null;
+  /**
+   * An explicit user Save resets a memoized background denial and asks again
+   * on this tap instead of staying silently denied.
+   */
+  retryDenied?: boolean;
+}
+
 /**
  * Write one file to the gallery with the shared memoized permission. Returns
  * "unavailable" when this build has no expo-media-library module so callers
@@ -151,14 +193,36 @@ export type GallerySaveOutcome = "saved" | "denied" | "unavailable";
  */
 export async function saveFileToGallery(
   uri: string,
+  options: GallerySaveOptions = {},
 ): Promise<GallerySaveOutcome> {
   if (Platform.OS === "web") return "unavailable";
-  const library = await loadMediaLibrary();
-  if (!library) return "unavailable";
-  const granted = await ensureGalleryPermission();
-  if (!granted) return "denied";
-  await library.Asset.create(uri);
-  return "saved";
+  const key = options.key ?? null;
+  if (key) {
+    if (savedKeys.has(key)) return "saved";
+    const existing = galleryWrites.get(key);
+    if (existing) return existing;
+  }
+  if (options.retryDenied && permissionState === "denied") {
+    resetGalleryPermission();
+  }
+  const task = (async (): Promise<GallerySaveOutcome> => {
+    const library = await loadMediaLibrary();
+    if (!library) return "unavailable";
+    if (galleryPermissionRequired()) {
+      const granted = await ensureGalleryPermission();
+      if (!granted) return "denied";
+    }
+    await library.Asset.create(uri);
+    if (key) savedKeys.add(key);
+    return "saved";
+  })();
+  if (!key) return task;
+  galleryWrites.set(key, task);
+  const cleanup = () => {
+    if (galleryWrites.get(key) === task) galleryWrites.delete(key);
+  };
+  void task.then(cleanup, cleanup);
+  return task;
 }
 
 /**
@@ -208,7 +272,7 @@ export function saveIncomingMediaToDevice(
 
   const task = (async () => {
     try {
-      const outcome = await saveFileToGallery(uri);
+      const outcome = await saveFileToGallery(uri, { key });
       if (outcome === "saved") savedKeys.add(key);
     } catch {
       // An opt-in background copy must never surface as a playback error.

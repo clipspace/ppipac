@@ -1191,6 +1191,7 @@ export const tr: Record<TranslationKey, string> = {
   "media.saveKind": "{kind} kaydet",
   "media.shareKind": "{kind} paylaş",
   "media.savedToPhotos": "Fotoğraflar'a kaydedildi",
+  "media.saveSheetFallback": "Opened the system save sheet — choose where to save it.",
   "media.openedInNewTab": "{kind} yeni bir sekmede açıldı — oradan kaydedin.",
   "media.saveKindFailed": "{kind} kaydedilemedi.",
   "media.shareKindFailed": "{kind} paylaşılamadı.",

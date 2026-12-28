@@ -1134,6 +1134,7 @@ export const ko: Record<TranslationKey, string> = {
   "media.saveKind": "{kind} 저장",
   "media.shareKind": "{kind} 공유",
   "media.savedToPhotos": "사진에 저장됨",
+  "media.saveSheetFallback": "Opened the system save sheet — choose where to save it.",
   "media.openedInNewTab": "{kind}을(를) 새 탭에서 열었습니다 — 거기서 저장하세요.",
   "media.saveKindFailed": "{kind}을(를) 저장할 수 없습니다.",
   "media.shareKindFailed": "{kind}을(를) 공유할 수 없습니다.",

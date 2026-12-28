@@ -1134,6 +1134,7 @@ export const zh: Record<TranslationKey, string> = {
   "media.saveKind": "保存{kind}",
   "media.shareKind": "分享{kind}",
   "media.savedToPhotos": "已保存到相册",
+  "media.saveSheetFallback": "Opened the system save sheet — choose where to save it.",
   "media.openedInNewTab": "已在新标签页中打开{kind}——请在那里保存。",
   "media.saveKindFailed": "无法保存{kind}。",
   "media.shareKindFailed": "无法分享{kind}。",
