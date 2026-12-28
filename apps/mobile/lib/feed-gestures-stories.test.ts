@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   GESTURE_EDGE_INSET,
+  REEL_BACK_ACTIVE_X,
   REEL_BACK_DISTANCE,
+  REEL_BACK_MAX_START_MS,
+  reelBackActivation,
   reelBackCommits,
   startsAtScreenEdge,
   STORY_DRAG_ACTIVE_DISTANCE,
@@ -99,6 +102,33 @@ describe("story drags", () => {
 });
 
 describe("reel back swipe", () => {
+  const touch = {
+    dx: REEL_BACK_ACTIVE_X,
+    dy: 3,
+    startX: 200,
+    startY: 300,
+    width: WIDTH,
+    height: 800,
+    heldMs: 90,
+    pointers: 1,
+  };
+
+  it("takes over only a clear rightward drag", () => {
+    expect(reelBackActivation(touch)).toBe("activate");
+    expect(reelBackActivation({ ...touch, dx: 10 })).toBe("wait");
+    expect(reelBackActivation({ ...touch, dx: -40 })).toBe("fail");
+  });
+
+  it("leaves paging, seeking, holding and the system edge alone", () => {
+    expect(reelBackActivation({ ...touch, dy: -20 })).toBe("fail");
+    expect(reelBackActivation({ ...touch, startY: 780 })).toBe("fail");
+    expect(
+      reelBackActivation({ ...touch, heldMs: REEL_BACK_MAX_START_MS + 1 }),
+    ).toBe("fail");
+    expect(reelBackActivation({ ...touch, startX: 5 })).toBe("fail");
+    expect(reelBackActivation({ ...touch, pointers: 2 })).toBe("fail");
+  });
+
   it("goes back on a long drag or a rightward flick", () => {
     expect(
       reelBackCommits({ translationX: REEL_BACK_DISTANCE, translationY: 5, velocityX: 0 }),

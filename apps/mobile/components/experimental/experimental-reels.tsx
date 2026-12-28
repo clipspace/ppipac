@@ -22,6 +22,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useReducer,
   useRef,
   useState,
@@ -35,6 +36,7 @@ import {
   RefreshControl,
   StyleSheet,
   View,
+  useWindowDimensions,
   type GestureResponderEvent,
   type LayoutChangeEvent,
   type NativeScrollEvent,
@@ -44,6 +46,7 @@ import { useEvent, useEventListener } from "expo";
 import { Image } from "expo-image";
 import Animated, {
   cancelAnimation,
+  runOnJS,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
@@ -51,6 +54,7 @@ import Animated, {
   withSpring,
   withTiming,
 } from "react-native-reanimated";
+import { Gesture, GestureDetector, State } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/components/ui/app-text";
@@ -58,6 +62,7 @@ import { TextButton } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
 import { VideoScrubber } from "@/components/ui/video-scrubber";
+import { afterGesture } from "@/lib/close-guard";
 import type { FeedDownloadPolicy } from "@/lib/device-prefs";
 import { createDoubleTapDetector } from "@/lib/double-tap";
 import {
@@ -96,6 +101,8 @@ import {
 import {
   FEED_DOUBLE_TAP_WINDOW_MS,
   FEED_TAP_OPEN_DELAY_MS,
+  reelBackActivation,
+  reelBackCommits,
 } from "@/lib/feed-gestures";
 import {
   getCachedFeedMedia,
@@ -1928,10 +1935,12 @@ export function ExperimentalReels({
 }: ExperimentalReelsProps) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
   const listRef = useRef<FlatList<FeedPost>>(null);
   const [pageHeight, setPageHeight] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
   const { muted, toggleMuted } = useFeedSound();
+  const reducedMotion = useReducedMotion();
   const [scrollEpoch, setScrollEpoch] = useState(0);
 
   const pageHeightRef = useRef(0);
@@ -2140,6 +2149,107 @@ export function ExperimentalReels({
   const activeHasVideo = Boolean(
     activeMedia && activeMedia.kind === "video" && activeMedia.videoUrl,
   );
+
+  /* Swipe right anywhere on the reel to go back. */
+  const backX = useSharedValue(0);
+  const backTouch = useSharedValue({ x: 0, y: 0, localY: 0, at: 0 });
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
+  const cancelBackRef = useRef<(() => void) | null>(null);
+  const backResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const goBack = useCallback(() => {
+    tapLight();
+    cancelBackRef.current?.();
+    // Navigating inside the native gesture callback can crash the handler.
+    cancelBackRef.current = afterGesture(() => onBackRef.current?.());
+    // The tab stays mounted, and leaving may be refused: never stay shifted.
+    if (backResetRef.current) clearTimeout(backResetRef.current);
+    backResetRef.current = setTimeout(() => {
+      backX.value = 0;
+    }, 600);
+  }, [backX]);
+  useEffect(
+    () => () => {
+      cancelBackRef.current?.();
+      if (backResetRef.current) clearTimeout(backResetRef.current);
+    },
+    [],
+  );
+  useEffect(() => {
+    if (screenFocused) backX.value = 0;
+  }, [backX, screenFocused]);
+  const canSwipeBack = Boolean(onBack) && !interrupted;
+  const backGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .enabled(canSwipeBack)
+        .manualActivation(true)
+        .onTouchesDown((event) => {
+          "worklet";
+          if (event.numberOfTouches > 1) return;
+          const touch = event.allTouches[0];
+          if (!touch) return;
+          backTouch.value = {
+            x: touch.absoluteX,
+            y: touch.absoluteY,
+            localY: touch.y,
+            at: Date.now(),
+          };
+        })
+        .onTouchesMove((event, manager) => {
+          "worklet";
+          // Once active, the pan itself follows the finger.
+          if (event.state === State.ACTIVE) return;
+          const touch = event.allTouches[0];
+          if (!touch) return;
+          const start = backTouch.value;
+          const decision = reelBackActivation({
+            dx: touch.absoluteX - start.x,
+            dy: touch.absoluteY - start.y,
+            startX: start.x,
+            startY: start.localY,
+            width: windowWidth,
+            height: pageHeight,
+            heldMs: Date.now() - start.at,
+            pointers: event.numberOfTouches,
+          });
+          if (decision === "activate") manager.activate();
+          else if (decision === "fail") manager.fail();
+        })
+        .onUpdate((event) => {
+          "worklet";
+          if (reducedMotion) return;
+          backX.value = Math.max(0, event.absoluteX - backTouch.value.x);
+        })
+        .onEnd((event, success) => {
+          "worklet";
+          if (
+            success &&
+            reelBackCommits({
+              translationX: event.absoluteX - backTouch.value.x,
+              translationY: event.absoluteY - backTouch.value.y,
+              velocityX: event.velocityX,
+            })
+          ) {
+            runOnJS(goBack)();
+            return;
+          }
+          backX.value = reducedMotion ? 0 : withSpring(0, motion.spring.snap);
+        }),
+    [
+      backTouch,
+      backX,
+      canSwipeBack,
+      goBack,
+      pageHeight,
+      reducedMotion,
+      windowWidth,
+    ],
+  );
+  const backStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: backX.value }],
+  }));
+
   const extraData = {
     activeIndex,
     appActive,
@@ -2199,43 +2309,47 @@ export function ExperimentalReels({
   return (
     <View style={styles.root} onLayout={handleLayout}>
       {pageHeight > 0 ? (
-        <FlatList
-          ref={listRef}
-          data={posts as FeedPost[]}
-          keyExtractor={keyExtractor}
-          renderItem={renderItem}
-          extraData={extraData}
-          getItemLayout={getItemLayout}
-          pagingEnabled
-          snapToInterval={pageHeight}
-          snapToAlignment="start"
-          decelerationRate="fast"
-          disableIntervalMomentum
-          showsVerticalScrollIndicator={false}
-          removeClippedSubviews={false}
-          initialNumToRender={1}
-          maxToRenderPerBatch={2}
-          windowSize={3}
-          onViewableItemsChanged={handleViewableItemsChanged}
-          viewabilityConfig={viewabilityConfig}
-          onScrollBeginDrag={handleScrollBeginDrag}
-          onMomentumScrollEnd={handleMomentumScrollEnd}
-          onEndReached={handleEndReached}
-          onEndReachedThreshold={0.6}
-          alwaysBounceVertical
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              tintColor={REEL_INK}
-              colors={[colors.accent]}
-              progressBackgroundColor={colors.ground}
-              progressViewOffset={insets.top}
+        <GestureDetector gesture={backGesture}>
+          <Animated.View collapsable={false} style={[styles.fill, backStyle]}>
+            <FlatList
+              ref={listRef}
+              data={posts as FeedPost[]}
+              keyExtractor={keyExtractor}
+              renderItem={renderItem}
+              extraData={extraData}
+              getItemLayout={getItemLayout}
+              pagingEnabled
+              snapToInterval={pageHeight}
+              snapToAlignment="start"
+              decelerationRate="fast"
+              disableIntervalMomentum
+              showsVerticalScrollIndicator={false}
+              removeClippedSubviews={false}
+              initialNumToRender={1}
+              maxToRenderPerBatch={2}
+              windowSize={3}
+              onViewableItemsChanged={handleViewableItemsChanged}
+              viewabilityConfig={viewabilityConfig}
+              onScrollBeginDrag={handleScrollBeginDrag}
+              onMomentumScrollEnd={handleMomentumScrollEnd}
+              onEndReached={handleEndReached}
+              onEndReachedThreshold={0.6}
+              alwaysBounceVertical
+              refreshControl={
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={onRefresh}
+                  tintColor={REEL_INK}
+                  colors={[colors.accent]}
+                  progressBackgroundColor={colors.ground}
+                  progressViewOffset={insets.top}
+                />
+              }
+              style={styles.list}
+              accessibilityLabel={t("experimental.mixed.listLabel")}
             />
-          }
-          style={styles.list}
-          accessibilityLabel={t("experimental.mixed.listLabel")}
-        />
+          </Animated.View>
+        </GestureDetector>
       ) : (
         <View style={styles.fill} />
       )}

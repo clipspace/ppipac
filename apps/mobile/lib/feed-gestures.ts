@@ -99,7 +99,8 @@ export const GESTURE_EDGE_INSET = 28;
 export function startsAtScreenEdge(
   startX: number,
   width: number,
-  inset: number = GESTURE_EDGE_INSET,
+  // A literal: worklet parameter defaults cannot capture module constants.
+  inset: number = 28,
 ): boolean {
   "worklet";
   if (!Number.isFinite(startX) || !Number.isFinite(width) || width <= 0) {
@@ -186,6 +187,39 @@ export const REEL_BACK_FAIL_Y = 14;
 /** Rightward travel, or flick speed in dp/s, that goes back. */
 export const REEL_BACK_DISTANCE = 96;
 export const REEL_BACK_VELOCITY = 800;
+
+/** Bottom strip of a reel that belongs to the seek bar. */
+export const REEL_SEEK_ZONE_HEIGHT = 44;
+/** After this long the touch is a hold (2x playback), never a back swipe. */
+export const REEL_BACK_MAX_START_MS = 280;
+
+/**
+ * Whether a touch on the reels pager becomes the back swipe. Vertical paging,
+ * the seek bar, a hold and the system edge gesture all keep their touches.
+ */
+export function reelBackActivation(touch: {
+  dx: number;
+  dy: number;
+  startX: number;
+  startY: number;
+  width: number;
+  height: number;
+  heldMs: number;
+  pointers: number;
+}): "activate" | "fail" | "wait" {
+  "worklet";
+  if (
+    touch.pointers > 1 ||
+    startsAtScreenEdge(touch.startX, touch.width) ||
+    touch.startY > touch.height - REEL_SEEK_ZONE_HEIGHT ||
+    touch.heldMs > REEL_BACK_MAX_START_MS ||
+    Math.abs(touch.dy) > REEL_BACK_FAIL_Y ||
+    touch.dx < -10
+  ) {
+    return "fail";
+  }
+  return touch.dx >= REEL_BACK_ACTIVE_X ? "activate" : "wait";
+}
 
 /** Whether a finished rightward drag leaves reels. */
 export function reelBackCommits(metrics: {
