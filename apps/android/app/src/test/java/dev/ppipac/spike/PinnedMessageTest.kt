@@ -356,4 +356,38 @@ class PinnedMessageTest {
         assertEquals("2027-01-02T10:00:00Z", decodedMsg.pinnedUntil)
         assertEquals("u1", decodedMsg.pinnedBy)
     }
+
+    @Test
+    fun pinAuthorPhoneRejectsBareLidAndMaskedNumbers() {
+        val pin = PinnedMessageSummary(
+            id = "m1",
+            senderId = "247570538430587@lid",
+            senderName = null,
+            snippet = "hi",
+            kind = "text",
+            pinnedAt = "2026-12-28T10:00:00Z",
+        )
+        assertEquals(
+            "Unknown member",
+            pinAuthorName(
+                pin,
+                PinAuthorContext(
+                    chatTitle = "Group",
+                    direct = false,
+                    phones = mapOf("247570538430587@lid" to "125413296730353"),
+                ),
+            ),
+        )
+        assertEquals(
+            "+420 602 051 566",
+            pinAuthorName(
+                pin,
+                PinAuthorContext(
+                    chatTitle = "Group",
+                    direct = false,
+                    phones = mapOf("247570538430587@lid" to "+420 602 051 566"),
+                ),
+            ),
+        )
+    }
 }

@@ -121,7 +121,7 @@ fun pinAuthorName(pin: PinnedMessageSummary, context: PinAuthorContext): String 
     }
     if (senderId.isNotEmpty()) {
         lookupIdentityMap(context.phones, senderId)?.let { candidate ->
-            validPhoneNumber(candidate)?.let { return it }
+            validPhoneNumberForIdentity(senderId, candidate)?.let { return it }
         }
     }
     if (context.direct) {
