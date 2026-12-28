@@ -23,13 +23,13 @@ import type {
 
 type Json = Record<string, unknown>;
 
-function asRecord(value: unknown): Json | null {
+export function asRecord(value: unknown): Json | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Json)
     : null;
 }
 
-function asArray(value: unknown): unknown[] {
+export function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
@@ -46,7 +46,7 @@ function asNumber(value: unknown): number | null {
   return null;
 }
 
-function asId(value: unknown): string | null {
+export function asId(value: unknown): string | null {
   if (typeof value === "string" && value.trim() !== "") return value.trim();
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return null;
@@ -72,7 +72,7 @@ function asDimension(value: unknown): number {
   return clampTo(raw, U32_MAX);
 }
 
-function asCount(value: unknown): number | null {
+export function asCount(value: unknown): number | null {
   const raw = asNumber(value);
   if (raw === null || raw < 0) return null;
   return clampTo(raw, SAFE_INT_MAX);
@@ -105,7 +105,7 @@ function viewCount(raw: Json): number | null {
 }
 
 /** Instagram sends microseconds in some timestamps; feed times are seconds. */
-function takenAtSeconds(value: unknown): number {
+export function takenAtSeconds(value: unknown): number {
   const raw = asNumber(value);
   if (raw === null || raw <= 0) return 0;
   if (raw > 1e14) return clampTo(raw / 1_000_000, SAFE_INT_MAX);
@@ -415,6 +415,14 @@ export function shortcodeToMediaPk(shortcode: string): string | null {
     pk = pk * 64n + BigInt(digit);
   }
   return pk.toString();
+}
+
+const COMMENT_ID_PATTERN = /^\d{1,30}$/;
+
+/** Comment ids are plain decimal pks. Returns null for malformed input. */
+export function normalizeInstagramCommentId(value: string): string | null {
+  const trimmed = value.trim();
+  return COMMENT_ID_PATTERN.test(trimmed) ? trimmed : null;
 }
 
 const MEDIA_PK_PATTERN = /^\d{1,30}$/;
@@ -866,7 +874,7 @@ function stateField(ig: InstagramClient, key: string): unknown {
   }
 }
 
-function stateString(ig: InstagramClient, key: string, fallback = ""): string {
+export function stateString(ig: InstagramClient, key: string, fallback = ""): string {
   const value = stateField(ig, key);
   if (typeof value === "string") return value;
   if (typeof value === "number" && Number.isFinite(value)) return String(value);

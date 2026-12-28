@@ -9,8 +9,10 @@ import type {
   DeleteRequest,
   DirectChatRequest,
   EditRequest,
+  InstagramCommentRequest,
   InstagramMediaLikeRequest,
   InstagramMediaSaveRequest,
+  InstagramMediaSeenRequest,
   LeaveRequest,
   MetaSource,
   MuteMode,
@@ -28,9 +30,14 @@ import type {
   TypingRequest,
   VoteRequest,
 } from "./types.js";
-import { normalizeInstagramMediaId } from "./instagram-user/browse.js";
+import {
+  normalizeInstagramCommentId,
+  normalizeInstagramMediaId,
+} from "./instagram-user/browse.js";
+import { parseInstagramCommentCursor } from "./instagram-user/comments.js";
 import {
   assertAllowedOrigin,
+  firstString,
   isRecord,
   optionalBoolean,
   optionalClientId,
@@ -435,6 +442,87 @@ export function parseInstagramMediaSaveRequest(
     media_id: parseInstagramMediaId(record),
     saved: optionalBoolean(record, "saved", true),
   };
+}
+
+function parseInstagramCommentId(value: string, field: string): string {
+  const commentId = normalizeInstagramCommentId(value);
+  if (commentId === null) {
+    throw new BadRequestError(`${field} must be a numeric Instagram comment id`);
+  }
+  return commentId;
+}
+
+type RawQuery = Record<string, string | string[] | undefined>;
+
+export function parseInstagramCommentsQuery(query: RawQuery): {
+  media_id: string;
+  cursor: string | null;
+} {
+  const cursor = firstString(query["cursor"]);
+  const hasCursor = cursor !== undefined && cursor.trim() !== "";
+  if (hasCursor && parseInstagramCommentCursor(cursor) === null) {
+    throw new BadRequestError("cursor is not valid");
+  }
+  return {
+    media_id: parseInstagramMediaId({ media_id: firstString(query["media_id"]) }),
+    cursor: hasCursor ? cursor : null,
+  };
+}
+
+export function parseInstagramCommentRepliesQuery(query: RawQuery): {
+  media_id: string;
+  comment_id: string;
+  cursor: string | null;
+} {
+  return {
+    ...parseInstagramCommentsQuery(query),
+    comment_id: parseInstagramCommentId(
+      firstString(query["comment_id"]) ?? "",
+      "comment_id",
+    ),
+  };
+}
+
+const MAX_COMMENT_CHARACTERS = 2_200;
+
+export function parseInstagramCommentRequest(
+  body: unknown,
+): InstagramCommentRequest {
+  const record = requireRecord(body);
+  const rawText = record["text"];
+  const text = typeof rawText === "string" ? rawText.trim() : "";
+  if (text === "") {
+    throw new BadRequestError("text must be a non-empty string");
+  }
+  if ([...text].length > MAX_COMMENT_CHARACTERS) {
+    throw new BadRequestError("text is too long");
+  }
+  const replyTo = optionalString(record, "reply_to_comment_id", 64);
+  return {
+    media_id: parseInstagramMediaId(record),
+    text,
+    reply_to_comment_id:
+      replyTo === null
+        ? null
+        : parseInstagramCommentId(replyTo, "reply_to_comment_id"),
+  };
+}
+
+const MAX_SEEN_MEDIA = 50;
+
+export function parseInstagramMediaSeenRequest(
+  body: unknown,
+): InstagramMediaSeenRequest {
+  const mediaIds = requireRecord(body)["media_ids"];
+  if (
+    !Array.isArray(mediaIds) ||
+    mediaIds.length === 0 ||
+    mediaIds.length > MAX_SEEN_MEDIA
+  ) {
+    throw new BadRequestError("media_ids must contain 1 to 50 media ids");
+  }
+  const parsed = mediaIds.map((media_id) => parseInstagramMediaId({ media_id }));
+  return { media_ids: [...new Set(parsed)] };
 }
 
 export function parseVoteRequest(body: unknown): VoteRequest {

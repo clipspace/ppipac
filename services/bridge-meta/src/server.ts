@@ -33,8 +33,12 @@ import {
   parseDirectChatRequest,
   parseDirectorySearchQuery,
   parseEditRequest,
+  parseInstagramCommentRepliesQuery,
+  parseInstagramCommentRequest,
+  parseInstagramCommentsQuery,
   parseInstagramMediaLikeRequest,
   parseInstagramMediaSaveRequest,
+  parseInstagramMediaSeenRequest,
   parseLoginBody,
   parseLeaveRequest,
   parseMuteRequest,
@@ -425,6 +429,48 @@ export function buildServer(
         body.media_id,
         body.saved,
       );
+    },
+  );
+
+  app.get<{
+    Params: AccountParams;
+    Querystring: Record<string, string | string[] | undefined>;
+  }>("/accounts/:accountId/instagram/media/comments", async (request) => {
+    const accountId = requireUuid(request.params.accountId, "accountId");
+    const query = parseInstagramCommentsQuery(request.query);
+    return manager.instagramComments(accountId, query.media_id, query.cursor);
+  });
+
+  app.get<{
+    Params: AccountParams;
+    Querystring: Record<string, string | string[] | undefined>;
+  }>("/accounts/:accountId/instagram/media/comments/replies", async (request) => {
+    const accountId = requireUuid(request.params.accountId, "accountId");
+    const query = parseInstagramCommentRepliesQuery(request.query);
+    return manager.instagramCommentReplies(
+      accountId,
+      query.media_id,
+      query.comment_id,
+      query.cursor,
+    );
+  });
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/instagram/media/comments",
+    async (request) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parseInstagramCommentRequest(request.body);
+      return manager.postInstagramComment(accountId, body);
+    },
+  );
+
+  app.post<{ Params: AccountParams }>(
+    "/accounts/:accountId/instagram/media/seen",
+    async (request) => {
+      const accountId = requireUuid(request.params.accountId, "accountId");
+      const body = parseInstagramMediaSeenRequest(request.body);
+      await manager.markInstagramReelsSeen(accountId, body.media_ids);
+      return { ok: true };
     },
   );
 

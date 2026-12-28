@@ -635,6 +635,43 @@ export interface InstagramMediaSaveResult {
   saved: boolean;
 }
 
+export interface InstagramComment {
+  id: string;
+  author: InstagramBrowseAuthor;
+  text: string;
+  /** Unix timestamp in seconds. */
+  created_at: number;
+  like_count: number | null;
+  reply_count: number;
+  /** Comment this one replies to; null for top-level comments. */
+  parent_id: string | null;
+}
+
+export interface InstagramCommentRepliesPage {
+  items: InstagramComment[];
+  /** Opaque; pass back unchanged. */
+  next_cursor: string | null;
+}
+
+export interface InstagramCommentsPage extends InstagramCommentRepliesPage {
+  comment_count: number | null;
+}
+
+export interface InstagramCommentRequest {
+  media_id: string;
+  /** Trimmed, 1..2200 characters. */
+  text: string;
+  reply_to_comment_id: string | null;
+}
+
+export interface InstagramCommentResult {
+  comment: InstagramComment;
+}
+
+export interface InstagramMediaSeenRequest {
+  media_ids: string[];
+}
+
 /* ------------------------------------------------------------------------- */
 /* Errors                                                                    */
 /* ------------------------------------------------------------------------- */
