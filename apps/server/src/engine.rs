@@ -758,7 +758,10 @@ impl RuleEngine {
                         media.kind.as_str().to_owned()
                     },
                     mime_type: media.mime_type.clone(),
-                    file_name: media.file_name.clone(),
+                    file_name: crate::models::media_file_name_for_ref(
+                        media.file_name.as_deref(),
+                        &media.mime_type,
+                    ),
                     view_once: copy.view_once,
                     voice_note,
                     duration_ms: media.duration_ms,

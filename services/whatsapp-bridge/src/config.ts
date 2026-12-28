@@ -44,6 +44,8 @@ export interface BridgeConfig {
   eventRequestTimeoutMs: number;
   /** Debounce for persisting Baileys auth state. */
   credentialSaveDebounceMs: number;
+  /** Historical messages per batched `history` event (1-500). */
+  historyMessageBatchSize: number;
   /**
    * Companion identity for new pairings (`WA_BROWSER`, alias `WA_PAIRED_AS`):
    * `web` (default) or experimental `android` for view-once media.
@@ -167,7 +169,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
       env["MEDIA_BACKFILL_STATE"] ?? ".run/media-backfill.json",
     pollStateDir: env["POLL_STATE_DIR"] ?? ".run",
     eventConcurrency: parseInteger("EVENT_CONCURRENCY", env["EVENT_CONCURRENCY"], 1, 1, 32),
-    eventQueueLimit: parseInteger("EVENT_QUEUE_LIMIT", env["EVENT_QUEUE_LIMIT"], 1000, 1, 100_000),
+    eventQueueLimit: parseInteger("EVENT_QUEUE_LIMIT", env["EVENT_QUEUE_LIMIT"], 5000, 1, 100_000),
     bodyLimitBytes: DEFAULT_BODY_LIMIT_BYTES,
     serverRequestTimeoutMs: parseInteger(
       "SERVER_REQUEST_TIMEOUT_MS",
@@ -189,6 +191,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
       500,
       0,
       10_000,
+    ),
+    historyMessageBatchSize: parseInteger(
+      "HISTORY_MESSAGE_BATCH_SIZE",
+      env["HISTORY_MESSAGE_BATCH_SIZE"],
+      100,
+      1,
+      500,
     ),
     whatsappBrowser,
     whatsappAndroidVersion:

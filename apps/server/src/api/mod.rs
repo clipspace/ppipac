@@ -64,12 +64,15 @@ use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, Ru
 use crate::search::{SearchDocument, SearchFilters};
 use crate::state::{AppState, PendingReceiptRegistry};
 use crate::storage::{
-    atomic_write_private, AvatarMissKind, SenderAvatarFreshness, UserPaths, UserStorage,
+    atomic_write_private, AvatarMissKind, HistoryMessageInsert, SenderAvatarFreshness, UserPaths,
+    UserStorage,
 };
 use crate::ws::{self, WsHub};
 
 const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
-const CREDS_MAX_BYTES: usize = 2 * 1024 * 1024;
+/// WhatsApp auth blobs grow with synced chats/history. 16 MiB leaves headroom
+/// while the bridge compacts history-sync/secret records before each save.
+const CREDS_MAX_BYTES: usize = 16 * 1024 * 1024;
 const BRIDGE_READ_LIMIT: u32 = 200;
 /// Bootstrap is the first chat-list page; clients use `/chats` for more.
 const BOOTSTRAP_CHAT_LIMIT: u32 = 500;
@@ -88,17 +91,68 @@ const THUMBNAIL_SOURCE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Small allowance for encrypted-file framing on the on-disk size guard.
 const THUMBNAIL_SOURCE_DISK_MAX_BYTES: u64 = THUMBNAIL_SOURCE_MAX_BYTES + 1024 * 1024;
 const THUMBNAIL_VARIANT_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+/// Global cap for thumbnail decode/encode jobs.
+pub(crate) const THUMBNAIL_GENERATION_CONCURRENCY: usize = 2;
 #[cfg(test)]
 mod thumbnail_generation_test_hook {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Duration;
     use uuid::Uuid;
 
     #[derive(Default)]
     pub(super) struct Counters {
         pub(super) generated: AtomicUsize,
         pub(super) original_reads: AtomicUsize,
+        pub(super) base_thumbnail_reads: AtomicUsize,
+        pub(super) delay_ms: AtomicUsize,
+    }
+
+    static ACTIVE_GENERATIONS: AtomicUsize = AtomicUsize::new(0);
+    static MAX_ACTIVE_GENERATIONS: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn reset_active_generations() {
+        ACTIVE_GENERATIONS.store(0, Ordering::SeqCst);
+        MAX_ACTIVE_GENERATIONS.store(0, Ordering::SeqCst);
+    }
+
+    pub(super) fn max_active_generations() -> usize {
+        MAX_ACTIVE_GENERATIONS.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn before_generation(media_id: Uuid) {
+        let Some(counters) = counters(media_id) else {
+            return;
+        };
+        let delay = counters.delay_ms.load(Ordering::SeqCst);
+        // Only tests that explicitly ask for a delay opt into the global
+        // concurrency counter; unrelated tests running in parallel must not
+        // pollute the max (their per-server semaphores are separate).
+        if delay == 0 {
+            return;
+        }
+        let active = ACTIVE_GENERATIONS.fetch_add(1, Ordering::SeqCst) + 1;
+        MAX_ACTIVE_GENERATIONS.fetch_max(active, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(u64::try_from(delay).unwrap_or(0)));
+    }
+
+    pub(super) fn after_generation(media_id: Uuid) {
+        if counters(media_id).is_some_and(|counters| counters.delay_ms.load(Ordering::SeqCst) > 0) {
+            ACTIVE_GENERATIONS.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    pub(super) fn arm_with_delay(media_id: Uuid, delay_ms: usize) -> Arc<Counters> {
+        let counters = arm(media_id);
+        counters.delay_ms.store(delay_ms, Ordering::SeqCst);
+        counters
+    }
+
+    pub(super) fn record_base_thumbnail_read(media_id: Uuid) {
+        if let Some(counters) = counters(media_id) {
+            counters.base_thumbnail_reads.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     static COUNTERS: OnceLock<Mutex<HashMap<Uuid, Arc<Counters>>>> = OnceLock::new();
@@ -2960,7 +3014,10 @@ fn locked_local_notification(pending: &crate::local::PendingLocal) -> (String, S
         id: Uuid::nil(),
         kind: media.kind,
         mime_type: media.mime_type.clone(),
-        file_name: media.file_name.clone(),
+        file_name: crate::models::media_file_name_for_ref(
+            media.file_name.as_deref(),
+            &media.mime_type,
+        ),
         size_bytes: u64::try_from(media.bytes.len()).unwrap_or(u64::MAX),
         width: media.width,
         height: media.height,
@@ -6552,7 +6609,10 @@ async fn send_message(
             id: media.id,
             kind: bridge_media_kind(media.kind, voice_note),
             mime_type: media.mime_type.clone(),
-            file_name: media.file_name.clone(),
+            file_name: crate::models::media_file_name_for_ref(
+                media.file_name.as_deref(),
+                &media.mime_type,
+            ),
             // The message flag is authoritative: a gallery photo can be sent as
             // view-once without ever being uploaded with `view_once`, and a
             // checkbox turned off must not keep it view-once on the wire.
@@ -11774,7 +11834,10 @@ async fn forward_message(
             id: media.id,
             kind: bridge_media_kind(media.kind, voice_note),
             mime_type: media.mime_type.clone(),
-            file_name: media.file_name.clone(),
+            file_name: crate::models::media_file_name_for_ref(
+                media.file_name.as_deref(),
+                &media.mime_type,
+            ),
             // The forwarded row is never view-once; its copied media row is
             // reset too, and the message flag stays authoritative.
             view_once: message.view_once,
@@ -14578,7 +14641,8 @@ async fn parse_upload(mut multipart: Multipart) -> Result<UploadParts, AppError>
                     .await
                     .map_err(|error| multipart_error(&error))?;
                 if file_name.is_some() {
-                    parts.file_name = file_name;
+                    parts.file_name =
+                        crate::models::normalize_upload_file_name(file_name.as_deref());
                 }
                 if let Some(content_type) = content_type {
                     parts.mime_type = content_type;
@@ -14601,12 +14665,11 @@ async fn parse_upload(mut multipart: Multipart) -> Result<UploadParts, AppError>
                     .map_err(|error| multipart_error(&error))?;
             }
             "file_name" => {
-                parts.file_name = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|error| multipart_error(&error))?,
-                );
+                let value = field
+                    .text()
+                    .await
+                    .map_err(|error| multipart_error(&error))?;
+                parts.file_name = crate::models::normalize_upload_file_name(Some(&value));
             }
             "width" => {
                 parts.width = parse_number(
@@ -14781,7 +14844,9 @@ fn resolve_kind_with(
             };
             (kind, sniffed.to_owned())
         }
-        "video/mp4" | "video/webm" | "video/quicktime" => (MediaKind::Video, mime),
+        "video/mp4" | "video/webm" | "video/quicktime" | "video/3gpp" | "video/3g2" => {
+            (MediaKind::Video, mime)
+        }
         "audio/mpeg" | "audio/ogg" | "audio/opus" | "audio/wav" | "audio/webm"
         | "audio/mp4" | "audio/x-m4a" | "audio/aac" => (MediaKind::Audio, mime),
         "application/pdf" | "text/plain" => (MediaKind::Document, mime),
@@ -14812,7 +14877,7 @@ fn resolve_kind_with(
         }
         _ => {
             return Err(AppError::bad_request(
-                "unsupported media type; allowed: jpeg/png/gif/webp, mp4/webm/mov, mp3/ogg/opus/wav/m4a/aac, pdf, text",
+                "unsupported media type; allowed: jpeg/png/gif/webp, mp4/webm/mov/3gp/3g2, mp3/ogg/opus/wav/m4a/aac, pdf, text",
             ))
         }
     };
@@ -15167,13 +15232,15 @@ async fn thumbnail_variant_bytes(
             return Ok((mime_type, bytes));
         }
     };
-    let result = thumbnail_variant_bytes_locked(storage, media, width, mime_type, bytes).await;
+    let result =
+        thumbnail_variant_bytes_locked(state, storage, media, width, mime_type, bytes).await;
     drop(guard);
     state.release_thumbnail_variant_lock(media.id, width, &lock);
     result
 }
 
 async fn thumbnail_variant_bytes_locked(
+    state: &AppState,
     storage: &UserStorage,
     media: &Media,
     width: u32,
@@ -15188,6 +15255,12 @@ async fn thumbnail_variant_bytes_locked(
     {
         return Ok((cached_mime, cached));
     }
+    // Bound concurrent decode/encode work globally. Waiting for a permit
+    // happens after the cache re-check so coalesced callers never queue.
+    let _permit = match state.thumbnail_generation_semaphore.acquire().await {
+        Ok(permit) => permit,
+        Err(_) => return Ok((mime_type, bytes)),
+    };
     if width > 512 {
         if can_generate_high_res_thumbnail(media)
             && storage
@@ -15245,28 +15318,35 @@ async fn high_res_thumbnail_from_original(
     tokio::task::spawn_blocking(move || {
         use image::ImageEncoder as _;
 
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(THUMBNAIL_SOURCE_MAX_EDGE);
-        limits.max_image_height = Some(THUMBNAIL_SOURCE_MAX_EDGE);
-        limits.max_alloc = Some(64 * 1024 * 1024);
-        let image = crate::storage::decode_image_oriented(&bytes, limits)?;
-        let longest = image.width().max(image.height());
-        let resized = if longest > max_edge {
-            image.thumbnail(max_edge, max_edge)
-        } else {
-            image
-        };
-        let rgb = resized.to_rgb8();
-        let mut output = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, quality)
-            .write_image(
-                rgb.as_raw(),
-                rgb.width(),
-                rgb.height(),
-                image::ExtendedColorType::Rgb8,
-            )
-            .ok()?;
-        Some(output)
+        #[cfg(test)]
+        thumbnail_generation_test_hook::before_generation(_media_id);
+        let result = (|| {
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(THUMBNAIL_SOURCE_MAX_EDGE);
+            limits.max_image_height = Some(THUMBNAIL_SOURCE_MAX_EDGE);
+            limits.max_alloc = Some(64 * 1024 * 1024);
+            let image = crate::storage::decode_image_oriented(&bytes, limits)?;
+            let longest = image.width().max(image.height());
+            let resized = if longest > max_edge {
+                image.thumbnail(max_edge, max_edge)
+            } else {
+                image
+            };
+            let rgb = resized.to_rgb8();
+            let mut output = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut output, quality)
+                .write_image(
+                    rgb.as_raw(),
+                    rgb.width(),
+                    rgb.height(),
+                    image::ExtendedColorType::Rgb8,
+                )
+                .ok()?;
+            Some(output)
+        })();
+        #[cfg(test)]
+        thumbnail_generation_test_hook::after_generation(_media_id);
+        result
     })
     .await
     .ok()
@@ -15312,6 +15392,23 @@ async fn media_thumbnail(
             }
         }
     }
+    // Check a cached size variant before touching the base `.thumb` (and its
+    // DB query): a 1280 cache hit must not decrypt the 512 poster.
+    if let Some(w) = width {
+        if w != 512 {
+            if let Some((cached_mime, cached)) = storage.read_media_thumbnail_variant(id, w).await?
+            {
+                return Ok(cached_bytes_response(
+                    &headers,
+                    &cached_mime,
+                    cached,
+                    "private, max-age=86400",
+                ));
+            }
+        }
+    }
+    #[cfg(test)]
+    thumbnail_generation_test_hook::record_base_thumbnail_read(id);
     let Some((mime_type, bytes)) = storage.read_media_thumbnail(id).await? else {
         return Err(AppError::not_found("thumbnail not available"));
     };
@@ -15831,6 +15928,10 @@ struct HistoryEvent {
     chats: Vec<ChatEvent>,
     #[serde(default)]
     contacts: Vec<ContactEvent>,
+    /// Bulk historical messages. New bridges chunk this list; old bridges
+    /// leave it empty and keep sending per-message `message` events.
+    #[serde(default)]
+    messages: Vec<MessageEvent>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -16658,6 +16759,8 @@ async fn bridge_events(
         }
         "history" => {
             let data = parse_event_data::<HistoryEvent>(envelope.data, "history")?;
+            let mut affected_chats: std::collections::HashSet<Uuid> =
+                std::collections::HashSet::new();
             for chat_event in &data.chats {
                 let explicit_avatar_removal = chat_event_explicit_avatar_removal(chat_event);
                 let tracks_group_avatar = chat_event_tracks_group_avatar(chat_event, context);
@@ -16675,9 +16778,31 @@ async fn bridge_events(
                     avatar_url_update,
                 )
                 .await?;
-                broadcast_chat(&state, &storage, user_id, chat).await?;
+                if chat.left_at.is_none() {
+                    affected_chats.insert(chat.id);
+                }
             }
             upsert_contacts_event(&state, &storage, user_id, data.contacts, context).await?;
+            if !data.messages.is_empty() {
+                let affected =
+                    handle_history_messages(&state, &storage, &user, data.messages, context)
+                        .await?;
+                affected_chats.extend(affected);
+            }
+            // One chat.updated per affected chat and one history sync delta
+            // for the whole batch: a 7k-message re-pair must not broadcast
+            // thousands of per-message updates.
+            for chat_id in affected_chats {
+                if let Some(chat) = storage.get_chat(chat_id).await? {
+                    if chat.left_at.is_none() {
+                        broadcast_chat(&state, &storage, user_id, chat).await?;
+                    }
+                }
+            }
+            state.ws.broadcast(
+                user_id,
+                json!({"type": "sync", "data": {"reason": "history"}}),
+            );
         }
         other => {
             // Kinds the bridge can emit that this build does not model yet
@@ -16786,6 +16911,183 @@ fn is_stale_incoming_message(
         }
     }
     false
+}
+
+/// Ingest one chunk of history messages in a single DB transaction.
+///
+/// The normal live path (`handle_bridge_message`) keeps its per-message
+/// broadcasts and push notifications. History is stored quietly: invalid
+/// rows (for example an upload the bridge already dropped) are skipped
+/// individually, deduped rows are ignored, and the caller broadcasts one chat
+/// update + one sync delta for the whole chunk.
+async fn handle_history_messages(
+    state: &AppState,
+    storage: &Arc<UserStorage>,
+    user: &User,
+    events: Vec<MessageEvent>,
+    context: EventContext,
+) -> Result<HashSet<Uuid>, AppError> {
+    let user_id = user.id;
+    let mut chat_cache: HashMap<String, Chat> = HashMap::new();
+    let mut affected_chats: HashSet<Uuid> = HashSet::new();
+    let mut entries: Vec<HistoryMessageInsert> = Vec::with_capacity(events.len());
+    let mut skipped = 0_usize;
+
+    for mut event in events {
+        let chat_key = event.chat.remote_id.clone();
+        let chat = if let Some(cached) = chat_cache.get(&chat_key) {
+            cached.clone()
+        } else {
+            event.chat.historical = true;
+            let chat = upsert_chat_event(state, storage, user_id, &event.chat, context).await?;
+            chat_cache.insert(chat_key, chat.clone());
+            chat
+        };
+        if chat.left_at.is_some() {
+            continue;
+        }
+        affected_chats.insert(chat.id);
+
+        let media_id = match event.message.media.as_ref() {
+            Some(media) => {
+                if storage.get_media(media.id).await?.is_none() {
+                    tracing::warn!(
+                        message_id = %event.message.remote_id,
+                        media_id = %media.id,
+                        "skipping a history message with unknown media"
+                    );
+                    skipped += 1;
+                    continue;
+                }
+                Some(media.id)
+            }
+            None => None,
+        };
+        let reply_to = match event.message.reply_to_remote_id.as_deref() {
+            Some(remote_id) => storage
+                .find_message_by_remote_id(chat.id, remote_id)
+                .await?
+                .map(|message| message.id),
+            None => None,
+        };
+        let mut raw_metadata = event.raw_metadata;
+        if let Some(name) = event.message.sender_name.as_deref() {
+            let object = raw_metadata.get_or_insert_with(|| json!({}));
+            if let Some(map) = object.as_object_mut() {
+                map.insert("sender_name".to_owned(), Value::String(name.to_owned()));
+            }
+        }
+        let (localized_text, mut mentions) =
+            localize_mentions(storage, chat.id, event.message.text.clone()).await?;
+        for bridge_mention in event.message.mentions.iter().flatten() {
+            let token = bridge_mention.id.trim().trim_start_matches('@');
+            if token.is_empty()
+                || mentions
+                    .iter()
+                    .any(|existing| existing.token.eq_ignore_ascii_case(token))
+            {
+                continue;
+            }
+            let name = bridge_mention
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(token)
+                .to_owned();
+            mentions.push(MentionRef {
+                token: token.to_owned(),
+                name,
+            });
+        }
+        let mut poll = event.message.poll;
+        if let Some(poll) = poll.as_mut() {
+            resolve_poll_voter_names(storage, chat.id, poll).await?;
+        }
+        let client_id = event
+            .message
+            .client_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                raw_metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.get("client_id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+            });
+        let message_timestamp = parse_timestamp(&event.message.timestamp);
+        entries.push(HistoryMessageInsert {
+            message: NewMessage {
+                client_id,
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some(event.message.remote_id.clone()),
+                sender_id: event.message.sender_remote_id.clone(),
+                sender_name: event.message.sender_name.clone(),
+                sender_avatar: event.message.sender_avatar.clone(),
+                direction: event.message.direction,
+                kind: event.message.kind,
+                text: localized_text,
+                media_id,
+                timestamp: message_timestamp,
+                view_once: event.message.view_once,
+                reply_to,
+                status: event.message.status.unwrap_or_else(|| {
+                    if event.message.direction == Direction::Incoming {
+                        DeliveryStatus::Delivered
+                    } else {
+                        DeliveryStatus::Sent
+                    }
+                }),
+                raw_metadata,
+                poll,
+                thread_id: event.message.thread_id.and_then(|id| {
+                    let trimmed = id.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                }),
+                source: context.source,
+                account_id: context.account_id,
+            },
+            mentions,
+        });
+    }
+
+    let outcome = storage.import_history_messages(entries).await?;
+    let services = ActionServices::from_state(state).without_network_mute();
+    let rules_enabled = preference_flag(state, user_id, "messaging.rules", true).await;
+    for message_id in &outcome.inserted {
+        if let Some(message) = storage.get_message(*message_id).await? {
+            index_message(state, user_id, storage, &message).await;
+            affected_chats.insert(message.chat_id);
+            if rules_enabled {
+                if let Err(error) = state
+                    .rules
+                    .evaluate_message(storage, user, &message, &services)
+                    .await
+                {
+                    tracing::warn!(code = error.code(), "rule evaluation failed");
+                }
+            }
+        }
+    }
+    for message_id in &outcome.media_upgrades {
+        if let Some(message) = storage.get_message(*message_id).await? {
+            affected_chats.insert(message.chat_id);
+        }
+    }
+    tracing::debug!(
+        inserted = outcome.inserted.len(),
+        duplicates = outcome.duplicates,
+        media_upgrades = outcome.media_upgrades.len(),
+        skipped = skipped + outcome.failed,
+        "history message batch ingested"
+    );
+    Ok(affected_chats)
 }
 
 async fn handle_bridge_message(
@@ -27362,6 +27664,206 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn upload_placeholders_get_mime_derived_file_names() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "filename-fix").await;
+        let bridge_token = server.state.config.bridge_token.clone();
+        let png = tiny_png();
+
+        // A multipart part named `"file"` (what the bridges used to send) is a
+        // placeholder, not a real extensionless filename. The ref derives one
+        // from the MIME so clients never save an extensionless file.
+        let boundary = "ppipac-filename-boundary";
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"file\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&png);
+        body.extend_from_slice(b"\r\n");
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file_name\"\r\n\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/internal/users/{}/media", user.id))
+            .header(
+                CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .header(AUTHORIZATION, format!("Bearer {bridge_token}"))
+            .body(Body::from(body))
+            .expect("request");
+        let (status, body) = server.json(request).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["file_name"], "file.png");
+
+        // Omitted filename (the multipart part has no filename attribute).
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&png);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/internal/users/{}/media", user.id))
+            .header(
+                CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .header(AUTHORIZATION, format!("Bearer {bridge_token}"))
+            .body(Body::from(body))
+            .expect("request");
+        let (status, body) = server.json(request).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["file_name"], "file.png");
+
+        // Existing rows stored before this fix (file_name = "file" or an
+        // extensionless name) still serialize to a usable filename.
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let legacy = storage
+            .insert_media(
+                NewMedia {
+                    id: None,
+                    kind: MediaKind::Image,
+                    mime_type: "image/jpeg".to_owned(),
+                    file_name: Some("file".to_owned()),
+                    width: None,
+                    height: None,
+                    duration_ms: None,
+                    view_once: false,
+                    ephemeral: false,
+                    expires_at: None,
+                    voice_note: false,
+                    waveform: None,
+                    transcription: None,
+                    transcription_status: None,
+                },
+                &png,
+            )
+            .await
+            .expect("legacy media");
+        assert_eq!(legacy.to_ref().file_name.as_deref(), Some("file.jpg"));
+        let mut extensionless = legacy.clone();
+        extensionless.file_name = Some("holiday".to_owned());
+        assert_eq!(
+            extensionless.to_ref().file_name.as_deref(),
+            Some("holiday.jpg")
+        );
+        let mut named = legacy.clone();
+        named.file_name = Some("already.png".to_owned());
+        assert_eq!(named.to_ref().file_name.as_deref(), Some("already.png"));
+        let mut placeholder = legacy.clone();
+        placeholder.file_name = Some("".to_owned());
+        assert_eq!(placeholder.to_ref().file_name.as_deref(), Some("file.jpg"));
+
+        // The message row serializer (the path mobile actually reads) applies
+        // the same normalization to legacy stored rows.
+        let chat = seed_chat(&storage, "Legacy filenames").await;
+        storage
+            .insert_message(NewMessage {
+                client_id: None,
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("legacy-file-name".to_owned()),
+                sender_id: Some("bob".to_owned()),
+                sender_name: Some("Bob".to_owned()),
+                sender_avatar: None,
+                direction: Direction::Incoming,
+                kind: MessageKind::Image,
+                text: None,
+                media_id: Some(legacy.id),
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("legacy message");
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body["messages"][0]["media"]["file_name"], "file.jpg",
+            "{body}"
+        );
+
+        // Public upload too.
+        let (status, body) = server
+            .json(upload_request_mime(
+                "/api/v1/media",
+                &token,
+                &png,
+                "image/png",
+                false,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["file_name"], "photo.png");
+    }
+
+    #[tokio::test]
+    async fn video_3gpp_and_3g2_uploads_stay_video() {
+        let server = TestServer::new().await;
+        let (token, _user) = register_plain(&server, "mime-3gp").await;
+        for mime in ["video/3gpp", "video/3g2"] {
+            let (status, body) = server
+                .json(upload_form(
+                    "/api/v1/media",
+                    &token,
+                    &[0, 0, 0, 24, b'f', b't', b'y', b'p'],
+                    mime,
+                    Some("video"),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "{mime}: {body}");
+            assert_eq!(body["media"]["kind"], "video", "{mime}: {body}");
+            assert_eq!(body["media"]["mime_type"], mime, "{mime}: {body}");
+        }
+        // The bridge route uses the same whitelist.
+        let bridge_token = server.state.config.bridge_token.clone();
+        let user_id = server
+            .state
+            .db
+            .find_user_by_username("mime-3gp")
+            .await
+            .expect("query")
+            .expect("user")
+            .id;
+        let (status, body) = server
+            .json(upload_form(
+                &format!("/internal/users/{user_id}/media"),
+                &bridge_token,
+                &[0, 0, 0, 24, b'f', b't', b'y', b'p'],
+                "video/3gpp",
+                Some("video"),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["kind"], "video");
+        assert_eq!(body["media"]["mime_type"], "video/3gpp");
+    }
+
+    #[tokio::test]
     async fn view_once_media_is_gone_after_first_view_but_revealable() {
         let server = TestServer::new().await;
         let (token, user) = register_plain(&server, "frank").await;
@@ -27723,6 +28225,40 @@ mod tests {
                 &format!("/internal/users/{}/whatsapp/creds", user.id),
                 &json!({}),
                 Some(&encrypted.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["creds"], creds);
+    }
+
+    #[tokio::test]
+    async fn internal_creds_accept_large_whatsapp_auth_blobs() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "large-creds").await;
+        let bridge_token = server.state.config.bridge_token.clone();
+        let big = "x".repeat(3 * 1024 * 1024);
+        let creds = json!({
+            "noise_key": "abc",
+            "registration_id": 7,
+            "account": {"blob": big},
+        });
+        let (status, body) = server
+            .json(json_request(
+                Method::PUT,
+                &format!("/internal/users/{}/whatsapp/creds", user.id),
+                &json!({"creds": creds}),
+                Some(&bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["saved"], true);
+
+        let (status, body) = server
+            .json(json_request(
+                Method::GET,
+                &format!("/internal/users/{}/whatsapp/creds", user.id),
+                &json!({}),
+                Some(&bridge_token),
             ))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -31706,6 +32242,314 @@ mod tests {
                 .await
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn view_once_video_open_poster_reveal_and_keep_off() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let clip = dir.path().join("clip.mp4");
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x240:rate=10",
+                "-t",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:v",
+                "mpeg4",
+                "-y",
+            ])
+            .arg(&clip)
+            .status();
+        let bytes = match status {
+            Ok(status) if status.success() => std::fs::read(&clip).expect("clip"),
+            _ => return,
+        };
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "view-once-video").await;
+        let bridge_token = server.state.config.bridge_token.clone();
+        let uri = format!("/internal/users/{}/media", user.id);
+        let (status, body) = server
+            .json(upload_request_mime(
+                &uri,
+                &bridge_token,
+                &bytes,
+                "video/mp4",
+                true,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["kind"], "video");
+        assert_eq!(body["media"]["view_once"], true);
+        assert_eq!(body["media"]["thumbnail_available"], true);
+        let media_id =
+            Uuid::parse_str(body["media"]["id"].as_str().expect("media id")).expect("uuid");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "View once video").await;
+        let message = storage
+            .insert_message(NewMessage {
+                client_id: None,
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("incoming-view-once-video".to_owned()),
+                sender_id: Some("bob".to_owned()),
+                sender_name: Some("Bob".to_owned()),
+                sender_avatar: None,
+                direction: Direction::Incoming,
+                kind: MessageKind::Video,
+                text: None,
+                media_id: Some(media_id),
+                timestamp: now(),
+                view_once: true,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("message");
+
+        let full_uri = format!("/api/v1/media/{media_id}");
+        let thumb_uri = format!("/api/v1/media/{media_id}/thumbnail");
+        let large_uri = format!("/api/v1/media/{media_id}/thumbnail?w=1280");
+        // Pre-open: no preview, no audio/video leak.
+        for uri in [&thumb_uri, &large_uri, &full_uri] {
+            let (status, body) = server.json(get_request(uri, &token)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
+        }
+        // A 416 range must not spend the one view.
+        let invalid = Request::builder()
+            .method(Method::GET)
+            .uri(format!("{full_uri}?open=1"))
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(RANGE, "bytes=99999999-")
+            .body(Body::empty())
+            .expect("request");
+        let (status, _headers, body) = server.raw(invalid).await;
+        assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+        assert!(body.is_empty());
+        assert!(storage
+            .get_media(media_id)
+            .await
+            .expect("media")
+            .expect("row")
+            .viewed_at
+            .is_none());
+        assert!(storage.media_file_exists(media_id));
+
+        // open=1 marks viewed and serves the mp4 as video/mp4.
+        let (status, headers, downloaded) = server
+            .raw(get_request(&format!("{full_uri}?open=1"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "video/mp4");
+        assert_eq!(downloaded, bytes);
+        assert!(storage
+            .get_media(media_id)
+            .await
+            .expect("media")
+            .expect("row")
+            .viewed_at
+            .is_some());
+        assert!(storage
+            .get_message(message.id)
+            .await
+            .expect("message")
+            .expect("row")
+            .viewed_at
+            .is_some());
+
+        // The poster exists after open and is still served privately.
+        let (status, headers, poster) = server.raw(get_request(&thumb_uri, &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "image/jpeg");
+        assert!(!poster.is_empty());
+
+        // Unqualified replay is gone; explicit reveal serves the archived mp4.
+        let (status, body) = server.json(get_request(&full_uri, &token)).await;
+        assert_eq!(status, StatusCode::GONE, "{body}");
+        let (status, headers, revealed) = server
+            .raw(get_request(&format!("{full_uri}?reveal=1"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[CONTENT_TYPE], "video/mp4");
+        assert_eq!(revealed, bytes);
+
+        // keep_view_once off: opening deletes the bytes and the poster.
+        let (status, body) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/preferences",
+                &json!({"archive.keep_view_once": false}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(upload_request_mime(
+                &uri,
+                &bridge_token,
+                &bytes,
+                "video/mp4",
+                true,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let keep_off_id =
+            Uuid::parse_str(body["media"]["id"].as_str().expect("media id")).expect("uuid");
+        storage
+            .insert_message(NewMessage {
+                client_id: None,
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some("incoming-view-once-video-keep-off".to_owned()),
+                sender_id: Some("bob".to_owned()),
+                sender_name: Some("Bob".to_owned()),
+                sender_avatar: None,
+                direction: Direction::Incoming,
+                kind: MessageKind::Video,
+                text: None,
+                media_id: Some(keep_off_id),
+                timestamp: now(),
+                view_once: true,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("message");
+        let keep_off_uri = format!("/api/v1/media/{keep_off_id}");
+        let (status, _headers, downloaded) = server
+            .raw(get_request(&format!("{keep_off_uri}?open=1"), &token))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(downloaded, bytes);
+        assert!(!storage.media_file_exists(keep_off_id));
+        let row = storage
+            .get_media(keep_off_id)
+            .await
+            .expect("media")
+            .expect("row");
+        assert!(!row.thumbnail_available);
+        let paths =
+            UserPaths::new(&server.state.config.data_dir, "view-once-video").expect("paths");
+        assert!(!paths
+            .media_thumbnail_file(&keep_off_id.to_string())
+            .expect("thumb path")
+            .exists());
+        for width in [128, 256, 512, 1280] {
+            assert!(!paths
+                .media_thumbnail_variant_file(&keep_off_id.to_string(), width)
+                .expect("variant path")
+                .exists());
+        }
+        let (status, body) = server
+            .json(get_request(
+                &format!("{keep_off_uri}/thumbnail?w=1280"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::GONE, "{body}");
+    }
+
+    #[tokio::test]
+    async fn media_thumbnail_1280_cache_hit_skips_base_thumb_and_bounds_generation() {
+        use std::sync::atomic::Ordering;
+
+        let server = TestServer::new().await;
+        let (token, _user) = register_plain(&server, "tempoconcurrency").await;
+        let png = solid_png(1600, 800);
+        let (status, body) = server
+            .json(upload_request("/api/v1/media", &token, &png, false))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let media_id =
+            Uuid::parse_str(body["media"]["id"].as_str().expect("media id")).expect("uuid");
+        let counters = thumbnail_generation_test_hook::arm(media_id);
+        let uri = format!("/api/v1/media/{media_id}/thumbnail?w=1280");
+
+        let (status, headers, first) = server.raw(get_request(&uri, &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(counters.original_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.base_thumbnail_reads.load(Ordering::SeqCst), 1);
+        let etag = headers
+            .get(ETAG)
+            .and_then(|value| value.to_str().ok())
+            .expect("etag")
+            .to_owned();
+
+        // Cached variant: no original decrypt AND no base `.thumb` read.
+        let (status, _headers, second) = server.raw(get_request(&uri, &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(second, first);
+        assert_eq!(counters.original_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.base_thumbnail_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.generated.load(Ordering::SeqCst), 1);
+
+        // A conditional request is answered from the cached variant too.
+        let conditional = Request::builder()
+            .method(Method::GET)
+            .uri(&uri)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(IF_NONE_MATCH, &etag)
+            .body(Body::empty())
+            .expect("request");
+        let (status, _headers, not_modified) = server.raw(conditional).await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED);
+        assert!(not_modified.is_empty());
+        assert_eq!(counters.base_thumbnail_reads.load(Ordering::SeqCst), 1);
+        thumbnail_generation_test_hook::disarm(media_id);
+
+        // Global concurrency cap: four different media decode at most two at
+        // a time, no matter how many chat bubbles ask at once.
+        let mut ids = Vec::new();
+        for _ in 0..4 {
+            let (status, body) = server
+                .json(upload_request("/api/v1/media", &token, &png, false))
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "{body}");
+            let id =
+                Uuid::parse_str(body["media"]["id"].as_str().expect("media id")).expect("uuid");
+            thumbnail_generation_test_hook::arm_with_delay(id, 40);
+            ids.push(id);
+        }
+        thumbnail_generation_test_hook::reset_active_generations();
+        let uris: Vec<String> = ids
+            .iter()
+            .map(|id| format!("/api/v1/media/{id}/thumbnail?w=1280"))
+            .collect();
+        let (a, b, c, d) = tokio::join!(
+            server.raw(get_request(&uris[0], &token)),
+            server.raw(get_request(&uris[1], &token)),
+            server.raw(get_request(&uris[2], &token)),
+            server.raw(get_request(&uris[3], &token)),
+        );
+        for (status, _headers, bytes) in [a, b, c, d] {
+            assert_eq!(status, StatusCode::OK);
+            let image = image::load_from_memory(&bytes).expect("large image");
+            assert_eq!((image.width(), image.height()), (1280, 640));
+        }
+        let max_active = thumbnail_generation_test_hook::max_active_generations();
+        assert!(
+            max_active <= THUMBNAIL_GENERATION_CONCURRENCY,
+            "max concurrent thumbnail generations was {max_active}"
+        );
+        assert!(max_active >= 2, "requests should use the available permits");
+        for id in ids {
+            thumbnail_generation_test_hook::disarm(id);
+        }
     }
 
     #[tokio::test]
@@ -37126,6 +37970,158 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn history_batch_ingests_messages_in_one_quiet_update() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "history-batch").await;
+        let (status, uploaded) = server
+            .json(upload_request("/api/v1/media", &token, &tiny_png(), false))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{uploaded}");
+        let media_value = uploaded["media"].clone();
+        let media_id = media_value["id"].as_str().expect("media id").to_owned();
+        let mut unknown_media = media_value.clone();
+        unknown_media["id"] = json!(Uuid::new_v4());
+        let mut ws = server.state.ws.subscribe();
+        let chat_remote = "15550007777@s.whatsapp.net";
+
+        let message = |remote_id: &str, text: &str, second: u32, extra: Value| {
+            let mut msg = json!({
+                "remote_id": remote_id,
+                "sender_remote_id": chat_remote,
+                "sender_name": "Alice",
+                "timestamp": format!("2026-12-02T18:00:{second:02}Z"),
+                "direction": "incoming",
+                "kind": "text",
+                "text": text,
+                "historical": true,
+            });
+            if let Some(extra) = extra.as_object() {
+                for (key, value) in extra {
+                    msg[key] = value.clone();
+                }
+            }
+            json!({
+                "chat": {"remote_id": chat_remote, "title": "Batch", "kind": "direct"},
+                "message": msg,
+            })
+        };
+
+        let messages = vec![
+            message("hist-1", "first", 1, json!({})),
+            message(
+                "hist-2",
+                "with media",
+                2,
+                json!({"kind": "image", "media": media_value}),
+            ),
+            message(
+                "hist-bad",
+                "unknown media",
+                3,
+                json!({"media": unknown_media}),
+            ),
+            message("hist-3", "third", 4, json!({})),
+            message("hist-4", "fourth", 5, json!({})),
+        ];
+        let data = json!({
+            "chats": [{"remote_id": chat_remote, "title": "Batch", "kind": "direct"}],
+            "contacts": [],
+            "messages": messages,
+        });
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "history",
+                user.id,
+                "evt-history-batch-1",
+                data.clone(),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let chats = body["chats"].as_array().expect("chats");
+        assert_eq!(chats.len(), 1, "{body}");
+        assert_eq!(chats[0]["unread_count"], 0, "history must stay quiet");
+        let chat_id = chats[0]["id"].as_str().expect("chat id").to_owned();
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let listed = body["messages"].as_array().expect("messages");
+        assert_eq!(
+            listed.len(),
+            4,
+            "bad media row skipped, rest stored: {body}"
+        );
+        let texts: Vec<&str> = listed
+            .iter()
+            .map(|entry| entry["text"].as_str().expect("message text"))
+            .collect();
+        assert_eq!(texts, vec!["fourth", "third", "with media", "first"]);
+        let with_media = listed
+            .iter()
+            .find(|entry| entry["text"] == "with media")
+            .expect("with media");
+        assert_eq!(with_media["media"]["id"], media_id);
+
+        let events = drain_ws_events(&mut ws);
+        let chat_updates = events
+            .iter()
+            .filter(|(_, event)| event["type"] == "chat.updated")
+            .count();
+        let sync_updates = events
+            .iter()
+            .filter(|(_, event)| event["type"] == "sync" && event["data"]["reason"] == "history")
+            .count();
+        assert_eq!(chat_updates, 1, "{events:?}");
+        assert_eq!(sync_updates, 1, "{events:?}");
+        assert!(
+            events
+                .iter()
+                .all(|(_, event)| event["type"] != "message.new"),
+            "history batch must not emit per-message message.new: {events:?}"
+        );
+
+        // Replaying the same batch under another event id dedupes by remote id.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "history",
+                user.id,
+                "evt-history-batch-2",
+                data,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["messages"].as_array().expect("messages").len(), 4);
+
+        // A repeated event_id is a duplicate ACK and does not touch storage.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "history",
+                user.id,
+                "evt-history-batch-2",
+                json!({"chats": [], "contacts": [], "messages": []}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["duplicate"], true);
     }
 
     #[tokio::test]

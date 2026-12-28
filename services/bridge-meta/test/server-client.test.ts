@@ -52,6 +52,45 @@ describe("HttpServerClient", () => {
     expect(calls[1]).toBe(`${BASE}/internal/accounts/${ACCOUNT_ID}/media`);
   });
 
+  it("gives uploads a MIME-derived filename instead of the file placeholder", async () => {
+    const forms: FormData[] = [];
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      forms.push(init?.body as FormData);
+      return new Response(
+        JSON.stringify({
+          media: {
+            id: MEDIA_ID,
+            kind: "image",
+            mime_type: "image/png",
+            size_bytes: 3,
+          },
+        }),
+        { status: 201, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+    const client = new HttpServerClient({ token: "test", fetchImpl });
+    for (const [fileName, mimeType, expected] of [
+      [null, "image/png", "file.png"],
+      ["file", "video/mp4", "file.mp4"],
+      ["photo", "image/jpeg", "photo.jpg"],
+      ["real.webp", "image/webp", "real.webp"],
+    ] as const) {
+      await client.uploadMedia(BASE, ACCOUNT_ID, {
+        buffer: Buffer.from([1, 2, 3]),
+        kind: "image",
+        mimeType,
+        fileName,
+        width: null,
+        height: null,
+        durationMs: null,
+        viewOnce: false,
+      });
+      const form = forms.at(-1);
+      expect(form?.get("file_name")).toBe(expected);
+      expect((form?.get("file") as File).name).toBe(expected);
+    }
+  });
+
   it("persists rotated Instagram sessions through the account credentials route", async () => {
     const calls: Array<{
       url: string;

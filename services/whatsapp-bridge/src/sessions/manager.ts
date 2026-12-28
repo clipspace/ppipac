@@ -492,7 +492,7 @@ export class SessionManager {
       onQr: (data) => this.handleQr(userId, data),
       onPairingCode: (data) => this.handlePairingCode(userId, data),
       onStatus: (status) => this.handleStatus(userId, status),
-      onEvent: (event) => this.handleEvent(userId, event),
+      onEvent: (event, eventId) => this.handleEvent(userId, event, eventId),
       onDisconnect: (info) => this.handleDisconnect(userId, info),
     };
   }
@@ -527,13 +527,18 @@ export class SessionManager {
     this.enqueue(entry, createEventEnvelope(userId, "connection", data));
   }
 
-  private handleEvent(userId: string, event: BridgeEventPayload): void {
+  private handleEvent(
+    userId: string,
+    event: BridgeEventPayload,
+    eventId?: string,
+  ): void {
     const entry = this.sessions.get(userId);
     if (entry === undefined) return;
     const envelope = createEventEnvelope(
       userId,
       event.type,
       event.data as never,
+      eventId,
     );
     this.enqueue(entry, envelope);
   }

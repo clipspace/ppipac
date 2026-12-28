@@ -214,6 +214,9 @@ pub struct AppState {
     /// Per-(media, width) single-flight gates for thumbnail variant generation,
     /// so concurrent image requests do not decode the original repeatedly.
     pub thumbnail_variant_locks: Arc<Mutex<HashMap<(uuid::Uuid, u32), Arc<AsyncMutex<()>>>>>,
+    /// Global bound on simultaneous thumbnail decode/encode work (`spawn_blocking`
+    /// jobs) so a burst of chat bubbles cannot exhaust CPU or memory.
+    pub thumbnail_generation_semaphore: Arc<tokio::sync::Semaphore>,
     /// Per-user vault backup runtime: upload locks, change watches and cached
     /// Google access tokens (never persisted).
     pub backup: Arc<crate::backup::BackupRuntime>,
@@ -329,6 +332,9 @@ impl AppState {
             account_session_locks: Arc::new(Mutex::new(HashMap::new())),
             account_session_attempts: Arc::new(Mutex::new(HashMap::new())),
             thumbnail_variant_locks: Arc::new(Mutex::new(HashMap::new())),
+            thumbnail_generation_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                crate::api::THUMBNAIL_GENERATION_CONCURRENCY,
+            )),
             backup: Arc::new(crate::backup::BackupRuntime::new()),
             pending_receipts,
         };
@@ -371,6 +377,7 @@ impl AppState {
             account_session_locks: Arc::clone(&self.account_session_locks),
             account_session_attempts: Arc::clone(&self.account_session_attempts),
             thumbnail_variant_locks: Arc::clone(&self.thumbnail_variant_locks),
+            thumbnail_generation_semaphore: Arc::clone(&self.thumbnail_generation_semaphore),
             backup: Arc::clone(&self.backup),
             pending_receipts: Arc::clone(&self.pending_receipts),
         }

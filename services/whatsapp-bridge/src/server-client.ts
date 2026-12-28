@@ -204,14 +204,15 @@ export class HttpServerClient implements ServerClient {
     userId: string,
     input: UploadMediaInput,
   ): Promise<MediaRef> {    const form = new FormData();
+    const uploadName = uploadFileName(input.fileName, input.mimeType);
     form.append(
       "file",
       new Blob([new Uint8Array(input.buffer)], { type: input.mimeType }),
-      input.fileName ?? "file",
+      uploadName,
     );
     form.append("kind", input.kind);
     form.append("mime_type", input.mimeType);
-    if (input.fileName !== null) form.append("file_name", input.fileName);
+    form.append("file_name", uploadName);
     if (input.width !== null) form.append("width", String(input.width));
     if (input.height !== null) form.append("height", String(input.height));
     if (input.durationMs !== null) form.append("duration_ms", String(input.durationMs));
@@ -281,6 +282,50 @@ export class HttpServerClient implements ServerClient {
       throw new BridgeUnavailableError(`failed to ${action}: invalid JSON`, 502);
     }
   }
+}
+
+
+const MIME_EXTENSIONS: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/png": "png",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/heic": "heic",
+  "image/heif": "heif",
+  "video/mp4": "mp4",
+  "video/webm": "webm",
+  "video/quicktime": "mov",
+  "video/3gpp": "3gp",
+  "video/3g2": "3g2",
+  "audio/mpeg": "mp3",
+  "audio/ogg": "ogg",
+  "audio/opus": "opus",
+  "audio/wav": "wav",
+  "audio/webm": "webm",
+  "audio/mp4": "m4a",
+  "audio/x-m4a": "m4a",
+  "audio/aac": "aac",
+  "application/pdf": "pdf",
+  "text/plain": "txt",
+  "application/octet-stream": "bin",
+};
+
+/** Give multipart uploads a real MIME-derived filename instead of `"file"`. */
+export function uploadFileName(
+  fileName: string | null | undefined,
+  mimeType: string,
+): string {
+  const mime = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+  const extension = MIME_EXTENSIONS[mime] ?? "bin";
+  const trimmed = fileName?.trim() ?? "";
+  if (trimmed === "" || trimmed.toLowerCase() === "file") {
+    return `file.${extension}`;
+  }
+  const last = trimmed.split("/").pop() ?? trimmed;
+  const dot = last.lastIndexOf(".");
+  if (dot > 0 && dot < last.length - 1) return last;
+  return `${last}.${extension}`;
 }
 
 function trimBase(baseUrl: string): string {

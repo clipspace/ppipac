@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   EventDispatcher,
   createEventEnvelope,
+  isCriticalEvent,
   type LoggerLike,
 } from "../src/events.js";
 import type { EventEnvelope } from "../src/types.js";
@@ -260,5 +261,107 @@ describe("event dispatcher", () => {
     await waitFor(() => started.length >= 2);
     expect(started).toEqual(["first-event-id", "second-event-id"]);
     dispatcher.close();
+  });
+});
+
+describe("event queue pressure", () => {
+  it("classifies history and media failures as droppable, connection/receipts as critical", () => {
+    const userId = "2f1c0000-0000-4000-8000-000000000001";
+    const history = createEventEnvelope(
+      userId,
+      "history",
+      { chats: [], contacts: [], messages: [] },
+      "history-event-id",
+    );
+    const connection = createEventEnvelope(
+      userId,
+      "connection",
+      { state: "connected" },
+      "connection-event-id",
+    );
+    const receipt = createEventEnvelope(
+      userId,
+      "receipt",
+      {
+        chat_remote_id: "15550002222@s.whatsapp.net",
+        message_remote_ids: ["wa-1"],
+        status: "read",
+        timestamp: "2026-12-14T09:35:00.000Z",
+      },
+      "receipt-event-id",
+    );
+    expect(isCriticalEvent(history)).toBe(false);
+    expect(isCriticalEvent(connection)).toBe(true);
+    expect(isCriticalEvent(receipt)).toBe(true);
+  });
+
+  it("never drops critical events under pressure and evicts low-priority history", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const delivered: string[] = [];
+    const fetchImpl = (async (
+      _url: string | URL | Request,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const body = JSON.parse(String(init?.body)) as EventEnvelope;
+      delivered.push(body.event_id);
+      if (body.event_id === "active-history") await gate;
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    const dispatcher = new EventDispatcher({
+      token: "test-token",
+      retryAttempts: 0,
+      concurrency: 1,
+      queueLimit: 2,
+      fetchImpl,
+      logger,
+    });
+    const url = "http://127.0.0.1:1/events";
+    const userId = "2f1c0000-0000-4000-8000-000000000001";
+    const history = (id: string) =>
+      createEventEnvelope(
+        userId,
+        "history",
+        { chats: [], contacts: [], messages: [] },
+        id,
+      );
+
+    expect(dispatcher.enqueue(url, history("active-history"))).toBe(true);
+    expect(dispatcher.enqueue(url, history("pending-history-1"))).toBe(true);
+    // Queue is full: another low-priority history chunk is dropped.
+    expect(dispatcher.enqueue(url, history("pending-history-2"))).toBe(false);
+
+    const connection = createEventEnvelope(
+      userId,
+      "connection",
+      { state: "connected" },
+      "critical-connection",
+    );
+    const receipt = createEventEnvelope(
+      userId,
+      "receipt",
+      {
+        chat_remote_id: "15550002222@s.whatsapp.net",
+        message_remote_ids: ["wa-1"],
+        status: "read",
+        timestamp: "2026-12-14T09:35:00.000Z",
+      },
+      "critical-receipt",
+    );
+    // Critical events are accepted: the low-priority pending history is
+    // evicted first, and the receipt may use the small critical reserve.
+    expect(dispatcher.enqueue(url, connection)).toBe(true);
+    expect(dispatcher.enqueue(url, receipt)).toBe(true);
+
+    release?.();
+    await waitFor(() => delivered.length >= 3);
+    dispatcher.close();
+    expect(delivered).toContain("active-history");
+    expect(delivered).toContain("critical-connection");
+    expect(delivered).toContain("critical-receipt");
+    expect(delivered).not.toContain("pending-history-1");
+    expect(delivered).not.toContain("pending-history-2");
   });
 });

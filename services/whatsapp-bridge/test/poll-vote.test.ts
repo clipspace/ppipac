@@ -791,19 +791,18 @@ describe("native poll voting", () => {
       messages: [historyPoll(secret), historyVote(secret, voter)],
     });
 
-    const pollEvent = events.find(
-      (
-        event,
-      ): event is EventEnvelope<"message"> & {
-        data: { message: { poll?: BridgePoll } };
-      } => event.type === "message",
+    const historyEvent = events.find(
+      (event): event is EventEnvelope<"history"> => event.type === "history",
     );
-    expect(pollEvent?.data.message.poll?.totals).toEqual([
+    const pollMessage = historyEvent?.data.messages.find(
+      (entry) => entry.message.remote_id === POLL_ID,
+    );
+    expect(pollMessage?.message.poll?.totals).toEqual([
       { option_id: "opt-1", count: 0 },
       { option_id: "opt-2", count: 1 },
     ]);
-    expect(pollEvent?.data.message.poll?.counts_partial).toBe(true);
-    expect(pollEvent?.data.message.poll?.anonymous).toBe(true);
+    expect(pollMessage?.message.poll?.counts_partial).toBe(true);
+    expect(pollMessage?.message.poll?.anonymous).toBe(true);
   });
 
   it("recovers the secret and votes from a V4-wrapped history poll", () => {
@@ -1698,7 +1697,7 @@ describe("native poll voting", () => {
       messages: [pollWithoutSecret()],
     });
     await waitFor(() =>
-      events.some((event) => event.type === "message"),
+      events.some((event) => event.type === "history"),
     );
     expect(events.some((event) => event.type === "poll_update")).toBe(false);
     expect(internals.polls.get(POLL_ID)?.ballots.size).toBe(0);
@@ -1834,14 +1833,12 @@ describe("native poll voting", () => {
       messages: [pollWithoutSecret()],
     });
 
-    const pollEvent = events.find(
-      (
-        event,
-      ): event is EventEnvelope<"message"> & {
-        data: { message: { poll?: BridgePoll } };
-      } => event.type === "message",
+    const historyEvent = events.find(
+      (event): event is EventEnvelope<"history"> => event.type === "history",
     );
-    const poll = pollEvent?.data.message.poll;
+    const poll = historyEvent?.data.messages.find(
+      (entry) => entry.message.remote_id === POLL_ID,
+    )?.message.poll;
     expect(poll?.totals).toEqual([
       { option_id: "opt-1", count: 0 },
       { option_id: "opt-2", count: 0 },

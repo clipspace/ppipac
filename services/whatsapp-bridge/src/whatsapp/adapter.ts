@@ -43,7 +43,8 @@ export interface AdapterCallbacks {
   /** A phone-number pairing code, when the start request asked for one. */
   onPairingCode(data: PairingCodeEventData): void;
   onStatus(status: WhatsAppStatus): void;
-  onEvent(event: BridgeEventPayload): void;
+  /** `eventId` lets deterministic events (history chunks) dedupe on retries. */
+  onEvent(event: BridgeEventPayload, eventId?: string): void;
   onDisconnect(info: { loggedOut: boolean; error: string | null }): void;
 }
 

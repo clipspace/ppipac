@@ -1246,6 +1246,23 @@ pub struct MissingMediaMessage {
 }
 
 /// An open per-user `messages.db` plus its media directory.
+/// One prepared historical message for the single-transaction batch import.
+#[derive(Debug, Clone)]
+pub struct HistoryMessageInsert {
+    pub message: NewMessage,
+    pub mentions: Vec<MentionRef>,
+}
+
+/// What a historical batch actually wrote, so the API layer can index rules
+/// and broadcast one update per affected chat instead of per message.
+#[derive(Debug, Default)]
+pub struct HistoryImportOutcome {
+    pub inserted: Vec<Uuid>,
+    pub duplicates: usize,
+    pub media_upgrades: Vec<Uuid>,
+    pub failed: usize,
+}
+
 pub struct UserStorage {
     pub user_id: Uuid,
     pub username: String,
@@ -2313,6 +2330,163 @@ impl UserStorage {
         Ok(self.claim_message(new).await?.0)
     }
 
+    /// Insert a whole history chunk in one SQLite transaction.
+    ///
+    /// Existing rows (same chat + remote_id) are deduped quietly; a replay
+    /// carrying media for a previously media-less row upgrades it in place.
+    /// One bad row must not discard the rest of the batch, so non-dedupe
+    /// errors are counted and skipped while the transaction commits the rest.
+    pub async fn import_history_messages(
+        &self,
+        entries: Vec<HistoryMessageInsert>,
+    ) -> Result<HistoryImportOutcome, AppError> {
+        let mut outcome = HistoryImportOutcome::default();
+        if entries.is_empty() {
+            return Ok(outcome);
+        }
+        let mut tx = self.pool.begin().await?;
+        let now = now_ms();
+        for entry in entries {
+            let new = entry.message;
+            let mentions = entry.mentions;
+            let existing: Option<String> = if let Some(remote_id) = new.remote_id.as_deref() {
+                sqlx::query_scalar("SELECT id FROM messages WHERE chat_id = ? AND remote_id = ?")
+                    .bind(new.chat_id.to_string())
+                    .bind(remote_id)
+                    .fetch_optional(&mut *tx)
+                    .await?
+            } else {
+                None
+            };
+            if let Some(existing_id) = existing {
+                outcome.duplicates += 1;
+                if let (Some(media_id), Ok(existing_uuid)) =
+                    (new.media_id, Uuid::parse_str(&existing_id))
+                {
+                    let existing_media: Option<String> =
+                        sqlx::query_scalar("SELECT media_id FROM messages WHERE id = ?")
+                            .bind(&existing_id)
+                            .fetch_optional(&mut *tx)
+                            .await?
+                            .flatten();
+                    if existing_media.is_none() {
+                        let result = sqlx::query(
+                            "UPDATE messages SET media_id = ?, updated_at = ? WHERE id = ?",
+                        )
+                        .bind(media_id.to_string())
+                        .bind(now)
+                        .bind(&existing_id)
+                        .execute(&mut *tx)
+                        .await?;
+                        if result.rows_affected() > 0 {
+                            outcome.media_upgrades.push(existing_uuid);
+                        }
+                    }
+                }
+                continue;
+            }
+            let id = new.id.unwrap_or_else(Uuid::new_v4);
+            let (text, text_enc) = self.encrypt_text("message.text", id, new.text.as_deref())?;
+            let (raw_metadata, raw_metadata_enc) = match new.raw_metadata.as_ref() {
+                None => (None, 0),
+                Some(value) => {
+                    let serialized = serde_json::to_string(value).map_err(|error| {
+                        AppError::bad_request(format!("invalid raw_metadata: {error}"))
+                    })?;
+                    self.encrypt_text("message.raw_metadata", id, Some(&serialized))?
+                }
+            };
+            let (poll_json, poll_enc) = match new.poll.as_ref() {
+                None => (None, 0),
+                Some(poll) => {
+                    let mut poll = poll.clone();
+                    poll.recompute_totals();
+                    let serialized = serde_json::to_string(&poll)
+                        .map_err(|error| AppError::bad_request(format!("invalid poll: {error}")))?;
+                    self.encrypt_text("message.poll", id, Some(&serialized))?
+                }
+            };
+            let mentions_json =
+                if mentions.is_empty() {
+                    None
+                } else {
+                    Some(serde_json::to_string(&mentions).map_err(|error| {
+                        AppError::bad_request(format!("invalid mentions: {error}"))
+                    })?)
+                };
+            let (mentions_stored, mentions_enc) =
+                self.encrypt_text("message.mentions", id, mentions_json.as_deref())?;
+            let timestamp = to_ms(new.timestamp);
+            let result = sqlx::query(
+                "INSERT INTO messages \
+                 (id, chat_id, remote_id, client_id, sender_id, sender_name, sender_avatar, direction, kind, \
+                  text, text_enc, timestamp, edited_at, deleted_at, deleted_reason, view_once, \
+                  viewed_at, reply_to, reactions, status, raw_metadata, raw_metadata_enc, \
+                  created_at, updated_at, media_id, poll_json, poll_enc, thread_id, source, \
+                  account_id, revealed_at, starred, mentions, mentions_enc) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, NULL, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)",
+            )
+            .bind(id.to_string())
+            .bind(new.chat_id.to_string())
+            .bind(new.remote_id.as_deref())
+            .bind(new.client_id.as_deref())
+            .bind(new.sender_id.as_deref())
+            .bind(new.sender_name.as_deref())
+            .bind(new.sender_avatar.as_deref())
+            .bind(new.direction.as_str())
+            .bind(new.kind.as_str())
+            .bind(text.as_deref())
+            .bind(text_enc)
+            .bind(timestamp)
+            .bind(i64::from(new.view_once))
+            .bind(new.reply_to.map(|id| id.to_string()))
+            .bind(new.status.as_str())
+            .bind(raw_metadata.as_deref())
+            .bind(raw_metadata_enc)
+            .bind(now)
+            .bind(now)
+            .bind(new.media_id.map(|id| id.to_string()))
+            .bind(poll_json.as_deref())
+            .bind(poll_enc)
+            .bind(new.thread_id.as_deref())
+            .bind(new.source.as_str())
+            .bind(new.account_id.map(|id| id.to_string()))
+            .bind(mentions_stored.as_deref())
+            .bind(mentions_enc)
+            .execute(&mut *tx)
+            .await;
+            match result {
+                Ok(_) => {
+                    sqlx::query(
+                        "UPDATE chats SET \
+                           last_message_at = CASE \
+                             WHEN last_message_at IS NULL OR last_message_at < ? THEN ? \
+                             ELSE last_message_at END, \
+                           updated_at = ? \
+                         WHERE id = ?",
+                    )
+                    .bind(timestamp)
+                    .bind(timestamp)
+                    .bind(now)
+                    .bind(new.chat_id.to_string())
+                    .execute(&mut *tx)
+                    .await?;
+                    outcome.inserted.push(id);
+                }
+                Err(error) if is_unique_violation(&error) => {
+                    outcome.duplicates += 1;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "skipping a history message that failed to insert");
+                    outcome.failed += 1;
+                }
+            }
+        }
+        tx.commit().await?;
+        self.invalidate_chat_media();
+        Ok(outcome)
+    }
+
     /// Insert a message, returning `(message, true)` when this call created it.
     /// All dedupe paths return the existing row with `false` so callers can
     /// tell an owner from a retry racing against it.
@@ -2698,7 +2872,10 @@ impl UserStorage {
                         media_id: Some(media.id),
                         media_kind: Some(media.kind),
                         mime_type: Some(media.mime_type.clone()),
-                        file_name: media.file_name.clone(),
+                        file_name: crate::models::media_file_name_for_ref(
+                            media.file_name.as_deref(),
+                            &media.mime_type,
+                        ),
                         size_bytes: Some(media.size_bytes),
                         duration_ms: media.duration_ms,
                         thumbnail_available: media.thumbnail_available,
@@ -5362,14 +5539,8 @@ impl UserStorage {
         if width == THUMBNAIL_MAX_EDGE {
             return self.read_media_thumbnail(id).await;
         }
-        let available: Option<i64> =
-            sqlx::query_scalar("SELECT thumbnail_available FROM media WHERE id = ?")
-                .bind(id.to_string())
-                .fetch_optional(&self.pool)
-                .await?;
-        if available.unwrap_or(0) == 0 {
-            return Ok(None);
-        }
+        // Check the cached variant file first: a hit must not read/decrypt the
+        // base `.thumb` or run an extra `media` row query on every bubble.
         let Some(path) = self
             .paths
             .media_thumbnail_variant_file(&id.to_string(), width)
@@ -7519,6 +7690,12 @@ impl UserStorage {
                 .map_err(|error| AppError::internal(format_args!("invalid media id: {error}")))?;
             let media_kind = MediaKind::parse(&media_kind)
                 .ok_or_else(|| AppError::internal("invalid media kind"))?;
+            let media_mime_type: String = row.try_get("media_mime_type")?;
+            let media_file_name: Option<String> = row.try_get("media_file_name")?;
+            let media_file_name = crate::models::media_file_name_for_ref(
+                media_file_name.as_deref(),
+                &media_mime_type,
+            );
             let size_bytes: i64 = row.try_get("media_size_bytes")?;
             let width: Option<i64> = row.try_get("media_width")?;
             let height: Option<i64> = row.try_get("media_height")?;
@@ -7540,8 +7717,8 @@ impl UserStorage {
             Some(crate::models::MediaRef {
                 id: media_id,
                 kind: media_kind,
-                mime_type: row.try_get("media_mime_type")?,
-                file_name: row.try_get("media_file_name")?,
+                mime_type: media_mime_type,
+                file_name: media_file_name,
                 size_bytes: u64::try_from(size_bytes).unwrap_or(0),
                 width: width.and_then(|value| u32::try_from(value).ok()),
                 height: height.and_then(|value| u32::try_from(value).ok()),
