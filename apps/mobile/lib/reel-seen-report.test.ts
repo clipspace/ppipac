@@ -40,10 +40,11 @@ describe("reel seen reports", () => {
     );
   });
 
-  it("goes quiet on a server without the route", async () => {
+  it("goes quiet when the server or account cannot do it", async () => {
     for (const error of [
       { status: 404, code: "not_found", message: "route not found" },
       { status: 501, code: "unsupported_source", message: "" },
+      { status: 422, code: "unsupported_source", message: "" },
     ]) {
       const send = vi.fn(async () => {
         throw error;
@@ -60,7 +61,7 @@ describe("reel seen reports", () => {
 
   it("drops a report that failed for another reason and carries on", async () => {
     const send = vi.fn(async () => {
-      throw { status: 503, code: "unavailable", message: "" };
+      throw { status: 502, code: "bridge_unavailable", message: "" };
     });
     const reporter = createReelSeenReporter(send);
     reporter.add("acc", "1");

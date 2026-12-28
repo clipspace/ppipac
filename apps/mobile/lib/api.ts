@@ -2011,6 +2011,9 @@ export const api = {
             ? { reply_to_comment_id: replyToCommentId }
             : {}),
         },
+        // The server may take up to 60 s; giving up sooner would leave the
+        // person guessing whether the comment was published.
+        { timeoutMs: 75_000 },
       ),
     );
     const record =

@@ -6,9 +6,9 @@
  * (with sound unless the person muted it) and loop only while their page is active, the app is foregrounded,
  * the screen is focused and no sheet is open. Right-rail actions reuse the
  * feed's honest action model: Instagram likes/saves work through the existing
- * optimistic handlers, TikTok has no like/save API, reels have no comment
- * count and the model has no share count or follow API, so those are never
- * invented. Double-tap likes from the tap point, single tap toggles pause,
+ * optimistic handlers and its comments open in a panel, TikTok has no
+ * like/save/comments API and the model has no share count or follow API, so
+ * those are never invented. Double-tap likes from the tap point, single tap toggles pause,
  * press-and-hold on video media runs playback at 2× while actually playing,
  * and long-press on non-video media or the header/caption chrome opens the
  * existing actions sheet (also reachable from the rail's More button).
@@ -986,6 +986,9 @@ interface ReelPageProps {
   likeOverride?: FeedLikeOverride;
   likeSupported: boolean;
   saving: boolean;
+  /** The post's source offers comments and its media id is known. */
+  commentsSupported: boolean;
+  onOpenComments: (post: FeedPost) => void;
   onLike: (post: FeedPost, desired: boolean) => boolean;
   onSend: (post: FeedPost) => void;
   onSave: (post: FeedPost) => void;
@@ -1008,6 +1011,8 @@ function ReelPage({
   likeOverride,
   likeSupported,
   saving,
+  commentsSupported,
+  onOpenComments,
   onLike,
   onSend,
   onSave,
@@ -1042,10 +1047,6 @@ function ReelPage({
   const likes =
     post.likeCount === undefined ? null : knownCountLabel(likeView.likeCount);
   const comments = knownCountLabel(post.commentCount);
-  const commentWord =
-    post.commentCount === 1
-      ? t("experimental.feed.commentOne")
-      : t("experimental.feed.commentMany");
 
   const [resolved, setResolved] = useState<ResolvedReelMedia | null>(null);
   const [paused, setPaused] = useState(false);
@@ -1334,6 +1335,10 @@ function ReelPage({
     },
     [canLike, liked, triggerLike],
   );
+  const handleCommentsPress = useCallback(() => {
+    tapLight();
+    onOpenComments(post);
+  }, [onOpenComments, post]);
   const handleSendPress = useCallback(() => {
     tapLight();
     onSend(post);
@@ -1762,22 +1767,35 @@ function ReelPage({
           )
         ) : null}
 
-        {comments !== null ? (
-          <View
-            style={styles.railItem}
-            pointerEvents="none"
-            accessible
-            accessibilityLabel={`${comments} ${commentWord}`}
+        {commentsSupported ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              comments !== null
+                ? t("experimental.comments.openCount", { count: comments })
+                : t("experimental.comments.open")
+            }
+            onPress={handleCommentsPress}
+            style={({ pressed }) => [
+              styles.railItem,
+              pressed ? styles.railPressed : null,
+            ]}
           >
             <View style={styles.railGlyph}>
               <View style={styles.iconShadow}>
                 <Icon name="comment" size={29} color={REEL_INK} strokeWidth={2} />
               </View>
             </View>
-            <AppText variant="micro" color={REEL_INK} style={styles.railCount}>
-              {comments}
-            </AppText>
-          </View>
+            {comments !== null ? (
+              <AppText
+                variant="micro"
+                color={REEL_INK}
+                style={styles.railCount}
+              >
+                {comments}
+              </AppText>
+            ) : null}
+          </Pressable>
         ) : null}
 
         <Pressable
@@ -1887,6 +1905,8 @@ export interface ExperimentalReelsProps {
   onOpenStories?: () => void;
   getLikeOverride: (post: FeedPost) => FeedLikeOverride | undefined;
   likeSupportedFor: (post: FeedPost) => boolean;
+  commentsSupportedFor: (post: FeedPost) => boolean;
+  onOpenComments: (post: FeedPost) => void;
   savingKeys: ReadonlySet<string>;
   onLike: (post: FeedPost, desired: boolean) => boolean;
   onSend: (post: FeedPost) => void;
@@ -1931,6 +1951,8 @@ export function ExperimentalReels({
   onOpenStories,
   getLikeOverride,
   likeSupportedFor,
+  commentsSupportedFor,
+  onOpenComments,
   savingKeys,
   onLike,
   onSend,
@@ -2107,6 +2129,8 @@ export function ExperimentalReels({
         likeOverride={getLikeOverride(item)}
         likeSupported={likeSupportedFor(item)}
         saving={savingKeys.has(feedPostKey(item))}
+        commentsSupported={commentsSupportedFor(item)}
+        onOpenComments={onOpenComments}
         onLike={onLike}
         onSend={onSend}
         onSave={onSave}
@@ -2117,6 +2141,7 @@ export function ExperimentalReels({
     [
       activeIndex,
       appActive,
+      commentsSupportedFor,
       downloadPolicy,
       getLikeOverride,
       interrupted,
@@ -2125,6 +2150,7 @@ export function ExperimentalReels({
       network,
       onLike,
       onOpenActions,
+      onOpenComments,
       onSave,
       onSend,
       pageHeight,

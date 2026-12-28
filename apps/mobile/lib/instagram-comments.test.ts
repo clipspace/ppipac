@@ -11,6 +11,7 @@ import {
   draftForReplyTarget,
   EMPTY_COMMENT_THREAD,
   INSTAGRAM_COMMENT_MAX_LENGTH,
+  isConfirmedComment,
   normalizeInstagramComment,
   normalizeInstagramCommentsPage,
 } from "./instagram-comments";
@@ -67,6 +68,12 @@ describe("comment payloads", () => {
 });
 
 describe("comment paging", () => {
+  it("hands an opaque cursor back untouched, however long", () => {
+    const cursor = ` Ab+/=${"x".repeat(4000)}\n `;
+    expect(page(["1"], cursor).next_cursor).toBe(cursor);
+    expect(page(["1"], "null").next_cursor).toBe("null");
+  });
+
   it("appends pages without duplicates", () => {
     const first = applyCommentPage(EMPTY_COMMENT_THREAD, page(["1", "2"], "a"), null);
     const second = applyCommentPage(first, page(["2", "3"], "b"), "a");
@@ -109,6 +116,13 @@ describe("writing a comment", () => {
     ).toBe("1");
   });
 
+  it("knows a placeholder id from a real comment", () => {
+    expect(isConfirmedComment(normalizeInstagramComment(raw("17900"))!)).toBe(true);
+    expect(
+      isConfirmedComment(normalizeInstagramComment(raw("unconfirmed-0b1c"))!),
+    ).toBe(false);
+  });
+
   it("swaps the mention with the reply target and keeps the text", () => {
     expect(draftForReplyTarget("", null, "ada")).toBe("@ada ");
     expect(draftForReplyTarget("@ada hello", "ada", "bob")).toBe("@bob hello");
@@ -125,6 +139,18 @@ describe("writing a comment", () => {
 });
 
 describe("comment errors", () => {
+  it("understands how the server maps bridge errors", () => {
+    const unsupported = { status: 422, code: "unsupported_source", message: "" };
+    expect(commentsLoadErrorKey(unsupported)).toBe("experimental.comments.unavailable");
+    expect(commentPostErrorKey(unsupported)).toBe("experimental.comments.unavailable");
+    expect(
+      commentPostErrorKey({ status: 502, code: "bridge_unavailable", message: "" }),
+    ).toBe("experimental.comments.postUncertain");
+    expect(
+      commentPostErrorKey({ status: 0, code: "timeout", message: "Request timed out" }),
+    ).toBe("experimental.comments.postUncertain");
+  });
+
   it("separates an older server from a missing post", () => {
     expect(
       commentsLoadErrorKey({ status: 404, code: "not_found", message: "route not found" }),

@@ -3,10 +3,7 @@
  * merging, error classification and what the Send button may submit.
  */
 
-import {
-  normalizeCursor,
-  normalizeInstagramAuthor,
-} from "./experimental-instagram";
+import { normalizeInstagramAuthor } from "./experimental-instagram";
 import { classifyFeedActionError, feedActionErrorKey } from "./feed-actions";
 import type { TranslationKey } from "./i18n/locales";
 import type { InstagramComment, InstagramCommentsPage } from "./types";
@@ -67,7 +64,11 @@ export function normalizeInstagramCommentsPage(
   }
   return {
     items: appendComments([], items),
-    next_cursor: normalizeCursor(record?.next_cursor),
+    // Opaque and whitespace sensitive: it goes back exactly as it came.
+    next_cursor:
+      typeof record?.next_cursor === "string" && record.next_cursor !== ""
+        ? record.next_cursor
+        : null,
     comment_count: count(record?.comment_count),
   };
 }
@@ -135,6 +136,14 @@ export function applyCommentPage(
 /** Where Instagram files a reply: always below the top-level comment. */
 export function commentReplyParentId(comment: InstagramComment): string {
   return comment.parent_id ?? comment.id;
+}
+
+/**
+ * Instagram can accept a comment without saying which id it got; the server
+ * then answers with an `unconfirmed-…` placeholder that cannot be replied to.
+ */
+export function isConfirmedComment(comment: InstagramComment): boolean {
+  return /^\d+$/.test(comment.id);
 }
 
 /** Text the Send button may submit, or null when it must stay disabled. */

@@ -106,6 +106,10 @@ import {
   unseenReels,
 } from "@/lib/feed-seen";
 import { createReelSeenReporter } from "@/lib/reel-seen-report";
+import {
+  CommentsSheet,
+  type CommentsTarget,
+} from "@/components/feed/comments-sheet";
 import { useImageRetry } from "@/lib/use-image-retry";
 import {
   createFeedSourceForPlatform,
@@ -649,6 +653,8 @@ function FeedPostCard({
   network,
   likeOverride,
   likeSupported,
+  commentsSupported,
+  onOpenComments,
   saving,
   onOpenMedia,
   onLike,
@@ -665,6 +671,9 @@ function FeedPostCard({
   network: UpdateNetwork;
   likeOverride?: FeedLikeOverride;
   likeSupported: boolean;
+  /** The post's source offers comments and its media id is known. */
+  commentsSupported: boolean;
+  onOpenComments: (post: FeedPost) => void;
   saving: boolean;
   onOpenMedia: (post: FeedPost, media: FeedPostMedia) => void;
   onLike: (post: FeedPost, desired: boolean) => boolean;
@@ -973,6 +982,10 @@ function FeedPostCard({
     },
     [likeSupported, liked, post, triggerLike],
   );
+  const handleCommentsPress = useCallback(() => {
+    tapLight();
+    onOpenComments(post);
+  }, [onOpenComments, post]);
   const handleSendPress = useCallback(() => {
     tapLight();
     onSend(post);
@@ -1109,7 +1122,7 @@ function FeedPostCard({
             </Pressable>
           ) : null}
 
-          {comments !== null ? (
+          {comments !== null && !commentsSupported ? (
             <View style={styles.metaRow}>
               <View style={styles.metaItem}>
                 <Icon name="chat" size={14} color={colors.muted} />
@@ -1158,6 +1171,29 @@ function FeedPostCard({
                   {likes}
                 </AppText>
               </View>
+            ) : null}
+
+            {commentsSupported ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  comments !== null
+                    ? t("experimental.comments.openCount", { count: comments })
+                    : t("experimental.comments.open")
+                }
+                onPress={handleCommentsPress}
+                style={({ pressed }) => [
+                  styles.actionButton,
+                  pressed ? styles.actionPressed : null,
+                ]}
+              >
+                <Icon name="comment" size={19} color={colors.ink} />
+                {comments !== null ? (
+                  <AppText variant="meta" color={colors.ink}>
+                    {comments}
+                  </AppText>
+                ) : null}
+              </Pressable>
             ) : null}
 
             <Pressable
@@ -1475,6 +1511,9 @@ export function ExperimentalFeedView({
   const [visibleKeys, setVisibleKeys] = useState<Set<string>>(() => new Set());
   const [sendTarget, setSendTarget] = useState<FeedPost | null>(null);
   const [actionsPost, setActionsPost] = useState<FeedPost | null>(null);
+  const [commentsTarget, setCommentsTarget] = useState<CommentsTarget | null>(
+    null,
+  );
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [toast, setToast] = useState<FeedToast | null>(null);
   const [storiesTray, setStoriesTray] = useState<InstagramStoriesTrayItem[]>(
@@ -1567,6 +1606,7 @@ export function ExperimentalFeedView({
     filtersOpen ||
     actionsPost !== null ||
     sendTarget !== null ||
+    commentsTarget !== null ||
     storiesViewer !== null;
   const trackingActive = isFocused && appActive && !covered;
   const trackingActiveRef = useRef(trackingActive);
@@ -2529,6 +2569,7 @@ export function ExperimentalFeedView({
     setViewer(null);
     setChromeVisible(true);
     setActionsPost(null);
+    setCommentsTarget(null);
     setSendTarget(null);
     pendingSendRef.current = null;
     pendingLikeRef.current = null;
@@ -2730,6 +2771,43 @@ export function ExperimentalFeedView({
   const openActions = useCallback((post: FeedPost) => {
     pendingLikeRef.current = null;
     setActionsPost(post);
+  }, []);
+  const commentsSupportedFor = useCallback(
+    (post: FeedPost) =>
+      post.platform === "instagram" &&
+      Boolean(accountId) &&
+      likesAccountSupported &&
+      feedLikeMediaId(post) !== null,
+    [accountId, likesAccountSupported],
+  );
+  const openComments = useCallback(
+    (post: FeedPost) => {
+      const mediaId = feedLikeMediaId(post);
+      if (!accountId || !mediaId || post.platform !== "instagram") return;
+      setCommentsTarget({
+        key: feedPostKey(post),
+        accountId,
+        mediaId,
+        ...(post.commentCount !== undefined
+          ? { count: post.commentCount }
+          : {}),
+      });
+    },
+    [accountId],
+  );
+  const closeComments = useCallback(() => setCommentsTarget(null), []);
+  const handleCommentCount = useCallback((key: string, count: number) => {
+    const update = (posts: readonly FeedPost[]) =>
+      posts.map((post) =>
+        feedPostKey(post) === key && post.commentCount !== count
+          ? { ...post, commentCount: count }
+          : post,
+      );
+    for (const [platform, posts] of poolByPlatformRef.current) {
+      poolByPlatformRef.current.set(platform, update(posts));
+    }
+    displayRef.current = update(displayRef.current);
+    setItems(displayRef.current);
   }, []);
   const closeActions = useCallback(() => setActionsPost(null), []);
   const closeSend = useCallback(() => setSendTarget(null), []);
@@ -3026,6 +3104,8 @@ export function ExperimentalFeedView({
             !likeUnsupported &&
             feedLikeMediaId(item) !== null
           }
+          commentsSupported={commentsSupportedFor(item)}
+          onOpenComments={openComments}
           saving={savingKeys.has(key)}
           onOpenMedia={openMedia}
           onLike={applyLike}
@@ -3041,6 +3121,7 @@ export function ExperimentalFeedView({
       accountId,
       applyLike,
       cardWidth,
+      commentsSupportedFor,
       downloadPolicy,
       handleSavePost,
       handleSendPost,
@@ -3050,6 +3131,7 @@ export function ExperimentalFeedView({
       likesAccountSupported,
       network,
       openActions,
+      openComments,
       openMedia,
       registerCardTargets,
       savingKeys,
@@ -3458,12 +3540,7 @@ export function ExperimentalFeedView({
           resetKey={`${accountId ?? "none"}|${platformKey}|${instagramKind}|${mode}`}
           appActive={appActive}
           screenFocused={isFocused}
-          interrupted={
-            filtersOpen ||
-            actionsPost !== null ||
-            sendTarget !== null ||
-            storiesViewer !== null
-          }
+          interrupted={covered}
           downloadPolicy={downloadPolicy}
           network={network}
           loading={loading}
@@ -3493,6 +3570,8 @@ export function ExperimentalFeedView({
           onOpenStories={openStories}
           getLikeOverride={getLikeOverrideForReel}
           likeSupportedFor={likeSupportedForReel}
+          commentsSupportedFor={commentsSupportedFor}
+          onOpenComments={openComments}
           savingKeys={savingKeys}
           onLike={applyLike}
           onSend={handleSendPost}
@@ -3599,6 +3678,11 @@ export function ExperimentalFeedView({
         actions={postActions}
         onClose={closeActions}
         onClosed={handleActionsClosed}
+      />
+      <CommentsSheet
+        target={commentsTarget}
+        onClose={closeComments}
+        onCountChange={handleCommentCount}
       />
       <SendToChatSheet
         visible={sendTarget !== null}
@@ -3755,6 +3839,8 @@ const styles = StyleSheet.create({
   metaItem: { flexDirection: "row", alignItems: "center", gap: space.xs },
   actionsRow: {
     flexDirection: "row",
+    // Five actions with long labels do not fit every phone and font scale.
+    flexWrap: "wrap",
     alignItems: "center",
     gap: space.sm,
     paddingTop: space.xs,
@@ -3765,7 +3851,8 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    minHeight: 36,
+    minHeight: 44,
+    minWidth: 44,
     paddingHorizontal: space.xs,
     borderRadius: radius.control,
   },

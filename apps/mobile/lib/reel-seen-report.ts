@@ -2,10 +2,11 @@
  * Batches "this reel was watched" reports for Instagram.
  *
  * Best effort by design: a failed report is dropped, never retried and never
- * shown, and the first answer that says the server has no such route turns the
- * reports off until the app starts again. Stories never go through here.
+ * shown, and an answer that says the server or the account cannot do this turns
+ * the account's reports off until the app starts again. Stories never go through here.
  */
 
+import { classifyFeedActionError } from "./feed-actions";
 import { canonicalSeenKey } from "./feed-seen";
 import { isCommentsRouteMissing } from "./instagram-comments";
 
@@ -29,19 +30,23 @@ export function createReelSeenReporter(send: SeenReportSend): ReelSeenReporter {
   const reported = new Set<string>();
   const waiting = new Map<string, string[]>();
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let supported = true;
+  const unsupported = new Set<string>();
 
   const flush = () => {
     if (timer) clearTimeout(timer);
     timer = null;
     const batches = [...waiting];
     waiting.clear();
-    if (!supported) return;
     for (const [accountId, ids] of batches) {
       for (let index = 0; index < ids.length; index += SEEN_REPORT_MAX) {
         void send(accountId, ids.slice(index, index + SEEN_REPORT_MAX)).catch(
           (error: unknown) => {
-            if (isCommentsRouteMissing(error)) supported = false;
+            if (
+              isCommentsRouteMissing(error) ||
+              classifyFeedActionError(error) === "unsupported"
+            ) {
+              unsupported.add(accountId);
+            }
           },
         );
       }
@@ -50,7 +55,7 @@ export function createReelSeenReporter(send: SeenReportSend): ReelSeenReporter {
 
   return {
     add(accountId, mediaId) {
-      if (!supported || !accountId || !mediaId) return;
+      if (!accountId || !mediaId || unsupported.has(accountId)) return;
       const key = `${accountId}|${canonicalSeenKey(`instagram:${mediaId}`)}`;
       if (reported.has(key)) return;
       reported.add(key);
