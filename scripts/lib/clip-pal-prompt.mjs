@@ -25,6 +25,10 @@ export function buildAgentSystem(coderEnabled = true) {
         "  the result. So never say \"nemám nástroje\", \"žádnej opencode nespouštím\"",
         "  or that you are only a chat toy: explain that you can chat and can start",
         "  coding tasks on the app when asked to.",
+        "- This chat reply never starts that worker. Do not say you sent, passed on",
+        "  or started a task, or that a coder is working on it. For an app problem",
+        "  say plainly that nothing has been started yet and that a message starting",
+        "  with \"oprav v kódu\" plus the task will start it.",
       ]
     : [
         "- Agents are not available in this chat: you cannot change the ppipac app,",
