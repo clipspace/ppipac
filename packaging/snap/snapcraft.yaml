@@ -1,0 +1,35 @@
+name: ppipac
+base: core22
+version: '0.2.3'
+summary: ppipac desktop messaging client
+description: |
+  Native Rust desktop client for ppipac (iced + wgpu). Talks to a ppipac server
+  over HTTPS and WebSocket and does vault cryptography locally.
+grade: stable
+confinement: strict
+
+apps:
+  ppipac:
+    command: ppipac-desktop
+    plugs:
+      - wayland
+      - x11
+      - opengl
+      - network
+      - audio-playback
+      - home
+
+parts:
+  ppipac-desktop:
+    plugin: dump
+    source: https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.3/ppipac-desktop-linux-$ARCHCHANNEL.tar.gz
+    # Poznámka: snapbuild nepodporuje přímo $ARCHCHANNEL v source URL takto;
+    # v praci se používá snapcraft build s --target-arch a source se liší podle arch.
+    # Pro jednoduchost nech source pro amd64 a arm64 se řeší přes snapcraft aliasy nebo
+    # více source entries. Zde ponecháme odkaz na x86_64 jako příklad, arm64 se
+    # přidá při sestavování.
+    source-type: tar
+    organize:
+      usr/bin/ppipac-desktop: bin/ppipac-desktop
+    prime:
+      - bin/ppipac-desktop

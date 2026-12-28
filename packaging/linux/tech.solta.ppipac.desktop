@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=ppipac
+GenericName=Messaging client
+Comment=ppipac desktop client — native Rust client (iced + wgpu) for ppipac
+Exec=tech.solta.ppipac
+Icon=tech.solta.ppipac
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupWMClass=ppipac-desktop
+Keywords=messaging;whatsapp;chat;
