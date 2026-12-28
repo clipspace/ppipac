@@ -1,9 +1,16 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
-  Linking,
   Modal,
   Platform,
   Pressable,
@@ -13,7 +20,6 @@ import {
 } from "react-native";
 import { Image } from "expo-image";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
-import * as Sharing from "expo-sharing";
 import Animated, {
   runOnJS,
   useAnimatedStyle,
@@ -30,6 +36,8 @@ import type { BetaMessage } from "@/lib/types";
 import { ephemeralLabel } from "@/lib/beta";
 import { afterGesture, closeAction, closeDecision } from "@/lib/close-guard";
 import {
+  autoSaveMediaKey,
+  openGallerySettings,
   saveIncomingMediaToDevice,
   shouldPrepareAutoSave,
 } from "@/lib/auto-save";
@@ -39,7 +47,13 @@ import {
   useNetworkSnapshot,
   useSaveToDeviceEnabled,
 } from "@/lib/use-auto-download";
-import { chatPhotoThumbnailWidth } from "@/lib/data-saver";
+import {
+  CHAT_PHOTO_DATA_SAVER_WIDTH,
+  chatPhotoThumbnailWidth,
+  shouldUpgradeThumbnail,
+  thumbnailWidthFor,
+} from "@/lib/data-saver";
+import { createExclusiveLock } from "@/lib/export-guard";
 import { useVideoInViewport } from "@/components/video-visibility";
 import {
   discardMediaDownload,
@@ -50,7 +64,7 @@ import {
   savePhotoFile,
   shareFile,
 } from "@/lib/media";
-import { canSave, canShare } from "@/lib/media-actions";
+import { canSave, canShare, exportReveal } from "@/lib/media-actions";
 import { mediaPreview, needsReveal, previewThumbnailAvailable } from "@/lib/media-preview";
 import {
   viewerChromeShouldAutoHide,
@@ -78,7 +92,7 @@ import { motion } from "@/lib/motion";
 import { useDevicePrefs } from "@/lib/local-prefs";
 import { usePreferences } from "@/lib/use-preferences";
 import { AppText } from "./ui/app-text";
-import { IconButton } from "./ui/button";
+import { IconButton, TextButton } from "./ui/button";
 import { useDialog } from "./ui/dialog";
 import { Icon, type IconName } from "./ui/icons";
 import { PhotoAction } from "./ui/photo-action";
@@ -670,16 +684,29 @@ interface MediaViewProps {
   onLongPress?: () => void;
 }
 
+function mediaViewPropsEqual(prev: MediaViewProps, next: MediaViewProps): boolean {
+  return (
+    prev.message === next.message &&
+    prev.senderLabel === next.senderLabel &&
+    prev.onViewed === next.onViewed &&
+    prev.width === next.width &&
+    prev.fixedHeight === next.fixedHeight &&
+    prev.gutter === next.gutter
+  );
+}
+
 /**
  * A virtualised list hands one cell a different message. Keying the body by
  * id remounts it in the same render, so the recycled cell never paints the
- * previous message's loaded/loading overlay for a frame.
+ * previous message's loaded/loading overlay for a frame. The memo comparator
+ * ignores the re-created long-press closure when the message identity is the
+ * same: the closure only calls message actions for that same row.
  */
-export function MediaView(props: MediaViewProps) {
+export const MediaView = memo(function MediaView(props: MediaViewProps) {
   return <MediaViewBody key={props.message.id} {...props} />;
-}
+}, mediaViewPropsEqual);
 
-function MediaViewBody({
+const MediaViewBody = memo(function MediaViewBody({
   message,
   senderLabel,
   onViewed,
@@ -704,7 +731,7 @@ function MediaViewBody({
   }, [media?.id]);
   const inlineAllowed = manualLoad || (autoDownloadAllowed && visible);
   const posterIsVideo = media?.kind === "video";
-  const { width: screenWidth } = useWindowDimensions();
+  const { width: screenWidth, scale: screenScale } = useWindowDimensions();
   const dialog = useDialog();
   const [opened, setOpened] = useState(false);
   const [fullOpen, setFullOpen] = useState(false);
@@ -863,7 +890,14 @@ function MediaViewBody({
     progress: number;
   } | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [exportDenied, setExportDenied] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const exportLockRef = useRef<ReturnType<typeof createExclusiveLock> | null>(
+    null,
+  );
+  if (exportLockRef.current === null) {
+    exportLockRef.current = createExclusiveLock();
+  }
   const chromeOpacity = useSharedValue(1);
 
   const chromeVisible =
@@ -1129,10 +1163,75 @@ function MediaViewBody({
   useEffect(() => {
     setVideoPlaying(false);
     setExportError(null);
+    setExportDenied(false);
     setNotice(null);
     setExporting(null);
     setChrome(true);
   }, [activeKey]);
+
+  // Geometry first: the responsive thumbnail budget depends on the rendered
+  // box width, and album tiles have a fixed cell width passed by AlbumRow.
+  // Media bleeds to the bubble edge: the bubble leaves a 4 pt inset, the row
+  // 12 pt on each side and a group incoming row a 36 pt avatar gutter. The
+  // width comes from the mode's own max-width key, so WhatsApp's 79 % column
+  // is never overrun (the old fixed 82 % clipped the right edge).
+  const photoWidth =
+    width ?? mediaBoxWidth(screenWidth, variant["bubble.maxWidthPct"], gutter);
+  // A video keeps its own ratio from the metadata; without one it keeps the
+  // square box every media gets, and `contentFit="contain"` never distorts it.
+  const ratio =
+    media?.kind === "video"
+      ? videoFitRatio(media)
+      : media?.width && media.height && media.height > 0
+        ? media.width / media.height
+        : 1;
+  // Fit, do not crop: cap the height, then let the width shrink to the ratio.
+  // An album cell is the exception: a uniform tile keeps the grid even, and
+  // the full photo is one tap away in the viewer.
+  const photo = fixedHeight
+    ? { width: photoWidth, height: fixedHeight }
+    : fitMediaBox(photoWidth, ratio);
+  // A sticker keeps its own aspect but never takes a photo's place in the
+  // thread: cap the long edge at the sticker size.
+  const stickerMax = Math.min(148, Math.round(screenWidth * 0.34));
+  const stickerRatio =
+    media?.width && media.height && media.height > 0
+      ? media.width / media.height
+      : 1;
+  const stickerWidth =
+    stickerRatio >= 1 ? stickerMax : Math.max(48, Math.round(stickerMax * stickerRatio));
+  const stickerHeight =
+    stickerRatio <= 1 ? stickerMax : Math.max(48, Math.round(stickerMax / stickerRatio));
+  const boxWidth = media?.kind === "sticker" ? stickerWidth : photo.width;
+  const boxHeight = media?.kind === "sticker" ? stickerHeight : photo.height;
+
+  const dataSaver =
+    chatPhotoThumbnailWidth({
+      policy: autoDownloadPolicy,
+      network,
+    }) <= CHAT_PHOTO_DATA_SAVER_WIDTH;
+  const targetThumbWidth = thumbnailWidthFor(
+    width !== undefined
+      ? "album"
+      : media?.kind === "sticker"
+        ? "sticker"
+        : "chat",
+    boxWidth,
+    screenScale,
+    dataSaver,
+  );
+  const [thumbRequestWidth, setThumbRequestWidth] = useState(targetThumbWidth);
+  useEffect(() => {
+    setThumbRequestWidth((current) =>
+      shouldUpgradeThumbnail({
+        currentWidth: current,
+        nextWidth: targetThumbWidth,
+        loaded: imageState === "loaded",
+      })
+        ? targetThumbWidth
+        : current,
+    );
+  }, [targetThumbWidth, imageState]);
 
   // The server renders a poster frame for videos, so a video reads inline
   // exactly like a photo. A tap downloads the file and opens the same
@@ -1150,15 +1249,25 @@ function MediaViewBody({
    * before the view is spent. */
   const mayFallBackToFull = previewState === "normal" && !viewOnce;
   const thumbMode = useThumb && !preferFull;
-  /** Larger sharp preview for chat bubbles on Wi-Fi; 512 px in data saver. */
-  const chatThumbWidth = chatPhotoThumbnailWidth({
-    policy: autoDownloadPolicy,
-    network,
-  });
-  const largeThumbWidth =
-    thumbMode && !largeThumbFailed && chatThumbWidth > 512
-      ? chatThumbWidth
+  /** Responsive preview width: 256/512 for album tiles, 512/800/1280 for chat. */
+  const thumbWidthParam =
+    thumbMode && !largeThumbFailed && thumbRequestWidth > 0 &&
+    thumbRequestWidth !== CHAT_PHOTO_DATA_SAVER_WIDTH
+      ? thumbRequestWidth
       : undefined;
+  // Stable source object: expo-image compares source identity, so rebuilding
+  // `{ uri, headers }` on every re-render can restart or drop the load.
+  const nativeThumbSource = useMemo(
+    () =>
+      media && thumbSource
+        ? imageSource(media.id, {
+            thumbnail: thumbMode,
+            reveal: revealArchived,
+            ...(thumbWidthParam ? { width: thumbWidthParam } : {}),
+          })
+        : undefined,
+    [media, revealArchived, thumbMode, thumbSource, thumbWidthParam],
+  );
   // Stickers get no JPEG thumbnail (that would flatten their transparency),
   // so the webp itself is the preview — but only for ordinary stickers, never
   // for a view-once message that has not been opened.
@@ -1186,8 +1295,8 @@ function MediaViewBody({
       try {
         const uri = await fetchMediaObjectUrl(
           media.id,
-          largeThumbWidth
-            ? { ...baseOptions, width: largeThumbWidth }
+          thumbWidthParam
+            ? { ...baseOptions, width: thumbWidthParam }
             : baseOptions,
         );
         if (!active) {
@@ -1201,7 +1310,7 @@ function MediaViewBody({
       } catch {
         if (!active) return;
       }
-      if (largeThumbWidth) {
+      if (thumbWidthParam) {
         // An older server answers 400 for an unknown width; keep the bubble
         // usable with the default 512 px thumbnail instead of showing an error.
         try {
@@ -1235,7 +1344,7 @@ function MediaViewBody({
   }, [
     imageRetry,
     inlineAllowed,
-    largeThumbWidth,
+    thumbWidthParam,
     media,
     message.deleted,
     mayFallBackToFull,
@@ -1288,39 +1397,6 @@ function MediaViewBody({
   const saveAllowed = canSave(exportInput);
   const shareAllowed = canShare(exportInput);
 
-  // Media bleeds to the bubble edge: the bubble leaves a 4 pt inset, the row
-  // 12 pt on each side and a group incoming row a 36 pt avatar gutter. The
-  // width comes from the mode's own max-width key, so WhatsApp's 79 % column
-  // is never overrun (the old fixed 82 % clipped the right edge).
-  const photoWidth =
-    width ?? mediaBoxWidth(screenWidth, variant["bubble.maxWidthPct"], gutter);
-  // A video keeps its own ratio from the metadata; without one it keeps the
-  // square box every media gets, and `contentFit="contain"` never distorts it.
-  const ratio =
-    media.kind === "video"
-      ? videoFitRatio(media)
-      : media.width && media.height && media.height > 0
-        ? media.width / media.height
-        : 1;
-  // Fit, do not crop: cap the height, then let the width shrink to the ratio.
-  // An album cell is the exception: a uniform tile keeps the grid even, and
-  // the full photo is one tap away in the viewer.
-  const photo = fixedHeight
-    ? { width: photoWidth, height: fixedHeight }
-    : fitMediaBox(photoWidth, ratio);
-  // A sticker keeps its own aspect but never takes a photo's place in the
-  // thread: cap the long edge at the sticker size.
-  const stickerMax = Math.min(148, Math.round(screenWidth * 0.34));
-  const stickerRatio =
-    media.width && media.height && media.height > 0
-      ? media.width / media.height
-      : 1;
-  const stickerWidth =
-    stickerRatio >= 1 ? stickerMax : Math.max(48, Math.round(stickerMax * stickerRatio));
-  const stickerHeight =
-    stickerRatio <= 1 ? stickerMax : Math.max(48, Math.round(stickerMax / stickerRatio));
-  const boxWidth = media.kind === "sticker" ? stickerWidth : photo.width;
-  const boxHeight = media.kind === "sticker" ? stickerHeight : photo.height;
   /** Loading and error paint the bubble, never a raised grey box. */
   const bubbleFill =
     message.direction === "outgoing"
@@ -1398,10 +1474,11 @@ function MediaViewBody({
           if (target === "sheet") {
             setVideoHint(t("media.noVideoPlayerShare"));
           }
-        } else if (Platform.OS !== "web" && (await Sharing.isAvailableAsync())) {
-          await Sharing.shareAsync(uri, { mimeType: media!.mime_type });
         } else {
-          await Linking.openURL(uri);
+          await shareFile(uri, {
+            dialogTitle: t("media.shareKind", { kind: label.toLowerCase() }),
+            mimeType: media!.mime_type,
+          });
         }
       } catch (cause) {
         if (oneShotUri) releaseOneShot(oneShotUri);
@@ -1524,11 +1601,35 @@ function MediaViewBody({
    * must not spend a second view-once view.
    */
   async function exportPhoto(action: "save" | "share") {
-    if (exporting) return;
+    const lock = exportLockRef.current;
+    if (!lock || !lock.tryAcquire()) return;
     const targetMedia = activeMedia;
-    const reveal = activeRevealArchived;
+    const targetMessage = activeMessage;
+    const exportInputForTap = {
+      hasMedia: true,
+      kind: targetMedia.kind,
+      viewOnce: activeViewOnce,
+      viewed: activeAlreadyViewed,
+      opened: activeOpened,
+      revealed: activeRevealed,
+      deleted: targetMessage.deleted,
+      keepViewOnce,
+    };
+    const allowed =
+      action === "save"
+        ? canSave(exportInputForTap)
+        : canShare(exportInputForTap);
+    if (!allowed) {
+      lock.release();
+      return;
+    }
+    // Freeze the reveal decision for this export: an opened view-once item
+    // stays on `reveal=1` even if `viewed_at` has not arrived over the socket
+    // yet, avoiding a 410 window mid-download.
+    const reveal = exportReveal(exportInputForTap);
     const kind = activeKindLower;
     setExportError(null);
+    setExportDenied(false);
     setNotice(null);
     setExporting({ action, progress: 0 });
     try {
@@ -1543,12 +1644,17 @@ function MediaViewBody({
         const outcome = await savePhotoFile(uri, {
           dialogTitle: t("media.saveKind", { kind }),
           mimeType: targetMedia.mime_type,
+          key: autoSaveMediaKey(targetMessage, targetMedia),
         });
         if (outcome === "gallery") setNotice(t("media.savedToPhotos"));
         else if (outcome === "opened")
           setNotice(t("media.openedInNewTab", { kind }));
-        else if (outcome === "denied")
+        else if (outcome === "sheet")
+          setNotice(t("media.saveSheetFallback"));
+        else if (outcome === "denied") {
           setExportError(t("experimental.actions.savePermissionDenied"));
+          setExportDenied(true);
+        }
       } else {
         await shareFile(uri, {
           dialogTitle: t("media.shareKind", { kind }),
@@ -1565,6 +1671,7 @@ function MediaViewBody({
       );
     } finally {
       setExporting(null);
+      lock.release();
     }
   }
 
@@ -1713,17 +1820,13 @@ function MediaViewBody({
             style={({ pressed }) => [pressed ? { opacity: 0.9 } : null]}
           >
             <Image
-              key={`${media.id}:${thumbMode ? "thumb" : "full"}:${imageRetry}:${largeThumbWidth ?? 0}`}
+              key={`${media.id}:${thumbMode ? "thumb" : "full"}:${imageRetry}:${thumbWidthParam ?? 0}`}
               source={
                 Platform.OS === "web"
                   ? thumbUri
                     ? { uri: thumbUri }
                     : undefined
-                  : imageSource(media.id, {
-                      thumbnail: thumbMode,
-                      reveal: revealArchived,
-                      ...(largeThumbWidth ? { width: largeThumbWidth } : {}),
-                    })
+                  : nativeThumbSource
               }
               style={[
                 styles.image,
@@ -1732,16 +1835,17 @@ function MediaViewBody({
               ]}
               contentFit={isSticker ? "contain" : "cover"}
               transition={120}
-              recyclingKey={`${media.id}:${thumbMode ? "thumb" : "full"}:${largeThumbWidth ?? 0}`}
+              recyclingKey={`${media.id}:${thumbMode ? "thumb" : "full"}:${thumbWidthParam ?? 0}`}
               cachePolicy={viewOnce || imageRetry > 0 ? "memory" : "memory-disk"}
+              priority={visible ? "normal" : "low"}
               onLoadStart={() =>
                 setImageState(thumbMode ? "loading" : "loading-full")
               }
               onLoad={() => setImageState("loaded")}
               onError={() => {
-                if (thumbMode && largeThumbWidth) {
-                  // Larger preview unavailable (old server or missing
-                  // variant): retry once with the standard thumbnail.
+                if (thumbMode && thumbWidthParam) {
+                  // Responsive width unavailable (old server or missing
+                  // variant): retry once with the standard 512 px thumbnail.
                   setLargeThumbFailed(true);
                   return;
                 }
@@ -2015,6 +2119,15 @@ function MediaViewBody({
                       {exportError}
                     </AppText>
                   ) : null}
+                  {exportDenied ? (
+                    <TextButton
+                      onPress={() => void openGallerySettings()}
+                      color={colors.accent}
+                      accessibilityLabel={t("media.picker.openSettings")}
+                    >
+                      {t("media.picker.openSettings")}
+                    </TextButton>
+                  ) : null}
 
                   {exporting ? (
                     <View style={styles.exportProgress}>
@@ -2083,6 +2196,11 @@ function MediaViewBody({
                             : t("media.doubleTapToZoom")}
                         </AppText>
                       )}
+                      {activeViewOnce && (activeAlreadyViewed || activeOpened) ? (
+                        <AppText variant="micro" numberOfLines={1}>
+                          {t("composer.viewOnceKept")}
+                        </AppText>
+                      ) : null}
                     </View>
                   </View>
                 </Animated.View>
@@ -2101,7 +2219,7 @@ function MediaViewBody({
       ) : null}
     </>
   );
-}
+}, mediaViewPropsEqual);
 
 const styles = StyleSheet.create({
   once: {

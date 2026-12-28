@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   autoDownloadAllowed,
+  CHAT_PHOTO_DATA_SAVER_WIDTH,
   CHAT_PHOTO_THUMB_WIDTH,
   chatPhotoThumbnailWidth,
   normalizeAutoDownload,
@@ -9,6 +10,8 @@ import {
   shouldAutoLoadLinkPreview,
   shouldAutoLoadMedia,
   shouldSaveIncomingToDevice,
+  shouldUpgradeThumbnail,
+  thumbnailWidthFor,
 } from "./data-saver";
 
 describe("normalizeAutoDownload", () => {
@@ -100,6 +103,80 @@ describe("chatPhotoThumbnailWidth", () => {
         `${policy}/${network}`,
       ).toBe(512);
     }
+  });
+});
+
+describe("thumbnailWidthFor", () => {
+  it("caps album tiles at 256/512 instead of requesting 1280", () => {
+    expect(thumbnailWidthFor("album", 90, 2, false)).toBe(256);
+    expect(thumbnailWidthFor("album", 140, 3, false)).toBe(512);
+    expect(thumbnailWidthFor("album", 300, 3, false)).toBe(512);
+  });
+
+  it("buckets chat bubbles by rendered width and DPR", () => {
+    expect(thumbnailWidthFor("chat", 200, 2, false)).toBe(800);
+    expect(thumbnailWidthFor("chat", 120, 2, false)).toBe(512);
+    expect(thumbnailWidthFor("chat", 320, 3, false)).toBe(1280);
+    expect(thumbnailWidthFor("chat", 260, 2, false)).toBe(800);
+  });
+
+  it("keeps the 512 px data-saver cap on metered connections", () => {
+    expect(thumbnailWidthFor("chat", 400, 3, true)).toBe(
+      CHAT_PHOTO_DATA_SAVER_WIDTH,
+    );
+    expect(thumbnailWidthFor("album", 400, 3, true)).toBe(512);
+    expect(thumbnailWidthFor("album", 90, 2, true)).toBe(256);
+  });
+
+  it("handles missing/invalid dimensions with a conservative default", () => {
+    expect(thumbnailWidthFor("chat", 0, 0, false)).toBe(512);
+    expect(thumbnailWidthFor("album", Number.NaN, 2, false)).toBe(512);
+  });
+});
+
+describe("shouldUpgradeThumbnail", () => {
+  it("does not swap a loaded 512 preview for 1280 after network resolves", () => {
+    expect(
+      shouldUpgradeThumbnail({ currentWidth: 512, nextWidth: 1280, loaded: true }),
+    ).toBe(false);
+  });
+
+  it("keeps a loaded source even if the network budget changes", () => {
+    expect(
+      shouldUpgradeThumbnail({ currentWidth: 512, nextWidth: 1280, loaded: true }),
+    ).toBe(false);
+    expect(
+      shouldUpgradeThumbnail({ currentWidth: 1280, nextWidth: 512, loaded: true }),
+    ).toBe(false);
+  });
+
+  it("follows the latest budget while the image has not loaded yet", () => {
+    expect(
+      shouldUpgradeThumbnail({
+        currentWidth: 512,
+        nextWidth: 1280,
+        loaded: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldUpgradeThumbnail({
+        currentWidth: 1280,
+        nextWidth: 512,
+        loaded: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldUpgradeThumbnail({ currentWidth: 800, nextWidth: 800, loaded: false }),
+    ).toBe(false);
+  });
+
+  it("accepts the first valid target when no width is set yet", () => {
+    expect(
+      shouldUpgradeThumbnail({ currentWidth: 0, nextWidth: 512, loaded: false }),
+    ).toBe(true);
+    expect(
+      shouldUpgradeThumbnail({ currentWidth: 512, nextWidth: 0, loaded: false }),
+    ).toBe(false);
   });
 });
 

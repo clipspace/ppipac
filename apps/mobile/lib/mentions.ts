@@ -276,6 +276,24 @@ function cleanName(name: string | null | undefined): string | undefined {
  * senders. A LID and its phone-number twin share one name, because a message
  * can mention either form.
  */
+/**
+ * Whether two mention indexes resolve the same tokens to the same names.
+ * Lets the chat screen keep a stable Map identity across message syncs so
+ * `MessageRow`'s memo is not defeated by a fresh Map every poll.
+ */
+export function sameMentionIndex(
+  left: ReadonlyMap<string, string> | null | undefined,
+  right: ReadonlyMap<string, string> | null | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  if (left.size !== right.size) return false;
+  for (const [key, value] of left) {
+    if (right.get(key) !== value) return false;
+  }
+  return true;
+}
+
 export function buildMentionIndex(
   sources: ReadonlyArray<MentionSource>,
 ): Map<string, string> {

@@ -7,6 +7,7 @@ import {
   mentionSegments,
   mentionSnippet,
   mentionToken,
+  sameMentionIndex,
 } from "./mentions";
 
 const names = new Map<string, string>([
@@ -123,6 +124,20 @@ describe("buildMentionIndex", () => {
       { id: "125413296730353@lid", name: "Jakub Sixta" },
     ]);
     expect(index.get("125413296730353")).toBe("Jakub Sixta");
+  });
+
+  it("compares indexes by content so a re-sync keeps the same Map identity", () => {
+    const a = buildMentionIndex([{ id: "1@lid", name: "Anna" }]);
+    const b = buildMentionIndex([{ id: "1@lid", name: "Anna" }]);
+    expect(sameMentionIndex(a, a)).toBe(true);
+    expect(sameMentionIndex(a, b)).toBe(true);
+    expect(
+      sameMentionIndex(a, buildMentionIndex([{ id: "1@lid", name: "Bob" }])),
+    ).toBe(false);
+    expect(
+      sameMentionIndex(a, buildMentionIndex([{ id: "2@lid", name: "Anna" }])),
+    ).toBe(false);
+    expect(sameMentionIndex(null, b)).toBe(false);
   });
 });
 
