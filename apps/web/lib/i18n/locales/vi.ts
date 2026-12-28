@@ -709,4 +709,11 @@ export const vi: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Đăng nhập Google thất bại khi kết nối Drive. Hãy thử lại.",
   "settings.backupDrive.callback.no_refresh_token": "Google không cấp quyền truy cập ngoại tuyến. Hãy xóa ppipac khỏi quyền của tài khoản Google và kết nối lại.",
   "settings.backupDrive.callback.error": "Kết nối Google Drive thất bại. Hãy thử lại.",
+
+  "avatar.open": "Mở ảnh của {name}",
+  "avatar.loadingFull": "Đang tải chất lượng đầy đủ…",
+  "avatar.smallOnly": "Chất lượng đầy đủ hiện không khả dụng.",
+  "avatar.save": "Lưu",
+  "avatar.share": "Chia sẻ",
+  "avatar.shareFailed": "Không thể chia sẻ ảnh.",
 };

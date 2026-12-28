@@ -623,4 +623,11 @@ export const ko: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Drive 연결 중 Google 로그인에 실패했습니다. 다시 시도하세요.",
   "settings.backupDrive.callback.no_refresh_token": "Google이 오프라인 액세스를 허용하지 않았습니다. Google 계정 권한에서 ppipac을 제거한 후 다시 연결하세요.",
   "settings.backupDrive.callback.error": "Google Drive 연결에 실패했습니다. 다시 시도하세요.",
+
+  "avatar.open": "{name}님의 사진 열기",
+  "avatar.loadingFull": "고화질 불러오는 중…",
+  "avatar.smallOnly": "지금은 고화질을 사용할 수 없습니다.",
+  "avatar.save": "저장",
+  "avatar.share": "공유",
+  "avatar.shareFailed": "사진을 공유하지 못했습니다.",
 };

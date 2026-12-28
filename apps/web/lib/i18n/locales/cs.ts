@@ -734,4 +734,11 @@ export const cs: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Přihlášení Google při připojování Drive selhalo. Zkuste to znovu.",
   "settings.backupDrive.callback.no_refresh_token": "Google neudělil offline přístup. Odeberte ppipac z oprávnění účtu Google a připojte ho znovu.",
   "settings.backupDrive.callback.error": "Připojení Google Drive selhalo. Zkuste to znovu.",
+
+  "avatar.open": "Otevřít fotku: {name}",
+  "avatar.loadingFull": "Načítá se plná kvalita…",
+  "avatar.smallOnly": "Plná kvalita teď není dostupná.",
+  "avatar.save": "Uložit",
+  "avatar.share": "Sdílet",
+  "avatar.shareFailed": "Fotku se nepodařilo sdílet.",
 };

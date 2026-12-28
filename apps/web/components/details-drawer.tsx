@@ -258,6 +258,7 @@ export function DetailsDrawer({
                 enabled={sourceHasProfilePhotos(source) || Boolean(chat.avatar_url)}
                 size={48}
                 eager
+                viewable
               />
               <div className="min-w-0">
                 <p className="truncate text-md font-semibold text-ink" title={chat.title}>

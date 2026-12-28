@@ -606,4 +606,11 @@ export const genz: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Google sign-in flopped while connecting Drive. Run it back. 🔁",
   "settings.backupDrive.callback.no_refresh_token": "Google didn't grant offline access. Remove ppipac from your Google account permissions and connect again, bestie. 🔧",
   "settings.backupDrive.callback.error": "Connecting Google Drive flopped. Run it back. 🔁",
+
+  "avatar.open": "Peep {name}'s pic",
+  "avatar.loadingFull": "Loading the HD version…",
+  "avatar.smallOnly": "HD is MIA rn.",
+  "avatar.save": "Save",
+  "avatar.share": "Share",
+  "avatar.shareFailed": "Sharing flopped.",
 };

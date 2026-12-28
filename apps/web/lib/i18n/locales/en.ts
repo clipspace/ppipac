@@ -742,6 +742,13 @@ export const en = {
   "settings.backupDrive.callback.oauth_failed": "Google sign-in failed while connecting Drive. Try again.",
   "settings.backupDrive.callback.no_refresh_token": "Google did not grant offline access. Remove ppipac from your Google account permissions and connect again.",
   "settings.backupDrive.callback.error": "Connecting Google Drive failed. Try again.",
+
+  "avatar.open": "Open {name}'s photo",
+  "avatar.loadingFull": "Loading full quality…",
+  "avatar.smallOnly": "Full quality isn't available right now.",
+  "avatar.save": "Save",
+  "avatar.share": "Share",
+  "avatar.shareFailed": "The photo could not be shared.",
 } as const;
 
 export type TranslationKey = keyof typeof en;

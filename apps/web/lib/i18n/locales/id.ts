@@ -709,4 +709,11 @@ export const id: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Masuk dengan Google gagal saat menghubungkan Drive. Coba lagi.",
   "settings.backupDrive.callback.no_refresh_token": "Google tidak memberikan akses offline. Hapus ppipac dari izin akun Google-mu dan hubungkan lagi.",
   "settings.backupDrive.callback.error": "Menghubungkan Google Drive gagal. Coba lagi.",
+
+  "avatar.open": "Buka foto {name}",
+  "avatar.loadingFull": "Memuat kualitas penuh…",
+  "avatar.smallOnly": "Kualitas penuh sedang tidak tersedia.",
+  "avatar.save": "Simpan",
+  "avatar.share": "Bagikan",
+  "avatar.shareFailed": "Foto tidak dapat dibagikan.",
 };

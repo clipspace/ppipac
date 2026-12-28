@@ -719,4 +719,11 @@ export const it: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Accesso a Google non riuscito durante la connessione a Drive. Riprova.",
   "settings.backupDrive.callback.no_refresh_token": "Google non ha concesso l'accesso offline. Rimuovi ppipac dai permessi del tuo account Google e connettiti di nuovo.",
   "settings.backupDrive.callback.error": "Connessione a Google Drive non riuscita. Riprova.",
+
+  "avatar.open": "Apri la foto di {name}",
+  "avatar.loadingFull": "Caricamento a piena qualità…",
+  "avatar.smallOnly": "La piena qualità non è disponibile al momento.",
+  "avatar.save": "Salva",
+  "avatar.share": "Condividi",
+  "avatar.shareFailed": "Impossibile condividere la foto.",
 };

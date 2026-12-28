@@ -709,4 +709,11 @@ export const nl: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "De Google-aanmelding mislukte bij het verbinden van Drive. Probeer het opnieuw.",
   "settings.backupDrive.callback.no_refresh_token": "Google verleende geen offline toegang. Verwijder ppipac uit de machtigingen van je Google-account en verbind opnieuw.",
   "settings.backupDrive.callback.error": "Verbinding maken met Google Drive is mislukt. Probeer het opnieuw.",
+
+  "avatar.open": "Foto van {name} openen",
+  "avatar.loadingFull": "Volledige kwaliteit laden…",
+  "avatar.smallOnly": "Volledige kwaliteit is nu niet beschikbaar.",
+  "avatar.save": "Opslaan",
+  "avatar.share": "Delen",
+  "avatar.shareFailed": "De foto kon niet worden gedeeld.",
 };

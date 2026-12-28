@@ -359,6 +359,7 @@ export function Conversation({
           enabled={sourceHasProfilePhotos(source) || Boolean(chat.avatar_url)}
           size={36}
           eager
+          viewable
         />
 
         <div className="min-w-0 flex-1">
@@ -651,6 +652,7 @@ export function Conversation({
                               enabled={sourceHasProfilePhotos(source)}
                               size={20}
                               className="self-center"
+                              viewable
                             />
                           ) : null}
                           <span className="msg-sender font-medium text-ink">

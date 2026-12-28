@@ -720,4 +720,11 @@ export const fr: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "L'authentification Google a échoué lors de la connexion de Drive. Réessayez.",
   "settings.backupDrive.callback.no_refresh_token": "Google n'a pas accordé d'accès hors ligne. Retirez ppipac des autorisations de votre compte Google, puis reconnectez-le.",
   "settings.backupDrive.callback.error": "La connexion à Google Drive a échoué. Réessayez.",
+
+  "avatar.open": "Ouvrir la photo de {name}",
+  "avatar.loadingFull": "Chargement en pleine qualité…",
+  "avatar.smallOnly": "La pleine qualité n'est pas disponible pour le moment.",
+  "avatar.save": "Enregistrer",
+  "avatar.share": "Partager",
+  "avatar.shareFailed": "Impossible de partager la photo.",
 };

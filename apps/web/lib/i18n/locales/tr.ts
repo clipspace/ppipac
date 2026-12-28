@@ -709,4 +709,11 @@ export const tr: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Drive bağlanırken Google girişi başarısız oldu. Tekrar deneyin.",
   "settings.backupDrive.callback.no_refresh_token": "Google çevrimdışı erişim vermedi. ppipac'ı Google hesabı izinlerinizden kaldırıp tekrar bağlayın.",
   "settings.backupDrive.callback.error": "Google Drive bağlanamadı. Tekrar deneyin.",
+
+  "avatar.open": "{name} fotoğrafını aç",
+  "avatar.loadingFull": "Tam kalite yükleniyor…",
+  "avatar.smallOnly": "Tam kalite şu anda kullanılamıyor.",
+  "avatar.save": "Kaydet",
+  "avatar.share": "Paylaş",
+  "avatar.shareFailed": "Fotoğraf paylaşılamadı.",
 };

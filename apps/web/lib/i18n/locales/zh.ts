@@ -623,4 +623,11 @@ export const zh: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "连接 Drive 时 Google 登录失败。请重试。",
   "settings.backupDrive.callback.no_refresh_token": "Google 未授予离线访问权限。请从 Google 账户权限中移除 ppipac 并再次连接。",
   "settings.backupDrive.callback.error": "连接 Google Drive 失败。请重试。",
+
+  "avatar.open": "打开 {name} 的照片",
+  "avatar.loadingFull": "正在加载原图…",
+  "avatar.smallOnly": "暂时无法获取原图。",
+  "avatar.save": "保存",
+  "avatar.share": "分享",
+  "avatar.shareFailed": "无法分享照片。",
 };

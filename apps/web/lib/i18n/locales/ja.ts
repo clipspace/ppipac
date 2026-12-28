@@ -709,4 +709,11 @@ export const ja: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Drive の接続中に Google のサインインに失敗しました。もう一度お試しください。",
   "settings.backupDrive.callback.no_refresh_token": "Google がオフラインアクセスを許可しませんでした。Google アカウントの権限から ppipac を削除して、もう一度接続してください。",
   "settings.backupDrive.callback.error": "Google Drive の接続に失敗しました。もう一度お試しください。",
+
+  "avatar.open": "{name}の写真を開く",
+  "avatar.loadingFull": "フル画質を読み込み中…",
+  "avatar.smallOnly": "現在フル画質は利用できません。",
+  "avatar.save": "保存",
+  "avatar.share": "共有",
+  "avatar.shareFailed": "写真を共有できませんでした。",
 };

@@ -716,4 +716,11 @@ export const uk: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Не вдалося увійти через Google під час підключення Drive. Спробуйте ще раз.",
   "settings.backupDrive.callback.no_refresh_token": "Google не надав офлайн-доступ. Видаліть ppipac з дозволів облікового запису Google і підключіть знову.",
   "settings.backupDrive.callback.error": "Не вдалося підключити Google Drive. Спробуйте ще раз.",
+
+  "avatar.open": "Відкрити фото: {name}",
+  "avatar.loadingFull": "Завантаження в повній якості…",
+  "avatar.smallOnly": "Повна якість зараз недоступна.",
+  "avatar.save": "Зберегти",
+  "avatar.share": "Поділитися",
+  "avatar.shareFailed": "Не вдалося поділитися фото.",
 };

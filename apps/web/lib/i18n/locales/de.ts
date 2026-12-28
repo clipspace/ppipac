@@ -715,4 +715,11 @@ export const de: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Die Google-Anmeldung beim Verbinden von Drive ist fehlgeschlagen. Versuche es erneut.",
   "settings.backupDrive.callback.no_refresh_token": "Google hat keinen Offlinezugriff gewährt. Entferne ppipac aus den Berechtigungen deines Google-Kontos und verbinde erneut.",
   "settings.backupDrive.callback.error": "Das Verbinden von Google Drive ist fehlgeschlagen. Versuche es erneut.",
+
+  "avatar.open": "Foto von {name} öffnen",
+  "avatar.loadingFull": "Volle Qualität wird geladen…",
+  "avatar.smallOnly": "Volle Qualität ist gerade nicht verfügbar.",
+  "avatar.save": "Speichern",
+  "avatar.share": "Teilen",
+  "avatar.shareFailed": "Das Foto konnte nicht geteilt werden.",
 };

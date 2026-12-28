@@ -713,4 +713,11 @@ export const pl: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Logowanie przez Google nie powiodło się podczas łączenia z Drive. Spróbuj ponownie.",
   "settings.backupDrive.callback.no_refresh_token": "Google nie przyznał dostępu offline. Usuń ppipac z uprawnień konta Google i połącz ponownie.",
   "settings.backupDrive.callback.error": "Połączenie z Google Drive nie powiodło się. Spróbuj ponownie.",
+
+  "avatar.open": "Otwórz zdjęcie: {name}",
+  "avatar.loadingFull": "Wczytywanie pełnej jakości…",
+  "avatar.smallOnly": "Pełna jakość jest teraz niedostępna.",
+  "avatar.save": "Zapisz",
+  "avatar.share": "Udostępnij",
+  "avatar.shareFailed": "Nie udało się udostępnić zdjęcia.",
 };

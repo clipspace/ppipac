@@ -715,4 +715,11 @@ export const es: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "El inicio de sesión de Google falló al conectar Drive. Inténtalo de nuevo.",
   "settings.backupDrive.callback.no_refresh_token": "Google no concedió acceso sin conexión. Quita ppipac de los permisos de tu cuenta de Google y vuelve a conectar.",
   "settings.backupDrive.callback.error": "No se pudo conectar Google Drive. Inténtalo de nuevo.",
+
+  "avatar.open": "Abrir la foto de {name}",
+  "avatar.loadingFull": "Cargando en calidad completa…",
+  "avatar.smallOnly": "La calidad completa no está disponible ahora.",
+  "avatar.save": "Guardar",
+  "avatar.share": "Compartir",
+  "avatar.shareFailed": "No se pudo compartir la foto.",
 };

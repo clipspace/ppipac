@@ -717,4 +717,11 @@ export const pt: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "O início de sessão Google falhou ao ligar o Drive. Tente novamente.",
   "settings.backupDrive.callback.no_refresh_token": "O Google não concedeu acesso offline. Remova o ppipac das permissões da sua conta Google e volte a ligar.",
   "settings.backupDrive.callback.error": "Não foi possível ligar o Google Drive. Tente novamente.",
+
+  "avatar.open": "Abrir a foto de {name}",
+  "avatar.loadingFull": "A carregar em qualidade total…",
+  "avatar.smallOnly": "A qualidade total não está disponível agora.",
+  "avatar.save": "Guardar",
+  "avatar.share": "Partilhar",
+  "avatar.shareFailed": "Não foi possível partilhar a foto.",
 };
