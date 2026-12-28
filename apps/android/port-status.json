@@ -509,9 +509,9 @@
     {
       "id": "screen.drive-backup",
       "title": "Google Drive encrypted backup",
-      "status": "not started",
-      "commit": null,
-      "notes": "New in beta 06abc70 (7af7925, 55be8cb, 2393920, 342c795, 14b9d77, a37a494, fa003a4, 249789e): /api/v1/backup/drive/{status,connect,disconnect,run,settings,backups,callback} with drive schemas/errors (plain_mode_unsupported, drive_not_configured/not_connected/unavailable, reconnect_required, invalid_return_to, invalid_oauth_state, archive_failed); settings/drive-backup-section.tsx, lib/drive-backup.ts, drive-callback-pending.ts, encrypted per-user vault backups OAuth return_to allowlist and locked callback deep link (row 36), auto/media/retention settings 1..100."
+      "status": "in progress",
+      "commit": "this commit",
+      "notes": "New in beta 06abc70 (7af7925, 55be8cb, 2393920, 342c795, 14b9d77, a37a494, fa003a4, 249789e): /api/v1/backup/drive/{status,connect,disconnect,run,settings,backups,callback} with drive schemas/errors (plain_mode_unsupported, drive_not_configured/not_connected/unavailable, reconnect_required, invalid_return_to, invalid_oauth_state, archive_failed); settings/drive-backup-section.tsx, lib/drive-backup.ts, drive-callback-pending.ts, encrypted per-user vault backups OAuth return_to allowlist and locked callback deep link (row 36), auto/media/retention settings 1..100. Ported in this commit (pure rules): DriveBackup.kt carries lib/drive-backup.ts + drive-callback-pending.ts (callback param/query parsing + toast keys, error key map/guards, Google HTTPS auth URL guard, relative/absolute backup time and size format, retention 1..100 parse/step, status/list normalization, backupFinished, pending callback serialization/parse/settings-path/remember gate + DrivePendingStore seam); tests in DriveBackupTest. Remaining: /api/v1/backup/drive/* API wiring, settings backup section UI + deep-link callback handling, auto-backup triggers, native/webview OAuth flow."
     },
     {
       "id": "core.custom-emoji-palette",
