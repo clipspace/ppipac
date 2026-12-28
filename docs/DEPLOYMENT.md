@@ -321,7 +321,7 @@ An OpenCode automation keeps the bridge/source adapters fresh:
   releases. Follow its findings through the normal TODO/DONE review and test
   matrix.
 - **Trusted-account toggle from Clip Pal chat:** accounts on the coder
-  allowlist (`canUseCoder`: `jachymsolta`, `ockotajny`, `dandul` by default,
+  allowlist (`canUseCoder`: `jachymsolta`, `dandul` by default,
   `CLIP_PAL_CODER_USERS` overrides) can DM clip pal explicit commands:
   `zapni research agenty` / `vypni research agenty` / `stav research agentů`
   (English: `enable research agents`, `disable research agents`,

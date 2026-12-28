@@ -72,7 +72,7 @@ const AMBIGUOUS_ACTION_START_RE =
 const CODE_SIGNAL_RE =
   /\b(?:rep(?:o|u|a|em|ozitari\w*)|app(?:ka|ky|ku|ce|kou|ek|s)?|apk(?:a|y|u|ou|em)?|aplikac\w*|ppipac|kod\w*|soubor\w*|commit\w*|build\w*|opencode|deploy\w*|readme|test(?:y|u|em|ov\w*|ovat|uj|ing|s|er\w*)?|branch|beta|worktree\w*|git\w*|script\w*|skript\w*|endpoint\w*|backend\w*|frontend\w*|api|npm|node\w*|mjs|tsx?|typecheck|ui)\b/;
 
-export const DEFAULT_CODER_USERS = ["jachymsolta", "ockotajny", "dandul"];
+export const DEFAULT_CODER_USERS = ["jachymsolta", "dandul"];
 
 /**
  * Accounts that may start agent jobs. `CLIP_PAL_CODER_USERS` (comma separated

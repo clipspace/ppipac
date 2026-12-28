@@ -441,7 +441,7 @@ test("runCoderJob: mock runner posts ack then final reply, no real opencode", as
 
 test("canUseCoder: only Jáchym and Daniel may start agents", () => {
   const allowed = coderUsers({});
-  for (const name of ["jachymsolta", "ockotajny", "dandul", "Dandul"]) {
+  for (const name of ["jachymsolta", "dandul", "Dandul"]) {
     assert.equal(canUseCoder(name, allowed), true, name);
   }
   for (const name of ["clippal", "somebody", "dandul2", "", null, undefined]) {

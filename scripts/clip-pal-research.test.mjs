@@ -95,7 +95,7 @@ test("parseResearchAdminCommand: ordinary chat and other targets stay out", () =
 });
 
 test("canUseCoder allowlist: Jáchym, ocko and Daniel allowed, everyone else denied", () => {
-  for (const user of ["jachymsolta", "ockotajny", "dandul"]) {
+  for (const user of ["jachymsolta", "dandul"]) {
     assert.equal(canUseCoder(user), true, user);
     assert.equal(canUseCoder(user.toUpperCase()), true, `${user} case`);
   }
@@ -282,7 +282,7 @@ test("applyResearchAdminCommand: trusted account enables paused research automat
       },
     ]);
     const logs = [];
-    for (const username of ["jachymsolta", "ockotajny", "dandul"]) {
+    for (const username of ["jachymsolta", "dandul"]) {
       assert.equal(canUseCoder(username), true);
     }
     const result = applyResearchAdminCommand({
@@ -389,8 +389,8 @@ test("applyResearchAdminCommand: missing automation and API failures are honest 
     ]);
     const missing = applyResearchAdminCommand({
       command: { action: "enable", target: "research" },
-      username: "ockotajny",
-      actor: "ockotajny",
+      username: "jachymsolta",
+      actor: "jachymsolta",
       statePath,
       repoRoot: REPO,
       api: none.api,
@@ -402,8 +402,8 @@ test("applyResearchAdminCommand: missing automation and API failures are honest 
     const down = fakeOpencode([], { failGet: true });
     const getError = applyResearchAdminCommand({
       command: { action: "enable", target: "research" },
-      username: "ockotajny",
-      actor: "ockotajny",
+      username: "jachymsolta",
+      actor: "jachymsolta",
       statePath,
       repoRoot: REPO,
       api: down.api,
@@ -417,8 +417,8 @@ test("applyResearchAdminCommand: missing automation and API failures are honest 
     );
     const postError = applyResearchAdminCommand({
       command: { action: "enable", target: "research" },
-      username: "ockotajny",
-      actor: "ockotajny",
+      username: "jachymsolta",
+      actor: "jachymsolta",
       statePath,
       repoRoot: REPO,
       api: failing.api,
