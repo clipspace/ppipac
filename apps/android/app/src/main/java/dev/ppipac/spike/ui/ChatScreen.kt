@@ -129,6 +129,7 @@ import dev.ppipac.spike.data.MediaPreview
 import dev.ppipac.spike.data.MediaPreviewInput
 import dev.ppipac.spike.data.MediaUnavailableText
 import dev.ppipac.spike.data.Message
+import dev.ppipac.spike.data.MessageCache
 import dev.ppipac.spike.data.Poll
 import dev.ppipac.spike.data.PollCreate
 import dev.ppipac.spike.data.PollVoteAffordance
@@ -2295,7 +2296,7 @@ private fun DeliveryMeta(
                 style = MaterialTheme.typography.labelSmall,
                 color = Ppipac.danger,
             )
-            if (message.failed) {
+            if (MessageCache.canRetryMessage(message)) {
                 Text(
                     text = "Try again",
                     style = MaterialTheme.typography.labelSmall,

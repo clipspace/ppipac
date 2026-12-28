@@ -1518,6 +1518,103 @@ class MessageCacheTest {
         assertEquals(3_000L, next.savedAt)
     }
 
+    @Test
+    fun tombstoneHidesLateFailedEchoAndExpires() {
+        MessageCache.clearFailedMessageTombstones()
+        try {
+            val stamp = System.currentTimeMillis()
+            val temp = outgoing("local:1:2", clientId = "cid-tombstone", status = "failed")
+            MessageCache.tombstoneFailedMessage(temp, stamp)
+            assertTrue(MessageCache.isMessageTombstoned(temp, stamp))
+            val late = outgoing("server-9", clientId = "cid-tombstone", status = "failed")
+            assertEquals(emptyList<Message>(), MessageCache.insertMessage(listOf(temp), late))
+            assertEquals(
+                listOf("server-other"),
+                MessageCache.preserveOptimisticOnPage(
+                    existing = listOf(temp),
+                    page = listOf(
+                        late,
+                        outgoing("server-other", status = "sent", text = "x"),
+                    ),
+                    olderThanMs = null,
+                    now = stamp,
+                ).map { it.id },
+            )
+            val chats = listOf(chat().copy(lastMessageId = "local:1:2", lastMessageClientId = "cid-tombstone"))
+            assertSame(chats, MessageCache.applyMessageToChats(chats, late, null))
+            assertFalse(MessageCache.isMessageTombstoned(late, stamp + MessageCache.DELETED_FAILED_TOMBSTONE_MS))
+        } finally {
+            MessageCache.clearFailedMessageTombstones()
+        }
+    }
+
+    @Test
+    fun retryEligibilityFollowsOutgoingFailedAndClientIdRules() {
+        val saved = outgoing("00000000-0000-0000-0000-000000000001", clientId = "cid-1", status = "failed")
+        assertTrue(MessageCache.canRetryMessage(saved))
+        assertTrue(MessageCache.canRetryMessage(saved.copy(id = "local:1:2")))
+        assertTrue(MessageCache.canRetryMessage(saved.copy(clientId = "  cid  ")))
+        assertFalse(MessageCache.canRetryMessage(saved.copy(clientId = null)))
+        assertFalse(MessageCache.canRetryMessage(saved.copy(clientId = "   ")))
+        assertFalse(MessageCache.canRetryMessage(saved.copy(status = "pending")))
+        assertFalse(MessageCache.canRetryMessage(saved.copy(status = "sent")))
+        assertFalse(MessageCache.canRetryMessage(saved.copy(direction = "incoming")))
+        assertTrue(MessageCache.canRetryMessage(saved.copy(id = "local:1:2", clientId = null)))
+        assertFalse(MessageCache.canRetryMessage(saved.copy(clientId = "ppipac:caption:abc")))
+        assertFalse(MessageCache.canRetryMessage(saved.copy(clientId = "caption:abc")))
+    }
+
+    @Test
+    fun withoutDeletedChatsDropsTombstonedIdsKeepingOrder() {
+        val rows = listOf(chat(id = "a"), chat(id = "b"), chat(id = "c"))
+        assertEquals(listOf("a", "c"), MessageCache.withoutDeletedChats(rows, listOf("b", "gone")).map { it.id })
+        assertSame(rows, MessageCache.withoutDeletedChats(rows, null))
+        assertSame(rows, MessageCache.withoutDeletedChats(rows, emptyList()))
+    }
+
+    @Test
+    fun patchMessageInPlaceMatchesClientIdAndRespectsOnlyStatuses() {
+        val rows = listOf(
+            outgoing("server-1", clientId = "cid-1", status = "failed"),
+            outgoing("server-2", clientId = "cid-2", status = "failed"),
+        )
+        val patched = MessageCache.patchMessageInPlace(
+            messages = rows,
+            targetId = "server-old",
+            targetClientId = "cid-1",
+        ) { MessageCache.markRetrying(it) }
+        assertEquals("pending", patched[0].status)
+        assertEquals("failed", patched[1].status)
+        assertSame(
+            rows,
+            MessageCache.patchMessageInPlace(
+                messages = rows,
+                targetId = "server-old",
+                targetClientId = "cid-1",
+                onlyStatuses = setOf("pending"),
+            ) { MessageCache.markRetrying(it) },
+        )
+    }
+
+    @Test
+    fun replaceOptimisticUpsertsSavedFailureInPlaceKeepingConcurrentReceipts() {
+        val failed = outgoing("server-1", clientId = "cid-1", status = "failed")
+        val ahead = outgoing(
+            "server-1",
+            clientId = "cid-1",
+            status = "read",
+        ).copy(
+            reads = listOf(MessageRead("u2", "Bob", "2026-12-20T10:00:05.000Z")),
+        )
+        val staleHttp = outgoing("server-1", clientId = "cid-1", status = "pending", text = "hello")
+        var rows = MessageCache.insertMessage(emptyList(), failed)
+        rows = MessageCache.insertMessage(rows, ahead)
+        rows = MessageCache.replaceOptimistic(rows, "server-1", staleHttp)
+        assertEquals(1, rows.size)
+        assertEquals("read", rows[0].status)
+        assertEquals(1, rows[0].reads.size)
+    }
+
     private class MemoryStore(private var raw: String?) : CacheStore {
         var cleared = false
             private set

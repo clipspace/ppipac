@@ -1350,9 +1350,11 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Retry one failed row, the button RN draws on a local message. */
+    /** Retry one failed row, the button RN draws on a failed outgoing message. */
     fun retryMessage(id: String) {
-        val message = state.messages.firstOrNull { it.id == id && it.failed } ?: return
+        val message = state.messages.firstOrNull {
+            it.id == id && MessageCache.canRetryMessage(it)
+        } ?: return
         retry(message)
     }
 
@@ -1369,12 +1371,12 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         // actually reached the server the answer is that row, not a duplicate.
         val clientId = message.clientId ?: MessageCache.createClientId()
         state = state.copy(
-            messages = state.messages.map {
-                if (it.id == message.id) {
-                    MessageCache.markRetrying(it).copy(clientId = it.clientId ?: clientId)
-                } else {
-                    it
-                }
+            messages = MessageCache.patchMessageInPlace(
+                messages = state.messages,
+                targetId = message.id,
+                targetClientId = message.clientId,
+            ) {
+                MessageCache.markRetrying(it).copy(clientId = it.clientId ?: clientId)
             },
             failure = null,
         )
@@ -1398,9 +1400,11 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     throw error
                 } catch (error: Exception) {
                     val open = patchSettledLog(route.id) { messages ->
-                        messages.map {
-                            if (it.id == message.id) MessageCache.markFailed(it) else it
-                        }
+                        MessageCache.patchMessageInPlace(
+                            messages = messages,
+                            targetId = message.id,
+                            targetClientId = message.clientId,
+                        ) { MessageCache.markFailed(it) }
                     }
                     if (open) {
                         state = state.copy(

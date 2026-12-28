@@ -73,6 +73,13 @@ object MessageCache {
     const val OPTIMISTIC_PREFIX = "local:"
     const val OUTGOING_MATCH_WINDOW_MS = 60_000L
     const val PRESERVE_RECENT_WINDOW_MS = 5 * 60_000L
+    const val DELETED_FAILED_TOMBSTONE_MS = 5 * 60_000L
+
+    /** Server-reserved client-id namespaces a user retry must never post. */
+    private val RESERVED_CLIENT_ID_PREFIXES = listOf("ppipac:", "caption:")
+
+    /** Failed local sends deleted within the last five minutes, by client id. */
+    private val deletedFailedTombstones = HashMap<String, Long>()
 
     private const val HEADER = "ppipac-cache"
     private const val CHAT = "c"
@@ -114,6 +121,61 @@ object MessageCache {
 
     /** `createClientId()`: a UUID v4 for one send request. */
     fun createClientId(): String = java.util.UUID.randomUUID().toString()
+
+    /** Whether a client id uses a server-reserved namespace (e.g. caption rows). */
+    fun isReservedClientId(clientId: String?): Boolean {
+        val trimmed = clientId?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        return RESERVED_CLIENT_ID_PREFIXES.any { trimmed.startsWith(it) }
+    }
+
+    /**
+     * Hide a deleted failed local send's future server echo by its client id
+     * for five minutes, as `tombstoneFailedMessage()` in message-cache.ts.
+     */
+    fun tombstoneFailedMessage(message: Message, now: Long = System.currentTimeMillis()) {
+        val clientId = messageClientId(message) ?: return
+        val iterator = deletedFailedTombstones.entries.iterator()
+        while (iterator.hasNext()) {
+            if (iterator.next().value <= now) iterator.remove()
+        }
+        deletedFailedTombstones[clientId] = now + DELETED_FAILED_TOMBSTONE_MS
+    }
+
+    /** Whether an incoming row belongs to a recently deleted failed local send. */
+    fun isMessageTombstoned(message: Message, now: Long = System.currentTimeMillis()): Boolean {
+        val clientId = messageClientId(message) ?: return false
+        val expiresAt = deletedFailedTombstones[clientId] ?: return false
+        if (expiresAt <= now) {
+            deletedFailedTombstones.remove(clientId)
+            return false
+        }
+        return true
+    }
+
+    /** Test seam: forget every failed-delete tombstone. */
+    fun clearFailedMessageTombstones() {
+        deletedFailedTombstones.clear()
+    }
+
+    /**
+     * Whether the row may be retried (`canRetryMessage()` in message-cache.ts):
+     * a failed outgoing row is retryable when it is local (`local:*`) or carries
+     * a usable, non-reserved client id so the server claims the failed row.
+     */
+    fun canRetryMessage(message: Message): Boolean {
+        if (message.direction != "outgoing" || message.status != "failed") return false
+        if (isOptimisticId(message.id)) return true
+        val clientId = messageClientId(message) ?: return false
+        return !isReservedClientId(clientId)
+    }
+
+    /** Drop chat ids the server reported deleted, keeping the rest in order. */
+    fun withoutDeletedChats(chats: List<Chat>, deletedIds: List<String>?): List<Chat> {
+        if (deletedIds.isNullOrEmpty()) return chats
+        val deleted = deletedIds.toSet()
+        return chats.filterNot { it.id in deleted }
+    }
 
     /** Load and hydrate the previous cache. A corrupt file is disposable. */
     fun load(store: CacheStore, now: Long): CachedWorkspace? {
@@ -349,6 +411,13 @@ object MessageCache {
         times: MutableMap<String, Long>,
     ): List<Message> {
         val incomingClient = messageClientId(incoming)
+        if (isMessageTombstoned(incoming)) {
+            fun drop(item: Message): Boolean =
+                item.id == incoming.id ||
+                    (incomingClient != null && messageClientId(item) == incomingClient)
+            if (messages.none(::drop)) return messages
+            return messages.filterNot(::drop)
+        }
         val exactIndex = messages.indexOfFirst { it.id == incoming.id }.takeIf { it >= 0 }
         val byClientIndex = if (incomingClient != null) {
             messages.indexOfFirst {
@@ -402,13 +471,49 @@ object MessageCache {
     ): List<Message> {
         val temporary = messages.firstOrNull { it.id == temporaryId }
         val clientId = messageClientId(saved) ?: temporary?.let { messageClientId(it) }
-        val withoutTemporary = messages.filterNot { it.id == temporaryId }
-        val reconciled = if (clientId != null && messageClientId(saved) == null) {
+        // Drop an optimistic placeholder first (no-op once the WS echo already
+        // replaced it), then upsert the latest saved payload. A saved server
+        // row (failed-message retry by UUID) is upserted in place so
+        // insertMessage merges with the forward-only receipt rule instead of
+        // deleting and reinserting an older HTTP snapshot.
+        val withoutTemporary = if (temporary != null && isOptimisticId(temporaryId)) {
+            messages.filterNot { it.id == temporaryId }
+        } else {
+            messages
+        }
+        val base = if (clientId != null && messageClientId(saved) == null) {
             saved.copy(clientId = clientId)
         } else {
             saved
         }
-        return insertMessage(withoutTemporary, reconciled)
+        return insertMessage(withoutTemporary, base)
+    }
+
+    /**
+     * Patch a row by id or idempotency key (`patchMessageInPlace` in
+     * message-cache.ts). Used by retry state transitions when an echo may have
+     * swapped the row id mid-request; [onlyStatuses] restricts which rows are
+     * touched (e.g. only a `failed` one).
+     */
+    fun patchMessageInPlace(
+        messages: List<Message>,
+        targetId: String,
+        targetClientId: String?,
+        onlyStatuses: Set<String>? = null,
+        patch: (Message) -> Message,
+    ): List<Message> {
+        val clientId = messageClientId(targetClientId)
+        var changed = false
+        val next = messages.map { message ->
+            if (onlyStatuses != null && message.status !in onlyStatuses) return@map message
+            val matches = message.id == targetId ||
+                (clientId != null && messageClientId(message) == clientId)
+            if (!matches) return@map message
+            val updated = patch(message)
+            if (updated != message) changed = true
+            updated
+        }
+        return if (changed) next else messages
     }
 
     private const val NO_TIME = Long.MIN_VALUE
@@ -520,7 +625,8 @@ object MessageCache {
         now: Long,
     ): List<Message> {
         val times = HashMap<String, Long>()
-        val boundary = olderThanMs ?: pageOldestMs(page)
+        val visiblePage = page.filterNot { isMessageTombstoned(it, now) }
+        val boundary = olderThanMs ?: pageOldestMs(visiblePage)
         val olderHistory = ArrayList<Message>()
         val pageRegion = ArrayList<Message>()
         for (message in existing) {
@@ -533,8 +639,9 @@ object MessageCache {
         val candidates = pageRegion + olderHistory.filter { isOptimisticId(it.id) }
         val preserved = ArrayList<Message>()
         for (candidate in candidates) {
+            if (isMessageTombstoned(candidate, now)) continue
             if (!shouldPreserveCachedRow(candidate, now, times)) continue
-            if (page.any { coveredBy(candidate, it) }) continue
+            if (visiblePage.any { coveredBy(candidate, it) }) continue
             if (preserved.any { coveredBy(candidate, it) }) continue
             preserved.add(candidate)
         }
@@ -542,7 +649,7 @@ object MessageCache {
         for (message in olderHistory) {
             if (!isOptimisticId(message.id)) merged[message.id] = message
         }
-        for (message in page) merged[message.id] = message
+        for (message in visiblePage) merged[message.id] = message
         for (message in preserved) if (message.id !in merged) merged[message.id] = message
         return chronologically(merged.values.toList(), times)
     }
@@ -626,6 +733,7 @@ object MessageCache {
         message: Message,
         activeChatId: String?,
     ): List<Chat> {
+        if (isMessageTombstoned(message)) return chats
         val index = chats.indexOfFirst { it.id == message.chatId }
         if (index < 0) return chats
         val current = chats[index]
