@@ -346,6 +346,7 @@ export const pl: Record<TranslationKey, string> = {
   "feedback.open": "Otwórz zgłoszenie na GitHubie",
   "feedback.note": "Bez telemetrii. Link tylko otwiera GitHuba.",
 
+  "connections.experimental": "Eksperymentalne",
   "connections.mode": "Sposób logowania",
   "connections.modeBot": "Bot / integracja",
   "connections.modeUser": "Twoje konto",

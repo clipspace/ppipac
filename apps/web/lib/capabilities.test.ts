@@ -5,10 +5,12 @@ import {
   CAPABILITY_KEYS,
   FALLBACK_CAPABILITIES,
   LOCAL_CAPABILITIES,
+  SOURCE_LABELS,
   LOCAL_DIRECT_CAPABILITIES,
   canCreatePollInChat,
   capabilityLimitations,
   capabilityNotice,
+  isExperimentalSource,
   pollCreationReadOnly,
   pollKindCopy,
   resolveCapabilities,
@@ -256,5 +258,14 @@ describe("poll creation capability", () => {
     expect(
       canCreatePollInChat({ ...whatsapp, local_polls: true }, false, "whatsapp"),
     ).toBe(true);
+  });
+});
+
+describe("experimental networks", () => {
+  it("marks everything except WhatsApp, Instagram and local rooms", () => {
+    const stable = (Object.keys(SOURCE_LABELS) as (keyof typeof SOURCE_LABELS)[]).filter(
+      (source) => !isExperimentalSource(source),
+    );
+    expect(stable.sort()).toEqual(["instagram", "local", "whatsapp"]);
   });
 });

@@ -39,6 +39,15 @@ const MONOGRAMS: Record<ChatSource, string> = {
   local: "PP",
 };
 
+/**
+ * Only WhatsApp and Instagram are stable in 1.0. Every other network works but
+ * is marked experimental wherever it is listed or connected. Local ppipac rooms
+ * are not a network, so they are never marked.
+ */
+export function isExperimentalSource(source: ChatSource | Source): boolean {
+  return source !== "whatsapp" && source !== "instagram" && source !== "local";
+}
+
 export function sourceBrandName(source: ChatSource | Source): SourceBrand | null {
   return SOURCE_BRANDS[source] ?? null;
 }

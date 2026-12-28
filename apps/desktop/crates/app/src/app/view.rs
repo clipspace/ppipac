@@ -101,6 +101,15 @@ fn chip(value: impl Into<String>, color: Color, background: Color) -> Element<'s
         .into()
 }
 
+/// "Experimental" tag for networks that are not stable yet, empty otherwise.
+fn experimental_chip(source: &str) -> Element<'static, Message> {
+    if ppipac_desktop_core::sources::is_experimental_source(source) {
+        chip("Experimental", theme::moss(), theme::wash())
+    } else {
+        gap(0).into()
+    }
+}
+
 const SNAPCHAT_YELLOW: Color = Color::from_rgb8(0xFF, 0xFC, 0x00);
 const SNAPCHAT_INK: Color = Color::from_rgb8(0x13, 0x1F, 0x1A);
 
@@ -3860,6 +3869,8 @@ impl App {
                     chip("Connect", theme::signal_ink(), theme::signal()),
                     gap(6),
                     medium(label_text.clone(), 16, theme::ink()),
+                    gap(6),
+                    experimental_chip(&form.source),
                     space().width(Length::Fill),
                     button(label("Cancel", 10, theme::moss()))
                         .padding(Padding::from([2, 5]))
@@ -4197,7 +4208,12 @@ impl App {
                 source_chip(&source.id, theme::moss(), theme::paper_color()),
                 gap(8),
                 column![
-                    medium(source.display_label(), 14, theme::ink()),
+                    row![
+                        medium(source.display_label(), 14, theme::ink()),
+                        gap(6),
+                        experimental_chip(&source.id),
+                    ]
+                    .align_y(Alignment::Center),
                     label(capability_summary(&caps), 9, theme::moss()),
                 ]
                 .spacing(1)

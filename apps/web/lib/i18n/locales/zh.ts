@@ -276,6 +276,7 @@ export const zh: Record<TranslationKey, string> = {
   "feedback.open": "打开 GitHub 议题",
   "feedback.note": "没有遥测。此链接只会打开 GitHub。",
 
+  "connections.experimental": "实验性功能",
   "connections.mode": "登录模式",
   "connections.modeBot": "机器人 / 集成",
   "connections.modeUser": "你自己的账户",

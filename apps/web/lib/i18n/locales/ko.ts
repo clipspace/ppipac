@@ -276,6 +276,7 @@ export const ko: Record<TranslationKey, string> = {
   "feedback.open": "GitHub 이슈 열기",
   "feedback.note": "텔레메트리 없음. 링크를 누르면 GitHub만 열립니다.",
 
+  "connections.experimental": "실험적 기능",
   "connections.mode": "로그인 모드",
   "connections.modeBot": "봇 / 연동",
   "connections.modeUser": "내 계정",

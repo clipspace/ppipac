@@ -345,6 +345,7 @@ export const ru: Record<TranslationKey, string> = {
   "feedback.open": "Открыть issue на GitHub",
   "feedback.note": "Без телеметрии. Ссылка только открывает GitHub.",
 
+  "connections.experimental": "Экспериментальное",
   "connections.mode": "Способ входа",
   "connections.modeBot": "Бот / интеграция",
   "connections.modeUser": "Ваш аккаунт",

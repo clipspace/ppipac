@@ -153,6 +153,15 @@ export const FALLBACK_CAPABILITIES: Record<SourceId, Capabilities> = {
   },
 };
 
+/**
+ * Only WhatsApp and Instagram are stable in 1.0. Every other network works but
+ * is marked experimental wherever it is listed or connected. Local ppipac rooms
+ * are not a network, so they are never marked.
+ */
+export function isExperimentalSource(source: ChatSource): boolean {
+  return source !== "whatsapp" && source !== "instagram" && source !== "local";
+}
+
 export const SOURCE_LABELS: Record<ChatSource, string> = {
   whatsapp: "WhatsApp",
   telegram: "Telegram",

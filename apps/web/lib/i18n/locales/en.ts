@@ -347,6 +347,7 @@ export const en = {
   "feedback.open": "Open GitHub issue",
   "feedback.note": "No telemetry. The link only opens GitHub.",
 
+  "connections.experimental": "Experimental",
   "connections.mode": "Sign-in mode",
   "connections.modeBot": "Bot / integration",
   "connections.modeUser": "Your own account",

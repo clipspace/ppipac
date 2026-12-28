@@ -339,6 +339,7 @@ export const cs: Record<TranslationKey, string> = {
   "feedback.open": "Otevřít issue na GitHubu",
   "feedback.note": "Žádná telemetrie. Odkaz pouze otevře GitHub.",
 
+  "connections.experimental": "Experimentální",
   "connections.mode": "Způsob přihlášení",
   "connections.modeBot": "Bot / integrace",
   "connections.modeUser": "Váš vlastní účet",

@@ -342,6 +342,7 @@ export const tr: Record<TranslationKey, string> = {
   "feedback.open": "GitHub sorun kaydı aç",
   "feedback.note": "Telemetri yok. Bağlantı yalnızca GitHub'ı açar.",
 
+  "connections.experimental": "Deneysel",
   "connections.mode": "Giriş modu",
   "connections.modeBot": "Bot / entegrasyon",
   "connections.modeUser": "Kendi hesabınız",

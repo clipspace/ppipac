@@ -342,6 +342,7 @@ export const vi: Record<TranslationKey, string> = {
   "feedback.open": "Mở issue trên GitHub",
   "feedback.note": "Không thu thập thông tin đo lường. Liên kết chỉ mở GitHub.",
 
+  "connections.experimental": "Thử nghiệm",
   "connections.mode": "Chế độ đăng nhập",
   "connections.modeBot": "Bot / tích hợp",
   "connections.modeUser": "Tài khoản của riêng bạn",

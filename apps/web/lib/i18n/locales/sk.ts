@@ -342,6 +342,7 @@ export const sk: Record<TranslationKey, string> = {
   "feedback.open": "Otvoriť issue na GitHube",
   "feedback.note": "Žiadna telemetria. Odkaz iba otvorí GitHub.",
 
+  "connections.experimental": "Experimentálne",
   "connections.mode": "Spôsob prihlásenia",
   "connections.modeBot": "Bot / integrácia",
   "connections.modeUser": "Váš vlastný účet",

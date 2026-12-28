@@ -24,6 +24,7 @@ import {
 } from "@/lib/add-apps";
 import { motion } from "@/lib/motion";
 import { useI18n } from "@/lib/i18n";
+import { isExperimentalSource } from "@/lib/source-brand";
 import { colors, fonts } from "@/lib/theme";
 import type {
   AccountStatus,
@@ -257,6 +258,10 @@ function LauncherTile({
           pressedScale={0.94}
           accessibilityRole="button"
           accessibilityLabel={`${sourceLabel(source)}, ${
+            isExperimentalSource(source)
+              ? `${t("settings.experimental.title")}, `
+              : ""
+          }${
             !available
               ? t("accounts.unavailable")
               : connected
@@ -280,6 +285,17 @@ function LauncherTile({
           >
             {available ? sourceLabel(source) : t("accounts.unavailable")}
           </AppText>
+          {isExperimentalSource(source) ? (
+            <AppText
+              variant="micro"
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              color={colors.moss}
+              style={styles.tileTag}
+            >
+              {t("settings.experimental.title")}
+            </AppText>
+          ) : null}
         </PressableScale>
       </View>
     </Animated.View>
@@ -307,5 +323,6 @@ const styles = StyleSheet.create({
     textAlign: "center",
     maxWidth: "100%",
   },
+  tileTag: { fontSize: 10, lineHeight: 13, marginTop: -4, maxWidth: "100%" },
   unavailable: { opacity: 0.4 },
 });

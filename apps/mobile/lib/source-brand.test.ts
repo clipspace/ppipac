@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { sourceBrandName, sourceMonogram } from "./source-brand";
+import { isExperimentalSource, sourceBrandName, sourceMonogram } from "./source-brand";
 
 describe("source brand icons", () => {
   it("gives Instagram its real brand mark instead of the IG monogram", () => {
@@ -22,6 +22,23 @@ describe("source brand icons", () => {
       expect(sourceBrandName(source)).toBe(source);
     }
     expect(sourceMonogram("snapchat")).toBe("SC");
+  });
+
+  it("marks every network except WhatsApp and Instagram as experimental", () => {
+    for (const source of ["whatsapp", "instagram", "local"] as const) {
+      expect(isExperimentalSource(source)).toBe(false);
+    }
+    for (const source of [
+      "telegram",
+      "discord",
+      "slack",
+      "matrix",
+      "facebook",
+      "snapchat",
+      "sms",
+    ] as const) {
+      expect(isExperimentalSource(source)).toBe(true);
+    }
   });
 
   it("keeps local rooms as the ppipac monogram", () => {

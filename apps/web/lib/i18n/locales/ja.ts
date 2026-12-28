@@ -342,6 +342,7 @@ export const ja: Record<TranslationKey, string> = {
   "feedback.open": "GitHub で Issue を開く",
   "feedback.note": "テレメトリはありません。リンクは GitHub を開くだけです。",
 
+  "connections.experimental": "実験的機能",
   "connections.mode": "サインインモード",
   "connections.modeBot": "ボット / インテグレーション",
   "connections.modeUser": "あなた自身のアカウント",

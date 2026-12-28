@@ -342,6 +342,7 @@ export const id: Record<TranslationKey, string> = {
   "feedback.open": "Buka issue GitHub",
   "feedback.note": "Tanpa telemetri. Tautan hanya membuka GitHub.",
 
+  "connections.experimental": "Eksperimental",
   "connections.mode": "Mode masuk",
   "connections.modeBot": "Bot / integrasi",
   "connections.modeUser": "Akunmu sendiri",

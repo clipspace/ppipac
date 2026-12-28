@@ -262,6 +262,7 @@ export const genz: Record<TranslationKey, string> = {
   "feedback.suggestedPlaceholder": "Write a better wording (optional)",
   "feedback.open": "Open GitHub issue 🐙",
   "feedback.note": "No telemetry. The link only opens GitHub. 🔗",
+  "connections.experimental": "Experimental 🧪",
   "connections.mode": "Mode 🎛️",
   "connections.modeBot": "Bot 🤖",
   "connections.modeUser": "Your account 👤",

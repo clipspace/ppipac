@@ -827,6 +827,13 @@ pub fn default_credential_fields(source: &str) -> Vec<CredentialField> {
     }
 }
 
+/// Only WhatsApp and Instagram are stable in 1.0; every other network is marked
+/// experimental. Local ppipac rooms are not a network.
+#[must_use]
+pub fn is_experimental_source(source: &str) -> bool {
+    !matches!(source, "whatsapp" | "instagram" | "local")
+}
+
 #[must_use]
 pub fn source_label(source: &str) -> &'static str {
     match source {
@@ -1388,6 +1395,16 @@ mod tests {
             "credential_fields": [],
             "docs_url": "https://example.invalid/discord",
         })
+    }
+
+    #[test]
+    fn only_whatsapp_and_instagram_are_stable() {
+        let stable: Vec<&str> = KNOWN_SOURCES
+            .into_iter()
+            .filter(|source| !is_experimental_source(source))
+            .collect();
+        assert_eq!(stable, ["whatsapp", "instagram"]);
+        assert!(!is_experimental_source("local"));
     }
 
     #[test]

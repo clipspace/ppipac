@@ -342,6 +342,7 @@ export const nl: Record<TranslationKey, string> = {
   "feedback.open": "GitHub-issue openen",
   "feedback.note": "Geen telemetrie. De link opent alleen GitHub.",
 
+  "connections.experimental": "Experimenteel",
   "connections.mode": "Aanmeldmodus",
   "connections.modeBot": "Bot / integratie",
   "connections.modeUser": "Je eigen account",

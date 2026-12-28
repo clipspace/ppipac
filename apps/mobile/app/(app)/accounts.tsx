@@ -57,6 +57,7 @@ import {
   type Rect,
 } from "@/lib/add-apps";
 import { api, describeError } from "@/lib/api";
+import { isExperimentalSource } from "@/lib/source-brand";
 import {
   accountStatusLabel,
   accountsForSource,
@@ -1395,6 +1396,9 @@ export default function AccountsScreen() {
             </AppText>
             <AppText variant="micro">
               {sourceLabel(account.source)}
+              {isExperimentalSource(account.source)
+                ? ` · ${t("settings.experimental.title")}`
+                : ""}
               {connected ? "" : ` · ${accountStatusLabel(account.status)}`}
             </AppText>
           </View>

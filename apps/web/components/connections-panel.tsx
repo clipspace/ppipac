@@ -5,6 +5,7 @@ import QRCode from "react-qr-code";
 
 import { ConnectionState } from "@/components/connection-state";
 import { SourceBadge } from "@/components/source-badge";
+import { isExperimentalSource } from "@/lib/capabilities";
 import { useConnections } from "@/components/connections-provider";
 import { useControlRoom } from "@/components/control-room";
 import { useToast } from "@/components/ui/toast";
@@ -212,6 +213,11 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
                   >
                     {source.label}
                     <SourceBadge source={source.id} />
+                    {isExperimentalSource(source.id) ? (
+                      <span className="border border-edge px-1.5 py-0.5 text-2xs leading-4 font-medium text-moss">
+                        {t("connections.experimental")}
+                      </span>
+                    ) : null}
                   </h3>
                   <p className="mt-1 max-w-prose text-xs leading-5 text-moss">
                     {source.description}

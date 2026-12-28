@@ -347,6 +347,7 @@ export const uk: Record<TranslationKey, string> = {
   "feedback.open": "Відкрити issue на GitHub",
   "feedback.note": "Без телеметрії. Посилання лише відкриває GitHub.",
 
+  "connections.experimental": "Експериментальне",
   "connections.mode": "Спосіб входу",
   "connections.modeBot": "Бот / інтеграція",
   "connections.modeUser": "Ваш обліковий запис",
