@@ -938,6 +938,21 @@ impl UserPaths {
             .map(|key| self.avatar_dir().join(format!("sender-{key}.removed")))
     }
 
+    /// Full-size photo of an opened chat avatar (`?size=full`).
+    #[must_use]
+    pub fn avatar_full_file(&self, chat_id: &str) -> Option<PathBuf> {
+        Uuid::parse_str(chat_id)
+            .ok()
+            .map(|_| self.avatar_dir().join(format!("{chat_id}.full")))
+    }
+
+    /// Full-size photo of an opened sender avatar (`?size=full`).
+    #[must_use]
+    pub fn sender_avatar_full_file(&self, remote_id: &str) -> Option<PathBuf> {
+        Self::sender_avatar_key(remote_id)
+            .map(|key| self.avatar_dir().join(format!("sender-{key}.full")))
+    }
+
     fn sender_avatar_key(remote_id: &str) -> Option<String> {
         let filtered: String = remote_id
             .chars()
@@ -1465,6 +1480,10 @@ pub const AVATAR_TRANSIENT_MISS_TTL: Duration = Duration::from_secs(90);
 /// Longer window for a bridge's explicit "no avatar" answer. Still expires so
 /// a privacy change or newly uploaded photo eventually appears.
 pub const AVATAR_NO_AVATAR_MISS_TTL: Duration = Duration::from_secs(30 * 60);
+/// How long an opened full-size avatar is kept before it is fetched again.
+const AVATAR_FULL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Most full-size avatars kept per user; the oldest go first.
+const AVATAR_FULL_MAX_FILES: usize = 50;
 /// Allowed cached avatar downscale sizes (`?s=` on avatar routes).
 pub const AVATAR_VARIANT_SIZES: [u32; 3] = [64, 128, 256];
 
@@ -6642,7 +6661,46 @@ impl UserStorage {
             let _ = std::fs::remove_file(ttl_file);
         }
         self.remove_avatar_variants(chat_id);
+        if let Some(full) = self.paths.avatar_full_file(&chat_id.to_string()) {
+            let _ = std::fs::remove_file(full);
+        }
         self.clear_avatar_missing(chat_id);
+    }
+
+    /// A full-size avatar fetched for this exact small photo. A changed or
+    /// removed small photo has another digest, so an old original never
+    /// outlives it.
+    pub fn cached_full_avatar(path: &Path, base_digest: &str) -> Option<Vec<u8>> {
+        let raw = Self::read_avatar_file_within(path, AVATAR_FULL_TTL)?;
+        Self::decode_avatar_variant(raw, base_digest)
+    }
+
+    /// Keep a full-size avatar next to the small one, never in place of it,
+    /// and drop expired or excess originals.
+    pub fn store_full_avatar(path: &Path, base_digest: &str, bytes: &[u8]) -> Result<(), AppError> {
+        if !Self::valid_avatar_digest(base_digest) || bytes.is_empty() {
+            return Err(AppError::internal("invalid full avatar"));
+        }
+        let dir = path
+            .parent()
+            .ok_or_else(|| AppError::internal("invalid avatar path"))?;
+        std::fs::create_dir_all(dir)?;
+        atomic_write_private(path, &Self::encode_avatar_variant(base_digest, bytes))?;
+        let mut files: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(dir)?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|file| file != path && file.extension().is_some_and(|ext| ext == "full"))
+            .filter_map(|file| Some((std::fs::metadata(&file).ok()?.modified().ok()?, file)))
+            .collect();
+        files.sort_unstable_by(|left, right| right.0.cmp(&left.0));
+        let now = SystemTime::now();
+        for (index, (modified, file)) in files.into_iter().enumerate() {
+            let expired = now.duration_since(modified).unwrap_or_default() > AVATAR_FULL_TTL;
+            if expired || index + 1 >= AVATAR_FULL_MAX_FILES {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+        Ok(())
     }
 
     /// Distinct incoming sender ids in a chat, newest first. Fallback for
@@ -6821,6 +6879,9 @@ impl UserStorage {
             let _ = std::fs::remove_file(ttl_file);
         }
         self.remove_sender_avatar_variants(remote_id);
+        if let Some(full) = self.paths.sender_avatar_full_file(remote_id) {
+            let _ = std::fs::remove_file(full);
+        }
     }
 
     fn remove_sender_avatar_variants(&self, remote_id: &str) {

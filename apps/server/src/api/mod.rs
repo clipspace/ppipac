@@ -12571,6 +12571,107 @@ fn avatar_client() -> Result<reqwest::Client, AppError> {
         .map_err(|error| AppError::internal(format!("avatar client: {error}")))
 }
 
+/// `size=full` asks for the original photo of an opened avatar.
+fn avatar_full_requested(query: &HashMap<String, String>) -> Result<bool, AppError> {
+    match query.get("size").map(|size| size.trim()) {
+        None | Some("") => Ok(false),
+        Some("full") => Ok(true),
+        Some(_) => Err(AppError::bad_request("size must be full")),
+    }
+}
+
+/// Longest edge of a photo, or `None` when the bytes are not a usable image.
+fn avatar_longest_edge(bytes: &[u8]) -> Option<u32> {
+    crate::storage::sniff_image_mime(bytes)?;
+    let (width, height) = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    Some(width.max(height))
+}
+
+/// Answer `?size=full` with the best photo available, `base` at worst.
+///
+/// The original is looked up only here, kept in its own file bound to the
+/// digest of `base`, and never written over the list photo. When it could not
+/// be fetched the client must ask again next time instead of caching the small
+/// photo under the full-size URL.
+async fn full_avatar_response(
+    state: &AppState,
+    user: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+    target: AvatarVariantTarget<'_>,
+    base: Vec<u8>,
+    headers: &HeaderMap,
+) -> Response {
+    match resolve_full_avatar(state, user, storage, chat, target, &base).await {
+        Some(bytes) => avatar_response(headers, bytes),
+        None => {
+            let content_type = crate::storage::sniff_image_mime(&base).unwrap_or("image/jpeg");
+            cached_bytes_response(headers, content_type, base, "private, no-cache")
+        }
+    }
+}
+
+/// `None` means the original could not be checked right now.
+async fn resolve_full_avatar(
+    state: &AppState,
+    user: &User,
+    storage: &UserStorage,
+    chat: &Chat,
+    target: AvatarVariantTarget<'_>,
+    base: &[u8],
+) -> Option<Vec<u8>> {
+    let (remote_id, path, gate_key) = match target {
+        AvatarVariantTarget::Chat(id) => (
+            chat.remote_id.as_deref(),
+            storage.paths().avatar_full_file(&id.to_string())?,
+            format!("full:{}:{id}", user.id),
+        ),
+        AvatarVariantTarget::Sender(sender) => (
+            Some(sender),
+            storage.paths().sender_avatar_full_file(sender)?,
+            format!("full:{}:{sender}", user.id),
+        ),
+    };
+    let Some(remote_id) = remote_id else {
+        return Some(base.to_vec());
+    };
+    let digest = avatar_version(base);
+    // Showing and saving the same photo at once must fetch it only once.
+    let gate = sender_avatar_gate(&gate_key);
+    let _guard = gate.lock.lock().await;
+    if let Some(bytes) = UserStorage::cached_full_avatar(&path, &digest) {
+        return Some(bytes);
+    }
+    let url = match bridge_full_profile_picture(state, storage, user.id, chat, remote_id).await {
+        Ok(ProfilePictureLookup::Url(url)) => url,
+        // Nothing larger exists: the stored photo or collage is the original.
+        Ok(ProfilePictureLookup::NoPhoto | ProfilePictureLookup::Unsupported) => {
+            return Some(base.to_vec());
+        }
+        Err(error) => {
+            tracing::debug!(%error, "could not ask the bridge for a full-size avatar");
+            return None;
+        }
+    };
+    let client = avatar_client().ok()?;
+    let allow_private = state.config.avatar_allow_private_network;
+    let download = download_avatar(&client, vec![url], allow_private).await?;
+    let edge = avatar_longest_edge(&download.bytes)?;
+    let bytes = if avatar_longest_edge(base).is_some_and(|base_edge| base_edge > edge) {
+        base.to_vec()
+    } else {
+        download.bytes.to_vec()
+    };
+    if let Err(error) = UserStorage::store_full_avatar(&path, &digest, &bytes) {
+        tracing::debug!(%error, "could not cache the full-size avatar");
+    }
+    Some(bytes)
+}
+
 /// A contact or group photo, cached on the server.
 ///
 /// WhatsApp's CDN links expire, so the inbox cannot store them directly. The
@@ -12583,6 +12684,7 @@ async fn chat_avatar(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
+    let full = avatar_full_requested(&query)?;
     let size = avatar_size_param(&query)?;
     let storage = state.storage_for(&session.user).await?;
     let chat = storage
@@ -12597,6 +12699,19 @@ async fn chat_avatar(
         avatar_refresh_requested(&query),
     )
     .await?;
+    if full {
+        let target = AvatarVariantTarget::Chat(chat.id);
+        return Ok(full_avatar_response(
+            &state,
+            &session.user,
+            &storage,
+            &chat,
+            target,
+            base,
+            &headers,
+        )
+        .await);
+    }
     let bytes =
         apply_avatar_variant(&storage, AvatarVariantTarget::Chat(chat.id), size, base).await;
     Ok(avatar_response(&headers, bytes))
@@ -14415,6 +14530,7 @@ async fn sender_avatar(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
+    let full = avatar_full_requested(&query)?;
     let size = avatar_size_param(&query)?;
     let storage = state.storage_for(&session.user).await?;
     let chat = storage
@@ -14432,6 +14548,19 @@ async fn sender_avatar(
             chat.clone(),
             sender.clone(),
         );
+    }
+    if full {
+        let target = AvatarVariantTarget::Sender(&sender);
+        return Ok(full_avatar_response(
+            &state,
+            &session.user,
+            &storage,
+            &chat,
+            target,
+            base,
+            &headers,
+        )
+        .await);
     }
     let bytes =
         apply_avatar_variant(&storage, AvatarVariantTarget::Sender(&sender), size, base).await;
@@ -14708,6 +14837,29 @@ async fn bridge_profile_picture(
     chat: &Chat,
     remote_id: &str,
 ) -> Result<ProfilePictureLookup, crate::bridge::BridgeError> {
+    lookup_bridge_profile_picture(state, storage, user_id, chat, remote_id, false).await
+}
+
+/// Like [`bridge_profile_picture`], for the largest photo the source has.
+/// WhatsApp's ordinary lookup already asks for the high-resolution one.
+async fn bridge_full_profile_picture(
+    state: &AppState,
+    storage: &UserStorage,
+    user_id: Uuid,
+    chat: &Chat,
+    remote_id: &str,
+) -> Result<ProfilePictureLookup, crate::bridge::BridgeError> {
+    lookup_bridge_profile_picture(state, storage, user_id, chat, remote_id, true).await
+}
+
+async fn lookup_bridge_profile_picture(
+    state: &AppState,
+    storage: &UserStorage,
+    user_id: Uuid,
+    chat: &Chat,
+    remote_id: &str,
+    full: bool,
+) -> Result<ProfilePictureLookup, crate::bridge::BridgeError> {
     let response = match (chat.source, chat.account_id) {
         (Source::Whatsapp, _) => {
             let mut lookup = whatsapp_bridge_remote_id(remote_id);
@@ -14718,10 +14870,14 @@ async fn bridge_profile_picture(
             state.bridge.profile_picture(user_id, &lookup).await
         }
         (Source::Instagram, Some(account_id)) => {
-            state
-                .bridge_for(chat.source)
-                .profile_picture_account(account_id, remote_id)
-                .await
+            let bridge = state.bridge_for(chat.source);
+            if full {
+                bridge
+                    .full_profile_picture_account(account_id, remote_id)
+                    .await
+            } else {
+                bridge.profile_picture_account(account_id, remote_id).await
+            }
         }
         // Other sources (Facebook Graph, Telegram, Discord, Slack, Matrix,
         // ...) carry photo URLs in chat events; there is no live profile-
@@ -33193,6 +33349,191 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn full_size_avatars_are_fetched_on_demand_and_never_replace_the_small_one() {
+        type Photo = Arc<std::sync::Mutex<Option<Vec<u8>>>>;
+        type Calls = Arc<std::sync::Mutex<Vec<String>>>;
+        let original: Photo = Arc::new(std::sync::Mutex::new(None));
+        let calls: Calls = Arc::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let cdn_photo = Arc::clone(&original);
+        let whatsapp_calls = Arc::clone(&calls);
+        let instagram_calls = Arc::clone(&calls);
+        let router =
+            Router::new()
+                .route(
+                    "/photo",
+                    get(move || {
+                        let photo = cdn_photo.lock().expect("photo").clone();
+                        async move { photo.ok_or(StatusCode::BAD_GATEWAY) }
+                    }),
+                )
+                .route(
+                    "/sessions/{user}/profile-picture",
+                    get(move |Query(query): Query<HashMap<String, String>>| {
+                        let id = query["remote_id"].clone();
+                        whatsapp_calls.lock().expect("calls").push(id.clone());
+                        async move {
+                            Json(json!({"remote_id": id, "url": format!("http://{addr}/photo")}))
+                        }
+                    }),
+                )
+                .route(
+                    "/accounts/{account}/profile-picture",
+                    get(move |Query(query): Query<HashMap<String, String>>| {
+                        let size = query.get("size").cloned().unwrap_or_default();
+                        instagram_calls
+                            .lock()
+                            .expect("calls")
+                            .push(format!("ig:{size}"));
+                        async move { Json(json!({"url": format!("http://{addr}/photo")})) }
+                    }),
+                );
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = format!("http://{addr}");
+            config.bridge_meta_url = format!("http://{addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "fullavatar").await;
+        let (other_token, _other) = register_plain(&server, "fullavatar-other").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let mut chats = Vec::new();
+        for (source, remote_id, kind) in [
+            (Source::Whatsapp, "120363@g.us", ChatKind::Group),
+            (Source::Instagram, "7", ChatKind::Direct),
+        ] {
+            let account = make_account(&server, user.id, source, source.capabilities()).await;
+            let chat = storage
+                .upsert_chat(NewChat {
+                    id: None,
+                    remote_id: Some(remote_id.to_owned()),
+                    title: "Photo".to_owned(),
+                    kind,
+                    avatar_url: None,
+                    source,
+                    account_id: Some(account.id),
+                })
+                .await
+                .expect("chat");
+            chats.push(chat.id);
+        }
+        let sender = "4207770001@s.whatsapp.net";
+        let small = solid_png(96, 96);
+        let large = solid_png(640, 640);
+        for chat in &chats {
+            storage.store_avatar(*chat, &small).expect("small");
+        }
+        storage.store_sender_avatar(sender, &small).expect("small");
+        let group = format!("/api/v1/chats/{}/avatar", chats[0]);
+        let direct = format!("/api/v1/chats/{}/avatar", chats[1]);
+        let member = format!("/api/v1/chats/{}/senders/{sender}/avatar", chats[0]);
+
+        // The list photo never triggers a lookup.
+        let (status, small_headers, bytes) = server.raw(get_request(&group, &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, small);
+        assert!(calls.lock().expect("calls").is_empty());
+
+        // The original cannot be downloaded: the stored photo answers, but a
+        // client may not keep it as the full-size one.
+        let full = format!("{group}?size=full");
+        let (status, headers, bytes) = server.raw(get_request(&full, &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, small);
+        assert_eq!(headers[CACHE_CONTROL], "private, no-cache");
+
+        *original.lock().expect("photo") = Some(large.clone());
+        calls.lock().expect("calls").clear();
+        for path in [&group, &direct, &member] {
+            for _ in 0..2 {
+                let (status, headers, bytes) = server
+                    .raw(get_request(&format!("{path}?size=full"), &token))
+                    .await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(bytes, large, "{path}");
+                assert_eq!(headers[CACHE_CONTROL], "private, max-age=86400");
+                assert_ne!(headers[ETAG], small_headers[ETAG]);
+            }
+            let (_, _, bytes) = server.raw(get_request(path, &token)).await;
+            assert_eq!(bytes, small, "{path} keeps its small photo");
+            let (_, _, bytes) = server
+                .raw(get_request(&format!("{path}?s=64"), &token))
+                .await;
+            assert_eq!(avatar_longest_edge(&bytes), Some(64));
+        }
+        // One lookup each; the second request came from the cache.
+        assert_eq!(
+            *calls.lock().expect("calls"),
+            ["120363@g.us", "ig:full", sender]
+        );
+
+        // The small photo's ETag must not validate the full-size one.
+        let mut conditional = get_request(&full, &token);
+        conditional
+            .headers_mut()
+            .insert(IF_NONE_MATCH, small_headers[ETAG].clone());
+        let (status, _, bytes) = server.raw(conditional).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, large);
+
+        // A new small photo makes the cached original obsolete.
+        let newer = solid_png(100, 100);
+        let newer_large = solid_png(512, 512);
+        storage.store_avatar(chats[0], &newer).expect("newer");
+        *original.lock().expect("photo") = Some(newer_large.clone());
+        let (_, _, bytes) = server.raw(get_request(&full, &token)).await;
+        assert_eq!(bytes, newer_large);
+
+        // A smaller or unusable download never wins over the stored photo.
+        for bad in [solid_png(32, 32), b"<html>".to_vec()] {
+            storage.store_avatar(chats[0], &small).expect("small");
+            *original.lock().expect("photo") = Some(bad);
+            let (status, _, bytes) = server.raw(get_request(&full, &token)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(bytes, small);
+            storage.delete_chat_avatar(chats[0]);
+        }
+
+        let (status, _, _) = server.raw(get_request(&full, &other_token)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, body) = server
+            .json(get_request(&format!("{group}?size=huge"), &token))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    #[test]
+    fn full_size_avatar_cache_is_bounded() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let digest = avatar_version(b"small");
+        let small = dir.path().join("a.jpg");
+        std::fs::write(&small, b"small").expect("small");
+        for index in 0..60 {
+            let path = dir.path().join(format!("{index}.full"));
+            UserStorage::store_full_avatar(&path, &digest, b"large").expect("store");
+        }
+        let kept = std::fs::read_dir(dir.path())
+            .expect("dir")
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "full"))
+            .count();
+        assert_eq!(kept, 50);
+        assert!(small.exists());
+        let last = dir.path().join("59.full");
+        assert_eq!(
+            UserStorage::cached_full_avatar(&last, &digest).as_deref(),
+            Some(b"large".as_slice())
+        );
+        assert!(UserStorage::cached_full_avatar(&last, &avatar_version(b"other")).is_none());
     }
 
     #[tokio::test]
