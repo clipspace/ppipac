@@ -1134,7 +1134,12 @@ class BaileysSession implements WhatsAppSession {
         optionTexts,
         pollMessageId: state.messageId,
         pollCreatorJid: state.creatorJid,
-        voterJid,
+        // Both identities must use one addressing form: in a LID group the
+        // others open the ballot with our LID, not with our phone number.
+        voterJid:
+          state.creatorJid.endsWith("@lid") && sock.user?.lid
+            ? jidNormalizedUser(sock.user.lid)
+            : voterJid,
         messageSecret: state.encKey,
         pollKey: state.key,
       }),
@@ -2403,7 +2408,15 @@ class BaileysSession implements WhatsAppSession {
       return;
     }
 
-    if (!this.applyEncryptedPollBallot(state, message, update)) {
+    if (this.applyEncryptedPollBallot(state, message, update)) return;
+    // The ballot is sealed for one concrete PN/LID pair, and the keys often
+    // carry only one form. Ask the LID store for the counterparts and retry.
+    const aliases = await this.pollJidAliases([
+      state.creatorJid,
+      ...this.jidAlternates(state.key, state.creatorJid),
+      ...this.jidAlternates(message.key, getKeyAuthor(message.key, this.meId())),
+    ]);
+    if (!this.applyEncryptedPollBallot(state, message, update, aliases)) {
       // The poll body is known but its secret is not (yet). Keep the ballot
       // and ask the phone for the creation message so a later history replay
       // can recover the secret and replay it.
@@ -2433,6 +2446,7 @@ class BaileysSession implements WhatsAppSession {
     state: PollSessionState,
     message: WAMessage,
     update: NonNullable<ReturnType<typeof extractPollUpdate>>,
+    aliases: ReadonlyMap<string, string> = new Map(),
   ): boolean {
     const meId = this.meId();
     const voterJid = getKeyAuthor(message.key, meId);
@@ -2477,8 +2491,19 @@ class BaileysSession implements WhatsAppSession {
 
     // The creator and voter can be stored in different JID forms (PN vs LID);
     // the alternates on the keys are the bridge's only mapping between them.
-    const creatorJids = this.jidAlternates(state.key, state.creatorJid);
-    const voterJids = this.jidAlternates(message.key, voterJid);
+    const withAliases = (jids: string[]): string[] =>
+      jids.flatMap((jid) => {
+        const alias = aliases.get(normalizeUserJid(jid));
+        return alias === undefined ? [jid] : [jid, alias];
+      });
+    const creatorJids = withAliases([
+      state.creatorJid,
+      ...this.jidAlternates(state.key, state.creatorJid),
+    ]);
+    const voterJids = withAliases([
+      voterJid,
+      ...this.jidAlternates(message.key, voterJid),
+    ]);
     for (const secret of secrets) {
       const hashes = openPollVote(update.vote, {
         pollMessageId: update.pollMessageId,
@@ -2504,6 +2529,46 @@ class BaileysSession implements WhatsAppSession {
       return true;
     }
     return false;
+  }
+
+  /** LID↔PN counterparts of poll authors and voters, in both directions. */
+  private async pollJidAliases(
+    jids: ReadonlyArray<string | null | undefined>,
+  ): Promise<Map<string, string>> {
+    const known = [
+      ...new Set(
+        jids
+          .filter((jid): jid is string => typeof jid === "string" && jid !== "")
+          .map((jid) => normalizeUserJid(jid)),
+      ),
+    ];
+    const aliases = new Map<string, string>();
+    const link = (lid: string, pn: string): void => {
+      aliases.set(lid, pn);
+      aliases.set(pn, lid);
+    };
+    const me = this.sock?.user;
+    if (me?.id !== undefined && me.lid !== undefined && me.lid !== "") {
+      link(normalizeUserJid(me.lid), normalizeUserJid(me.id));
+    }
+    for (const [lid, pn] of await this.pnsForLids(known)) link(lid, pn);
+    const mapping = this.lidMapping();
+    const pns = known.filter(
+      (jid) => jid.endsWith("@s.whatsapp.net") && !aliases.has(jid),
+    );
+    if (pns.length > 0 && typeof mapping?.getLIDsForPNs === "function") {
+      try {
+        for (const pair of (await mapping.getLIDsForPNs(pns)) ?? []) {
+          link(normalizeUserJid(pair.lid), normalizeUserJid(pair.pn));
+        }
+      } catch (error) {
+        this.logger.debug(
+          { count: pns.length, error: safeErrorMessage(error) },
+          "poll LID lookup failed",
+        );
+      }
+    }
+    return aliases;
   }
 
   /** Key JIDs of one author: stored form, alternates, and our own LID. */
@@ -3720,6 +3785,25 @@ class BaileysSession implements WhatsAppSession {
       // tally instead of a confident zero.
       this.historyBallots = null;
       try {
+        const pollMessages = (history.messages ?? []).filter((message) => {
+          const content = normalizeMessageContent(message.message);
+          return (
+            extractPollUpdate(content) !== null ||
+            extractPoll(content, message.key.id ?? "") !== null
+          );
+        });
+        const aliases = await this.pollJidAliases(
+          pollMessages.flatMap((message) => {
+            const pollId = extractPollUpdate(
+              normalizeMessageContent(message.message),
+            )?.pollMessageId;
+            return [
+              getKeyAuthor(message.key, this.meId()),
+              ...this.jidAlternates(message.key, ""),
+              pollId === undefined ? null : this.polls.get(pollId)?.creatorJid,
+            ].filter((jid) => typeof jid === "string" && !jid.endsWith("@g.us"));
+          }),
+        );
         const recovered = decryptHistoryVotes(
           history.messages ?? [],
           this.meId(),
@@ -3731,6 +3815,10 @@ class BaileysSession implements WhatsAppSession {
                   creatorJid: state.creatorJid,
                   messageSecret: state.encKey,
                 };
+          },
+          (jid) => {
+            const alias = aliases.get(normalizeUserJid(jid));
+            return alias === undefined ? [] : [alias];
           },
         );
         this.historyBallots = recovered.ballots;

@@ -148,6 +148,8 @@ export function decryptHistoryVotes(
   messages: WAMessage[],
   meId: string,
   lookup: PollSecretLookup = () => undefined,
+  /** Known LID↔PN counterparts of a JID; history keys rarely carry both. */
+  aliases: (jid: string) => readonly string[] = () => [],
 ): HistoryVotes {
   const sources = new Map<
     string,
@@ -195,10 +197,13 @@ export function decryptHistoryVotes(
       // sealed against one concrete pair and history has no live session
       // lookup to fall back on.
       creatorJids:
-        local !== undefined
-          ? keyAlternates(local.key, source.creatorJid)
-          : [source.creatorJid],
-      voterJids: keyAlternates(message.key, voterJid),
+        withAliases(
+          local !== undefined
+            ? keyAlternates(local.key, source.creatorJid)
+            : [source.creatorJid],
+          aliases,
+        ),
+      voterJids: withAliases(keyAlternates(message.key, voterJid), aliases),
     });
     if (hashes === null) {
       undecrypted += 1;
@@ -214,6 +219,13 @@ export function decryptHistoryVotes(
     ballots.set(update.pollMessageId, pollBallots);
   }
   return { ballots, undecrypted };
+}
+
+function withAliases(
+  jids: readonly string[],
+  aliases: (jid: string) => readonly string[],
+): string[] {
+  return jids.flatMap((jid) => [jid, ...aliases(jid)]);
 }
 
 /** JID forms a history key carries (stored author plus its PN/LID alternates). */

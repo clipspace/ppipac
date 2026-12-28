@@ -1963,3 +1963,107 @@ function liveVote(
     messageTimestamp: 1_700_000_200,
   };
 }
+
+describe("LID groups", () => {
+  const CREATOR_LID = "900000000000001@lid";
+  const VOTER_LID = "900000000000002@lid";
+  const VOTER_PN = "15550002222@s.whatsapp.net";
+  const ME_LID = "900000000000003@lid";
+  const PAIRS = [
+    { lid: CREATOR_LID, pn: CREATOR },
+    { lid: VOTER_LID, pn: VOTER_PN },
+  ];
+  const lidMapping = {
+    getPNsForLIDs: async (lids: string[]) =>
+      PAIRS.filter((pair) => lids.includes(pair.lid)),
+    getLIDsForPNs: async (pns: string[]) =>
+      PAIRS.filter((pair) => pns.includes(pair.pn)),
+    getPNForLID: async (lid: string) =>
+      PAIRS.find((pair) => pair.lid === lid)?.pn ?? null,
+    storeLIDPNMappings: async () => {},
+  };
+
+  function setup() {
+    const made = makeSession();
+    const seeded = seedPoll(made.session);
+    Object.assign(seeded.sock, { signalRepository: { lidMapping } });
+    return { ...made, ...seeded, internals: made.session as unknown as SessionInternals };
+  }
+
+  function ballot(secret: Uint8Array, creator: string, voter: string, keyVoter: string) {
+    return {
+      key: { remoteJid: GROUP, fromMe: false, id: "lid-vote", participant: keyVoter },
+      messageTimestamp: 1_700_000_100,
+      message: {
+        pollUpdateMessage: {
+          pollCreationMessageKey: { remoteJid: GROUP, fromMe: false, id: POLL_ID },
+          vote: encryptPollBallot({
+            optionTexts: ["Sushi"],
+            pollMessageId: POLL_ID,
+            pollCreatorJid: creator,
+            voterJid: voter,
+            messageSecret: secret,
+          }),
+          senderTimestampMs: 1_700_000_100_000,
+        },
+      },
+    } as unknown as WAMessage;
+  }
+
+  it("opens a live ballot sealed with LIDs when the keys only carry numbers", async () => {
+    const { internals, state } = setup();
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [ballot(state.encKey!, CREATOR_LID, VOTER_LID, VOTER_PN)],
+    });
+    expect(internals.polls.get(POLL_ID)?.ballots.size).toBe(1);
+    expect(internals.pendingPollBallots.size).toBe(0);
+  });
+
+  it("opens a live ballot sealed with numbers when the keys only carry LIDs", async () => {
+    const { internals, state } = setup();
+    state.creatorJid = CREATOR_LID;
+    state.key.participant = CREATOR_LID;
+    await internals.handleMessagesUpsert({
+      type: "notify",
+      messages: [ballot(state.encKey!, CREATOR, VOTER_PN, VOTER_LID)],
+    });
+    expect(internals.polls.get(POLL_ID)?.ballots.size).toBe(1);
+  });
+
+  it("opens a history ballot through the known counterparts", () => {
+    const secret = new Uint8Array(32).fill(5);
+    const alias = (jid: string) =>
+      PAIRS.flatMap((pair) =>
+        pair.lid === jid ? [pair.pn] : pair.pn === jid ? [pair.lid] : [],
+      );
+    const vote = ballot(secret, CREATOR_LID, VOTER_LID, VOTER_PN);
+    const lookup = () => ({ creatorJid: CREATOR, messageSecret: secret });
+    expect(decryptHistoryVotes([vote], ME, lookup).undecrypted).toBe(1);
+    const opened = decryptHistoryVotes([vote], ME, lookup, alias);
+    expect(opened.undecrypted).toBe(0);
+    expect(opened.ballots.get(POLL_ID)?.size).toBe(1);
+  });
+
+  it("seals our own vote with our LID when the poll creator is a LID", async () => {
+    const { session, state, sock } = setup();
+    sock.user.lid = "900000000000003:12@lid";
+    state.creatorJid = CREATOR_LID;
+    await session.vote({
+      remote_id: GROUP,
+      message_remote_id: POLL_ID,
+      option_ids: [state.poll.options[0]!.id],
+    } as Parameters<typeof session.vote>[0]);
+    const vote = sock.calls[0]!.message.pollUpdateMessage!.vote!;
+    const opened = decryptPollVote(
+      { encPayload: vote.encPayload!, encIv: vote.encIv! },
+      {
+        pollEncKey: state.encKey!,
+        pollCreatorJid: CREATOR_LID,
+        pollMsgId: POLL_ID,
+        voterJid: ME_LID,
+      },
+    );
+    expect(opened.selectedOptions).toHaveLength(1);
+  });
+});
