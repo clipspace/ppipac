@@ -23,7 +23,6 @@ import {
   View,
   useWindowDimensions,
   type GestureResponderEvent,
-  type PanResponderGestureState,
 } from "react-native";
 import { useEvent, useEventListener } from "expo";
 import { Image } from "expo-image";
@@ -46,11 +45,10 @@ import { Icon, type IconName } from "@/components/ui/icons";
 import { InitialsAvatar } from "@/components/initials-avatar";
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
+import { storyPanCallbacks } from "@/lib/story-pan";
 import {
-  storyDragAxis,
   storyDragOutcome,
   storyPressIsTap,
-  type StoryDragAxis,
 } from "@/lib/feed-gestures";
 import {
   isStoryUserSeen,
@@ -112,19 +110,6 @@ const STORY_ICON_SHADOW = {
   shadowOffset: { width: 0, height: 1 },
   elevation: 2,
 };
-
-/** The start is derived: PanResponder sets `x0` only once it owns the touch. */
-function storyAxisOf(
-  gesture: PanResponderGestureState,
-  width: number,
-): StoryDragAxis | null {
-  return storyDragAxis({
-    dx: gesture.dx,
-    dy: gesture.dy,
-    startX: gesture.moveX - gesture.dx,
-    width,
-  });
-}
 
 type StoryMediaError = "image" | "video" | "noPlayer";
 
@@ -352,7 +337,6 @@ export function ExperimentalStoriesViewer({
   reducedMotionRef.current = reducedMotion;
   const windowWidthRef = useRef(windowWidth);
   windowWidthRef.current = windowWidth;
-  const dragAxisRef = useRef<StoryDragAxis | null>(null);
   const swipeTokenRef = useRef(0);
   const personTargetsRef = useRef({ hasNext: false, hasPrevious: false });
   const goToPersonRef = useRef<(direction: "next" | "previous") => void>(
@@ -408,7 +392,6 @@ export function ExperimentalStoriesViewer({
     progress.value = 0;
     dragX.value = 0;
     dragY.value = 0;
-    dragAxisRef.current = null;
     viewedRef.current = new Set();
     imageElapsedRef.current = 0;
     imageStartedAtRef.current = null;
@@ -683,69 +666,61 @@ export function ExperimentalStoriesViewer({
   ).current;
 
   const panResponder = useRef(
-    PanResponder.create({
-      onMoveShouldSetPanResponder: (_, gesture) =>
-        storyAxisOf(gesture, windowWidthRef.current) !== null,
-      onMoveShouldSetPanResponderCapture: (_, gesture) =>
-        storyAxisOf(gesture, windowWidthRef.current) !== null,
-      onPanResponderGrant: (_, gesture) => {
-        dragAxisRef.current = storyAxisOf(gesture, windowWidthRef.current);
-        swipeTokenRef.current += 1;
-        setHolding(false);
-        setSwiping(true);
-      },
-      onPanResponderMove: (_, gesture) => {
-        // Reduced motion: the release still decides, the story just stays put.
-        if (reducedMotionRef.current) return;
-        if (dragAxisRef.current === "horizontal") {
+    PanResponder.create(
+      storyPanCallbacks({
+        width: () => windowWidthRef.current,
+        onStart: () => {
+          swipeTokenRef.current += 1;
+          setHolding(false);
+          setSwiping(true);
+        },
+        onDrag: (axis, dx, dy) => {
+          // Reduced motion: the release still decides, the story stays put.
+          if (reducedMotionRef.current) return;
+          if (axis === "vertical") {
+            dragY.value = Math.max(0, dy);
+            return;
+          }
           const { hasNext, hasPrevious } = personTargetsRef.current;
-          dragX.value = storySwipeDragOffset(
-            gesture.dx,
-            gesture.dx > 0 ? hasPrevious : hasNext,
+          dragX.value = storySwipeDragOffset(dx, dx > 0 ? hasPrevious : hasNext);
+        },
+        onRelease: (axis, drag) => {
+          setHolding(false);
+          swipeAtRef.current = Date.now();
+          const outcome = storyDragOutcome(axis, drag, personTargetsRef.current);
+          if (outcome === "close") {
+            // The story stays where the finger left it; opening resets it.
+            closeRef.current();
+            return;
+          }
+          if (outcome === "none") {
+            setSwiping(false);
+            settleDrag();
+            return;
+          }
+          const token = ++swipeTokenRef.current;
+          if (reducedMotionRef.current) {
+            finishSwipe(token, outcome, true);
+            return;
+          }
+          const width = windowWidthRef.current;
+          dragX.value = withTiming(
+            outcome === "next" ? -width : width,
+            { duration: 250, easing: Easing.inOut(Easing.cubic) },
+            (finished) => {
+              "worklet";
+              runOnJS(finishSwipe)(token, outcome, finished === true);
+            },
           );
-        } else if (dragAxisRef.current === "vertical") {
-          dragY.value = Math.max(0, gesture.dy);
-        }
-      },
-      onPanResponderRelease: (_, gesture) => {
-        setHolding(false);
-        const axis = dragAxisRef.current;
-        dragAxisRef.current = null;
-        swipeAtRef.current = Date.now();
-        const outcome = storyDragOutcome(axis, gesture, personTargetsRef.current);
-        if (outcome === "close") {
-          // The story stays where the finger left it; opening resets it.
-          closeRef.current();
-          return;
-        }
-        if (outcome === "none") {
+        },
+        onCancel: () => {
+          swipeTokenRef.current += 1;
+          setHolding(false);
           setSwiping(false);
           settleDrag();
-          return;
-        }
-        const token = ++swipeTokenRef.current;
-        if (reducedMotionRef.current) {
-          finishSwipe(token, outcome, true);
-          return;
-        }
-        const width = windowWidthRef.current;
-        dragX.value = withTiming(
-          outcome === "next" ? -width : width,
-          { duration: 250, easing: Easing.inOut(Easing.cubic) },
-          (finished) => {
-            "worklet";
-            runOnJS(finishSwipe)(token, outcome, finished === true);
-          },
-        );
-      },
-      onPanResponderTerminate: () => {
-        dragAxisRef.current = null;
-        swipeTokenRef.current += 1;
-        setHolding(false);
-        setSwiping(false);
-        settleDrag();
-      },
-    }),
+        },
+      }),
+    ),
   ).current;
 
   const dragStyle = useAnimatedStyle(() => ({
