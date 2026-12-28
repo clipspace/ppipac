@@ -313,6 +313,31 @@ export async function unlockVault(
   return dek;
 }
 
+/**
+ * Move a vault from one secret to another without touching the data it protects.
+ *
+ * Opens the vault with `current`, wraps the same DEK with `next`, and opens the
+ * result again before returning it: storing a vault that cannot be opened would
+ * lose every message. Throws `wrong_pin` when `current` is wrong.
+ */
+export async function changeVaultSecret(
+  vault: Vault,
+  current: string,
+  next: string,
+  username: string,
+  cost: KdfCost = DEFAULT_KDF,
+): Promise<EncryptedVault> {
+  const dek = await unlockVault(vault, current, username);
+  try {
+    assertVaultShape(vault);
+    const moved = await rewrapVault(vault, dek, username, next, cost);
+    zeroize(await unlockVault(moved, next, username));
+    return moved;
+  } finally {
+    zeroize(dek);
+  }
+}
+
 export interface PinStrength {
   score: 0 | 1 | 2 | 3 | 4;
   label: "Too short" | "Weak" | "Fair" | "Strong" | "Very strong";

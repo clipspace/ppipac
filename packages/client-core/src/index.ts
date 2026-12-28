@@ -44,6 +44,7 @@ export {
   kdfNeedsRefresh,
   pinMeetsMinimum,
   pinStrength,
+  changeVaultSecret,
   rewrapVault,
   unlockVault,
   vaultAad,

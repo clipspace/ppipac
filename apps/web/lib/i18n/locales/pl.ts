@@ -220,6 +220,20 @@ export const pl: Record<TranslationKey, string> = {
   "composer.messageNotSent":
     "Wiadomość nie została wysłana. Spróbuj ponownie.",
 
+  "secret.title": "Hasło",
+  "secret.pwRow": "Zmień hasło",
+  "secret.pinRow": "Zmień PIN sejfu",
+  "secret.curPw": "Obecne hasło",
+  "secret.newPw": "Nowe hasło",
+  "secret.curPin": "Obecny PIN",
+  "secret.newPin": "Nowy PIN",
+  "secret.repeat": "Powtórz nowy wpis",
+  "secret.mismatch": "Wpisy nie są zgodne.",
+  "secret.tooShort": "Użyj co najmniej {min} znaków.",
+  "secret.wrong": "Obecny wpis jest nieprawidłowy.",
+  "secret.done": "Zmieniono.",
+  "secret.others": "Pozostałe urządzenia zostaną wylogowane.",
+  "secret.forget": "Jeśli go zapomnisz, wiadomości nie da się odzyskać.",
   "settings.title": "Ustawienia",
   "settings.lede":
     "Konto, pamięć i stan pokoju sterowania tego serwera.",

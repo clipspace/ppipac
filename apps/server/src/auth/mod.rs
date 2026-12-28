@@ -373,6 +373,19 @@ pub struct SetupInput {
     pub vault: Option<Vault>,
 }
 
+/// Body of `POST /auth/password`.
+///
+/// Accounts whose vault is wrapped with the account password must send the
+/// vault re-wrapped with the new one; the server cannot do it for them because
+/// it never sees the key-encryption key.
+#[derive(Deserialize)]
+pub struct ChangePasswordInput {
+    pub current_password: String,
+    pub new_password: String,
+    #[serde(default)]
+    pub vault: Option<Vault>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct AuthResponse {
     pub user: User,
@@ -746,7 +759,103 @@ impl AuthService {
     /// be able to lock the owner out. The verifier (HMAC of the DEK) and the
     /// secret source must stay identical, so a buggy client cannot point the
     /// vault at a key nobody has.
-    pub fn replace_vault(&self, user: &User, vault: Vault) -> Result<Vault, AppError> {
+    pub async fn replace_vault(
+        &self,
+        session: &ValidSession,
+        vault: Vault,
+    ) -> Result<Vault, AppError> {
+        // A password change signs other sessions out. A re-wrap that was already
+        // on its way from one of them would put the old password's vault back,
+        // so it waits its turn and then has to prove its session still exists.
+        let _guard = self.registration.lock().await;
+        if self.db.find_session(&session.token_hash).await?.is_none() {
+            return Err(AppError::unauthorized("session is not valid"));
+        }
+        let (paths, next, _) = self.check_rewrap(&session.user, vault)?;
+        storage::write_vault(&paths, &next)?;
+        Ok(next)
+    }
+
+    /// Change the account password and sign every other session out.
+    ///
+    /// When the password also wraps the vault, both have to change together: a
+    /// vault left under the old password could never be opened again after the
+    /// next sign-in. The vault is written first and put back if the database
+    /// refuses the new hash. Returns the token hashes of the ended sessions.
+    pub async fn change_password(
+        &self,
+        session: &ValidSession,
+        input: ChangePasswordInput,
+    ) -> Result<Vec<[u8; 32]>, AppError> {
+        let user = &session.user;
+        if !self.limiter.check(&format!("password:{}", user.username)) {
+            return Err(AppError::too_many_requests(
+                "too many attempts; try again in a minute",
+            ));
+        }
+        validate_password(&input.new_password)?;
+
+        let _guard = self.registration.lock().await;
+        let Some((_, password_hash)) = self.db.find_user_credentials(&user.username).await? else {
+            return Err(AppError::unauthorized("session is not valid"));
+        };
+        // 403, not 401: clients treat 401 as an ended session and sign out.
+        if !verify_password(&input.current_password, &password_hash) {
+            return Err(AppError::forbidden_code(
+                "wrong_password",
+                "the current password is wrong",
+            ));
+        }
+
+        let paths = UserPaths::new(&self.config.data_dir, &user.username)
+            .map_err(|error| AppError::internal(format_args!("invalid user path: {error}")))?;
+        let password_wraps_vault = matches!(
+            storage::read_vault(&paths)?,
+            Vault::Encrypted { kdf, .. } if kdf.kek_source.as_deref() == Some("password")
+        );
+        let rewrap = match (password_wraps_vault, input.vault) {
+            (true, Some(vault)) => Some(self.check_rewrap(user, vault)?),
+            (true, None) => {
+                return Err(AppError::bad_request_code(
+                    "vault_required",
+                    "send the vault wrapped with the new password",
+                ));
+            }
+            (false, Some(_)) => {
+                return Err(AppError::bad_request(
+                    "this vault does not depend on the account password",
+                ));
+            }
+            (false, None) => None,
+        };
+        let next_hash = hash_password(&input.new_password)
+            .map_err(|error| AppError::internal(format_args!("password hash failed: {error}")))?;
+
+        if let Some((paths, next, _)) = &rewrap {
+            storage::write_vault(paths, next)?;
+        }
+        match self
+            .db
+            .update_password(user.id, &next_hash, &session.token_hash)
+            .await
+        {
+            Ok(ended) => Ok(ended),
+            Err(error) => {
+                if let Some((paths, _, previous)) = &rewrap {
+                    storage::write_vault(paths, previous)?;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Check that `vault` wraps the same key from the same kind of secret as the
+    /// stored one. Returns the vault's paths, the checked vault and the stored one.
+    fn check_rewrap(
+        &self,
+        user: &User,
+        vault: Vault,
+    ) -> Result<(UserPaths, Vault, Vault), AppError> {
         if !self.unlocks.is_unlocked(user.id) {
             return Err(AppError::locked("unlock the vault before replacing it"));
         }
@@ -781,8 +890,7 @@ impl AuthService {
             ));
         }
 
-        storage::write_vault(&paths, &next)?;
-        Ok(next)
+        Ok((paths, next, stored))
     }
 
     /// Validate a bearer token and return its user. Expired sessions are
@@ -1119,6 +1227,157 @@ mod tests {
         let unlocks = Arc::new(UnlockRegistry::new(Duration::from_mins(15), events));
         let service = Arc::new(AuthService::new(db, config, unlocks, instance));
         (dir, service)
+    }
+
+    /// A vault for `key` whose wrapped bytes are filled with `mark`, so tests can
+    /// tell which version is stored.
+    fn password_vault(key: &UserKey, username: &str, mark: u8) -> Vault {
+        let Vault::Encrypted {
+            version,
+            mut kdf,
+            verifier_b64,
+            ..
+        } = encrypted_vault(key, username)
+        else {
+            unreachable!("encrypted_vault builds an encrypted vault")
+        };
+        kdf.kek_source = Some("password".to_owned());
+        Vault::Encrypted {
+            version,
+            kdf,
+            wrapped_dek_b64: crypto::b64_encode(&[mark; WRAPPED_DEK_MIN]),
+            verifier_b64,
+        }
+    }
+
+    async fn sign_in(service: &AuthService, password: &str) -> Result<ValidSession, AppError> {
+        let login = service
+            .login(LoginInput {
+                username: "bob".to_owned(),
+                password: password.to_owned(),
+            })
+            .await?;
+        service.validate_token(&login.token).await
+    }
+
+    fn change(current: &str, next: &str, vault: Option<Vault>) -> ChangePasswordInput {
+        ChangePasswordInput {
+            current_password: current.to_owned(),
+            new_password: next.to_owned(),
+            vault,
+        }
+    }
+
+    fn stored_vault(service: &AuthService) -> Vault {
+        let paths = UserPaths::new(&service.config.data_dir, "bob").expect("paths");
+        storage::read_vault(&paths).expect("vault")
+    }
+
+    #[tokio::test]
+    async fn changing_the_password_moves_the_vault_and_ends_other_sessions() {
+        let (_dir, service) = service().await;
+        let key = UserKey::generate();
+        service
+            .register(RegisterInput {
+                username: "bob".to_owned(),
+                password: "correct horse".to_owned(),
+                storage_mode: StorageMode::Encrypted,
+                vault: Some(password_vault(&key, "bob", 1)),
+            })
+            .await
+            .expect("register");
+        let mine = sign_in(&service, "correct horse").await.expect("mine");
+        let other = sign_in(&service, "correct horse").await.expect("other");
+        let moved = || Some(password_vault(&key, "bob", 2));
+
+        // Locked vault, wrong password, missing vault, foreign key: nothing moves.
+        let error = service
+            .change_password(&mine, change("correct horse", "battery staple", moved()))
+            .await
+            .expect_err("locked");
+        assert_eq!(error.status(), axum::http::StatusCode::LOCKED);
+        service
+            .unlock(&mine.user, &crypto::b64_encode(key.as_bytes()))
+            .expect("unlock");
+        let error = service
+            .change_password(&mine, change("nope nope", "battery staple", moved()))
+            .await
+            .expect_err("wrong password");
+        assert_eq!(error.code(), "wrong_password");
+        assert_eq!(error.status(), axum::http::StatusCode::FORBIDDEN);
+        let error = service
+            .change_password(&mine, change("correct horse", "battery staple", None))
+            .await
+            .expect_err("vault required");
+        assert_eq!(error.code(), "vault_required");
+        let foreign = password_vault(&UserKey::generate(), "bob", 3);
+        service
+            .change_password(
+                &mine,
+                change("correct horse", "battery staple", Some(foreign)),
+            )
+            .await
+            .expect_err("a different key");
+        assert_eq!(stored_vault(&service), password_vault(&key, "bob", 1));
+        assert!(service
+            .db
+            .find_session(&other.token_hash)
+            .await
+            .expect("db")
+            .is_some());
+
+        let ended = service
+            .change_password(&mine, change("correct horse", "battery staple", moved()))
+            .await
+            .expect("change");
+        assert!(ended.contains(&other.token_hash));
+        assert!(!ended.contains(&mine.token_hash));
+        assert_eq!(stored_vault(&service), password_vault(&key, "bob", 2));
+        assert!(service
+            .db
+            .find_session(&mine.token_hash)
+            .await
+            .expect("db")
+            .is_some());
+        sign_in(&service, "correct horse")
+            .await
+            .expect_err("old password");
+        sign_in(&service, "battery staple")
+            .await
+            .expect("new password");
+
+        // A re-wrap from an ended session must not restore the old vault.
+        let error = service
+            .replace_vault(&other, password_vault(&key, "bob", 1))
+            .await
+            .expect_err("ended session");
+        assert_eq!(error.status(), axum::http::StatusCode::UNAUTHORIZED);
+        assert_eq!(stored_vault(&service), password_vault(&key, "bob", 2));
+    }
+
+    #[tokio::test]
+    async fn changing_the_password_leaves_a_pin_vault_alone() {
+        let (_dir, service) = service().await;
+        let key = UserKey::generate();
+        let vault = encrypted_vault(&key, "bob");
+        service
+            .register(RegisterInput {
+                username: "bob".to_owned(),
+                password: "correct horse".to_owned(),
+                storage_mode: StorageMode::Encrypted,
+                vault: Some(vault.clone()),
+            })
+            .await
+            .expect("register");
+        let mine = sign_in(&service, "correct horse").await.expect("mine");
+        service
+            .change_password(&mine, change("correct horse", "battery staple", None))
+            .await
+            .expect("change");
+        assert_eq!(stored_vault(&service), vault);
+        sign_in(&service, "battery staple")
+            .await
+            .expect("new password");
     }
 
     #[test]

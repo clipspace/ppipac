@@ -20,6 +20,7 @@ import {
   createVault,
   kdfNeedsRefresh,
   pinMeetsMinimum,
+  changeVaultSecret,
   rewrapVault,
   unlockVault,
   vaultKekSource,
@@ -130,6 +131,12 @@ interface AuthContextValue {
   unlockWithQuickBio: () => Promise<void>;
   enableQuickPin: (pin: string) => Promise<void>;
   enableQuickBio: () => Promise<void>;
+  /** Change the account password or, for vaults that have one, the vault PIN. */
+  changeSecret: (
+    kind: "password" | "pin",
+    current: string,
+    next: string,
+  ) => Promise<void>;
   /** Keep the sealed DEK so the next launch needs no prompt. */
   enableQuickDevice: () => Promise<void>;
   disableQuickUnlock: (kind: "pin" | "bio" | "device") => Promise<void>;
@@ -919,6 +926,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     ],
   );
 
+  const changeSecret = useCallback(
+    async (kind: "password" | "pin", current: string, next: string) => {
+      const session = sessionRef.current;
+      if (!session) throw new Error(translateCurrent("auth.signInFirst"));
+      const vault = session.vault;
+      const wrapsVault =
+        hasEncryptedVault(vault) && vaultKekSource(vault) === kind;
+      const moved = wrapsVault
+        ? await changeVaultSecret(vault, current, next, session.user.username)
+        : undefined;
+      if (kind === "password") {
+        await api.changePassword({
+          current_password: current,
+          new_password: next,
+          ...(moved ? { vault: moved } : {}),
+        });
+      } else {
+        if (!moved) throw new Error(translateCurrent("auth.unlockVaultFirst"));
+        await api.replaceVault(moved);
+      }
+      const live = sessionRef.current;
+      if (!moved || !live || live.token !== session.token) return;
+      sessionRef.current = { ...live, vault: moved };
+      await writeSession(sessionRef.current);
+    },
+    [],
+  );
+
   /**
    * Confirm a locally-opened vault with the server once connectivity returns.
    * A transport failure leaves the key and pending flag in place; any server
@@ -1106,6 +1141,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       unlockWithQuickBio,
       enableQuickPin,
       enableQuickBio,
+      changeSecret,
       enableQuickDevice,
       disableQuickUnlock,
       refreshQuickUnlock,
@@ -1121,6 +1157,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       continueOffline,
       disableQuickUnlock,
       enableQuickBio,
+      changeSecret,
       enableQuickDevice,
       enableQuickPin,
       hasStoredSession,

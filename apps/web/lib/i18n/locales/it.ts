@@ -223,6 +223,20 @@ export const it: Record<TranslationKey, string> = {
   "composer.messageNotSent":
     "Il messaggio non è stato inviato. Riprova.",
 
+  "secret.title": "Password",
+  "secret.pwRow": "Cambia password",
+  "secret.pinRow": "Cambia PIN della cassaforte",
+  "secret.curPw": "Password attuale",
+  "secret.newPw": "Nuova password",
+  "secret.curPin": "PIN attuale",
+  "secret.newPin": "Nuovo PIN",
+  "secret.repeat": "Ripeti il nuovo inserimento",
+  "secret.mismatch": "I due inserimenti non coincidono.",
+  "secret.tooShort": "Usa almeno {min} caratteri.",
+  "secret.wrong": "L’inserimento attuale è errato.",
+  "secret.done": "Modifica salvata.",
+  "secret.others": "Gli altri dispositivi verranno disconnessi.",
+  "secret.forget": "Se dimentichi questo dato, i messaggi non potranno essere recuperati.",
   "settings.title": "Impostazioni",
   "settings.lede":
     "Account, archiviazione e stato della sala di controllo di questo server.",

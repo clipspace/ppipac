@@ -224,6 +224,20 @@ export const pt: Record<TranslationKey, string> = {
   "composer.messageNotSent":
     "A mensagem não foi enviada. Tente novamente.",
 
+  "secret.title": "Palavra-passe",
+  "secret.pwRow": "Alterar palavra-passe",
+  "secret.pinRow": "Alterar PIN do cofre",
+  "secret.curPw": "Palavra-passe atual",
+  "secret.newPw": "Nova palavra-passe",
+  "secret.curPin": "PIN atual",
+  "secret.newPin": "Novo PIN",
+  "secret.repeat": "Repita a nova entrada",
+  "secret.mismatch": "As duas entradas não coincidem.",
+  "secret.tooShort": "Use pelo menos {min} caracteres.",
+  "secret.wrong": "A entrada atual está errada.",
+  "secret.done": "Alteração guardada.",
+  "secret.others": "A sessão será terminada nos seus outros dispositivos.",
+  "secret.forget": "Se a esquecer, as suas mensagens não poderão ser recuperadas.",
   "settings.title": "Definições",
   "settings.lede":
     "Conta, armazenamento e estado da sala de controlo deste servidor.",

@@ -209,6 +209,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .allow_methods([
             Method::GET,
             Method::POST,
+            Method::PUT,
             Method::PATCH,
             Method::DELETE,
             Method::OPTIONS,
@@ -246,6 +247,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/auth/login", post(login))
         .route("/auth/unlock", post(unlock))
         .route("/auth/vault", put(replace_vault))
+        .route("/auth/password", post(change_password))
         .route("/auth/lock", post(lock))
         .route("/auth/logout", post(logout))
         .route("/auth/session", get(session))
@@ -3468,8 +3470,21 @@ async fn replace_vault(
     AuthUser(session): AuthUser,
     Json(input): Json<ReplaceVaultRequest>,
 ) -> Result<Json<Value>, AppError> {
-    let vault = state.auth.replace_vault(&session.user, input.vault)?;
+    let vault = state.auth.replace_vault(&session, input.vault).await?;
     Ok(Json(json!({ "vault": vault })))
+}
+
+async fn change_password(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(input): Json<auth::ChangePasswordInput>,
+) -> Result<Json<Value>, AppError> {
+    let ended = state.auth.change_password(&session, input).await?;
+    let signed_out = ended.len();
+    for token_hash in ended {
+        state.ws.revoke_session(session.user.id, token_hash);
+    }
+    Ok(Json(json!({ "ok": true, "signed_out": signed_out })))
 }
 
 async fn lock(

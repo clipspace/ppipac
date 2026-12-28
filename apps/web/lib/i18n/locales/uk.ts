@@ -221,6 +221,20 @@ export const uk: Record<TranslationKey, string> = {
   "composer.messageNotSent":
     "Повідомлення не надіслано. Спробуйте знову.",
 
+  "secret.title": "Пароль",
+  "secret.pwRow": "Змінити пароль",
+  "secret.pinRow": "Змінити PIN сховища",
+  "secret.curPw": "Поточний пароль",
+  "secret.newPw": "Новий пароль",
+  "secret.curPin": "Поточний PIN",
+  "secret.newPin": "Новий PIN",
+  "secret.repeat": "Повторіть нове значення",
+  "secret.mismatch": "Введені значення не збігаються.",
+  "secret.tooShort": "Використайте щонайменше {min} символів.",
+  "secret.wrong": "Поточне значення неправильне.",
+  "secret.done": "Змінено.",
+  "secret.others": "На інших ваших пристроях буде виконано вихід.",
+  "secret.forget": "Якщо ви його забудете, повідомлення не можна буде відновити.",
   "settings.title": "Налаштування",
   "settings.lede":
     "Обліковий запис, сховище та стан кімнати керування цього сервера.",

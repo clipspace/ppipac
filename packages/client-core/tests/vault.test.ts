@@ -8,6 +8,7 @@ import {
   VaultUnlockError,
   base64ToBytes,
   bytesToBase64,
+  changeVaultSecret,
   computeVerifier,
   constantTimeEqual,
   createVault,
@@ -222,5 +223,25 @@ describe("quick unlock wrap", () => {
     await expect(
       wrapDekForPin("alice", "123456", new Uint8Array(8), COST),
     ).rejects.toBeInstanceOf(VaultUnlockError);
+  });
+});
+
+describe("changeVaultSecret", () => {
+  it("moves the same key to the new secret and keeps the secret source", async () => {
+    const { vault, dek } = await createVault("alice", "old password", COST, "password");
+    const moved = await changeVaultSecret(vault, "old password", "new password", "alice", COST);
+    expect(await unlockVault(moved, "new password", "alice")).toEqual(dek);
+    expect(moved.kdf.kek_source).toBe("password");
+    expect(moved.verifier_b64).toBe(vault.verifier_b64);
+    await expect(unlockVault(moved, "old password", "alice")).rejects.toMatchObject({
+      code: "wrong_pin",
+    });
+  });
+
+  it("refuses a wrong current secret", async () => {
+    const { vault } = await createVault("alice", "old password", COST, "password");
+    await expect(
+      changeVaultSecret(vault, "not it at all", "new password", "alice", COST),
+    ).rejects.toMatchObject({ code: "wrong_pin" });
   });
 });

@@ -15,6 +15,7 @@ import { LegalLinks } from "@/components/legal/legal-links";
 import { LanguageSwitcher } from "@/components/language-switcher";
 import { NotificationSoundToggle } from "@/components/notification-sound-toggle";
 import { PreferencesPanel } from "@/components/preferences-panel";
+import { SecretSettings } from "@/components/secret-settings";
 import { useAuth } from "@/components/providers";
 import { TranslationFeedback } from "@/components/translation-feedback";
 import { Button } from "@/components/ui/button";
@@ -84,6 +85,8 @@ function SettingsBody() {
               {t("settings.sessionNote")}
             </p>
           </section>
+
+          <SecretSettings />
 
           <section className="py-6" aria-labelledby="preferences-settings-title">
             <h2

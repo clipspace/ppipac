@@ -28,6 +28,7 @@ import {
 import {
   bytesToBase64,
   createVault,
+  changeVaultSecret,
   unlockVault,
   vaultKekSource,
   VaultUnlockError,
@@ -86,6 +87,12 @@ interface AuthContextValue extends AuthState {
   setup: (input: SetupInput) => Promise<LoginResult>;
   login: (username: string, password: string) => Promise<LoginResult>;
   unlock: (pin: string) => Promise<void>;
+  /** Change the account password or, for vaults that have one, the vault PIN. */
+  changeSecret: (
+    kind: "password" | "pin",
+    current: string,
+    next: string,
+  ) => Promise<void>;
   lock: () => Promise<void>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<void>;
@@ -592,6 +599,34 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     persist(next);
   }, [commit, invalidateSession, persist, pushToast, t]);
 
+  const changeSecret = useCallback(
+    async (kind: "password" | "pin", current: string, next: string) => {
+      const before = stateRef.current;
+      if (!before.user) throw new Error(t("auth.signInAgainVault"));
+      const vault = before.vault;
+      const moved =
+        vault?.mode === "encrypted" && vaultKekSource(vault) === kind
+          ? await changeVaultSecret(vault, current, next, before.user.username)
+          : undefined;
+      if (kind === "password") {
+        await api.changePassword({
+          current_password: current,
+          new_password: next,
+          ...(moved ? { vault: moved } : {}),
+        });
+      } else {
+        if (!moved) throw new Error(t("auth.noVaultInTab"));
+        await api.replaceVault(moved);
+      }
+      const live = stateRef.current;
+      if (!moved || live.token !== before.token) return;
+      const updated: AuthState = { ...live, vault: moved };
+      commit(updated);
+      persist(updated);
+    },
+    [commit, persist, t],
+  );
+
   const logout = useCallback(async () => {
     try {
       await api.logout();
@@ -619,6 +654,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       login,
       unlock,
       lock,
+      changeSecret,
       logout,
       refreshSession,
       invalidateSession,
@@ -633,6 +669,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       login,
       unlock,
       lock,
+      changeSecret,
       logout,
       refreshSession,
       invalidateSession,

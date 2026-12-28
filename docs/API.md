@@ -101,6 +101,7 @@ bridge protocol (not part of the public API).
 | POST | `/api/v1/auth/username` | no | Is this name free, and is the instance still open? Call before the vault KDF |
 | POST | `/api/v1/auth/login` | no | Password login; returns user, token, and vault |
 | POST | `/api/v1/auth/unlock` | yes | Send DEK over TLS; verifies and caches it in memory |
+| POST | `/api/v1/auth/password` | yes | Change the account password (`current_password`, `new_password`, and `vault` re-wrapped with the new password when it unlocks the vault); ends every other session. `403 wrong_password`, `400 vault_required` |
 | PUT | `/api/v1/auth/vault` | yes + unlocked | Replace the wrapped vault after the client re-wraps its DEK with a new KDF cost |
 | POST | `/api/v1/auth/lock` | yes | Zeroize the in-memory DEK immediately |
 | POST | `/api/v1/auth/logout` | yes | Revoke token and lock vault |

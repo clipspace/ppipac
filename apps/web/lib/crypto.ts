@@ -241,6 +241,77 @@ export async function unlockVault(
   return dek;
 }
 
+/**
+ * Wrap an already-open DEK again with today's KDF cost.
+ *
+ * The verifier is HMAC(DEK) and therefore does not change, so the server can
+ * reject a re-wrap that points at a different key. Used after an older vault is
+ * unlocked: the client re-wraps it once and PUTs the result to `/auth/vault`, so
+ * the next unlock is cheaper for every device.
+ */
+export async function rewrapVault(
+  vault: EncryptedVault,
+  dek: Uint8Array,
+  username: string,
+  secret: string,
+  cost: KdfCost = DEFAULT_KDF,
+): Promise<EncryptedVault> {
+  assertVaultShape(vault);
+  if (dek.length !== DEK_BYTES || !verifyDek(vault, dek, username)) {
+    throw new VaultUnlockError(
+      "verifier_mismatch",
+      "That key does not belong to this vault",
+    );
+  }
+  const salt = randomBytes(SALT_BYTES);
+  const kek = await deriveKek(secret, salt, cost);
+  try {
+    const nonce = randomBytes(NONCE_BYTES);
+    const cipher = xchacha20poly1305(kek, nonce, vaultAad(username));
+    return {
+      version: 1,
+      mode: "encrypted",
+      kdf: {
+        algo: "argon2id",
+        ...(vault.kdf.kek_source ? { kek_source: vault.kdf.kek_source } : {}),
+        salt_b64: bytesToBase64(salt),
+        m_cost: cost.m_cost,
+        t_cost: cost.t_cost,
+        p_cost: cost.p_cost,
+      },
+      wrapped_dek_b64: bytesToBase64(concatBytes(nonce, cipher.encrypt(dek))),
+      verifier_b64: vault.verifier_b64,
+    };
+  } finally {
+    zeroize(kek);
+  }
+}
+
+/**
+ * Move a vault from one secret to another without touching the data it protects.
+ *
+ * Opens the vault with `current`, wraps the same DEK with `next`, and opens the
+ * result again before returning it: storing a vault that cannot be opened would
+ * lose every message. Throws `wrong_pin` when `current` is wrong.
+ */
+export async function changeVaultSecret(
+  vault: Vault,
+  current: string,
+  next: string,
+  username: string,
+  cost: KdfCost = DEFAULT_KDF,
+): Promise<EncryptedVault> {
+  const dek = await unlockVault(vault, current, username);
+  try {
+    assertVaultShape(vault);
+    const moved = await rewrapVault(vault, dek, username, next, cost);
+    zeroize(await unlockVault(moved, next, username));
+    return moved;
+  } finally {
+    zeroize(dek);
+  }
+}
+
 export interface PinStrength {
   score: 0 | 1 | 2 | 3 | 4;
   label: "Too short" | "Weak" | "Fair" | "Strong" | "Very strong";

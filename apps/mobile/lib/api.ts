@@ -637,6 +637,17 @@ export const api = {
   replaceVault: (vault: EncryptedVault): Promise<{ vault: Vault }> =>
     requireClient().put<{ vault: Vault }>(`${API}/auth/vault`, { vault }),
 
+  /**
+   * Change the account password and sign other devices out. `vault` is the vault
+   * re-wrapped with the new password, required when the password unlocks it.
+   */
+  changePassword: (body: {
+    current_password: string;
+    new_password: string;
+    vault?: EncryptedVault;
+  }): Promise<OkResponse> =>
+    requireClient().post<OkResponse>(`${API}/auth/password`, body),
+
   lock: (): Promise<LockResponse> =>
     requireClient().post<LockResponse>(`${API}/auth/lock`),
 

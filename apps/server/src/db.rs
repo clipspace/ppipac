@@ -833,6 +833,37 @@ impl Database {
         Ok(())
     }
 
+    /// Store a new password hash and end every session except `keep`, in one
+    /// transaction. Returns the token hashes of the ended sessions.
+    pub async fn update_password(
+        &self,
+        user_id: Uuid,
+        password_hash: &str,
+        keep: &[u8],
+    ) -> Result<Vec<[u8; 32]>, AppError> {
+        let mut tx = self.pool.begin().await?;
+        let updated = sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?")
+            .bind(password_hash)
+            .bind(user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        if updated.rows_affected() == 0 {
+            return Err(AppError::not_found("account not found"));
+        }
+        let ended = sqlx::query_scalar::<_, Vec<u8>>(
+            "DELETE FROM sessions WHERE user_id = ? AND token_hash <> ? RETURNING token_hash",
+        )
+        .bind(user_id.to_string())
+        .bind(keep)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(ended
+            .into_iter()
+            .filter_map(|hash| hash.try_into().ok())
+            .collect())
+    }
+
     pub async fn delete_user_sessions(&self, user_id: Uuid) -> Result<(), AppError> {
         sqlx::query("DELETE FROM sessions WHERE user_id = ?")
             .bind(user_id.to_string())

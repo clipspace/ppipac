@@ -8,6 +8,7 @@ import { Button, TextButton } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Sheet } from "@/components/ui/sheet";
+import { SecretSheet } from "@/components/settings/secret-sheet";
 import { useAuth } from "@/lib/auth";
 import { formatFullTimestamp } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
@@ -16,6 +17,7 @@ import {
   deviceUnlock as readDeviceUnlock,
   type DeviceUnlock,
 } from "@/lib/quick-unlock";
+import type { SecretKind } from "@/lib/secret-change";
 import { colors, fonts } from "@/lib/theme";
 
 export function AccountSection() {
@@ -45,6 +47,8 @@ export function AccountSection() {
     label: t("settings.account.deviceUnlock"),
   });
   const [quickSheetOpen, setQuickSheetOpen] = useState(false);
+  const [secretKind, setSecretKind] = useState<SecretKind | null>(null);
+  const [secretChanged, setSecretChanged] = useState(false);
   const [quickPin, setQuickPin] = useState("");
   const [quickPinConfirm, setQuickPinConfirm] = useState("");
   const [quickError, setQuickError] = useState<string | null>(null);
@@ -187,6 +191,45 @@ export function AccountSection() {
           </AppText>
         )}
       </View>
+
+      {plain || auth.status === "unlocked" ? (
+        <View style={styles.preferenceGroup}>
+          <AppText variant="label">{t("secret.title")}</AppText>
+          <RowList>
+            <SettingsRow
+              label={t("secret.pwRow")}
+              onPress={() => {
+                setSecretChanged(false);
+                setSecretKind("password");
+              }}
+            />
+            {auth.kekSource === "pin" ? (
+              <SettingsRow
+                label={t("secret.pinRow")}
+                onPress={() => {
+                  setSecretChanged(false);
+                  setSecretKind("pin");
+                }}
+              />
+            ) : null}
+          </RowList>
+          {secretChanged ? (
+            <AppText variant="micro" accessibilityLiveRegion="polite">
+              {t("secret.done")}
+            </AppText>
+          ) : null}
+        </View>
+      ) : null}
+      {secretKind ? (
+        <SecretSheet
+          kind={secretKind}
+          onClose={() => setSecretKind(null)}
+          onChanged={() => {
+            setSecretKind(null);
+            setSecretChanged(true);
+          }}
+        />
+      ) : null}
 
       {auth.storageMode === "encrypted" ? (
         <View style={styles.preferenceGroup}>

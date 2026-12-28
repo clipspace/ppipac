@@ -37,6 +37,7 @@ describe("local source contract", () => {
       stickers: false,
       mentions: false,
       private_reply: false,
+      pin: false,
     });
   });
 
@@ -83,6 +84,7 @@ describe("local source contract", () => {
       stickers: false,
       mentions: false,
       private_reply: false,
+      pin: false,
     });
   });
 });

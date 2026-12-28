@@ -52,12 +52,14 @@ import {
   type RemindersResponse,
   type ScheduledMessage,
   type ScheduledMessagesResponse,
+  type EncryptedVault,
   type SessionResponse,
   type SetupRequest,
   type UnlockRequest,
   type UnlockResponse,
   type UsernameCheckRequest,
   type UsernameCheckResponse,
+  type Vault,
   type ViewedResponse,
   type WhatsAppContactsResponse,
   type WhatsAppStatus,
@@ -256,7 +258,7 @@ function notifyStatus(status: number): void {
 }
 
 interface RequestOptions {
-  method?: "GET" | "POST" | "PATCH" | "DELETE";
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
   auth?: boolean;
   signal?: AbortSignal;
@@ -538,6 +540,22 @@ export const api = {
       body,
       auth: false,
       quiet: true,
+    });
+  },
+
+  /** `vault` is required when the account password also unlocks the vault. */
+  changePassword(body: {
+    current_password: string;
+    new_password: string;
+    vault?: EncryptedVault;
+  }): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>("/auth/password", { method: "POST", body });
+  },
+
+  replaceVault(vault: EncryptedVault): Promise<{ vault: Vault }> {
+    return request<{ vault: Vault }>("/auth/vault", {
+      method: "PUT",
+      body: { vault },
     });
   },
 
