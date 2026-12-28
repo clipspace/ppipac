@@ -45,6 +45,13 @@ export function chatKeyboardPadding(input: {
    * `Screen` with `edges` including `bottom`).
    */
   containerExcludesBottomInset?: boolean;
+  /**
+   * Bottom band already taken by a flow sibling below the chat column (the
+   * workspace dock in clip pal). The covered height is measured from the screen
+   * bottom, so that band is inside it: subtract it once while the keyboard is
+   * open, or the column ends above the IME by exactly the dock height.
+   */
+  reservedBottom?: number;
 }): number {
   const covered = Number.isFinite(input.coveredHeight)
     ? Math.max(0, input.coveredHeight)
@@ -53,7 +60,10 @@ export function chatKeyboardPadding(input: {
   const alreadyExcluded = input.containerExcludesBottomInset === true
     ? Math.max(0, input.bottomInset ?? 0)
     : 0;
-  return Math.round(Math.max(0, covered - alreadyExcluded));
+  const reserved = Number.isFinite(input.reservedBottom)
+    ? Math.max(0, input.reservedBottom ?? 0)
+    : 0;
+  return Math.round(Math.max(0, covered - alreadyExcluded - reserved));
 }
 
 export function keyboardCoveredHeight(input: {

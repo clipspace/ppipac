@@ -60,7 +60,7 @@ import { TabSwipe } from "@/components/tab-swipe";
 import { openChat } from "@/lib/chat-nav";
 import { ThreadSheet } from "@/components/thread-sheet";
 import { OfflineBanner } from "@/components/offline-banner";
-import { TypingDots } from "@/components/typing-indicator";
+import { TypingDots } from "@/components/typing-dots";
 import { VideoVisibilityProvider } from "@/components/video-visibility";
 import { Icon } from "@/components/ui/icons";
 import { AppText } from "@/components/ui/app-text";
@@ -93,7 +93,11 @@ import {
   upsertPinnedSummary,
 } from "@/lib/pinned-message";
 import { ReactionToggleMachine, type ReactionStep } from "@/lib/reaction-toggle";
-import { isClipPalChat } from "@/lib/app-dock";
+import {
+  DOCK_CAPSULE,
+  dockCapsuleBottomOffset,
+  isClipPalChat,
+} from "@/lib/app-dock";
 import { useAuth } from "@/lib/auth";
 import {
   accountForChat,
@@ -470,27 +474,6 @@ export default function ConversationScreen() {
   const insets = useSafeAreaInsets();
   const keyboardInset = useKeyboardCoveredInset(insets.bottom);
   /**
-   * The chat column owns the keyboard offset exactly once: an animated bottom
-   * padding, computed by `chatKeyboardPadding`. There is deliberately no
-   * `KeyboardAvoidingView` around the stage — pairing the two applied the IME
-   * height twice and left a hole between the composer and the keys.
-   */
-  const keyboardPadding = chatKeyboardPadding({
-    coveredHeight: keyboardInset,
-    bottomInset: insets.bottom,
-    // `Screen edges={["top"]}`: the column reaches the bottom of the screen, so
-    // the covered height already includes the system bar band.
-    containerExcludesBottomInset: false,
-  });
-  const keyboardPad = useAnimatedStyle(
-    () => ({
-      paddingBottom: reducedMotion
-        ? keyboardPadding
-        : withTiming(keyboardPadding, { duration: motion.duration.base }),
-    }),
-    [keyboardPadding, reducedMotion],
-  );
-  /**
    * Height of the composer dock (`onLayout`), the single owner of the gap
    * between the newest bubble and the input. It is measured rather than
    * assumed because the composer is not a fixed bar: a reply banner or a staged
@@ -669,6 +652,38 @@ export default function ConversationScreen() {
   // Only the clip pal room is a primary destination: other chats must keep
   // their own reply-swipe gestures and never page between tabs.
   const clipPalRoom = isClipPalChat(chat);
+  /**
+   * The workspace dock is a flow sibling below the stack and stays visible in
+   * clip pal even with the keyboard open (the IME covers it). That band is part
+   * of the screen-to-keyboard covered height, so the chat column must subtract
+   * it or the composer ends up exactly dock-height above the keys. Regular
+   * chats have no dock below the stack; their reserved band is zero.
+   */
+  const dockReservedHeight = clipPalRoom
+    ? DOCK_CAPSULE.height + dockCapsuleBottomOffset(insets.bottom)
+    : 0;
+  /**
+   * The chat column owns the keyboard offset exactly once: an animated bottom
+   * padding, computed by `chatKeyboardPadding`. There is deliberately no
+   * `KeyboardAvoidingView` around the stage — pairing the two applied the IME
+   * height twice and left a hole between the composer and the keys.
+   */
+  const keyboardPadding = chatKeyboardPadding({
+    coveredHeight: keyboardInset,
+    bottomInset: insets.bottom,
+    // `Screen edges={["top"]}`: the column reaches the bottom of the stack, so
+    // the covered height already includes the system bar band.
+    containerExcludesBottomInset: false,
+    reservedBottom: dockReservedHeight,
+  });
+  const keyboardPad = useAnimatedStyle(
+    () => ({
+      paddingBottom: reducedMotion
+        ? keyboardPadding
+        : withTiming(keyboardPadding, { duration: motion.duration.base }),
+    }),
+    [keyboardPadding, reducedMotion],
+  );
   // Mirror the server's single-connected-account adoption for legacy chats:
   // one unambiguous connected account of the same source owns an account-less
   // chat's capabilities (including Instagram user-session vote/JPEG gates).
@@ -753,6 +768,11 @@ export default function ConversationScreen() {
   // than one to choose from; the source label is the fallback when nothing
   // better is known.
   const multiAccount = accounts.length > 1;
+  /** Direct chats show the pulsing dots in place of the "typing…" subtitle. */
+  const headerTyping =
+    directChat &&
+    chat?.source !== "sms" &&
+    Boolean(capabilities.typing && typing);
   const headerSubtitle = !directChat
     ? participants.length > 0
       ? participants.length === 1
@@ -3914,11 +3934,22 @@ export default function ConversationScreen() {
               {chatTitle}
             </AppText>
             <View style={styles.headerMeta}>
-              <AppText variant="micro" numberOfLines={1}>
-                {headerSubtitle}
-                {multiAccount && account ? ` · ${account.display_name}` : ""}
-                {chat?.kind === "channel" ? ` · ${t("chat.channel")}` : ""}
-              </AppText>
+              {headerTyping ? (
+                <>
+                  <TypingDots label={t("chat.typing")} />
+                  {multiAccount && account ? (
+                    <AppText variant="micro" numberOfLines={1}>
+                      {`· ${account.display_name}`}
+                    </AppText>
+                  ) : null}
+                </>
+              ) : (
+                <AppText variant="micro" numberOfLines={1}>
+                  {headerSubtitle}
+                  {multiAccount && account ? ` · ${account.display_name}` : ""}
+                  {chat?.kind === "channel" ? ` · ${t("chat.channel")}` : ""}
+                </AppText>
+              )}
               {capabilities.typing && typing && !directChat ? (
                 <>
                   <AppText variant="micro">·</AppText>

@@ -51,6 +51,33 @@ describe("chat keyboard padding", () => {
     ).toBe(0);
   });
 
+  it("subtracts a reserved dock band below the column while the IME is open", () => {
+    // Clip pal keeps the dock as a flow sibling below the stack: the column
+    // ends 80 pt above the screen bottom, so the full covered height would
+    // double-count that band and leave a gap above the keyboard.
+    expect(
+      chatKeyboardPadding({
+        coveredHeight: 348,
+        bottomInset: 48,
+        reservedBottom: 80,
+      }),
+    ).toBe(268);
+    // The dock only reduces the open-keyboard offset; closed is still zero.
+    expect(chatKeyboardPadding({ coveredHeight: 0, reservedBottom: 80 })).toBe(
+      0,
+    );
+    // Never negative when the dock is taller than the reported coverage.
+    expect(chatKeyboardPadding({ coveredHeight: 60, reservedBottom: 80 })).toBe(
+      0,
+    );
+    expect(
+      chatKeyboardPadding({
+        coveredHeight: 348,
+        reservedBottom: Number.NaN,
+      }),
+    ).toBe(348);
+  });
+
   it("works without a safe-area inset and ignores junk input", () => {
     expect(chatKeyboardPadding({ coveredHeight: 300 })).toBe(300);
     expect(
