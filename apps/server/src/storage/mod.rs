@@ -1272,6 +1272,45 @@ pub struct MissingMediaMessage {
     pub from_me: bool,
 }
 
+/// Whether a media file may be copied to the user's Google Drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaBackupVerdict {
+    /// Belongs to an ordinary message.
+    Allowed,
+    /// View-once, expiring or disappearing content.
+    Never,
+    /// Every message that showed it was deleted.
+    Deleted,
+    /// No message uses it: a draft, a scheduled attachment, or a leftover.
+    Unreferenced,
+    /// The message could not be read, so nothing may be concluded.
+    Unknown,
+}
+
+#[derive(Debug, Clone)]
+pub struct MediaBackupItem {
+    pub id: Uuid,
+    pub size: i64,
+    pub sha256: Option<String>,
+    /// Time of the newest message that shows the file.
+    pub sort_at: i64,
+    pub verdict: MediaBackupVerdict,
+}
+
+#[derive(Debug, Default)]
+pub struct MediaBackupInventory {
+    pub items: HashMap<Uuid, MediaBackupItem>,
+    /// Number of chats; zero together with no media means an empty database.
+    pub chats: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaBackupReadError {
+    Missing,
+    Unreadable,
+    Corrupt,
+}
+
 /// An open per-user `messages.db` plus its media directory.
 /// One prepared historical message for the single-transaction batch import.
 #[derive(Debug, Clone)]
@@ -5681,6 +5720,152 @@ impl UserStorage {
         }
 
         Ok((media, plaintext))
+    }
+
+    /// Read and check one media file without touching the database, for the
+    /// Drive backup. Blocking: call it from `spawn_blocking`. The stored format
+    /// is one authenticated blob, so the whole file has to be in memory.
+    pub fn read_media_for_backup(
+        &self,
+        id: Uuid,
+        expected_sha256: Option<&str>,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, MediaBackupReadError> {
+        let path = self
+            .media_path(id)
+            .map_err(|_| MediaBackupReadError::Unreadable)?;
+        let stored = std::fs::read(&path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                MediaBackupReadError::Missing
+            } else {
+                MediaBackupReadError::Unreadable
+            }
+        })?;
+        let plaintext = match self.mode {
+            StorageMode::Plain => stored,
+            StorageMode::Encrypted => {
+                let key = self.key().map_err(|_| MediaBackupReadError::Unreadable)?;
+                crypto::decrypt_file(key, &self.aad("media", id), &stored)
+                    .map_err(|_| MediaBackupReadError::Unreadable)?
+            }
+        };
+        let plaintext = zeroize::Zeroizing::new(plaintext);
+        if let Some(expected) = expected_sha256 {
+            let actual = crypto::sha256_hex(&plaintext);
+            if !crypto::constant_time_eq(actual.as_bytes(), expected.as_bytes()) {
+                return Err(MediaBackupReadError::Corrupt);
+            }
+        }
+        Ok(plaintext)
+    }
+
+    /// Every media file with the decision whether it may be copied to Google
+    /// Drive. `only` limits the answer to one file for the last-moment check.
+    pub async fn media_backup_inventory(
+        &self,
+        only: Option<Uuid>,
+    ) -> Result<MediaBackupInventory, AppError> {
+        let only = only.map(|id| id.to_string());
+        // One statement, so files and messages come from the same moment.
+        let mut rows = sqlx::query(
+            "SELECT md.id AS media_id, md.size_bytes, md.sha256, md.created_at, \
+                md.view_once AS media_view_once, md.ephemeral, md.expires_at, \
+                m.id AS message_id, m.view_once, m.deleted_at, m.hidden_at, m.timestamp, \
+                m.raw_metadata, m.raw_metadata_enc \
+             FROM media md LEFT JOIN messages m ON m.media_id = md.id \
+             WHERE ?1 IS NULL OR md.id = ?1",
+        )
+        .bind(only.as_deref())
+        .fetch(&self.pool);
+        let mut items: HashMap<Uuid, MediaBackupItem> = HashMap::new();
+        while let Some(row) = rows.try_next().await? {
+            let id: String = row.try_get("media_id")?;
+            let id = Uuid::parse_str(&id)
+                .map_err(|error| AppError::internal(format_args!("invalid media id: {error}")))?;
+            let item = match items.entry(id) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let transient = row.try_get::<i64, _>("media_view_once")? != 0
+                        || row.try_get::<i64, _>("ephemeral")? != 0
+                        || row.try_get::<Option<i64>, _>("expires_at")?.is_some();
+                    entry.insert(MediaBackupItem {
+                        id,
+                        size: row.try_get("size_bytes")?,
+                        sha256: row.try_get("sha256")?,
+                        sort_at: row.try_get("created_at")?,
+                        verdict: if transient {
+                            MediaBackupVerdict::Never
+                        } else {
+                            MediaBackupVerdict::Unreferenced
+                        },
+                    })
+                }
+            };
+            if item.verdict == MediaBackupVerdict::Never {
+                continue;
+            }
+            let Some(message_id) = row.try_get::<Option<String>, _>("message_id")? else {
+                continue;
+            };
+            if row.try_get::<i64, _>("view_once")? != 0 {
+                item.verdict = MediaBackupVerdict::Never;
+                continue;
+            }
+            match self.message_is_disappearing(&message_id, &row) {
+                Ok(true) => {
+                    item.verdict = MediaBackupVerdict::Never;
+                    continue;
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    // Not knowing is no reason to upload, nor to delete.
+                    item.verdict = MediaBackupVerdict::Unknown;
+                    continue;
+                }
+            }
+            let gone = row.try_get::<Option<i64>, _>("deleted_at")?.is_some()
+                || row.try_get::<Option<i64>, _>("hidden_at")?.is_some();
+            if gone {
+                if item.verdict == MediaBackupVerdict::Unreferenced {
+                    item.verdict = MediaBackupVerdict::Deleted;
+                }
+            } else {
+                let timestamp: i64 = row.try_get("timestamp")?;
+                if item.verdict == MediaBackupVerdict::Allowed {
+                    item.sort_at = item.sort_at.max(timestamp);
+                } else if item.verdict != MediaBackupVerdict::Unknown {
+                    item.verdict = MediaBackupVerdict::Allowed;
+                    item.sort_at = timestamp;
+                }
+            }
+        }
+        drop(rows);
+        let chats: i64 = if only.is_some() {
+            0
+        } else {
+            sqlx::query_scalar("SELECT COUNT(*) FROM chats")
+                .fetch_one(&self.pool)
+                .await?
+        };
+        Ok(MediaBackupInventory { items, chats })
+    }
+
+    /// Bridges report disappearing messages through the message metadata; the
+    /// media row does not always carry the flag.
+    fn message_is_disappearing(
+        &self,
+        message_id: &str,
+        row: &sqlx::sqlite::SqliteRow,
+    ) -> Result<bool, AppError> {
+        let raw: Option<String> = row.try_get("raw_metadata")?;
+        let encrypted: i64 = row.try_get("raw_metadata_enc")?;
+        let id = Uuid::parse_str(message_id)
+            .map_err(|error| AppError::internal(format_args!("invalid message id: {error}")))?;
+        let Some(raw) = self.decrypt_text("message.raw_metadata", id, raw, encrypted)? else {
+            return Ok(false);
+        };
+        let metadata: Value = serde_json::from_str(&raw)
+            .map_err(|_| AppError::internal("invalid raw_metadata JSON"))?;
+        Ok(crate::models::metadata_is_disappearing(&metadata))
     }
 
     /// True when a message on this account references the media row. Internal

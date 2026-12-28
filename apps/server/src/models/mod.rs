@@ -67,6 +67,31 @@ pub fn compact_raw_metadata(raw: &Value) -> Option<Value> {
     }
 }
 
+/// Metadata key the server sets when a bridge reports a disappearing message.
+/// Not client-facing: it only keeps such content out of cloud backups.
+pub const NETWORK_EPHEMERAL_KEY: &str = "network_ephemeral";
+
+/// True when message metadata says the content is meant to vanish.
+#[must_use]
+pub fn metadata_is_disappearing(metadata: &Value) -> bool {
+    let set = |key: &str| match metadata.get(key) {
+        None | Some(Value::Null | Value::Bool(false)) => false,
+        Some(Value::Number(number)) => number.as_f64() != Some(0.0),
+        Some(Value::String(text)) => !matches!(text.trim(), "" | "0" | "false"),
+        Some(_) => true,
+    };
+    [
+        NETWORK_EPHEMERAL_KEY,
+        "ephemeral_seconds",
+        "ephemeral",
+        "disappearing",
+        "expires_at",
+        "view_once",
+    ]
+    .into_iter()
+    .any(set)
+}
+
 /// Generate a simple string-valued enum with serde + SQLite mapping helpers.
 macro_rules! wire_enum {
     ($name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {

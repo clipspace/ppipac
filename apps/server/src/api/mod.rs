@@ -15816,6 +15816,32 @@ struct BridgeMessage {
     /// Sender idempotency key echoed back for own outbound messages.
     #[serde(default)]
     client_id: Option<String>,
+    /// The network will make this message disappear.
+    #[serde(default)]
+    ephemeral: Option<Value>,
+    #[serde(default)]
+    expires_at: Option<Value>,
+}
+
+impl BridgeMessage {
+    /// Remember a disappearing message in its metadata, so its media is never
+    /// copied to a cloud backup.
+    fn note_ephemeral(&self, raw_metadata: &mut Option<Value>) {
+        let ephemeral = matches!(&self.ephemeral, Some(Value::Bool(true)))
+            || matches!(&self.expires_at, Some(value) if !value.is_null());
+        if !ephemeral {
+            return;
+        }
+        if let Some(map) = raw_metadata
+            .get_or_insert_with(|| json!({}))
+            .as_object_mut()
+        {
+            map.insert(
+                crate::models::NETWORK_EPHEMERAL_KEY.to_owned(),
+                Value::Bool(true),
+            );
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -17012,6 +17038,7 @@ async fn handle_history_messages(
         )
         .await?;
         let mut raw_metadata = event.raw_metadata;
+        event.message.note_ephemeral(&mut raw_metadata);
         if let Some(name) = sender_name.as_deref() {
             let object = raw_metadata.get_or_insert_with(|| json!({}));
             if let Some(map) = object.as_object_mut() {
@@ -17478,6 +17505,7 @@ async fn handle_bridge_message(
     // `sender_name` is stored in its own column and mirrored into metadata so
     // clients can show a human name in groups without a schema change.
     let mut raw_metadata = event.raw_metadata;
+    event.message.note_ephemeral(&mut raw_metadata);
     if let Some(name) = sender_name.as_deref() {
         let object = raw_metadata.get_or_insert_with(|| json!({}));
         if let Some(map) = object.as_object_mut() {
