@@ -31,6 +31,9 @@
 // - Disable: CLIP_PAL_CODER=0 makes every message go to the chat model again.
 //   Optional: CLIP_PAL_CODER_MODEL=provider/model, CLIP_PAL_OPENCODE_BIN=path.
 //
+// The chat loop runs Claude Code instead (`claude` option of runCoderJob, see
+// createCoderQueue below); the opencode path stays for manual use.
+//
 // opencode invocation (flags verified against v2.6.3 `opencode run --help`):
 //   opencode run --standalone --agent general --auto --archived \
 //     --title "clip pal: <id>" [--model ...] <prompt>
@@ -48,11 +51,15 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   accessSync,
   closeSync,
+  existsSync,
   constants as fsConstants,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
+  renameSync,
   unlinkSync,
+  writeFileSync,
   writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -61,9 +68,12 @@ import { fileURLToPath } from "node:url";
 
 import {
   ackText,
+  buildClaudePrompt,
   buildCoderPrompt,
   classifyMessage,
+  claudeArgs,
   formatCoderReply,
+  isUsageLimit,
   opencodeArgs,
   plain,
 } from "./lib/clip-pal-coder.mjs";
@@ -300,6 +310,110 @@ function lastLine(text) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Has Claude Code already stored a session with this id? */
+function claudeSessionExists(sessionId, home = homedir()) {
+  const projects = join(home, ".claude/projects");
+  try {
+    return readdirSync(projects).some((dir) =>
+      existsSync(join(projects, dir, `${sessionId}.jsonl`)),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Durable one-at-a-time job queue. Jobs run next to the chat loop, so clip pal
+ * keeps answering, and they survive a restart because they stay in `path`
+ * until `run` settles them. `run` resolves to "limited" when the account's
+ * usage limit is used up (the job waits), false when it could not start, and
+ * anything else when it is finished.
+ */
+export function createCoderQueue({
+  path,
+  run,
+  log = () => {},
+  onLimited = () => {},
+  limitWaitMs = 30 * 60 * 1000,
+  retryWaitMs = 60 * 1000,
+  maxAttempts = 3,
+}) {
+  let jobs = [];
+  try {
+    const stored = JSON.parse(readFileSync(path, "utf8"));
+    if (Array.isArray(stored)) jobs = stored.filter((job) => job?.message?.id);
+  } catch (error) {
+    if (error.code !== "ENOENT") log(`coder queue unreadable: ${error.message}`);
+  }
+  let pumping = false;
+  const save = () => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(`${path}.tmp`, JSON.stringify(jobs, null, 2), { mode: 0o600 });
+    renameSync(`${path}.tmp`, path);
+  };
+  const settle = (job) => {
+    jobs = jobs.filter((entry) => entry !== job);
+    save();
+  };
+  async function pump() {
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (jobs.length) {
+        const job = jobs[0];
+        job.attempts = (job.attempts || 0) + 1;
+        job.startedAt = Date.now();
+        job.waiting = false;
+        save();
+        let outcome;
+        try {
+          outcome = await run(job, () => settle(job));
+        } catch (error) {
+          log(`coder job ${job.message.id} threw: ${error.message}`);
+          outcome = false;
+        }
+        if (!jobs.includes(job)) continue;
+        if (outcome === "limited") {
+          job.attempts -= 1;
+          job.waiting = true;
+          if (!job.limitTold) {
+            job.limitTold = true;
+            await onLimited(job);
+          }
+          save();
+          await sleep(limitWaitMs);
+        } else if (outcome === false && job.attempts < maxAttempts) {
+          await sleep(retryWaitMs);
+        } else {
+          settle(job);
+        }
+      }
+    } finally {
+      pumping = false;
+    }
+  }
+  return {
+    /** Store a job (once per message) and return its position, 1 = next. */
+    add(job) {
+      let index = jobs.findIndex((entry) => entry.message.id === job.message.id);
+      if (index < 0) {
+        jobs = [...jobs, job];
+        save();
+        index = jobs.length - 1;
+      }
+      return index + 1;
+    },
+    pump,
+    /** What the chat model may truthfully say about running work. */
+    status: () =>
+      jobs.map((job, index) => ({
+        text: String(job.message.text || ""),
+        state: job.waiting ? "limited" : index === 0 && job.startedAt ? "running" : "queued",
+        minutes: job.startedAt ? Math.round((Date.now() - job.startedAt) / 60_000) : 0,
+      })),
+  };
+}
+
 /**
  * Run one code-change job from a clip pal message.
  *
@@ -320,8 +434,11 @@ export async function runCoderJob({
   onJobDone = () => {},
   postAttempts = 3,
   postRetryDelayMs = 1000,
+  claude = null,
+  ack = true,
 }) {
   const config = coderConfig(options);
+  const tool = claude ? "Claude" : "opencode";
   const genZ = options.genZ === true;
   const release = acquireLock(config.lockPath);
   if (!release) {
@@ -330,7 +447,9 @@ export async function runCoderJob({
   }
   try {
     try {
-      await post(ackText(message.text, { genZ }), `ppipac:coder-ack:${message.id}`);
+      if (ack) {
+        await post(ackText(message.text, { genZ }), `ppipac:coder-ack:${message.id}`);
+      }
     } catch (error) {
       log(`coder ack failed for ${message.id}: ${error.message}`);
     }
@@ -342,25 +461,45 @@ export async function runCoderJob({
       genZ,
       attachments: message.attachments,
     });
-    const args = opencodeArgs(prompt, {
-      title: `clip pal: ${message.id}`,
-      model: config.model,
-    });
+    const args = claude
+      ? claudeArgs(
+          buildClaudePrompt(message.text, {
+            sender: message.sender_name || "Jachym",
+            genZ,
+            context: claude.context,
+          }),
+          {
+            sessionId: message.id,
+            resume: claudeSessionExists(message.id),
+            addDir: claude.addDir,
+          },
+        )
+      : opencodeArgs(prompt, {
+          title: `clip pal: ${message.id}`,
+          model: config.model,
+        });
+    const bin = claude ? claude.bin : config.opencodeBin;
 
     log(
       `coder rowid ${message.rowid} (${message.id}): starting ` +
-        `(${config.opencodeBin} agent general, timeout ${config.timeoutMs} ms)`,
+        `(${bin}${claude ? "" : " agent general"}, timeout ${config.timeoutMs} ms)`,
     );
     const started = Date.now();
     const envForRun = cleanEnv(process.env);
+    // Without this a headless run gives up on background helpers after 10 min.
+    if (claude) envForRun.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS = "0";
     const runArgs = {
       args,
       cwd: root,
       timeoutMs: config.timeoutMs,
       env: envForRun,
     };
-    let result = await runner({ ...runArgs, bin: config.opencodeBin });
-    if (result.error && /ENOENT/.test(result.error)) {
+    let result = await runner({ ...runArgs, bin });
+    if (claude && isUsageLimit(result)) {
+      log(`coder rowid ${message.rowid} (${message.id}): usage limit, will continue later`);
+      return "limited";
+    }
+    if (!claude && result.error && /ENOENT/.test(result.error)) {
       for (const bin of opencodeFallbackBins(config.opencodeBin, process.env)) {
         if (bin === config.opencodeBin) continue;
         log(
@@ -393,14 +532,14 @@ export async function runCoderJob({
           commit,
           leftover,
         },
-        { genZ },
+        { genZ, tool },
       );
     } else if (result.error || result.code !== 0) {
       const detail =
         lastLine(result.stderr) ||
         lastLine(result.stdout) ||
         result.error ||
-        `opencode exit ${result.code ?? "?"}${result.signal ? ` (${result.signal})` : ""}`;
+        `${tool} exit ${result.code ?? "?"}${result.signal ? ` (${result.signal})` : ""}`;
       log(
         `coder rowid ${message.rowid} (${message.id}): failed ` +
           `(code ${result.code ?? "?"}, ${durationMs} ms)`,
@@ -408,11 +547,11 @@ export async function runCoderJob({
       reply = formatCoderReply(
         {
           ok: false,
-          error: `opencode selhal: ${detail}`,
+          error: `${tool} selhal: ${detail}`,
           commit,
           leftover,
         },
-        { genZ },
+        { genZ, tool },
       );
     } else {
       const summary = result.stdout || result.stderr || "";
@@ -428,7 +567,7 @@ export async function runCoderJob({
           head: headAfter,
           leftover,
         },
-        { genZ },
+        { genZ, tool },
       );
     }
 

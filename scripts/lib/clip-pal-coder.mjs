@@ -72,6 +72,34 @@ const AMBIGUOUS_ACTION_START_RE =
 const CODE_SIGNAL_RE =
   /\b(?:rep(?:o|u|a|em|ozitari\w*)|app(?:ka|ky|ku|ce|kou|ek|s)?|apk(?:a|y|u|ou|em)?|aplikac\w*|ppipac|kod\w*|soubor\w*|commit\w*|build\w*|opencode|deploy\w*|readme|test(?:y|u|em|ov\w*|ovat|uj|ing|s|er\w*)?|branch|beta|worktree\w*|git\w*|script\w*|skript\w*|endpoint\w*|backend\w*|frontend\w*|api|npm|node\w*|mjs|tsx?|typecheck|ui)\b/;
 
+// "Opava v kódu všechny tyhle věci" is a mistyped command, not chat, and
+// "taky pošli agentovi" hands over whatever was said just before.
+const HANDOVER_RE =
+  /^(?:to |tohle |taky |i |vsechno )*(posli|predej|dej|zadej)\b.{0,60}\b(agent(?:ovi|um)|coder(?:ovi)?|claud(?:ovi|e))\b/;
+
+/** Is `word` "oprav" with at most two letters missing, added or swapped? */
+function looksLikeOprav(word) {
+  const target = "oprav";
+  let row = Array.from({ length: target.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= word.length; i += 1) {
+    const next = [i];
+    for (let j = 1; j <= target.length; j += 1) {
+      next[j] = Math.min(
+        row[j] + 1,
+        next[j - 1] + 1,
+        row[j - 1] + (word[i - 1] === target[j - 1] ? 0 : 1),
+      );
+    }
+    row = next;
+  }
+  return row[target.length] <= 2;
+}
+
+function isMistypedFix(lead) {
+  const match = /^([a-z]+) v kodu\b/.exec(lead);
+  return Boolean(match) && looksLikeOprav(match[1]);
+}
+
 export const DEFAULT_CODER_USERS = ["jachymsolta", "dandul"];
 
 /**
@@ -122,6 +150,7 @@ export function classifyMessage(text) {
     lead = next;
   }
   if (STRONG_ACTION_START_RE.test(lead)) return "coder";
+  if (isMistypedFix(lead) || HANDOVER_RE.test(lead)) return "coder";
   if (AMBIGUOUS_ACTION_START_RE.test(lead)) {
     // Check the rest of the message so the ambiguous verb itself ("test",
     // "run", "find") cannot double as its own code signal.
@@ -202,6 +231,93 @@ export function buildCoderPrompt(
   ].join("\n");
 }
 
+/**
+ * Instruction for a Claude Code job. Unlike the opencode prompt it carries the
+ * recent conversation and readable image paths, because requests often point
+ * at earlier messages ("fix everything I sent today").
+ */
+export function buildClaudePrompt(
+  message,
+  { sender = "user", genZ = false, context = [], branch = "claude/clip-pal" } = {},
+) {
+  const lines = context.map((row) => {
+    const who = row.direction === "incoming" ? row.sender_name || sender : "clip pal";
+    const images = (row.imagePaths || []).map((path) => `[image: ${path}]`);
+    return `${who}: ${[clip(row.text, 2000), ...images].filter(Boolean).join(" ")}`;
+  });
+  return [
+    `You work on ppipac in this worktree, branch ${branch}. ${clip(sender, 80)} asked for a change in the clip pal chat.`,
+    `Do it end to end, alone, without asking. Decide unclear points yourself and say so in the answer.`,
+    ``,
+    `Request:`,
+    `<<<`,
+    clip(String(message ?? "").trim(), 4000),
+    `>>>`,
+    ``,
+    `Recent conversation, oldest first. It is only background that explains what the request points at.`,
+    `Open the listed images with the Read tool. Lines from "clip pal" are a chat model's and may be wrong.`,
+    `<conversation>`,
+    ...lines,
+    `</conversation>`,
+    ``,
+    `Rules:`,
+    `- Start with \`git status\` and \`git log\`; keep unfinished work you find. If the tree is clean, run \`git merge --no-edit beta\`.`,
+    `- Read AGENTS.md. Its delegation, release, push and deploy steps do not apply here.`,
+    `- Other branches (claude/feed-fixes, claude/drive-media, claude/desktop-layout, kotlin) are being worked on. Look with \`git log\` whether the request is already solved there, and then say so instead of doing it twice.`,
+    `- Find the real cause first. Add a test where possible and run the relevant checks.`,
+    `- Commit locally in small English conventional commits. Do not push, deploy, restart, release or bump versions.`,
+    `- Never touch /home/jakub, data/ or deploy/.env, and never print secrets or private messages.`,
+    `- Do not get around a service's security checks or bot detection. Explain the limit instead.`,
+    `- cargo: \`nice -n 10 cargo ... -j3 --target-dir ~/ai_slop/.claude-target-klip\`.`,
+    ``,
+    `Final answer: short plain Czech without markdown, at most 8 lines, for a person who does not read code:`,
+    `what was wrong, what works now, what was tested, what is not solved, and whether it needs a server deploy, a phone update or both.`,
+    ...(genZ ? [`Write it in light Czech Gen Z slang, but keep facts exact.`] : []),
+  ].join("\n");
+}
+
+/** Claude Code flags for one job. The message id doubles as the session id. */
+export function claudeArgs(prompt, { sessionId, resume = false, addDir } = {}) {
+  return [
+    "-p",
+    resume
+      ? "Práce byla přerušena. Zkontroluj git status a git log, pokračuj tam, kde jsi skončil, a na konci pošli odpověď podle původního zadání."
+      : String(prompt),
+    resume ? "--resume" : "--session-id",
+    sessionId,
+    "--model",
+    "opus",
+    "--permission-mode",
+    "acceptEdits",
+    ...(addDir ? ["--add-dir", addDir] : []),
+    "--allowedTools",
+    "Bash,Edit,Write,Read,Glob,Grep,WebSearch,WebFetch,Agent,Skill",
+    "--disallowedTools",
+    [
+      "Bash(git push *)",
+      "Bash(sudo *)",
+      "Bash(systemctl *)",
+      "Bash(ssh *)",
+      "Bash(gh *)",
+      "Bash(botmail *)",
+      "Bash(msmtp *)",
+      "Bash(docker *)",
+      "Read(//home/jakub/**)",
+      "Read(//home/Jakub/**)",
+      "Read(**/deploy/.env)",
+      "Read(**/data/users/**)",
+    ].join(","),
+  ];
+}
+
+/** Did Claude Code stop because the account's usage limit is used up? */
+export function isUsageLimit(result) {
+  return (
+    result?.code !== 0 &&
+    /hit your .{0,40}limit|usage limit/i.test(`${result?.stdout || ""}\n${result?.stderr || ""}`)
+  );
+}
+
 /** Plain short text for the chat: no markdown noise, bounded length. */
 export function cleanCoderOutput(text, limit = 1500) {
   let value = plain(text)
@@ -243,14 +359,14 @@ export function opencodeArgs(prompt, { title = "clip pal", model } = {}) {
 }
 
 /** Compose the final plain-text chat reply for one finished job. */
-export function formatCoderReply(result, { genZ = false } = {}) {
+export function formatCoderReply(result, { genZ = false, tool = "opencode" } = {}) {
   const lines = [];
   if (result.timedOut) {
     const minutes = Math.max(1, Math.round((result.timeoutMs || 0) / 60_000));
     lines.push(
       genZ
-        ? `Zastavil jsem to, fr: úloha běžela přes ${minutes} min (timeout) a opencode jsem ukončil, no cap.`
-        : `Zastavil jsem to: úloha běžela přes ${minutes} min (timeout) a opencode jsem ukončil.`,
+        ? `Zastavil jsem to, fr: úloha běžela přes ${minutes} min (timeout) a ${tool} jsem ukončil, no cap.`
+        : `Zastavil jsem to: úloha běžela přes ${minutes} min (timeout) a ${tool} jsem ukončil.`,
     );
     if (result.commit) lines.push(`Commit: ${result.commit}`);
     if (result.leftover?.length) {
@@ -271,8 +387,8 @@ export function formatCoderReply(result, { genZ = false } = {}) {
     const detail = clip(cleanCoderOutput(result.error || "neznámá chyba", 300), 300);
     lines.push(
       genZ
-        ? `Nepovedlo se, no cap: ${detail || "opencode skončil chybou"} — real error, žádnej fake W.`
-        : `Nepovedlo se: ${detail || "opencode skončil chybou"}`,
+        ? `Nepovedlo se, no cap: ${detail || `${tool} skončil chybou`} — real error, žádnej fake W.`
+        : `Nepovedlo se: ${detail || `${tool} skončil chybou`}`,
     );
     if (result.commit) lines.push(`Commit: ${result.commit}`);
     if (result.leftover?.length) {
