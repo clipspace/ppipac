@@ -1,5 +1,12 @@
 # Client parity matrix — mobile · web · desktop
 
+2026-12-28 evening: Google Drive file backup part A and Instagram feed fixes 1-6
+deployed live 18:55 CET at `127e9c88`; mobile got them in OTA 0.9.3
+`182f39ff-2dd3-55e5-a0f7-6c1db9aae1d0` (21:50 CET, backup
+`/home/jachym/ppipac-handoff/zaloha-ota-20261228-215054`). Feed stays mobile-only.
+Not verified: a real Google account, Instagram seen reports and comments live,
+the OTA on a real phone.
+
 Status: refreshed 2026-12-28 later on `beta` (after `bb14ad8` + docs).
 2026-12-28 later live state: user-reported UI/UX fixes + contact-name backfill
 deployed live 2026-12-28 03:47 CET (backup

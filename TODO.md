@@ -1,5 +1,12 @@
 # ppipac project status
 
+2026-12-28 21:50 CET: Google Drive part A (media files uploaded one by one) and
+Instagram feed fixes 1-6 (comments sheet, seen reels, swipe gestures, sound,
+avatar retry) are live: server/bridges 18:55 CET at `127e9c88`, mobile as OTA
+0.9.3 `182f39ff-2dd3-55e5-a0f7-6c1db9aae1d0` (21:50 CET, no APK change).
+**Not verified yet:** Drive with a real Google account, Instagram seen reports
+and comments against live Instagram, the OTA on a real phone.
+
 2026-12-28 (code on `beta`, NOT deployed; needs a stack restart + vault PIN):
 WhatsApp polls in LID groups: ballots are now opened through the LID↔PN store
 (live + history) and our own vote is sealed with our LID when the poll creator
@@ -373,8 +380,8 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      Drive backup UI, Slack/Discord hideable login chrome, WhatsApp group
      avatars, IG send collapse + voice notes, plus earlier native modules (SMS
      gateway import/send/receive, inline reply, image manipulator).
-   - Device QA of the current 0.9.3 OTA `b130cff3-60fe-583f-ad27-7c13000cd609`
-     (latest fixes + offline mode + avatars + update fallback + Pin to chat +
+   - Device QA of the current 0.9.3 OTA `182f39ff-2dd3-55e5-a0f7-6c1db9aae1d0`
+     (feed fixes 1-6 + Drive file backup card + everything from `b130cff3`: latest fixes + offline mode + avatars + update fallback + Pin to chat +
      flat action sheet + Snapchat UI + heart/reaction-chip/camera fixes; no APK
      bump): live QA link preview/search/names/share-download/photo lag/offline
      outbox/WA view-once video/zoom, airplane-mode offline sends, app kill

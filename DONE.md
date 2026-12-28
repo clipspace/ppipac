@@ -6,6 +6,22 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Drive file backup part A + Instagram feed fixes 1-6 + OTA (2026-12-28 evening)
+
+- **Live deploy 2026-12-28 18:55 CET** at `127e9c88`: media files upload to
+  Google Drive one by one; feed comments sheet, seen reels, swipe gestures,
+  sound and avatar retry.
+- **OTA runtime 0.9.3 republished 21:50 CET** (APK/`latest.json` unchanged): id
+  `182f39ff-2dd3-55e5-a0f7-6c1db9aae1d0`, createdAt
+  `2026-12-28T20:50:36.711Z`, bundle 11,609,069 B, sha256-b64url
+  `LvHXIaVAeF1Coxh9IARzlFln6z7QelMWZIXfHa4VD_M`, 42 assets; manifest, bundle and all
+  assets verified over public HTTPS. No native inputs changed since the 0.9.3
+  APK (`320d4cae`). Backup `/home/jachym/ppipac-handoff/zaloha-ota-20261228-215054`.
+  Supersedes `b130cff3-60fe-583f-ad27-7c13000cd609`.
+- **Tests:** mobile 214 files / 2842 tests, tsc clean.
+- **Not verified:** a real Google account, Instagram seen reports and comments
+  live, the OTA on a real phone.
+
 ### Research-agent toggle in Clip Pal (2026-12-28, code on beta not deployed)
 
 - **Trusted-account chat commands:** `zapni research agenty` / `vypni research
