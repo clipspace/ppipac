@@ -95,26 +95,58 @@ function takenAtSeconds(value: unknown): number {
 }
 
 /**
- * Same profile-picture rules as DM thread users: prefer
- * `profile_pic_url_info.url`, and upgrade the legacy 150 px crop in-place.
+ * Instagram CDN URLs carry a signature (`oh`) and expiry (`oe`) in the query.
+ * The signature covers the size in `stp`, so any edit makes the CDN refuse the
+ * picture. An unparsable URL is treated as signed: leave it alone.
  */
-export function instagramBrowseAvatarUrl(raw: string | null): string | null {
+function isSignedCdnUrl(url: string): boolean {
+  try {
+    const { searchParams } = new URL(url);
+    return searchParams.has("oh") || searchParams.has("oe");
+  } catch {
+    return true;
+  }
+}
+
+/** Upgrade the legacy 150 px crop in-place, only when the URL is unsigned. */
+function upgradeUnsignedCrop(raw: string | null, crop: string): string | null {
   const url = asHttpUrl(raw);
-  if (url === null) return null;
-  return url.replace(/s150x150/g, "s320x320");
+  if (url === null || isSignedCdnUrl(url)) return url;
+  return url.replace(/s150x150/g, crop);
+}
+
+export function instagramBrowseAvatarUrl(raw: string | null): string | null {
+  return upgradeUnsignedCrop(raw, "s320x320");
 }
 
 /** Reels cover art is displayed large; upgrade the small legacy crop. */
 export function instagramBrowseThumbnailUrl(raw: string | null): string | null {
-  const url = asHttpUrl(raw);
-  if (url === null) return null;
-  return url.replace(/s150x150/g, "s640x640");
+  return upgradeUnsignedCrop(raw, "s640x640");
 }
 
-function browseAvatarUrl(user: Json): string | null {
-  const info = asRecord(user["profile_pic_url_info"]);
+const AVATAR_TARGET_PX = 320;
+
+/**
+ * The best profile photo Instagram itself supplied for a user, shared by
+ * browsing and DMs. Larger pictures only come from the payload's own fields
+ * (each URL has its own signature): the smallest HD version of at least
+ * 320 px, then `hd_profile_pic_url_info`, `profile_pic_url_info`, and finally
+ * the plain 150 px `profile_pic_url`.
+ */
+export function instagramUserAvatarUrl(user: Json): string | null {
+  const versions = asArray(user["hd_profile_pic_versions"])
+    .map(asRecord)
+    .map((entry) => ({
+      url: asHttpUrl(entry?.["url"]),
+      width: asDimension(entry?.["width"]),
+    }))
+    .filter((entry) => entry.url !== null && entry.width >= AVATAR_TARGET_PX)
+    .sort((left, right) => left.width - right.width);
   return instagramBrowseAvatarUrl(
-    asHttpUrl(info?.["url"]) ?? asHttpUrl(user["profile_pic_url"]),
+    versions[0]?.url ??
+      asHttpUrl(asRecord(user["hd_profile_pic_url_info"])?.["url"]) ??
+      asHttpUrl(asRecord(user["profile_pic_url_info"])?.["url"]) ??
+      asHttpUrl(user["profile_pic_url"]),
   );
 }
 
@@ -129,7 +161,7 @@ export function normalizeInstagramAuthor(
     pk,
     username: asString(user["username"]) ?? "",
     full_name: asString(user["full_name"])?.trim() ?? "",
-    avatar_url: browseAvatarUrl(user),
+    avatar_url: instagramUserAvatarUrl(user),
   };
 }
 

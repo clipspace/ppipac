@@ -113,6 +113,7 @@ import {
   fetchInstagramFeed,
   fetchInstagramReels,
   fetchInstagramStories,
+  instagramUserAvatarUrl,
   InstagramReelsUnavailableError,
   InstagramStoriesUnavailableError,
   isIdempotentInstagramMediaActionError,
@@ -310,19 +311,9 @@ function foldSearch(value: string): string {
   return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
 
-/**
- * The largest profile photo URL Instagram offered for a thread user.
- *
- * `profile_pic_url_info.url` is the 320 px variant; `profile_pic_url` is the
- * 150 px crop, so upgrade that crop in-place when only the plain field exists.
- */
+/** The best profile photo URL Instagram offered for a thread user. */
 export function instagramAvatarUrl(user: Json): string | null {
-  const info = asRecord(user["profile_pic_url_info"]);
-  const raw = asString(info?.["url"]) ?? asString(user["profile_pic_url"]);
-  if (raw === null) return null;
-  const trimmed = raw.trim();
-  if (!/^https?:\/\//i.test(trimmed)) return null;
-  return trimmed.replace(/s150x150/g, "s320x320");
+  return instagramUserAvatarUrl(user);
 }
 
 /** The conversation photo for a thread: only a 1:1 has one person's face. */
