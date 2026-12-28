@@ -205,7 +205,7 @@ describe("Instagram feed normalization", () => {
         username: "alice",
         full_name: "Alice A",
         avatar_url:
-          "https://scontent-lhr.cdninstagram.com/v/t51/a_big.jpg?stp=dst-jpg_s320x320&oh=111&oe=AAA",
+          "https://scontent-lhr.cdninstagram.com/v/t51/a_big.jpg?stp=dst-jpg_s150x150&oh=111&oe=AAA",
       },
     });
     expect(photo.media).toEqual([

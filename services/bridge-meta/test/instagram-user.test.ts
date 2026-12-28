@@ -1078,9 +1078,9 @@ describe("InstagramUserSession", () => {
     expect(instagramAvatarUrl(users[0]!)).toBe(
       "https://scontent-lhr.cdninstagram.com/v/t51.2885-19/abc_n.jpg?stp=dst-jpg_s320x320_tt6&oh=222&oe=BBBB",
     );
-    // No profile_pic_url_info: the s150x150 crop is upgraded to s320x320.
+    // Only the signed 150 px crop: editing it makes the CDN answer 403.
     expect(instagramAvatarUrl(users[1]!)).toBe(
-      "https://scontent-lhr.cdninstagram.com/v/t51.2885-19/self_n.jpg?stp=dst-jpg_s320x320_tt6&oh=444&oe=DDDD",
+      "https://scontent-lhr.cdninstagram.com/v/t51.2885-19/self_n.jpg?stp=dst-jpg_s150x150_tt6&oh=444&oe=DDDD",
     );
     expect(instagramAvatarUrl({ profile_pic_url: "not a url" })).toBeNull();
     expect(instagramAvatarUrl({})).toBeNull();
