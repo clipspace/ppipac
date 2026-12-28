@@ -126,11 +126,11 @@ fun normalizeReaders(
  * `readerLabel()` in `lib/seen-by.ts`.
  */
 fun readerLabel(reader: MessageRead, lookup: ReaderLookup = ReaderLookup()): String {
-    val name = reader.name?.trim().orEmpty()
-        .ifEmpty { lookup.names[reader.remoteId]?.trim().orEmpty() }
-    if (name.isNotEmpty()) return name
-    val phone = lookup.phones[reader.remoteId]?.trim().orEmpty()
-    if (phone.isNotEmpty()) return phone
+    val name = validDisplayName(reader.name)
+        ?: validDisplayName(lookupIdentityMap(lookup.names, reader.remoteId))
+    if (name != null) return name
+    val phone = validPhoneNumber(lookupIdentityMap(lookup.phones, reader.remoteId))
+    if (phone != null) return phone
     val token = reader.remoteId.substringBefore('@').substringBefore(':')
     if (reader.remoteId.endsWith("@s.whatsapp.net") && token.isNotEmpty() && token.all { it in '0'..'9' }) {
         return formatPhone("+$token")
@@ -248,16 +248,22 @@ fun groupSelfIds(phoneNumber: String?): List<String> {
 /** Participant labels, `participantLabels()` in `lib/sender-label.ts`. */
 fun participantLabels(participants: List<ChatParticipant>): Map<String, String> = buildMap {
     for (participant in participants) {
-        val name = participant.name?.trim().orEmpty()
-        if (name.isNotEmpty()) put(participant.id, name)
+        val name = validDisplayName(participant.name)
+        if (name != null) put(participant.id, name)
     }
 }
 
 /** Participant phones, `participantPhones()` in `lib/sender-label.ts`. */
 fun participantPhones(participants: List<ChatParticipant>): Map<String, String> = buildMap {
     for (participant in participants) {
-        val phone = participant.phoneNumber?.trim().orEmpty()
-        if (phone.isNotEmpty()) put(participant.id, formatPhone(phone))
+        val id = participant.id.trim()
+        val phone = validPhoneNumber(participant.phoneNumber) ?: continue
+        if (Regex("@(lid|hosted\\.lid)$", RegexOption.IGNORE_CASE).containsMatchIn(id)) {
+            val lid = id.substringBefore('@').substringBefore(':').filter { it in '0'..'9' }
+            val phoneDigits = phone.filter { it in '0'..'9' }
+            if (lid.isNotEmpty() && phoneDigits == lid) continue
+        }
+        put(participant.id, phone)
     }
 }
 
@@ -272,11 +278,11 @@ fun readerLookup(
     val names = participantLabels(participants).toMutableMap()
     val phones = participantPhones(participants).toMutableMap()
     for (contact in contacts) {
-        val name = contact.name?.trim().orEmpty().ifEmpty { contact.nickname?.trim().orEmpty() }
-        if (name.isNotEmpty() && !names.containsKey(contact.id)) names[contact.id] = name
-        val phone = contact.phoneNumber?.trim().orEmpty()
-        if (phone.isNotEmpty() && !phones.containsKey(contact.id)) {
-            phones[contact.id] = formatPhone(phone)
+        val name = validDisplayName(contact.name) ?: validDisplayName(contact.nickname)
+        if (name != null && !names.containsKey(contact.id)) names[contact.id] = name
+        val phone = validPhoneNumber(contact.phoneNumber)
+        if (phone != null && !phones.containsKey(contact.id)) {
+            phones[contact.id] = phone
         }
     }
     return ReaderLookup(names, phones)
