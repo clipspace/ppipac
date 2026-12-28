@@ -1190,6 +1190,50 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/auth/profile:
+    patch:
+      tags: [auth]
+      operationId: updateProfile
+      summary: Choose the name other people see
+      description: |
+        Changes only the display name; the username is permanent. Text is
+        trimmed and whitespace collapsed. `null` or blank text clears the name,
+        and the username is shown again. Titles, sender names and member lists
+        of ppipac chats follow, and `user.updated` is broadcast.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [display_name]
+              properties:
+                display_name:
+                  type: [string, "null"]
+      responses:
+        "200":
+          description: The updated account
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user:
+                    $ref: "#/components/schemas/User"
+        "400":
+          description: |
+            `invalid_display_name`: longer than 40 characters, or it contains
+            control or text-direction characters, or nothing visible.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: |
+            `reserved_display_name`: it reads as the instance assistant or as
+            another account's username.
+        "429":
+          description: Too many changes in a minute.
+
   /api/v1/auth/lock:
     post:
       tags: [auth]
@@ -3616,6 +3660,7 @@ paths:
         - typing
         - whatsapp.qr
         - whatsapp.status
+        - user.updated
         - error
 
   /api/v1/sms/devices:
@@ -4907,13 +4952,19 @@ components:
 
     User:
       type: object
-      required: [id, username, storage_mode, role, created_at]
+      required: [id, username, display_name, storage_mode, role, created_at]
       properties:
         id:
           type: string
           format: uuid
         username:
           type: string
+          description: Permanent login name; it never changes.
+        display_name:
+          type: [string, "null"]
+          minLength: 1
+          maxLength: 40
+          description: Name shown to other people. `null` shows the username.
         storage_mode:
           $ref: "#/components/schemas/StorageMode"
         role:
@@ -7557,6 +7608,28 @@ components:
               format: date-time
       description: A reminder became due. Nothing is sent; show a notice.
 
+    UserUpdatedEvent:
+      type: object
+      required: [type, data]
+      properties:
+        type:
+          type: string
+          const: user.updated
+        data:
+          type: object
+          required: [user_id, username, display_name]
+          properties:
+            user_id:
+              type: string
+              format: uuid
+            username:
+              type: string
+            display_name:
+              type: [string, "null"]
+      description: |
+        Someone changed their display name. Sent to that user's own sessions
+        and to people who share a ppipac chat with them, nobody else.
+
     WsErrorEvent:
       type: object
       required: [type, data]
@@ -7592,6 +7665,7 @@ components:
         - $ref: "#/components/schemas/VaultUnlockedEvent"
         - $ref: "#/components/schemas/ScheduledUpdatedEvent"
         - $ref: "#/components/schemas/ReminderDueEvent"
+        - $ref: "#/components/schemas/UserUpdatedEvent"
         - $ref: "#/components/schemas/WsErrorEvent"
       discriminator:
         propertyName: type

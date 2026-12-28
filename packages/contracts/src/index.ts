@@ -194,11 +194,31 @@ export type UserRole = "owner" | "user";
 
 export interface User {
   id: string;
+  /** Permanent login name. Never changes. */
   username: string;
+  /** Name shown to other people; `null` (or absent on older servers) means the username. */
+  display_name?: string | null;
   storage_mode: StorageMode;
   /** Optional in client fixtures; the server always returns it. */
   role?: UserRole;
   created_at: string;
+}
+
+/** Body of `PATCH /auth/profile`. `null` or blank text clears the name. */
+export interface UpdateProfileRequest {
+  display_name: string | null;
+}
+
+export interface UpdateProfileResponse {
+  user: User;
+}
+
+/** Longest `display_name`, counted in Unicode characters. */
+export const DISPLAY_NAME_MAX_LENGTH = 40;
+
+/** The name to show for an account. */
+export function shownName(user: Pick<User, "username" | "display_name">): string {
+  return user.display_name?.trim() || user.username;
 }
 
 export type KekSource = "pin" | "password";
@@ -2262,6 +2282,7 @@ export const WS_EVENT_TYPES = [
   "vault.unlocked",
   "scheduled.updated",
   "reminder.due",
+  "user.updated",
   "error",
 ] as const;
 
@@ -2442,6 +2463,19 @@ export interface ReminderDueEvent {
   };
 }
 
+/**
+ * Someone changed their display name. Sent to that user's own sessions and to
+ * people who share a ppipac chat with them.
+ */
+export interface UserUpdatedEvent {
+  type: "user.updated";
+  data: {
+    user_id: string;
+    username: string;
+    display_name: string | null;
+  };
+}
+
 export interface WsErrorEvent {
   type: "error";
   data: {
@@ -2470,6 +2504,7 @@ export type WsEvent =
   | VaultUnlockedEvent
   | ScheduledUpdatedEvent
   | ReminderDueEvent
+  | UserUpdatedEvent
   | WsErrorEvent;
 
 /** Client-to-server WebSocket frame in the phase 0 protocol. */

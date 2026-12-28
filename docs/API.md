@@ -103,6 +103,7 @@ bridge protocol (not part of the public API).
 | POST | `/api/v1/auth/unlock` | yes | Send DEK over TLS; verifies and caches it in memory |
 | POST | `/api/v1/auth/password` | yes | Change the account password (`current_password`, `new_password`, and `vault` re-wrapped with the new password when it unlocks the vault); ends every other session. `403 wrong_password`, `400 vault_required` |
 | PUT | `/api/v1/auth/vault` | yes + unlocked | Replace the wrapped vault after the client re-wraps its DEK with a new KDF cost |
+| PATCH | `/api/v1/auth/profile` | yes | Choose the name other people see (`display_name`, 1-40 characters; `null` or blank shows the username again). Returns `{user}` and broadcasts `user.updated`. `400 invalid_display_name`, `409 reserved_display_name` |
 | POST | `/api/v1/auth/lock` | yes | Zeroize the in-memory DEK immediately |
 | POST | `/api/v1/auth/logout` | yes | Revoke token and lock vault |
 | GET | `/api/v1/auth/session` | yes | Current user, token expiry, lock state |
@@ -455,6 +456,7 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | `vault.unlocked` | `{}` | DEK available again |
 | `scheduled.updated` | `id`, `status`, `send_at`, `last_error` | Queue state changed (no text) |
 | `reminder.due` | `id`, `message_id`, `chat_id`, `due_at` | A reminder is due; nothing is sent |
+| `user.updated` | `user_id`, `username`, `display_name` | A person changed their display name; sent to them and to people who share a ppipac chat |
 | `error` | `code`, `message`, `request_id` | Recoverable stream error |
 
 ## Beta multi-source API
@@ -1235,6 +1237,7 @@ First event after connecting:
 | `vault.unlocked` | `{}` | DEK available again |
 | `scheduled.updated` | `id`, `status`, `send_at`, `last_error` | Queue state changed (no text) |
 | `reminder.due` | `id`, `message_id`, `chat_id`, `due_at` | A reminder is due; nothing is sent |
+| `user.updated` | `user_id`, `username`, `display_name` | A person changed their display name; sent to them and to people who share a ppipac chat |
 | `error` | `code`, `message`, `request_id` | Recoverable stream error |
 
 Rules:

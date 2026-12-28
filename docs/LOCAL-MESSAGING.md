@@ -26,7 +26,7 @@ into the peer's own vault.
 - A message is **copied** into each recipient's own storage. Each copy is
   encrypted with that account's own vault key, exactly like a bridged message.
 - The sender keeps the original `outgoing` message; other accounts receive an
-  `incoming` copy with the sender's username attached.
+  `incoming` copy with the sender's shown name attached.
 
 The server-side implementation lives in
 [`apps/server/src/local.rs`](../apps/server/src/local.rs). Chat source reporting
@@ -39,7 +39,7 @@ happens in `ChatDto` in
 
 | Field        | Lobby                          | 1:1 room                       |
 | ------------ | ------------------------------ | ------------------------------ |
-| `title`      | `ppipac lobby`                 | the other account's username   |
+| `title`      | `ppipac lobby`                 | the other account's shown name |
 | `kind`       | `group`                        | `direct`                       |
 | `source`     | `local` (reported by `ChatDto`) | `local`                        |
 | `account_id` | `null`                         | `null`                         |
@@ -69,7 +69,7 @@ A fan-out copy is inserted with:
 | `kind`         | `text`, or the media kind (`image`, `video`, `audio`, `sticker`, `document`) for a copied attachment |
 | `direction`    | `incoming`                                 |
 | `sender_id`    | the sender's user UUID as a string         |
-| `sender_name`  | the sender's username                      |
+| `sender_name`  | the sender's display name, or username     |
 | `status`       | `sent`                                     |
 | `text`         | the original text/caption; `null` for a captionless attachment when its media was copied, or `[attachment]` only when the media could not be copied |
 | `media`        | a reference to the recipient's own copied `Media` row (fresh id) |
