@@ -288,6 +288,7 @@ export default function ChatListScreen() {
   const visible = useMemo(() => {
     const source = rows ?? [];
     const contacts = contactsQuery ?? [];
+    const deviceContacts = cachedDeviceContacts();
     const needle = query.trim().toLowerCase();
     const matching = source.filter((row) => {
       const snoozed = isSnoozed(row.chat, nowMs);
@@ -306,24 +307,15 @@ export default function ChatListScreen() {
       if (filter === "archived" && !row.chat.archived) return false;
       if (filter === "starred" && !prefs[row.chat.id]?.starred) return false;
       if (!needle) return true;
-      if (
-        chatMatchesQuery(row, query, {
-          contacts,
-          prefs,
-          deviceContacts: cachedDeviceContacts(),
-        })
-      ) {
-        return true;
-      }
-      // Keep matching the source and connected account names as before; the
-      // contact matcher covers identity, labels, contacts and previews.
-      const fallback = [
-        row.chat.source,
-        row.chat.account_id ? (accountNames.get(row.chat.account_id) ?? "") : "",
-      ]
-        .join(" ")
-        .toLowerCase();
-      return fallback.includes(needle);
+      // Free-text search matches the chat's own identity, contacts, labels and
+      // (unmuted) preview. Connected account display names and source labels
+      // are deliberately excluded: matching them made typing your own profile
+      // name list every chat on that account.
+      return chatMatchesQuery(row, query, {
+        contacts,
+        prefs,
+        deviceContacts,
+      });
     });
 
     // Pinned chats stay on top; everything else follows the inbox order
@@ -339,7 +331,6 @@ export default function ChatListScreen() {
       return compareChatRows(a, b);
     });
   }, [
-    accountNames,
     contactsQuery,
     filter,
     nowMs,

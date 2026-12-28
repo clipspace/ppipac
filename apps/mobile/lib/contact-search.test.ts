@@ -137,6 +137,51 @@ describe("contact search", () => {
     expect(chatMatchesQuery(jidChat, "lid")).toBe(false);
   });
 
+  it("matches titles, contacts and previews without diacritics", () => {
+    const target = chat({ id: "diacritic", title: "Jáchym Šolta" });
+    expect(chatMatchesQuery(target, "Jachym Solta")).toBe(true);
+    expect(chatMatchesQuery(target, "  jachym  ")).toBe(true);
+    expect(chatMatchesQuery(target, "ŠOLTA")).toBe(true);
+    expect(
+      chatMatchesQuery(chat({ id: "pl", title: "Łódź" }), "lodz"),
+    ).toBe(true);
+    expect(
+      chatMatchesQuery(chat({ id: "de", title: "Straße" }), "strasse"),
+    ).toBe(true);
+    expect(contactMatchesQuery(marie, "Marie Novakova")).toBe(true);
+    expect(
+      chatMatchesQuery(
+        chat({
+          id: "preview",
+          title: "Quiet",
+          last_message_preview: "Zítra na Černém mostě",
+        }),
+        "cernem moste",
+      ),
+    ).toBe(true);
+  });
+
+  it("never matches connected account display names or source labels", () => {
+    const igChat = {
+      ...chat({
+        id: "ig-chat",
+        title: "Some Person",
+        username: "@person",
+        account_id: "account-ig",
+        source: "instagram",
+      }),
+      account_display_name: "Jáchym Šolta",
+    };
+    expect(chatMatchesQuery(igChat, "Jáchym Šolta")).toBe(false);
+    expect(chatMatchesQuery(igChat, "Jachym Solta")).toBe(false);
+    expect(chatMatchesQuery(igChat, "instagram")).toBe(false);
+    expect(chatMatchesQuery(igChat, "account-ig")).toBe(false);
+    expect(chatMatchesQuery(igChat, "Some Person")).toBe(true);
+    expect(chatMatchesQuery(igChat, "@person")).toBe(true);
+    expect(filterChatsByQuery([igChat], "Jáchym Šolta")).toEqual([]);
+    expect(filterChatsByQuery([igChat], "some person")).toEqual([igChat]);
+  });
+
   it("matches a linked contact's name, nickname and phone number", () => {
     const target = chat({
       id: "chat-1",
