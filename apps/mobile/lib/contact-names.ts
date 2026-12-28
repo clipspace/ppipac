@@ -54,18 +54,17 @@ export interface ContactDirectory {
   contactFor(id: string | null | undefined): ContactNameLike | null;
 }
 
-const MASK_CHARS = /[\u2219\u2022*]/u;
+const MASK_CHARS = /[\u2219\u2022*●▪…]/u;
 const PHONE_ONLY = /^[\d+\-()./\s]+$/u;
 const PHONE_INPUT = /^[\d+\-()./\s]+$/u;
 const PHONE_JID = /@(s\.whatsapp\.net|c\.us)$/i;
 const LID_JID = /@(lid|hosted\.lid)$/i;
 const ANY_JID =
-  /@(s\.whatsapp\.net|lid|hosted\.lid|hosted|c\.us|g\.us|newsletter)$/i;
+  /@(s\.whatsapp\.net|lid|hosted\.lid|hosted|c\.us|g\.us|broadcast|newsletter)$/i;
 const UUID_SHAPE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_LIKE = /^\S+@\S+$/u;
-const NAME_SIGNAL =
-  /[\p{L}\p{Extended_Pictographic}\p{Emoji_Presentation}\p{Regional_Indicator}]/u;
+const NAME_SIGNAL = /\p{L}/u;
 
 /** Local copy of `formatPhone` so this shared helper has no module cycles. */
 function formatPhone(value: string): string {
@@ -95,9 +94,22 @@ const FALLBACK_NAMES = new Set([
   "unknown user",
   "unknown contact",
   "unknown person",
+  "contact",
+  "contact name",
+  "whatsapp",
+  "whatsapp user",
+  "user",
+  "unnamed",
+  "no name",
+  "null",
+  "undefined",
+  "none",
+  "n/a",
+  "na",
+  "pending",
+  "deleted",
   "someone",
   "somebody",
-  "unnamed",
   "anonymous",
   "nobody",
   "you",
@@ -174,14 +186,14 @@ export function isMaskedPlaceholder(value: unknown): boolean {
 export function validDisplayName(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const name = value.trim();
-  if (name === "" || name.length > 120) return null;
+  if (name === "" || name.length > 200) return null;
   if (MASK_CHARS.test(name)) return null;
   if (PHONE_ONLY.test(name)) return null;
   if (UUID_SHAPE.test(name)) return null;
   if (ANY_JID.test(name)) return null;
   if (EMAIL_LIKE.test(name)) return null;
-  if (FALLBACK_NAMES.has(name.toLowerCase())) return null;
   if (!NAME_SIGNAL.test(name)) return null;
+  if (FALLBACK_NAMES.has(name.toLowerCase())) return null;
   return name;
 }
 
@@ -191,14 +203,31 @@ export function isPlaceholderName(value: unknown): boolean {
 }
 
 /**
+ * True when a bare numeric string is a WhatsApp LID (14–15 digits) rather
+ * than a real E.164 phone number. A leading `+`/`00` or a phone JID user part
+ * is still a real phone; bare long digit blobs are never dialable.
+ */
+export function isBareLidPhone(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const raw = value.trim();
+  if (raw === "" || MASK_CHARS.test(raw)) return false;
+  if (raw.startsWith("+") || raw.startsWith("00")) return false;
+  if (!/^[\d\s().-]+$/u.test(raw)) return false;
+  const digits = digitsOf(raw);
+  return digits.length >= 14;
+}
+
+/**
  * A formatted phone number from a contact/participant row, or `null` when the
- * value is masked, too short/long, or contains non-phone characters.
+ * value is masked, too short/long, a bare LID digit blob, or contains
+ * non-phone characters.
  */
 export function validPhoneNumber(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const raw = value.trim();
   if (raw === "" || MASK_CHARS.test(raw)) return null;
   if (!PHONE_INPUT.test(raw)) return null;
+  if (isBareLidPhone(raw)) return null;
   const digits = raw.replace(/\D/g, "");
   if (digits.length < MIN_DIGITS || digits.length > MAX_PHONE_DIGITS) {
     return null;
@@ -209,6 +238,21 @@ export function validPhoneNumber(value: unknown): string | null {
       ? `+${raw.slice(2)}`
       : `+${digits}`;
   return formatPhone(normalized);
+}
+
+/** Phone validation that also rejects a LID echoed as its own phone number. */
+export function validPhoneNumberForIdentity(
+  identity: string | null | undefined,
+  value: unknown,
+): string | null {
+  const phone = validPhoneNumber(value);
+  if (phone === null) return null;
+  const id = typeof identity === "string" ? identity.trim() : "";
+  if (LID_JID.test(id)) {
+    const local = digitsOf(localPart(id));
+    if (local !== "" && digitsOf(phone) === local) return null;
+  }
+  return phone;
 }
 
 function digitsOf(value: string): string {
@@ -289,21 +333,29 @@ function phoneFromIdentity(value: string | null | undefined): string | null {
     return null;
   }
   if (PHONE_INPUT.test(raw)) {
-    const digits = digitsOf(raw);
-    // An unformatted 14–15 digit blob is a raw LID, not a dialable number.
-    if (
-      !raw.startsWith("+") &&
-      !raw.startsWith("00") &&
-      digits.length > MAX_PHONE_DIGITS - 2
-    ) {
-      return null;
-    }
+    // Bare 14–15 digit blobs are raw LIDs, not dialable numbers; prefixed
+    // E.164 numbers (and 00 international prefixes) still format normally.
     return validPhoneNumber(raw);
   }
   return null;
 }
 
 export { phoneFromIdentity };
+
+/** Resolve one sender's display label: contact map, stored push name, phone. */
+export function senderDisplayName(
+  id: string | null | undefined,
+  storedName: string | null | undefined,
+  directory?: Pick<ContactDirectory, "nameFor" | "phoneFor"> | null,
+): string | null {
+  const fromDirectory = validDisplayName(directory?.nameFor(id));
+  if (fromDirectory !== null) return fromDirectory;
+  const stored = validDisplayName(storedName);
+  if (stored !== null) return stored;
+  const phone = validPhoneNumberForIdentity(id, directory?.phoneFor(id));
+  if (phone !== null) return phone;
+  return phoneFromIdentity(id);
+}
 
 /** The best display name on a contact row: `name`, then owner nickname. */
 export function contactDisplayName(contact: ContactNameLike): string | null {
@@ -654,13 +706,11 @@ export function participantDisplayName(
   const ownName = validDisplayName(participant.name);
   if (ownName) return ownName;
   const phone =
-    validPhoneNumber(directory?.phoneFor(participant.id)) ??
-    (() => {
-      const candidate = validPhoneNumber(participant.phone_number);
-      return candidate && !lidEcho(participant.id, candidate)
-        ? candidate
-        : null;
-    })();
+    validPhoneNumberForIdentity(
+      participant.id,
+      directory?.phoneFor(participant.id),
+    ) ??
+    validPhoneNumberForIdentity(participant.id, participant.phone_number);
   if (phone) return phone;
   return fallback;
 }

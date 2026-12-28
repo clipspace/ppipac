@@ -14,13 +14,17 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import type { ChatParticipant, Contact } from "@ppipac/contracts";
+
 import { openNoticeChat } from "@/lib/chat-nav";
+import { buildContactDirectory } from "@/lib/contact-names";
 import { getActiveChatForNotifications } from "@/lib/push";
 import { formatTime } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import {
   noticeAccessibilityLabel,
+  noticeChatTitle,
   noticeMessageLine,
 } from "@/lib/notice-copy";
 import { queryKeys } from "@/lib/query";
@@ -105,7 +109,16 @@ export function InAppNotice() {
   const row = queryClient
     .getQueryData<ChatRow[]>(queryKeys.chats)
     ?.find((item) => item.chat.id === notice.chatId);
-  const line = noticeMessageLine(notice, row);
+  const contacts =
+    queryClient.getQueryData<Contact[]>(queryKeys.contacts) ?? [];
+  const participants =
+    queryClient.getQueryData<ChatParticipant[]>([
+      "chat-participants",
+      notice.chatId,
+    ]) ?? [];
+  const directory = buildContactDirectory(contacts, participants);
+  const resolvedTitle = noticeChatTitle(notice, row, { directory });
+  const line = noticeMessageLine(notice, row, { directory });
   const time = formatTime(notice.at);
 
   const open = () => {
@@ -137,12 +150,19 @@ export function InAppNotice() {
         <Animated.View style={[styles.card, dragStyle]}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={noticeAccessibilityLabel(notice, line)}
+            accessibilityLabel={noticeAccessibilityLabel(
+              { ...notice, title: resolvedTitle },
+              line,
+            )}
             accessibilityHint={t("a11y.opensConversation")}
             onPress={open}
             style={({ pressed }) => [styles.main, pressed ? styles.pressed : null]}
           >
-            <ChatAvatar chatId={notice.chatId} title={notice.title} size={36} />
+            <ChatAvatar
+              chatId={notice.chatId}
+              title={resolvedTitle}
+              size={36}
+            />
             <View style={styles.body}>
               <View style={styles.titleRow}>
                 <AppText
@@ -151,7 +171,7 @@ export function InAppNotice() {
                   numberOfLines={1}
                   style={styles.title}
                 >
-                  {notice.title}
+                  {resolvedTitle}
                 </AppText>
                 {time ? (
                   <AppText variant="meta" color={colors.muted} style={styles.time}>

@@ -5,7 +5,10 @@ import { callMessageInfo } from "./call-message";
 import {
   buildContactDirectory,
   contactDisplayName,
+  isBareLidPhone,
+  isMaskedPlaceholder,
   validDisplayName,
+  validPhoneNumber,
 } from "./contact-names";
 import { senderPhone } from "./sender-label";
 import type { BetaChat, BetaMessage } from "./types";
@@ -23,6 +26,7 @@ const PHONE_TITLE = /^\+?\d[\d\s()-]{6,}$/;
  */
 export function dialablePhone(phone: string | null | undefined): string | null {
   if (typeof phone !== "string") return null;
+  if (isMaskedPlaceholder(phone) || isBareLidPhone(phone)) return null;
   const digits = phone.replace(/\D/g, "");
   return digits.length >= MIN_DIALABLE_DIGITS ? digits : null;
 }
@@ -101,19 +105,21 @@ export function whatsappCallPhone(
   const title = chat.title?.trim() ?? "";
   const titleDigits = digitsOnly(title);
   const titlePhone =
-    titleDigits.length >= MIN_DIALABLE_DIGITS && PHONE_TITLE.test(title);
+    validPhoneNumber(title) !== null &&
+    titleDigits.length >= MIN_DIALABLE_DIGITS &&
+    PHONE_TITLE.test(title);
   const directory = buildContactDirectory(contacts, participants);
   const titleName = validDisplayName(title);
   const identityContact =
     directory.contactFor(chat.remote_id ?? null) ??
-    directory.contactFor(chat.id ?? null);
+    directory.contactFor(chat.id ?? null) ??
+    directory.contactFor(title);
   const titlePhoneContact = titlePhone
     ? (directory.contactFor(title) ??
-      contacts.find(
-        (contact) =>
-          contact.phone_number !== null &&
-          digitsOnly(contact.phone_number) === titleDigits,
-      ))
+      contacts.find((contact) => {
+        const phone = validPhoneNumber(contact.phone_number);
+        return phone !== null && digitsOnly(phone) === titleDigits;
+      }))
     : undefined;
   const matchedByName =
     titleName !== null
@@ -144,8 +150,8 @@ export function whatsappCallPhone(
     if (resolved) return resolved;
   }
 
-  // 2. A call-only chat is titled by the caller's number.
-  if (PHONE_TITLE.test(title)) {
+  // 2. A call-only chat is titled by the caller's real phone number.
+  if (titlePhone) {
     const resolved = acceptedPhone(title);
     if (resolved) return resolved;
   }

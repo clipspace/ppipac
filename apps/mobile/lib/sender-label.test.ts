@@ -83,11 +83,15 @@ describe("participantPhones", () => {
         phone_number: "247570538430587",
       }),
       participant({ id: "4@lid", phone_number: "+420∙∙∙∙∙∙∙66" }),
+      participant({ id: "5@lid", phone_number: "125413296730353" }),
+      participant({ id: "6@lid", phone_number: "+420●●●●●●●66" }),
     ]);
     expect(phones.get("1@lid")).toBe("+420 606 666 758");
     expect(phones.has("2@lid")).toBe(false);
     expect(phones.has("247570538430587@lid")).toBe(false);
     expect(phones.has("4@lid")).toBe(false);
+    expect(phones.has("5@lid")).toBe(false);
+    expect(phones.has("6@lid")).toBe(false);
   });
 });
 

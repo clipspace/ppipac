@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { BetaMessage, ChatRow } from "./types";
 import {
   noticeAccessibilityLabel,
+  noticeChatTitle,
   noticeMessageLine,
   type NoticeLike,
 } from "./notice-copy";
@@ -78,6 +79,69 @@ describe("noticeMessageLine", () => {
 
   it("keeps the body when the chat is not cached yet", () => {
     expect(noticeMessageLine(notice(), undefined)).toBe("ahoj");
+  });
+
+  it("resolves the sender through the merged contact map and rejects placeholders", () => {
+    const lid = "247570538430587@lid";
+    const contacts = [
+      {
+        id: lid,
+        name: "Jana Maršálová",
+        phone_number: "+420 602 051 566",
+      },
+      {
+        id: "126361246217616@lid",
+        name: "+420∙∙∙∙∙∙∙66",
+        phone_number: null,
+      },
+    ];
+    expect(
+      noticeMessageLine(
+        notice(),
+        row("group", message({ sender_id: lid, sender_name: "Blbýsek 💀" })),
+        { contacts },
+      ),
+    ).toBe("Jana Maršálová: ahoj");
+    expect(
+      noticeMessageLine(
+        notice(),
+        row(
+          "group",
+          message({
+            sender_id: "126361246217616@lid",
+            sender_name: "+420∙∙∙∙∙∙∙66",
+          }),
+        ),
+        { contacts },
+      ),
+    ).toBe("ahoj");
+  });
+
+  it("resolves the heads-up title from contacts instead of a masked/raw LID title", () => {
+    const lid = "247570538430587@lid";
+    const contacts = [
+      { id: lid, name: "Jana Maršálová", phone_number: null },
+    ];
+    expect(
+      noticeChatTitle(
+        notice({ title: "+420∙∙∙∙∙∙∙66" }),
+        {
+          chat: {
+            kind: "direct",
+            title: "+420∙∙∙∙∙∙∙66",
+            remote_id: lid,
+          },
+          last_message: null,
+        },
+        { contacts },
+      ),
+    ).toBe("Jana Maršálová");
+    expect(
+      noticeChatTitle(
+        notice({ title: "+420∙∙∙∙∙∙∙66" }),
+        undefined,
+      ),
+    ).not.toContain("∙");
   });
 });
 

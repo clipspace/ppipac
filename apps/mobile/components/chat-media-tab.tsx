@@ -28,8 +28,9 @@ import type {
 
 import { api, describeError } from "@/lib/api";
 import {
-  phoneFromIdentity,
-  validDisplayName,
+  EMPTY_CONTACT_DIRECTORY,
+  senderDisplayName,
+  type ContactDirectory,
 } from "@/lib/contact-names";
 import {
   CHAT_MEDIA_FILTERS,
@@ -146,11 +147,12 @@ function itemDetail(
   return parts.join(" · ");
 }
 
-function itemMeta(item: ChatMediaItem): string {
+function itemMeta(
+  item: ChatMediaItem,
+  directory: Pick<ContactDirectory, "nameFor" | "phoneFor">,
+): string {
   const sender =
-    validDisplayName(item.sender_name) ??
-    phoneFromIdentity(item.sender_id) ??
-    "";
+    senderDisplayName(item.sender_id, item.sender_name, directory) ?? "";
   return [sender, formatFullTimestamp(item.timestamp)]
     .filter(Boolean)
     .join(" · ");
@@ -207,9 +209,12 @@ function MediaThumb({
 export function ChatMediaTab({
   chatId,
   onOpenMessage,
+  contactDirectory = EMPTY_CONTACT_DIRECTORY,
 }: {
   chatId: string;
   onOpenMessage: (messageId: string) => void;
+  /** Merged contact/participant lookup for sender labels. */
+  contactDirectory?: ContactDirectory;
 }) {
   const { t } = useI18n();
   const [filter, setFilter] = useState<ChatMediaFilter>("all");
@@ -415,7 +420,7 @@ export function ChatMediaTab({
             const busy = busyKey === key;
             const title = itemTitle(item, t);
             const detail = itemDetail(item, t);
-            const meta = itemMeta(item);
+            const meta = itemMeta(item, contactDirectory);
             const actionHint =
               item.kind === "link"
                 ? t("media.hint.openBrowser")

@@ -5,14 +5,17 @@ import {
   contactDisplayName,
   contactForChat,
   identityLookupKeys,
+  isBareLidPhone,
   isMaskedPlaceholder,
   isPlaceholderName,
   lookupIdentityMap,
   participantDisplayName,
   phoneFromIdentity,
   resolveChatTitle,
+  senderDisplayName,
   validDisplayName,
   validPhoneNumber,
+  validPhoneNumberForIdentity,
 } from "./contact-names";
 
 const LID = "247570538430587@lid";
@@ -37,6 +40,10 @@ describe("validDisplayName", () => {
       "   ",
       "+420∙∙∙∙∙∙∙66",
       "+420•••••••66",
+      "+420******66",
+      "+420●●●●●●●66",
+      "+420▪▪▪▪▪▪▪66",
+      "+420………66",
       "***",
       "+420 602 051 566",
       "420602051566",
@@ -44,6 +51,8 @@ describe("validDisplayName", () => {
       "247570538430587@lid",
       "420602051566@s.whatsapp.net",
       "120363041208266147@g.us",
+      "123@newsletter",
+      "status@broadcast",
       "12345678-1234-1234-1234-123456789012",
       "anna@example.com",
       "Unknown",
@@ -51,23 +60,43 @@ describe("validDisplayName", () => {
       "Someone",
       "Neznámý člen",
       "Někdo",
+      "User",
+      "Contact",
+      "Contact Name",
+      "WhatsApp",
+      "WhatsApp User",
+      "No Name",
+      "null",
+      "undefined",
+      "None",
+      "N/A",
+      "NA",
+      "Pending",
+      "Deleted",
+      "💀💀",
     ]) {
       expect(validDisplayName(bad), bad).toBeNull();
     }
   });
 
-  it("keeps real names with diacritics, digits and emoji", () => {
+  it("keeps real names with diacritics, digits, emoji and placeholder substrings", () => {
     expect(validDisplayName("Jakub Sixta")).toBe("Jakub Sixta");
     expect(validDisplayName("Jana Maršálová")).toBe("Jana Maršálová");
     expect(validDisplayName("Blbýsek 💀")).toBe("Blbýsek 💀");
     expect(validDisplayName("Marihuana")).toBe("Marihuana");
-    expect(validDisplayName("🌸")).toBe("🌸");
     expect(validDisplayName("  Anna 2  ")).toBe("Anna 2");
     expect(validDisplayName("anna_123")).toBe("anna_123");
+    expect(validDisplayName("Contact Support")).toBe("Contact Support");
+    expect(validDisplayName("User Name")).toBe("User Name");
+    expect(validDisplayName("WhatsApp Support")).toBe("WhatsApp Support");
+    expect(validDisplayName("Unknown Soldier")).toBe("Unknown Soldier");
   });
 
   it("flags placeholders explicitly", () => {
     expect(isMaskedPlaceholder("+420∙∙∙∙∙∙∙66")).toBe(true);
+    expect(isMaskedPlaceholder("+420●●●●66")).toBe(true);
+    expect(isMaskedPlaceholder("+420▪▪▪▪66")).toBe(true);
+    expect(isMaskedPlaceholder("+420……66")).toBe(true);
     expect(isMaskedPlaceholder("Jana")).toBe(false);
     expect(isPlaceholderName("+420∙∙∙∙∙∙∙66")).toBe(true);
     expect(isPlaceholderName("Jana")).toBe(false);
@@ -75,14 +104,44 @@ describe("validDisplayName", () => {
 });
 
 describe("validPhoneNumber and identity helpers", () => {
-  it("formats real phones and rejects masked or malformed values", () => {
+  it("formats real phones and rejects masked, bare LID or malformed values", () => {
+    const lid = "125413296730353";
     expect(validPhoneNumber("+420 602 051 566")).toBe(PHONE);
     expect(validPhoneNumber("420602051566")).toBe(PHONE);
     expect(validPhoneNumber("+420∙∙∙∙∙∙∙66")).toBeNull();
+    expect(validPhoneNumber("125413296730353")).toBeNull();
+    expect(validPhoneNumber("28183659290703")).toBeNull();
+    expect(validPhoneNumber("+420●▪…66")).toBeNull();
+    expect(isBareLidPhone(lid)).toBe(true);
+    expect(isBareLidPhone("420602051566")).toBe(false);
+    expect(isBareLidPhone("+420602051566")).toBe(false);
+    expect(validPhoneNumberForIdentity(`${lid}@lid`, lid)).toBeNull();
+    expect(
+      validPhoneNumberForIdentity("247570538430587@lid", "247570538430587"),
+    ).toBeNull();
+    expect(validPhoneNumberForIdentity("247570538430587@lid", PHONE)).toBe(
+      PHONE,
+    );
     expect(validPhoneNumber("12345")).toBeNull();
     expect(validPhoneNumber("call me")).toBeNull();
     expect(phoneFromIdentity("420602051566@s.whatsapp.net")).toBe(PHONE);
     expect(phoneFromIdentity("247570538430587@lid")).toBeNull();
+    expect(phoneFromIdentity(lid)).toBeNull();
+    expect(phoneFromIdentity("420602051566")).toBe(PHONE);
+  });
+
+  it("resolves a sender through the contact map before push name/phone", () => {
+    const directory = buildContactDirectory([
+      { id: LID, name: "Jana Maršálová" },
+      { id: PN, name: "+420∙∙∙∙∙∙∙66", phone_number: PHONE },
+    ]);
+    expect(senderDisplayName(LID, "Blbýsek 💀", directory)).toBe(
+      "Jana Maršálová",
+    );
+    expect(senderDisplayName("420602051566@s.whatsapp.net", "+420∙∙∙∙∙66")).toBe(
+      PHONE,
+    );
+    expect(senderDisplayName(LID, "125413296730353")).toBeNull();
   });
 
   it("matches only phone-like identities by digits, never usernames", () => {
