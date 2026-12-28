@@ -2033,6 +2033,55 @@ export interface InstagramMediaLikeResponse {
   liked: boolean;
 }
 
+/** One Instagram comment or reply. */
+export interface InstagramComment {
+  id: string;
+  author: InstagramAuthor;
+  text: string;
+  /** Unix timestamp in seconds. */
+  created_at: number;
+  like_count: number | null;
+  reply_count: number;
+  /** Comment this one replies to; null for top-level comments. */
+  parent_id: string | null;
+}
+
+/** Response of `GET /api/v1/accounts/{id}/instagram/media/comments/replies`. */
+export interface InstagramCommentRepliesPage {
+  items: InstagramComment[];
+  /** Opaque; pass back unchanged. */
+  next_cursor: string | null;
+}
+
+/** Response of `GET /api/v1/accounts/{id}/instagram/media/comments`. */
+export interface InstagramCommentsPage extends InstagramCommentRepliesPage {
+  comment_count: number | null;
+}
+
+/** Body for `POST /api/v1/accounts/{id}/instagram/media/comments`. */
+export interface InstagramCommentRequest {
+  media_id: string;
+  /** Trimmed, 1..2200 characters. */
+  text: string;
+  reply_to_comment_id?: string;
+}
+
+/** Response of `POST /api/v1/accounts/{id}/instagram/media/comments`. */
+export interface InstagramCommentResponse {
+  comment: InstagramComment;
+}
+
+/** Body for `POST /api/v1/accounts/{id}/instagram/media/seen`. */
+export interface InstagramMediaSeenRequest {
+  /** 1..50 media ids. */
+  media_ids: string[];
+}
+
+/** Response of `POST /api/v1/accounts/{id}/instagram/media/seen`. */
+export interface InstagramMediaSeenResponse {
+  ok: true;
+}
+
 /** Body for `POST /api/v1/accounts/{id}/instagram/media/save`. */
 export interface InstagramMediaSaveRequest {
   /** Media pk, full `pk_authorid` id, or URL shortcode; trimmed, 1..256 chars. */

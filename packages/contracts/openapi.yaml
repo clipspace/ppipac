@@ -495,6 +495,193 @@ paths:
         "502":
           $ref: "#/components/responses/BadGateway"
 
+  /api/v1/accounts/{id}/instagram/media/comments:
+    get:
+      tags: [chats]
+      operationId: listInstagramComments
+      summary: List comments of an Instagram post or reel
+      description: Error mapping matches the like route.
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+        - name: media_id
+          in: query
+          required: true
+          description: Media pk, full `pk_authorid` id, or URL shortcode.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+        - name: cursor
+          in: query
+          description: Opaque `next_cursor` of the previous page.
+          schema:
+            type: string
+            maxLength: 4096
+      responses:
+        "200":
+          description: One page of top-level comments
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstagramCommentsPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          description: Source or account cannot perform Instagram media actions (`unsupported_source`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+    post:
+      tags: [chats]
+      operationId: postInstagramComment
+      summary: Publish a comment on an Instagram post or reel
+      description: |
+        Publishes one comment and is never retried by the server or the bridge.
+        Clients must not retry it automatically either: a request that failed
+        or timed out may still have been published. Error mapping matches the
+        like route.
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstagramCommentRequest"
+      responses:
+        "200":
+          description: Published comment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstagramCommentResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          description: Source or account cannot perform Instagram media actions (`unsupported_source`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+
+  /api/v1/accounts/{id}/instagram/media/comments/replies:
+    get:
+      tags: [chats]
+      operationId: listInstagramCommentReplies
+      summary: List replies to an Instagram comment
+      description: Error mapping matches the like route.
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+        - name: media_id
+          in: query
+          required: true
+          description: Media pk, full `pk_authorid` id, or URL shortcode.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 256
+        - name: comment_id
+          in: query
+          required: true
+          schema:
+            type: string
+            pattern: "^[0-9]{1,30}$"
+        - name: cursor
+          in: query
+          description: Opaque `next_cursor` of the previous page.
+          schema:
+            type: string
+            maxLength: 4096
+      responses:
+        "200":
+          description: One page of replies
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstagramCommentRepliesPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          description: Source or account cannot perform Instagram media actions (`unsupported_source`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+
+  /api/v1/accounts/{id}/instagram/media/seen:
+    post:
+      tags: [chats]
+      operationId: markInstagramMediaSeen
+      summary: Report watched Instagram reels
+      description: |
+        Best-effort report of watched reels. A refusal by Instagram never signs
+        the account out, so clients can ignore errors. Stories are never
+        reported.
+      parameters:
+        - $ref: "#/components/parameters/AccountId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InstagramMediaSeenRequest"
+      responses:
+        "200":
+          description: Report accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstagramMediaSeenResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          description: Source or account cannot perform Instagram media actions (`unsupported_source`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "502":
+          $ref: "#/components/responses/BadGateway"
+
   /api/v1/tiktok/oembed:
     get:
       tags: [chats]
@@ -6389,6 +6576,97 @@ components:
           const: ok
         saved:
           type: boolean
+
+    InstagramComment:
+      type: object
+      required: [id, author, text, created_at, like_count, reply_count, parent_id]
+      properties:
+        id:
+          type: string
+        author:
+          $ref: "#/components/schemas/InstagramAuthor"
+        text:
+          type: string
+        created_at:
+          type: integer
+          description: Unix timestamp in seconds.
+        like_count:
+          type: [integer, "null"]
+        reply_count:
+          type: integer
+          minimum: 0
+        parent_id:
+          type: [string, "null"]
+          description: Comment this one replies to; null for top-level comments.
+
+    InstagramCommentsPage:
+      type: object
+      required: [items, next_cursor, comment_count]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/InstagramComment"
+        next_cursor:
+          type: [string, "null"]
+        comment_count:
+          type: [integer, "null"]
+
+    InstagramCommentRepliesPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/InstagramComment"
+        next_cursor:
+          type: [string, "null"]
+
+    InstagramCommentRequest:
+      type: object
+      required: [media_id, text]
+      properties:
+        media_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Media pk, full `pk_authorid` id, or URL shortcode.
+        text:
+          type: string
+          minLength: 1
+          maxLength: 2200
+        reply_to_comment_id:
+          type: string
+          pattern: "^[0-9]{1,30}$"
+
+    InstagramCommentResponse:
+      type: object
+      required: [comment]
+      properties:
+        comment:
+          $ref: "#/components/schemas/InstagramComment"
+
+    InstagramMediaSeenRequest:
+      type: object
+      required: [media_ids]
+      properties:
+        media_ids:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+
+    InstagramMediaSeenResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+          const: true
 
     TiktokOEmbedResponse:
       type: object

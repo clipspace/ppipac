@@ -410,6 +410,54 @@ pub struct InstagramMediaLikeResponse {
     pub liked: bool,
 }
 
+/// One Instagram comment or reply.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramComment {
+    pub id: String,
+    pub author: InstagramAuthor,
+    pub text: String,
+    /// Unix timestamp in seconds.
+    pub created_at: i64,
+    pub like_count: Option<u64>,
+    pub reply_count: u64,
+    /// Comment this one replies to; null for top-level comments.
+    pub parent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramCommentsPage {
+    pub items: Vec<InstagramComment>,
+    pub next_cursor: Option<String>,
+    pub comment_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramCommentRepliesPage {
+    pub items: Vec<InstagramComment>,
+    pub next_cursor: Option<String>,
+}
+
+/// Body for `POST /accounts/:accountId/instagram/media/comments`. Has no
+/// `Debug` so the comment text cannot end up in a log line.
+#[derive(Clone, Serialize)]
+pub struct InstagramCommentRequest {
+    pub media_id: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_comment_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramCommentResponse {
+    pub comment: InstagramComment,
+}
+
+/// Response of `POST /accounts/:accountId/instagram/media/seen`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstagramMediaSeenResponse {
+    pub ok: bool,
+}
+
 /// Body for `POST /accounts/:accountId/instagram/media/save`. `saved`
 /// defaults to true when omitted.
 #[derive(Debug, Clone, Serialize)]
@@ -1209,6 +1257,64 @@ impl BridgeClient {
                 media_id: media_id.to_owned(),
                 saved,
             },
+        )
+        .await
+    }
+
+    pub async fn instagram_comments_account(
+        &self,
+        account_id: Uuid,
+        media_id: &str,
+        cursor: Option<&str>,
+    ) -> Result<InstagramCommentsPage, BridgeError> {
+        let mut query = vec![("media_id", media_id)];
+        query.extend(cursor.map(|cursor| ("cursor", cursor)));
+        self.get_with_query(
+            &self.account_path(account_id, "instagram/media/comments"),
+            Some(query),
+        )
+        .await
+    }
+
+    pub async fn instagram_comment_replies_account(
+        &self,
+        account_id: Uuid,
+        media_id: &str,
+        comment_id: &str,
+        cursor: Option<&str>,
+    ) -> Result<InstagramCommentRepliesPage, BridgeError> {
+        let mut query = vec![("media_id", media_id), ("comment_id", comment_id)];
+        query.extend(cursor.map(|cursor| ("cursor", cursor)));
+        self.get_with_query(
+            &self.account_path(account_id, "instagram/media/comments/replies"),
+            Some(query),
+        )
+        .await
+    }
+
+    /// Publish a comment. Sent exactly once: a retry could publish it twice.
+    /// The send timeout keeps a slow success from looking like a failure.
+    pub async fn instagram_post_comment_account(
+        &self,
+        account_id: Uuid,
+        request: &InstagramCommentRequest,
+    ) -> Result<InstagramCommentResponse, BridgeError> {
+        self.post_structured_with_timeout(
+            &self.account_path(account_id, "instagram/media/comments"),
+            request,
+            BRIDGE_SEND_TIMEOUT,
+        )
+        .await
+    }
+
+    pub async fn instagram_media_seen_account(
+        &self,
+        account_id: Uuid,
+        media_ids: &[String],
+    ) -> Result<InstagramMediaSeenResponse, BridgeError> {
+        self.post_structured(
+            &self.account_path(account_id, "instagram/media/seen"),
+            &serde_json::json!({ "media_ids": media_ids }),
         )
         .await
     }

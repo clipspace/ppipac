@@ -290,6 +290,18 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/accounts/{id}/instagram/media/save",
             post(instagram_media_save),
         )
+        .route(
+            "/accounts/{id}/instagram/media/comments",
+            get(instagram_comments).post(instagram_post_comment),
+        )
+        .route(
+            "/accounts/{id}/instagram/media/comments/replies",
+            get(instagram_comment_replies),
+        )
+        .route(
+            "/accounts/{id}/instagram/media/seen",
+            post(instagram_media_seen),
+        )
         .route("/chats", get(list_chats))
         .route("/chats/direct", post(open_direct_chat))
         .route("/chats/direct/start", post(start_direct_chat))
@@ -7589,16 +7601,9 @@ async fn instagram_media(
     }))
 }
 
-/// Validate the JSON body shared by the Instagram media like/save proxies.
-/// `media_id` must be a non-empty string of at most 256 characters; the
-/// optional action flag defaults to true and must be a boolean when present.
-fn instagram_media_action_body(body: &Value, flag: &str) -> Result<(String, bool), AppError> {
-    let object = body
-        .as_object()
-        .ok_or_else(|| AppError::bad_request("request body must be a JSON object"))?;
-    let media_id = object
-        .get("media_id")
-        .and_then(Value::as_str)
+/// Trim and bound a media id; the bridge decides whether it is a valid one.
+fn instagram_media_id(raw: Option<&str>) -> Result<String, AppError> {
+    let media_id = raw
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| AppError::bad_request("media_id is required"))?;
@@ -7607,12 +7612,23 @@ fn instagram_media_action_body(body: &Value, flag: &str) -> Result<(String, bool
             "media_id must be at most 256 characters",
         ));
     }
+    Ok(media_id.to_owned())
+}
+
+/// Validate the JSON body shared by the Instagram media like/save proxies.
+/// `media_id` must be a non-empty string of at most 256 characters; the
+/// optional action flag defaults to true and must be a boolean when present.
+fn instagram_media_action_body(body: &Value, flag: &str) -> Result<(String, bool), AppError> {
+    let object = body
+        .as_object()
+        .ok_or_else(|| AppError::bad_request("request body must be a JSON object"))?;
+    let media_id = instagram_media_id(object.get("media_id").and_then(Value::as_str))?;
     let action = match object.get(flag) {
         None | Some(Value::Null) => true,
         Some(Value::Bool(value)) => *value,
         Some(_) => return Err(AppError::bad_request(format!("{flag} must be a boolean"))),
     };
-    Ok((media_id.to_owned(), action))
+    Ok((media_id, action))
 }
 
 /// Map bridge-meta media action failures onto the app's Instagram envelopes:
@@ -7698,6 +7714,147 @@ async fn instagram_media_save(
     let response = state
         .bridge_for(Source::Instagram)
         .instagram_media_save_account(id, &media_id, saved)
+        .await
+        .map_err(instagram_media_action_error)?;
+    Ok(Json(response))
+}
+
+const MAX_INSTAGRAM_COMMENT_CURSOR_LENGTH: usize = 4096;
+const MAX_INSTAGRAM_COMMENT_CHARS: usize = 2200;
+const MAX_INSTAGRAM_SEEN_MEDIA: usize = 50;
+
+#[derive(Debug, Deserialize)]
+struct InstagramCommentsQuery {
+    media_id: Option<String>,
+    comment_id: Option<String>,
+    cursor: Option<String>,
+}
+
+/// Comment cursors are longer than browse cursors: Instagram's are JSON.
+fn instagram_comment_cursor(cursor: Option<&str>) -> Result<Option<&str>, AppError> {
+    match cursor.filter(|cursor| !cursor.trim().is_empty()) {
+        Some(cursor) if cursor.len() > MAX_INSTAGRAM_COMMENT_CURSOR_LENGTH => {
+            Err(AppError::bad_request("cursor is too long"))
+        }
+        cursor => Ok(cursor),
+    }
+}
+
+/// Comment ids are decimal pks: digits only, 1..=30 chars.
+fn instagram_comment_id(raw: &str, field: &str) -> Result<String, AppError> {
+    let raw = raw.trim();
+    if !(1..=30).contains(&raw.len()) || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(AppError::bad_request(format!(
+            "{field} must be a numeric Instagram comment id"
+        )));
+    }
+    Ok(raw.to_owned())
+}
+
+fn instagram_comment_body(
+    body: &Value,
+) -> Result<crate::bridge::InstagramCommentRequest, AppError> {
+    let media_id = instagram_media_id(body.get("media_id").and_then(Value::as_str))?;
+    let text = body
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| AppError::bad_request("text is required"))?;
+    if text.chars().count() > MAX_INSTAGRAM_COMMENT_CHARS {
+        return Err(AppError::bad_request(
+            "text must be at most 2200 characters",
+        ));
+    }
+    let reply_to_comment_id = match body.get("reply_to_comment_id") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(instagram_comment_id(
+            value.as_str().unwrap_or_default(),
+            "reply_to_comment_id",
+        )?),
+    };
+    Ok(crate::bridge::InstagramCommentRequest {
+        media_id,
+        text: text.to_owned(),
+        reply_to_comment_id,
+    })
+}
+
+async fn instagram_comments(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Query(query): Query<InstagramCommentsQuery>,
+) -> Result<Json<crate::bridge::InstagramCommentsPage>, AppError> {
+    instagram_browse_account(&state, session.user.id, id).await?;
+    let media_id = instagram_media_id(query.media_id.as_deref())?;
+    let cursor = instagram_comment_cursor(query.cursor.as_deref())?;
+    let page = state
+        .bridge_for(Source::Instagram)
+        .instagram_comments_account(id, &media_id, cursor)
+        .await
+        .map_err(instagram_media_action_error)?;
+    Ok(Json(page))
+}
+
+async fn instagram_comment_replies(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Query(query): Query<InstagramCommentsQuery>,
+) -> Result<Json<crate::bridge::InstagramCommentRepliesPage>, AppError> {
+    instagram_browse_account(&state, session.user.id, id).await?;
+    let media_id = instagram_media_id(query.media_id.as_deref())?;
+    let comment_id = instagram_comment_id(
+        query.comment_id.as_deref().unwrap_or_default(),
+        "comment_id",
+    )?;
+    let cursor = instagram_comment_cursor(query.cursor.as_deref())?;
+    let page = state
+        .bridge_for(Source::Instagram)
+        .instagram_comment_replies_account(id, &media_id, &comment_id, cursor)
+        .await
+        .map_err(instagram_media_action_error)?;
+    Ok(Json(page))
+}
+
+/// Publish a comment. Never retried here: a second request could publish the
+/// same comment twice.
+async fn instagram_post_comment(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Value>,
+) -> Result<Json<crate::bridge::InstagramCommentResponse>, AppError> {
+    instagram_browse_account(&state, session.user.id, id).await?;
+    let request = instagram_comment_body(&body)?;
+    let response = state
+        .bridge_for(Source::Instagram)
+        .instagram_post_comment_account(id, &request)
+        .await
+        .map_err(instagram_media_action_error)?;
+    Ok(Json(response))
+}
+
+/// Report watched reels to Instagram. Stories are never reported.
+async fn instagram_media_seen(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Value>,
+) -> Result<Json<crate::bridge::InstagramMediaSeenResponse>, AppError> {
+    instagram_browse_account(&state, session.user.id, id).await?;
+    let media_ids = body
+        .get("media_ids")
+        .and_then(Value::as_array)
+        .filter(|ids| (1..=MAX_INSTAGRAM_SEEN_MEDIA).contains(&ids.len()))
+        .ok_or_else(|| AppError::bad_request("media_ids must contain 1 to 50 media ids"))?
+        .iter()
+        .map(|media_id| instagram_media_id(media_id.as_str()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let response = state
+        .bridge_for(Source::Instagram)
+        .instagram_media_seen_account(id, &media_ids)
         .await
         .map_err(instagram_media_action_error)?;
     Ok(Json(response))
@@ -49424,6 +49581,362 @@ mod tests {
                 "bridge error text must not be forwarded: {body}"
             );
         }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn instagram_comments_and_seen_proxy_bridge_and_map_errors() {
+        type Calls = Arc<std::sync::Mutex<Vec<(String, Value)>>>;
+        fn reply(key: &str, ok: Value) -> axum::response::Response {
+            let error = match key {
+                "expired" => Some((StatusCode::UNAUTHORIZED, "unauthorized")),
+                "missing" => Some((StatusCode::NOT_FOUND, "not_found")),
+                "slow" => Some((StatusCode::TOO_MANY_REQUESTS, "rate_limited")),
+                "graph" => Some((StatusCode::NOT_IMPLEMENTED, "unsupported_source")),
+                "down" => Some((StatusCode::BAD_GATEWAY, "bridge_unavailable")),
+                _ => None,
+            };
+            match error {
+                Some((status, code)) => (
+                    status,
+                    Json(json!({"error": {"code": code, "message": "secret fragment"}})),
+                )
+                    .into_response(),
+                None => Json(ok).into_response(),
+            }
+        }
+        fn comment(id: &str, parent: Option<&str>) -> Value {
+            json!({
+                "id": id,
+                "author": {"pk": "7", "username": "bob", "full_name": "Bob", "avatar_url": null},
+                "text": "nice",
+                "created_at": 1_700_000_000,
+                "like_count": null,
+                "reply_count": 2,
+                "parent_id": parent,
+            })
+        }
+        let captured: Calls = Arc::default();
+        let bridge = Router::new()
+            .route(
+                "/accounts/{account}/instagram/media/comments",
+                get(
+                    |State(calls): State<Calls>, Query(query): Query<Value>| async move {
+                        calls
+                            .lock()
+                            .expect("calls")
+                            .push(("list".to_owned(), query.clone()));
+                        reply(
+                            query["media_id"].as_str().unwrap_or_default(),
+                            json!({
+                                "items": [comment("17", None)],
+                                "next_cursor": "min:{\"a\":\"b&c\"}",
+                                "comment_count": null,
+                            }),
+                        )
+                    },
+                )
+                .post(
+                    |State(calls): State<Calls>, Json(body): Json<Value>| async move {
+                        calls
+                            .lock()
+                            .expect("calls")
+                            .push(("post".to_owned(), body.clone()));
+                        reply(
+                            body["media_id"].as_str().unwrap_or_default(),
+                            json!({"comment": comment("99", Some("17"))}),
+                        )
+                    },
+                ),
+            )
+            .route(
+                "/accounts/{account}/instagram/media/comments/replies",
+                get(
+                    |State(calls): State<Calls>, Query(query): Query<Value>| async move {
+                        calls
+                            .lock()
+                            .expect("calls")
+                            .push(("replies".to_owned(), query.clone()));
+                        reply(
+                            query["media_id"].as_str().unwrap_or_default(),
+                            json!({"items": [comment("21", Some("17"))], "next_cursor": null}),
+                        )
+                    },
+                ),
+            )
+            .route(
+                "/accounts/{account}/instagram/media/seen",
+                post(
+                    |State(calls): State<Calls>, Json(body): Json<Value>| async move {
+                        calls
+                            .lock()
+                            .expect("calls")
+                            .push(("seen".to_owned(), body.clone()));
+                        reply(
+                            body["media_ids"][0].as_str().unwrap_or_default(),
+                            json!({"ok": true}),
+                        )
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&captured));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "comments").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let whatsapp = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let (bob_token, _bob) = register_plain(&server, "comments-bob").await;
+        let request = |account_id: Uuid,
+                       method: Method,
+                       path: &str,
+                       body: Option<&Value>,
+                       token: Option<&str>| {
+            let mut builder = Request::builder().method(method).uri(format!(
+                "/api/v1/accounts/{account_id}/instagram/media/{path}"
+            ));
+            if let Some(token) = token {
+                builder = builder.header(AUTHORIZATION, format!("Bearer {token}"));
+            }
+            let body = body.map_or_else(Body::empty, |body| Body::from(body.to_string()));
+            builder
+                .header(CONTENT_TYPE, "application/json")
+                .body(body)
+                .expect("request")
+        };
+        let post_body = json!({"media_id": "1001_42", "text": "nice"});
+        let seen_body = json!({"media_ids": ["1001_42"]});
+        let routes = [
+            (Method::GET, "comments?media_id=1001_42", None),
+            (
+                Method::GET,
+                "comments/replies?media_id=1001_42&comment_id=17",
+                None,
+            ),
+            (Method::POST, "comments", Some(&post_body)),
+            (Method::POST, "seen", Some(&seen_body)),
+        ];
+
+        // Session, ownership and source are checked on every route.
+        for (method, path, body) in &routes {
+            for (account_id, token, status) in [
+                (account.id, None, StatusCode::UNAUTHORIZED),
+                (account.id, Some(&bob_token), StatusCode::NOT_FOUND),
+                (whatsapp.id, Some(&token), StatusCode::CONFLICT),
+            ] {
+                let (actual, response) = server
+                    .json(request(
+                        account_id,
+                        method.clone(),
+                        path,
+                        *body,
+                        token.map(String::as_str),
+                    ))
+                    .await;
+                assert_eq!(actual, status, "{method} {path}: {response}");
+            }
+        }
+
+        // Invalid input never reaches the bridge.
+        for path in [
+            "comments".to_owned(),
+            "comments?media_id=%20".to_owned(),
+            format!("comments?media_id=1&cursor={}", "x".repeat(4097)),
+            "comments/replies?media_id=1".to_owned(),
+            "comments/replies?media_id=1&comment_id=1a".to_owned(),
+        ] {
+            let (status, response) = server
+                .json(request(account.id, Method::GET, &path, None, Some(&token)))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {response}");
+        }
+        for (path, body) in [
+            ("comments", json!([])),
+            ("comments", json!({"text": "hi"})),
+            ("comments", json!({"media_id": "1"})),
+            ("comments", json!({"media_id": "1", "text": " \n "})),
+            (
+                "comments",
+                json!({"media_id": "1", "text": "x".repeat(2201)}),
+            ),
+            (
+                "comments",
+                json!({"media_id": "1", "text": "hi", "reply_to_comment_id": 17}),
+            ),
+            ("seen", json!({})),
+            ("seen", json!({"media_ids": []})),
+            ("seen", json!({"media_ids": [1]})),
+            ("seen", json!({"media_ids": vec!["1"; 51]})),
+        ] {
+            let (status, response) = server
+                .json(request(
+                    account.id,
+                    Method::POST,
+                    path,
+                    Some(&body),
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {response}");
+        }
+        assert!(captured.lock().expect("calls").is_empty());
+
+        // Pages, nulls and the opaque cursor pass through unchanged.
+        let (status, body) = server
+            .json(request(
+                account.id,
+                Method::GET,
+                "comments?media_id=1001_42&cursor=min%3A%7B%22a%22%3A%22b%26c%22%7D",
+                None,
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body,
+            json!({
+                "items": [comment("17", None)],
+                "next_cursor": "min:{\"a\":\"b&c\"}",
+                "comment_count": null,
+            })
+        );
+        let (status, body) = server
+            .json(request(
+                account.id,
+                Method::GET,
+                "comments/replies?media_id=1001_42&comment_id=17",
+                None,
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body,
+            json!({"items": [comment("21", Some("17"))], "next_cursor": null})
+        );
+        let (status, body) = server
+            .json(request(
+                account.id,
+                Method::POST,
+                "comments",
+                Some(&json!({
+                    "media_id": " 1001_42 ",
+                    "text": "  nice ",
+                    "reply_to_comment_id": "17",
+                })),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, json!({"comment": comment("99", Some("17"))}));
+        let (status, body) = server
+            .json(request(
+                account.id,
+                Method::POST,
+                "seen",
+                Some(&seen_body),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, json!({"ok": true}));
+        assert_eq!(
+            std::mem::take(&mut *captured.lock().expect("calls")),
+            vec![
+                (
+                    "list".to_owned(),
+                    json!({"media_id": "1001_42", "cursor": "min:{\"a\":\"b&c\"}"}),
+                ),
+                (
+                    "replies".to_owned(),
+                    json!({"media_id": "1001_42", "comment_id": "17"}),
+                ),
+                (
+                    "post".to_owned(),
+                    json!({"media_id": "1001_42", "text": "nice", "reply_to_comment_id": "17"}),
+                ),
+                ("seen".to_owned(), seen_body.clone()),
+            ]
+        );
+
+        // Errors get stable codes and text; a failed post is sent only once.
+        for (key, expected_status, expected_code) in [
+            (
+                "expired",
+                StatusCode::UNAUTHORIZED,
+                "instagram_session_expired",
+            ),
+            ("missing", StatusCode::NOT_FOUND, "not_found"),
+            ("slow", StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            (
+                "graph",
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "unsupported_source",
+            ),
+            ("down", StatusCode::BAD_GATEWAY, "bridge_unavailable"),
+        ] {
+            let list = format!("comments?media_id={key}");
+            let replies = format!("comments/replies?media_id={key}&comment_id=17");
+            let post_body = json!({"media_id": key, "text": "nice"});
+            let seen_body = json!({"media_ids": [key]});
+            for (method, path, body) in [
+                (Method::GET, list.as_str(), None),
+                (Method::GET, replies.as_str(), None),
+                (Method::POST, "comments", Some(&post_body)),
+                (Method::POST, "seen", Some(&seen_body)),
+            ] {
+                let (status, response) = server
+                    .json(request(account.id, method, path, body, Some(&token)))
+                    .await;
+                assert_eq!(status, expected_status, "{path}: {response}");
+                assert_eq!(response["error"]["code"], expected_code, "{response}");
+                assert!(!response.to_string().contains("secret fragment"));
+            }
+            assert_eq!(
+                std::mem::take(&mut *captured.lock().expect("calls")).len(),
+                4,
+                "{key}: every request reaches the bridge exactly once"
+            );
+        }
+    }
+
+    #[test]
+    fn instagram_reel_counts_stay_null_when_unknown() {
+        let reel = json!({
+            "id": "1", "caption": null, "taken_at": 0, "play_count": null,
+            "author": {"pk": "7", "username": "bob", "full_name": "", "avatar_url": null},
+            "like_count": 13900, "video_url": "https://cdn.example/a.mp4",
+            "thumbnail_url": null, "width": 1, "height": 1, "duration_ms": 0,
+        });
+        // An older bridge omits comment_count entirely.
+        let parsed: crate::bridge::InstagramReelItem = serde_json::from_value(reel).expect("reel");
+        let output = serde_json::to_value(parsed).expect("json");
+        assert_eq!(output["play_count"], Value::Null);
+        assert_eq!(output["comment_count"], Value::Null);
+        assert!(output
+            .as_object()
+            .expect("object")
+            .contains_key("comment_count"));
     }
 
     fn drain_ws_events(
