@@ -1,6 +1,6 @@
 {
   "last_synced_beta": "06abc700c989e1adc764f962b315a81d26133451",
-  "updated_at": "2026-12-28T02:03:00+01:00",
+  "updated_at": "2026-12-28T02:13:16+01:00",
   "slices": [
     {
       "id": "screen.connect",
@@ -481,9 +481,9 @@
     {
       "id": "core.outbox",
       "title": "Offline outbox (auto-send on reconnect)",
-      "status": "not started",
-      "commit": null,
-      "notes": "New in beta 06abc70 (211b079, 7fd7801, 2748f1e, dbd79a7, 5d7db89, 58ab64d, 51a53a0, 78bac86, 9b7dd8e, f94a720, 56b6d61, 13a7d81): lib/outbox.ts (queued/uploading/sending/sent/failed/paused_locked; 2/5/15/60 s backoff, 200 entries/512 MiB caps, failure classifier with paused/permanent/retryable precedence, strict per-chat FIFO with independent chats, quota, transitions, local-media marker, server send_error parser), outbox-store.ts (per-user JSON ppipac.outbox.v1:<userId>, media copies, serialized writes/rollback/epochs/orphan GC), outbox-runner.ts (single-flight upload-once/send, 201 failed handling, pause/resume, retry), outbox-runtime.ts/use-outbox.ts/outbox-bridge.tsx/offline-banner.tsx (auth/connectivity/foreground triggers, queued/locked banner with Send now, offline.outbox* copy), composer/chat pending queue integration; bridge-chat/meta/server client_id idempotency (58ab64d..f94a720)."
+      "status": "in progress",
+      "commit": "this commit",
+      "notes": "New in beta 06abc70 (211b079, 7fd7801, 2748f1e, dbd79a7, 5d7db89, 58ab64d, 51a53a0, 78bac86, 9b7dd8e, f94a720, 56b6d61, 13a7d81): lib/outbox.ts (queued/uploading/sending/sent/failed/paused_locked; 2/5/15/60 s backoff, 200 entries/512 MiB caps, failure classifier with paused/permanent/retryable precedence, strict per-chat FIFO with independent chats, quota, transitions, local-media marker, server send_error parser), outbox-store.ts (per-user JSON ppipac.outbox.v1:<userId>, media copies, serialized writes/rollback/epochs/orphan GC), outbox-runner.ts (single-flight upload-once/send, 201 failed handling, pause/resume, retry), outbox-runtime.ts/use-outbox.ts/outbox-bridge.tsx/offline-banner.tsx (auth/connectivity/foreground triggers, queued/locked banner with Send now, offline.outbox* copy), composer/chat pending queue integration; bridge-chat/meta/server client_id idempotency (58ab64d..f94a720). Ported in this commit (pure rules only): Outbox.kt carries lib/outbox.ts (2/5/15/60 s backoff, failure classification with paused/permanent/retryable precedence and http_NNN codes, send-error code/text/metadata from raw_metadata.send_error, local-media marker encode/decode with legacy fallback, stable creation order with strict per-chat FIFO selection/wake rules, enqueue client-id/content/media duplicate checks with findDuplicateOutgoingSend, 200-entry/512 MiB quota, all status transitions incl. pause/resume/requeue/reset-stale and media patching, counts, send-body assembly), plus Message.pending_media_id/raw_metadata parsing for duplicate and send-error checks; unit-tested in OutboxTest. Still to port: outbox-store.ts persistence/media copies, outbox-runner.ts upload-once/send/pause/retry loop, outbox-runtime.ts/UI wiring and composer pending-queue integration."
     },
     {
       "id": "core.pinned-messages",

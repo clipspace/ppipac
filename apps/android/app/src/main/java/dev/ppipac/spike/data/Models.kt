@@ -196,6 +196,10 @@ data class Message(
      * older servers.
      */
     val clientId: String? = null,
+    /** Local-only pending media id on an optimistic row (`pending_media_id`). */
+    val pendingMediaId: String? = null,
+    /** The server's provider metadata object, kept for send errors/media groups. */
+    val rawMetadata: Map<String, Any?>? = null,
 )
 
 data class MessagePage(
@@ -301,6 +305,8 @@ internal fun JSONObject.toMessage(): Message = Message(
         )
     }?.takeIf { it.reason != null || it.sizeBytes != null },
     reads = optJSONArray("reads")?.toMessageReads() ?: emptyList(),
+    pendingMediaId = optStringOrNull("pending_media_id"),
+    rawMetadata = optJSONObject("raw_metadata")?.let { RealtimeJson.toMap(it) },
 )
 
 /** One `MessageRead` row of a message's `reads`, null without a `remote_id`. */
