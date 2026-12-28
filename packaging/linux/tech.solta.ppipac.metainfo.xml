@@ -6,16 +6,13 @@
   <description>
     <p>Native Rust desktop client for ppipac (iced + wgpu). Talks to a ppipac server over HTTPS and WebSocket and does vault cryptography locally.</p>
   </description>
-  <developer>
-    <name>Solta Tech</name>
-    <homepage>https://github.com/clipspace/ppipac</homepage>
-  </developer>
   <url type="homepage">https://github.com/clipspace/ppipac</url>
   <url type="bugtracker">https://github.com/clipspace/ppipac/issues</url>
-  <launchable type="desktop_id">tech.solta.ppipac.desktop</launchable>
+  <launchable type="desktop-id">tech.solta.ppipac.desktop</launchable>
   <categories>
     <category>Network</category>
     <category>InstantMessaging</category>
   </categories>
   <icon type="stock">tech.solta.ppipac</icon>
+  <metadata_license>CC0-1.0</metadata_license>
 </component>
