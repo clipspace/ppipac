@@ -21,8 +21,10 @@
 //! - `whatsapp/creds.enc`
 //! - `accounts/<account_id>/credentials.enc`
 //!
-//! `media/*` is included only when `include_media` is enabled. Avatars,
-//! caches, WAL/SHM files and `*.bak-*` files are never included.
+//! Media files are never part of the archive; they are backed up one by one
+//! (see `media_crypto`). `includes_media` in the header is therefore always
+//! false; it stays for archives written by older servers. Avatars, caches,
+//! WAL/SHM files and `*.bak-*` files are never included either.
 //!
 //! ## Restore (manual)
 //!
@@ -161,7 +163,6 @@ pub async fn build_archive_file(
     config: &Config,
     user: &crate::models::User,
     key: &UserKey,
-    include_media: bool,
 ) -> Result<TempArchive, AppError> {
     if !matches!(user.storage_mode, StorageMode::Encrypted) {
         return Err(AppError::forbidden_code(
@@ -195,7 +196,7 @@ pub async fn build_archive_file(
         chunk_size: DEFAULT_CHUNK_SIZE,
         kdf: Some(kdf_value.clone()),
         wrapped_dek_b64: wrapped_dek_b64.clone(),
-        includes_media: include_media,
+        includes_media: false,
         sha256: None,
     };
 
@@ -286,25 +287,6 @@ pub async fn build_archive_file(
             write_entry_file(&mut gz, &name, &path)?;
         }
 
-        if include_media {
-            let mut media_entries: Vec<(String, PathBuf)> = Vec::new();
-            if let Ok(entries) = fs::read_dir(paths.media_dir()) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    let metadata = entry.metadata().map_err(|error| {
-                        AppError::internal(format_args!("media metadata: {error}"))
-                    })?;
-                    if metadata.is_file() && valid_media_name(&name) {
-                        media_entries.push((format!("media/{name}"), entry.path()));
-                    }
-                }
-            }
-            media_entries.sort_by(|a, b| a.0.cmp(&b.0));
-            for (name, path) in media_entries {
-                write_entry_file(&mut gz, &name, &path)?;
-            }
-        }
-
         let chunk_writer = gz
             .finish()
             .map_err(|error| AppError::internal(format_args!("gzip archive: {error}")))?;
@@ -388,13 +370,6 @@ fn valid_path_segment(value: &str) -> bool {
         && value
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-}
-
-fn valid_media_name(value: &str) -> bool {
-    valid_path_segment(value)
-        && !value.starts_with('.')
-        && !value.contains(".thumb")
-        && !value.contains(".bak-")
 }
 
 fn validate_entry_name(name: &str) -> Result<(), ArchiveError> {

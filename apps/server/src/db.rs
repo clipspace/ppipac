@@ -1892,6 +1892,10 @@ impl Database {
     /* Google Drive vault backups                                            */
     /* --------------------------------------------------------------------- */
 
+    /// Store a new or renewed Drive link. The user's media choice is kept; a
+    /// first link starts with media on. Because the link may now point to a
+    /// different Google account, the next worker pass compares the known
+    /// copies with what is really there before it uploads anything.
     pub async fn upsert_drive_account(
         &self,
         user_id: Uuid,
@@ -1900,6 +1904,15 @@ impl Database {
         folder_id: Option<&str>,
         now: i64,
     ) -> Result<(), AppError> {
+        let user = user_id.to_string();
+        let mut tx = self.pool.begin().await?;
+        let previous_email: Option<Option<String>> =
+            sqlx::query_scalar("SELECT google_email FROM drive_accounts WHERE user_id = ?")
+                .bind(&user)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let same_google_account =
+            google_email.is_some() && previous_email.flatten().as_deref() == google_email;
         sqlx::query(
             "INSERT INTO drive_accounts \
                 (user_id, google_email, refresh_token_enc, folder_id, connected_at, dirty_since) \
@@ -1912,14 +1925,31 @@ impl Database {
                 last_error_code = NULL, \
                 dirty_since = COALESCE(drive_accounts.dirty_since, excluded.dirty_since)",
         )
-        .bind(user_id.to_string())
+        .bind(&user)
         .bind(google_email)
         .bind(refresh_token_enc)
         .bind(folder_id)
         .bind(now)
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        sqlx::query(
+            "INSERT INTO drive_media_settings (user_id) VALUES (?) \
+             ON CONFLICT(user_id) DO UPDATE SET \
+                disconnecting = 0, scan_needed = 1, media_folder_id = NULL, \
+                hold_reason = NULL, hold_until = NULL, hold_attempts = 0",
+        )
+        .bind(&user)
+        .execute(&mut *tx)
+        .await?;
+        if !same_google_account {
+            sqlx::query(crate::backup::media_store::RESET_UNFINISHED)
+                .bind(now)
+                .bind(&user)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1930,7 +1960,7 @@ impl Database {
         let row = sqlx::query(
             "SELECT user_id, google_email, refresh_token_enc, folder_id, connected_at, \
                 last_backup_at, last_attempt_at, last_error_code, dirty_since, \
-                auto_enabled, include_media, retention_keep \
+                auto_enabled, retention_keep \
              FROM drive_accounts WHERE user_id = ?",
         )
         .bind(user_id.to_string())
@@ -1943,7 +1973,7 @@ impl Database {
         let rows = sqlx::query(
             "SELECT user_id, google_email, refresh_token_enc, folder_id, connected_at, \
                 last_backup_at, last_attempt_at, last_error_code, dirty_since, \
-                auto_enabled, include_media, retention_keep \
+                auto_enabled, retention_keep \
              FROM drive_accounts ORDER BY connected_at ASC",
         )
         .fetch_all(&self.pool)
@@ -1994,13 +2024,23 @@ impl Database {
 
     /// The refresh token failed permanently (`invalid_grant`). Keep the row
     /// settings/dirty marker but empty the token so the UI asks to reconnect.
-    pub async fn clear_drive_token_invalid(&self, user_id: Uuid, now: i64) -> Result<(), AppError> {
+    ///
+    /// `rejected_token_enc` is the stored value Google refused. A user who
+    /// reconnected in the meantime has a different one, which is left alone.
+    pub async fn clear_drive_token_invalid(
+        &self,
+        user_id: Uuid,
+        rejected_token_enc: &[u8],
+        now: i64,
+    ) -> Result<(), AppError> {
         sqlx::query(
             "UPDATE drive_accounts SET refresh_token_enc = X'', last_attempt_at = ?, \
-                last_error_code = 'reconnect_required' WHERE user_id = ?",
+                last_error_code = 'reconnect_required' \
+             WHERE user_id = ? AND refresh_token_enc = ?",
         )
         .bind(now)
         .bind(user_id.to_string())
+        .bind(rejected_token_enc)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -2094,27 +2134,54 @@ impl Database {
         &self,
         user_id: Uuid,
         auto_enabled: Option<bool>,
-        include_media: Option<bool>,
+        media_enabled: Option<bool>,
         retention_keep: Option<i64>,
     ) -> Result<(), AppError> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query(
             "UPDATE drive_accounts SET \
                 auto_enabled = COALESCE(?, auto_enabled), \
-                include_media = COALESCE(?, include_media), \
                 retention_keep = COALESCE(?, retention_keep) \
              WHERE user_id = ?",
         )
         .bind(auto_enabled.map(i64::from))
-        .bind(include_media.map(i64::from))
         .bind(retention_keep)
         .bind(user_id.to_string())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        if let Some(enabled) = media_enabled {
+            sqlx::query(
+                "INSERT INTO drive_media_settings (user_id, media_enabled) VALUES (?, ?) \
+                 ON CONFLICT(user_id) DO UPDATE SET media_enabled = excluded.media_enabled",
+            )
+            .bind(user_id.to_string())
+            .bind(i64::from(enabled))
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
+    /// Forget the Drive link and leave the copies on Drive. What is known about
+    /// uploaded media stays, so a later link can recognise the copies instead
+    /// of uploading them again; the media choice and dismissed prompt stay too.
     pub async fn delete_drive_account(&self, user_id: Uuid) -> Result<(), AppError> {
         let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE drive_media_settings SET \
+                paused = 0, disconnecting = 0, media_folder_id = NULL, scan_needed = 1, \
+                hold_reason = NULL, hold_until = NULL, hold_attempts = 0, \
+                mass_delete_since = NULL WHERE user_id = ?",
+        )
+        .bind(user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(crate::backup::media_store::RESET_UNFINISHED)
+            .bind(now_ms())
+            .bind(user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("DELETE FROM drive_backups WHERE user_id = ?")
             .bind(user_id.to_string())
             .execute(&mut *tx)
@@ -2205,7 +2272,6 @@ pub struct DriveAccountRow {
     pub last_error_code: Option<String>,
     pub dirty_since: Option<i64>,
     pub auto_enabled: bool,
-    pub include_media: bool,
     pub retention_keep: i64,
 }
 
@@ -2248,7 +2314,6 @@ fn drive_account_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<DriveAccountR
         last_error_code: row.try_get("last_error_code")?,
         dirty_since: row.try_get("dirty_since")?,
         auto_enabled: row.try_get::<i64, _>("auto_enabled")? != 0,
-        include_media: row.try_get::<i64, _>("include_media")? != 0,
         retention_keep: row.try_get("retention_keep")?,
     })
 }
@@ -2767,6 +2832,65 @@ const SERVER_SCHEMA: &[&str] = &[
     )",
     "CREATE INDEX IF NOT EXISTS idx_drive_backups_user \
         ON drive_backups(user_id, created_at DESC)",
+    // Media backup choices and worker state per user. Separate from
+    // drive_accounts because the choices (and the dismissed prompt) must
+    // survive a disconnect, which deletes the account row.
+    "CREATE TABLE IF NOT EXISTS drive_media_settings (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        prompt_dismissed INTEGER NOT NULL DEFAULT 0,
+        media_enabled INTEGER NOT NULL DEFAULT 1,
+        paused INTEGER NOT NULL DEFAULT 0,
+        disconnecting INTEGER NOT NULL DEFAULT 0,
+        media_folder_id TEXT,
+        owner_tag TEXT,
+        scan_needed INTEGER NOT NULL DEFAULT 1,
+        last_scan_at INTEGER,
+        hold_reason TEXT,
+        hold_until INTEGER,
+        hold_attempts INTEGER NOT NULL DEFAULT 0,
+        mass_delete_since INTEGER,
+        last_uploaded_at INTEGER
+    )",
+    // Accounts linked before media had its own backup keep their old choice:
+    // include_media = 1 becomes media on, 0 stays off. New links create their
+    // row in upsert_drive_account, so this never touches them.
+    // drive_accounts.include_media is not read any more.
+    "INSERT OR IGNORE INTO drive_media_settings (user_id, media_enabled) \
+        SELECT user_id, include_media FROM drive_accounts",
+    // One row per media file. Opaque ids, sizes and digests only: no names,
+    // types or chat ids. session_enc is sealed like the refresh token because
+    // the upload URL alone is enough to write to it.
+    "CREATE TABLE IF NOT EXISTS drive_media (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        media_id TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'pending',
+        drive_file_id TEXT,
+        salt BLOB,
+        session_enc BLOB,
+        plain_size INTEGER NOT NULL,
+        cipher_size INTEGER,
+        uploaded_bytes INTEGER NOT NULL DEFAULT 0,
+        sha256 TEXT,
+        md5 TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_retry_at INTEGER,
+        sort_at INTEGER NOT NULL,
+        uploaded_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        last_error_code TEXT,
+        PRIMARY KEY(user_id, media_id)
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_drive_media_queue \
+        ON drive_media(user_id, state, sort_at DESC)",
+    // Drive copies that must disappear. Kept until Google confirms.
+    "CREATE TABLE IF NOT EXISTS drive_media_deletions (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        drive_file_id TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_retry_at INTEGER,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY(user_id, drive_file_id)
+    )",
 ];
 
 #[cfg(test)]

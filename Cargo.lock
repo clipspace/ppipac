@@ -1591,6 +1591,7 @@ dependencies = [
  "httpdate",
  "image",
  "jsonwebtoken",
+ "md-5",
  "mime",
  "rand 0.8.8",
  "reqwest",

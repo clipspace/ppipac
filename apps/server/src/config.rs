@@ -15,6 +15,13 @@ pub const DEFAULT_MAX_UPLOAD_BYTES: usize = 52_428_800;
 /// Default account limit for a fresh instance. `0` means unlimited.
 pub const DEFAULT_MAX_USERS: u32 = 0;
 
+/// Default speed limit for uploading media files to Google Drive: 1 MB/s for
+/// the whole server, so a home connection stays usable.
+pub const DEFAULT_DRIVE_MEDIA_BYTES_PER_SEC: u64 = 1_000_000;
+/// Slowest accepted limit. Anything lower could not finish one chunk before
+/// the request times out.
+pub const MIN_DRIVE_MEDIA_BYTES_PER_SEC: u64 = 16 * 1024;
+
 /// Browser and native-client origins allowed by CORS out of the box.
 ///
 /// Covers the web app (`:3000`), the Tauri Vite dev server (`:1420`) and its
@@ -109,6 +116,9 @@ pub struct Config {
     /// Base delay for transient Google API retries (exponential); tests shrink
     /// this to milliseconds.
     pub backup_retry_base_ms: u64,
+    /// Upload speed limit for media files going to Google Drive, shared by all
+    /// users (`DRIVE_MEDIA_BYTES_PER_SEC`). `0` removes the limit.
+    pub drive_media_bytes_per_sec: u64,
 }
 
 impl Config {
@@ -215,6 +225,17 @@ impl Config {
             }
             None => None,
         };
+        let drive_media_bytes_per_sec = parse_env(
+            "DRIVE_MEDIA_BYTES_PER_SEC",
+            DEFAULT_DRIVE_MEDIA_BYTES_PER_SEC,
+        )?;
+        if drive_media_bytes_per_sec != 0
+            && drive_media_bytes_per_sec < MIN_DRIVE_MEDIA_BYTES_PER_SEC
+        {
+            anyhow::bail!(
+                "DRIVE_MEDIA_BYTES_PER_SEC must be 0 (unlimited) or at least {MIN_DRIVE_MEDIA_BYTES_PER_SEC}"
+            );
+        }
         match (&ntfy_url, &ntfy_topic) {
             (Some(url), Some(topic)) => {
                 crate::notify::validate(url, topic).map_err(anyhow::Error::msg)?;
@@ -302,6 +323,7 @@ impl Config {
             google_drive_upload_url: "https://www.googleapis.com/upload/drive/v3".to_owned(),
             backup_worker_enabled: true,
             backup_retry_base_ms: 500,
+            drive_media_bytes_per_sec,
         })
     }
 
@@ -409,6 +431,7 @@ impl Config {
             google_drive_upload_url: "https://www.googleapis.com/upload/drive/v3".to_owned(),
             backup_worker_enabled: false,
             backup_retry_base_ms: 1,
+            drive_media_bytes_per_sec: 0,
         }
     }
 }
@@ -465,6 +488,7 @@ impl fmt::Debug for Config {
             .field("google_drive_upload_url", &self.google_drive_upload_url)
             .field("backup_worker_enabled", &self.backup_worker_enabled)
             .field("backup_retry_base_ms", &self.backup_retry_base_ms)
+            .field("drive_media_bytes_per_sec", &self.drive_media_bytes_per_sec)
             .finish()
     }
 }

@@ -106,7 +106,7 @@ pub struct UploadMetadata<'a> {
     pub sha256: &'a str,
 }
 
-fn http_client() -> &'static Client {
+pub(super) fn http_client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         Client::builder()
@@ -187,7 +187,7 @@ fn map_retryable_status(status: StatusCode) -> Option<DriveError> {
     }
 }
 
-fn drive_url(base: &str, segments: &[&str]) -> Result<Url, DriveError> {
+pub(super) fn drive_url(base: &str, segments: &[&str]) -> Result<Url, DriveError> {
     let mut url = Url::parse(base).map_err(|_| DriveError::Unavailable)?;
     {
         let mut path = url
@@ -201,18 +201,18 @@ fn drive_url(base: &str, segments: &[&str]) -> Result<Url, DriveError> {
     Ok(url)
 }
 
-fn bearer(token: &str) -> String {
+pub(super) fn bearer(token: &str) -> String {
     format!("Bearer {token}")
 }
 
-fn same_origin(left: &Url, right: &Url) -> bool {
+pub(super) fn same_origin(left: &Url, right: &Url) -> bool {
     left.scheme() == right.scheme()
         && left.host_str() == right.host_str()
         && left.port_or_known_default() == right.port_or_known_default()
 }
 
 /// Parse the last accepted byte offset from a Drive `Range: bytes=0-N` header.
-fn parse_range_end(value: Option<&str>) -> Option<u64> {
+pub(super) fn parse_range_end(value: Option<&str>) -> Option<u64> {
     let raw = value?.trim().strip_prefix("bytes=")?;
     let first = raw.split(',').next()?.trim();
     let (_, end) = first.split_once('-')?;
@@ -474,8 +474,15 @@ pub async fn ensure_folder(
         .ok_or(DriveError::Malformed)
 }
 
-fn upload_body_metadata(folder_id: &str, metadata: UploadMetadata<'_>) -> Value {
+fn upload_body_metadata(
+    folder_id: &str,
+    metadata: UploadMetadata<'_>,
+    owner_tag: Option<&str>,
+) -> Value {
     let mut properties = serde_json::Map::new();
+    if let Some(tag) = owner_tag {
+        properties.insert(super::media_drive::PROP_OWNER.to_owned(), json!(tag));
+    }
     properties.insert("ppipac_kind".to_owned(), json!("vault-backup"));
     properties.insert("ppipac_user".to_owned(), json!(metadata.username));
     properties.insert("version".to_owned(), json!(ARCHIVE_VERSION.to_string()));
@@ -528,7 +535,21 @@ pub async fn upload_archive(
     size: u64,
     metadata: UploadMetadata<'_>,
 ) -> Result<UploadedFile, DriveError> {
-    let body_metadata = upload_body_metadata(folder_id, metadata);
+    upload_owned_archive(config, access_token, folder_id, path, size, metadata, None).await
+}
+
+/// [`upload_archive`] with the account's opaque owner tag, by which "delete
+/// from Drive" recognises the archives of this very account.
+pub async fn upload_owned_archive(
+    config: &Config,
+    access_token: &str,
+    folder_id: &str,
+    path: &Path,
+    size: u64,
+    metadata: UploadMetadata<'_>,
+    owner_tag: Option<&str>,
+) -> Result<UploadedFile, DriveError> {
+    let body_metadata = upload_body_metadata(folder_id, metadata, owner_tag);
     if size <= MULTIPART_MAX_BYTES {
         let file_bytes = std::fs::read(path).map_err(|_| DriveError::UploadFailed)?;
         let boundary = format!("ppipac-{}", Uuid::new_v4());

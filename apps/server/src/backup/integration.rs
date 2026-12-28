@@ -777,8 +777,8 @@ async fn archive_roundtrip_contains_vault_db_creds_and_excludes_media_avatars() 
     seed_user_files(&server, &user).await;
     let paths = UserPaths::new(server.data_dir(), &user.username).expect("paths");
 
-    // Default: no media, no avatars, no cache files.
-    let archive = archive::build_archive_file(&server.state.config, &user, &key, false)
+    // No media, no avatars, no cache files.
+    let archive = archive::build_archive_file(&server.state.config, &user, &key)
         .await
         .expect("build archive");
     assert!(archive.size > 0);
@@ -862,29 +862,7 @@ async fn archive_roundtrip_contains_vault_db_creds_and_excludes_media_avatars() 
     tampered[last] ^= 0xff;
     assert!(archive::decrypt_archive_bytes(&tampered, &key, &user.username).is_err());
 
-    // include_media adds media entries (still no avatars).
-    let media_archive = archive::build_archive_file(&server.state.config, &user, &key, true)
-        .await
-        .expect("media archive");
-    let media_bytes = std::fs::read(&media_archive.path).expect("media bytes");
-    let media_restored =
-        archive::decrypt_archive_bytes(&media_bytes, &key, &user.username).expect("decrypt");
-    assert!(media_restored.header.includes_media);
-    assert!(media_restored
-        .entries
-        .keys()
-        .any(|name| name.starts_with("media/")));
-    assert!(!media_restored
-        .entries
-        .keys()
-        .any(|name| name.contains(".thumb") || name.contains(".bak-")));
-    assert!(!media_restored
-        .entries
-        .keys()
-        .any(|name| name.starts_with("avatars/")));
-
     drop(archive);
-    drop(media_archive);
     assert_temp_clean(&server);
     let _ = token;
 }
@@ -1343,7 +1321,8 @@ async fn manual_run_uploads_archive_and_backups_list_and_disconnect() {
     assert!(backups[0]["created_at"].as_str().is_some());
     assert_temp_clean(&server);
 
-    // include_media setting makes the next backup include media/.
+    // include_media is the old name of media_enabled; the archive itself
+    // never contains media.
     let (status, body) = server
         .json(patch_json(
             "/api/v1/backup/drive/settings",
@@ -1379,9 +1358,9 @@ async fn manual_run_uploads_archive_and_backups_list_and_disconnect() {
         .next()
         .expect("second upload");
     let restored_media = archive::decrypt_archive_bytes(&newest.bytes, &key, &user.username)
-        .expect("decrypt media archive");
-    assert!(restored_media.header.includes_media);
-    assert!(restored_media
+        .expect("decrypt second archive");
+    assert!(!restored_media.header.includes_media);
+    assert!(!restored_media
         .entries
         .keys()
         .any(|name| name.starts_with("media/")));

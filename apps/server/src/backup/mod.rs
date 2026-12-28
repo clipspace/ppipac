@@ -16,6 +16,9 @@
 
 pub mod archive;
 pub mod drive;
+mod media_crypto;
+mod media_drive;
+pub(crate) mod media_store;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -161,7 +164,10 @@ pub struct DriveBackupStatus {
     pub backup_count: u32,
     pub last_backup_size: Option<i64>,
     pub auto_enabled: bool,
+    /// Old name of `media_enabled`, for apps released before it.
     pub include_media: bool,
+    /// Media files are backed up one by one next to the archive.
+    pub media_enabled: bool,
     pub retention_keep: i64,
     pub dirty: bool,
 }
@@ -195,7 +201,9 @@ pub struct DriveBackupList {
 #[serde(default)]
 pub struct DriveSettingsPatch {
     pub auto_enabled: Option<bool>,
+    /// Old name of `media_enabled`, for apps released before it.
     pub include_media: Option<bool>,
+    pub media_enabled: Option<bool>,
     pub retention_keep: Option<i64>,
 }
 
@@ -243,6 +251,9 @@ async fn status_for(state: &AppState, user_id: Uuid) -> Result<DriveBackupStatus
     let configured = state.config.drive_configured();
     let account = state.db.get_drive_account(user_id).await?;
     let (backup_count, last_backup_size) = state.db.drive_backup_summary(user_id).await?;
+    let settings = state.db.drive_media_settings(user_id).await?;
+    // Without a connection nothing is uploaded, whatever was chosen before.
+    let media_enabled = account.is_some() && settings.media_enabled;
     Ok(match account {
         Some(account) => DriveBackupStatus {
             configured,
@@ -255,7 +266,8 @@ async fn status_for(state: &AppState, user_id: Uuid) -> Result<DriveBackupStatus
             backup_count,
             last_backup_size,
             auto_enabled: account.auto_enabled,
-            include_media: account.include_media,
+            include_media: media_enabled,
+            media_enabled,
             retention_keep: account.retention_keep,
             dirty: account.dirty_since.is_some(),
         },
@@ -271,6 +283,7 @@ async fn status_for(state: &AppState, user_id: Uuid) -> Result<DriveBackupStatus
             last_backup_size,
             auto_enabled: true,
             include_media: false,
+            media_enabled: false,
             retention_keep: DEFAULT_RETENTION_KEEP,
             dirty: false,
         },
@@ -447,7 +460,7 @@ async fn patch_settings(
         .set_drive_settings(
             session.user.id,
             input.auto_enabled,
-            input.include_media,
+            input.media_enabled.or(input.include_media),
             input.retention_keep,
         )
         .await?;
@@ -511,11 +524,11 @@ async fn list_backups(
             }
             folder_id
         }
-        Err(error) => return Err(record_drive_failure(&state, session.user.id, error).await),
+        Err(error) => return Err(record_drive_failure(&state, &account, error).await),
     };
     let files = match list_authed(&state, &account, &folder_id).await {
         Ok(files) => files,
-        Err(error) => return Err(record_drive_failure(&state, session.user.id, error).await),
+        Err(error) => return Err(record_drive_failure(&state, &account, error).await),
     };
     let local = state.db.list_drive_backup_records(session.user.id).await?;
     let local_by_id: HashMap<&str, &crate::db::DriveBackupRow> = local
@@ -871,17 +884,16 @@ async fn run_backup_job(
     }
     let watched_paths = UserPaths::new(&state.config.data_dir, &user.username).ok();
     let pre_backup_fingerprint = watched_paths.as_ref().map(scan_fingerprint);
-    let archive =
-        match archive::build_archive_file(&state.config, user, &key, account.include_media).await {
-            Ok(archive) => archive,
-            Err(error) => {
-                let _ = state
-                    .db
-                    .record_drive_attempt_error(user.id, now_ms(), "archive_failed")
-                    .await;
-                return Err(error);
-            }
-        };
+    let archive = match archive::build_archive_file(&state.config, user, &key).await {
+        Ok(archive) => archive,
+        Err(error) => {
+            let _ = state
+                .db
+                .record_drive_attempt_error(user.id, now_ms(), "archive_failed")
+                .await;
+            return Err(error);
+        }
+    };
     let archive_name = format!(
         "ppipac-vault-{}-{}.ppbak",
         user.username,
@@ -898,11 +910,11 @@ async fn run_backup_job(
             }
             folder_id
         }
-        Err(error) => return Err(record_drive_failure(state, user.id, error).await),
+        Err(error) => return Err(record_drive_failure(state, &account, error).await),
     };
     let uploaded = match upload_authed(state, &account, &folder_id, &archive_name, &archive).await {
         Ok(uploaded) => uploaded,
-        Err(error) => return Err(record_drive_failure(state, user.id, error).await),
+        Err(error) => return Err(record_drive_failure(state, &account, error).await),
     };
     let stored_name = if uploaded.name.is_empty() {
         archive_name.clone()
@@ -993,9 +1005,10 @@ async fn access_token(
 
 async fn record_drive_failure(
     state: &AppState,
-    user_id: Uuid,
+    account: &DriveAccountRow,
     error: drive::DriveError,
 ) -> AppError {
+    let user_id = account.user_id;
     let now = now_ms();
     if matches!(
         error,
@@ -1006,7 +1019,11 @@ async fn record_drive_failure(
         state.backup.clear_token(user_id);
     }
     if matches!(error, drive::DriveError::InvalidGrant) {
-        if let Err(db_error) = state.db.clear_drive_token_invalid(user_id, now).await {
+        if let Err(db_error) = state
+            .db
+            .clear_drive_token_invalid(user_id, &account.refresh_token_enc, now)
+            .await
+        {
             tracing::debug!(error = %db_error, "could not clear invalid Google Drive token");
         }
     } else if let Err(db_error) = state
