@@ -3,7 +3,7 @@
  *
  * Read-only and deliberately thin: the server returns `{ items, next_cursor }`
  * and media URLs point straight at Instagram's CDN. One reel owns the screen at
- * a time; it autoplays muted while its page is active, the app is foregrounded
+ * a time; it autoplays while its page is active, the app is foregrounded
  * and the screen is focused, and pauses the moment any of those stops.
  */
 
@@ -38,7 +38,8 @@ import { Notice } from "@/components/ui/notice";
 import { SkeletonBlock } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import {
-  compactInstagramCount,
+  knownCountLabel,
+  viewCountLabel,
   instagramFeedError,
   instagramRelativeTime,
   reelShouldPlay,
@@ -48,6 +49,8 @@ import { initials, truncate } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { translateCurrent } from "@/lib/i18n/locales";
 import { colors, fonts, radius, space } from "@/lib/theme";
+import { useFeedSound } from "@/lib/use-feed-sound";
+import { useImageRetry } from "@/lib/use-image-retry";
 import type { InstagramReelItem } from "@/lib/types";
 import { sharedPlaybackArbiter } from "@/lib/video-playback";
 
@@ -85,21 +88,20 @@ interface ReelViewToken {
 function ReelInfoPanel({ item }: { item: InstagramReelItem }) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
-  const [avatarFailed, setAvatarFailed] = useState(false);
   const username =
     item.author.username.trim().replace(/^@+/, "") || "instagram";
   const fullName = item.author.full_name.trim();
   const showFullName =
     fullName.length > 0 && fullName.toLowerCase() !== username.toLowerCase();
   const avatarUri = item.author.avatar_url ? item.author.avatar_url.trim() : "";
-  const showAvatar = avatarUri.length > 0 && !avatarFailed;
+  const avatar = useImageRetry(avatarUri);
+  const views = viewCountLabel(item.play_count);
+  const likes = item.like_count_unknown
+    ? null
+    : knownCountLabel(item.like_count);
   const caption = item.caption.trim();
   const timestamp = instagramRelativeTime(item.taken_at);
   const authorInitials = initials(showFullName ? fullName : username);
-
-  useEffect(() => {
-    setAvatarFailed(false);
-  }, [avatarUri]);
 
   return (
     <View
@@ -109,12 +111,13 @@ function ReelInfoPanel({ item }: { item: InstagramReelItem }) {
       <View style={styles.infoPanel}>
         <View style={styles.authorRow}>
           <View style={styles.avatar}>
-            {showAvatar ? (
+            {avatar.visible ? (
               <Image
+                key={avatar.attemptKey}
                 source={{ uri: avatarUri }}
                 style={styles.avatarImage}
                 contentFit="cover"
-                onError={() => setAvatarFailed(true)}
+                onError={avatar.onError}
                 accessibilityIgnoresInvertColors
               />
             ) : (
@@ -168,22 +171,28 @@ function ReelInfoPanel({ item }: { item: InstagramReelItem }) {
           </AppText>
         ) : null}
 
-        <View style={styles.metaRow}>
-          <Icon name="play" size={11} color={colors.muted} />
-          <AppText variant="micro" color={colors.muted} numberOfLines={1}>
-            {t("experimental.reels.views", {
-              count: compactInstagramCount(item.play_count),
-            })}
-          </AppText>
-          <AppText variant="micro" color={colors.muted}>
-            ·
-          </AppText>
-          <AppText variant="micro" color={colors.muted} numberOfLines={1}>
-            {t("experimental.reels.likes", {
-              count: compactInstagramCount(item.like_count),
-            })}
-          </AppText>
-        </View>
+        {views !== null || likes !== null ? (
+          <View style={styles.metaRow}>
+            {views !== null ? (
+              <>
+                <Icon name="play" size={11} color={colors.muted} />
+                <AppText variant="micro" color={colors.muted} numberOfLines={1}>
+                  {t("experimental.reels.views", { count: views })}
+                </AppText>
+              </>
+            ) : null}
+            {views !== null && likes !== null ? (
+              <AppText variant="micro" color={colors.muted}>
+                ·
+              </AppText>
+            ) : null}
+            {likes !== null ? (
+              <AppText variant="micro" color={colors.muted} numberOfLines={1}>
+                {t("experimental.reels.likes", { count: likes })}
+              </AppText>
+            ) : null}
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -607,7 +616,7 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [pageHeight, setPageHeight] = useState(0);
-  const [muted, setMuted] = useState(true);
+  const { muted, toggleMuted } = useFeedSound();
   const [appActive, setAppActive] = useState(
     () => AppState.currentState === "active" || AppState.currentState === null,
   );
@@ -796,7 +805,6 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
     loadingMoreRef.current = false;
     loadMoreBlockedRef.current = false;
     setRefreshing(false);
-    setMuted(true);
     void loadFirstPage("initial");
   }, [accountId, loadFirstPage]);
 
@@ -838,10 +846,6 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
     itemVisiblePercentThreshold: 60,
   }).current;
 
-  const handleToggleMute = useCallback(() => {
-    setMuted((current) => !current);
-  }, []);
-
   const handleEndReached = useCallback(() => {
     if (
       busyFirstRef.current ||
@@ -870,10 +874,10 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
         screenFocused={isFocused}
         height={pageHeight}
         muted={muted}
-        onToggleMute={handleToggleMute}
+        onToggleMute={toggleMuted}
       />
     ),
-    [activeIndex, appActive, handleToggleMute, isFocused, muted, pageHeight],
+    [activeIndex, appActive, toggleMuted, isFocused, muted, pageHeight],
   );
 
   const getItemLayout = useCallback(

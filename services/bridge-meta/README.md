@@ -293,6 +293,19 @@ Read-only Instagram browse routes (`/instagram/feed`, `/instagram/reels`,
 session; Facebook and Graph `mode: "bot"` accounts answer `409
 unsupported_capability`. They never call `media.seen` or mark stories as seen.
 
+Media actions (`/instagram/media/like`, `/save`, `/comments`, `/seen`) also need
+a personal session; other accounts answer `501 unsupported_source`:
+
+- `GET /instagram/media/comments?media_id=&cursor=` returns
+  `{ items, next_cursor, comment_count }`; `GET
+  /instagram/media/comments/replies?media_id=&comment_id=&cursor=` returns
+  `{ items, next_cursor }`. Cursors are opaque.
+- `POST /instagram/media/comments` `{ media_id, text, reply_to_comment_id? }`
+  publishes one comment and is never retried.
+- `POST /instagram/media/seen` `{ media_ids }` (1 to 50) reports watched reels.
+  A refusal never changes the session state. The upstream endpoint has not been
+  checked against a live account.
+
 `GET /accounts/:accountId/instagram/stories` fetches the private
 `POST /api/v1/feed/reels_tray/` tray and returns:
 

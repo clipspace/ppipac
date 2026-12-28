@@ -1,9 +1,10 @@
-import { forwardRef, memo, useCallback, useEffect, useState, type ComponentRef } from "react";
+import { forwardRef, memo, useCallback, type ComponentRef } from "react";
 import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { Image } from "expo-image";
 
 import { colorForKey, initials } from "@/lib/format";
 import { colors, fonts } from "@/lib/theme";
+import { useImageRetry } from "@/lib/use-image-retry";
 import { AppText } from "./ui/app-text";
 
 export type AvatarPriority = "low" | "normal" | "high";
@@ -18,6 +19,8 @@ export interface InitialsAvatarProps {
   headers?: Record<string, string>;
   priority?: AvatarPriority;
   transition?: number;
+  /** Request a failed photo a few more times before settling on initials. */
+  retry?: boolean;
   onError?: () => void;
   /** Called when the photo has loaded and is being displayed. */
   onLoad?: () => void;
@@ -41,29 +44,21 @@ export const InitialsAvatar = memo(
       headers,
       priority = "normal",
       transition = 160,
+      retry = false,
       onError,
       onLoad,
       style,
     },
     ref,
   ) {
-    const [failedUri, setFailedUri] = useState<string | null>(null);
-
-    useEffect(() => {
-      setFailedUri(null);
-    }, [uri]);
+    const photo = useImageRetry(uri, retry);
+    const recordFailure = photo.onError;
 
     const handleError = useCallback(() => {
-      if (uri) setFailedUri(uri);
+      recordFailure();
       onError?.();
-    }, [onError, uri]);
+    }, [onError, recordFailure]);
 
-    const handleLoad = useCallback(() => {
-      setFailedUri((current) => (current === uri ? null : current));
-      onLoad?.();
-    }, [onLoad, uri]);
-
-    const showPhoto = Boolean(uri) && failedUri !== uri;
     const radiusValue = radius ?? size / 2;
 
     return (
@@ -90,8 +85,9 @@ export const InitialsAvatar = memo(
         >
           {initials(title)}
         </AppText>
-        {showPhoto && uri ? (
+        {photo.visible && uri ? (
           <Image
+            key={retry ? photo.attemptKey : undefined}
             source={headers ? { uri, headers } : { uri }}
             style={[styles.photo, { width: size, height: size }]}
             contentFit="cover"
@@ -100,7 +96,7 @@ export const InitialsAvatar = memo(
             recyclingKey={uri}
             priority={priority}
             onError={handleError}
-            onLoad={handleLoad}
+            onLoad={onLoad}
             accessibilityIgnoresInvertColors
           />
         ) : null}

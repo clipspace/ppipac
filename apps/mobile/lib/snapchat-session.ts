@@ -98,9 +98,9 @@ export const SNAPCHAT_ALLOWED_HOSTS = [
 ] as const;
 
 /**
- * Identity/captcha hosts Snapchat's login may hand off to. They are allowed
- * only inside the sign-in WebView so Google sign-in (where the platform lets
- * it run) or the captcha challenge can finish; other sites open externally.
+ * Identity/captcha hosts Snapchat's login may embed. They are allowed only
+ * inside the sign-in WebView so the captcha challenge can finish; Google's own
+ * sign-in page is handled separately and other sites open externally.
  */
 export const SNAPCHAT_AUTH_HOSTS = [
   "google.com",
@@ -216,6 +216,7 @@ export function snapchatPageUrl(rawUrl: string): boolean {
 export type SnapchatNavigationDecision =
   | { kind: "allow" }
   | { kind: "external"; url: string }
+  | { kind: "googleSignIn" }
   | { kind: "block" };
 
 export interface SnapchatNavigationOptions {
@@ -227,6 +228,9 @@ export interface SnapchatNavigationOptions {
  * What the WebView should do with a navigation:
  * - `allow`: load inside ppipac (https Snapchat/helper host or about:blank);
  * - `external`: open in the system browser for top-level foreign sites;
+ * - `googleSignIn`: stay on Snapchat's page and explain. Google refuses to sign
+ *   people in inside an app's browser, and a system browser would keep the
+ *   resulting Snapchat session to itself;
  * - `block`: dangerous/app schemes and external subframes.
  */
 export function classifySnapchatNavigation(
@@ -250,6 +254,9 @@ export function classifySnapchatNavigation(
   if (scheme === "http" || scheme === "https") {
     const parsed = parseHttpUrl(url);
     if (!parsed) return { kind: "block" };
+    if (isTopFrame && parsed.host === "accounts.google.com") {
+      return { kind: "googleSignIn" };
+    }
     if (
       parsed.scheme === "https" &&
       (isSnapchatHost(parsed.host) || isSnapchatAuthHost(parsed.host))

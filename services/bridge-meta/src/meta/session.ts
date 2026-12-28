@@ -29,6 +29,10 @@ import type {
   DirectoryContact,
   EditRequest,
   InstagramFeedPage,
+  InstagramCommentRepliesPage,
+  InstagramCommentRequest,
+  InstagramCommentResult,
+  InstagramCommentsPage,
   InstagramMediaLikeResult,
   InstagramMediaSaveResult,
   InstagramReelItem,
@@ -154,6 +158,18 @@ export interface MetaSession {
   likeMedia?(mediaIdOrPk: string, liked: boolean): Promise<InstagramMediaLikeResult>;
   /** Save/unsave an Instagram post; only personal Instagram sessions have it. */
   saveMedia?(mediaIdOrPk: string, saved: boolean): Promise<InstagramMediaSaveResult>;
+  /** One page of comments; only personal Instagram sessions have it. */
+  mediaComments?(mediaIdOrPk: string, cursor: string | null): Promise<InstagramCommentsPage>;
+  /** One page of replies to a comment; only personal Instagram sessions have it. */
+  mediaCommentReplies?(
+    mediaIdOrPk: string,
+    commentId: string,
+    cursor: string | null,
+  ): Promise<InstagramCommentRepliesPage>;
+  /** Publish a comment, never retried; only personal Instagram sessions have it. */
+  postMediaComment?(request: InstagramCommentRequest): Promise<InstagramCommentResult>;
+  /** Report watched reels; only personal Instagram sessions have it. */
+  markReelsSeen?(mediaIds: string[]): Promise<void>;
 }
 
 export interface MetaAdapter {

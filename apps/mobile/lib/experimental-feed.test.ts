@@ -10,6 +10,7 @@ import {
   mergeFeedPosts,
   normalizeStoredFeedPage,
   normalizeStoredFeedPost,
+  withFreshAuthorAvatars,
   type FeedPost,
 } from "./experimental-feed";
 import type {
@@ -232,5 +233,45 @@ describe("experimental feed normalizers", () => {
     expect(feedMediaAspect({ ...base, width: 100, height: 100 })).toBe(1);
     expect(feedMediaAspect({ ...base, width: 10, height: 100 })).toBe(0.6);
     expect(feedMediaAspect({ ...base, width: 100, height: 10 })).toBe(1.91);
+  });
+});
+
+describe("unknown counts", () => {
+  it("leaves unreported counts out instead of claiming zero", () => {
+    const post = feedPostFromInstagramFeedItem(
+      feedItem({
+        like_count: 0,
+        comment_count: 0,
+        like_count_unknown: true,
+        comment_count_unknown: true,
+      }),
+    );
+    expect(post.likeCount).toBeUndefined();
+    expect(post.commentCount).toBeUndefined();
+    expect(
+      feedPostFromInstagramFeedItem(feedItem({ comment_count: 0 })).commentCount,
+    ).toBe(0);
+  });
+});
+
+describe("withFreshAuthorAvatars", () => {
+  const post = (ref: string, author: string, avatarUrl: string | null): FeedPost => ({
+    ...feedPostFromInstagramFeedItem(feedItem({ id: ref })),
+    author: { id: author, username: author, displayName: author, avatarUrl },
+  });
+
+  it("copies an author's newest avatar onto older posts", () => {
+    const old = [post("1", "ada", "https://cdn/old"), post("2", "bob", "https://cdn/b")];
+    const next = withFreshAuthorAvatars(old, [post("9", "ada", "https://cdn/new")]);
+    expect(next.map((entry) => entry.author.avatarUrl)).toEqual([
+      "https://cdn/new",
+      "https://cdn/b",
+    ]);
+    expect(next[1]).toBe(old[1]);
+  });
+
+  it("keeps the same array when nothing changes or the avatar is missing", () => {
+    const old = [post("1", "ada", "https://cdn/old")];
+    expect(withFreshAuthorAvatars(old, [post("9", "ada", null)])).toBe(old);
   });
 });

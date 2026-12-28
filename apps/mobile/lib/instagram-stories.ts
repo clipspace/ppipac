@@ -521,6 +521,20 @@ export function storyPreviousPosition(
   };
 }
 
+/** The neighbouring person with stories, or null at either end of the tray. */
+export function storyAdjacentUserIndex(
+  tray: readonly InstagramStoriesTrayItem[],
+  userIndex: number,
+  direction: "next" | "previous",
+): number | null {
+  const users = nonEmptyUserIndices(tray);
+  const target =
+    direction === "next"
+      ? users.find((index) => index > userIndex)
+      : [...users].reverse().find((index) => index < userIndex);
+  return target ?? null;
+}
+
 /* --------------------------------------------------------------- timing & input */
 
 export function storyItemDurationMs(

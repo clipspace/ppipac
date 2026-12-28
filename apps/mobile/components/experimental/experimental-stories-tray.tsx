@@ -76,6 +76,7 @@ function TrayAvatar({ item }: { item: InstagramStoriesTrayItem }) {
       uri={storyAvatarUrl(item.user.avatar_url)}
       priority="normal"
       transition={160}
+      retry
     />
   );
 }

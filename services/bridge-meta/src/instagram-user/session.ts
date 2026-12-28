@@ -53,6 +53,10 @@ import type {
   DirectChatResult,
   DirectoryContact,
   EditRequest,
+  InstagramCommentRepliesPage,
+  InstagramCommentRequest,
+  InstagramCommentResult,
+  InstagramCommentsPage,
   InstagramFeedPage,
   InstagramMediaLikeResult,
   InstagramMediaSaveResult,
@@ -113,6 +117,7 @@ import {
   fetchInstagramFeed,
   fetchInstagramReels,
   fetchInstagramStories,
+  instagramUserAvatarUrl,
   InstagramReelsUnavailableError,
   InstagramStoriesUnavailableError,
   isIdempotentInstagramMediaActionError,
@@ -123,6 +128,12 @@ import {
   resolveInstagramUserStory,
   type InstagramMediaAction,
 } from "./browse.js";
+import {
+  fetchInstagramCommentReplies,
+  fetchInstagramComments,
+  postInstagramComment,
+  writeInstagramReelsSeen,
+} from "./comments.js";
 import {
   MemoryInstagramStateStore,
   type InstagramStateStore,
@@ -310,19 +321,9 @@ function foldSearch(value: string): string {
   return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
 
-/**
- * The largest profile photo URL Instagram offered for a thread user.
- *
- * `profile_pic_url_info.url` is the 320 px variant; `profile_pic_url` is the
- * 150 px crop, so upgrade that crop in-place when only the plain field exists.
- */
+/** The best profile photo URL Instagram offered for a thread user. */
 export function instagramAvatarUrl(user: Json): string | null {
-  const info = asRecord(user["profile_pic_url_info"]);
-  const raw = asString(info?.["url"]) ?? asString(user["profile_pic_url"]);
-  if (raw === null) return null;
-  const trimmed = raw.trim();
-  if (!/^https?:\/\//i.test(trimmed)) return null;
-  return trimmed.replace(/s150x150/g, "s320x320");
+  return instagramUserAvatarUrl(user);
 }
 
 /** The conversation photo for a thread: only a 1:1 has one person's face. */
@@ -3556,6 +3557,95 @@ export class InstagramUserSession implements MetaSession {
     }
   }
 
+  async mediaComments(
+    mediaIdOrPk: string,
+    cursor: string | null,
+  ): Promise<InstagramCommentsPage> {
+    const mediaId = this.resolveMediaActionId(mediaIdOrPk);
+    const ig = this.requireBrowseReady();
+    try {
+      return await fetchInstagramComments(ig, mediaId, cursor);
+    } catch (error) {
+      throw this.mediaActionError(error, "comments");
+    }
+  }
+
+  async mediaCommentReplies(
+    mediaIdOrPk: string,
+    commentId: string,
+    cursor: string | null,
+  ): Promise<InstagramCommentRepliesPage> {
+    const mediaId = this.resolveMediaActionId(mediaIdOrPk);
+    const ig = this.requireBrowseReady();
+    try {
+      return await fetchInstagramCommentReplies(ig, mediaId, commentId, cursor);
+    } catch (error) {
+      throw this.mediaActionError(error, "replies");
+    }
+  }
+
+  /** Publish one comment. Never retried here or by any caller. */
+  async postMediaComment(
+    request: InstagramCommentRequest,
+  ): Promise<InstagramCommentResult> {
+    const mediaId = this.resolveMediaActionId(request.media_id);
+    const ig = this.requireBrowseReady();
+    try {
+      const comment = await postInstagramComment(
+        ig,
+        mediaId,
+        request.text,
+        request.reply_to_comment_id,
+        {
+          pk: this.selfId ?? "",
+          username: this.credentialsValue.username ?? "",
+          full_name: this.displayName ?? "",
+          avatar_url: null,
+        },
+      );
+      return { comment };
+    } catch (error) {
+      throw this.mediaActionError(error, "comment");
+    }
+  }
+
+  /**
+   * Report watched reels to Instagram. This is optional telemetry, so a
+   * refusal never touches the session state: if the session really ended, the
+   * inbox poll will find out on its own.
+   */
+  async markReelsSeen(mediaIds: string[]): Promise<void> {
+    // Keep full `pk_authorid` ids; only shortcodes need decoding.
+    const ids = mediaIds.map((id) =>
+      /^\d+(_\d+)?$/.test(id) ? id : this.resolveMediaActionId(id),
+    );
+    const ig = this.requireBrowseReady();
+    try {
+      await writeInstagramReelsSeen(ig, ids);
+    } catch (error) {
+      if (error instanceof BridgeError) throw error;
+      const { kind, statusCode } = classifyInstagramFailure(error);
+      this.logger.warn(
+        {
+          accountId: this.accountId,
+          kind,
+          statusCode,
+          error: safeErrorMessage(error),
+        },
+        "Instagram did not accept the watched reels",
+      );
+      if (kind === "rate_limited") {
+        throw new RateLimitedError(
+          "Instagram is rate limiting requests; try again shortly.",
+        );
+      }
+      throw new BridgeUnavailableError(
+        "Instagram did not accept the watched reels.",
+        502,
+      );
+    }
+  }
+
   private resolveMediaActionId(mediaIdOrPk: string): string {
     const mediaId = normalizeInstagramMediaId(mediaIdOrPk);
     if (mediaId === null) {
@@ -3580,7 +3670,7 @@ export class InstagramUserSession implements MetaSession {
 
   private mediaActionError(
     error: unknown,
-    action: InstagramMediaAction,
+    action: InstagramMediaAction | "comments" | "replies" | "comment",
   ): Error {
     if (error instanceof BridgeError) return error;
     const failure = classifyInstagramFailure(error);
@@ -3598,7 +3688,7 @@ export class InstagramUserSession implements MetaSession {
     }
     const response = asRecord(asRecord(error)?.["response"]);
     const statusCode = asNumber(response?.["statusCode"]);
-    if (error instanceof IgActionSpamError || statusCode === 429) {
+    if (failure.kind === "rate_limited") {
       return new RateLimitedError(
         "Instagram is rate limiting requests; try again shortly.",
       );

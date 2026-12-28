@@ -14,6 +14,9 @@ import Animated, {
   withSequence,
   withTiming,
 } from "react-native-reanimated";
+import Svg, { Path } from "react-native-svg";
+
+import { emojiGlyphBox, isRedHeartEmoji } from "@/lib/emoji-glyph";
 import {
   appendFlyingLike,
   clampFlyingLikePath,
@@ -47,6 +50,12 @@ import {
  * Reduced motion drops requests here too, so a setting change mid-flight or a
  * stale caller can never animate; callers pulse the target instead.
  */
+
+/** The rail heart's outline in a tight square, so nothing can be clipped. */
+const HEART_PATH =
+  "M12 20.5S4.5 16 4.5 9.8A3.8 3.8 0 0 1 12 7.4a3.8 3.8 0 0 1 7.5 2.4C19.5 16 12 20.5 12 20.5Z";
+const HEART_VIEW_BOX = "3.6 4.2 16.8 16.8";
+const HEART_FILL = "#ec2555";
 
 const ARRIVE_FRACTION = FLYING_LIKE_ARRIVE_MS / FLYING_LIKE_MS;
 const TAIL_FRACTION = FLYING_LIKE_TAIL_MS / FLYING_LIKE_MS;
@@ -286,16 +295,20 @@ function FlightGlyph({
         glyphStyle,
       ]}
     >
-      <Text
-        accessible={false}
-        allowFontScaling={false}
-        style={[
-          styles.emoji,
-          { fontSize: size, lineHeight: Math.round(size * 1.2) },
-        ]}
-      >
-        {emoji}
-      </Text>
+      {isRedHeartEmoji(emoji) ? (
+        <Svg width={size} height={size} viewBox={HEART_VIEW_BOX}>
+          <Path d={HEART_PATH} fill={HEART_FILL} />
+        </Svg>
+      ) : (
+        <Text
+          accessible={false}
+          allowFontScaling={false}
+          numberOfLines={1}
+          style={[styles.emoji, emojiGlyphBox(size)]}
+        >
+          {emoji}
+        </Text>
+      )}
     </Animated.View>
   );
 }
@@ -454,6 +467,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   emoji: {
+    position: "absolute",
     textAlign: "center",
     textAlignVertical: "center",
     includeFontPadding: false,

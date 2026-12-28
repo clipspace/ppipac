@@ -71,6 +71,7 @@ import {
   classifyFeedActionError,
   createLikeRequestState,
   effectiveLikeState,
+  likeAccessibilityLabel,
   feedActionErrorKey,
   feedLikeMediaId,
   feedOpenActionLabelKey,
@@ -91,10 +92,25 @@ import {
   feedPlatformLabelKey,
   feedPostKey,
   mergeFeedPosts,
+  withFreshAuthorAvatars,
   type FeedPost,
   type FeedPostMedia,
   type FeedPlatform,
 } from "@/lib/experimental-feed";
+import {
+  canonicalSeenKey,
+  feedSeenKey,
+  keepWatchedReels,
+  touchSeenKey,
+  UNSEEN_PAGE_BUDGET,
+  unseenReels,
+} from "@/lib/feed-seen";
+import { createReelSeenReporter } from "@/lib/reel-seen-report";
+import {
+  CommentsSheet,
+  type CommentsTarget,
+} from "@/components/feed/comments-sheet";
+import { useImageRetry } from "@/lib/use-image-retry";
 import {
   createFeedSourceForPlatform,
   loadFeedPageWithCache,
@@ -102,7 +118,7 @@ import {
   type InstagramFeedKind,
 } from "@/lib/experimental-feed-source";
 import {
-  compactInstagramCount,
+  knownCountLabel,
   INSTAGRAM_SESSION_EXPIRED,
   instagramFeedError,
   instagramRelativeTime,
@@ -198,6 +214,11 @@ interface FeedViewToken {
 }
 
 const IMPRESSION_VIEW_MS = 2000;
+
+/** One reporter for the app run, so reopening the feed never reports twice. */
+const reelSeenReporter = createReelSeenReporter((accountId, mediaIds) =>
+  api.instagramMediaSeen(accountId, mediaIds),
+);
 const FEED_VIEWABILITY = { itemVisiblePercentThreshold: 50 };
 const ACTION_TOAST_MS = 3500;
 const ACTION_ERROR_TOAST_MS = 6500;
@@ -632,6 +653,8 @@ function FeedPostCard({
   network,
   likeOverride,
   likeSupported,
+  commentsSupported,
+  onOpenComments,
   saving,
   onOpenMedia,
   onLike,
@@ -648,6 +671,9 @@ function FeedPostCard({
   network: UpdateNetwork;
   likeOverride?: FeedLikeOverride;
   likeSupported: boolean;
+  /** The post's source offers comments and its media id is known. */
+  commentsSupported: boolean;
+  onOpenComments: (post: FeedPost) => void;
   saving: boolean;
   onOpenMedia: (post: FeedPost, media: FeedPostMedia) => void;
   onLike: (post: FeedPost, desired: boolean) => boolean;
@@ -663,16 +689,13 @@ function FeedPostCard({
   const { t } = useI18n();
   const reducedMotion = useReducedMotion();
   const avatarUri = post.author.avatarUrl;
-  const [avatarFailed, setAvatarFailed] = useRecyclingState(false, [
-    avatarUri,
-  ]);
+  const avatar = useImageRetry(avatarUri);
   const timestamp = useMemo(
     () => instagramRelativeTime(post.takenAt),
     [post.takenAt],
   );
   const caption = post.caption.trim();
   const authorName = post.author.displayName || post.author.username;
-  const showAvatar = Boolean(avatarUri) && !avatarFailed;
   const firstMedia = post.media[0];
   const hasMedia = Boolean(firstMedia);
   const capabilities = feedPlatformActionCapabilities(post.platform);
@@ -680,8 +703,10 @@ function FeedPostCard({
   const canSave = capabilities.save;
   const likeView = effectiveLikeState(post.likeCount, likeOverride);
   const liked = likeView.liked;
-  const likes = compactInstagramCount(likeView.likeCount);
-  const comments = compactInstagramCount(post.commentCount ?? 0);
+  // Without a reported count a local like must not turn into "1".
+  const likes =
+    post.likeCount === undefined ? null : knownCountLabel(likeView.likeCount);
+  const comments = knownCountLabel(post.commentCount);
   const commentWord =
     post.commentCount === 1
       ? t("experimental.feed.commentOne")
@@ -957,6 +982,10 @@ function FeedPostCard({
     },
     [likeSupported, liked, post, triggerLike],
   );
+  const handleCommentsPress = useCallback(() => {
+    tapLight();
+    onOpenComments(post);
+  }, [onOpenComments, post]);
   const handleSendPress = useCallback(() => {
     tapLight();
     onSend(post);
@@ -992,13 +1021,14 @@ function FeedPostCard({
           delayLongPress={350}
           style={styles.cardHeader}
         >
-          {showAvatar && avatarUri ? (
+          {avatar.visible && avatarUri ? (
             <Image
+              key={avatar.attemptKey}
               source={{ uri: avatarUri }}
               style={styles.avatar}
               contentFit="cover"
               transition={reducedMotion ? 0 : motion.duration.quick}
-              onError={() => setAvatarFailed(true)}
+              onError={avatar.onError}
               accessibilityIgnoresInvertColors
             />
           ) : (
@@ -1092,7 +1122,7 @@ function FeedPostCard({
             </Pressable>
           ) : null}
 
-          {post.commentCount !== undefined ? (
+          {comments !== null && !commentsSupported ? (
             <View style={styles.metaRow}>
               <View style={styles.metaItem}>
                 <Icon name="chat" size={14} color={colors.muted} />
@@ -1109,12 +1139,7 @@ function FeedPostCard({
                 ref={likeButtonRef}
                 collapsable={false}
                 accessibilityRole="button"
-                accessibilityLabel={t(
-                  liked
-                    ? "experimental.actions.unlikeA11y"
-                    : "experimental.actions.likeA11y",
-                  { count: likes },
-                )}
+                accessibilityLabel={likeAccessibilityLabel(liked, likes)}
                 accessibilityState={{ selected: liked }}
                 onPress={handleLikePress}
                 style={({ pressed }) => [
@@ -1130,20 +1155,45 @@ function FeedPostCard({
                     filled={liked}
                   />
                 </Animated.View>
-                <AppText
-                  variant="meta"
-                  color={liked ? colors.danger : colors.ink}
-                >
-                  {likes}
-                </AppText>
+                {likes !== null ? (
+                  <AppText
+                    variant="meta"
+                    color={liked ? colors.danger : colors.ink}
+                  >
+                    {likes}
+                  </AppText>
+                ) : null}
               </Pressable>
-            ) : post.platform === "instagram" ? (
+            ) : post.platform === "instagram" && likes !== null ? (
               <View style={styles.actionButton}>
                 <Icon name="heart" size={20} color={colors.muted} />
                 <AppText variant="meta" color={colors.muted}>
                   {likes}
                 </AppText>
               </View>
+            ) : null}
+
+            {commentsSupported ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  comments !== null
+                    ? t("experimental.comments.openCount", { count: comments })
+                    : t("experimental.comments.open")
+                }
+                onPress={handleCommentsPress}
+                style={({ pressed }) => [
+                  styles.actionButton,
+                  pressed ? styles.actionPressed : null,
+                ]}
+              >
+                <Icon name="comment" size={19} color={colors.ink} />
+                {comments !== null ? (
+                  <AppText variant="meta" color={colors.ink}>
+                    {comments}
+                  </AppText>
+                ) : null}
+              </Pressable>
             ) : null}
 
             <Pressable
@@ -1448,6 +1498,8 @@ export function ExperimentalFeedView({
   const [error, setError] = useState<string | null>(null);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
+  /** Reels: everything the sources offered was already seen. */
+  const [caughtUp, setCaughtUp] = useState(false);
   const [unavailableMessage, setUnavailableMessage] = useState<string | null>(
     null,
   );
@@ -1459,6 +1511,9 @@ export function ExperimentalFeedView({
   const [visibleKeys, setVisibleKeys] = useState<Set<string>>(() => new Set());
   const [sendTarget, setSendTarget] = useState<FeedPost | null>(null);
   const [actionsPost, setActionsPost] = useState<FeedPost | null>(null);
+  const [commentsTarget, setCommentsTarget] = useState<CommentsTarget | null>(
+    null,
+  );
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [toast, setToast] = useState<FeedToast | null>(null);
   const [storiesTray, setStoriesTray] = useState<InstagramStoriesTrayItem[]>(
@@ -1488,13 +1543,21 @@ export function ExperimentalFeedView({
   const listRef = useRef<FlashListRef<FeedPost>>(null);
   const seenRef = useRef<Set<string>>(new Set());
   const impressionsRef = useRef<Set<string>>(new Set());
+  /** Watched for two seconds since this screen opened. */
+  const reportedRef = useRef<Set<string>>(new Set());
   const hiddenKeysRef = useRef<Set<string>>(new Set());
   const hiddenStoreRef = useRef<string[]>([]);
   const hiddenLoadedRef = useRef(false);
   const feedbackLoadedRef = useRef(false);
   const feedbackDirtyRef = useRef(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const viewableRef = useRef<Set<string>>(new Set());
+  const viewableRef = useRef<Map<string, FeedPost>>(new Map());
+  /** Seen before this list was loaded; Reels leaves these out. */
+  const excludedRef = useRef<ReadonlySet<string>>(new Set());
+  const isReelsRef = useRef(false);
+  isReelsRef.current = isReels;
+  const accountIdRef = useRef(accountId);
+  accountIdRef.current = accountId;
   const firstViewableKeyRef = useRef<string | null>(null);
   const impressionTimersRef = useRef<
     Map<string, ReturnType<typeof setTimeout>>
@@ -1538,7 +1601,14 @@ export function ExperimentalFeedView({
   const requestRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const loadingMoreRef = useRef(false);
-  const trackingActive = isFocused && appActive;
+  // An open sheet or the stories viewer covers the posts: nothing is watched.
+  const covered =
+    filtersOpen ||
+    actionsPost !== null ||
+    sendTarget !== null ||
+    commentsTarget !== null ||
+    storiesViewer !== null;
+  const trackingActive = isFocused && appActive && !covered;
   const trackingActiveRef = useRef(trackingActive);
   trackingActiveRef.current = trackingActive;
 
@@ -1614,8 +1684,10 @@ export function ExperimentalFeedView({
     try {
       const state = await readFeedFeedbackState();
       if (getFeedCacheGeneration() !== generation) return;
-      seenRef.current = new Set(state.seen);
-      impressionsRef.current = new Set(state.impressions);
+      seenRef.current = new Set(state.seen.map(canonicalSeenKey));
+      impressionsRef.current = new Set(
+        state.impressions.map(canonicalSeenKey),
+      );
     } catch {
       // Missing/corrupt history just starts empty.
     }
@@ -2099,12 +2171,19 @@ export function ExperimentalFeedView({
   );
 
   const mixNow = useCallback((nextMode: FeedMode): FeedPost[] => {
-    const mixed = mixFeedPosts(allPoolPosts(), {
+    const pool = isReelsRef.current
+      ? unseenReels(allPoolPosts(), excludedRef.current)
+      : allPoolPosts();
+    const keysIn = (history: ReadonlySet<string>) =>
+      pool
+        .filter((post) => history.has(feedSeenKey(post)))
+        .map((post) => feedPostKey(post));
+    const mixed = mixFeedPosts(pool, {
       seed: seedRef.current,
       nowMs: Date.now(),
       mode: nextMode,
-      seenKeys: seenRef.current,
-      impressionKeys: impressionsRef.current,
+      seenKeys: keysIn(seenRef.current),
+      impressionKeys: keysIn(impressionsRef.current),
     });
     if (hiddenKeysRef.current.size === 0) return mixed;
     return mixed.filter(
@@ -2113,24 +2192,24 @@ export function ExperimentalFeedView({
   }, [allPoolPosts]);
 
   const publish = useCallback(
-    (nextMode: FeedMode, append: boolean) => {
+    (nextMode: FeedMode, append: boolean): number => {
       const mixed = mixNow(nextMode);
       if (!append) {
         displayRef.current = mixed;
         setItems(mixed);
         setHasMore(hasAnyMore());
-        return;
+        return mixed.length;
       }
-      const existingKeys = new Set(displayRef.current.map(feedPostKey));
-      const fresh = mixed.filter((post) => !existingKeys.has(feedPostKey(post)));
-      if (fresh.length === 0) {
-        setHasMore(hasAnyMore());
-        return;
-      }
-      const next = [...displayRef.current, ...fresh];
+      const existingKeys = new Set(displayRef.current.map(feedSeenKey));
+      const fresh = mixed.filter((post) => !existingKeys.has(feedSeenKey(post)));
+      const next = [
+        ...withFreshAuthorAvatars(displayRef.current, mixed),
+        ...fresh,
+      ];
       displayRef.current = next;
       setItems(next);
       setHasMore(hasAnyMore());
+      return fresh.length;
     },
     [hasAnyMore, mixNow],
   );
@@ -2138,7 +2217,7 @@ export function ExperimentalFeedView({
   const publishRefreshed = useCallback(
     (nextMode: FeedMode) => {
       const mixed = mixNow(nextMode);
-      const next = mergeRefreshedMix(
+      const next = (isReelsRef.current ? keepWatchedReels : mergeRefreshedMix)(
         displayRef.current,
         mixed,
         firstViewableKeyRef.current,
@@ -2148,6 +2227,63 @@ export function ExperimentalFeedView({
       setHasMore(hasAnyMore());
     },
     [hasAnyMore, mixNow],
+  );
+
+  /**
+   * Fetch the next page of every source into the pool. Returns the first error
+   * message or null, and "superseded" when a newer request took over.
+   */
+  const fetchNextPages = useCallback(
+    async (
+      request: number,
+      controller: AbortController,
+    ): Promise<{ error: string | null } | "superseded"> => {
+      const pages = await Promise.all(
+        sourcesRef.current.map(async (source) => {
+          const cursor = cursorsRef.current.get(source.platform) ?? null;
+          if (!source.available || cursor === null) return null;
+          try {
+            const page = await source.fetchPage(cursor, controller.signal);
+            return { source, cursor, page, error: null };
+          } catch (cause) {
+            return {
+              source,
+              cursor,
+              page: null,
+              error: instagramFeedError(
+                cause,
+                source.kind === "reels" ? "reels" : "feed",
+              ),
+            };
+          }
+        }),
+      );
+      if (requestRef.current !== request || controller.signal.aborted) {
+        return "superseded";
+      }
+      let error: string | null = null;
+      for (const done of pages) {
+        if (!done) continue;
+        if (done.error) error = error ?? done.error;
+        if (!done.page) continue;
+        const current =
+          poolByPlatformRef.current.get(done.source.platform) ?? [];
+        poolByPlatformRef.current.set(
+          done.source.platform,
+          mergeFeedPosts(
+            withFreshAuthorAvatars(current, done.page.items),
+            done.page.items,
+          ),
+        );
+        cursorsRef.current.set(
+          done.source.platform,
+          // A page pointing at itself would loop forever.
+          done.page.nextCursor === done.cursor ? null : done.page.nextCursor,
+        );
+      }
+      return { error };
+    },
+    [],
   );
 
   const loadFirst = useCallback(
@@ -2162,6 +2298,7 @@ export function ExperimentalFeedView({
       setLoadMoreError(null);
       setLoadingMore(false);
       setUnavailableMessage(null);
+      setCaughtUp(false);
 
       const activeSources = sourcesRef.current;
       const feedbackPromise = Promise.all([
@@ -2230,7 +2367,12 @@ export function ExperimentalFeedView({
         // scrollback posts; initial load resets from the cached/network page.
         poolByPlatformRef.current.set(
           done.source.platform,
-          refresh && current ? mergeFeedPosts(pagePosts, current) : pagePosts,
+          refresh && current
+            ? mergeFeedPosts(
+                pagePosts,
+                withFreshAuthorAvatars(current, pagePosts),
+              )
+            : pagePosts,
         );
         cursorsRef.current.set(done.source.platform, result.page.nextCursor);
         if (result.revalidate) {
@@ -2248,9 +2390,78 @@ export function ExperimentalFeedView({
           }),
         );
       }
+      let nothingUnseen = false;
+      if (isReelsRef.current) {
+        excludedRef.current = new Set(seenRef.current);
+        const allSeen = () =>
+          allPoolPosts().length > 0 && mixNow(modeRef.current).length === 0;
+        if (allSeen()) {
+          // A cached page that was watched completely says nothing about what
+          // Instagram has now, so ask for the current first page before paging.
+          for (const done of results) {
+            if (!("result" in done) || !done.result) continue;
+            if (done.result.origin === "network") continue;
+            const { source } = done;
+            if (source.platform !== "instagram") continue;
+            let page = (await done.result.revalidate) ?? null;
+            if (!page) {
+              try {
+                page = await source.fetchPage(null, controller.signal);
+              } catch (cause) {
+                firstFailure =
+                  firstFailure ??
+                  instagramFeedError(
+                    cause,
+                    source.kind === "reels" ? "reels" : "feed",
+                  );
+              }
+            }
+            if (requestRef.current !== request || controller.signal.aborted) {
+              return;
+            }
+            if (!page) continue;
+            const current =
+              poolByPlatformRef.current.get(source.platform) ?? [];
+            poolByPlatformRef.current.set(
+              source.platform,
+              mergeFeedPosts(
+                page.items,
+                withFreshAuthorAvatars(current, page.items),
+              ),
+            );
+            cursorsRef.current.set(source.platform, page.nextCursor);
+          }
+          staleRevalidations.length = 0;
+        }
+        for (
+          let budget = UNSEEN_PAGE_BUDGET;
+          budget > 0 && !firstFailure && allSeen() && hasAnyMore();
+          budget -= 1
+        ) {
+          const outcome = await fetchNextPages(request, controller);
+          if (outcome === "superseded") return;
+          if (outcome.error) firstFailure = outcome.error;
+        }
+        nothingUnseen = allSeen();
+      }
+
       setUnavailableMessage(messages.length > 0 ? messages.join(" ") : null);
       if (firstFailure) setError(firstFailure);
-      publish(modeRef.current, false);
+      setCaughtUp(nothingUnseen && !firstFailure);
+      if (nothingUnseen && refresh && displayRef.current.length > 0) {
+        // Nothing new to put there: leave the reel on screen alone.
+        setHasMore(hasAnyMore());
+      } else {
+        // Asked for from the end of the list: add below instead of replacing
+        // it, so the reel on screen stays where it is.
+        const visibleIndex = displayRef.current.findIndex(
+          (post) => feedPostKey(post) === firstViewableKeyRef.current,
+        );
+        publish(
+          modeRef.current,
+          isReelsRef.current && refresh && visibleIndex > 0,
+        );
+      }
       setLoading(false);
       setRefreshing(false);
 
@@ -2261,7 +2472,10 @@ export function ExperimentalFeedView({
             poolByPlatformRef.current.get(stale.source.platform) ?? [];
           poolByPlatformRef.current.set(
             stale.source.platform,
-            mergeFeedPosts(fresh.items, current),
+            mergeFeedPosts(
+              fresh.items,
+              withFreshAuthorAvatars(current, fresh.items),
+            ),
           );
           cursorsRef.current.set(
             stale.source.platform,
@@ -2271,78 +2485,91 @@ export function ExperimentalFeedView({
         });
       }
     },
-    [accountId, beginRequest, loadFeedbackOnce, loadHiddenOnce, publish, publishRefreshed],
+    [
+      accountId,
+      allPoolPosts,
+      beginRequest,
+      fetchNextPages,
+      hasAnyMore,
+      loadFeedbackOnce,
+      loadHiddenOnce,
+      mixNow,
+      publish,
+      publishRefreshed,
+    ],
   );
 
   const loadMore = useCallback(async () => {
     if (loading || refreshing || loadingMoreRef.current) return;
-    const pending = sourcesRef.current.filter(
-      (source) =>
-        source.available &&
-        (cursorsRef.current.get(source.platform) ?? null) !== null,
-    );
-    if (pending.length === 0) return;
+    if (!hasAnyMore()) return;
     const request = requestRef.current;
     const controller = beginRequest();
     loadingMoreRef.current = true;
     setLoadingMore(true);
     setLoadMoreError(null);
+    setCaughtUp(false);
     try {
-      const pages = await Promise.all(
-        pending.map(async (source) => {
-          const cursor = cursorsRef.current.get(source.platform) ?? null;
-          if (cursor === null) return { source, page: null, error: null };
-          try {
-            const page = await source.fetchPage(cursor, controller.signal);
-            return { source, page, error: null };
-          } catch (cause) {
-            return {
-              source,
-              page: null,
-              error: instagramFeedError(
-                cause,
-                source.kind === "reels" ? "reels" : "feed",
-              ),
-            };
-          }
-        }),
-      );
-      if (requestRef.current !== request || controller.signal.aborted) return;
-      let firstError: string | null = null;
-      for (const done of pages) {
-        if (done.error) firstError = firstError ?? done.error;
-        if (!done.page) continue;
-        const current =
-          poolByPlatformRef.current.get(done.source.platform) ?? [];
-        poolByPlatformRef.current.set(
-          done.source.platform,
-          mergeFeedPosts(current, done.page.items),
-        );
-        cursorsRef.current.set(done.source.platform, done.page.nextCursor);
+      // Reels skips pages it has shown before, but never without an end.
+      let budget = isReelsRef.current ? UNSEEN_PAGE_BUDGET : 1;
+      let added = 0;
+      let failed = false;
+      while (budget > 0 && added === 0 && !failed && hasAnyMore()) {
+        budget -= 1;
+        const outcome = await fetchNextPages(request, controller);
+        if (outcome === "superseded") return;
+        if (outcome.error) {
+          failed = true;
+          setLoadMoreError(outcome.error);
+        }
+        added = publish(modeRef.current, true);
       }
-      if (firstError) setLoadMoreError(firstError);
-      publish(modeRef.current, true);
+      if (isReelsRef.current && added === 0 && !failed) setCaughtUp(true);
     } finally {
       if (requestRef.current === request) {
         loadingMoreRef.current = false;
         setLoadingMore(false);
       }
     }
-  }, [beginRequest, loading, publish, refreshing]);
+  }, [beginRequest, fetchNextPages, hasAnyMore, loading, publish, refreshing]);
+
+  // Hiding the last reel or switching the ranking can leave nothing to show.
+  const reelsRanOut =
+    isReels && items.length === 0 && !loading && !refreshing && !loadingMore;
+  useEffect(() => {
+    if (!reelsRanOut || caughtUp || error || loadMoreError) return;
+    if (hasMore) void loadMore();
+    else if (allPoolPosts().length > 0) setCaughtUp(true);
+  }, [
+    allPoolPosts,
+    caughtUp,
+    error,
+    hasMore,
+    loadMore,
+    loadMoreError,
+    reelsRanOut,
+  ]);
+
+  const checkForNewReels = useCallback(() => {
+    if (loading || refreshing || loadingMoreRef.current) return;
+    if (displayRef.current.length > 0 && hasAnyMore()) void loadMore();
+    else void loadFirst(true);
+  }, [hasAnyMore, loadFirst, loadMore, loading, refreshing]);
 
   useEffect(() => {
     poolByPlatformRef.current = new Map();
     cursorsRef.current = new Map();
     displayRef.current = [];
     firstViewableKeyRef.current = null;
-    viewableRef.current = new Set();
+    viewableRef.current = new Map();
     hiddenKeysRef.current = new Set();
     setVisibleKeys(new Set());
     setItems([]);
     setHasMore(false);
+    setCaughtUp(false);
     setViewer(null);
     setChromeVisible(true);
     setActionsPost(null);
+    setCommentsTarget(null);
     setSendTarget(null);
     pendingSendRef.current = null;
     pendingLikeRef.current = null;
@@ -2378,7 +2605,8 @@ export function ExperimentalFeedView({
         clearTimeout(timer);
       }
       impressionTimersRef.current.clear();
-      viewableRef.current = new Set();
+      excludedRef.current = new Set();
+      viewableRef.current = new Map();
       firstViewableKeyRef.current = null;
       likeGenerationRef.current += 1;
       likeRequestsRef.current.clear();
@@ -2405,7 +2633,8 @@ export function ExperimentalFeedView({
         clearTimeout(timer);
       }
       impressionTimersRef.current.clear();
-      if (displayRef.current.length > 0) flushFeedback();
+      flushFeedback();
+      reelSeenReporter.flush();
     };
   }, [flushFeedback]);
 
@@ -2431,6 +2660,8 @@ export function ExperimentalFeedView({
       if (next === modeRef.current) return;
       modeRef.current = next;
       setMode(next);
+      if (isReelsRef.current) excludedRef.current = new Set(seenRef.current);
+      setCaughtUp(false);
       publish(next, false);
       void setDevicePref("experimentalFeedMode", next);
     },
@@ -2446,9 +2677,14 @@ export function ExperimentalFeedView({
 
   const scheduleImpressionTimers = useCallback(() => {
     if (!trackingActiveRef.current) return;
-    for (const key of viewableRef.current) {
+    for (const [key, post] of viewableRef.current) {
+      const seenKey = feedSeenKey(post);
+      if (!seenRef.current.has(seenKey)) {
+        seenRef.current.add(seenKey);
+        scheduleFeedbackSave();
+      }
       if (
-        impressionsRef.current.has(key) ||
+        reportedRef.current.has(seenKey) ||
         impressionTimersRef.current.has(key)
       ) {
         continue;
@@ -2457,9 +2693,19 @@ export function ExperimentalFeedView({
         impressionTimersRef.current.delete(key);
         if (!trackingActiveRef.current) return;
         if (!viewableRef.current.has(key)) return;
-        if (impressionsRef.current.has(key)) return;
-        impressionsRef.current.add(key);
-        if (!seenRef.current.has(key)) seenRef.current.add(key);
+        reportedRef.current.add(seenKey);
+        const mediaId = feedLikeMediaId(post);
+        if (
+          isReelsRef.current &&
+          post.isReel &&
+          post.platform === "instagram" &&
+          accountIdRef.current &&
+          mediaId
+        ) {
+          reelSeenReporter.add(accountIdRef.current, mediaId);
+        }
+        if (impressionsRef.current.has(seenKey)) return;
+        impressionsRef.current.add(seenKey);
         scheduleFeedbackSave();
       }, IMPRESSION_VIEW_MS);
       impressionTimersRef.current.set(key, timer);
@@ -2471,22 +2717,30 @@ export function ExperimentalFeedView({
       // Backgrounded or blurred: pause pending 2-second impressions without
       // forgetting which cards were on screen. Focus resumes a full interval.
       clearImpressionTimers();
+      // The process may be killed from here on, so nothing may wait.
+      flushFeedback();
+      reelSeenReporter.flush();
       return;
     }
     scheduleImpressionTimers();
-  }, [clearImpressionTimers, scheduleImpressionTimers, trackingActive]);
+  }, [
+    clearImpressionTimers,
+    flushFeedback,
+    scheduleImpressionTimers,
+    trackingActive,
+  ]);
 
   const onViewableItemsChanged = useRef(
     ({ viewableItems }: { viewableItems: FeedViewToken[] }) => {
-      const next = new Set<string>();
+      const next = new Map<string, FeedPost>();
       let first: string | null = null;
       for (const token of viewableItems) {
         if (!token.isViewable || !token.item) continue;
         const key = feedPostKey(token.item);
         if (first === null) first = key;
-        next.add(key);
-        if (trackingActiveRef.current && !seenRef.current.has(key)) {
-          seenRef.current.add(key);
+        next.set(key, token.item);
+        if (trackingActiveRef.current && !viewableRef.current.has(key)) {
+          touchSeenKey(seenRef.current, feedSeenKey(token.item));
           scheduleFeedbackSave();
         }
       }
@@ -2500,7 +2754,7 @@ export function ExperimentalFeedView({
       setVisibleKeys((previous) => {
         if (previous.size === next.size) {
           let same = true;
-          for (const key of next) {
+          for (const key of next.keys()) {
             if (!previous.has(key)) {
               same = false;
               break;
@@ -2508,7 +2762,7 @@ export function ExperimentalFeedView({
           }
           if (same) return previous;
         }
-        return next;
+        return new Set(next.keys());
       });
       scheduleImpressionTimers();
     },
@@ -2517,6 +2771,43 @@ export function ExperimentalFeedView({
   const openActions = useCallback((post: FeedPost) => {
     pendingLikeRef.current = null;
     setActionsPost(post);
+  }, []);
+  const commentsSupportedFor = useCallback(
+    (post: FeedPost) =>
+      post.platform === "instagram" &&
+      Boolean(accountId) &&
+      likesAccountSupported &&
+      feedLikeMediaId(post) !== null,
+    [accountId, likesAccountSupported],
+  );
+  const openComments = useCallback(
+    (post: FeedPost) => {
+      const mediaId = feedLikeMediaId(post);
+      if (!accountId || !mediaId || post.platform !== "instagram") return;
+      setCommentsTarget({
+        key: feedPostKey(post),
+        accountId,
+        mediaId,
+        ...(post.commentCount !== undefined
+          ? { count: post.commentCount }
+          : {}),
+      });
+    },
+    [accountId],
+  );
+  const closeComments = useCallback(() => setCommentsTarget(null), []);
+  const handleCommentCount = useCallback((key: string, count: number) => {
+    const update = (posts: readonly FeedPost[]) =>
+      posts.map((post) =>
+        feedPostKey(post) === key && post.commentCount !== count
+          ? { ...post, commentCount: count }
+          : post,
+      );
+    for (const [platform, posts] of poolByPlatformRef.current) {
+      poolByPlatformRef.current.set(platform, update(posts));
+    }
+    displayRef.current = update(displayRef.current);
+    setItems(displayRef.current);
   }, []);
   const closeActions = useCallback(() => setActionsPost(null), []);
   const closeSend = useCallback(() => setSendTarget(null), []);
@@ -2726,15 +3017,19 @@ export function ExperimentalFeedView({
           generation,
         }).catch(() => {});
       }
-      impressionsRef.current.add(key);
+      impressionsRef.current.add(feedSeenKey(post));
       scheduleFeedbackSave();
-      publish(modeRef.current, false);
+      // Only the hidden post goes away; the rest stays where it is.
+      displayRef.current = displayRef.current.filter(
+        (entry) => feedPostKey(entry) !== key,
+      );
+      setItems(displayRef.current);
       showToast({
         message: t("experimental.actions.hidden"),
         tone: "plain",
       });
     },
-    [accountId, publish, scheduleFeedbackSave, showToast, t],
+    [accountId, scheduleFeedbackSave, showToast, t],
   );
 
   const skipPost = useCallback(
@@ -2809,6 +3104,8 @@ export function ExperimentalFeedView({
             !likeUnsupported &&
             feedLikeMediaId(item) !== null
           }
+          commentsSupported={commentsSupportedFor(item)}
+          onOpenComments={openComments}
           saving={savingKeys.has(key)}
           onOpenMedia={openMedia}
           onLike={applyLike}
@@ -2824,6 +3121,7 @@ export function ExperimentalFeedView({
       accountId,
       applyLike,
       cardWidth,
+      commentsSupportedFor,
       downloadPolicy,
       handleSavePost,
       handleSendPost,
@@ -2833,6 +3131,7 @@ export function ExperimentalFeedView({
       likesAccountSupported,
       network,
       openActions,
+      openComments,
       openMedia,
       registerCardTargets,
       savingKeys,
@@ -3021,7 +3320,7 @@ export function ExperimentalFeedView({
     />
   ) : null;
 
-  if (loading && items.length === 0) {
+  if ((loading || (isReels && loadingMore)) && items.length === 0) {
     return (
       <View style={isReels ? styles.reelsStateRoot : styles.center}>
         <View
@@ -3105,12 +3404,18 @@ export function ExperimentalFeedView({
           ) : null}
           <EmptyState
             title={
-              tiktokEmpty && !unavailableMessage
+              caughtUp
+                ? t("experimental.reels.caughtUpTitle")
+                : tiktokEmpty && !unavailableMessage
                 ? t("experimental.mixed.tiktokEmptyTitle")
                 : t("experimental.mixed.noPostsTitle")
             }
             body={
-              unavailableMessage && tiktokEmpty
+              loadMoreError
+                ? loadMoreError
+                : caughtUp
+                ? t("experimental.reels.caughtUpBody")
+                : unavailableMessage && tiktokEmpty
                 ? `${unavailableMessage} ${t("experimental.mixed.tiktokEmptyBody")}`
                 : unavailableMessage
                   ? unavailableMessage
@@ -3119,7 +3424,11 @@ export function ExperimentalFeedView({
                     : t("experimental.mixed.noPostsBody")
             }
             action={
-              hasMore ? (
+              caughtUp ? (
+                <TextButton onPress={checkForNewReels}>
+                  {t("experimental.reels.checkAgain")}
+                </TextButton>
+              ) : hasMore ? (
                 <TextButton onPress={() => void loadMore()}>
                   {t("experimental.loadMore")}
                 </TextButton>
@@ -3231,12 +3540,7 @@ export function ExperimentalFeedView({
           resetKey={`${accountId ?? "none"}|${platformKey}|${instagramKind}|${mode}`}
           appActive={appActive}
           screenFocused={isFocused}
-          interrupted={
-            filtersOpen ||
-            actionsPost !== null ||
-            sendTarget !== null ||
-            storiesViewer !== null
-          }
+          interrupted={covered}
           downloadPolicy={downloadPolicy}
           network={network}
           loading={loading}
@@ -3246,6 +3550,8 @@ export function ExperimentalFeedView({
           loadingMore={loadingMore}
           loadMoreError={loadMoreError}
           onLoadMore={handleReelsEndReached}
+          caughtUp={caughtUp}
+          onCheckAgain={checkForNewReels}
           onRetryLoadMore={retryLoadMore}
           error={error}
           unavailableMessage={unavailableMessage}
@@ -3264,6 +3570,8 @@ export function ExperimentalFeedView({
           onOpenStories={openStories}
           getLikeOverride={getLikeOverrideForReel}
           likeSupportedFor={likeSupportedForReel}
+          commentsSupportedFor={commentsSupportedFor}
+          onOpenComments={openComments}
           savingKeys={savingKeys}
           onLike={applyLike}
           onSend={handleSendPost}
@@ -3370,6 +3678,11 @@ export function ExperimentalFeedView({
         actions={postActions}
         onClose={closeActions}
         onClosed={handleActionsClosed}
+      />
+      <CommentsSheet
+        target={commentsTarget}
+        onClose={closeComments}
+        onCountChange={handleCommentCount}
       />
       <SendToChatSheet
         visible={sendTarget !== null}
@@ -3526,6 +3839,8 @@ const styles = StyleSheet.create({
   metaItem: { flexDirection: "row", alignItems: "center", gap: space.xs },
   actionsRow: {
     flexDirection: "row",
+    // Five actions with long labels do not fit every phone and font scale.
+    flexWrap: "wrap",
     alignItems: "center",
     gap: space.sm,
     paddingTop: space.xs,
@@ -3536,7 +3851,8 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
-    minHeight: 36,
+    minHeight: 44,
+    minWidth: 44,
     paddingHorizontal: space.xs,
     borderRadius: radius.control,
   },

@@ -23,13 +23,13 @@ import type {
 
 type Json = Record<string, unknown>;
 
-function asRecord(value: unknown): Json | null {
+export function asRecord(value: unknown): Json | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Json)
     : null;
 }
 
-function asArray(value: unknown): unknown[] {
+export function asArray(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
@@ -46,7 +46,7 @@ function asNumber(value: unknown): number | null {
   return null;
 }
 
-function asId(value: unknown): string | null {
+export function asId(value: unknown): string | null {
   if (typeof value === "string" && value.trim() !== "") return value.trim();
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return null;
@@ -72,7 +72,7 @@ function asDimension(value: unknown): number {
   return clampTo(raw, U32_MAX);
 }
 
-function asCount(value: unknown): number | null {
+export function asCount(value: unknown): number | null {
   const raw = asNumber(value);
   if (raw === null || raw < 0) return null;
   return clampTo(raw, SAFE_INT_MAX);
@@ -85,8 +85,27 @@ function firstPositive(...values: Array<number | null | undefined>): number | nu
   return null;
 }
 
+/**
+ * View count of a video. Instagram fills only some of these fields and sends
+ * 0 in the others, so the first positive one wins. A zero is believed only
+ * when the like count is a known zero too; otherwise the count is unknown.
+ */
+function viewCount(raw: Json): number | null {
+  const counts = [
+    raw["play_count"],
+    raw["ig_play_count"],
+    raw["view_count"],
+    raw["video_view_count"],
+    raw["video_play_count"],
+    raw["fb_play_count"],
+  ].map(asCount);
+  const positive = firstPositive(...counts);
+  if (positive !== null) return positive;
+  return counts.includes(0) && asCount(raw["like_count"]) === 0 ? 0 : null;
+}
+
 /** Instagram sends microseconds in some timestamps; feed times are seconds. */
-function takenAtSeconds(value: unknown): number {
+export function takenAtSeconds(value: unknown): number {
   const raw = asNumber(value);
   if (raw === null || raw <= 0) return 0;
   if (raw > 1e14) return clampTo(raw / 1_000_000, SAFE_INT_MAX);
@@ -95,26 +114,58 @@ function takenAtSeconds(value: unknown): number {
 }
 
 /**
- * Same profile-picture rules as DM thread users: prefer
- * `profile_pic_url_info.url`, and upgrade the legacy 150 px crop in-place.
+ * Instagram CDN URLs carry a signature (`oh`) and expiry (`oe`) in the query.
+ * The signature covers the size in `stp`, so any edit makes the CDN refuse the
+ * picture. An unparsable URL is treated as signed: leave it alone.
  */
-export function instagramBrowseAvatarUrl(raw: string | null): string | null {
+function isSignedCdnUrl(url: string): boolean {
+  try {
+    const { searchParams } = new URL(url);
+    return searchParams.has("oh") || searchParams.has("oe");
+  } catch {
+    return true;
+  }
+}
+
+/** Upgrade the legacy 150 px crop in-place, only when the URL is unsigned. */
+function upgradeUnsignedCrop(raw: string | null, crop: string): string | null {
   const url = asHttpUrl(raw);
-  if (url === null) return null;
-  return url.replace(/s150x150/g, "s320x320");
+  if (url === null || isSignedCdnUrl(url)) return url;
+  return url.replace(/s150x150/g, crop);
+}
+
+export function instagramBrowseAvatarUrl(raw: string | null): string | null {
+  return upgradeUnsignedCrop(raw, "s320x320");
 }
 
 /** Reels cover art is displayed large; upgrade the small legacy crop. */
 export function instagramBrowseThumbnailUrl(raw: string | null): string | null {
-  const url = asHttpUrl(raw);
-  if (url === null) return null;
-  return url.replace(/s150x150/g, "s640x640");
+  return upgradeUnsignedCrop(raw, "s640x640");
 }
 
-function browseAvatarUrl(user: Json): string | null {
-  const info = asRecord(user["profile_pic_url_info"]);
+const AVATAR_TARGET_PX = 320;
+
+/**
+ * The best profile photo Instagram itself supplied for a user, shared by
+ * browsing and DMs. Larger pictures only come from the payload's own fields
+ * (each URL has its own signature): the smallest HD version of at least
+ * 320 px, then `hd_profile_pic_url_info`, `profile_pic_url_info`, and finally
+ * the plain 150 px `profile_pic_url`.
+ */
+export function instagramUserAvatarUrl(user: Json): string | null {
+  const versions = asArray(user["hd_profile_pic_versions"])
+    .map(asRecord)
+    .map((entry) => ({
+      url: asHttpUrl(entry?.["url"]),
+      width: asDimension(entry?.["width"]),
+    }))
+    .filter((entry) => entry.url !== null && entry.width >= AVATAR_TARGET_PX)
+    .sort((left, right) => left.width - right.width);
   return instagramBrowseAvatarUrl(
-    asHttpUrl(info?.["url"]) ?? asHttpUrl(user["profile_pic_url"]),
+    versions[0]?.url ??
+      asHttpUrl(asRecord(user["hd_profile_pic_url_info"])?.["url"]) ??
+      asHttpUrl(asRecord(user["profile_pic_url_info"])?.["url"]) ??
+      asHttpUrl(user["profile_pic_url"]),
   );
 }
 
@@ -129,7 +180,7 @@ export function normalizeInstagramAuthor(
     pk,
     username: asString(user["username"]) ?? "",
     full_name: asString(user["full_name"])?.trim() ?? "",
-    avatar_url: browseAvatarUrl(user),
+    avatar_url: instagramUserAvatarUrl(user),
   };
 }
 
@@ -335,9 +386,9 @@ export function normalizeInstagramReel(
     caption: captionText(media),
     author,
     taken_at: takenAtSeconds(media["taken_at"]),
-    play_count:
-      asCount(media["play_count"]) ?? asCount(media["view_count"]),
+    play_count: viewCount(media),
     like_count: asCount(media["like_count"]),
+    comment_count: asCount(media["comment_count"]),
     video_url: video.url,
     thumbnail_url: thumbnail?.url ?? fallbackThumbnail,
     width,
@@ -364,6 +415,14 @@ export function shortcodeToMediaPk(shortcode: string): string | null {
     pk = pk * 64n + BigInt(digit);
   }
   return pk.toString();
+}
+
+const COMMENT_ID_PATTERN = /^\d{1,30}$/;
+
+/** Comment ids are plain decimal pks. Returns null for malformed input. */
+export function normalizeInstagramCommentId(value: string): string | null {
+  const trimmed = value.trim();
+  return COMMENT_ID_PATTERN.test(trimmed) ? trimmed : null;
 }
 
 const MEDIA_PK_PATTERN = /^\d{1,30}$/;
@@ -502,9 +561,9 @@ export function normalizeInstagramPost(
     caption: captionText(media),
     author,
     taken_at: takenAtSeconds(media["taken_at"]),
-    play_count:
-      asCount(media["play_count"]) ?? asCount(media["view_count"]),
+    play_count: viewCount(media),
     like_count: asCount(media["like_count"]),
+    comment_count: asCount(media["comment_count"]),
     video_url: firstVideo?.url ?? "",
     thumbnail_url: topThumbnail,
     width,
@@ -815,7 +874,7 @@ function stateField(ig: InstagramClient, key: string): unknown {
   }
 }
 
-function stateString(ig: InstagramClient, key: string, fallback = ""): string {
+export function stateString(ig: InstagramClient, key: string, fallback = ""): string {
   const value = stateField(ig, key);
   if (typeof value === "string") return value;
   if (typeof value === "number" && Number.isFinite(value)) return String(value);

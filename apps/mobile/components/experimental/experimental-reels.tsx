@@ -3,12 +3,12 @@
  *
  * One post owns the screen at a time, TikTok / Instagram Reels style: a
  * vertical FlatList pages by the measured viewport height, videos autoplay
- * muted and loop only while their page is active, the app is foregrounded,
+ * (with sound unless the person muted it) and loop only while their page is active, the app is foregrounded,
  * the screen is focused and no sheet is open. Right-rail actions reuse the
  * feed's honest action model: Instagram likes/saves work through the existing
- * optimistic handlers, TikTok has no like/save API, reels have no comment
- * count and the model has no share count or follow API, so those are never
- * invented. Double-tap likes from the tap point, single tap toggles pause,
+ * optimistic handlers and its comments open in a panel, TikTok has no
+ * like/save/comments API and the model has no share count or follow API, so
+ * those are never invented. Double-tap likes from the tap point, single tap toggles pause,
  * press-and-hold on video media runs playback at 2× while actually playing,
  * and long-press on non-video media or the header/caption chrome opens the
  * existing actions sheet (also reachable from the rail's More button).
@@ -22,6 +22,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useReducer,
   useRef,
   useState,
@@ -35,6 +36,7 @@ import {
   RefreshControl,
   StyleSheet,
   View,
+  useWindowDimensions,
   type GestureResponderEvent,
   type LayoutChangeEvent,
   type NativeScrollEvent,
@@ -44,6 +46,7 @@ import { useEvent, useEventListener } from "expo";
 import { Image } from "expo-image";
 import Animated, {
   cancelAnimation,
+  runOnJS,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
@@ -51,6 +54,7 @@ import Animated, {
   withSpring,
   withTiming,
 } from "react-native-reanimated";
+import { Gesture, GestureDetector, State } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "@/components/ui/app-text";
@@ -58,6 +62,7 @@ import { TextButton } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
 import { VideoScrubber } from "@/components/ui/video-scrubber";
+import { afterGesture } from "@/lib/close-guard";
 import type { FeedDownloadPolicy } from "@/lib/device-prefs";
 import { createDoubleTapDetector } from "@/lib/double-tap";
 import {
@@ -67,9 +72,10 @@ import {
   type FeedPostMedia,
 } from "@/lib/experimental-feed";
 import {
-  compactInstagramCount,
   instagramRelativeTime,
+  knownCountLabel,
   reelShouldPlay,
+  viewCountLabel,
 } from "@/lib/experimental-instagram";
 import {
   clampReelIndex,
@@ -89,11 +95,14 @@ import type { FeedMode } from "@/lib/feed-mix";
 import {
   effectiveLikeState,
   feedPlatformActionCapabilities,
+  likeAccessibilityLabel,
   type FeedLikeOverride,
 } from "@/lib/feed-actions";
 import {
   FEED_DOUBLE_TAP_WINDOW_MS,
   FEED_TAP_OPEN_DELAY_MS,
+  reelBackActivation,
+  reelBackCommits,
 } from "@/lib/feed-gestures";
 import {
   getCachedFeedMedia,
@@ -112,6 +121,8 @@ import { formatDuration, initials } from "@/lib/format";
 import { tapLight, tapMedium } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { translateCurrent } from "@/lib/i18n/locales";
+import { useFeedSound } from "@/lib/use-feed-sound";
+import { useImageRetry } from "@/lib/use-image-retry";
 import { measureViewInWindow, type Measurable } from "@/lib/measure-view";
 import { motion } from "@/lib/motion";
 import {
@@ -832,11 +843,7 @@ function ReelBottomInfo({
 }) {
   const { t } = useI18n();
   const avatarUri = post.author.avatarUrl;
-  const [avatarFailed, setAvatarFailed] = useState(false);
-  useEffect(() => {
-    setAvatarFailed(false);
-  }, [avatarUri]);
-  const showAvatar = Boolean(avatarUri) && !avatarFailed;
+  const avatar = useImageRetry(avatarUri);
   const username =
     post.author.username.trim().replace(/^@+/, "") || "unknown";
   const displayName = post.author.displayName.trim();
@@ -844,15 +851,12 @@ function ReelBottomInfo({
     displayName.length > 0 && displayName.toLowerCase() !== username.toLowerCase();
   const caption = post.caption.trim();
   const timestamp = instagramRelativeTime(post.takenAt);
+  const views = viewCountLabel(post.viewCount);
   const showExpand = shouldShowReelCaptionToggle(caption);
   const meta = [
     t(feedPlatformLabelKey(post.platform)),
     timestamp,
-    post.viewCount !== undefined
-      ? t("experimental.reels.views", {
-          count: compactInstagramCount(post.viewCount),
-        })
-      : "",
+    views !== null ? t("experimental.reels.views", { count: views }) : "",
   ].filter((part) => part !== "");
 
   return (
@@ -863,12 +867,13 @@ function ReelBottomInfo({
     >
       <View style={styles.authorRow} pointerEvents="none">
         <View style={styles.authorAvatar}>
-          {showAvatar && avatarUri ? (
+          {avatar.visible && avatarUri ? (
             <Image
+              key={avatar.attemptKey}
               source={{ uri: avatarUri }}
               style={styles.authorAvatarImage}
               contentFit="cover"
-              onError={() => setAvatarFailed(true)}
+              onError={avatar.onError}
               accessibilityIgnoresInvertColors
             />
           ) : (
@@ -981,6 +986,9 @@ interface ReelPageProps {
   likeOverride?: FeedLikeOverride;
   likeSupported: boolean;
   saving: boolean;
+  /** The post's source offers comments and its media id is known. */
+  commentsSupported: boolean;
+  onOpenComments: (post: FeedPost) => void;
   onLike: (post: FeedPost, desired: boolean) => boolean;
   onSend: (post: FeedPost) => void;
   onSave: (post: FeedPost) => void;
@@ -1003,6 +1011,8 @@ function ReelPage({
   likeOverride,
   likeSupported,
   saving,
+  commentsSupported,
+  onOpenComments,
   onLike,
   onSend,
   onSave,
@@ -1033,15 +1043,10 @@ function ReelPage({
   const canSave = capabilities.save;
   const likeView = effectiveLikeState(post.likeCount, likeOverride);
   const liked = likeView.liked;
-  const likes = compactInstagramCount(likeView.likeCount);
-  const comments =
-    post.commentCount !== undefined
-      ? compactInstagramCount(post.commentCount)
-      : null;
-  const commentWord =
-    post.commentCount === 1
-      ? t("experimental.feed.commentOne")
-      : t("experimental.feed.commentMany");
+  // Without a reported count a local like must not turn into "1".
+  const likes =
+    post.likeCount === undefined ? null : knownCountLabel(likeView.likeCount);
+  const comments = knownCountLabel(post.commentCount);
 
   const [resolved, setResolved] = useState<ResolvedReelMedia | null>(null);
   const [paused, setPaused] = useState(false);
@@ -1070,12 +1075,8 @@ function ReelPage({
   const [videoError, setVideoError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [expanded, setExpanded] = useState(false);
-  const [railAvatarFailed, setRailAvatarFailed] = useState(false);
   const railAvatarUri = post.author.avatarUrl;
-  useEffect(() => {
-    setRailAvatarFailed(false);
-  }, [railAvatarUri]);
-  const showRailAvatar = Boolean(railAvatarUri) && !railAvatarFailed;
+  const railAvatar = useImageRetry(railAvatarUri);
 
   // Resolve cached copies before mounting the video/photo, so an offline reel
   // starts on the local file and the URI never swaps mid-playback.
@@ -1334,6 +1335,10 @@ function ReelPage({
     },
     [canLike, liked, triggerLike],
   );
+  const handleCommentsPress = useCallback(() => {
+    tapLight();
+    onOpenComments(post);
+  }, [onOpenComments, post]);
   const handleSendPress = useCallback(() => {
     tapLight();
     onSend(post);
@@ -1673,12 +1678,13 @@ function ReelPage({
 
       <View style={styles.rail} pointerEvents="box-none">
         <View style={styles.railAvatar} pointerEvents="none">
-          {showRailAvatar && railAvatarUri ? (
+          {railAvatar.visible && railAvatarUri ? (
             <Image
+              key={railAvatar.attemptKey}
               source={{ uri: railAvatarUri }}
               style={styles.railAvatarImage}
               contentFit="cover"
-              onError={() => setRailAvatarFailed(true)}
+              onError={railAvatar.onError}
               accessibilityIgnoresInvertColors
             />
           ) : (
@@ -1701,12 +1707,7 @@ function ReelPage({
             <Pressable
               collapsable={false}
               accessibilityRole="button"
-              accessibilityLabel={t(
-                liked
-                  ? "experimental.actions.unlikeA11y"
-                  : "experimental.actions.likeA11y",
-                { count: likes },
-              )}
+              accessibilityLabel={likeAccessibilityLabel(liked, likes)}
               accessibilityState={{ selected: liked }}
               onPress={handleLikePress}
               style={({ pressed }) => [
@@ -1731,9 +1732,15 @@ function ReelPage({
                   </View>
                 </Animated.View>
               </View>
-              <AppText variant="micro" color={REEL_INK} style={styles.railCount}>
-                {likes}
-              </AppText>
+              {likes !== null ? (
+                <AppText
+                  variant="micro"
+                  color={REEL_INK}
+                  style={styles.railCount}
+                >
+                  {likes}
+                </AppText>
+              ) : null}
             </Pressable>
           ) : (
             <View style={styles.railItem} pointerEvents="none">
@@ -1747,33 +1754,48 @@ function ReelPage({
                   />
                 </View>
               </View>
-              <AppText
-                variant="micro"
-                color={REEL_INK_MUTED}
-                style={styles.railCount}
-              >
-                {likes}
-              </AppText>
+              {likes !== null ? (
+                <AppText
+                  variant="micro"
+                  color={REEL_INK_MUTED}
+                  style={styles.railCount}
+                >
+                  {likes}
+                </AppText>
+              ) : null}
             </View>
           )
         ) : null}
 
-        {post.commentCount !== undefined && comments !== null ? (
-          <View
-            style={styles.railItem}
-            pointerEvents="none"
-            accessible
-            accessibilityLabel={`${comments} ${commentWord}`}
+        {commentsSupported ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              comments !== null
+                ? t("experimental.comments.openCount", { count: comments })
+                : t("experimental.comments.open")
+            }
+            onPress={handleCommentsPress}
+            style={({ pressed }) => [
+              styles.railItem,
+              pressed ? styles.railPressed : null,
+            ]}
           >
             <View style={styles.railGlyph}>
               <View style={styles.iconShadow}>
                 <Icon name="comment" size={29} color={REEL_INK} strokeWidth={2} />
               </View>
             </View>
-            <AppText variant="micro" color={REEL_INK} style={styles.railCount}>
-              {comments}
-            </AppText>
-          </View>
+            {comments !== null ? (
+              <AppText
+                variant="micro"
+                color={REEL_INK}
+                style={styles.railCount}
+              >
+                {comments}
+              </AppText>
+            ) : null}
+          </Pressable>
         ) : null}
 
         <Pressable
@@ -1862,6 +1884,9 @@ export interface ExperimentalReelsProps {
   loadMoreError: string | null;
   onLoadMore: () => void;
   onRetryLoadMore: () => void;
+  /** Nothing unseen is left to load right now. */
+  caughtUp?: boolean;
+  onCheckAgain?: () => void;
   error: string | null;
   unavailableMessage: string | null;
   sessionExpired: boolean;
@@ -1880,6 +1905,8 @@ export interface ExperimentalReelsProps {
   onOpenStories?: () => void;
   getLikeOverride: (post: FeedPost) => FeedLikeOverride | undefined;
   likeSupportedFor: (post: FeedPost) => boolean;
+  commentsSupportedFor: (post: FeedPost) => boolean;
+  onOpenComments: (post: FeedPost) => void;
   savingKeys: ReadonlySet<string>;
   onLike: (post: FeedPost, desired: boolean) => boolean;
   onSend: (post: FeedPost) => void;
@@ -1904,6 +1931,8 @@ export function ExperimentalReels({
   loadMoreError,
   onLoadMore,
   onRetryLoadMore,
+  caughtUp = false,
+  onCheckAgain,
   error,
   unavailableMessage,
   sessionExpired,
@@ -1922,6 +1951,8 @@ export function ExperimentalReels({
   onOpenStories,
   getLikeOverride,
   likeSupportedFor,
+  commentsSupportedFor,
+  onOpenComments,
   savingKeys,
   onLike,
   onSend,
@@ -1931,10 +1962,12 @@ export function ExperimentalReels({
 }: ExperimentalReelsProps) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
   const listRef = useRef<FlatList<FeedPost>>(null);
   const [pageHeight, setPageHeight] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [muted, setMuted] = useState(true);
+  const { muted, toggleMuted } = useFeedSound();
+  const reducedMotion = useReducedMotion();
   const [scrollEpoch, setScrollEpoch] = useState(0);
 
   const pageHeightRef = useRef(0);
@@ -2055,10 +2088,6 @@ export function ExperimentalReels({
     [],
   );
 
-  const handleToggleMute = useCallback(() => {
-    setMuted((value) => !value);
-  }, []);
-
   const handleScrollBeginDrag = useCallback(() => {
     setScrollEpoch((value) => value + 1);
   }, []);
@@ -2100,6 +2129,8 @@ export function ExperimentalReels({
         likeOverride={getLikeOverride(item)}
         likeSupported={likeSupportedFor(item)}
         saving={savingKeys.has(feedPostKey(item))}
+        commentsSupported={commentsSupportedFor(item)}
+        onOpenComments={onOpenComments}
         onLike={onLike}
         onSend={onSend}
         onSave={onSave}
@@ -2110,6 +2141,7 @@ export function ExperimentalReels({
     [
       activeIndex,
       appActive,
+      commentsSupportedFor,
       downloadPolicy,
       getLikeOverride,
       interrupted,
@@ -2118,6 +2150,7 @@ export function ExperimentalReels({
       network,
       onLike,
       onOpenActions,
+      onOpenComments,
       onSave,
       onSend,
       pageHeight,
@@ -2147,6 +2180,107 @@ export function ExperimentalReels({
   const activeHasVideo = Boolean(
     activeMedia && activeMedia.kind === "video" && activeMedia.videoUrl,
   );
+
+  /* Swipe right anywhere on the reel to go back. */
+  const backX = useSharedValue(0);
+  const backTouch = useSharedValue({ x: 0, y: 0, localY: 0, at: 0 });
+  const onBackRef = useRef(onBack);
+  onBackRef.current = onBack;
+  const cancelBackRef = useRef<(() => void) | null>(null);
+  const backResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const goBack = useCallback(() => {
+    tapLight();
+    cancelBackRef.current?.();
+    // Navigating inside the native gesture callback can crash the handler.
+    cancelBackRef.current = afterGesture(() => onBackRef.current?.());
+    // The tab stays mounted, and leaving may be refused: never stay shifted.
+    if (backResetRef.current) clearTimeout(backResetRef.current);
+    backResetRef.current = setTimeout(() => {
+      backX.value = 0;
+    }, 600);
+  }, [backX]);
+  useEffect(
+    () => () => {
+      cancelBackRef.current?.();
+      if (backResetRef.current) clearTimeout(backResetRef.current);
+    },
+    [],
+  );
+  useEffect(() => {
+    if (screenFocused) backX.value = 0;
+  }, [backX, screenFocused]);
+  const canSwipeBack = Boolean(onBack) && !interrupted;
+  const backGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .enabled(canSwipeBack)
+        .manualActivation(true)
+        .onTouchesDown((event) => {
+          "worklet";
+          if (event.numberOfTouches > 1) return;
+          const touch = event.allTouches[0];
+          if (!touch) return;
+          backTouch.value = {
+            x: touch.absoluteX,
+            y: touch.absoluteY,
+            localY: touch.y,
+            at: Date.now(),
+          };
+        })
+        .onTouchesMove((event, manager) => {
+          "worklet";
+          // Once active, the pan itself follows the finger.
+          if (event.state === State.ACTIVE) return;
+          const touch = event.allTouches[0];
+          if (!touch) return;
+          const start = backTouch.value;
+          const decision = reelBackActivation({
+            dx: touch.absoluteX - start.x,
+            dy: touch.absoluteY - start.y,
+            startX: start.x,
+            startY: start.localY,
+            width: windowWidth,
+            height: pageHeight,
+            heldMs: Date.now() - start.at,
+            pointers: event.numberOfTouches,
+          });
+          if (decision === "activate") manager.activate();
+          else if (decision === "fail") manager.fail();
+        })
+        .onUpdate((event) => {
+          "worklet";
+          if (reducedMotion) return;
+          backX.value = Math.max(0, event.absoluteX - backTouch.value.x);
+        })
+        .onEnd((event, success) => {
+          "worklet";
+          if (
+            success &&
+            reelBackCommits({
+              translationX: event.absoluteX - backTouch.value.x,
+              translationY: event.absoluteY - backTouch.value.y,
+              velocityX: event.velocityX,
+            })
+          ) {
+            runOnJS(goBack)();
+            return;
+          }
+          backX.value = reducedMotion ? 0 : withSpring(0, motion.spring.snap);
+        }),
+    [
+      backTouch,
+      backX,
+      canSwipeBack,
+      goBack,
+      pageHeight,
+      reducedMotion,
+      windowWidth,
+    ],
+  );
+  const backStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: backX.value }],
+  }));
+
   const extraData = {
     activeIndex,
     appActive,
@@ -2203,56 +2337,84 @@ export function ExperimentalReels({
       </View>
     ) : null;
 
+  // Said where it matters: on the last reel, or on the first one right after a
+  // pull to refresh that brought nothing new.
+  const showCaughtUp =
+    caughtUp &&
+    !loadingMore &&
+    !refreshing &&
+    (activeIndex === 0 || activeIndex >= posts.length - 1);
+
   return (
     <View style={styles.root} onLayout={handleLayout}>
       {pageHeight > 0 ? (
-        <FlatList
-          ref={listRef}
-          data={posts as FeedPost[]}
-          keyExtractor={keyExtractor}
-          renderItem={renderItem}
-          extraData={extraData}
-          getItemLayout={getItemLayout}
-          pagingEnabled
-          snapToInterval={pageHeight}
-          snapToAlignment="start"
-          decelerationRate="fast"
-          disableIntervalMomentum
-          showsVerticalScrollIndicator={false}
-          removeClippedSubviews={false}
-          initialNumToRender={1}
-          maxToRenderPerBatch={2}
-          windowSize={3}
-          onViewableItemsChanged={handleViewableItemsChanged}
-          viewabilityConfig={viewabilityConfig}
-          onScrollBeginDrag={handleScrollBeginDrag}
-          onMomentumScrollEnd={handleMomentumScrollEnd}
-          onEndReached={handleEndReached}
-          onEndReachedThreshold={0.6}
-          alwaysBounceVertical
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={onRefresh}
-              tintColor={REEL_INK}
-              colors={[colors.accent]}
-              progressBackgroundColor={colors.ground}
-              progressViewOffset={insets.top}
+        <GestureDetector gesture={backGesture}>
+          <Animated.View collapsable={false} style={[styles.fill, backStyle]}>
+            <FlatList
+              ref={listRef}
+              data={posts as FeedPost[]}
+              keyExtractor={keyExtractor}
+              renderItem={renderItem}
+              extraData={extraData}
+              getItemLayout={getItemLayout}
+              pagingEnabled
+              snapToInterval={pageHeight}
+              snapToAlignment="start"
+              decelerationRate="fast"
+              disableIntervalMomentum
+              showsVerticalScrollIndicator={false}
+              removeClippedSubviews={false}
+              initialNumToRender={1}
+              maxToRenderPerBatch={2}
+              windowSize={3}
+              onViewableItemsChanged={handleViewableItemsChanged}
+              viewabilityConfig={viewabilityConfig}
+              onScrollBeginDrag={handleScrollBeginDrag}
+              onMomentumScrollEnd={handleMomentumScrollEnd}
+              onEndReached={handleEndReached}
+              onEndReachedThreshold={0.6}
+              alwaysBounceVertical
+              refreshControl={
+                <RefreshControl
+                  refreshing={refreshing}
+                  onRefresh={onRefresh}
+                  tintColor={REEL_INK}
+                  colors={[colors.accent]}
+                  progressBackgroundColor={colors.ground}
+                  progressViewOffset={insets.top}
+                />
+              }
+              style={styles.list}
+              accessibilityLabel={t("experimental.mixed.listLabel")}
             />
-          }
-          style={styles.list}
-          accessibilityLabel={t("experimental.mixed.listLabel")}
-        />
+          </Animated.View>
+        </GestureDetector>
       ) : (
         <View style={styles.fill} />
       )}
 
-      {banner || loadingMore ? (
+      {banner || loadingMore || showCaughtUp ? (
         <View
           pointerEvents="box-none"
           style={[styles.bannerWrap, { top: insets.top + 64 }]}
         >
           {banner}
+          {showCaughtUp ? (
+            <View style={styles.caughtUpCard} accessibilityLiveRegion="polite">
+              <AppText
+                variant="label"
+                color={REEL_INK}
+                style={styles.centerText}
+              >
+                {t("experimental.reels.caughtUpTitle")}
+              </AppText>
+              {onCheckAgain ? (
+                <TextButton color={REEL_INK} onPress={onCheckAgain}>
+                  {t("experimental.reels.checkAgain")}
+                </TextButton>
+              ) : null}
+            </View>
+          ) : null}
           {loadingMore ? (
             <View style={styles.loadingMorePill}>
               <ActivityIndicator size="small" color={REEL_INK} />
@@ -2277,7 +2439,7 @@ export function ExperimentalReels({
         onOpenStories={onOpenStories}
         showMute={activeHasVideo && Boolean(videoModule)}
         muted={muted}
-        onToggleMute={handleToggleMute}
+        onToggleMute={toggleMuted}
       />
     </View>
   );
@@ -2608,6 +2770,14 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: space.sm,
+  },
+  caughtUpCard: {
+    alignItems: "center",
+    maxWidth: 320,
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
+    borderRadius: radius.card,
+    backgroundColor: "rgba(0,0,0,0.65)",
   },
   loadingMorePill: {
     flexDirection: "row",

@@ -25,6 +25,10 @@ import type {
   DirectoryContact,
   EditRequest,
   InstagramFeedPage,
+  InstagramCommentRepliesPage,
+  InstagramCommentRequest,
+  InstagramCommentResult,
+  InstagramCommentsPage,
   InstagramMediaLikeResult,
   InstagramMediaSaveResult,
   InstagramReelItem,
@@ -501,6 +505,59 @@ export class MetaSessionManager {
   ): Promise<InstagramMediaSaveResult> {
     const entry = this.requireInstagramMediaActionEntry(accountId);
     return entry.session.saveMedia!(mediaIdOrPk, saved);
+  }
+
+  async instagramComments(
+    accountId: string,
+    mediaIdOrPk: string,
+    cursor: string | null,
+  ): Promise<InstagramCommentsPage> {
+    return this.instagramAction(accountId, "mediaComments")(mediaIdOrPk, cursor);
+  }
+
+  async instagramCommentReplies(
+    accountId: string,
+    mediaIdOrPk: string,
+    commentId: string,
+    cursor: string | null,
+  ): Promise<InstagramCommentRepliesPage> {
+    return this.instagramAction(accountId, "mediaCommentReplies")(
+      mediaIdOrPk,
+      commentId,
+      cursor,
+    );
+  }
+
+  async postInstagramComment(
+    accountId: string,
+    request: InstagramCommentRequest,
+  ): Promise<InstagramCommentResult> {
+    return this.instagramAction(accountId, "postMediaComment")(request);
+  }
+
+  async markInstagramReelsSeen(
+    accountId: string,
+    mediaIds: string[],
+  ): Promise<void> {
+    return this.instagramAction(accountId, "markReelsSeen")(mediaIds);
+  }
+
+  /** A bound optional media action, or the same errors as like/save. */
+  private instagramAction<
+    K extends
+      | "mediaComments"
+      | "mediaCommentReplies"
+      | "postMediaComment"
+      | "markReelsSeen",
+  >(accountId: string, name: K): NonNullable<MetaSession[K]> {
+    const { session } = this.requireInstagramMediaActionEntry(accountId);
+    const action = (session as MetaSession)[name];
+    if (typeof action !== "function") {
+      throw new UnsupportedSourceError(
+        "Instagram feed actions require a personal Instagram session.",
+      );
+    }
+    return action.bind(session) as NonNullable<MetaSession[K]>;
   }
 
   private requireInstagramMediaActionEntry(accountId: string): SessionEntry & {

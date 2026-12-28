@@ -5,8 +5,9 @@
  * segmented per item for the current tray user; images time out after 5 s and
  * videos advance on `playToEnd` (with live progress from the player). Holding
  * or leaving the app pauses both the timer and playback. Taps on the left/
- * right thirds step across items and users, the middle toggles pause, and a
- * downward drag dismisses the viewer. Seen state is reported to the caller and
+ * right thirds step through the stories, the middle toggles pause, a sideways
+ * swipe goes to the previous/next person and a downward drag dismisses the
+ * viewer; sideways drags from the screen edge are left to the system. Seen state is reported to the caller and
  * never sent to Instagram.
  */
 
@@ -22,6 +23,7 @@ import {
   View,
   useWindowDimensions,
   type GestureResponderEvent,
+  type PanResponderGestureState,
 } from "react-native";
 import { useEvent, useEventListener } from "expo";
 import { Image } from "expo-image";
@@ -45,9 +47,16 @@ import { InitialsAvatar } from "@/components/initials-avatar";
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import {
+  storyDragAxis,
+  storyDragOutcome,
+  storyPressIsTap,
+  type StoryDragAxis,
+} from "@/lib/feed-gestures";
+import {
   isStoryUserSeen,
   storyAvatarUrl,
   storyItemDurationMs,
+  storyAdjacentUserIndex,
   storyNextPosition,
   storyOpenUrl,
   storyProgress,
@@ -55,8 +64,7 @@ import {
   storyRelativeTime,
   storyRemainingMs,
   storySwipeDragOffset,
-  storySwipeNavigation,
-  storySwipeShouldClose,
+  storyStartPosition,
   storyTapAction,
   type StoriesSeenMap,
   type StoryPosition,
@@ -66,7 +74,9 @@ import {
   getCachedFeedMedia,
   useFeedMediaUri,
 } from "@/lib/feed-media-store";
+import { motion } from "@/lib/motion";
 import { fonts } from "@/lib/theme";
+import { useFeedSound } from "@/lib/use-feed-sound";
 import type {
   InstagramStoriesTrayItem,
   InstagramStoryItem,
@@ -103,6 +113,19 @@ const STORY_ICON_SHADOW = {
   elevation: 2,
 };
 
+/** The start is derived: PanResponder sets `x0` only once it owns the touch. */
+function storyAxisOf(
+  gesture: PanResponderGestureState,
+  width: number,
+): StoryDragAxis | null {
+  return storyDragAxis({
+    dx: gesture.dx,
+    dy: gesture.dy,
+    startX: gesture.moveX - gesture.dx,
+    width,
+  });
+}
+
 type StoryMediaError = "image" | "video" | "noPlayer";
 
 function StoryChromeButton({
@@ -118,7 +141,7 @@ function StoryChromeButton({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      hitSlop={8}
+      hitSlop={2}
       onPress={() => {
         tapLight();
         onPress();
@@ -308,7 +331,7 @@ export function ExperimentalStoriesViewer({
   const [holding, setHolding] = useState(false);
   const [swiping, setSwiping] = useState(false);
   const [userPaused, setUserPaused] = useState(false);
-  const [muted, setMuted] = useState(true);
+  const { muted, toggleMuted } = useFeedSound();
   const [loadedImageKey, setLoadedImageKey] = useState<string | null>(null);
   const [mediaError, setMediaError] = useState<StoryMediaError | null>(null);
   const progress = useSharedValue(0);
@@ -329,13 +352,12 @@ export function ExperimentalStoriesViewer({
   reducedMotionRef.current = reducedMotion;
   const windowWidthRef = useRef(windowWidth);
   windowWidthRef.current = windowWidth;
-  const dragAxisRef = useRef<"horizontal" | "vertical" | null>(null);
+  const dragAxisRef = useRef<StoryDragAxis | null>(null);
   const swipeTokenRef = useRef(0);
-  const canGoPreviousRef = useRef(false);
-  const performSwipeRef = useRef<(direction: "next" | "previous") => void>(
+  const personTargetsRef = useRef({ hasNext: false, hasPrevious: false });
+  const goToPersonRef = useRef<(direction: "next" | "previous") => void>(
     () => {},
   );
-  const handleInterruptedSwipeRef = useRef<(token: number) => void>(() => {});
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (state) => {
@@ -395,7 +417,6 @@ export function ExperimentalStoriesViewer({
     setHolding(false);
     setSwiping(false);
     setUserPaused(false);
-    setMuted(true);
     setMediaError(null);
     setLoadedImageKey(null);
     // Only react to a fresh open, not to seen/tray refreshes while open.
@@ -458,43 +479,25 @@ export function ExperimentalStoriesViewer({
     setPosition(next);
   }, [currentItem, currentUser, position.userIndex, safeItemIndex, tray]);
 
-  const previousPosition = useMemo(
-    () =>
-      currentUser && currentItem
-        ? storyPreviousPosition(tray, {
-            userIndex: position.userIndex,
-            itemIndex: safeItemIndex,
-          })
-        : null,
-    [
-      currentItem,
-      currentUser,
-      position.userIndex,
-      safeItemIndex,
-      tray,
-    ],
+  // Sideways swipes move between people; taps step through single stories.
+  const nextUserIndex = storyAdjacentUserIndex(tray, position.userIndex, "next");
+  const previousUserIndex = storyAdjacentUserIndex(
+    tray,
+    position.userIndex,
+    "previous",
   );
-  const canGoPrevious = Boolean(
-    previousPosition &&
-      (previousPosition.userIndex !== position.userIndex ||
-        previousPosition.itemIndex !== safeItemIndex),
-  );
-  canGoPreviousRef.current = canGoPrevious;
-  performSwipeRef.current = (direction) => {
-    setSwiping(false);
-    if (direction === "next") {
-      handleNext();
+  personTargetsRef.current = {
+    hasNext: nextUserIndex !== null,
+    hasPrevious: previousUserIndex !== null,
+  };
+  goToPersonRef.current = (direction) => {
+    const target = direction === "next" ? nextUserIndex : previousUserIndex;
+    if (target === null) {
+      settleDrag();
       return;
     }
-    if (canGoPrevious) handlePrevious();
-  };
-  handleInterruptedSwipeRef.current = (token) => {
-    if (swipeTokenRef.current !== token) return;
-    setSwiping(false);
-    dragX.value = withTiming(0, {
-      duration: 350,
-      easing: Easing.inOut(Easing.cubic),
-    });
+    tapLight();
+    setPosition(storyStartPosition(tray, accountId ?? "", target, seen));
   };
 
   const finishRef = useRef(handleNext);
@@ -660,134 +663,87 @@ export function ExperimentalStoriesViewer({
     }
   }, [nextItem?.id, nextPosterUrl, nextAvatarUrl, nextVideoUrl, visible]);
 
+  const settleDrag = useRef(() => {
+    if (reducedMotionRef.current) {
+      dragX.value = 0;
+      dragY.value = 0;
+      return;
+    }
+    dragX.value = withSpring(0, motion.spring.snap);
+    dragY.value = withSpring(0, motion.spring.snap);
+  }).current;
+  const finishSwipe = useRef(
+    (token: number, direction: "next" | "previous", finished: boolean) => {
+      // A newer touch owns the story now; its own release settles the drag.
+      if (swipeTokenRef.current !== token) return;
+      setSwiping(false);
+      if (finished) goToPersonRef.current(direction);
+      else settleDrag();
+    },
+  ).current;
+
   const panResponder = useRef(
     PanResponder.create({
-      onMoveShouldSetPanResponder: (_, gesture) => {
-        const absX = Math.abs(gesture.dx);
-        const absY = Math.abs(gesture.dy);
-        if (absX > 12 && absX > absY * 1.2) return true;
-        return gesture.dy > 12 && absY > absX * 1.2;
-      },
-      onMoveShouldSetPanResponderCapture: (_, gesture) => {
-        const absX = Math.abs(gesture.dx);
-        const absY = Math.abs(gesture.dy);
-        if (absX > 12 && absX > absY * 1.2) return true;
-        return gesture.dy > 12 && absY > absX * 1.2;
-      },
-      onPanResponderGrant: () => {
-        dragAxisRef.current = null;
+      onMoveShouldSetPanResponder: (_, gesture) =>
+        storyAxisOf(gesture, windowWidthRef.current) !== null,
+      onMoveShouldSetPanResponderCapture: (_, gesture) =>
+        storyAxisOf(gesture, windowWidthRef.current) !== null,
+      onPanResponderGrant: (_, gesture) => {
+        dragAxisRef.current = storyAxisOf(gesture, windowWidthRef.current);
         swipeTokenRef.current += 1;
         setHolding(false);
         setSwiping(true);
       },
       onPanResponderMove: (_, gesture) => {
-        let axis = dragAxisRef.current;
-        if (axis === null) {
-          const absX = Math.abs(gesture.dx);
-          const absY = Math.abs(gesture.dy);
-          if (absX === 0 && absY === 0) return;
-          axis = absX >= absY ? "horizontal" : "vertical";
-          dragAxisRef.current = axis;
+        // Reduced motion: the release still decides, the story just stays put.
+        if (reducedMotionRef.current) return;
+        if (dragAxisRef.current === "horizontal") {
+          const { hasNext, hasPrevious } = personTargetsRef.current;
+          dragX.value = storySwipeDragOffset(
+            gesture.dx,
+            gesture.dx > 0 ? hasPrevious : hasNext,
+          );
+        } else if (dragAxisRef.current === "vertical") {
+          dragY.value = Math.max(0, gesture.dy);
         }
-        if (axis === "horizontal") {
-          const hasTarget = gesture.dx > 0 ? canGoPreviousRef.current : true;
-          dragX.value = storySwipeDragOffset(gesture.dx, hasTarget);
-          dragY.value = 0;
-          return;
-        }
-        dragX.value = 0;
-        if (gesture.dy > 0) dragY.value = gesture.dy;
       },
       onPanResponderRelease: (_, gesture) => {
         setHolding(false);
         const axis = dragAxisRef.current;
         dragAxisRef.current = null;
-        const vertical =
-          Math.abs(gesture.dy) > Math.abs(gesture.dx) &&
-          storySwipeShouldClose(gesture.dy, gesture.vy);
-        if (vertical) {
-          swipeAtRef.current = Date.now();
-          setSwiping(false);
-          dragX.value = 0;
-          dragY.value = 0;
+        swipeAtRef.current = Date.now();
+        const outcome = storyDragOutcome(axis, gesture, personTargetsRef.current);
+        if (outcome === "close") {
+          // The story stays where the finger left it; opening resets it.
           closeRef.current();
           return;
         }
-        const direction =
-          axis === "vertical"
-            ? ("none" as const)
-            : storySwipeNavigation(
-                gesture.dx,
-                gesture.dy,
-                gesture.vx * 1000,
-                gesture.vy * 1000,
-              );
-        if (
-          direction !== "none" &&
-          (direction === "next" || canGoPreviousRef.current)
-        ) {
-          swipeAtRef.current = Date.now();
-          dragY.value = 0;
-          if (reducedMotionRef.current) {
-            dragX.value = 0;
-            performSwipeRef.current(direction);
-            return;
-          }
-          const target =
-            direction === "next"
-              ? -windowWidthRef.current
-              : windowWidthRef.current;
-          const token = ++swipeTokenRef.current;
-          dragX.value = withTiming(
-            target,
-            {
-              duration: 250,
-              easing: Easing.inOut(Easing.cubic),
-            },
-            (finished) => {
-              if (finished) {
-                runOnJS(performSwipeRef.current)(direction);
-              } else {
-                runOnJS(handleInterruptedSwipeRef.current)(token);
-              }
-            },
-          );
-          return;
-        }
-        if (reducedMotionRef.current) {
-          dragX.value = 0;
-          dragY.value = 0;
+        if (outcome === "none") {
           setSwiping(false);
+          settleDrag();
           return;
         }
-        setSwiping(false);
-        dragX.value = withTiming(0, {
-          duration: 350,
-          easing: Easing.inOut(Easing.cubic),
-        });
-        dragY.value = withTiming(0, {
-          duration: 350,
-          easing: Easing.inOut(Easing.cubic),
-        });
+        const token = ++swipeTokenRef.current;
+        if (reducedMotionRef.current) {
+          finishSwipe(token, outcome, true);
+          return;
+        }
+        const width = windowWidthRef.current;
+        dragX.value = withTiming(
+          outcome === "next" ? -width : width,
+          { duration: 250, easing: Easing.inOut(Easing.cubic) },
+          (finished) => {
+            "worklet";
+            runOnJS(finishSwipe)(token, outcome, finished === true);
+          },
+        );
       },
       onPanResponderTerminate: () => {
-        setHolding(false);
-        setSwiping(false);
         dragAxisRef.current = null;
         swipeTokenRef.current += 1;
-        if (reducedMotionRef.current) {
-          dragX.value = 0;
-          dragY.value = 0;
-          return;
-        }
-        dragX.value = withTiming(0, {
-          duration: 350,
-          easing: Easing.inOut(Easing.cubic),
-        });
-        dragY.value = withTiming(0, {
-          duration: 350,
-          easing: Easing.inOut(Easing.cubic),
-        });
+        setHolding(false);
+        setSwiping(false);
+        settleDrag();
       },
     }),
   ).current;
@@ -810,16 +766,12 @@ export function ExperimentalStoriesViewer({
   const handleTap = useCallback(
     (event: GestureResponderEvent) => {
       setHolding(false);
-      if (Date.now() - swipeAtRef.current < 350) return;
-      // A long hold pauses playback; releasing it must not also navigate.
-      if (
-        pressStartRef.current > 0 &&
-        Date.now() - pressStartRef.current > 280
-      ) {
-        pressStartRef.current = 0;
-        return;
-      }
+      const now = Date.now();
+      const heldMs =
+        pressStartRef.current > 0 ? now - pressStartRef.current : 0;
       pressStartRef.current = 0;
+      // Releasing a hold or a drag must not also navigate.
+      if (!storyPressIsTap(heldMs, now - swipeAtRef.current)) return;
       const x =
         typeof event.nativeEvent.locationX === "number"
           ? event.nativeEvent.locationX
@@ -1026,6 +978,7 @@ export function ExperimentalStoriesViewer({
                   uri={avatarUrl}
                   priority="normal"
                   transition={160}
+                  retry
                 />
               </View>
               <View style={styles.headerCopy} pointerEvents="none">
@@ -1057,7 +1010,7 @@ export function ExperimentalStoriesViewer({
                         ? "experimental.stories.unmute"
                         : "experimental.stories.mute",
                     )}
-                    onPress={() => setMuted((value) => !value)}
+                    onPress={toggleMuted}
                   />
                 ) : null}
                 <StoryChromeButton
@@ -1169,11 +1122,11 @@ const styles = StyleSheet.create({
   headerActions: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    gap: 2,
   },
   chromeButton: {
-    width: 36,
-    height: 36,
+    width: 44,
+    height: 44,
     alignItems: "center",
     justifyContent: "center",
   },

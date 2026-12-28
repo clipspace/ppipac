@@ -216,8 +216,12 @@ export function feedPostFromInstagramFeedItem(
     media: item.media.map(instagramMediaToFeedMedia),
     sourceRef: item.id,
   };
-  if (item.like_count !== undefined) post.likeCount = item.like_count;
-  if (item.comment_count !== undefined) post.commentCount = item.comment_count;
+  if (item.like_count !== undefined && !item.like_count_unknown) {
+    post.likeCount = item.like_count;
+  }
+  if (item.comment_count !== undefined && !item.comment_count_unknown) {
+    post.commentCount = item.comment_count;
+  }
   if (item.taken_at) post.takenAt = item.taken_at;
   if (item.permalink) post.permalink = item.permalink;
   if (item.shortcode) post.shortcode = item.shortcode;
@@ -248,13 +252,14 @@ export function feedPostFromInstagramReel(item: InstagramReelItem): FeedPost {
         durationMs: item.duration_ms,
       },
     ],
-    likeCount: item.like_count,
-    viewCount: item.play_count,
     // Like/save APIs need the real media pk; the normalized item id may be a
     // synthetic `reel-…` placeholder when the bridge omitted the id.
     sourceRef: mediaId || item.id,
     isReel: true,
   };
+  if (!item.like_count_unknown) post.likeCount = item.like_count;
+  if (item.play_count > 0) post.viewCount = item.play_count;
+  if (item.comment_count !== undefined) post.commentCount = item.comment_count;
   if (item.taken_at) post.takenAt = item.taken_at;
   if (item.permalink) post.permalink = item.permalink;
   if (item.shortcode) post.shortcode = item.shortcode;
@@ -351,6 +356,34 @@ export function normalizeStoredFeedPage(raw: unknown): FeedPage {
       ? cursorRaw.trim()
       : null;
   return { items, nextCursor };
+}
+
+/**
+ * Copy the newest avatar URL of each author onto their other posts.
+ *
+ * Instagram's avatar links are signed and expire. Older scrollback posts keep
+ * the link they were loaded with, so without this a refresh would repair only
+ * the posts that happen to be on the first page. Returns the same array when
+ * nothing changed.
+ */
+export function withFreshAuthorAvatars(
+  posts: readonly FeedPost[],
+  fresh: readonly FeedPost[],
+): FeedPost[] {
+  const urls = new Map<string, string>();
+  for (const post of fresh) {
+    if (post.author.avatarUrl) {
+      urls.set(`${post.platform}:${post.author.id}`, post.author.avatarUrl);
+    }
+  }
+  let changed = false;
+  const next = posts.map((post) => {
+    const url = urls.get(`${post.platform}:${post.author.id}`);
+    if (!url || url === post.author.avatarUrl) return post;
+    changed = true;
+    return { ...post, author: { ...post.author, avatarUrl: url } };
+  });
+  return changed ? next : (posts as FeedPost[]);
 }
 
 /** Append new posts while keeping the pool order stable and keys unique. */

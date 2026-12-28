@@ -7,7 +7,7 @@
  */
 
 import type { FeedPlatform, FeedPost } from "./experimental-feed";
-import type { TranslationKey } from "./i18n/locales";
+import { translateCurrent, type TranslationKey } from "./i18n/locales";
 
 export const FEED_LIKES_KEY = "feed.likes.v1";
 export const FEED_LIKES_LIMIT = 2000;
@@ -98,6 +98,22 @@ export function effectiveLikeState(
     liked: override.liked,
     likeCount: Math.max(0, Math.floor(override.likeCount)),
   };
+}
+
+/** Like button label; the count is left out while it is unknown. */
+export function likeAccessibilityLabel(
+  liked: boolean,
+  likes: string | null,
+): string {
+  if (likes === null) {
+    return translateCurrent(
+      liked ? "experimental.actions.unlike" : "experimental.actions.like",
+    );
+  }
+  return translateCurrent(
+    liked ? "experimental.actions.unlikeA11y" : "experimental.actions.likeA11y",
+    { count: likes },
+  );
 }
 
 /**

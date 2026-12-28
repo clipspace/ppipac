@@ -104,6 +104,10 @@ import {
   normalizeInstagramFeedPage,
   normalizeInstagramReelsPage,
 } from "./experimental-instagram";
+import {
+  normalizeInstagramComment,
+  normalizeInstagramCommentsPage,
+} from "./instagram-comments";
 import { normalizeInstagramStoriesPage } from "./instagram-stories";
 import {
   normalizeInstagramMediaResponse,
@@ -132,6 +136,8 @@ import type {
   DirectorySearchResult,
   DirectStartRequest,
   DirectStartResult,
+  InstagramComment,
+  InstagramCommentsPage,
   InstagramFeedPage,
   InstagramMediaLikeResult,
   InstagramReelsPage,
@@ -1943,6 +1949,95 @@ export const api = {
       mediaId: resolvedId,
       liked: resolvedLiked,
     };
+  },
+
+  /** One page of top-level comments on an Instagram post or reel. */
+  instagramComments: async (
+    accountId: string,
+    mediaId: string,
+    cursor?: string | null,
+    signal?: AbortSignal,
+  ): Promise<InstagramCommentsPage> => {
+    const raw = await guardedInstagram(() =>
+      requireClient().get<unknown>(
+        `${API}/accounts/${encodeURIComponent(accountId)}/instagram/media/comments`,
+        {
+          query: { media_id: mediaId, ...(cursor ? { cursor } : {}) },
+          ...(signal ? { signal } : {}),
+        },
+      ),
+    );
+    return normalizeInstagramCommentsPage(raw);
+  },
+
+  /** One page of replies below a top-level comment. */
+  instagramCommentReplies: async (
+    accountId: string,
+    mediaId: string,
+    commentId: string,
+    cursor?: string | null,
+    signal?: AbortSignal,
+  ): Promise<InstagramCommentsPage> => {
+    const raw = await guardedInstagram(() =>
+      requireClient().get<unknown>(
+        `${API}/accounts/${encodeURIComponent(accountId)}/instagram/media/comments/replies`,
+        {
+          query: {
+            media_id: mediaId,
+            comment_id: commentId,
+            ...(cursor ? { cursor } : {}),
+          },
+          ...(signal ? { signal } : {}),
+        },
+      ),
+    );
+    return normalizeInstagramCommentsPage(raw);
+  },
+
+  /**
+   * Publish a comment on Instagram. Only the Send button may call this. The
+   * client never retries a POST, so one press is at most one comment. Returns
+   * null when the server accepted it but sent no usable comment back.
+   */
+  instagramPostComment: async (
+    accountId: string,
+    mediaId: string,
+    text: string,
+    replyToCommentId?: string | null,
+  ): Promise<InstagramComment | null> => {
+    const raw = await guardedInstagram(() =>
+      requireClient().post<unknown>(
+        `${API}/accounts/${encodeURIComponent(accountId)}/instagram/media/comments`,
+        {
+          media_id: mediaId,
+          text,
+          ...(replyToCommentId
+            ? { reply_to_comment_id: replyToCommentId }
+            : {}),
+        },
+        // The server may take up to 60 s; giving up sooner would leave the
+        // person guessing whether the comment was published.
+        { timeoutMs: 75_000 },
+      ),
+    );
+    const record =
+      raw && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : null;
+    return normalizeInstagramComment(record?.comment);
+  },
+
+  /** Tell Instagram which reels were watched (1..50 ids); best effort. */
+  instagramMediaSeen: async (
+    accountId: string,
+    mediaIds: readonly string[],
+  ): Promise<void> => {
+    await guardedInstagram(() =>
+      requireClient().post<unknown>(
+        `${API}/accounts/${encodeURIComponent(accountId)}/instagram/media/seen`,
+        { media_ids: mediaIds },
+      ),
+    );
   },
 
   /* -------------------------------------------------------------- TikTok feed */

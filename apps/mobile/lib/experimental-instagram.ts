@@ -185,6 +185,10 @@ export function normalizeInstagramFeedItem(
     comment_count: instagramCount(record.comment_count),
     media,
   };
+  if (optionalCount(record.like_count) === null) item.like_count_unknown = true;
+  if (optionalCount(record.comment_count) === null) {
+    item.comment_count_unknown = true;
+  }
   const shortcode = optionalText(record.shortcode);
   if (shortcode) item.shortcode = shortcode;
   const permalink = httpUrl(record.permalink);
@@ -224,6 +228,9 @@ export function normalizeInstagramReelItem(
   if (shortcode) item.shortcode = shortcode;
   const permalink = httpUrl(record.permalink);
   if (permalink) item.permalink = permalink;
+  if (optionalCount(record.like_count) === null) item.like_count_unknown = true;
+  const commentCount = optionalCount(record.comment_count);
+  if (commentCount !== null) item.comment_count = commentCount;
   const mediaId = optionalText(record.media_id);
   if (mediaId) item.media_id = mediaId;
   return item;
@@ -594,6 +601,30 @@ export function instagramFeedError(
   }
   if (status === 0) return INSTAGRAM_OFFLINE;
   return INSTAGRAM_GENERIC_ERROR;
+}
+
+/**
+ * Label for a count that may be unknown: null means "leave it out". A reported
+ * zero stays a zero, so "0" is only ever shown when Instagram really said so.
+ */
+export function knownCountLabel(
+  value: number | null | undefined,
+): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  return compactInstagramCount(value);
+}
+
+/**
+ * Views are only worth showing when positive. Instagram omits the play count
+ * for many reels and a zero next to thousands of likes is simply wrong; a clip
+ * that is playing right now cannot have zero views either.
+ */
+export function viewCountLabel(
+  value: number | null | undefined,
+): string | null {
+  return typeof value === "number" && value > 0 ? knownCountLabel(value) : null;
 }
 
 /** Compact counts for meta rows: 999 stays 999, 12_400 becomes 12.4K. */
