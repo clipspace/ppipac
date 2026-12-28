@@ -717,6 +717,18 @@ describe("message sender", () => {
     ).toEqual({ id: "", name: "" });
   });
 
+  it("drops a masked push name instead of using it as the sender", () => {
+    expect(
+      resolveMessageSender({
+        chatId: "120363041208266147@g.us",
+        participant: "247570538430587@lid",
+        pushName: "+420∙∙∙∙∙∙∙56",
+        nameFor: (id) =>
+          id === "247570538430587@lid" ? "Tadeáš Kótka" : null,
+      }),
+    ).toEqual({ id: "247570538430587@lid", name: "Tadeáš Kótka" });
+  });
+
   it("keeps the peer as the author of a 1:1 message", () => {
     expect(
       resolveMessageSender({

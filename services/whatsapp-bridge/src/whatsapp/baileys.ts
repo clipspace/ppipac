@@ -203,6 +203,7 @@ import {
   timestampToMs,
   timestampToRfc3339,
   toE164,
+  validContactName,
   type ExtractedPinInfo,
   type LidResolver,
   type ResolvedChatId,
@@ -3330,7 +3331,7 @@ class BaileysSession implements WhatsAppSession {
 
     const sender = resolveMessageSender({
       chatId,
-      participant: message.key.participant,
+      participant: message.participant ?? message.key.participant,
       participantAlt: message.key.participantAlt,
       pushName: message.pushName,
       nameFor: (id) => this.contactNames.get(id),
@@ -3859,7 +3860,7 @@ class BaileysSession implements WhatsAppSession {
   ): Promise<MessageEventData> {
     const sender = resolveMessageSender({
       chatId,
-      participant: message.key.participant,
+      participant: message.participant ?? message.key.participant,
       participantAlt: message.key.participantAlt,
       pushName: message.pushName,
       nameFor: (id) => this.contactNames.get(id),
@@ -4214,7 +4215,7 @@ class BaileysSession implements WhatsAppSession {
 
     const sender = resolveMessageSender({
       chatId,
-      participant: message.key.participant,
+      participant: message.participant ?? message.key.participant,
       participantAlt: message.key.participantAlt,
       pushName: message.pushName,
       nameFor: (id) => this.contactNames.get(id),
@@ -4317,9 +4318,9 @@ class BaileysSession implements WhatsAppSession {
       title = this.chatTitles.get(chatId);
     } else {
       title =
-        this.contactNames.get(chatId) ??
-        this.chatTitles.get(chatId) ??
-        pushName ??
+        validContactName(this.contactNames.get(chatId)) ??
+        validContactName(this.chatTitles.get(chatId)) ??
+        validContactName(pushName) ??
         undefined;
     }
     return {
@@ -4402,13 +4403,15 @@ class BaileysSession implements WhatsAppSession {
     if (rawId === undefined || rawId === null || rawId === "") return null;
     const { remoteId: id, lidRemoteId } = await this.resolveChat(rawId);
     if (id === "") return null;
-    const name = chat.name ?? undefined;
-    if (name !== undefined && name !== "") this.chatTitles.set(id, name);
     const kind = chatKindFromJid(id);
+    const rawName = chat.name ?? undefined;
+    const name =
+      kind === "direct" ? validContactName(rawName) : rawName?.trim() || undefined;
+    if (name !== undefined) this.chatTitles.set(id, name);
     const known =
       name ??
-      this.contactNames.get(id) ??
-      this.chatTitles.get(id) ??
+      (kind === "direct" ? validContactName(this.contactNames.get(id)) : undefined) ??
+      (kind === "direct" ? validContactName(this.chatTitles.get(id)) : undefined) ??
       this.groupSubjects.get(id);
     const title = chatTitleFallback(id, kind, known);
     if (kind === "group" && title === "") this.refreshGroupSubject(id);
