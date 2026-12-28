@@ -495,9 +495,9 @@
     {
       "id": "screen.camera",
       "title": "Custom in-app camera",
-      "status": "not started",
-      "commit": null,
-      "notes": "New in beta 06abc70 (c4d5c89, 28c4780, 4dcbfe5, e8f224e, 9154ea4, ce7e15c): app/(app)/camera.tsx, lib/camera.ts/camera-route.ts, photo/video capture with recording limits/metadata/cleanup, camera entry from composer/gallery, Android ultra-wide lens (9154ea4), black-preview remount fix, sharper chat previews/framing/session send errors."
+      "status": "in progress",
+      "commit": "this commit",
+      "notes": "New in beta 06abc70 (c4d5c89, 28c4780, 4dcbfe5, e8f224e, 9154ea4, ce7e15c): app/(app)/camera.tsx, lib/camera.ts/camera-route.ts, photo/video capture with recording limits/metadata/cleanup, camera entry from composer/gallery, Android ultra-wide lens (9154ea4), black-preview remount fix, sharper chat previews/framing/session send errors. Ported in this commit (pure rules + bridge): Camera.kt carries lib/camera.ts (constants, frame fit, photo resize target, lens chips/platform gate, access state, flash cycle, mode/zoom/pinch, recording clock/elapsed/progress/duration/size abort, cleanup URI, photo/video capture mapping, captureToUploadAsset/uploadAssetToCameraCapture); CameraRoute.kt carries lib/camera-route.ts pending-slot/join/clamped-limit/cancel/navigation-failure semantics; tests in CameraTest. Remaining: CameraX preview/photo/video controls/review screen, composer/gallery entry and send wiring; no CameraX dependency on the sanctioned toolchain."
     },
     {
       "id": "screen.snapchat-source",
