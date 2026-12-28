@@ -1932,3 +1932,6 @@ async fn retention_keeps_newest_and_deletes_oldest() {
     assert_eq!(backups[0]["id"], uploaded_ids[2]);
     assert_eq!(backups[1]["id"], uploaded_ids[1]);
 }
+
+#[path = "media_integration.rs"]
+mod media_backup;

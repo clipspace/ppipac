@@ -171,10 +171,13 @@ when the upload finishes.
 | GET | `/api/v1/backup/drive/status` | yes | Configured/connected state, Google email, auto/media/retention settings, backup count, last error (`reconnect_required` when the refresh token is invalid) |
 | POST | `/api/v1/backup/drive/connect` | yes | Start Google OAuth (`drive.file` scope, `openid email`); returns authorization URL + state |
 | GET | `/api/v1/backup/drive/callback` | no (state) | Public OAuth redirect; exchanges code, stores the encrypted refresh token, 302 to an allowlisted return URL (`?drive=connected` or `?drive=error&reason=<code>`); invalid state `400`, unconfigured `503` |
-| POST | `/api/v1/backup/drive/disconnect` | yes | Remove the stored Google token; existing Drive files are untouched |
+| POST | `/api/v1/backup/drive/disconnect` | yes | Remove the stored Google token; Drive files stay. Body `{"remove_files": true}` first deletes this account's files on Drive in the background (`disconnecting: true` until done) |
 | POST | `/api/v1/backup/drive/run` | yes | Trigger an immediate backup (`202`; unfiltered by debounce; vault must be unlocked) |
 | GET | `/api/v1/backup/drive/backups` | yes | List encrypted backups in the user's `ppipac-backups` Drive folder |
-| PATCH | `/api/v1/backup/drive/settings` | yes | Update `auto_enabled`, `include_media` (default `false`), `retention_keep` (default `10`, max `100`) |
+| PATCH | `/api/v1/backup/drive/settings` | yes | Update `auto_enabled`, `media_enabled` (default `true`; old name `include_media`), `retention_keep` (default `10`, max `100`) |
+| POST | `/api/v1/backup/drive/media/pause`, `/resume`, `/retry` | yes | Steer the file upload; `retry` puts failed files back in the queue |
+| GET | `/api/v1/backup/drive/media/errors` | yes | Up to 100 files that failed for good: `media_id`, `size`, `code`, `at` |
+| POST | `/api/v1/backup/drive/prompt/dismiss` | yes | Remember "Not now" on the invitation card for this account |
 
 Errors: plain-mode vaults return `403 plain_mode_unsupported`; servers without
 Google OAuth config return `503 drive_not_configured`; missing token returns
@@ -187,7 +190,7 @@ plaintext header carries `version`, `username`, `created_at`, `cipher`,
 `chunk_size`, KDF info and the `wrapped_dek_b64` (AAD binds header hash and
 chunk index). Contents: `vault.json` (without `verifier_b64`), a consistent
 `messages.db` snapshot via `VACUUM INTO`, `whatsapp/creds.enc` and per-account
-`accounts/<id>/credentials.enc`; `media/*` only when `include_media` is on.
+`accounts/<id>/credentials.enc`. Media files are never in the archive.
 Avatars, caches, WAL/SHM and `*.bak-*` files are excluded. Manual restore steps
 (derive KEK from header KDF, unwrap DEK, decrypt chunks, unpack into
 `DATA/users/<username>/`, recreate verifier) are documented in
@@ -196,16 +199,32 @@ Avatars, caches, WAL/SHM and `*.bak-*` files are excluded. Manual restore steps
 **Environment:** `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
 `GOOGLE_REDIRECT_URI` (default `{PUBLIC_URL}/api/v1/backup/drive/callback`),
 `BACKUP_TOKEN_KEY` (base64 32-byte key encrypting refresh tokens at rest; `openssl
-rand -base64 32`). Live instance: redirect
+rand -base64 32`), `DRIVE_MEDIA_BYTES_PER_SEC` (file upload speed for the whole
+server, default `1000000`, `0` for no limit). Live instance: redirect
 `https://ppipac.solta.tech/api/v1/backup/drive/callback`, scopes
-`openid email drive.file`; `GOOGLE_CLIENT_ID/SECRET` still missing at doc time
-(UI shows `drive_not_configured`).
+`openid email drive.file`.
 
 **Schedule/limits:** worker scans user dirs every 5 s (mtime + digest) and
 marks dirty; auto backup debounces 60 s after the last change with a 5 min max
 wait, skips while locked and resumes on unlock; per-user mutex; Drive folder
 `ppipac-backups`; multipart/resumable upload with retries; retention prunes old
 backups by default keeping 10 on the user's Drive.
+
+**Media files** are uploaded one by one, newest first, to
+`ppipac-backups/media`, each only once (`apps/server/src/backup/media.rs`).
+Every file is encrypted before it leaves the server with a key derived from the
+vault DEK (`media_crypto.rs` documents the format); names on Drive are keyed
+hashes and sizes are padded, so Google sees no content, name, type or exact
+size. The worker needs an unlocked vault and never extends the unlock window.
+View-once, expiring and disappearing content is never uploaded, and a copy is
+deleted when its last message is deleted. Files the database suddenly lost are
+kept for a day when they are many, and forever when the database is empty.
+
+`status.media` has `state` (`off`, `idle`, `running`, `waiting`, `paused`,
+`blocked`, `done`), `reason` (`vault_locked`, `offline`, `rate_limited`,
+`drive_full`, `access_revoked`), `retry_at`, and file and byte counts for
+total, done, pending and failed. Restoring media in the app is not there yet;
+the format allows it with the DEK and the username alone.
 
 ### Media
 

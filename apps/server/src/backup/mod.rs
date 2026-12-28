@@ -16,6 +16,7 @@
 
 pub mod archive;
 pub mod drive;
+pub mod media;
 mod media_crypto;
 mod media_drive;
 pub(crate) mod media_store;
@@ -29,7 +30,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
 use axum::http::header::{CACHE_CONTROL, LOCATION};
 use axum::http::{HeaderValue, StatusCode};
@@ -89,6 +90,8 @@ pub struct BackupRuntime {
     watches: StdMutex<HashMap<Uuid, WatchState>>,
     tokens: StdMutex<HashMap<Uuid, CachedToken>>,
     wake: tokio::sync::Notify,
+    /// Worker of the per-file media backup.
+    pub(crate) media: media::MediaRuntime,
 }
 
 impl BackupRuntime {
@@ -99,6 +102,7 @@ impl BackupRuntime {
 
     pub fn wake_worker(&self) {
         self.wake.notify_one();
+        self.media.wake.notify_one();
     }
 
     pub fn user_lock(&self, user_id: Uuid) -> Arc<AsyncMutex<()>> {
@@ -170,6 +174,10 @@ pub struct DriveBackupStatus {
     pub media_enabled: bool,
     pub retention_keep: i64,
     pub dirty: bool,
+    pub prompt_dismissed: bool,
+    /// Files are being deleted from Drive; the link ends when that is done.
+    pub disconnecting: bool,
+    pub media: media::MediaStatus,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -223,6 +231,11 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/backup/drive/run", post(run_backup))
         .route("/backup/drive/backups", get(list_backups))
         .route("/backup/drive/settings", patch(patch_settings))
+        .route("/backup/drive/media/pause", post(pause_media))
+        .route("/backup/drive/media/resume", post(resume_media))
+        .route("/backup/drive/media/retry", post(retry_media))
+        .route("/backup/drive/media/errors", get(media_errors))
+        .route("/backup/drive/prompt/dismiss", post(dismiss_prompt))
 }
 
 fn ensure_encrypted(user: &User) -> Result<(), AppError> {
@@ -254,6 +267,9 @@ async fn status_for(state: &AppState, user_id: Uuid) -> Result<DriveBackupStatus
     let settings = state.db.drive_media_settings(user_id).await?;
     // Without a connection nothing is uploaded, whatever was chosen before.
     let media_enabled = account.is_some() && settings.media_enabled;
+    let prompt_dismissed = settings.prompt_dismissed;
+    let disconnecting = settings.disconnecting;
+    let media = media::status(state, user_id, account.as_ref(), &settings).await?;
     Ok(match account {
         Some(account) => DriveBackupStatus {
             configured,
@@ -270,6 +286,9 @@ async fn status_for(state: &AppState, user_id: Uuid) -> Result<DriveBackupStatus
             media_enabled,
             retention_keep: account.retention_keep,
             dirty: account.dirty_since.is_some(),
+            prompt_dismissed,
+            disconnecting,
+            media,
         },
         None => DriveBackupStatus {
             configured,
@@ -286,6 +305,9 @@ async fn status_for(state: &AppState, user_id: Uuid) -> Result<DriveBackupStatus
             media_enabled: false,
             retention_keep: DEFAULT_RETENTION_KEEP,
             dirty: false,
+            prompt_dismissed,
+            disconnecting,
+            media,
         },
     })
 }
@@ -305,6 +327,7 @@ async fn connect(
 ) -> Result<Json<ConnectResponse>, AppError> {
     ensure_encrypted(&session.user)?;
     ensure_drive_configured(&state.config)?;
+    ensure_not_disconnecting(&state, session.user.id).await?;
     let return_to = validate_return_to(&state.config, input.return_to.as_deref())?;
 
     let mut raw = [0_u8; 32];
@@ -366,6 +389,15 @@ async fn callback(
     else {
         return redirect_response(&state.config, &row.return_to, "error", Some("missing_code"));
     };
+    if state.db.drive_media_settings(user.id).await?.disconnecting {
+        // A new link now would mix with the deletion that is still running.
+        return redirect_response(
+            &state.config,
+            &row.return_to,
+            "error",
+            Some("drive_disconnecting"),
+        );
+    }
     let token = match drive::exchange_oauth_code(&state.config, code).await {
         Ok(token) => token,
         Err(error) => {
@@ -417,15 +449,145 @@ async fn callback(
     redirect_response(&state.config, &row.return_to, "connected", None)
 }
 
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+struct DisconnectRequest {
+    remove_files: bool,
+}
+
+/// End the Drive link. Copies stay on Drive unless `remove_files` is set; then
+/// the worker deletes them first and the link ends when it is done. Older
+/// clients send no body.
 async fn disconnect(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    body: Bytes,
+) -> Result<Json<DriveBackupStatus>, AppError> {
+    ensure_encrypted(&session.user)?;
+    ensure_drive_configured(&state.config)?;
+    let input: DisconnectRequest = if body.iter().all(u8::is_ascii_whitespace) {
+        DisconnectRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| AppError::bad_request("invalid disconnect request"))?
+    };
+    let user_id = session.user.id;
+    let linked = state
+        .db
+        .get_drive_account(user_id)
+        .await?
+        .is_some_and(|account| account.token_present());
+    if input.remove_files && linked {
+        state.db.set_drive_disconnecting(user_id).await?;
+        state.backup.wake_worker();
+    } else {
+        state.backup.clear_token(user_id);
+        state.backup.remove_watch(user_id);
+        state.db.delete_drive_account(user_id).await?;
+    }
+    Ok(Json(status_for(&state, user_id).await?))
+}
+
+async fn ensure_not_disconnecting(state: &AppState, user_id: Uuid) -> Result<(), AppError> {
+    if state.db.drive_media_settings(user_id).await?.disconnecting {
+        return Err(AppError::conflict_code(
+            "drive_disconnecting",
+            "backup files are being deleted from Google Drive",
+        ));
+    }
+    Ok(())
+}
+
+/// Common checks of the endpoints that steer the media backup.
+async fn linked_user(state: &AppState, user: &User) -> Result<Uuid, AppError> {
+    ensure_encrypted(user)?;
+    ensure_drive_configured(&state.config)?;
+    if state.db.get_drive_account(user.id).await?.is_none() {
+        return Err(AppError::conflict_code(
+            "drive_not_connected",
+            "connect Google Drive first",
+        ));
+    }
+    Ok(user.id)
+}
+
+async fn pause_media(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+) -> Result<Json<DriveBackupStatus>, AppError> {
+    let user_id = linked_user(&state, &session.user).await?;
+    state.db.set_drive_media_paused(user_id, true).await?;
+    Ok(Json(status_for(&state, user_id).await?))
+}
+
+async fn resume_media(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+) -> Result<Json<DriveBackupStatus>, AppError> {
+    let user_id = linked_user(&state, &session.user).await?;
+    state.db.set_drive_media_paused(user_id, false).await?;
+    state.backup.wake_worker();
+    Ok(Json(status_for(&state, user_id).await?))
+}
+
+async fn retry_media(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+) -> Result<Json<DriveBackupStatus>, AppError> {
+    let user_id = linked_user(&state, &session.user).await?;
+    state.db.retry_drive_media(user_id, now_ms()).await?;
+    let hold = state.db.drive_media_settings(user_id).await?.hold;
+    // Google asked for a break; a button press does not shorten it.
+    if hold != Some(media_store::Hold::RateLimited) {
+        state.db.clear_drive_hold(user_id).await?;
+    }
+    state.backup.wake_worker();
+    Ok(Json(status_for(&state, user_id).await?))
+}
+
+#[derive(Debug, Serialize)]
+struct MediaErrorItem {
+    media_id: Uuid,
+    size: i64,
+    code: String,
+    at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+struct MediaErrorList {
+    errors: Vec<MediaErrorItem>,
+}
+
+async fn media_errors(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+) -> Result<Json<MediaErrorList>, AppError> {
+    ensure_encrypted(&session.user)?;
+    let user_id = session.user.id;
+    let errors = if state.db.get_drive_account(user_id).await?.is_some() {
+        state.db.drive_media_errors(user_id, 100).await?
+    } else {
+        Vec::new()
+    };
+    Ok(Json(MediaErrorList {
+        errors: errors
+            .into_iter()
+            .map(|row| MediaErrorItem {
+                media_id: row.media_id,
+                size: row.size,
+                code: row.code,
+                at: from_ms(row.at),
+            })
+            .collect(),
+    }))
+}
+
+async fn dismiss_prompt(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
 ) -> Result<Json<DriveBackupStatus>, AppError> {
     ensure_encrypted(&session.user)?;
-    ensure_drive_configured(&state.config)?;
-    state.backup.clear_token(session.user.id);
-    state.backup.remove_watch(session.user.id);
-    state.db.delete_drive_account(session.user.id).await?;
+    state.db.dismiss_drive_prompt(session.user.id).await?;
     Ok(Json(status_for(&state, session.user.id).await?))
 }
 
@@ -464,6 +626,7 @@ async fn patch_settings(
             input.retention_keep,
         )
         .await?;
+    state.backup.wake_worker();
     Ok(Json(status_for(&state, session.user.id).await?))
 }
 
@@ -486,6 +649,7 @@ async fn run_backup(
             "reconnect Google Drive first",
         ));
     }
+    ensure_not_disconnecting(&state, session.user.id).await?;
     let lock = state.backup.user_lock(session.user.id);
     let _guard = lock.lock().await;
     let Some(key) = state.unlocks.peek_key(session.user.id) else {
@@ -678,6 +842,7 @@ pub fn cleanup_stale_temp(data_dir: &Path) {
 }
 
 pub fn spawn(state: &AppState) {
+    media::spawn(state);
     let worker = Arc::new(state.detached());
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(WORKER_INTERVAL);
@@ -882,6 +1047,8 @@ async fn run_backup_job(
             "reconnect Google Drive first",
         ));
     }
+    // Checked under the user lock, which the deletion takes as well.
+    ensure_not_disconnecting(state, user.id).await?;
     let watched_paths = UserPaths::new(&state.config.data_dir, &user.username).ok();
     let pre_backup_fingerprint = watched_paths.as_ref().map(scan_fingerprint);
     let archive = match archive::build_archive_file(&state.config, user, &key).await {
@@ -894,6 +1061,8 @@ async fn run_backup_job(
             return Err(error);
         }
     };
+    let owner_tag = media_crypto::MediaKeys::new(&key, &user.username).owner_tag();
+    state.db.set_drive_owner_tag(user.id, &owner_tag).await?;
     let archive_name = format!(
         "ppipac-vault-{}-{}.ppbak",
         user.username,
@@ -912,7 +1081,16 @@ async fn run_backup_job(
         }
         Err(error) => return Err(record_drive_failure(state, &account, error).await),
     };
-    let uploaded = match upload_authed(state, &account, &folder_id, &archive_name, &archive).await {
+    let uploaded = match upload_authed(
+        state,
+        &account,
+        &folder_id,
+        &archive_name,
+        &archive,
+        &owner_tag,
+    )
+    .await
+    {
         Ok(uploaded) => uploaded,
         Err(error) => return Err(record_drive_failure(state, &account, error).await),
     };
@@ -959,6 +1137,7 @@ async fn run_backup_job(
         &account,
         &folder_id,
         &uploaded.id,
+        &owner_tag,
         account.retention_keep,
     )
     .await
@@ -1057,6 +1236,7 @@ async fn upload_authed(
     folder_id: &str,
     archive_name: &str,
     archive: &archive::TempArchive,
+    owner_tag: &str,
 ) -> Result<drive::UploadedFile, drive::DriveError> {
     let metadata = drive::UploadMetadata {
         name: archive_name,
@@ -1065,25 +1245,27 @@ async fn upload_authed(
         sha256: &archive.sha256,
     };
     let token = access_token(state, account, false).await?;
-    match drive::upload_archive(
+    match drive::upload_owned_archive(
         &state.config,
         &token,
         folder_id,
         &archive.path,
         archive.size,
         metadata,
+        Some(owner_tag),
     )
     .await
     {
         Err(drive::DriveError::Unauthorized) => {
             let token = access_token(state, account, true).await?;
-            drive::upload_archive(
+            drive::upload_owned_archive(
                 &state.config,
                 &token,
                 folder_id,
                 &archive.path,
                 archive.size,
                 metadata,
+                Some(owner_tag),
             )
             .await
         }
@@ -1126,9 +1308,17 @@ async fn apply_retention(
     account: &DriveAccountRow,
     folder_id: &str,
     uploaded_id: &str,
+    owner_tag: &str,
     keep: i64,
 ) -> Result<(), drive::DriveError> {
+    // Several ppipac accounts may share one Google account and folder; only
+    // archives of this one may be counted and deleted.
     let mut files = list_authed(state, account, folder_id).await?;
+    files.retain(|file| {
+        file.app_properties
+            .get(media_drive::PROP_OWNER)
+            .is_some_and(|owner| owner == owner_tag)
+    });
     files.sort_by(|left, right| right.created_time.cmp(&left.created_time));
     let mut keep = usize::try_from(keep.clamp(1, MAX_RETENTION_KEEP)).unwrap_or(10);
     if !files.iter().any(|file| file.id == uploaded_id) {

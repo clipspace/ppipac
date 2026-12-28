@@ -760,6 +760,24 @@ impl Database {
         Ok(())
     }
 
+    pub async fn postpone_drive_media(
+        &self,
+        user_id: Uuid,
+        media_id: Uuid,
+        retry_at: i64,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "UPDATE drive_media SET next_retry_at = ? \
+             WHERE user_id = ? AND media_id = ? AND state = 'pending'",
+        )
+        .bind(retry_at)
+        .bind(user_id.to_string())
+        .bind(media_id.to_string())
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
     /// What is on Drive under the planned id is unusable: delete it and plan
     /// the upload again with a new id and salt.
     pub async fn drop_drive_media_plan(
@@ -785,22 +803,16 @@ impl Database {
         Ok(())
     }
 
-    /// Put failed files back in the queue, all of them or only one.
-    pub async fn retry_drive_media(
-        &self,
-        user_id: Uuid,
-        only: Option<Uuid>,
-        now: i64,
-    ) -> Result<(), AppError> {
+    /// Put failed and postponed files back in the queue.
+    pub async fn retry_drive_media(&self, user_id: Uuid, now: i64) -> Result<(), AppError> {
         sqlx::query(
             "UPDATE drive_media SET state = 'pending', attempts = 0, next_retry_at = NULL, \
-                last_error_code = NULL, updated_at = ?1 \
-             WHERE user_id = ?2 AND (?3 IS NULL OR media_id = ?3) \
+                last_error_code = NULL, updated_at = ? \
+             WHERE user_id = ? \
                 AND (state = 'failed' OR (state = 'pending' AND next_retry_at IS NOT NULL))",
         )
         .bind(now)
         .bind(user_id.to_string())
-        .bind(only.map(|id| id.to_string()))
         .execute(self.pool())
         .await?;
         Ok(())
