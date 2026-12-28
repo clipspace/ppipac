@@ -1,6 +1,9 @@
 import { apiErrorCode, isApiError } from "@/lib/api";
+import { formatDriveSize } from "@/lib/drive-media";
 import { formatBytes, formatFullTimestamp } from "@/lib/format";
 import type { TranslationKey } from "@/lib/i18n";
+
+export { isReconnectCode } from "@/lib/drive-media";
 
 export const DRIVE_RETENTION_MIN = 1;
 export const DRIVE_RETENTION_MAX = 100;
@@ -134,18 +137,6 @@ export function driveErrorKeyFor(error: unknown): TranslationKey {
   return driveErrorKey(null);
 }
 
-const RECONNECT_CODES = new Set([
-  "reconnect_required",
-  "google_reconnect_required",
-  "invalid_grant",
-  "drive_auth_failed",
-]);
-
-/** Whether the stored Google token needs a fresh OAuth consent. */
-export function isReconnectCode(code: string | null | undefined): boolean {
-  return Boolean(code && RECONNECT_CODES.has(code.trim().toLowerCase()));
-}
-
 /** Only follow Google's HTTPS OAuth page from the server-supplied auth_url. */
 export function isSafeDriveAuthUrl(raw: string): boolean {
   try {
@@ -191,9 +182,11 @@ export function formatDriveBackupTime(
 
 export function formatDriveBackupSize(
   bytes: number | null | undefined,
+  locale?: string,
 ): string | null {
   if (bytes === null || bytes === undefined) return null;
   if (!Number.isFinite(bytes) || bytes < 0) return null;
+  if (locale) return formatDriveSize(bytes, locale);
   const formatted = formatBytes(bytes);
   return formatted || null;
 }

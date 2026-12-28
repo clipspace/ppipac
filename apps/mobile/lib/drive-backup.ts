@@ -6,8 +6,15 @@ import type {
   DriveBackupStatus,
 } from "@ppipac/contracts";
 
+import {
+  formatDriveSize,
+  parseDriveStatusExtras,
+  type DriveStatus,
+} from "./drive-media";
 import { formatBytes, formatFullTimestamp } from "./format";
 import type { TranslationKey } from "./i18n";
+
+export { isReconnectCode } from "./drive-media";
 
 export const DRIVE_RETENTION_MIN = 1;
 export const DRIVE_RETENTION_MAX = 100;
@@ -172,18 +179,6 @@ export function isAbortError(error: unknown): boolean {
   return isApiError(error) && error.code === "aborted";
 }
 
-const RECONNECT_CODES = new Set([
-  "reconnect_required",
-  "google_reconnect_required",
-  "invalid_grant",
-  "drive_auth_failed",
-]);
-
-/** Whether the stored Google token needs a fresh OAuth consent. */
-export function isReconnectCode(code: string | null | undefined): boolean {
-  return Boolean(code && RECONNECT_CODES.has(code.trim().toLowerCase()));
-}
-
 /** Only follow Google's HTTPS OAuth page from the server-supplied auth_url. */
 export function isSafeDriveAuthUrl(raw: string): boolean {
   try {
@@ -267,9 +262,11 @@ function fallbackRelativeTime(diffMs: number, abs: number): string {
 
 export function formatDriveBackupSize(
   bytes: number | null | undefined,
+  locale?: string,
 ): string | null {
   if (bytes === null || bytes === undefined) return null;
   if (!Number.isFinite(bytes) || bytes < 0) return null;
+  if (locale) return formatDriveSize(bytes, locale);
   const formatted = formatBytes(bytes);
   return formatted || null;
 }
@@ -326,7 +323,7 @@ function nonNegativeInteger(value: unknown, fallback: number): number {
  */
 export function normalizeDriveBackupStatus(
   raw: unknown,
-): DriveBackupStatus | null {
+): DriveStatus | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
   const size =
@@ -356,6 +353,7 @@ export function normalizeDriveBackupStatus(
         ? parseRetentionKeep(record.retention_keep)
         : null) ?? DRIVE_RETENTION_DEFAULT,
     dirty: typeof record.dirty === "boolean" ? record.dirty : false,
+    ...parseDriveStatusExtras(record),
   };
 }
 

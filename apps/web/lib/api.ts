@@ -9,10 +9,8 @@ import {
   type DirectStartRequest,
   type DirectStartResponse,
   type DriveBackupList,
-  type DriveBackupStatus,
   type DriveConnectRequest,
   type DriveConnectResponse,
-  type DriveSettingsPatch,
   type ErrorEnvelope,
   type Health,
   type InstancePatch,
@@ -93,6 +91,13 @@ import {
   type VoteRequest,
 } from "@/lib/beta";
 import { trustedSnapchatLoginUrl } from "@/lib/beta";
+import {
+  parseDriveFileErrors,
+  parseDriveStatusExtras,
+  type DriveFileError,
+  type DriveSettingsUpdate,
+  type DriveStatus,
+} from "@/lib/drive-media";
 
 /**
  * API origin. Empty means "same origin as the web app", which is how a
@@ -282,6 +287,18 @@ async function parseError(
     // Fall through to the status text.
   }
   return { code: `http_${response.status}`, message: response.statusText };
+}
+
+/** Drops malformed optional fields; an older server simply sends none. */
+function driveStatus(raw: DriveStatus): DriveStatus {
+  const {
+    media_enabled: _enabled,
+    prompt_dismissed: _dismissed,
+    disconnecting: _disconnecting,
+    media: _media,
+    ...base
+  } = raw;
+  return { ...base, ...parseDriveStatusExtras(raw) };
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -1388,8 +1405,8 @@ export const api = {
   /* Google Drive encrypted vault backup                                     */
   /* ----------------------------------------------------------------------- */
 
-  driveBackupStatus(signal?: AbortSignal): Promise<DriveBackupStatus> {
-    return request<DriveBackupStatus>("/backup/drive/status", { signal });
+  async driveBackupStatus(signal?: AbortSignal): Promise<DriveStatus> {
+    return driveStatus(await request<DriveStatus>("/backup/drive/status", { signal }));
   },
 
   driveBackupConnect(returnTo?: string): Promise<DriveConnectResponse> {
@@ -1400,29 +1417,53 @@ export const api = {
     });
   },
 
-  driveBackupDisconnect(): Promise<DriveBackupStatus> {
-    return request<DriveBackupStatus>("/backup/drive/disconnect", {
-      method: "POST",
-    });
+  /** `removeFiles` also deletes the copies on Drive, in the background. */
+  async driveBackupDisconnect(removeFiles = false): Promise<DriveStatus> {
+    return driveStatus(
+      await request<DriveStatus>("/backup/drive/disconnect", {
+        method: "POST",
+        body: { remove_files: removeFiles },
+      }),
+    );
   },
 
-  driveBackupRun(): Promise<DriveBackupStatus> {
-    return request<DriveBackupStatus>("/backup/drive/run", {
-      method: "POST",
-    });
+  async driveBackupRun(): Promise<DriveStatus> {
+    return driveStatus(
+      await request<DriveStatus>("/backup/drive/run", { method: "POST" }),
+    );
   },
 
   driveBackupList(signal?: AbortSignal): Promise<DriveBackupList> {
     return request<DriveBackupList>("/backup/drive/backups", { signal });
   },
 
-  driveBackupUpdateSettings(
-    patch: DriveSettingsPatch,
-  ): Promise<DriveBackupStatus> {
-    return request<DriveBackupStatus>("/backup/drive/settings", {
-      method: "PATCH",
-      body: patch,
-    });
+  async driveBackupUpdateSettings(
+    patch: DriveSettingsUpdate,
+  ): Promise<DriveStatus> {
+    return driveStatus(
+      await request<DriveStatus>("/backup/drive/settings", { method: "PATCH", body: patch }),
+    );
+  },
+
+  async driveMediaAction(
+    action: "pause" | "resume" | "retry",
+  ): Promise<DriveStatus> {
+    return driveStatus(
+      await request<DriveStatus>(`/backup/drive/media/${action}`, { method: "POST" }),
+    );
+  },
+
+  async driveMediaErrors(signal?: AbortSignal): Promise<DriveFileError[]> {
+    return parseDriveFileErrors(
+      await request<unknown>("/backup/drive/media/errors", { signal }),
+    );
+  },
+
+  /** "Not now" on the chat list card; the server remembers it for good. */
+  async driveBackupDismissPrompt(): Promise<DriveStatus> {
+    return driveStatus(
+      await request<DriveStatus>("/backup/drive/prompt/dismiss", { method: "POST" }),
+    );
   },
 
   /* ----------------------------------------------------------------------- */

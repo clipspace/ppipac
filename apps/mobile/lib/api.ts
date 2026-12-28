@@ -18,10 +18,8 @@ import type {
   ChatParticipant,
   ChatParticipantsResponse,
   DriveBackupList,
-  DriveBackupStatus,
   DriveConnectRequest,
   DriveConnectResponse,
-  DriveSettingsPatch,
   EncryptedVault,
   ChatsResponse,
   EnableRuleRequest,
@@ -91,6 +89,12 @@ import {
   normalizeDriveBackupList,
   normalizeDriveBackupStatus,
 } from "./drive-backup";
+import {
+  parseDriveFileErrors,
+  type DriveFileError,
+  type DriveSettingsUpdate,
+  type DriveStatus,
+} from "./drive-media";
 import {
   normalizeDirectorySearchResponse,
   normalizeDirectStartResponse,
@@ -314,7 +318,7 @@ function requireClient(): ApiClient {
   return client;
 }
 
-function driveStatusOrThrow(raw: unknown): DriveBackupStatus {
+function driveStatusOrThrow(raw: unknown): DriveStatus {
   const status = normalizeDriveBackupStatus(raw);
   if (!status) {
     throw new ApiError(
@@ -1993,7 +1997,7 @@ export const api = {
 
   /* ------------------------------------------ Google Drive encrypted backup */
 
-  driveBackupStatus: (signal?: AbortSignal): Promise<DriveBackupStatus> =>
+  driveBackupStatus: (signal?: AbortSignal): Promise<DriveStatus> =>
     guarded(async () => {
       const raw = await requireClient().get<unknown>(
         `${API}/backup/drive/status`,
@@ -2029,15 +2033,17 @@ export const api = {
     return raw;
   },
 
-  driveBackupDisconnect: (): Promise<DriveBackupStatus> =>
+  /** `removeFiles` also deletes the copies on Drive, in the background. */
+  driveBackupDisconnect: (removeFiles = false): Promise<DriveStatus> =>
     guarded(async () => {
       const raw = await requireClient().post<unknown>(
         `${API}/backup/drive/disconnect`,
+        { remove_files: removeFiles },
       );
       return driveStatusOrThrow(raw);
     }),
 
-  driveBackupRun: (): Promise<DriveBackupStatus> =>
+  driveBackupRun: (): Promise<DriveStatus> =>
     guarded(async () => {
       const raw = await requireClient().post<unknown>(
         `${API}/backup/drive/run`,
@@ -2065,12 +2071,41 @@ export const api = {
     }),
 
   driveBackupUpdateSettings: (
-    patch: DriveSettingsPatch,
-  ): Promise<DriveBackupStatus> =>
+    patch: DriveSettingsUpdate,
+  ): Promise<DriveStatus> =>
     guarded(async () => {
       const raw = await requireClient().patch<unknown>(
         `${API}/backup/drive/settings`,
         patch,
+      );
+      return driveStatusOrThrow(raw);
+    }),
+
+  driveMediaAction: (
+    action: "pause" | "resume" | "retry",
+  ): Promise<DriveStatus> =>
+    guarded(async () => {
+      const raw = await requireClient().post<unknown>(
+        `${API}/backup/drive/media/${action}`,
+      );
+      return driveStatusOrThrow(raw);
+    }),
+
+  driveMediaErrors: (signal?: AbortSignal): Promise<DriveFileError[]> =>
+    guarded(async () =>
+      parseDriveFileErrors(
+        await requireClient().get<unknown>(
+          `${API}/backup/drive/media/errors`,
+          signal ? { signal } : {},
+        ),
+      ),
+    ),
+
+  /** "Not now" on the chat list card; the server remembers it for good. */
+  driveBackupDismissPrompt: (): Promise<DriveStatus> =>
+    guarded(async () => {
+      const raw = await requireClient().post<unknown>(
+        `${API}/backup/drive/prompt/dismiss`,
       );
       return driveStatusOrThrow(raw);
     }),
