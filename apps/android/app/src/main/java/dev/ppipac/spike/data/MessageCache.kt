@@ -68,7 +68,7 @@ class CacheFile(private val file: File) : CacheStore {
 
 object MessageCache {
 
-    const val VERSION = 10
+    const val VERSION = 11
     const val MAX_AGE_MS = 24L * 60 * 60 * 1000
     const val OPTIMISTIC_PREFIX = "local:"
     const val OUTGOING_MATCH_WINDOW_MS = 60_000L
@@ -92,14 +92,14 @@ object MessageCache {
      * stale-head refresh, that message's client idempotency key (v9), and the
      * per-chat notification level + network mute deadline (v10).
      */
-    private const val CHAT_FIELDS = 24
+    private const val CHAT_FIELDS = 25
     /**
      * Eleven message fields, the attachment ref the bubble draws, the
      * missing-attachment reason/size pair (v4), the poll JSON the card
      * reads (v5), and the client idempotency key (v9). Reader triples follow
      * these fixed fields (v6).
      */
-    private const val MESSAGE_FIELDS = 27
+    private const val MESSAGE_FIELDS = 30
 
     /** The server caps a message at 100 readers, so the merged list does too. */
     const val MAX_READERS = 100
@@ -937,6 +937,7 @@ object MessageCache {
             appendField(chat.lastMessageClientId.orEmpty())
             appendField(chat.notificationLevel.wire)
             appendField(chat.mutedUntil.orEmpty())
+            appendField(encodePinnedMessages(chat.pinnedMessages))
             append('\n')
         }
         cache.messages.forEach { (chatId, messages) ->
@@ -969,6 +970,9 @@ object MessageCache {
                 appendField(message.mediaUnavailable?.sizeBytes?.toString().orEmpty())
                 appendField(message.poll?.let { pollToJson(it).toString() }.orEmpty())
                 appendField(message.clientId.orEmpty())
+                appendField(message.pinnedAt.orEmpty())
+                appendField(message.pinnedUntil.orEmpty())
+                appendField(message.pinnedBy.orEmpty())
                 message.reads.forEach { read ->
                     appendField(read.remoteId)
                     appendField(read.name.orEmpty())
@@ -1020,6 +1024,7 @@ object MessageCache {
                 fields[5] == "true",
             ),
             mutedUntil = unescape(fields[23]).ifEmpty { null },
+            pinnedMessages = decodePinnedMessages(unescape(fields[24])),
         )
     }
 
@@ -1054,6 +1059,9 @@ object MessageCache {
             senderId = unescape(fields[3]),
             senderName = unescape(fields[4]).ifEmpty { null },
             clientId = unescape(fields[26]).ifEmpty { null },
+            pinnedAt = unescape(fields[27]).ifEmpty { null },
+            pinnedUntil = unescape(fields[28]).ifEmpty { null },
+            pinnedBy = unescape(fields[29]).ifEmpty { null },
             direction = unescape(fields[5]),
             kind = unescape(fields[6]),
             // An empty string and an absent body render the same on every surface.
@@ -1094,6 +1102,44 @@ object MessageCache {
                 }
             },
         )
+    }
+
+    private const val PIN_ENTRY_SEP = "\u001e"
+    private const val PIN_FIELD_SEP = "\u001f"
+
+    private fun encodePinnedMessages(pins: List<PinnedMessageSummary>): String =
+        pins.joinToString(PIN_ENTRY_SEP) { pin ->
+            listOf(
+                pin.id,
+                pin.senderId.orEmpty(),
+                pin.senderName.orEmpty(),
+                pin.snippet.orEmpty(),
+                pin.kind,
+                pin.pinnedAt,
+                pin.pinnedUntil.orEmpty(),
+                pin.pinnedBy.orEmpty(),
+            ).joinToString(PIN_FIELD_SEP)
+        }
+
+    private fun decodePinnedMessages(raw: String): List<PinnedMessageSummary> {
+        if (raw.isEmpty()) return emptyList()
+        return raw.split(PIN_ENTRY_SEP).mapNotNull { entry ->
+            val parts = entry.split(PIN_FIELD_SEP)
+            if (parts.size < 8) return@mapNotNull null
+            val id = parts[0]
+            val pinnedAt = parts[5]
+            if (id.isEmpty() || pinnedAt.isEmpty()) return@mapNotNull null
+            PinnedMessageSummary(
+                id = id,
+                senderId = parts[1].ifEmpty { null },
+                senderName = parts[2].ifEmpty { null },
+                snippet = parts[3].ifEmpty { null },
+                kind = parts[4].ifEmpty { "text" },
+                pinnedAt = pinnedAt,
+                pinnedUntil = parts[6].ifEmpty { null },
+                pinnedBy = parts[7].ifEmpty { null },
+            )
+        }
     }
 
     private fun escape(value: String): String = buildString(value.length) {

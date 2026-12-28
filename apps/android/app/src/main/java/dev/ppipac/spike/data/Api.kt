@@ -426,6 +426,60 @@ class Api {
      * a source without the `mentions` capability, so callers treat it as "none
      * known", never as "the group is empty".
      */
+    /** `GET /messages/{id}/context` for a search/pin jump to an unloaded row. */
+    suspend fun messageContext(
+        messageId: String,
+        before: Int = 25,
+        after: Int = 25,
+    ): MessageContext {
+        val json = JSONObject(
+            request("GET", "/messages/${enc(messageId)}/context?before=$before&after=$after"),
+        )
+        val raw = json.optJSONObject("message")
+            ?: throw ApiException(500, "invalid_response", "The message context was empty.")
+        fun list(name: String): List<Message> {
+            val array = json.optJSONArray(name) ?: return emptyList()
+            return buildList {
+                for (index in 0 until array.length()) {
+                    array.optJSONObject(index)?.let { add(it.toMessage()) }
+                }
+            }
+        }
+        return MessageContext(
+            message = raw.toMessage(),
+            before = list("before"),
+            after = list("after"),
+            hasMoreBefore = json.optBoolean("has_more_before", false),
+            hasMoreAfter = json.optBoolean("has_more_after", false),
+        )
+    }
+
+    /**
+     * `POST /messages/{id}/pin` (WhatsApp only). `pinned:false` unpins through
+     * the same route; the server enforces the 3-pin cap and allowed durations.
+     */
+    suspend fun pinMessage(
+        messageId: String,
+        durationSeconds: Int = 604_800,
+        pinned: Boolean = true,
+    ): Message {
+        val body = JSONObject()
+        if (pinned) {
+            body.put("pinned", true)
+            body.put("duration_seconds", durationSeconds)
+        } else {
+            body.put("pinned", false)
+        }
+        val json = JSONObject(request("POST", "/messages/${enc(messageId)}/pin", body = body))
+        return (json.optJSONObject("message") ?: json).toMessage()
+    }
+
+    /** `DELETE /messages/{id}/pin`: the unpin alias. */
+    suspend fun unpinMessage(messageId: String): Message {
+        val json = JSONObject(request("DELETE", "/messages/${enc(messageId)}/pin"))
+        return (json.optJSONObject("message") ?: json).toMessage()
+    }
+
     suspend fun participants(chatId: String): List<ChatParticipant> {
         val json = JSONObject(request("GET", "/chats/${enc(chatId)}/participants"))
         return json.optJSONArray("participants")?.toChatParticipants() ?: emptyList()

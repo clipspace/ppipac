@@ -109,6 +109,7 @@ enum class OfflineAction(val copy: String) {
     Vote("You're offline. Voting needs a connection."),
     Mute("You're offline. Changing notifications needs a connection."),
     Delete("You're offline. Deleting needs a connection."),
+    Pin("You're offline. Pinning needs a connection."),
     Clear("You're offline. Clearing needs a connection."),
     React("You're offline. Reacting needs a connection."),
     CreateChat("You're offline. Starting a conversation needs a connection."),

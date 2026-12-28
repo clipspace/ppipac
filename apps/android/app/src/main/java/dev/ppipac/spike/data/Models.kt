@@ -68,6 +68,23 @@ data class Chat(
     val notificationLevel: NotificationLevel = NotificationLevel.All,
     /** Network mute deadline (`Chat.muted_until`), raw RFC 3339 or null. */
     val mutedUntil: String? = null,
+    /** Active pinned messages in this chat, newest first (max 3). */
+    val pinnedMessages: List<PinnedMessageSummary> = emptyList(),
+)
+
+/**
+ * One active pinned-message summary (`PinnedMessageSummary` in the contract):
+ * ≤3 per chat, newest pin first; view-once captions are never exposed.
+ */
+data class PinnedMessageSummary(
+    val id: String,
+    val senderId: String? = null,
+    val senderName: String? = null,
+    val snippet: String? = null,
+    val kind: String = "text",
+    val pinnedAt: String,
+    val pinnedUntil: String? = null,
+    val pinnedBy: String? = null,
 )
 
 /**
@@ -202,12 +219,25 @@ data class Message(
     val rawMetadata: Map<String, Any?>? = null,
     /** Provider-side id echoed on bridge rows (`Message.remote_id` when present). */
     val remoteId: String? = null,
+    /** Timed-pin state on the row (`Message.pinned_at/until/by`). */
+    val pinnedAt: String? = null,
+    val pinnedUntil: String? = null,
+    val pinnedBy: String? = null,
 )
 
 data class MessagePage(
     val messages: List<Message>,
     val hasMore: Boolean,
     val nextCursor: String?,
+)
+
+/** `GET /messages/{id}/context`: target plus its neighbours, oldest first. */
+data class MessageContext(
+    val message: Message,
+    val before: List<Message>,
+    val after: List<Message>,
+    val hasMoreBefore: Boolean,
+    val hasMoreAfter: Boolean,
 )
 
 /**
@@ -310,6 +340,9 @@ internal fun JSONObject.toMessage(): Message = Message(
     pendingMediaId = optStringOrNull("pending_media_id"),
     rawMetadata = optJSONObject("raw_metadata")?.let { RealtimeJson.toMap(it) },
     remoteId = optStringOrNull("remote_id"),
+    pinnedAt = optStringOrNull("pinned_at"),
+    pinnedUntil = optStringOrNull("pinned_until"),
+    pinnedBy = optStringOrNull("pinned_by"),
 )
 
 /** One `MessageRead` row of a message's `reads`, null without a `remote_id`. */
@@ -365,7 +398,29 @@ internal fun JSONObject.toChat(): Chat {
         accountId = optStringOrNull("account_id"),
         notificationLevel = notificationLevelOf(optStringOrNull("notification_level"), rawMuted),
         mutedUntil = mutedUntil,
+        pinnedMessages = optJSONArray("pinned_messages")?.toPinnedMessageSummaries() ?: emptyList(),
     )
+}
+
+internal fun JSONObject.toPinnedMessageSummary(): PinnedMessageSummary? {
+    val id = optStringOrNull("id") ?: return null
+    val pinnedAt = optStringOrNull("pinned_at") ?: return null
+    return PinnedMessageSummary(
+        id = id,
+        senderId = optStringOrNull("sender_id"),
+        senderName = optStringOrNull("sender_name"),
+        snippet = optStringOrNull("snippet"),
+        kind = optString("kind", "text"),
+        pinnedAt = pinnedAt,
+        pinnedUntil = optStringOrNull("pinned_until"),
+        pinnedBy = optStringOrNull("pinned_by"),
+    )
+}
+
+internal fun JSONArray.toPinnedMessageSummaries(): List<PinnedMessageSummary> = buildList {
+    for (index in 0 until length()) {
+        add(optJSONObject(index)?.toPinnedMessageSummary() ?: continue)
+    }
 }
 
 /** One member row; an entry without an id is dropped rather than guessed at. */

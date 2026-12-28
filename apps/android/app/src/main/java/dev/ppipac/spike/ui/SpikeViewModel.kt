@@ -66,6 +66,16 @@ import dev.ppipac.spike.data.OutboxFailureReconcile
 import dev.ppipac.spike.data.OfflineAction
 import dev.ppipac.spike.data.PlaybackTarget
 import dev.ppipac.spike.data.Poll
+import dev.ppipac.spike.data.PinnedMessageSummary
+import dev.ppipac.spike.data.PIN_DURATION_7D
+import dev.ppipac.spike.data.pinsAfterMessageUpdate
+import dev.ppipac.spike.data.canPinMessage
+import dev.ppipac.spike.data.pinErrorMessage
+import dev.ppipac.spike.data.pinnedSummaryForMessage
+import dev.ppipac.spike.data.isMessagePinned
+import dev.ppipac.spike.data.isPinActive
+import dev.ppipac.spike.data.removePinnedSummary
+import dev.ppipac.spike.data.upsertPinnedSummary
 import dev.ppipac.spike.data.PollCreate
 import dev.ppipac.spike.data.Realtime
 import dev.ppipac.spike.data.RealtimeBatch
@@ -224,6 +234,8 @@ data class UiState(
     val serverCheckPending: Boolean = false,
     /** Durable outbox entries for the signed-in user (row 69). */
     val outboxEntries: List<OutboxEntry> = emptyList(),
+    /** The bubble a search/pin jump just landed on, tinted briefly. */
+    val highlightMessageId: String? = null,
 ) {
     val offline: Boolean get() = connectivity.state == ConnectivityState.Offline
     val outbox: OutboxCounts get() = outboxCounts(outboxEntries)
@@ -283,6 +295,9 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     private var outboxUserId: String? = null
     private var outboxAuthUserId: String? = null
     private var outboxUnlocked = false
+    private val pinBusyIds = HashSet<String>()
+    private var pinJumpAttempt: String? = null
+    private var highlightJob: Job? = null
     private val outboxRunner: OutboxRunner = createOutboxRunner(
         OutboxRunnerDeps(
             store = outboxStore,
@@ -1037,6 +1052,7 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             route = Route.Inbox,
             messages = emptyList(),
             newestPageOldestMs = null,
+            highlightMessageId = null,
             failure = null,
             staged = emptyList(),
             viewOnce = false,
@@ -1594,6 +1610,217 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
             null
         }
     }
+
+    /* ----------------------------------------------------------------- pin */
+
+    private fun findCachedMessage(messageId: String): Message? {
+        val route = state.route as? Route.Chat
+        if (route != null) {
+            state.messages.firstOrNull { it.id == messageId }?.let { return it }
+        }
+        val workspace = cache ?: return null
+        for (page in workspace.messages.values) {
+            page.firstOrNull { it.id == messageId }?.let { return it }
+        }
+        return null
+    }
+
+    private fun patchPinFieldsLocal(
+        chatId: String,
+        messageId: String,
+        pinnedAt: String?,
+        pinnedUntil: String?,
+        pinnedBy: String?,
+    ) {
+        fun patch(message: Message): Message =
+            if (message.id == messageId) {
+                message.copy(pinnedAt = pinnedAt, pinnedUntil = pinnedUntil, pinnedBy = pinnedBy)
+            } else {
+                message
+            }
+        val route = state.route as? Route.Chat
+        if (route?.id == chatId) {
+            state = state.copy(messages = state.messages.map(::patch))
+        }
+        val cached = cache?.messages?.get(chatId)
+        if (cached != null) {
+            cache = cache?.copy(messages = cache!!.messages + (chatId to cached.map(::patch)))
+        }
+    }
+
+    private fun setChatPins(
+        chatId: String,
+        updater: (List<PinnedMessageSummary>) -> List<PinnedMessageSummary>,
+    ) {
+        var changed = false
+        val next = state.chats.map { row ->
+            if (row.id != chatId) return@map row
+            val updated = updater(row.pinnedMessages)
+            if (updated == row.pinnedMessages) return@map row
+            changed = true
+            row.copy(pinnedMessages = updated)
+        }
+        if (changed) state = state.copy(chats = next)
+    }
+
+    private fun scheduleHighlightClear(messageId: String) {
+        highlightJob?.cancel()
+        highlightJob = viewModelScope.launch {
+            delay(3_200L)
+            if (state.highlightMessageId == messageId) {
+                state = state.copy(highlightMessageId = null)
+            }
+        }
+    }
+
+    /** Jump to a pinned message: scroll/highlight a loaded row or fetch context once. */
+    fun jumpToPinnedMessage(messageId: String) {
+        if (messageId.isEmpty()) return
+        val route = state.route as? Route.Chat ?: return
+        val loaded = state.messages.any { it.id == messageId }
+        if (loaded) {
+            state = state.copy(highlightMessageId = messageId)
+            scheduleHighlightClear(messageId)
+            return
+        }
+        if (pinJumpAttempt == messageId) return
+        pinJumpAttempt = messageId
+        viewModelScope.launch {
+            try {
+                val context = api.messageContext(messageId, 25, 25)
+                if ((state.route as? Route.Chat)?.id != route.id) return@launch
+                val merged = MessageCache.mergeNewestPage(
+                    existing = state.messages,
+                    page = context.before + context.message + context.after,
+                )
+                state = state.copy(messages = merged, highlightMessageId = messageId)
+                rememberWorkspace()
+                scheduleHighlightClear(messageId)
+            } catch (_: Exception) {
+                if ((state.route as? Route.Chat)?.id == route.id) {
+                    state = state.copy(failure = "That pinned message is no longer available.")
+                }
+            } finally {
+                if (pinJumpAttempt == messageId) pinJumpAttempt = null
+            }
+        }
+    }
+
+    /** Pin or unpin one message with an optimistic cache + banner update. */
+    private fun applyPinChange(
+        messageId: String,
+        durationSeconds: Int?,
+        knownMessage: Message? = null,
+        knownSummary: PinnedMessageSummary? = null,
+    ) {
+        if (messageId.isEmpty() || !pinBusyIds.add(messageId)) return
+        val pinning = durationSeconds != null
+        val route = state.route as? Route.Chat
+        val chatId = knownMessage?.chatId ?: route?.id
+        if (chatId == null) {
+            pinBusyIds.remove(messageId)
+            return
+        }
+        if (state.offline) {
+            pinBusyIds.remove(messageId)
+            state = state.copy(failure = offlineCopy(OfflineAction.Pin))
+            return
+        }
+        val base = knownMessage ?: findCachedMessage(messageId)
+        val cachedBase = base?.let { findCachedMessage(messageId) ?: it }
+        val previousSummary = state.chats.firstOrNull { it.id == chatId }?.pinnedMessages
+            ?.firstOrNull { it.id == messageId } ?: knownSummary
+        val previousFields = Triple(cachedBase?.pinnedAt, cachedBase?.pinnedUntil, cachedBase?.pinnedBy)
+        val now = System.currentTimeMillis()
+        val optimisticFields: Triple<String?, String?, String?>
+        var optimisticSummary: PinnedMessageSummary? = null
+        if (pinning && durationSeconds != null) {
+            if (cachedBase == null) {
+                pinBusyIds.remove(messageId)
+                state = state.copy(failure = "This message can't be pinned.")
+                return
+            }
+            val pinnedAt = java.time.Instant.ofEpochMilli(now).toString()
+            val pinnedUntil = java.time.Instant.ofEpochMilli(now + durationSeconds * 1000L).toString()
+            val pinnedBy = state.userId
+            optimisticFields = Triple(pinnedAt, pinnedUntil, pinnedBy)
+            optimisticSummary = pinnedSummaryForMessage(
+                cachedBase.copy(pinnedAt = pinnedAt, pinnedUntil = pinnedUntil, pinnedBy = pinnedBy),
+                now,
+            )
+        } else {
+            optimisticFields = Triple(null, null, null)
+        }
+        if (cachedBase != null) {
+            patchPinFieldsLocal(chatId, messageId, optimisticFields.first, optimisticFields.second, optimisticFields.third)
+        }
+        if (pinning && optimisticSummary != null) {
+            val summary = optimisticSummary
+            setChatPins(chatId) { pins -> upsertPinnedSummary(pins, summary, now) }
+        } else {
+            setChatPins(chatId) { pins -> removePinnedSummary(pins, messageId) }
+        }
+        rememberWorkspace()
+        viewModelScope.launch {
+            try {
+                val saved = if (pinning && durationSeconds != null) {
+                    api.pinMessage(messageId, durationSeconds)
+                } else {
+                    api.unpinMessage(messageId)
+                }
+                patchPinFieldsLocal(chatId, messageId, saved.pinnedAt, saved.pinnedUntil, saved.pinnedBy)
+                val savedAt = System.currentTimeMillis()
+                val savedSummary = if (isMessagePinned(saved, savedAt)) {
+                    pinnedSummaryForMessage(saved, savedAt)
+                } else {
+                    null
+                }
+                setChatPins(chatId) { pins ->
+                    val cleaned = removePinnedSummary(pins, messageId)
+                    if (savedSummary != null) upsertPinnedSummary(cleaned, savedSummary, savedAt) else cleaned
+                }
+                rememberWorkspace()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (cachedBase != null) {
+                    patchPinFieldsLocal(chatId, messageId, previousFields.first, previousFields.second, previousFields.third)
+                }
+                val createdAt = System.currentTimeMillis()
+                setChatPins(chatId) { pins ->
+                    val cleaned = removePinnedSummary(pins, messageId)
+                    if (previousSummary != null && isPinActive(previousSummary.pinnedUntil, createdAt)) {
+                        upsertPinnedSummary(cleaned, previousSummary, createdAt)
+                    } else {
+                        cleaned
+                    }
+                }
+                state = state.copy(failure = pinErrorMessage(error, unpin = !pinning))
+                rememberWorkspace()
+            } finally {
+                pinBusyIds.remove(messageId)
+            }
+        }
+    }
+
+    /** Pin a message for one of the allowed durations (default 7 days). */
+    fun pinMessage(message: Message, durationSeconds: Int = PIN_DURATION_7D) {
+        applyPinChange(message.id, durationSeconds, message)
+    }
+
+    /** Unpin a message from the banner or action sheet. */
+    fun unpinPinned(pin: PinnedMessageSummary) {
+        applyPinChange(pin.id, null, null, pin)
+    }
+
+    /** Unpin a message row from the action sheet. */
+    fun unpinMessage(message: Message) {
+        applyPinChange(message.id, null, message)
+    }
+
+    /** Whether the current chat/source advertises the pin capability. */
+    fun canPin(message: Message): Boolean =
+        canPinMessage((state.route as? Route.Chat)?.source == "whatsapp", message)
 
     /* ----------------------------------------------------------------- chat */
 
@@ -2259,11 +2486,25 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
 
             "message.updated" -> {
                 val message = parseEventMessage(data) ?: return
+                val existing = loadedMessage(message.chatId, message.id)
+                val merged = RealtimeEvents.mergeMessagePoll(message, existing)
                 if (isLogLoaded(message.chatId)) {
-                    val existing = loadedMessage(message.chatId, message.id)
-                    applyToLoadedLog(RealtimeEvents.mergeMessagePoll(message, existing))
-                    rememberWorkspace()
+                    applyToLoadedLog(merged)
                 }
+                val now = System.currentTimeMillis()
+                var pinsChanged = false
+                val nextChats = state.chats.map { row ->
+                    if (row.id != merged.chatId) return@map row
+                    val nextPins = pinsAfterMessageUpdate(row.pinnedMessages, merged, now)
+                    if (nextPins != null && nextPins !== row.pinnedMessages) {
+                        pinsChanged = true
+                        row.copy(pinnedMessages = nextPins)
+                    } else {
+                        row
+                    }
+                }
+                if (pinsChanged) state = state.copy(chats = nextChats)
+                if (isLogLoaded(message.chatId) || pinsChanged) rememberWorkspace()
             }
 
             "receipt" -> {
@@ -2376,7 +2617,8 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                     chats = state.chats.map {
                         if (it.id == updated.id) {
                             // A chat event carries no last message: keep what
-                            // the row already knew about it.
+                            // the row already knew about it. An absent
+                            // pinned_messages keeps the row's pins too.
                             updated.copy(
                                 preview = it.preview,
                                 lastMessageId = it.lastMessageId,
@@ -2388,6 +2630,11 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
                                 lastStatus = it.lastStatus,
                                 lastMessageText = it.lastMessageText,
                                 lastMessageTimestamp = it.lastMessageTimestamp,
+                                pinnedMessages = if (chat.has("pinned_messages")) {
+                                    updated.pinnedMessages
+                                } else {
+                                    it.pinnedMessages
+                                },
                             )
                         } else {
                             it

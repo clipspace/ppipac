@@ -17,6 +17,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -97,6 +99,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
@@ -117,6 +120,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -131,6 +135,17 @@ import dev.ppipac.spike.data.MediaUnavailableText
 import dev.ppipac.spike.data.Message
 import dev.ppipac.spike.data.MessageCache
 import dev.ppipac.spike.data.Poll
+import dev.ppipac.spike.data.PIN_DURATION_OPTIONS
+import dev.ppipac.spike.data.PinAuthorContext
+import dev.ppipac.spike.data.PinnedMessageSummary
+import dev.ppipac.spike.data.activePins
+import dev.ppipac.spike.data.canPinMessage
+import dev.ppipac.spike.data.clampPinIndex
+import dev.ppipac.spike.data.isMessagePinned
+import dev.ppipac.spike.data.parseInstant
+import dev.ppipac.spike.data.pinAuthorName
+import dev.ppipac.spike.data.pinSnippet
+import dev.ppipac.spike.data.stepPinIndex
 import dev.ppipac.spike.data.PollCreate
 import dev.ppipac.spike.data.PollVoteAffordance
 import dev.ppipac.spike.data.PollVoterGroup
@@ -228,6 +243,10 @@ fun ChatScreen(
     onChatResumed: () -> Unit,
     onCheckStaleHead: () -> Unit,
     onRetry: (String) -> Unit,
+    onPinMessage: (Message, Int) -> Unit,
+    onUnpinPinned: (PinnedMessageSummary) -> Unit,
+    onUnpinMessage: (Message) -> Unit,
+    onJumpToPinned: (String) -> Unit,
     onRetryConnection: () -> Unit,
     onToggleHud: () -> Unit,
     showHud: Boolean,
@@ -254,6 +273,38 @@ fun ChatScreen(
     val selfIds = remember(state.whatsappPhone) { groupSelfIds(state.whatsappPhone) }
     val lookup = remember(state.participants, state.contacts) {
         readerLookup(state.participants, state.contacts)
+    }
+    var pinTarget by remember { mutableStateOf<Message?>(null) }
+    var actionMessage by remember { mutableStateOf<Message?>(null) }
+    var pinIndex by remember { mutableIntStateOf(0) }
+    var pinClock by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val chatRow = state.chats.firstOrNull { it.id == route.id }
+    val activePinned = remember(chatRow?.pinnedMessages, pinClock) {
+        activePins(chatRow?.pinnedMessages, pinClock)
+    }
+    val safePinIndex = clampPinIndex(pinIndex, activePinned.size)
+    val currentPin = activePinned.getOrNull(safePinIndex)
+    val pinAuthorContext = remember(route.title, route.kind, state.userId, lookup) {
+        PinAuthorContext(
+            chatTitle = route.title,
+            direct = route.kind == "direct",
+            selfId = state.userId,
+            names = lookup.names,
+            phones = lookup.phones,
+        )
+    }
+    LaunchedEffect(chatRow?.pinnedMessages, pinClock) {
+        val upcoming = (chatRow?.pinnedMessages ?: emptyList())
+            .mapNotNull { pin ->
+                pin.pinnedUntil?.takeIf { it.isNotEmpty() }?.let { parseInstant(it)?.toEpochMilli() }
+            }
+            .filter { it > System.currentTimeMillis() }
+        if (upcoming.isNotEmpty()) {
+            val next = upcoming.min()
+            val waitMs = minOf(maxOf(0L, next - System.currentTimeMillis()) + 100L, 2_147_483_647L)
+            delay(waitMs)
+            pinClock = System.currentTimeMillis()
+        }
     }
 
     /*
@@ -520,6 +571,18 @@ fun ChatScreen(
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                     )
                 }
+                currentPin?.let { pin ->
+                    PinnedBanner(
+                        pin = pin,
+                        author = pinAuthorName(pin, pinAuthorContext),
+                        index = safePinIndex,
+                        count = activePinned.size,
+                        onJump = { onJumpToPinned(pin.id) },
+                        onPrev = { pinIndex = stepPinIndex(safePinIndex, activePinned.size, -1) },
+                        onNext = { pinIndex = stepPinIndex(safePinIndex, activePinned.size, 1) },
+                        onUnpin = { onUnpinPinned(pin) },
+                    )
+                }
                 Box(Modifier.weight(1f)) {
                     when {
                         state.loadingMessages && state.messages.isEmpty() ->
@@ -555,6 +618,14 @@ fun ChatScreen(
                             onClosePoll = onClosePoll,
                             onOpenSeenBy = { seenByMessage = it },
                             entranceIds = entranceIds,
+                            highlightMessageId = state.highlightMessageId,
+                            onActions = { message ->
+                                if (isMessagePinned(message) ||
+                                    canPinMessage(route.source == "whatsapp", message)
+                                ) {
+                                    actionMessage = message
+                                }
+                            },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -645,6 +716,33 @@ fun ChatScreen(
             nativePolls = route.source == "whatsapp",
             onClose = { pollOpen = false },
             onSubmit = onCreatePoll,
+        )
+    }
+    actionMessage?.let { active ->
+        val pinned = isMessagePinned(active)
+        val pinAllowed = canPinMessage(route.source == "whatsapp", active)
+        MessagePinActionSheet(
+            pinned = pinned,
+            pinAllowed = pinAllowed,
+            onClose = { actionMessage = null },
+            onTogglePin = {
+                actionMessage = null
+                if (pinned) {
+                    onUnpinMessage(active)
+                } else {
+                    pinTarget = active
+                }
+            },
+        )
+    }
+    pinTarget?.let { target ->
+        PinDurationSheet(
+            subtitle = dev.ppipac.spike.data.previewOf(target).orEmpty().ifEmpty { null },
+            onClose = { pinTarget = null },
+            onPick = { seconds ->
+                onPinMessage(target, seconds)
+                pinTarget = null
+            },
         )
     }
 }
@@ -866,6 +964,8 @@ private fun MessageList(
     onClosePoll: suspend (Message) -> Unit,
     onOpenSeenBy: (Message) -> Unit,
     entranceIds: Set<String>,
+    highlightMessageId: String?,
+    onActions: (Message) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val rows = remember(messages, hasOlder, chatTitle, direct) {
@@ -875,6 +975,20 @@ private fun MessageList(
     // from the rendered window, so the line never jumps while scrolling.
     val latestSeenBy = remember(messages, direct, selfIds) {
         latestSeenByMessageId(messages, direct = direct, selfIds = selfIds)
+    }
+    LaunchedEffect(highlightMessageId, rows) {
+        if (highlightMessageId == null) return@LaunchedEffect
+        val index = rows.indexOfFirst { row ->
+            when (row) {
+                is Row.Msg -> row.message.id == highlightMessageId
+                is Row.Album -> row.messages.any { it.id == highlightMessageId }
+                else -> false
+            }
+        }
+        if (index >= 0) {
+            delay(80)
+            listState.scrollToItem(index)
+        }
     }
 
     LazyColumn(
@@ -923,6 +1037,8 @@ private fun MessageList(
                         onVotePoll = onVotePoll,
                         onClosePoll = onClosePoll,
                         onOpenSeenBy = onOpenSeenBy,
+                        highlighted = row.message.id == highlightMessageId,
+                        onActions = onActions,
                     )
                 }
                 is Row.System -> SystemNotice(row.text)
@@ -1215,6 +1331,7 @@ private fun AlbumRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Bubble(
     message: Message,
@@ -1234,6 +1351,8 @@ private fun Bubble(
     onVotePoll: suspend (Message, List<String>) -> Unit,
     onClosePoll: suspend (Message) -> Unit,
     onOpenSeenBy: (Message) -> Unit,
+    highlighted: Boolean = false,
+    onActions: ((Message) -> Unit)? = null,
 ) {
     val outgoing = message.direction == "outgoing"
     val tokens = PPIPAC_BUBBLE_TOKENS
@@ -1448,6 +1567,25 @@ private fun Bubble(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
     ) {
+        Box(
+            modifier = (if (showPoll) {
+                Modifier.fillMaxWidth(variant.bubbleMaxWidthPct / 100f).widthIn(max = 296.dp)
+            } else {
+                Modifier.widthIn(max = mediaMaxWidth)
+            }).then(
+                if (onActions != null) {
+                    Modifier.combinedClickable(
+                        onClick = {},
+                        onLongClick = { onActions(message) },
+                    )
+                } else {
+                    Modifier
+                },
+            ).background(
+                if (highlighted) Color(0x14D9A441) else Color.Transparent,
+                shape,
+            ),
+        ) {
         Surface(
             color = when {
                 bareEmoji || bareSticker -> Color.Transparent
@@ -1455,14 +1593,7 @@ private fun Bubble(
                 else -> tokenColor(tokens.incomingColor)
             },
             shape = shape,
-            // A poll takes the bubble column (the variant's max-width share)
-            // instead of hugging its content, as message-row.tsx. A media
-            // bubble takes the fitted media box plus its 4 dp padding.
-            modifier = if (showPoll) {
-                Modifier.fillMaxWidth(variant.bubbleMaxWidthPct / 100f).widthIn(max = 296.dp)
-            } else {
-                Modifier.widthIn(max = mediaMaxWidth)
-            },
+            modifier = if (showPoll) Modifier.fillMaxWidth() else Modifier,
         ) {
             val mediaBubble = message.media != null && !bareSticker
             val horizontalPadding = when {
@@ -1611,6 +1742,7 @@ private fun Bubble(
                     )
                 }
             }
+        }
         }
     }
 
@@ -2318,6 +2450,13 @@ private fun DeliveryMeta(
                 )
             }
         } else {
+            if (isMessagePinned(message, System.currentTimeMillis())) {
+                PinGlyph(
+                    color = metaInk,
+                    size = 11.dp,
+                    modifier = Modifier.semantics { contentDescription = "Pinned message" },
+                )
+            }
             Text(
                 text = messageTime(message.timestamp),
                 style = MaterialTheme.typography.labelSmall,
@@ -2770,6 +2909,263 @@ private fun StagedChip(item: StagedMedia, onRemove: () -> Unit) {
                     tint = Ppipac.muted,
                     modifier = Modifier.size(16.dp),
                 )
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ pin */
+
+/** Minimal pushpin glyph (material-icons-core has no pin icon). */
+@Composable
+private fun PinGlyph(
+    color: Color,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        drawCircle(color = color, radius = w * 0.27f, center = Offset(w * 0.5f, h * 0.34f))
+        drawLine(
+            color = color,
+            start = Offset(w * 0.5f, h * 0.56f),
+            end = Offset(w * 0.5f, h * 0.92f),
+            strokeWidth = w * 0.12f,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+/** The pinned-message banner at the top of the chat (`styles.pinnedBanner`). */
+@Composable
+private fun PinnedBanner(
+    pin: PinnedMessageSummary,
+    author: String,
+    index: Int,
+    count: Int,
+    onJump: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onUnpin: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().background(Ppipac.sunk)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 6.dp)
+                .padding(vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(role = Role.Button, onClick = onJump)
+                    .semantics {
+                        contentDescription = "Jump to pinned message: ${pinSnippet(pin)}"
+                    }
+                    .heightIn(min = 38.dp)
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PinGlyph(color = Ppipac.muted, size = 16.dp)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Text(
+                        text = "Pinned by $author",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Ppipac.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = pinSnippet(pin),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Ppipac.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (count > 1) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 26.dp, height = 34.dp)
+                            .clickable(role = Role.Button, onClick = onPrev)
+                            .semantics { contentDescription = "Previous pinned message" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("‹", style = MaterialTheme.typography.bodyLarge, color = Ppipac.muted)
+                    }
+                    Text(
+                        text = "${index + 1}/$count",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Ppipac.muted,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .widthIn(min = 26.dp)
+                            .semantics {
+                                contentDescription = "Pinned message ${index + 1} of $count"
+                            },
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(width = 26.dp, height = 34.dp)
+                            .clickable(role = Role.Button, onClick = onNext)
+                            .semantics { contentDescription = "Next pinned message" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("›", style = MaterialTheme.typography.bodyLarge, color = Ppipac.muted)
+                    }
+                }
+            }
+            IconButton(onClick = onUnpin, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "Unpin pinned message",
+                    tint = Ppipac.muted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        HorizontalDivider(color = Ppipac.rule, thickness = 0.5.dp)
+    }
+}
+
+/** Timed-pin picker: 24 hours, 7 days or 30 days. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PinDurationSheet(
+    subtitle: String?,
+    onClose: () -> Unit,
+    onPick: (Int) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState()
+    ModalBottomSheet(
+        onDismissRequest = onClose,
+        sheetState = sheetState,
+        containerColor = Ppipac.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = "Pin for how long?",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Ppipac.text,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ppipac.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            HorizontalDivider(color = Ppipac.rule)
+            PIN_DURATION_OPTIONS.forEach { option ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button) {
+                            onPick(option.seconds)
+                            onClose()
+                        }
+                        .heightIn(min = 50.dp)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PinGlyph(color = Ppipac.muted, size = 17.dp)
+                    Text(
+                        text = option.label,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Ppipac.text,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                HorizontalDivider(color = Ppipac.rule)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Button, onClick = onClose)
+                    .heightIn(min = 50.dp)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Cancel",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Ppipac.muted,
+                )
+            }
+            Text(
+                text = "The pin disappears when the time runs out.",
+                style = MaterialTheme.typography.labelSmall,
+                color = Ppipac.muted,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
+}
+
+/** The pin row of the message-actions sheet (the rest of the sheet is row 7). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MessagePinActionSheet(
+    pinned: Boolean,
+    pinAllowed: Boolean,
+    onClose: () -> Unit,
+    onTogglePin: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState()
+    ModalBottomSheet(
+        onDismissRequest = onClose,
+        sheetState = sheetState,
+        containerColor = Ppipac.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            if (pinAllowed || pinned) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Button, onClick = onTogglePin)
+                        .heightIn(min = 52.dp)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    PinGlyph(color = Ppipac.muted, size = 17.dp)
+                    Text(
+                        text = if (pinned) "Unpin" else "Pin to chat",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Ppipac.text,
+                    )
+                }
+                HorizontalDivider(color = Ppipac.rule)
             }
         }
     }

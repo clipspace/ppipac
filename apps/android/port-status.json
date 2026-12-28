@@ -1,6 +1,6 @@
 {
   "last_synced_beta": "2876ab665a3fa36e1e66b927531a9137bfd953cc",
-  "updated_at": "2026-12-28T03:10:00+01:00",
+  "updated_at": "2026-12-28T03:40:00+01:00",
   "slices": [
     {
       "id": "screen.connect",
@@ -488,9 +488,9 @@
     {
       "id": "core.pinned-messages",
       "title": "Pin messages to chat",
-      "status": "not started",
-      "commit": null,
-      "notes": "New in beta 06abc70 (bc494cd, d9909e8, e46d8e5, f87fa8d, b0afdcc, 1c61ad4, 72ca15d, 8670f47): contract PinnedMessageSummary {id, sender_id?, sender_name?, snippet, kind, pinned_at, pinned_until, pinned_by?}, Chat.pinned_messages? (active <=3, newest first, view-once captions excluded), Message.pinned_at/pinned_until/pinned_by, POST/DELETE /api/v1/messages/{id}/pin (pinned, duration_seconds 86400/604800 default/2592000; errors pin_limit/unsupported_capability/forbidden), capabilities.pin (WhatsApp true); lib/pinned-message.ts, pinned banner, pin-duration-sheet.tsx, message action row + duration, realtime pin events/refresh, flat message actions without More/Less. Beta 2876ab6 validates pinned author names through `lib/contact-names.ts` (`validDisplayName`/`validPhoneNumber`, LID self-number rejection, contact directory lookup); row 70 not started."
+      "status": "ported",
+      "commit": "this commit",
+      "notes": "New in beta 06abc70 (bc494cd, d9909e8, e46d8e5, f87fa8d, b0afdcc, 1c61ad4, 72ca15d, 8670f47): contract PinnedMessageSummary {id, sender_id?, sender_name?, snippet, kind, pinned_at, pinned_until, pinned_by?}, Chat.pinned_messages? (active <=3, newest first, view-once captions excluded), Message.pinned_at/pinned_until/pinned_by, POST/DELETE /api/v1/messages/{id}/pin (pinned, duration_seconds 86400/604800 default/2592000; errors pin_limit/unsupported_capability/forbidden), capabilities.pin (WhatsApp true); lib/pinned-message.ts, pinned banner, pin-duration-sheet.tsx, message action row + duration, realtime pin events/refresh, flat message actions without More/Less. Beta 2876ab6 validates pinned author names through `lib/contact-names.ts` (`validDisplayName`/`validPhoneNumber`, LID self-number rejection, contact directory lookup); row 70 not started. Ported in this commit (row 70): `PinnedMessage.kt` carries `lib/pinned-message.ts` (24h/7d/30d durations with 7d default, capability/state eligibility, expiry-aware `isPinActive`/`isMessagePinned`, newest-first max-3 `activePins`, banner index step/clamp, contact-name-aware `pinAuthorName`, `pinSnippet`, optimistic summary + 120-char truncation, upsert/remove, `pinsAfterMessageUpdate` with reference identity, server/offline error copy); `ContactNames.kt` ports the shared `lib/contact-names.ts` subset used by pin/sender identity (masked-placeholder rejection, valid display names/phones, identity lookup keys/map, phone-from-identity); `Models.kt` parses `PinnedMessageSummary`, `Chat.pinned_messages` and `Message.pinned_at/until/by` (plus `Message.remote_id`), cache v11 round-trips the pin fields; `Api.kt` adds `POST /messages/{id}/pin` (body: pinned/duration_seconds), `DELETE /messages/{id}/pin` and `GET /messages/{id}/context`; `SpikeViewModel` applies optimistic pin/unpin with rollback + `pinErrorMessage`, updates the chat summary list and open/cached message row, refreshes pins from realtime `message.updated` via `pinsAfterMessageUpdate` and preserves absent `pinned_messages` on `chat.updated`, and jumps to a loaded row or fetches context once for an unloaded pin (3200 ms highlight, gone notice); `ChatScreen` draws the pinned banner (author/snippet, ‹ n/N › cycling, unpin close), expiry clock, pin duration bottom sheet and the pin/unpin action row on bubble long-press (the rest of the message actions sheet stays row 7), highlights the jumped bubble and shows the pin indicator in the bubble meta; unit-tested in `PinnedMessageTest` (cache round-trip included). Capability gating uses the WhatsApp-like source assumption until row 43 lands; pin jump scrolls the target row into view rather than centering it; no Compose UI test exists so screen wiring is not unit-covered."
     },
     {
       "id": "screen.camera",
