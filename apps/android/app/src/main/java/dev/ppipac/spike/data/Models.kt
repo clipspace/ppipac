@@ -338,7 +338,7 @@ internal fun JSONObject.toMessage(): Message = Message(
     }?.takeIf { it.reason != null || it.sizeBytes != null },
     reads = optJSONArray("reads")?.toMessageReads() ?: emptyList(),
     pendingMediaId = optStringOrNull("pending_media_id"),
-    rawMetadata = optJSONObject("raw_metadata")?.let { RealtimeJson.toMap(it) },
+    rawMetadata = trimRawMetadata(optJSONObject("raw_metadata")?.let { RealtimeJson.toMap(it) }),
     remoteId = optStringOrNull("remote_id"),
     pinnedAt = optStringOrNull("pinned_at"),
     pinnedUntil = optStringOrNull("pinned_until"),

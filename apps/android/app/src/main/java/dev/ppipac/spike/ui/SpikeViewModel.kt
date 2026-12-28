@@ -22,6 +22,8 @@ import dev.ppipac.spike.data.ChatParticipant
 import dev.ppipac.spike.data.ConnectivityChange
 import dev.ppipac.spike.data.ConnectivitySnapshot
 import dev.ppipac.spike.data.ConnectivityState
+import dev.ppipac.spike.data.CachePersistScheduler
+import dev.ppipac.spike.data.CachePersistTimer
 import dev.ppipac.spike.data.Contact
 import dev.ppipac.spike.data.DemoData
 import dev.ppipac.spike.data.KEEP_VIEW_ONCE_DEFAULT
@@ -259,6 +261,19 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
         CacheFile(File(application.filesDir, "ppipac-query-cache.txt"))
     private var cache: CachedWorkspace? = null
     private var saveJob: Job? = null
+    private val cacheSave: CachePersistScheduler = CachePersistScheduler(
+        persist = { persistWorkspaceNow() },
+        delayMs = 1_000L,
+        maxWaitMs = 5_000L,
+        now = { System.currentTimeMillis() },
+        timer = CachePersistTimer { delayMs, action ->
+            val job = viewModelScope.launch {
+                if (delayMs > 0L) delay(delayMs)
+                action()
+            }
+            ({ job.cancel() })
+        },
+    )
     private var markAllStatusJob: Job? = null
     private var catchUpJob: Job? = null
     private val seenEvents = RealtimeEvents.SeenEvents()
@@ -2828,19 +2843,24 @@ class SpikeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun scheduleSave(delayMs: Long = 1_000L) {
-        saveJob?.cancel()
+        cacheSave.schedule(delayMs)
+    }
+
+    private fun persistWorkspaceNow() {
         val snapshot = cache ?: return
-        saveJob = viewModelScope.launch {
-            if (delayMs > 0L) delay(delayMs)
-            withContext(Dispatchers.IO) { MessageCache.save(cacheStore, snapshot) }
-        }
+        viewModelScope.launch(Dispatchers.IO) { MessageCache.save(cacheStore, snapshot) }
+    }
+
+    /** App background: flush a pending cache write now, as query.ts does. */
+    fun onBackground() {
+        cacheSave.flush()
     }
 
     override fun onCleared() {
         discardEvents()
         releaseOneShotFiles()
         outboxRunner.stop()
-        saveJob?.cancel()
+        cacheSave.flush()
         realtime.stop()
         super.onCleared()
     }

@@ -68,7 +68,7 @@ class CacheFile(private val file: File) : CacheStore {
 
 object MessageCache {
 
-    const val VERSION = 11
+    const val VERSION = 12
     const val MAX_AGE_MS = 24L * 60 * 60 * 1000
     const val OPTIMISTIC_PREFIX = "local:"
     const val OUTGOING_MATCH_WINDOW_MS = 60_000L
@@ -99,7 +99,7 @@ object MessageCache {
      * reads (v5), and the client idempotency key (v9). Reader triples follow
      * these fixed fields (v6).
      */
-    private const val MESSAGE_FIELDS = 30
+    private const val MESSAGE_FIELDS = 32
 
     /** The server caps a message at 100 readers, so the merged list does too. */
     const val MAX_READERS = 100
@@ -386,6 +386,216 @@ object MessageCache {
             .take(MAX_READERS)
     }
 
+    /* -------------------------------------------- duplicate reconciliation */
+
+    private data class MediaGroupKey(val groupId: String, val role: String)
+
+    private fun mediaGroupInfo(message: Message): MediaGroupKey? {
+        val metadata = message.rawMetadata ?: return null
+        val groupId = (metadata["media_group_id"] as? String)?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: return null
+        val role = (metadata["media_group_role"] as? String)?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: return null
+        if (role != "media" && role != "caption") return null
+        return MediaGroupKey(groupId, role)
+    }
+
+    private fun messageRemoteId(message: Message): String? =
+        message.remoteId?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun sameMessageRemote(left: Message, right: Message): Boolean {
+        if (left.chatId != right.chatId) return false
+        val leftRemote = messageRemoteId(left) ?: return false
+        return leftRemote == messageRemoteId(right)
+    }
+
+    private fun sameMediaGroupRole(left: Message, right: Message): Boolean {
+        if (left.chatId != right.chatId) return false
+        val leftInfo = mediaGroupInfo(left) ?: return false
+        val rightInfo = mediaGroupInfo(right) ?: return false
+        return leftInfo == rightInfo
+    }
+
+    private fun messageIdentityKeys(message: Message): List<String> {
+        val keys = ArrayList<String>()
+        keys.add("id:${message.id}")
+        messageClientId(message)?.let { keys.add("client:${it.trim()}") }
+        messageRemoteId(message)?.let { keys.add("remote:${message.chatId}:$it") }
+        mediaGroupInfo(message)?.let { info ->
+            keys.add("group:${message.chatId}:${info.groupId}:${info.role}")
+        }
+        return keys
+    }
+
+    private fun duplicateRank(status: String): Int = when (status) {
+        "failed" -> -1
+        "pending" -> 0
+        "sent" -> 1
+        "delivered" -> 2
+        "read" -> 3
+        else -> 0
+    }
+
+    private fun duplicateStatusScore(status: String): Int = when (status) {
+        "failed" -> 1
+        "pending" -> 0
+        else -> 2 + duplicateRank(status)
+    }
+
+    private fun duplicateMessageScore(message: Message): List<Long> = listOf(
+        if (isOptimisticId(message.id)) 0L else 1L,
+        if (messageRemoteId(message) != null) 1L else 0L,
+        duplicateStatusScore(message.status).toLong(),
+        if (message.media != null) 1L else 0L,
+        timeValue(message.timestamp),
+    )
+
+    private fun compareDuplicateScores(left: List<Long>, right: List<Long>): Int {
+        for (index in left.indices) {
+            val delta = (left.getOrNull(index) ?: 0L) - (right.getOrNull(index) ?: 0L)
+            if (delta != 0L) return if (delta > 0) 1 else -1
+        }
+        return 0
+    }
+
+    private fun preferredDuplicateStatus(left: String, right: String): String {
+        if (left == right) return left
+        if (left == "failed") return if (right == "pending") left else right
+        if (right == "failed") return if (left == "pending") right else left
+        return if (duplicateRank(left) >= duplicateRank(right)) left else right
+    }
+
+    private fun mergeDuplicateRawMetadata(winner: Message, loser: Message): Map<String, Any?>? {
+        val winnerRaw = winner.rawMetadata
+        val loserRaw = loser.rawMetadata
+        val merged: Map<String, Any?>? = when {
+            winnerRaw == null -> loserRaw
+            loserRaw == null -> winnerRaw
+            else -> LinkedHashMap<String, Any?>().apply {
+                putAll(loserRaw)
+                putAll(winnerRaw)
+            }
+        }
+        if (winner.status != "failed" && merged != null && "send_error" in merged) {
+            val copy = LinkedHashMap(merged)
+            copy.remove("send_error")
+            return copy.ifEmpty { null }
+        }
+        return merged
+    }
+
+    private fun carryLocalPending(target: Message, source: Message): Message = target.copy(
+        mentions = if (target.mentions.isNotEmpty()) target.mentions else source.mentions,
+        pendingMediaId = target.pendingMediaId
+            ?: if (target.media == null) source.pendingMediaId else null,
+    )
+
+    /** Merge two rows representing the same message (RN `mergeDuplicateMessages`). */
+    private fun mergeDuplicateMessages(left: Message, right: Message): Message {
+        val leftScore = duplicateMessageScore(left)
+        val rightScore = duplicateMessageScore(right)
+        val winner = if (compareDuplicateScores(leftScore, rightScore) >= 0) left else right
+        val loser = if (winner === left) right else left
+        if (winner === loser) return winner
+        val layered = carryLocalPending(
+            winner.copy(
+                senderName = winner.senderName ?: loser.senderName,
+                media = winner.media ?: loser.media,
+                mediaUnavailable = winner.mediaUnavailable ?: loser.mediaUnavailable,
+            ),
+            loser,
+        )
+        val text = layered.text ?: if (!layered.deleted && !loser.deleted) loser.text else null
+        val media = layered.media ?: loser.media
+        val status = preferredDuplicateStatus(layered.status, loser.status)
+        return layered.copy(
+            clientId = layered.clientId ?: loser.clientId,
+            text = text,
+            media = media,
+            mentions = if (layered.mentions.isNotEmpty()) layered.mentions else loser.mentions,
+            pendingMediaId = layered.pendingMediaId
+                ?: if (media == null) loser.pendingMediaId else null,
+            status = status,
+            pending = status == "pending",
+            failed = status == "failed",
+            reads = mergeSavedReads(layered.reads, loser.reads),
+            rawMetadata = mergeDuplicateRawMetadata(layered, loser),
+            poll = layered.poll ?: loser.poll,
+            viewedAt = layered.viewedAt ?: loser.viewedAt,
+            senderName = layered.senderName ?: loser.senderName,
+            viewOnce = layered.viewOnce || loser.viewOnce,
+            deleted = layered.deleted || loser.deleted,
+            remoteId = layered.remoteId ?: loser.remoteId,
+            pinnedAt = layered.pinnedAt ?: loser.pinnedAt,
+            pinnedUntil = layered.pinnedUntil ?: loser.pinnedUntil,
+            pinnedBy = layered.pinnedBy ?: loser.pinnedBy,
+        )
+    }
+
+    private fun collapseDuplicateMessages(messages: List<Message>): Pair<List<Message?>, Boolean> {
+        val count = messages.size
+        if (count <= 1) return messages.toList() to false
+        val quickOwners = HashSet<String>()
+        var hasDuplicate = false
+        for (message in messages) {
+            for (key in messageIdentityKeys(message)) {
+                if (!quickOwners.add(key)) {
+                    hasDuplicate = true
+                    break
+                }
+            }
+            if (hasDuplicate) break
+        }
+        if (!hasDuplicate) return messages.toList() to false
+        val parent = IntArray(count) { it }
+        fun find(index: Int): Int {
+            var root = index
+            while (parent[root] != root) root = parent[root]
+            var current = index
+            while (parent[current] != current) {
+                val next = parent[current]
+                parent[current] = root
+                current = next
+            }
+            return root
+        }
+        fun union(left: Int, right: Int) {
+            val leftRoot = find(left)
+            val rightRoot = find(right)
+            if (leftRoot != rightRoot) parent[rightRoot] = leftRoot
+        }
+        val owners = HashMap<String, Int>()
+        for (index in messages.indices) {
+            for (key in messageIdentityKeys(messages[index])) {
+                val owner = owners[key]
+                if (owner == null) owners[key] = index else union(index, owner)
+            }
+        }
+        val groups = LinkedHashMap<Int, MutableList<Int>>()
+        for (index in messages.indices) {
+            groups.getOrPut(find(index)) { ArrayList() }.add(index)
+        }
+        val result = messages.toMutableList<Message?>()
+        for (indices in groups.values) {
+            if (indices.size <= 1) continue
+            var merged = messages[indices[0]]
+            for (position in 1 until indices.size) {
+                merged = mergeDuplicateMessages(merged, messages[indices[position]])
+            }
+            result[indices[0]] = merged
+            for (position in 1 until indices.size) result[indices[position]] = null
+        }
+        return result to true
+    }
+
+    /** Merge duplicate rows sharing an id, non-empty client id, remote id or media group. */
+    fun dedupeMessages(messages: List<Message>): List<Message> {
+        if (messages.size <= 1) return messages
+        val (result, changed) = collapseDuplicateMessages(messages)
+        if (!changed) return messages
+        return result.filterNotNull()
+    }
+
     /**
      * `insertMessage()` in `message-cache.ts`: reconcile by server id, then by
      * client idempotency key, then by content against a pending outgoing
@@ -426,8 +636,14 @@ object MessageCache {
         } else {
             null
         }
+        val byRemoteIndex = messages.indexOfFirst {
+            it.id != incoming.id && sameMessageRemote(it, incoming)
+        }.takeIf { it >= 0 }
+        val byGroupIndex = messages.indexOfFirst {
+            it.id != incoming.id && sameMediaGroupRole(it, incoming)
+        }.takeIf { it >= 0 }
         val optimisticIndex = findCompatibleOptimisticIndex(messages, incoming, times)
-        val primaryIndex = exactIndex ?: byClientIndex ?: optimisticIndex
+        val primaryIndex = exactIndex ?: byClientIndex ?: byRemoteIndex ?: byGroupIndex ?: optimisticIndex
         if (primaryIndex == null) {
             val next = messages.toMutableList()
             next.add(insertionIndex(messages, incoming, times), incoming)
@@ -440,15 +656,23 @@ object MessageCache {
                 if (messageClientId(item) == incomingClient) removeIds.add(item.id)
             }
         }
-        for (index in listOf(exactIndex, byClientIndex, optimisticIndex)) {
+        for (item in messages) {
+            if (sameMessageRemote(item, incoming) || sameMediaGroupRole(item, incoming)) {
+                removeIds.add(item.id)
+            }
+        }
+        for (index in listOf(exactIndex, byClientIndex, byRemoteIndex, byGroupIndex, optimisticIndex)) {
             if (index != null) removeIds.add(messages[index].id)
         }
         val primaryIsOptimistic = isOptimisticId(primary.id)
         val reconciled = if (primaryIsOptimistic) {
-            incoming.copy(
-                clientId = messageClientId(incoming) ?: primary.clientId,
-                pending = false,
-                failed = false,
+            carryLocalPending(
+                incoming.copy(
+                    clientId = messageClientId(incoming) ?: primary.clientId,
+                    pending = false,
+                    failed = false,
+                ),
+                primary,
             )
         } else {
             mergeSavedMessage(primary, incoming)
@@ -625,7 +849,7 @@ object MessageCache {
         now: Long,
     ): List<Message> {
         val times = HashMap<String, Long>()
-        val visiblePage = page.filterNot { isMessageTombstoned(it, now) }
+        val visiblePage = dedupeMessages(page.filterNot { isMessageTombstoned(it, now) })
         val boundary = olderThanMs ?: pageOldestMs(visiblePage)
         val olderHistory = ArrayList<Message>()
         val pageRegion = ArrayList<Message>()
@@ -636,7 +860,7 @@ object MessageCache {
                 pageRegion.add(message)
             }
         }
-        val candidates = pageRegion + olderHistory.filter { isOptimisticId(it.id) }
+        val candidates = dedupeMessages(pageRegion + olderHistory.filter { isOptimisticId(it.id) })
         val preserved = ArrayList<Message>()
         for (candidate in candidates) {
             if (isMessageTombstoned(candidate, now)) continue
@@ -651,7 +875,7 @@ object MessageCache {
         }
         for (message in visiblePage) merged[message.id] = message
         for (message in preserved) if (message.id !in merged) merged[message.id] = message
-        return chronologically(merged.values.toList(), times)
+        return dedupeMessages(chronologically(merged.values.toList(), times))
     }
 
     /**
@@ -670,9 +894,9 @@ object MessageCache {
     ): List<Message> {
         if (page.isEmpty()) return existing
         val times = HashMap<String, Long>()
-        var merged = chronologically(existing, times)
+        var merged = dedupeMessages(chronologically(existing, times))
         for (message in page) merged = insertMessage(merged, message, times)
-        return merged
+        return dedupeMessages(merged)
     }
 
     /**
@@ -683,11 +907,12 @@ object MessageCache {
      */
     fun prependOlderPage(existing: List<Message>, page: List<Message>): List<Message> {
         if (page.isEmpty()) return existing
+        val normalizedPage = dedupeMessages(page)
         val known = existing.mapTo(HashSet()) { it.id }
-        val older = page.filter { it.id !in known }
+        val older = normalizedPage.filter { it.id !in known }
         if (older.isEmpty()) return existing
         val times = HashMap<String, Long>()
-        return chronologically(existing + older, times)
+        return dedupeMessages(chronologically(existing + older, times))
     }
 
     /**
@@ -907,7 +1132,9 @@ object MessageCache {
                 else -> Unit
             }
         }
-        return CachedWorkspace(savedAt, chats, messages, pages)
+        val deduped = LinkedHashMap<String, List<Message>>()
+        for ((chatId, rows) in messages) deduped[chatId] = dedupeMessages(rows)
+        return CachedWorkspace(savedAt, chats, deduped, pages)
     }
 
     fun encode(cache: CachedWorkspace): String = buildString {
@@ -973,6 +1200,8 @@ object MessageCache {
                 appendField(message.pinnedAt.orEmpty())
                 appendField(message.pinnedUntil.orEmpty())
                 appendField(message.pinnedBy.orEmpty())
+                appendField(message.remoteId.orEmpty())
+                appendField(message.rawMetadata?.let { OutboxCodec.encodeValue(it) }.orEmpty())
                 message.reads.forEach { read ->
                     appendField(read.remoteId)
                     appendField(read.name.orEmpty())
@@ -1062,6 +1291,16 @@ object MessageCache {
             pinnedAt = unescape(fields[27]).ifEmpty { null },
             pinnedUntil = unescape(fields[28]).ifEmpty { null },
             pinnedBy = unescape(fields[29]).ifEmpty { null },
+            remoteId = unescape(fields[30]).ifEmpty { null },
+            rawMetadata = run {
+                val raw = unescape(fields[31])
+                if (raw.isEmpty()) return@run null
+                try {
+                    trimRawMetadata(OutboxCodec.decodeValue(raw))
+                } catch (_: Exception) {
+                    null
+                }
+            },
             direction = unescape(fields[5]),
             kind = unescape(fields[6]),
             // An empty string and an absent body render the same on every surface.

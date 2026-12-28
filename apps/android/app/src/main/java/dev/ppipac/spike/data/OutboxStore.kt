@@ -258,6 +258,10 @@ internal object OutboxCodec {
 
     /* Minimal JSON writer/reader for the document; no org.json on the JVM. */
 
+    fun encodeValue(value: Any?): String = write(value)
+
+    fun decodeValue(text: String): Any? = parse(text)
+
     private fun write(value: Any?): String = when (value) {
         null -> "null"
         is Boolean -> value.toString()
