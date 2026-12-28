@@ -194,6 +194,7 @@ import {
   cancelOutboxMessage,
   enqueueOutboxMessage,
   getOutboxEntryByClientId,
+  outboxBlocksDirectSend,
   retryOutboxMessage,
   subscribeOutboxResult,
 } from "@/lib/outbox-runtime";
@@ -1953,6 +1954,7 @@ export default function ConversationScreen() {
       body: BetaMessageCreate,
       mediaHint?: OptimisticMediaHint,
       localMedia?: ComposerLocalMedia,
+      queue = false,
     ) => {
       setError(null);
       setScheduledFor(null);
@@ -2076,7 +2078,7 @@ export default function ConversationScreen() {
       // media copies in the outbox before the composer's send cycle settles.
       // The runner uploads/sends it now when online, or automatically when the
       // connection returns.
-      if (offline || localMedia) {
+      if (offline || localMedia || queue) {
         const request = sendQueueRef.current
           .catch(() => undefined)
           .then(async () => {
@@ -2102,22 +2104,30 @@ export default function ConversationScreen() {
       // unlocked, so the request can run behind a short per-chat queue to keep
       // a photo batch in pick order. Retries reuse the same client_id, making
       // the server request idempotent.
+      const deliverNow = async () => {
+        const saved = await api.sendMessage(chatId, outgoing);
+        const data = readMessagePages(
+          queryClient.getQueryData(queryKeys.messages(chatId)),
+        );
+        if (data) {
+          queryClient.setQueryData(
+            queryKeys.messages(chatId),
+            replaceOptimistic(data, temp.id, saved),
+          );
+        }
+        rememberChatMessage(saved);
+        invalidateChatMedia(chatId);
+        return saved;
+      };
       const request = sendQueueRef.current
         .catch(() => undefined)
-        .then(() => api.sendMessage(chatId, outgoing))
-        .then((saved) => {
-          const data = readMessagePages(
-            queryClient.getQueryData(queryKeys.messages(chatId)),
-          );
-          if (data) {
-            queryClient.setQueryData(
-              queryKeys.messages(chatId),
-              replaceOptimistic(data, temp.id, saved),
-            );
+        .then(async () => {
+          // Checked in turn, after an attachment sent just before was queued:
+          // a text must not arrive ahead of the photo it follows.
+          if (outboxBlocksDirectSend(chatId)) {
+            return enqueueSendToOutbox(outgoing, temp, mediaHint, localMedia);
           }
-          rememberChatMessage(saved);
-          invalidateChatMedia(chatId);
-          return saved;
+          return deliverNow();
         })
         .catch(async (cause: unknown) => {
           // A dead network or transient bridge/5xx failure is queued seamlessly
@@ -2836,6 +2846,21 @@ export default function ConversationScreen() {
       rememberChatMessage(saved);
     },
     [chatId, offline, rememberChatMessage],
+  );
+
+  /** Call off a message that still waits for its upload. */
+  const cancelSending = useCallback(
+    (message: BetaMessage) => {
+      // The upload may have ended between the drawing and the tap; a message
+      // already on the wire must stay visible.
+      if (getOutboxEntryByClientId(message.client_id)?.status === "sending") {
+        return;
+      }
+      void deleteMessage(message, false).catch((cause: unknown) =>
+        setError(describeError(cause)),
+      );
+    },
+    [deleteMessage],
   );
 
   const revealMessage = useCallback(
@@ -3651,6 +3676,7 @@ export default function ConversationScreen() {
           onOpenReactions={openReactions}
           onSenderPress={setProfileSender}
           onRetry={retry}
+          onCancelSending={cancelSending}
           onViewed={markViewed}
           onReveal={revealForRow}
           onOpenThread={openThread}
@@ -4233,6 +4259,7 @@ export default function ConversationScreen() {
             onStartShouldSetResponder={() => true}
           >
             <Composer
+              key={chatId}
               replyTo={replyTo}
               editing={editing}
               chatTitle={chatTitle}

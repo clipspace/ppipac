@@ -541,6 +541,25 @@ export function selectNextOutboxEntry(
 }
 
 /**
+ * Whether a message sent now would overtake one that is still on its way, for
+ * example a photo whose upload is running. A failed or paused head waits for the
+ * person, so it does not hold back new messages.
+ */
+export function outboxHoldsChat(
+  entries: readonly OutboxEntry[],
+  chatId: string,
+): boolean {
+  const head = orderOutboxEntries(entries).find(
+    (entry) => entry.chat_id === chatId && entry.status !== "sent",
+  );
+  return (
+    head?.status === "queued" ||
+    head?.status === "uploading" ||
+    head?.status === "sending"
+  );
+}
+
+/**
  * Epoch ms of the earliest queued retry, or null when nothing is waiting.
  * Only each chat's FIFO head matters: a backed-off head blocks its newer
  * entries, so waking for them would spin without sending anything.

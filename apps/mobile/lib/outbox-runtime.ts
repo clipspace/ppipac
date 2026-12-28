@@ -24,6 +24,7 @@ import {
 } from "./outbox-reconcile";
 import {
   outboxCounts,
+  outboxHoldsChat,
   outboxMediaBytes,
   type OutboxEntry,
   type OutboxMediaInput,
@@ -53,6 +54,8 @@ import {
 } from "./api";
 import { translateCurrent } from "./i18n/locales";
 import { kv } from "./kv";
+import { stagedDrafts } from "./staged-draft-store";
+import { forgetUploads, takeHandedUpload } from "./upload-handoff";
 import {
   patchMessageInPlace,
   readMessagePages,
@@ -131,10 +134,13 @@ const runner = createOutboxRunner({
   store: outboxStore,
   getUser: () => runnerUserId,
   isUnlocked: () => unlocked && runnerUserId !== null && authUserId === runnerUserId,
-  uploadMedia: async (media) => {
+  uploadMedia: async (media, entry) => {
     // Reuse the composer's preparation + upload path: JPEG conversion/resize
     // for JPEG-only sources, view_once, voice_note, width/height/duration.
-    return uploadOutboxMedia(media);
+    // A transfer the composer already started is finished, not repeated.
+    return (
+      (await takeHandedUpload(entry.client_id)) ?? (await uploadOutboxMedia(media))
+    );
   },
   sendMessage: (chatId, body) => api.sendMessage(chatId, body),
   onResult: (event) => handleResult(event),
@@ -351,6 +357,8 @@ async function applyAuthState(
     runnerUserId = null;
     authUserId = null;
     cancelledClientIds.clear();
+    forgetUploads();
+    await stagedDrafts.clear();
     // Always clear persisted outbox state on sign-out, even when the ids are
     // already null (cold signed-out launch, account switch, restore failure).
     await outboxStore.clearAll();
@@ -547,6 +555,12 @@ export function getOutboxEntryByClientId(
       .getEntries(user)
       .find((entry) => entry.client_id.trim() === trimmed) ?? null
   );
+}
+
+/** Whether a new message of this chat has to queue behind waiting ones. */
+export function outboxBlocksDirectSend(chatId: string): boolean {
+  const user = runnerUserId ?? authUserId;
+  return Boolean(user) && outboxHoldsChat(outboxStore.getEntries(user!), chatId);
 }
 
 /** Whether an outbox entry currently exists (used before enqueueing manually). */

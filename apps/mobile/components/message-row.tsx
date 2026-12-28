@@ -162,7 +162,9 @@ import { InstagramPostViewer } from "./instagram-post-viewer";
 import { previewUrlForMessage } from "@/lib/link-preview";
 import { isInstagramReelUrl } from "@/lib/instagram-reel-link";
 import { sendErrorDetail } from "@/lib/send-error";
+import { isOutboxLocalMediaMarker } from "@/lib/outbox";
 import { captionRetryTarget } from "@/lib/media-group";
+import { QueuedAttachment } from "./queued-attachment";
 
 interface MessageRowProps {
   message: BetaMessage;
@@ -230,6 +232,8 @@ interface MessageRowProps {
   /** Tapping a group sender's avatar opens that person's profile. */
   onSenderPress?: (message: BetaMessage) => void;
   onRetry: (message: BetaMessage) => void;
+  /** Withdraw a message that still waits for its attachment to upload. */
+  onCancelSending?: (message: BetaMessage) => void;
   onViewed: (message: BetaMessage) => void;
   onReveal: (message: BetaMessage) => void;
   onOpenThread?: (message: BetaMessage) => void;
@@ -962,6 +966,7 @@ export const MessageRow = memo(function MessageRow({
   captionRetryable = false,
   retrying = false,
   captionRetrying = false,
+  onCancelSending,
   onReply,
   onQuotePress,
   onActions,
@@ -2189,6 +2194,14 @@ export const MessageRow = memo(function MessageRow({
             </View>
           ) : null}
 
+          {!hidden && message.status === "pending" && !message.media ? (
+            <QueuedAttachment
+              message={message}
+              color={metaInk}
+              onCancel={onCancelSending}
+            />
+          ) : null}
+
           {hidden ? (
             <View style={styles.deleted}>
               <AppText variant="body" color={colors.muted}>
@@ -2210,7 +2223,8 @@ export const MessageRow = memo(function MessageRow({
           ) : !message.text &&
             !message.media &&
             message.status === "pending" &&
-            Boolean(message.pending_media_id) ? (
+            Boolean(message.pending_media_id) &&
+            !isOutboxLocalMediaMarker(message.pending_media_id) ? (
             <AppText variant="reading" color={colors.muted} style={styles.text}>
               {t("message.sendingAttachment")}
             </AppText>
