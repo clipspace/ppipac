@@ -172,6 +172,9 @@ import dev.ppipac.spike.data.pollTally
 import dev.ppipac.spike.data.pollVoteAffordance
 import dev.ppipac.spike.data.pollVoteFailure
 import dev.ppipac.spike.data.pollVoterGroups
+import dev.ppipac.spike.data.pollVoterLabel
+import dev.ppipac.spike.data.pollVoterSummary
+import dev.ppipac.spike.data.PollVoterSummary
 import dev.ppipac.spike.data.readerLabel
 import dev.ppipac.spike.data.ReaderLookup
 import dev.ppipac.spike.data.SeenByOptions
@@ -536,6 +539,7 @@ fun ChatScreen(
                             hasOlder = state.hasOlder,
                             loadingOlder = state.loadingOlder,
                             chatTitle = route.title,
+                            source = route.source,
                             direct = route.kind == "direct",
                             userId = state.userId,
                             selfIds = selfIds,
@@ -846,6 +850,7 @@ private fun MessageList(
     hasOlder: Boolean,
     loadingOlder: Boolean,
     chatTitle: String,
+    source: String,
     direct: Boolean,
     userId: String?,
     selfIds: List<String>,
@@ -906,6 +911,7 @@ private fun MessageList(
                         userId = userId,
                         selfIds = selfIds,
                         lookup = lookup,
+                        source = source,
                         pollBusyId = pollBusyId,
                         downloadingMedia = downloadingMedia,
                         downloadProgress = downloadProgress,
@@ -1216,6 +1222,7 @@ private fun Bubble(
     userId: String?,
     selfIds: List<String>,
     lookup: ReaderLookup,
+    source: String,
     pollBusyId: String?,
     downloadingMedia: String?,
     downloadProgress: Float,
@@ -1557,6 +1564,7 @@ private fun Bubble(
                         PollCard(
                             poll = message.poll,
                             userId = userId,
+                            source = source,
                             isMine = outgoing,
                             busy = pollBusyId == message.id,
                             onVote = { optionIds -> onVotePoll(message, optionIds) },
@@ -1893,6 +1901,7 @@ private fun MissingMediaCard(kind: String, text: MediaUnavailableText) {
 private fun PollCard(
     poll: Poll,
     userId: String?,
+    source: String,
     isMine: Boolean,
     busy: Boolean,
     onVote: suspend (List<String>) -> Unit,
@@ -1923,8 +1932,7 @@ private fun PollCard(
     val canClose = canClosePoll(poll, isMine)
     val canViewVotes = canViewPollVotes(poll)
     val voterGroups = if (canViewVotes) pollVoterGroups(poll) else emptyList()
-    val footer = pollFooter(poll, tally) +
-        if (poll.anonymous && tally.known) " · voter names hidden" else ""
+    val footer = pollFooter(poll, tally)
 
     fun cast(optionIds: List<String>, previous: List<String>) {
         if (!acceptingVotes || submitting) return
@@ -1935,7 +1943,7 @@ private fun PollCard(
                 onVote(optionIds)
             } catch (cause: Exception) {
                 // Never keep a selection the server refused; explain inline.
-                val failure = pollVoteFailure(previous, cause)
+                val failure = pollVoteFailure(previous, cause, source)
                 selected = failure.selected
                 error = failure.error
             } finally {
@@ -1991,8 +1999,7 @@ private fun PollCard(
                     acceptingVotes = acceptingVotes,
                     readOnly = affordance == PollVoteAffordance.ReadOnly,
                     multiple = poll.multiple,
-                    voters = votersForOption(poll, option.id)
-                        .filter { !it.name.isNullOrBlank() },
+                    voterSummary = pollVoterSummary(votersForOption(poll, option.id)),
                     onClick = { press(option.id) },
                 )
             }
@@ -2116,6 +2123,7 @@ private fun PollVotesSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            val label = pollVoterLabel(voter)
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
@@ -2126,14 +2134,14 @@ private fun PollVotesSheet(
                                     ),
                             ) {
                                 Text(
-                                    text = initials(voter.name.orEmpty()),
+                                    text = initials(label),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Ppipac.ground,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }
                             Text(
-                                text = voter.name ?: "Unknown voter",
+                                text = label,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Ppipac.text,
                                 maxLines = 1,
@@ -2161,7 +2169,7 @@ private fun PollOptionRow(
     acceptingVotes: Boolean,
     readOnly: Boolean,
     multiple: Boolean,
-    voters: List<PollVoter>,
+    voterSummary: PollVoterSummary,
     onClick: () -> Unit,
 ) {
     // The result bar grows with a fraction instead of a width change, so a vote
@@ -2244,10 +2252,10 @@ private fun PollOptionRow(
                     modifier = Modifier.padding(start = 23.dp),
                 )
             }
-            if (voters.isNotEmpty()) {
-                val names = voters.mapNotNull { it.name }.take(4).joinToString(", ")
+            if (voterSummary.labels.isNotEmpty()) {
                 Text(
-                    text = names + if (voters.size > 4) " +${voters.size - 4}" else "",
+                    text = voterSummary.labels.joinToString(", ") +
+                        if (voterSummary.extra > 0) " +${voterSummary.extra}" else "",
                     style = pollMicro(),
                     color = Ppipac.muted,
                     maxLines = 1,

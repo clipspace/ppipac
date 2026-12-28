@@ -26,6 +26,8 @@ import dev.ppipac.spike.data.pollTotals
 import dev.ppipac.spike.data.pollVoteAffordance
 import dev.ppipac.spike.data.pollVoteCount
 import dev.ppipac.spike.data.pollVoterGroups
+import dev.ppipac.spike.data.pollVoterLabel
+import dev.ppipac.spike.data.pollVoterSummary
 import dev.ppipac.spike.data.sameBallot
 import dev.ppipac.spike.data.selectedPollOptions
 import dev.ppipac.spike.data.voteErrorMessage
@@ -329,14 +331,57 @@ class PollTest {
     }
 
     @Test
-    fun namedVotersAreHiddenOnAnAnonymousPoll() {
+    fun anonymousFlagNeverHidesVoters() {
         val votes = listOf(vote("o1", "a", "Anna"), vote("o1", "b"))
-        assertEquals(listOf("Anna"), votersForOption(poll(votes = votes), "o1").map { it.name })
-        assertTrue(votersForOption(poll(votes = votes, anonymous = true), "o1").isEmpty())
+        assertEquals(listOf("Anna", null), votersForOption(poll(votes = votes), "o1").map { it.name })
+        assertEquals(
+            listOf("Anna", null),
+            votersForOption(poll(votes = votes, anonymous = true), "o1").map { it.name },
+        )
+        val voters = listOf(PollVoter("a", "Anna", listOf("o1")), PollVoter("b", null, listOf("o2")))
+        val hidden = poll(native = true, anonymous = true, voters = voters)
+        assertEquals(listOf("a"), votersForOption(hidden, "o1").map { it.id })
+        assertEquals(listOf("b"), votersForOption(hidden, "o2").map { it.id })
+        assertTrue(votersForOption(poll(anonymous = true), "o1").isEmpty())
     }
 
     @Test
-    fun voterIdentitiesComeFromVotersFirstThenFromNamedVotes() {
+    fun anonymousUpdateKeepsAndUnionsVoters() {
+        val current = poll(
+            native = true,
+            voters = listOf(PollVoter("a", "Anna", listOf("o1"))),
+            totals = listOf(PollTotal("o1", 1), PollTotal("o2", 0)),
+        )
+        val anonymous = poll(
+            native = true,
+            anonymous = true,
+            voters = listOf(PollVoter("b", "Boris", listOf("o2"))),
+            totals = listOf(PollTotal("o1", 1), PollTotal("o2", 1)),
+        )
+        val merged = mergePollUpdate(current, anonymous)
+        assertTrue(merged.anonymous)
+        assertEquals(listOf("b"), merged.voters.map { it.id })
+        val partial = poll(
+            native = true,
+            anonymous = true,
+            countsPartial = true,
+            voters = listOf(PollVoter("c", "Cyril", listOf("o2"))),
+            totals = listOf(PollTotal("o1", 0)),
+        )
+        assertEquals(
+            listOf("a", "c"),
+            mergePollUpdate(current, partial).voters.map { it.id },
+        )
+        val snapshots = poll(
+            native = true,
+            anonymous = true,
+            totals = listOf(PollTotal("o1", 1), PollTotal("o2", 0)),
+        )
+        assertEquals(listOf("a"), mergePollUpdate(current, snapshots).voters.map { it.id })
+    }
+
+    @Test
+    fun voterIdentitiesComeFromVotersFirstThenFromVotesIncludingNameless() {
         val voters = listOf(
             PollVoter("a", "Anna", listOf("o1", "o2")),
             PollVoter("b", null, listOf("o2")),
@@ -348,9 +393,21 @@ class PollTest {
         assertEquals(listOf("a"), votersForOption(withVoters, "o1").map { it.id })
         assertEquals(listOf("a", "b"), votersForOption(withVoters, "o2").map { it.id })
 
-        // A server that predates the field keeps identities on the votes.
-        val fromVotes = poll(votes = listOf(vote("o1", "a", "Anna"), vote("o1", "b")))
-        assertEquals(listOf("a"), votersForOption(fromVotes, "o1").map { it.id })
+        // A server that predates the field keeps identities on the votes,
+        // including nameless and whitespace-named voters.
+        val fromVotes = poll(
+            anonymous = true,
+            votes = listOf(
+                vote("o1", "a", "Ada"),
+                vote("o1", "b"),
+                vote("o1", "c", "  "),
+                vote("o1", "a", null),
+            ),
+        )
+        val picked = votersForOption(fromVotes, "o1")
+        assertEquals(listOf("a", "b", "c"), picked.map { it.id })
+        assertEquals(listOf("Ada", null, null), picked.map { it.name })
+        assertEquals(listOf("o1"), picked.first().options)
     }
 
     @Test
@@ -394,7 +451,7 @@ class PollTest {
     }
 
     @Test
-    fun anonymityClearsVotersAndVoterGroupsListOnlyNamedPeople() {
+    fun voterGroupsIncludeAnonymousAndNamelessVoters() {
         val voters = listOf(
             PollVoter("a", "Anna", listOf("o1")),
             PollVoter("b", " ", listOf("o2")),
@@ -408,14 +465,53 @@ class PollTest {
         val groups = pollVoterGroups(visible)
         assertEquals(listOf("o1", "o2"), groups.map { it.option.id })
         assertEquals(listOf(3, 2), groups.map { it.count })
-        assertEquals(listOf("Anna"), groups[0].voters.map { it.name })
-        assertEquals(listOf("Cyril"), groups[1].voters.map { it.name })
+        assertEquals(listOf("a"), groups[0].voters.map { it.id })
+        assertEquals(listOf("b", "c"), groups[1].voters.map { it.id })
         assertTrue(canViewPollVotes(visible))
-        assertFalse(canViewPollVotes(visible.copy(anonymous = true)))
-        assertTrue(pollVoterGroups(visible.copy(anonymous = true)).isEmpty())
 
-        val hidden = poll(native = true, anonymous = true, voters = voters)
-        assertTrue(mergePollUpdate(hidden, visible).voters.isEmpty())
+        val anonymous = visible.copy(anonymous = true)
+        assertTrue(canViewPollVotes(anonymous))
+        assertEquals(listOf("o1", "o2"), pollVoterGroups(anonymous).map { it.option.id })
+    }
+
+    @Test
+    fun voterLabelsAndInlineSummary() {
+        assertEquals("Ada", pollVoterLabel(PollVoter("u1", " Ada ", listOf("a"))))
+        assertEquals("Unknown voter", pollVoterLabel(PollVoter("u1", "  ", listOf("a"))))
+        assertEquals("Unknown voter", pollVoterLabel(PollVoter("u1", null, listOf("a"))))
+
+        val voters = listOf(
+            PollVoter("u1", "Ada", listOf("a")),
+            PollVoter("u2", null, listOf("a")),
+            PollVoter("u3", "Cy", listOf("a")),
+            PollVoter("u4", "Dee", listOf("a")),
+            PollVoter("u5", "Eve", listOf("a")),
+        )
+        val summary = pollVoterSummary(voters)
+        assertEquals(listOf("Ada", "Cy", "Dee", "Eve"), summary.labels)
+        assertEquals(1, summary.extra)
+        val two = pollVoterSummary(voters.take(2))
+        assertEquals(listOf("Ada", "Unknown voter"), two.labels)
+        assertEquals(0, two.extra)
+
+        val unnamed = pollVoterSummary(
+            listOf(
+                PollVoter("u1", null, listOf("a")),
+                PollVoter("u2", null, listOf("a")),
+                PollVoter("u3", null, listOf("a")),
+            ),
+        )
+        assertEquals(listOf("Unknown voter ×3"), unnamed.labels)
+        assertEquals(0, unnamed.extra)
+        val mixed = pollVoterSummary(
+            listOf(
+                PollVoter("u1", "Ada", listOf("a")),
+                PollVoter("u2", null, listOf("a")),
+                PollVoter("u3", null, listOf("a")),
+            ),
+        )
+        assertEquals(listOf("Ada", "Unknown voter ×2"), mixed.labels)
+        assertEquals(0, mixed.extra)
     }
 
     @Test
@@ -476,6 +572,22 @@ class PollTest {
         assertEquals(
             "Your vote was not saved.",
             voteErrorMessage(ApiException(500, "weird", "raw server string")),
+        )
+        assertEquals(
+            "WhatsApp didn't share this poll's secret, so it can't be voted from here.",
+            voteErrorMessage(ApiException(409, "poll_secret_unavailable", "raw")),
+        )
+        assertEquals(
+            "The connection to this source is down. Try again in a moment.",
+            voteErrorMessage(ApiException(502, "x", "raw"), source = "telegram"),
+        )
+        assertEquals(
+            "The connection to this source is down. Try again in a moment.",
+            voteErrorMessage(ApiException(409, "bridge_unavailable", "raw"), source = "discord"),
+        )
+        assertEquals(
+            "The WhatsApp connection is down. Try again in a moment.",
+            voteErrorMessage(ApiException(502, "x", "raw"), source = "whatsapp"),
         )
         // Errors the app raised itself keep their message: it is copy, not a server string.
         assertEquals("You're offline. Voting needs a connection.", voteErrorMessage(Exception("You're offline. Voting needs a connection.")))

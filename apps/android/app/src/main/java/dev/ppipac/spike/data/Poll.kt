@@ -121,13 +121,11 @@ fun mergePollUpdate(current: Poll, incoming: Poll): Poll {
         PollTotal(option.id, count)
     }
     val voters: List<PollVoter> = when {
-        incoming.anonymous -> emptyList()
         completeSnapshot -> {
-            val positive = totals.any { it.count > 0 }
-            // A public snapshot with positive counts but no voter list is an
-            // older bridge that reported totals only: keep the identities
-            // already shown.
-            if (incoming.voters.isEmpty() && positive && current.voters.isNotEmpty()) {
+            // A snapshot with positive counts but no voter list is an older
+            // bridge that reported totals only: keep the identities already
+            // shown.
+            if (incoming.voters.isEmpty() && totals.any { it.count > 0 } && current.voters.isNotEmpty()) {
                 current.voters
             } else {
                 incoming.voters.map { preservePollVoterName(it, current.voters) }
@@ -154,12 +152,14 @@ fun mergePollUpdate(current: Poll, incoming: Poll): Poll {
             merged
         }
     }
+    // The `anonymous` flag is kept as data, but never hides voters: whoever
+    // the bridge can name is shown.
     return incoming.copy(
         options = options,
         anonymous = current.anonymous || incoming.anonymous,
         totals = totals,
         votes = current.votes,
-        voters = if (current.anonymous || incoming.anonymous) emptyList() else voters,
+        voters = voters,
         countsPartial = !completeSnapshot,
     )
 }
@@ -341,31 +341,37 @@ fun applyPollVote(
 /**
  * The people a poll shows as having picked one option.
  *
- * A native poll carries [Poll.voters] (only when WhatsApp does not hide them);
- * a local poll, or a server that predates the field, keeps identities on
- * [Poll.votes] instead. An anonymous poll always answers with nobody: the
- * counts stay, the names do not.
+ * A native poll carries [Poll.voters] as far as the bridge could see them —
+ * anonymous polls included; a local poll, or a server that predates the field,
+ * keeps identities on [Poll.votes] instead. A voter the server never named is
+ * still returned with their id and no name rather than dropped.
+ * [Poll.anonymous] is display-only here: it never filters this list.
  */
 fun votersForOption(poll: Poll, optionId: String): List<PollVoter> {
-    if (poll.anonymous) return emptyList()
     if (poll.voters.isNotEmpty()) {
         return poll.voters.filter { it.options.contains(optionId) }
     }
     val fromVotes = LinkedHashMap<String, PollVoter>()
     poll.votes.forEach { vote ->
         if (vote.optionId != optionId) return@forEach
-        val name = vote.voterName ?: return@forEach
-        val previous = fromVotes[vote.voterId]
+        val incomingName = vote.voterName?.trim()
+        val entry = fromVotes[vote.voterId]
+        if (entry != null) {
+            if (entry.name.isNullOrEmpty() && !incomingName.isNullOrEmpty()) {
+                fromVotes[vote.voterId] = entry.copy(name = incomingName)
+            }
+            return@forEach
+        }
         fromVotes[vote.voterId] = PollVoter(
             id = vote.voterId,
-            name = name,
-            options = (previous?.options ?: emptyList()) + optionId,
+            name = incomingName?.takeIf { it.isNotEmpty() },
+            options = listOf(optionId),
         )
     }
     return fromVotes.values.toList()
 }
 
-/** One option's named voters, the groups the votes sheet lists. */
+/** One option's voters, the groups the votes sheet lists. */
 data class PollVoterGroup(
     val option: PollOption,
     val count: Int,
@@ -373,14 +379,14 @@ data class PollVoterGroup(
 )
 
 /**
- * The groups a "View votes" sheet lists: every option with at least one named
- * voter, its tally count and the voters in the order the poll gave them. An
- * anonymous poll, or one whose bridge never saw a name, lists nothing.
+ * The groups a "View votes" sheet lists: every option with at least one voter,
+ * its tally count and the voters in the order the poll gave them. Anonymous
+ * polls are included; a voter without a name renders under the fallback label.
  */
 fun pollVoterGroups(poll: Poll): List<PollVoterGroup> {
     val tally = pollTally(poll)
     return poll.options.mapNotNull { option ->
-        val voters = votersForOption(poll, option.id).filter { !it.name.isNullOrBlank() }
+        val voters = votersForOption(poll, option.id)
         if (voters.isEmpty()) return@mapNotNull null
         PollVoterGroup(
             option = option,
@@ -390,8 +396,8 @@ fun pollVoterGroups(poll: Poll): List<PollVoterGroup> {
     }
 }
 
-/** Whether the card offers "View votes": a public poll with a named voter. */
-fun canViewPollVotes(poll: Poll): Boolean = !poll.anonymous && pollVoterGroups(poll).isNotEmpty()
+/** Whether the card offers "View votes": any poll with at least one voter. */
+fun canViewPollVotes(poll: Poll): Boolean = pollVoterGroups(poll).isNotEmpty()
 
 /* ------------------------------------------------------------------- copy */
 
@@ -429,6 +435,54 @@ fun pollTally(poll: Poll): PollTally {
 /** The count for one option, or a dash when the tally is unknown. */
 fun pollCountLabel(count: Int, tally: PollTally): String =
     if (tally.known) count.toString() else "–"
+
+/** One voter's display label, falling back when the bridge never named them. */
+fun pollVoterLabel(voter: PollVoter, unknownLabel: String = "Unknown voter"): String {
+    val name = voter.name?.trim()
+    return if (name.isNullOrEmpty()) unknownLabel else name
+}
+
+data class PollVoterSummary(
+    /** Display labels, capped at [limit]; unnamed voters share one `×N` label. */
+    val labels: List<String>,
+    /** Voters left off the inline summary. */
+    val extra: Int,
+)
+
+/**
+ * The inline list under an option, from `pollVoterSummary()` in
+ * `lib/poll-text.ts`: distinct named voters first, then one aggregated
+ * fallback for the unnamed ones (`Unknown voter ×3`), at most [limit] labels.
+ */
+fun pollVoterSummary(
+    voters: List<PollVoter>,
+    unknownLabel: String = "Unknown voter",
+    limit: Int = 4,
+): PollVoterSummary {
+    val room = maxOf(0, limit)
+    val labels = ArrayList<String>()
+    val named = HashSet<String>()
+    var unnamed = 0
+    var covered = 0
+    for (voter in voters) {
+        val name = voter.name?.trim()
+        if (name.isNullOrEmpty()) {
+            unnamed += 1
+            continue
+        }
+        if (named.contains(name)) continue
+        named.add(name)
+        if (labels.size < room) {
+            labels.add(name)
+            covered += 1
+        }
+    }
+    if (unnamed > 0 && labels.size < room) {
+        labels.add(if (unnamed == 1) unknownLabel else "$unknownLabel ×$unnamed")
+        covered += unnamed
+    }
+    return PollVoterSummary(labels, maxOf(0, voters.size - covered))
+}
 
 /** The instruction line, only honest while the ballot accepts a vote. */
 fun pollPrompt(poll: Poll): String {
@@ -483,31 +537,36 @@ fun pollHint(
 private const val POLL_FALLBACK = "Your vote was not saved."
 private const val POLL_OFFLINE = "You're offline. Try again when you're connected."
 private const val POLL_BRIDGE_DOWN = "The WhatsApp connection is down. Try again in a moment."
+private const val POLL_BRIDGE_DOWN_OTHER = "The connection to this source is down. Try again in a moment."
 private const val POLL_CLOSED = "This poll is closed."
+private const val POLL_SECRET_UNAVAILABLE =
+    "WhatsApp didn't share this poll's secret, so it can't be voted from here."
 
 /**
  * Map a rejected vote to human copy. A server string is never printed
  * verbatim: an [ApiException] is mapped by code and status, and only an error
  * the app itself raised (offline notice, validation hint) keeps its message.
  */
-fun voteErrorMessage(cause: Throwable): String {
+fun voteErrorMessage(cause: Throwable, source: String? = null): String {
     if (cause is ApiException) {
         if (cause.status == 0) {
             return if (cause.code == "timeout") "The server did not answer in time." else POLL_OFFLINE
         }
+        val bridgeDown = if (source != null && source != "whatsapp") POLL_BRIDGE_DOWN_OTHER else POLL_BRIDGE_DOWN
         when (cause.code) {
             "unsupported_capability" -> return "Voting isn't available for this chat."
+            "poll_secret_unavailable" -> return POLL_SECRET_UNAVAILABLE
             "poll_closed", "gone" -> return POLL_CLOSED
             "already_voted" -> return "You have already voted in this poll."
             "bad_request" -> return "That choice isn't valid for this poll."
-            "bridge_unavailable" -> return POLL_BRIDGE_DOWN
+            "bridge_unavailable" -> return bridgeDown
             "account_not_found" -> return "That account is no longer on this server."
         }
         return when (cause.status) {
             401 -> "Your session has ended. Sign in again."
             410 -> POLL_CLOSED
             423 -> "The vault is locked. Unlock to continue."
-            502 -> POLL_BRIDGE_DOWN
+            502 -> bridgeDown
             else -> POLL_FALLBACK
         }
     }
@@ -518,8 +577,11 @@ fun voteErrorMessage(cause: Throwable): String {
 /** What the card does when a ballot is rejected: put the old ballot back and explain. */
 data class PollVoteFailure(val selected: List<String>, val error: String)
 
-fun pollVoteFailure(previous: List<String>, cause: Throwable): PollVoteFailure =
-    PollVoteFailure(previous.toList(), voteErrorMessage(cause))
+fun pollVoteFailure(
+    previous: List<String>,
+    cause: Throwable,
+    source: String? = null,
+): PollVoteFailure = PollVoteFailure(previous.toList(), voteErrorMessage(cause, source))
 
 /**
  * The poll to put back in the cache after a rejected ballot: the pre-vote poll
