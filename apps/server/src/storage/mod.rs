@@ -571,6 +571,33 @@ const MESSAGES_SCHEMA: &[&str] = &[
         acked_at INTEGER,
         updated_at INTEGER NOT NULL
     )",
+    // Files whose row or message was deleted on purpose. The Drive backup
+    // removes a copy only when it finds its id here (or a deleted message): a
+    // file that merely vanished, because the database was lost or replaced by
+    // an older one, leaves no trace and keeps its copy.
+    "CREATE TABLE IF NOT EXISTS media_deletions (
+        media_id TEXT PRIMARY KEY,
+        deleted_at INTEGER NOT NULL
+    )",
+];
+
+/// Triggers, so that every way of deleting (also through a foreign key) leaves
+/// its evidence in the same transaction. Created after the column migrations.
+const MESSAGES_TRIGGERS: &[&str] = &[
+    "CREATE TRIGGER IF NOT EXISTS trg_media_deleted AFTER DELETE ON media BEGIN \
+        INSERT OR REPLACE INTO media_deletions (media_id, deleted_at) \
+        VALUES (OLD.id, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); \
+     END",
+    "CREATE TRIGGER IF NOT EXISTS trg_message_media_deleted AFTER DELETE ON messages \
+     WHEN OLD.media_id IS NOT NULL BEGIN \
+        INSERT OR REPLACE INTO media_deletions (media_id, deleted_at) \
+        VALUES (OLD.media_id, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); \
+     END",
+    "CREATE TRIGGER IF NOT EXISTS trg_message_media_replaced AFTER UPDATE OF media_id ON messages \
+     WHEN OLD.media_id IS NOT NULL AND OLD.media_id IS NOT NEW.media_id BEGIN \
+        INSERT OR REPLACE INTO media_deletions (media_id, deleted_at) \
+        VALUES (OLD.media_id, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); \
+     END",
 ];
 
 /// Indexes are created after [`migrate_messages_schema`] because older
@@ -1300,8 +1327,9 @@ pub struct MediaBackupItem {
 #[derive(Debug, Default)]
 pub struct MediaBackupInventory {
     pub items: HashMap<Uuid, MediaBackupItem>,
-    /// Number of chats; zero together with no media means an empty database.
-    pub chats: i64,
+    /// Files that were deleted on purpose, or whose message was. An id may also
+    /// be in `items`: then something else still uses the file.
+    pub deleted: HashSet<Uuid>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5839,14 +5867,17 @@ impl UserStorage {
             }
         }
         drop(rows);
-        let chats: i64 = if only.is_some() {
-            0
-        } else {
-            sqlx::query_scalar("SELECT COUNT(*) FROM chats")
-                .fetch_one(&self.pool)
-                .await?
-        };
-        Ok(MediaBackupInventory { items, chats })
+        let deleted: Vec<String> = sqlx::query_scalar(
+            "SELECT media_id FROM media_deletions WHERE ?1 IS NULL OR media_id = ?1",
+        )
+        .bind(only.as_deref())
+        .fetch_all(&self.pool)
+        .await?;
+        let deleted = deleted
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+        Ok(MediaBackupInventory { items, deleted })
     }
 
     /// Bridges report disappearing messages through the message metadata; the
@@ -11186,7 +11217,7 @@ async fn open_messages_pool(path: &Path) -> Result<SqlitePool, AppError> {
         sqlx::query(statement).execute(&pool).await?;
     }
     migrate_messages_schema(&pool).await?;
-    for statement in MESSAGES_INDEXES {
+    for statement in MESSAGES_INDEXES.iter().chain(MESSAGES_TRIGGERS) {
         sqlx::query(statement).execute(&pool).await?;
     }
     harden_sqlite_permissions(path);

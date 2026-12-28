@@ -878,3 +878,167 @@ async fn dismissing_the_card_is_remembered() {
     media.post(&person, "disconnect", json!({})).await;
     assert_eq!(media.status(&person).await["prompt_dismissed"], true);
 }
+
+/* ------------------------------------------------------------------------- */
+/* Copies outlive a damaged database                                         */
+/* ------------------------------------------------------------------------- */
+
+impl Media {
+    async fn storage(&self, person: &Person) -> Arc<crate::storage::UserStorage> {
+        self.server
+            .state
+            .storage_for(&person.user)
+            .await
+            .expect("storage")
+    }
+
+    /// The vault database as it is now, for [`Self::roll_back`].
+    async fn snapshot(&self, person: &Person) -> Vec<u8> {
+        let target = self.server.data_dir().join("snapshot.db");
+        let _ = std::fs::remove_file(&target);
+        sqlx::query("VACUUM INTO ?")
+            .bind(target.to_string_lossy().into_owned())
+            .execute(self.storage(person).await.pool())
+            .await
+            .expect("snapshot");
+        std::fs::read(target).expect("read snapshot")
+    }
+
+    /// Replace the vault database behind the server's back; `None` loses it.
+    async fn roll_back(&self, person: &Person, to: Option<&[u8]>) {
+        self.storage(person).await.pool().close().await;
+        self.server.state.storage.invalidate(person.user.id).await;
+        let paths = UserPaths::new(self.server.data_dir(), &person.user.username).expect("paths");
+        let db = paths.messages_db();
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", db.display()));
+        }
+        if let Some(bytes) = to {
+            std::fs::write(&db, bytes).expect("write snapshot");
+        }
+    }
+
+    async fn work_for_days(&self, days: i64) {
+        for _ in 0..days {
+            self.later(24 * HOUR);
+            self.work().await;
+            self.later(UNUSED_GRACE);
+            self.work().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_older_or_lost_database_never_deletes_copies() {
+    let media = Media::new().await;
+    let person = media.linked("alice").await;
+    let mut expected = Vec::new();
+    for index in 0..30_u8 {
+        let bytes: &'static [u8] = Box::leak(vec![index; 10].into_boxed_slice());
+        expected.push((media.photo(&person, bytes).await.0, bytes));
+    }
+    media.work().await;
+    let older = media.snapshot(&person).await;
+    let newest: &[u8] = b"newer than the snapshot";
+    expected.push((media.photo(&person, newest).await.0, newest));
+    media.work_for_days(1).await;
+    media.assert_on_drive(&person, &expected);
+
+    // One of many is missing: far below any threshold.
+    media.roll_back(&person, Some(&older)).await;
+    media.work_for_days(9).await;
+    media.assert_on_drive(&person, &expected);
+
+    // Everything is gone and life goes on in a new database.
+    media.roll_back(&person, None).await;
+    let after: &[u8] = b"after the loss";
+    expected.push((media.photo(&person, after).await.0, after));
+    media.work_for_days(9).await;
+    media.assert_on_drive(&person, &expected);
+    assert_eq!(media.fake().count("DELETE"), 0);
+}
+
+#[tokio::test]
+async fn every_deliberate_deletion_leaves_evidence() {
+    let media = Media::new().await;
+    let person = media.linked("alice").await;
+    let account = Uuid::new_v4();
+
+    // Account removal, and the vault is locked before the worker sees it.
+    media.photo(&person, b"of the account").await;
+    media.work().await;
+    let storage = media.storage(&person).await;
+    sqlx::query("UPDATE chats SET account_id = ?")
+        .bind(account.to_string())
+        .execute(storage.pool())
+        .await
+        .expect("assign");
+    storage
+        .delete_account_chats_and_media(account)
+        .await
+        .expect("remove account");
+    media.server.state.unlocks.lock(person.user.id);
+    media.work_for_days(1).await;
+    media
+        .server
+        .state
+        .unlocks
+        .unlock(person.user.id, person.key.clone());
+    media.work_for_days(1).await;
+    media.assert_on_drive(&person, &[]);
+
+    // The server stops after the chats are gone, before the media rows are.
+    media.photo(&person, b"half removed").await;
+    media.work().await;
+    let storage = media.storage(&person).await;
+    sqlx::query("DELETE FROM chats")
+        .execute(storage.pool())
+        .await
+        .expect("cascade");
+    media.work_for_days(2).await;
+    media.assert_on_drive(&person, &[]);
+
+    // A single unused file.
+    let (unused, message) = media.photo(&person, b"unused").await;
+    media.work().await;
+    let storage = media.storage(&person).await;
+    sqlx::query("DELETE FROM messages WHERE id = ?")
+        .bind(message.to_string())
+        .execute(storage.pool())
+        .await
+        .expect("delete message");
+    assert!(storage
+        .delete_unreferenced_media(unused)
+        .await
+        .expect("delete media"));
+    media.work_for_days(1).await;
+    media.assert_on_drive(&person, &[]);
+}
+
+#[tokio::test]
+async fn a_copy_completed_after_its_deletion_is_found_and_removed() {
+    let media = Media::new().await;
+    let person = media.linked("alice").await;
+    let (id, _) = media.photo(&person, b"too late").await;
+    media.work().await;
+    let (file_id, late) = {
+        let fake = media.fake();
+        let (id, file) = fake.media()[0];
+        (id.clone(), file.clone())
+    };
+    let storage = media.storage(&person).await;
+    sqlx::query("DELETE FROM messages")
+        .execute(storage.pool())
+        .await
+        .expect("delete message");
+    storage
+        .delete_unreferenced_media(id)
+        .await
+        .expect("delete media");
+    media.work_for_days(1).await;
+    media.assert_on_drive(&person, &[]);
+    // Google finishes the upload although the answer to the deletion was 404.
+    media.fake().files.insert(file_id, late);
+    media.work_for_days(8).await;
+    media.assert_on_drive(&person, &[]);
+}

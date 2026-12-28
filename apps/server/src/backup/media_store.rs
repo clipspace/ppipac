@@ -67,7 +67,6 @@ pub struct MediaSettings {
     pub hold: Option<Hold>,
     pub hold_until: Option<i64>,
     pub hold_attempts: i64,
-    pub mass_delete_since: Option<i64>,
     pub last_uploaded_at: Option<i64>,
 }
 
@@ -85,7 +84,6 @@ impl Default for MediaSettings {
             hold: None,
             hold_until: None,
             hold_attempts: 0,
-            mass_delete_since: None,
             last_uploaded_at: None,
         }
     }
@@ -161,6 +159,9 @@ pub enum MediaChange {
     },
     /// The file must not be on Drive (any more).
     Remove { media_id: Uuid },
+    /// The file vanished without a trace before it was backed up. Whatever may
+    /// be on Drive stays there.
+    Forget { media_id: Uuid },
 }
 
 fn uuid_column(row: &SqliteRow, name: &str) -> Result<Uuid, AppError> {
@@ -218,7 +219,7 @@ impl Database {
         let row = sqlx::query(
             "SELECT prompt_dismissed, media_enabled, paused, disconnecting, media_folder_id, \
                 owner_tag, scan_needed, last_scan_at, hold_reason, hold_until, hold_attempts, \
-                mass_delete_since, last_uploaded_at \
+                last_uploaded_at \
              FROM drive_media_settings WHERE user_id = ?",
         )
         .bind(user_id.to_string())
@@ -240,7 +241,6 @@ impl Database {
             hold: hold.as_deref().and_then(Hold::parse),
             hold_until: row.try_get("hold_until")?,
             hold_attempts: row.try_get("hold_attempts")?,
-            mass_delete_since: row.try_get("mass_delete_since")?,
             last_uploaded_at: row.try_get("last_uploaded_at")?,
         })
     }
@@ -342,19 +342,6 @@ impl Database {
         .bind(user_id.to_string())
         .execute(self.pool())
         .await?;
-        Ok(())
-    }
-
-    pub async fn set_drive_mass_delete_since(
-        &self,
-        user_id: Uuid,
-        since: Option<i64>,
-    ) -> Result<(), AppError> {
-        sqlx::query("UPDATE drive_media_settings SET mass_delete_since = ? WHERE user_id = ?")
-            .bind(since)
-            .bind(user_id.to_string())
-            .execute(self.pool())
-            .await?;
         Ok(())
     }
 
@@ -500,6 +487,16 @@ impl Database {
                     .bind(sha256.as_deref())
                     .bind(sort_at)
                     .bind(now)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                MediaChange::Forget { media_id } => {
+                    sqlx::query(
+                        "DELETE FROM drive_media \
+                         WHERE user_id = ? AND media_id = ? AND state != 'done'",
+                    )
+                    .bind(&user)
+                    .bind(media_id.to_string())
                     .execute(&mut *tx)
                     .await?;
                 }
