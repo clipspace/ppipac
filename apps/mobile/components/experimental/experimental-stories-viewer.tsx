@@ -326,7 +326,7 @@ export function ExperimentalStoriesViewer({
   const progressItemCount = useSharedValue(1);
   const viewedRef = useRef<Set<string>>(new Set());
   const swipeAtRef = useRef(0);
-  const pressStartRef = useRef(0);
+  const pressStartRef = useRef({ at: 0, x: 0, y: 0 });
   const imageElapsedRef = useRef(0);
   const imageStartedAtRef = useRef<number | null>(null);
   const autoDoneKeyRef = useRef("");
@@ -742,11 +742,20 @@ export function ExperimentalStoriesViewer({
     (event: GestureResponderEvent) => {
       setHolding(false);
       const now = Date.now();
-      const heldMs =
-        pressStartRef.current > 0 ? now - pressStartRef.current : 0;
-      pressStartRef.current = 0;
-      // Releasing a hold or a drag must not also navigate.
-      if (!storyPressIsTap(heldMs, now - swipeAtRef.current)) return;
+      const start = pressStartRef.current;
+      pressStartRef.current = { at: 0, x: 0, y: 0 };
+      const { pageX, pageY } = event.nativeEvent;
+      // Releasing a hold or a drag must not also navigate. A sideways drag from
+      // the screen edge is never ours, yet the press still ends as a tap.
+      if (
+        !storyPressIsTap(
+          start.at > 0 ? now - start.at : 0,
+          now - swipeAtRef.current,
+          start.at > 0 ? Math.hypot(pageX - start.x, pageY - start.y) : 0,
+        )
+      ) {
+        return;
+      }
       const x =
         typeof event.nativeEvent.locationX === "number"
           ? event.nativeEvent.locationX
@@ -846,8 +855,12 @@ export function ExperimentalStoriesViewer({
               accessibilityRole="button"
               accessibilityLabel={mediaLabel}
               onPress={handleTap}
-              onPressIn={() => {
-                pressStartRef.current = Date.now();
+              onPressIn={(event) => {
+                pressStartRef.current = {
+                  at: Date.now(),
+                  x: event.nativeEvent.pageX,
+                  y: event.nativeEvent.pageY,
+                };
                 setHolding(true);
               }}
               onPressOut={() => setHolding(false)}
