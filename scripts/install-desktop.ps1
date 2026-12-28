@@ -150,6 +150,22 @@ try {
     Write-Host "installed $dest ($tag)"
     Write-Host 'launch it with: ppipac-desktop.exe'
     Write-Host 'note: the binary is not code-signed; SmartScreen may say "unknown publisher" (More info -> Run anyway).'
+
+    # Zástupce v nabídce Start
+    try {
+        $startMenuDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+        New-Item -ItemType Directory -Path $startMenuDir -Force | Out-Null
+        $shortcutPath = Join-Path $startMenuDir 'ppipac.lnk'
+        $shell = New-Object -ComObject WScript.Shell
+        $shortcut = $shell.CreateShortcut($shortcutPath)
+        $shortcut.TargetPath = $dest
+        $shortcut.WorkingDirectory = $installDir
+        $shortcut.Description = 'ppipac desktop client'
+        $shortcut.Save()
+        Say "přidán zástupce do nabídky Start: $shortcutPath"
+    } catch {
+        Say "warning: cannot create Start menu shortcut: $_"
+    }
 } finally {
     Remove-Item -Path $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
