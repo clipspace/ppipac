@@ -224,6 +224,28 @@ describe("active pinned banner list", () => {
     ).toBe("Alice");
   });
 
+  it("rejects masked placeholders in stored, lookup and direct titles", () => {
+    expect(
+      pinAuthorName(
+        {
+          sender_id: "247570538430587@lid",
+          sender_name: "+420∙∙∙∙∙∙∙66",
+        },
+        {
+          chatTitle: "Group",
+          direct: false,
+          names: new Map([["247570538430587@lid", "+420∙∙∙∙∙∙∙66"]]),
+        },
+      ),
+    ).toBe(translateCurrent("beta.unknownMember"));
+    expect(
+      pinAuthorName(
+        { sender_id: "247570538430587@lid", sender_name: "+420∙∙∙∙∙∙∙66" },
+        { chatTitle: "+420∙∙∙∙∙∙∙66", direct: true },
+      ),
+    ).toBe(translateCurrent("beta.unknownMember"));
+  });
+
   it("falls back to neutral copy when the snippet is missing", () => {
     expect(pinSnippet({ snippet: "  hi  " })).toBe("hi");
     expect(pinSnippet({ snippet: null })).toBe(

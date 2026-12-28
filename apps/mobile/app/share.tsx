@@ -43,6 +43,10 @@ import { colors, radius } from "@/lib/theme";
 import type { ChatRow } from "@/lib/types";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import { filterChatRows } from "@/lib/chat-search";
+import {
+  buildContactDirectory,
+  resolveChatTitle,
+} from "@/lib/contact-names";
 import { cachedDeviceContacts } from "@/lib/device-contacts";
 import { useChatPrefs } from "@/lib/local-prefs";
 import { SearchField } from "@/components/ui/search-field";
@@ -80,6 +84,10 @@ export default function ShareScreen() {
         deviceContacts: cachedDeviceContacts(),
       }),
     [contactsQuery, prefs, query, rows],
+  );
+  const contactDirectory = useMemo(
+    () => buildContactDirectory(contactsQuery ?? []),
+    [contactsQuery],
   );
 
   const assets = useMemo(
@@ -162,9 +170,13 @@ export default function ShareScreen() {
 
   const renderRow = useCallback(
     ({ item }: { item: ChatRow }) => (
-      <ChatRowItem row={item} onOpen={openChat} />
+      <ChatRowItem
+        row={item}
+        onOpen={openChat}
+        contactDirectory={contactDirectory}
+      />
     ),
-    [openChat],
+    [contactDirectory, openChat],
   );
 
   const decision = decideAuthRoute(status, "app");
@@ -175,8 +187,15 @@ export default function ShareScreen() {
   if (decision.kind === "redirect") return <AuthRedirect href={decision.href} />;
 
   const canSend = plan.hasContent;
-  const busyTitle = busyChatId
-    ? (rows ?? []).find((row) => row.chat.id === busyChatId)?.chat.title
+  const busyRow = busyChatId
+    ? (rows ?? []).find((row) => row.chat.id === busyChatId)
+    : undefined;
+  const busyTitle = busyRow
+    ? (resolveChatTitle(
+        busyRow.chat,
+        contactDirectory,
+        cachedDeviceContacts(),
+      ) ?? t("chat.conversationFallback"))
     : null;
   const fileCountLabel = t(
     plan.assets.length === 1 ? "share.fileOne" : "share.fileOther",

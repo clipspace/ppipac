@@ -5,6 +5,7 @@ import type { BetaMessage } from "@/lib/types";
 import { formatFullTimestamp } from "@/lib/format";
 import { messageSnippet } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { senderLabel } from "@/lib/sender-label";
 import { colors, fonts, layout } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { Button, TextButton } from "./ui/button";
@@ -17,6 +18,10 @@ interface ThreadSheetProps {
   root: BetaMessage | null;
   replies: BetaMessage[];
   chatTitle: string;
+  direct?: boolean;
+  /** Participant/contact lookup for resolved reply authors. */
+  names?: ReadonlyMap<string, string>;
+  phones?: ReadonlyMap<string, string>;
   sending: boolean;
   error: string | null;
   onClose: () => void;
@@ -28,6 +33,9 @@ export function ThreadSheet({
   root,
   replies,
   chatTitle,
+  direct = false,
+  names,
+  phones,
   sending,
   error,
   onClose,
@@ -35,6 +43,14 @@ export function ThreadSheet({
 }: ThreadSheetProps) {
   const { t } = useI18n();
   const [text, setText] = useState("");
+
+  const authorOf = (message: BetaMessage) =>
+    senderLabel(message, {
+      chatTitle,
+      direct,
+      names,
+      phones,
+    });
 
   useEffect(() => {
     if (open) setText("");
@@ -75,8 +91,7 @@ export function ThreadSheet({
 
         <View style={styles.root}>
           <AppText variant="micro" color={colors.ink} style={styles.author}>
-            {root.direction === "outgoing" ? t("chat.you") : chatTitle} ·{" "}
-            {formatFullTimestamp(root.timestamp)}
+            {authorOf(root)} · {formatFullTimestamp(root.timestamp)}
           </AppText>
           <AppText variant="reading" style={styles.rootText}>
             {messageSnippet(root)}
@@ -94,8 +109,7 @@ export function ThreadSheet({
           replies.map((reply) => (
             <View key={reply.id} style={styles.reply}>
               <AppText variant="micro" color={colors.ink} style={styles.author}>
-                {reply.direction === "outgoing" ? t("chat.you") : chatTitle} ·{" "}
-                {formatFullTimestamp(reply.timestamp)}
+                {authorOf(reply)} · {formatFullTimestamp(reply.timestamp)}
               </AppText>
               <AppText variant="reading" style={styles.replyText}>
                 {messageSnippet(reply)}

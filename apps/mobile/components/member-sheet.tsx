@@ -4,9 +4,13 @@ import { Pressable, StyleSheet, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import type { ChatParticipant } from "@ppipac/contracts";
 
-import { formatPhone } from "@/lib/format";
+import {
+  participantDisplayName,
+  type ContactDirectory,
+} from "@/lib/contact-names";
 import { translateCurrent, useI18n } from "@/lib/i18n";
 import { tapLight } from "@/lib/haptics";
+import { senderPhone, UNKNOWN_MEMBER } from "@/lib/sender-label";
 import { colors, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { IconButton } from "./ui/button";
@@ -16,15 +20,15 @@ import { Rule } from "./ui/rule";
 import { Sheet } from "./ui/sheet";
 
 /**
- * The same fallback order the member list uses: a real name first, then the
- * number the way a person reads it, then the raw network id.
+ * The same fallback order the member list uses: a saved contact name, then a
+ * valid member name, then the number the way a person reads it, then a neutral
+ * unknown label — never a raw LID or masked phone placeholder.
  */
-export function memberName(participant: ChatParticipant): string {
-  return (
-    participant.name?.trim() ||
-    (participant.phone_number ? formatPhone(participant.phone_number) : "") ||
-    participant.id
-  );
+export function memberName(
+  participant: ChatParticipant,
+  directory?: ContactDirectory | null,
+): string {
+  return participantDisplayName(participant, directory, UNKNOWN_MEMBER);
 }
 
 export function memberRoleLabel(
@@ -82,11 +86,14 @@ function ActionRow({
 export function MemberSheet({
   chatId,
   participant,
+  directory,
   onClose,
 }: {
   /** The group chat, used to fetch this sender's photo. */
   chatId: string;
   participant: ChatParticipant | null;
+  /** Merged contact/participant lookup for saved names and phones. */
+  directory?: ContactDirectory | null;
   onClose: () => void;
 }) {
   const { t } = useI18n();
@@ -97,10 +104,14 @@ export function MemberSheet({
   const active = participant ?? lastParticipant.current;
   if (!active) return null;
 
-  const name = memberName(active);
+  const name = memberName(active, directory);
   const role = memberRoleLabel(active.admin);
   const network = isNetworkContact(active.id);
-  const phone = active.phone_number;
+  const phone = senderPhone(
+    active.id,
+    active,
+    directory?.phoneFor(active.id) ?? null,
+  );
 
   function copy(value: string) {
     Clipboard.setStringAsync(value).catch(() => {});
@@ -131,9 +142,9 @@ export function MemberSheet({
           <AppText variant="title" style={styles.name} numberOfLines={2}>
             {name}
           </AppText>
-          {active.name && phone ? (
+          {phone && name !== phone ? (
             <AppText variant="meta" style={styles.centered}>
-              {formatPhone(phone)}
+              {phone}
             </AppText>
           ) : null}
           <View style={styles.badges}>

@@ -984,6 +984,12 @@ export const MessageRow = memo(function MessageRow({
   const wallpaper = useChatWallpaper(message.chat_id);
   const [instagramLink, setInstagramLink] = useState<string | null>(null);
   const outgoing = message.direction === "outgoing";
+  const senderContext: SenderContext = {
+    chatTitle,
+    direct,
+    names: participantNames,
+    phones: participantPhones,
+  };
   /** Linked caption half of a split media+caption send, when present. */
   const caption = captionMessage ?? null;
   const captionId = caption?.id ?? null;
@@ -1571,7 +1577,7 @@ export const MessageRow = memo(function MessageRow({
   if (message.kind === "call") {
     const info = callMessageInfo(message);
     const label = t(callMessageLabelKey(info));
-    const caller = message.sender_name?.trim() ?? "";
+    const caller = outgoing ? "" : senderLabel(message, senderContext);
     const head = caller !== "" ? `${caller} · ${label}` : label;
     return (
       <CallNotice
@@ -1608,18 +1614,10 @@ export const MessageRow = memo(function MessageRow({
   // In a group the quoted message is someone else, so the chat title would just
   // repeat the group name (or a raw JID before the subject syncs). Use the
   // quoted message's own sender label, the way WhatsApp labels a reply.
-  const senderContext: SenderContext = {
-    chatTitle,
-    direct,
-    names: participantNames,
-    phones: participantPhones,
-  };
   const replyAuthor = replyMessage
     ? replyMessage.direction === "outgoing"
       ? t("chat.you")
-      : direct
-        ? chatTitle
-        : senderLabel(replyMessage, senderContext)
+      : senderLabel(replyMessage, senderContext)
     : t("message.earlierMessage");
   const replySnippet = message.reply_to
     ? replyMessage

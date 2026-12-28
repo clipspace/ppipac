@@ -8,8 +8,12 @@ import Svg, { Path } from "react-native-svg";
 
 import type { ChatRow } from "@/lib/types";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
+import {
+  EMPTY_CONTACT_DIRECTORY,
+  resolveChatTitle,
+  type ContactDirectory,
+} from "@/lib/contact-names";
 import { cachedDeviceContacts } from "@/lib/device-contacts";
-import { displayChatTitle } from "@/lib/sms-display";
 import { sourceBrandName, sourceMonogram } from "@/lib/source-brand";
 import { previewSemantics } from "@/lib/chat-preview";
 import { chatPreview, formatRelativeTime, truncate } from "@/lib/format";
@@ -34,6 +38,8 @@ interface ChatRowItemProps {
   pinned?: boolean;
   draft?: string;
   labels?: string[];
+  /** Merged API contact lookup for saved names/titles and sender labels. */
+  contactDirectory?: ContactDirectory;
   /** Show the network's corner tag; off when the inbox is filtered to one. */
   showSource?: boolean;
   /**
@@ -58,12 +64,18 @@ export const ChatRowItem = memo(function ChatRowItem({
   pinned = false,
   draft = "",
   labels = [],
+  contactDirectory = EMPTY_CONTACT_DIRECTORY,
   showSource = false,
   entrance,
   entranceIndex = 0,
 }: ChatRowItemProps) {
   const { t } = useI18n();
   const { chat, last_message } = row;
+  // The phone's address book is the freshest name for an SMS number; API
+  // contacts beat push names/placeholders for every other source.
+  const title =
+    resolveChatTitle(chat, contactDirectory, cachedDeviceContacts()) ??
+    t("chat.conversationFallback");
   const level = effectiveNotificationLevel(chat);
   const muted = level === "none";
   const mentionsOnly = level === "mentions";
@@ -96,7 +108,12 @@ export const ChatRowItem = memo(function ChatRowItem({
   // dropped instead of repeating the title or saying "Unknown member".
   const lastSender =
     !muted && chat.kind === "group" && last_message?.direction === "incoming"
-      ? senderLabel(last_message, { chatTitle: chat.title, direct: false })
+      ? senderLabel(last_message, {
+          chatTitle: title,
+          direct: false,
+          names: contactDirectory.names,
+          phones: contactDirectory.phones,
+        })
       : "";
   const senderPrefix =
     variant["row.senderPrefix"] && lastSender !== "" && lastSender !== UNKNOWN_MEMBER
@@ -135,10 +152,6 @@ export const ChatRowItem = memo(function ChatRowItem({
   ]
     .filter(Boolean)
     .join(" · ");
-
-  // The phone's address book is the freshest name for an SMS number; every
-  // other source keeps the server title exactly as delivered.
-  const title = displayChatTitle(chat, cachedDeviceContacts()) ?? chat.title;
 
   const open = useCallback(() => onOpen(chat.id), [chat.id, onOpen]);
 

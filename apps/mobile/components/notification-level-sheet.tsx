@@ -7,12 +7,16 @@
  * mute, Instagram only mute/unmute, etc.). Local-only changes stay quiet.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
-import type { NotificationLevel } from "@ppipac/contracts";
+import type { Contact, NotificationLevel } from "@ppipac/contracts";
 
 import { api, describeError } from "@/lib/api";
 import { normalizeChat } from "@/lib/beta";
+import {
+  buildContactDirectory,
+  resolveChatTitle,
+} from "@/lib/contact-names";
 import { useI18n } from "@/lib/i18n";
 import {
   chatNotificationPatch,
@@ -29,7 +33,7 @@ import {
 } from "@/lib/notification-level-request";
 import { isOfflineNotice, offlineCopy } from "@/lib/offline";
 import { dismissChatNotification } from "@/lib/push";
-import { queryClient, queryKeys } from "@/lib/query";
+import { queryClient, queryKeys, useCachedData } from "@/lib/query";
 import { updateChat as updateChatCache } from "@/lib/sync";
 import { colors, fonts, radius } from "@/lib/theme";
 import { useOffline } from "@/lib/use-offline";
@@ -65,6 +69,15 @@ export function NotificationLevelSheet({
 }) {
   const { t } = useI18n();
   const { offline } = useOffline();
+  const contacts = useCachedData<Contact[]>(queryKeys.contacts) ?? [];
+  const contactDirectory = useMemo(
+    () => buildContactDirectory(contacts),
+    [contacts],
+  );
+  const chatTitle = chat
+    ? (resolveChatTitle(chat, contactDirectory) ??
+      t("chat.conversationFallback"))
+    : null;
   const [level, setLevel] = useState<NotificationLevel>("all");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -171,7 +184,7 @@ export function NotificationLevelSheet({
         </AppText>
         {chat ? (
           <AppText variant="meta" numberOfLines={1}>
-            {chat.title}
+            {chatTitle}
           </AppText>
         ) : null}
       </View>

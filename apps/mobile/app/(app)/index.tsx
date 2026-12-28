@@ -74,6 +74,10 @@ import { motion } from "@/lib/motion";
 import type { ChatRow, Source } from "@/lib/types";
 import type { Contact, WhatsAppStatus } from "@ppipac/contracts";
 import { chatMatchesQuery } from "@/lib/chat-search";
+import {
+  buildContactDirectory,
+  resolveChatTitle,
+} from "@/lib/contact-names";
 import { cachedDeviceContacts } from "@/lib/device-contacts";
 import { isSnoozed } from "@/lib/scheduling";
 
@@ -259,6 +263,11 @@ export default function ChatListScreen() {
     return map;
   }, [accounts]);
 
+  const contactDirectory = useMemo(
+    () => buildContactDirectory(contactsQuery ?? []),
+    [contactsQuery],
+  );
+
   /** Distinct chat sources; a row shows its source tag only when there is more than one. */
   const sourceCount = useMemo(() => {
     const seen = new Set<string>();
@@ -369,13 +378,22 @@ export default function ChatListScreen() {
           pinned={Boolean(local.pinned || item.chat.pinned)}
           draft={drafts[item.chat.id] ?? ""}
           labels={local.labels ?? NO_LABELS}
+          contactDirectory={contactDirectory}
           showSource={showsSourceTag(appearanceMode.id, sourceCount)}
           entrance={entrance}
           entranceIndex={index}
         />
       );
     },
-    [accountNames, sourceCount, drafts, entrance, openChat, prefs],
+    [
+      accountNames,
+      contactDirectory,
+      sourceCount,
+      drafts,
+      entrance,
+      openChat,
+      prefs,
+    ],
   );
 
   /** The bottom padding follows the insets and the IME; keep one object per value. */
@@ -968,7 +986,13 @@ export default function ChatListScreen() {
         }}
       >
         <AppText variant="section" numberOfLines={1}>
-          {actionRow?.chat.title ?? t("nav.conversations")}
+          {actionRow
+            ? (resolveChatTitle(
+                actionRow.chat,
+                contactDirectory,
+                cachedDeviceContacts(),
+              ) ?? t("nav.conversations"))
+            : t("nav.conversations")}
         </AppText>
         <Rule />
         {actionRow ? (
@@ -1154,7 +1178,14 @@ export default function ChatListScreen() {
         title={t("chat.snoozeTitle")}
         subtitle={
           snoozeRow
-            ? t("chat.snoozeHint", { title: snoozeRow.chat.title })
+            ? t("chat.snoozeHint", {
+                title:
+                  resolveChatTitle(
+                    snoozeRow.chat,
+                    contactDirectory,
+                    cachedDeviceContacts(),
+                  ) ?? t("chat.conversationFallback"),
+              })
             : undefined
         }
         onPick={(at) => {

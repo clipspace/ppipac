@@ -28,6 +28,10 @@ import type {
 
 import { api, describeError } from "@/lib/api";
 import {
+  phoneFromIdentity,
+  validDisplayName,
+} from "@/lib/contact-names";
+import {
   CHAT_MEDIA_FILTERS,
   EMPTY_CHAT_MEDIA_COUNTS,
   chatMediaAsMediaRef,
@@ -143,7 +147,10 @@ function itemDetail(
 }
 
 function itemMeta(item: ChatMediaItem): string {
-  const sender = item.sender_name?.trim() || item.sender_id;
+  const sender =
+    validDisplayName(item.sender_name) ??
+    phoneFromIdentity(item.sender_id) ??
+    "";
   return [sender, formatFullTimestamp(item.timestamp)]
     .filter(Boolean)
     .join(" · ");

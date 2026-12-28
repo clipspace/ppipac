@@ -13,6 +13,11 @@ import { isApiError } from "@ppipac/client-core";
 import type { PinnedMessageSummary } from "@ppipac/contracts";
 
 import { supports } from "./beta";
+import {
+  lookupIdentityMap,
+  validDisplayName,
+  validPhoneNumber,
+} from "./contact-names";
 import { messageSnippet } from "./format";
 import { translateCurrent, type TranslationKey } from "./i18n/locales";
 import { isOptimisticId } from "./message-cache";
@@ -180,16 +185,21 @@ export function pinAuthorName(
   if (senderId !== "" && selfId !== "" && senderId === selfId) {
     return translateCurrent("chat.you");
   }
-  const known = senderId !== "" ? (context.names?.get(senderId)?.trim() ?? "") : "";
-  if (known !== "") return known;
-  const stored = pin.sender_name?.trim() ?? "";
+  const known = senderId !== ""
+    ? validDisplayName(lookupIdentityMap(context.names, senderId))
+    : null;
+  if (known !== null) return known;
+  const stored = validDisplayName(pin.sender_name) ?? "";
   if (stored !== "" && (context.direct || stored !== context.chatTitle.trim())) {
     return stored;
   }
-  const phone = senderId !== "" ? (context.phones?.get(senderId)?.trim() ?? "") : "";
-  if (phone !== "") return phone;
-  if (context.direct && context.chatTitle.trim() !== "") {
-    return context.chatTitle.trim();
+  const phone = senderId !== ""
+    ? validPhoneNumber(lookupIdentityMap(context.phones, senderId))
+    : null;
+  if (phone !== null) return phone;
+  if (context.direct) {
+    const title = validDisplayName(context.chatTitle);
+    if (title !== null) return title;
   }
   return translateCurrent("beta.unknownMember");
 }

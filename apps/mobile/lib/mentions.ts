@@ -13,6 +13,8 @@
  * participants, contacts and known senders.
  */
 
+import { validDisplayName } from "./contact-names";
+
 /** One resolved mention the server stored with a message. */
 export interface MentionRef {
   token: string;
@@ -67,8 +69,8 @@ function nameFrom(index: MentionNameIndex, token: string): string | undefined {
   const lookup = (key: string): string | undefined => {
     const value =
       index instanceof Map ? index.get(key) : (index as Record<string, string>)[key];
-    const name = typeof value === "string" ? value.trim() : "";
-    return name === "" ? undefined : name;
+    const name = validDisplayName(value);
+    return name === null ? undefined : name;
   };
   return lookup(token) ?? lookup(token.toLowerCase());
 }
@@ -80,8 +82,8 @@ function indexedNames(index: MentionNameIndex): string[] {
     index instanceof Map ? Array.from(index.values()) : Object.values(index);
   const names = new Set<string>();
   for (const value of values) {
-    const name = typeof value === "string" ? value.trim() : "";
-    if (name.length > 1 && !DIGITS.test(name)) names.add(name);
+    const name = validDisplayName(value);
+    if (name !== null && name.length > 1) names.add(name);
   }
   return Array.from(names).sort((left, right) => right.length - left.length);
 }
@@ -259,16 +261,14 @@ export function mentionIndexFromRefs(
   const index = new Map<string, string>();
   for (const mention of mentions ?? []) {
     const token = mentionToken(mention.token).trim();
-    const name = mention.name.trim();
-    if (token !== "" && name !== "") index.set(token, name);
+    const name = cleanName(mention.name);
+    if (token !== "" && name) index.set(token, name);
   }
   return index;
 }
 
 function cleanName(name: string | null | undefined): string | undefined {
-  const trimmed = name?.trim() ?? "";
-  if (trimmed === "" || !/\p{L}/u.test(trimmed)) return undefined;
-  return trimmed;
+  return validDisplayName(name) ?? undefined;
 }
 
 /**
@@ -301,15 +301,26 @@ export function buildMentionIndex(
   const phoneNames = new Map<string, string>();
 
   for (const source of sources) {
-    const name = cleanName(source.name);
-    if (!name) continue;
+    const clean = cleanName(source.name);
+    if (!clean) continue;
     const id = source.id?.trim() ?? "";
     const token = id === "" ? "" : mentionToken(id).trim();
-    if (token !== "" && !index.has(token)) index.set(token, name);
     const phone = source.phone ? digitsOf(source.phone) : "";
-    if (phone.length >= 7 && !phoneNames.has(phone)) phoneNames.set(phone, name);
-    if (token !== "" && DIGITS.test(token) && token.length >= 7 && !phoneNames.has(token)) {
-      phoneNames.set(token, name);
+    const resolvedName =
+      (token !== "" ? phoneNames.get(token) : undefined) ??
+      (phone !== "" ? phoneNames.get(phone) : undefined) ??
+      clean;
+    if (token !== "" && !index.has(token)) index.set(token, resolvedName);
+    if (phone.length >= 7 && !phoneNames.has(phone)) {
+      phoneNames.set(phone, resolvedName);
+    }
+    if (
+      token !== "" &&
+      DIGITS.test(token) &&
+      token.length >= 7 &&
+      !phoneNames.has(token)
+    ) {
+      phoneNames.set(token, resolvedName);
     }
   }
 

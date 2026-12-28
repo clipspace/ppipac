@@ -11,6 +11,10 @@ import { Sheet } from "@/components/ui/sheet";
 import { api } from "@/lib/api";
 import { filterChatRows } from "@/lib/chat-search";
 import { cachedDeviceContacts } from "@/lib/device-contacts";
+import {
+  buildContactDirectory,
+  resolveChatTitle,
+} from "@/lib/contact-names";
 import { useI18n } from "@/lib/i18n";
 import { useChatPrefs } from "@/lib/local-prefs";
 import {
@@ -79,13 +83,19 @@ export function SendToChatSheet({
     () => visibleRows.slice(0, MAX_VISIBLE_ROWS),
     [visibleRows],
   );
+  const contactDirectory = useMemo(
+    () => buildContactDirectory(contactsQuery ?? []),
+    [contactsQuery],
+  );
 
   const busyRow = useMemo(
     () => (rows ?? []).find((row) => row.chat.id === busyChatId) ?? null,
     [busyChatId, rows],
   );
-  const busyTitle =
-    busyRow?.chat.title?.trim() || busyRow?.chat.id || t("experimental.actions.sendTitle");
+  const busyTitle = busyRow
+    ? (resolveChatTitle(busyRow.chat, contactDirectory) ??
+      t("chat.conversationFallback"))
+    : t("experimental.actions.sendTitle");
 
   const handleClose = useCallback(() => {
     if (busyRef.current || busyChatId) return;
@@ -108,7 +118,9 @@ export function SendToChatSheet({
         void queryClient.invalidateQueries({ queryKey: queryKeys.chats });
         invalidateChatMedia(chatId);
         const row = (rows ?? []).find((entry) => entry.chat.id === chatId);
-        const title = row?.chat.title?.trim() || null;
+        const title = row
+          ? (resolveChatTitle(row.chat, contactDirectory) ?? null)
+          : null;
         busyRef.current = false;
         setBusyChatId(null);
         onSent?.(title);
@@ -123,7 +135,7 @@ export function SendToChatSheet({
         setBusyChatId(null);
       }
     },
-    [busyChatId, cleanText, onClose, onSent, rows, t],
+    [busyChatId, cleanText, contactDirectory, onClose, onSent, rows, t],
   );
 
   const openChat = useCallback(
@@ -219,7 +231,11 @@ export function SendToChatSheet({
                   key={row.chat.id}
                   style={[styles.rowWrap, busy ? styles.rowBusy : null]}
                 >
-                  <ChatRowItem row={row} onOpen={openChat} />
+                  <ChatRowItem
+                    row={row}
+                    onOpen={openChat}
+                    contactDirectory={contactDirectory}
+                  />
                   {busy ? (
                     <View style={styles.rowSpinner} pointerEvents="none">
                       <ActivityIndicator size="small" color={colors.muted} />
