@@ -129,7 +129,9 @@ function readJsoncFile(path) {
 // fallback when the config does not carry a chain.
 export const DEFAULT_CHAIN = [
   "opencode/deepseek-v4.1-flash-free",
-  "tokenrouter/deepseek/deepseek-v4.1-flash-1017-free",
+  "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+  "tokenrouter/deepseek/deepseek-v4.1-flash-1214-free",
+  "openrouter/nvidia/nemotron-3.5-super-vl:free",
   "orcarouter/z-ai/glm-5.3-flash-free",
 ];
 
@@ -140,6 +142,8 @@ export const DEFAULT_BASE_URLS = {
   tokenrouter: "https://api.tokenrouter.com/v1",
   orcarouter: "https://api.orcarouter.ai/v1",
   subq: "https://api.subq.ai/v1",
+  nvidia: "https://integrate.api.nvidia.com/v1",
+  openrouter: "https://openrouter.ai/api/v1",
 };
 
 /** "provider/model/id" -> {providerID, id}; only the first slash splits. */
