@@ -197,8 +197,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
     minHeight: 54,
   },
-  headerCopy: { gap: 1, flex: 1 },
-  headerAction: { flexShrink: 0 },
+  headerCopy: { gap: 1, flex: 1, minWidth: 0 },
+  // Long translations and large font scales wrap instead of running past the
+  // right edge of the screen.
+  headerAction: { flexShrink: 1, maxWidth: "46%", paddingRight: 12 },
   body: { flex: 1 },
   blocked: { flex: 1, paddingHorizontal: 4 },
 });

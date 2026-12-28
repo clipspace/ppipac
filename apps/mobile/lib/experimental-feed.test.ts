@@ -257,7 +257,7 @@ describe("unknown counts", () => {
 describe("withFreshAuthorAvatars", () => {
   const post = (ref: string, author: string, avatarUrl: string | null): FeedPost => ({
     ...feedPostFromInstagramFeedItem(feedItem({ id: ref })),
-    author: { id: author, username: author, name: author, avatarUrl },
+    author: { id: author, username: author, displayName: author, avatarUrl },
   });
 
   it("copies an author's newest avatar onto older posts", () => {

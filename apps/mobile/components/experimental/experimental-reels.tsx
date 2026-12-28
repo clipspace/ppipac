@@ -67,9 +67,10 @@ import {
   type FeedPostMedia,
 } from "@/lib/experimental-feed";
 import {
-  compactInstagramCount,
   instagramRelativeTime,
+  knownCountLabel,
   reelShouldPlay,
+  viewCountLabel,
 } from "@/lib/experimental-instagram";
 import {
   clampReelIndex,
@@ -89,6 +90,7 @@ import type { FeedMode } from "@/lib/feed-mix";
 import {
   effectiveLikeState,
   feedPlatformActionCapabilities,
+  likeAccessibilityLabel,
   type FeedLikeOverride,
 } from "@/lib/feed-actions";
 import {
@@ -112,6 +114,7 @@ import { formatDuration, initials } from "@/lib/format";
 import { tapLight, tapMedium } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { translateCurrent } from "@/lib/i18n/locales";
+import { useImageRetry } from "@/lib/use-image-retry";
 import { measureViewInWindow, type Measurable } from "@/lib/measure-view";
 import { motion } from "@/lib/motion";
 import {
@@ -832,11 +835,7 @@ function ReelBottomInfo({
 }) {
   const { t } = useI18n();
   const avatarUri = post.author.avatarUrl;
-  const [avatarFailed, setAvatarFailed] = useState(false);
-  useEffect(() => {
-    setAvatarFailed(false);
-  }, [avatarUri]);
-  const showAvatar = Boolean(avatarUri) && !avatarFailed;
+  const avatar = useImageRetry(avatarUri);
   const username =
     post.author.username.trim().replace(/^@+/, "") || "unknown";
   const displayName = post.author.displayName.trim();
@@ -844,15 +843,12 @@ function ReelBottomInfo({
     displayName.length > 0 && displayName.toLowerCase() !== username.toLowerCase();
   const caption = post.caption.trim();
   const timestamp = instagramRelativeTime(post.takenAt);
+  const views = viewCountLabel(post.viewCount);
   const showExpand = shouldShowReelCaptionToggle(caption);
   const meta = [
     t(feedPlatformLabelKey(post.platform)),
     timestamp,
-    post.viewCount !== undefined
-      ? t("experimental.reels.views", {
-          count: compactInstagramCount(post.viewCount),
-        })
-      : "",
+    views !== null ? t("experimental.reels.views", { count: views }) : "",
   ].filter((part) => part !== "");
 
   return (
@@ -863,12 +859,13 @@ function ReelBottomInfo({
     >
       <View style={styles.authorRow} pointerEvents="none">
         <View style={styles.authorAvatar}>
-          {showAvatar && avatarUri ? (
+          {avatar.visible && avatarUri ? (
             <Image
+              key={avatar.attemptKey}
               source={{ uri: avatarUri }}
               style={styles.authorAvatarImage}
               contentFit="cover"
-              onError={() => setAvatarFailed(true)}
+              onError={avatar.onError}
               accessibilityIgnoresInvertColors
             />
           ) : (
@@ -1033,11 +1030,10 @@ function ReelPage({
   const canSave = capabilities.save;
   const likeView = effectiveLikeState(post.likeCount, likeOverride);
   const liked = likeView.liked;
-  const likes = compactInstagramCount(likeView.likeCount);
-  const comments =
-    post.commentCount !== undefined
-      ? compactInstagramCount(post.commentCount)
-      : null;
+  // Without a reported count a local like must not turn into "1".
+  const likes =
+    post.likeCount === undefined ? null : knownCountLabel(likeView.likeCount);
+  const comments = knownCountLabel(post.commentCount);
   const commentWord =
     post.commentCount === 1
       ? t("experimental.feed.commentOne")
@@ -1070,12 +1066,8 @@ function ReelPage({
   const [videoError, setVideoError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [expanded, setExpanded] = useState(false);
-  const [railAvatarFailed, setRailAvatarFailed] = useState(false);
   const railAvatarUri = post.author.avatarUrl;
-  useEffect(() => {
-    setRailAvatarFailed(false);
-  }, [railAvatarUri]);
-  const showRailAvatar = Boolean(railAvatarUri) && !railAvatarFailed;
+  const railAvatar = useImageRetry(railAvatarUri);
 
   // Resolve cached copies before mounting the video/photo, so an offline reel
   // starts on the local file and the URI never swaps mid-playback.
@@ -1673,12 +1665,13 @@ function ReelPage({
 
       <View style={styles.rail} pointerEvents="box-none">
         <View style={styles.railAvatar} pointerEvents="none">
-          {showRailAvatar && railAvatarUri ? (
+          {railAvatar.visible && railAvatarUri ? (
             <Image
+              key={railAvatar.attemptKey}
               source={{ uri: railAvatarUri }}
               style={styles.railAvatarImage}
               contentFit="cover"
-              onError={() => setRailAvatarFailed(true)}
+              onError={railAvatar.onError}
               accessibilityIgnoresInvertColors
             />
           ) : (
@@ -1701,12 +1694,7 @@ function ReelPage({
             <Pressable
               collapsable={false}
               accessibilityRole="button"
-              accessibilityLabel={t(
-                liked
-                  ? "experimental.actions.unlikeA11y"
-                  : "experimental.actions.likeA11y",
-                { count: likes },
-              )}
+              accessibilityLabel={likeAccessibilityLabel(liked, likes)}
               accessibilityState={{ selected: liked }}
               onPress={handleLikePress}
               style={({ pressed }) => [
@@ -1731,9 +1719,15 @@ function ReelPage({
                   </View>
                 </Animated.View>
               </View>
-              <AppText variant="micro" color={REEL_INK} style={styles.railCount}>
-                {likes}
-              </AppText>
+              {likes !== null ? (
+                <AppText
+                  variant="micro"
+                  color={REEL_INK}
+                  style={styles.railCount}
+                >
+                  {likes}
+                </AppText>
+              ) : null}
             </Pressable>
           ) : (
             <View style={styles.railItem} pointerEvents="none">
@@ -1747,18 +1741,20 @@ function ReelPage({
                   />
                 </View>
               </View>
-              <AppText
-                variant="micro"
-                color={REEL_INK_MUTED}
-                style={styles.railCount}
-              >
-                {likes}
-              </AppText>
+              {likes !== null ? (
+                <AppText
+                  variant="micro"
+                  color={REEL_INK_MUTED}
+                  style={styles.railCount}
+                >
+                  {likes}
+                </AppText>
+              ) : null}
             </View>
           )
         ) : null}
 
-        {post.commentCount !== undefined && comments !== null ? (
+        {comments !== null ? (
           <View
             style={styles.railItem}
             pointerEvents="none"

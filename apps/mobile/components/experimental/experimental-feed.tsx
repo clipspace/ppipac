@@ -71,6 +71,7 @@ import {
   classifyFeedActionError,
   createLikeRequestState,
   effectiveLikeState,
+  likeAccessibilityLabel,
   feedActionErrorKey,
   feedLikeMediaId,
   feedOpenActionLabelKey,
@@ -91,10 +92,12 @@ import {
   feedPlatformLabelKey,
   feedPostKey,
   mergeFeedPosts,
+  withFreshAuthorAvatars,
   type FeedPost,
   type FeedPostMedia,
   type FeedPlatform,
 } from "@/lib/experimental-feed";
+import { useImageRetry } from "@/lib/use-image-retry";
 import {
   createFeedSourceForPlatform,
   loadFeedPageWithCache,
@@ -102,7 +105,7 @@ import {
   type InstagramFeedKind,
 } from "@/lib/experimental-feed-source";
 import {
-  compactInstagramCount,
+  knownCountLabel,
   INSTAGRAM_SESSION_EXPIRED,
   instagramFeedError,
   instagramRelativeTime,
@@ -663,16 +666,13 @@ function FeedPostCard({
   const { t } = useI18n();
   const reducedMotion = useReducedMotion();
   const avatarUri = post.author.avatarUrl;
-  const [avatarFailed, setAvatarFailed] = useRecyclingState(false, [
-    avatarUri,
-  ]);
+  const avatar = useImageRetry(avatarUri);
   const timestamp = useMemo(
     () => instagramRelativeTime(post.takenAt),
     [post.takenAt],
   );
   const caption = post.caption.trim();
   const authorName = post.author.displayName || post.author.username;
-  const showAvatar = Boolean(avatarUri) && !avatarFailed;
   const firstMedia = post.media[0];
   const hasMedia = Boolean(firstMedia);
   const capabilities = feedPlatformActionCapabilities(post.platform);
@@ -680,8 +680,10 @@ function FeedPostCard({
   const canSave = capabilities.save;
   const likeView = effectiveLikeState(post.likeCount, likeOverride);
   const liked = likeView.liked;
-  const likes = compactInstagramCount(likeView.likeCount);
-  const comments = compactInstagramCount(post.commentCount ?? 0);
+  // Without a reported count a local like must not turn into "1".
+  const likes =
+    post.likeCount === undefined ? null : knownCountLabel(likeView.likeCount);
+  const comments = knownCountLabel(post.commentCount);
   const commentWord =
     post.commentCount === 1
       ? t("experimental.feed.commentOne")
@@ -992,13 +994,14 @@ function FeedPostCard({
           delayLongPress={350}
           style={styles.cardHeader}
         >
-          {showAvatar && avatarUri ? (
+          {avatar.visible && avatarUri ? (
             <Image
+              key={avatar.attemptKey}
               source={{ uri: avatarUri }}
               style={styles.avatar}
               contentFit="cover"
               transition={reducedMotion ? 0 : motion.duration.quick}
-              onError={() => setAvatarFailed(true)}
+              onError={avatar.onError}
               accessibilityIgnoresInvertColors
             />
           ) : (
@@ -1092,7 +1095,7 @@ function FeedPostCard({
             </Pressable>
           ) : null}
 
-          {post.commentCount !== undefined ? (
+          {comments !== null ? (
             <View style={styles.metaRow}>
               <View style={styles.metaItem}>
                 <Icon name="chat" size={14} color={colors.muted} />
@@ -1109,12 +1112,7 @@ function FeedPostCard({
                 ref={likeButtonRef}
                 collapsable={false}
                 accessibilityRole="button"
-                accessibilityLabel={t(
-                  liked
-                    ? "experimental.actions.unlikeA11y"
-                    : "experimental.actions.likeA11y",
-                  { count: likes },
-                )}
+                accessibilityLabel={likeAccessibilityLabel(liked, likes)}
                 accessibilityState={{ selected: liked }}
                 onPress={handleLikePress}
                 style={({ pressed }) => [
@@ -1130,14 +1128,16 @@ function FeedPostCard({
                     filled={liked}
                   />
                 </Animated.View>
-                <AppText
-                  variant="meta"
-                  color={liked ? colors.danger : colors.ink}
-                >
-                  {likes}
-                </AppText>
+                {likes !== null ? (
+                  <AppText
+                    variant="meta"
+                    color={liked ? colors.danger : colors.ink}
+                  >
+                    {likes}
+                  </AppText>
+                ) : null}
               </Pressable>
-            ) : post.platform === "instagram" ? (
+            ) : post.platform === "instagram" && likes !== null ? (
               <View style={styles.actionButton}>
                 <Icon name="heart" size={20} color={colors.muted} />
                 <AppText variant="meta" color={colors.muted}>
@@ -2123,11 +2123,10 @@ export function ExperimentalFeedView({
       }
       const existingKeys = new Set(displayRef.current.map(feedPostKey));
       const fresh = mixed.filter((post) => !existingKeys.has(feedPostKey(post)));
-      if (fresh.length === 0) {
-        setHasMore(hasAnyMore());
-        return;
-      }
-      const next = [...displayRef.current, ...fresh];
+      const next = [
+        ...withFreshAuthorAvatars(displayRef.current, mixed),
+        ...fresh,
+      ];
       displayRef.current = next;
       setItems(next);
       setHasMore(hasAnyMore());
@@ -2230,7 +2229,12 @@ export function ExperimentalFeedView({
         // scrollback posts; initial load resets from the cached/network page.
         poolByPlatformRef.current.set(
           done.source.platform,
-          refresh && current ? mergeFeedPosts(pagePosts, current) : pagePosts,
+          refresh && current
+            ? mergeFeedPosts(
+                pagePosts,
+                withFreshAuthorAvatars(current, pagePosts),
+              )
+            : pagePosts,
         );
         cursorsRef.current.set(done.source.platform, result.page.nextCursor);
         if (result.revalidate) {
@@ -2261,7 +2265,10 @@ export function ExperimentalFeedView({
             poolByPlatformRef.current.get(stale.source.platform) ?? [];
           poolByPlatformRef.current.set(
             stale.source.platform,
-            mergeFeedPosts(fresh.items, current),
+            mergeFeedPosts(
+              fresh.items,
+              withFreshAuthorAvatars(current, fresh.items),
+            ),
           );
           cursorsRef.current.set(
             stale.source.platform,
@@ -2316,7 +2323,10 @@ export function ExperimentalFeedView({
           poolByPlatformRef.current.get(done.source.platform) ?? [];
         poolByPlatformRef.current.set(
           done.source.platform,
-          mergeFeedPosts(current, done.page.items),
+          mergeFeedPosts(
+            withFreshAuthorAvatars(current, done.page.items),
+            done.page.items,
+          ),
         );
         cursorsRef.current.set(done.source.platform, done.page.nextCursor);
       }

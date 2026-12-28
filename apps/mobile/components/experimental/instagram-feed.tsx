@@ -32,7 +32,7 @@ import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
 import { api } from "@/lib/api";
 import {
-  compactInstagramCount,
+  knownCountLabel,
   feedMediaAspect,
   instagramFeedError,
   instagramRelativeTime,
@@ -49,6 +49,7 @@ import {
   space,
   type as scale,
 } from "@/lib/theme";
+import { useImageRetry } from "@/lib/use-image-retry";
 import { motion } from "@/lib/motion";
 import type { InstagramFeedItem, InstagramFeedMedia } from "@/lib/types";
 
@@ -288,19 +289,20 @@ function FeedPostCard({
   const reducedMotion = useReducedMotion();
   const { t } = useI18n();
   const avatarUri = item.author.avatar_url;
-  const [avatarFailed, setAvatarFailed] = useRecyclingState(false, [
-    avatarUri,
-  ]);
+  const avatar = useImageRetry(avatarUri);
   const timestamp = useMemo(
     () => instagramRelativeTime(item.taken_at),
     [item.taken_at],
   );
   const caption = item.caption.trim();
   const authorName = item.author.full_name || item.author.username;
-  const showAvatar = Boolean(avatarUri) && !avatarFailed;
   const firstMedia = item.media[0];
-  const likes = compactInstagramCount(item.like_count);
-  const comments = compactInstagramCount(item.comment_count);
+  const likes = item.like_count_unknown
+    ? null
+    : knownCountLabel(item.like_count);
+  const comments = item.comment_count_unknown
+    ? null
+    : knownCountLabel(item.comment_count);
   const commentWord =
     item.comment_count === 1
       ? t("experimental.feed.commentOne")
@@ -309,13 +311,14 @@ function FeedPostCard({
   return (
     <View style={styles.card}>
       <View style={styles.cardHeader}>
-        {showAvatar && avatarUri ? (
+        {avatar.visible && avatarUri ? (
           <Image
+            key={avatar.attemptKey}
             source={{ uri: avatarUri }}
             style={styles.avatar}
             contentFit="cover"
             transition={reducedMotion ? 0 : motion.duration.quick}
-            onError={() => setAvatarFailed(true)}
+            onError={avatar.onError}
             accessibilityIgnoresInvertColors
           />
         ) : (
@@ -383,23 +386,31 @@ function FeedPostCard({
           </AppText>
         ) : null}
 
-        <View style={styles.metaRow}>
-          <View style={styles.metaItem}>
-            <Icon name="star" size={14} color={colors.muted} />
-            <AppText variant="meta" color={colors.muted}>
-              {likes}
-            </AppText>
+        {likes !== null || comments !== null ? (
+          <View style={styles.metaRow}>
+            {likes !== null ? (
+              <View style={styles.metaItem}>
+                <Icon name="star" size={14} color={colors.muted} />
+                <AppText variant="meta" color={colors.muted}>
+                  {likes}
+                </AppText>
+              </View>
+            ) : null}
+            {likes !== null && comments !== null ? (
+              <AppText variant="meta" color={colors.muted}>
+                ·
+              </AppText>
+            ) : null}
+            {comments !== null ? (
+              <View style={styles.metaItem}>
+                <Icon name="chat" size={14} color={colors.muted} />
+                <AppText variant="meta" color={colors.muted}>
+                  {`${comments} ${commentWord}`}
+                </AppText>
+              </View>
+            ) : null}
           </View>
-          <AppText variant="meta" color={colors.muted}>
-            ·
-          </AppText>
-          <View style={styles.metaItem}>
-            <Icon name="chat" size={14} color={colors.muted} />
-            <AppText variant="meta" color={colors.muted}>
-              {`${comments} ${commentWord}`}
-            </AppText>
-          </View>
-        </View>
+        ) : null}
       </View>
     </View>
   );

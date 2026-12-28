@@ -1026,6 +1026,7 @@ export function ExperimentalStoriesViewer({
                   uri={avatarUrl}
                   priority="normal"
                   transition={160}
+                  retry
                 />
               </View>
               <View style={styles.headerCopy} pointerEvents="none">
