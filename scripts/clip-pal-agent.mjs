@@ -31,6 +31,14 @@
 // with summary + exact commit hash. CLIP_PAL_CODER=0 disables it (everything
 // stays on the chat model); CLIP_PAL_CODER_TIMEOUT_MS and CLIP_PAL_CODER_MODEL
 // tune the job. One job at a time, sequential inside this loop.
+//
+// Admin research-agent mode: trusted accounts (same allowlist as coder mode,
+// scripts/lib/clip-pal-coder.mjs#canUseCoder) can DM explicit commands such as
+// "zapni research agenty", "vypni research agenty" or "stav research agentů"
+// (see scripts/lib/clip-pal-research.mjs). The worker pauses/resumes the
+// repo's research/security-watch OpenCode automation(s) via `opencode api`
+// and records the audit state in .run/clip-pal-research.json. Unknown/other
+// accounts get a plain denial; ordinary chat and coder routing are unchanged.
 
 import { spawnSync } from "node:child_process";
 import {
@@ -65,6 +73,10 @@ import {
   routeMessage,
 } from "./lib/clip-pal-coder.mjs";
 import {
+  formatResearchReply,
+  parseResearchAdminCommand,
+} from "./lib/clip-pal-research.mjs";
+import {
   buildPrompt,
   buildSystemPrompt,
   GEN_Z_PREFERENCE_KEY,
@@ -75,6 +87,10 @@ import {
   withTypingIndicator,
 } from "./lib/clip-pal-typing.mjs";
 import { runCoderJob } from "./clip-pal-coder.mjs";
+import {
+  applyResearchAdminCommand,
+  researchConfig,
+} from "./clip-pal-research.mjs";
 
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -90,6 +106,9 @@ function parseArgs(argv) {
     db: join(repoRoot, "data/users/clippal/messages.db"),
     serverDb: join(repoRoot, "data/server.db"),
     cursor: join(repoRoot, ".run/clip-pal-agent.json"),
+    researchState:
+      process.env.CLIP_PAL_RESEARCH_STATE ||
+      join(repoRoot, ".run/clip-pal-research.json"),
     context: 20,
     max: 3,
     timeoutMs: 180_000,
@@ -109,6 +128,7 @@ function parseArgs(argv) {
     "--db": "db",
     "--server-db": "serverDb",
     "--cursor": "cursor",
+    "--research-state": "researchState",
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -382,6 +402,46 @@ function visionPayload(attachments) {
     }));
 }
 
+async function handleResearchAdminCommand(
+  options,
+  message,
+  target,
+  { genZ, command },
+) {
+  const allowed = canUseCoder(target);
+  if (options.dryRun) {
+    log(
+      `dry-run: would handle admin research command ${command.action} ` +
+        `(${command.target}) from ${target || "unknown target"} ` +
+        `(${allowed ? "allowed" : "denied"})`,
+    );
+    return true;
+  }
+  let result;
+  if (!allowed) {
+    result = { kind: "denied" };
+  } else {
+    try {
+      const config = researchConfig(options, process.env);
+      result = applyResearchAdminCommand({
+        command,
+        username: target || "",
+        actor: target || "unknown",
+        statePath: config.statePath,
+        repoRoot,
+        automationIds: config.automationIds,
+        opencodeBin: config.opencodeBin,
+        log,
+      });
+    } catch (error) {
+      log(`research admin command failed for ${message.id}: ${error.message}`);
+      result = { kind: "error", message: error.message };
+    }
+  }
+  const reply = cleanReply(formatResearchReply(result, { genZ }));
+  return postReply(options, target, `ppipac:reply:${message.id}`, reply);
+}
+
 async function handleMessage(
   options,
   message,
@@ -389,6 +449,13 @@ async function handleMessage(
   { onCoderDone = () => {} } = {},
 ) {
   const genZ = genZForUser(options, target);
+  const adminCommand = parseResearchAdminCommand(message.text);
+  if (adminCommand) {
+    return await handleResearchAdminCommand(options, message, target, {
+      genZ,
+      command: adminCommand,
+    });
+  }
   // Everyone gets chat replies; only trusted accounts may start agent jobs.
   const coderEnabled = options.coderEnabled && canUseCoder(target);
   // A media message whose caption is a clear coding task still goes to the
@@ -594,10 +661,15 @@ async function main() {
     process.stdout.write(
       "usage: node scripts/clip-pal-agent.mjs [--once] [--dry-run]\n" +
         "       [--interval MS] [--db PATH] [--server-db PATH] [--cursor PATH]\n" +
+        "       [--research-state PATH]\n" +
         "       [--context N] [--max N] [--timeout MS] [--coder-timeout MS]\n" +
         "  CLIP_PAL_CODER=0 disables coder mode (all messages go to the chat model).\n" +
         "  CLIP_PAL_VISION=0 disables image vision (metadata-only honest fallback).\n" +
-        "  CLIP_PAL_VISION_MODEL=provider/model puts one model first for image requests.\n",
+        "  CLIP_PAL_VISION_MODEL=provider/model puts one model first for image requests.\n" +
+        "  Trusted accounts (same allowlist as coder mode) can DM:\n" +
+        "  zapni/vypni research agenty, stav research agentů; state is in\n" +
+        "  .run/clip-pal-research.json.\n" +
+        "  CLIP_PAL_RESEARCH_AUTOMATION_IDS pins OpenCode automation ids.\n",
     );
     return;
   }

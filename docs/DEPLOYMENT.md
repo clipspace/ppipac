@@ -320,3 +320,18 @@ An OpenCode automation keeps the bridge/source adapters fresh:
 - **Scope:** research/report only by default; it does not deploy or ship
   releases. Follow its findings through the normal TODO/DONE review and test
   matrix.
+- **Trusted-account toggle from Clip Pal chat:** accounts on the coder
+  allowlist (`canUseCoder`: `jachymsolta`, `ockotajny`, `dandul` by default,
+  `CLIP_PAL_CODER_USERS` overrides) can DM clip pal explicit commands:
+  `zapni research agenty` / `vypni research agenty` / `stav research agentů`
+  (English: `enable research agents`, `disable research agents`,
+  `status research agents`). The agent resolves this repo's
+  research/security-watch OpenCode automation(s) via `opencode api` and
+  pauses/resumes them; responses and state are deterministic (no model call).
+  Unknown/other accounts get a short denial. Audit state lives in
+  `.run/clip-pal-research.json` (0600); `CLIP_PAL_RESEARCH_AUTOMATION_IDS`
+  pins automation ids and `CLIP_PAL_RESEARCH_STATE` overrides the state path.
+  Code: `scripts/lib/clip-pal-research.mjs`, `scripts/clip-pal-research.mjs`,
+  wired into `scripts/clip-pal-agent.mjs`; tests:
+  `node --test scripts/clip-pal-research.test.mjs`. Live use requires a
+  `clip-pal-agent` restart (`deploy/systemd/ppipac-stack.sh` restart).

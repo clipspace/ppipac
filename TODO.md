@@ -5,7 +5,12 @@ WhatsApp polls in LID groups: ballots are now opened through the LID↔PN store
 (live + history) and our own vote is sealed with our LID when the poll creator
 is a LID. Clip Pal agents only for `jachymsolta`, `ockotajny`, `dandul`
 (`CLIP_PAL_CODER_USERS` overrides); other accounts get chat replies only.
-Bridge/scripts only, no client change. whatsapp-bridge 351 tests.
+Trusted accounts can also DM `zapni/vypni research agenty` / `stav research
+agentů`: clip-pal-agent pauses/resumes the repo research/security-watch
+OpenCode automation via `opencode api` and audits to
+`.run/clip-pal-research.json` (13 tests in `scripts/clip-pal-research.test.mjs`;
+needs clip-pal-agent restart, not deployed). Bridge/scripts only, no client
+change. whatsapp-bridge 351 tests.
 
 Last updated: 2026-12-28 (later batch: user-reported share/download, WA
 view-once video/stub, photo lag/history batch ingest, search glitch, link

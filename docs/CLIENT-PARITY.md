@@ -32,7 +32,12 @@ contact-name placeholder validation/precedence/LID-PN merge/`chat_aliases`/
 `message.participant`/backfill migration on user DB open + mobile contact
 directory (`2876ab6`, `0a22dab`, `0957ec7`, `8a6cc10`, `6cf72ca6`, `bb14ad8`).
 Watchdog `whatsapp-disconnected` alerts muted (`06abc70`); daily
-social-platforms automation added; Kotlin port ongoing in parallel worktree
+social-platforms automation added; Clip Pal research-agent toggle
+(`zapni/vypni research agenty`, `stav research agentů`) for the shared
+`canUseCoder` trusted-account allowlist pauses/resumes that OpenCode
+automation via `opencode api` with audit state
+`.run/clip-pal-research.json` — server-side DM command handling, identical on
+mobile/web/desktop, no client change; Kotlin port ongoing in parallel worktree
 `/home/jachym/ai_slop/ppipac-kotlin` branch `kotlin`. Tests: server **715
 passed / 1 ignored** (flaky under load:
 `a_refused_locked_vault_push_is_not_recorded_as_applied`,

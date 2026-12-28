@@ -6,6 +6,26 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Research-agent toggle in Clip Pal (2026-12-28, code on beta not deployed)
+
+- **Trusted-account chat commands:** `zapni research agenty` / `vypni research
+  agenty` / `stav research agentů` (English equivalents) are parsed
+  deterministically in `scripts/clip-pal-agent.mjs` before coder/chat routing.
+  Permission uses the shared `canUseCoder` allowlist (`jachymsolta`,
+  `ockotajny`, `dandul`, `CLIP_PAL_CODER_USERS` override); unknown/other
+  accounts get a short denial. No model call and no coder job for commands.
+- **Mechanism:** resolves the repo's research/security-watch OpenCode
+  automation(s) (`aut_2b9d9ba6b001LVhjMd3802ysUq` today) through
+  `opencode api`, pauses/resumes them, re-reads live status, and writes 0600
+  audit state `.run/clip-pal-research.json` (`scripts/clip-pal-research.mjs`,
+  `scripts/lib/clip-pal-research.mjs`, `docs/DEPLOYMENT.md` §10). Live
+  activation needs `clip-pal-agent` restart.
+- **Tests:** `node --test scripts/clip-pal-research.test.mjs` (13 passed) plus
+  related clip-pal scripts (76 total with coder/genz/media/model/typing);
+  dry-run smoke verified allowed/denied handling; read-only `--status`
+  resolves the live automation. No mobile/web/desktop client change needed
+  (DMs are parsed server-side).
+
 ### UI/UX fixes, contact backfill, deploy, OTA republish and Kotlin port (2026-12-28 later)
 
 - **Live deploy 2026-12-28 03:47 CET** (backup
