@@ -18,6 +18,7 @@ import Animated, {
   withTiming,
   type SharedValue,
 } from "react-native-reanimated";
+import { emojiGlyphBox } from "@/lib/emoji-glyph";
 import {
   anchorFromRect,
   BURST_INSET,
@@ -197,7 +198,8 @@ function BurstBox({ emoji, left, top, size, sparks, onDone }: BurstBoxProps) {
       ) : null}
       <Text
         allowFontScaling={false}
-        style={[styles.emoji, { fontSize: size, lineHeight: Math.round(size * 1.2) }]}
+        numberOfLines={1}
+        style={[styles.emoji, emojiGlyphBox(size)]}
       >
         {emoji}
       </Text>
@@ -375,6 +377,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   emoji: {
+    position: "absolute",
     textAlign: "center",
     textAlignVertical: "center",
     includeFontPadding: false,
