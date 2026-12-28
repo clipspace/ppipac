@@ -203,3 +203,21 @@ describe("device preference values", () => {
     expect(DEFAULT_DEVICE_PREFS.haptics).toBe("medium");
   });
 });
+
+describe("reels and stories sound", () => {
+  it("stays unset, meaning sound on, until there is a real choice", () => {
+    expect(DEFAULT_DEVICE_PREFS.experimentalFeedMuted).toBeUndefined();
+    for (const value of ["true", 1, null, undefined]) {
+      expect(
+        mergeDevicePrefs({ experimentalFeedMuted: value }).experimentalFeedMuted,
+      ).toBeUndefined();
+    }
+  });
+
+  it("keeps an explicit choice across a stored round trip", () => {
+    for (const muted of [true, false]) {
+      const stored = JSON.stringify(mergeDevicePrefs({ experimentalFeedMuted: muted }));
+      expect(mergeDevicePrefs(JSON.parse(stored)).experimentalFeedMuted).toBe(muted);
+    }
+  });
+});

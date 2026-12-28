@@ -3,7 +3,7 @@
  *
  * One post owns the screen at a time, TikTok / Instagram Reels style: a
  * vertical FlatList pages by the measured viewport height, videos autoplay
- * muted and loop only while their page is active, the app is foregrounded,
+ * (with sound unless the person muted it) and loop only while their page is active, the app is foregrounded,
  * the screen is focused and no sheet is open. Right-rail actions reuse the
  * feed's honest action model: Instagram likes/saves work through the existing
  * optimistic handlers, TikTok has no like/save API, reels have no comment
@@ -114,6 +114,7 @@ import { formatDuration, initials } from "@/lib/format";
 import { tapLight, tapMedium } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { translateCurrent } from "@/lib/i18n/locales";
+import { useFeedSound } from "@/lib/use-feed-sound";
 import { useImageRetry } from "@/lib/use-image-retry";
 import { measureViewInWindow, type Measurable } from "@/lib/measure-view";
 import { motion } from "@/lib/motion";
@@ -1930,7 +1931,7 @@ export function ExperimentalReels({
   const listRef = useRef<FlatList<FeedPost>>(null);
   const [pageHeight, setPageHeight] = useState(0);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [muted, setMuted] = useState(true);
+  const { muted, toggleMuted } = useFeedSound();
   const [scrollEpoch, setScrollEpoch] = useState(0);
 
   const pageHeightRef = useRef(0);
@@ -2050,10 +2051,6 @@ export function ExperimentalReels({
     },
     [],
   );
-
-  const handleToggleMute = useCallback(() => {
-    setMuted((value) => !value);
-  }, []);
 
   const handleScrollBeginDrag = useCallback(() => {
     setScrollEpoch((value) => value + 1);
@@ -2273,7 +2270,7 @@ export function ExperimentalReels({
         onOpenStories={onOpenStories}
         showMute={activeHasVideo && Boolean(videoModule)}
         muted={muted}
-        onToggleMute={handleToggleMute}
+        onToggleMute={toggleMuted}
       />
     </View>
   );

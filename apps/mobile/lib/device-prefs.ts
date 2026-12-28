@@ -52,6 +52,12 @@ export interface DevicePrefs {
   experimentalFeedInstagramKind: InstagramFeedKind;
   /** Last ranking mode the user picked in the feed. */
   experimentalFeedMode: FeedMode;
+  /**
+   * Sound choice shared by reels and stories; absent until the person presses
+   * the sound button, which means sound on. The old session-only "starts
+   * muted" state was never stored, so it cannot leak in here.
+   */
+  experimentalFeedMuted?: boolean;
 }
 
 export const HAPTIC_STRENGTHS: readonly HapticStrength[] = [
@@ -212,5 +218,8 @@ export function mergeDevicePrefs(value: unknown): DevicePrefs {
     experimentalFeedMode: normalizeExperimentalFeedMode(
       record.experimentalFeedMode,
     ),
+    ...(typeof record.experimentalFeedMuted === "boolean"
+      ? { experimentalFeedMuted: record.experimentalFeedMuted }
+      : {}),
   };
 }

@@ -67,6 +67,7 @@ import {
   useFeedMediaUri,
 } from "@/lib/feed-media-store";
 import { fonts } from "@/lib/theme";
+import { useFeedSound } from "@/lib/use-feed-sound";
 import type {
   InstagramStoriesTrayItem,
   InstagramStoryItem,
@@ -308,7 +309,7 @@ export function ExperimentalStoriesViewer({
   const [holding, setHolding] = useState(false);
   const [swiping, setSwiping] = useState(false);
   const [userPaused, setUserPaused] = useState(false);
-  const [muted, setMuted] = useState(true);
+  const { muted, toggleMuted } = useFeedSound();
   const [loadedImageKey, setLoadedImageKey] = useState<string | null>(null);
   const [mediaError, setMediaError] = useState<StoryMediaError | null>(null);
   const progress = useSharedValue(0);
@@ -395,7 +396,6 @@ export function ExperimentalStoriesViewer({
     setHolding(false);
     setSwiping(false);
     setUserPaused(false);
-    setMuted(true);
     setMediaError(null);
     setLoadedImageKey(null);
     // Only react to a fresh open, not to seen/tray refreshes while open.
@@ -1058,7 +1058,7 @@ export function ExperimentalStoriesViewer({
                         ? "experimental.stories.unmute"
                         : "experimental.stories.mute",
                     )}
-                    onPress={() => setMuted((value) => !value)}
+                    onPress={toggleMuted}
                   />
                 ) : null}
                 <StoryChromeButton
