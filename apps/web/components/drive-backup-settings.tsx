@@ -8,15 +8,16 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import type {
-  DriveBackupFile,
-  DriveBackupStatus,
-  DriveSettingsPatch,
-} from "@ppipac/contracts";
+import type { DriveBackupFile } from "@ppipac/contracts";
 
+import { DriveDisconnectDialog } from "@/components/drive-disconnect-dialog";
+import {
+  DriveMediaPanel,
+  type DriveMediaAction,
+} from "@/components/drive-media-panel";
+import { DrivePrivacy } from "@/components/drive-privacy";
 import { useAuth } from "@/components/providers";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/confirm";
 import {
   AlertIcon,
   CheckIcon,
@@ -42,16 +43,25 @@ import {
   parseDriveCallbackQuery,
   parseRetentionKeep,
 } from "@/lib/drive-backup";
+import {
+  DRIVE_SETTLE_MS,
+  DriveRequestGate,
+  driveIntlLocale,
+  driveNeedsReconnect,
+  drivePollInterval,
+  type DriveSettingsUpdate,
+  type DriveStatus,
+} from "@/lib/drive-media";
 import { formatFullTimestamp } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 
 type LoadState = "loading" | "ready" | "error";
-type SettingsBusy = "auto_enabled" | "include_media" | "retention" | null;
+type SettingsBusy = "auto_enabled" | "media_enabled" | "retention" | null;
 type ListState = "idle" | "loading" | "ready" | "error";
 
 function backupFinished(
-  previous: DriveBackupStatus | null,
-  next: DriveBackupStatus,
+  previous: DriveStatus | null,
+  next: DriveStatus,
 ): boolean {
   return Boolean(
     next.last_backup_at && next.last_backup_at !== previous?.last_backup_at,
@@ -76,18 +86,29 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Remounts per account, so nothing of one user's status reaches another. */
 export function DriveBackupSettings() {
+  const { user } = useAuth();
+  return <DriveBackupAccountSettings key={user?.id ?? "signed-out"} />;
+}
+
+function DriveBackupAccountSettings() {
   const { storageMode, locked } = useAuth();
-  const { t, locale } = useI18n();
+  const { t, locale: appLocale } = useI18n();
+  const locale = driveIntlLocale(appLocale);
   const { pushToast } = useToast();
 
-  const [status, setStatus] = useState<DriveBackupStatus | null>(null);
+  const [status, setStatus] = useState<DriveStatus | null>(null);
   const [loadState, setLoadState] = useState<LoadState>("loading");
   const [loadErrorKey, setLoadErrorKey] = useState<TranslationKey | null>(null);
   const [plainBlocked, setPlainBlocked] = useState(false);
 
   const [connectBusy, setConnectBusy] = useState(false);
   const [disconnectOpen, setDisconnectOpen] = useState(false);
+  const [disconnectBusy, setDisconnectBusy] = useState(false);
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const [settling, setSettling] = useState(false);
+  const [visible, setVisible] = useState(true);
   const [runBusy, setRunBusy] = useState(false);
   const [settingsBusy, setSettingsBusy] = useState<SettingsBusy>(null);
   const [retentionDraft, setRetentionDraft] = useState(
@@ -105,6 +126,7 @@ export function DriveBackupSettings() {
 
   const tRef = useRef(t);
   tRef.current = t;
+  const gateRef = useRef(new DriveRequestGate());
   const runAbortRef = useRef<AbortController | null>(null);
   const listAbortRef = useRef<AbortController | null>(null);
 
@@ -117,16 +139,19 @@ export function DriveBackupSettings() {
         setLoadState("ready");
         return;
       }
+      const gate = gateRef.current;
+      const ticket = gate.startPoll();
+      if (!ticket) return;
       if (!options?.silent) setLoadState("loading");
       try {
         const next = await api.driveBackupStatus(signal);
-        if (signal?.aborted) return;
+        if (!gate.finishPoll(ticket) || signal?.aborted) return;
         setStatus(next);
         setPlainBlocked(false);
         setLoadErrorKey(null);
         setLoadState("ready");
       } catch (cause) {
-        if (cause instanceof DOMException && cause.name === "AbortError") return;
+        if (!gate.finishPoll(ticket) || signal?.aborted) return;
         if (isApiError(cause) && cause.code === "plain_mode_unsupported") {
           setPlainBlocked(true);
           setStatus(null);
@@ -182,6 +207,8 @@ export function DriveBackupSettings() {
   // before toasting so a StrictMode re-run cannot show the toast twice.
   useEffect(() => {
     const controller = new AbortController();
+    const gate = gateRef.current;
+    gate.open();
     if (storageMode !== "plain") {
       const outcome = parseDriveCallbackQuery(window.location.search);
       if (outcome) {
@@ -200,12 +227,15 @@ export function DriveBackupSettings() {
           tone: toast.tone,
           duration: toast.tone === "error" ? 7000 : 5000,
         });
+        // The first files are queued moments after connecting.
+        if (outcome.result === "connected") setSettling(true);
       }
     }
     void loadStatus(controller.signal);
     runAbortRef.current?.abort();
     return () => {
       controller.abort();
+      gate.close();
       runAbortRef.current?.abort();
       listAbortRef.current?.abort();
     };
@@ -217,42 +247,52 @@ export function DriveBackupSettings() {
     setRetentionDraft(String(status.retention_keep));
   }, [status, retentionDirty]);
 
-  // Modest background refresh while connected and the tab is visible.
   useEffect(() => {
-    if (loadState !== "ready" || !status?.connected) return;
-    let stopped = false;
-    let timer: number | null = null;
-    const refresh = () => {
-      if (stopped || document.visibilityState !== "visible") return;
-      void loadStatus(undefined, { silent: true });
-    };
-    const schedule = () => {
-      if (stopped) return;
-      timer = window.setTimeout(() => {
-        refresh();
-        schedule();
-      }, 30_000);
-    };
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        refresh();
-        if (timer !== null) window.clearTimeout(timer);
-        schedule();
-      } else if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
+    if (!settling) return;
+    const timer = window.setTimeout(() => setSettling(false), DRIVE_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [settling]);
+
+  // Coming back to the tab always refreshes once; polling is separate.
+  const refreshOnReturn = Boolean(status?.connected || status?.disconnecting);
+  useEffect(() => {
+    const onReturn = () => {
+      const nowVisible = document.visibilityState === "visible";
+      setVisible(nowVisible);
+      if (nowVisible && refreshOnReturn) {
+        void loadStatus(undefined, { silent: true });
       }
     };
+    setVisible(document.visibilityState === "visible");
+    window.addEventListener("focus", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    return () => {
+      window.removeEventListener("focus", onReturn);
+      document.removeEventListener("visibilitychange", onReturn);
+    };
+  }, [loadStatus, refreshOnReturn]);
+
+  // "Back up now" runs its own loop, so the regular one steps aside.
+  const pollInterval = runBusy
+    ? null
+    : drivePollInterval(status, { visible, settling });
+  useEffect(() => {
+    if (pollInterval === null) return;
+    let stopped = false;
+    let timer = 0;
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        void loadStatus(undefined, { silent: true }).finally(() => {
+          if (!stopped) schedule();
+        });
+      }, pollInterval);
+    };
     schedule();
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       stopped = true;
-      if (timer !== null) window.clearTimeout(timer);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearTimeout(timer);
     };
-  }, [loadStatus, loadState, status?.connected]);
+  }, [loadStatus, pollInterval]);
 
   async function handleConnect() {
     if (connectBusy) return;
@@ -296,10 +336,12 @@ export function DriveBackupSettings() {
     setRunBusy(true);
     const controller = new AbortController();
     runAbortRef.current = controller;
+    const gate = gateRef.current;
+    const action = gate.startAction();
     try {
       const started = await api.driveBackupRun();
       if (controller.signal.aborted) return;
-      if (started) setStatus(started);
+      if (gate.finishAction(action)) setStatus(started);
       if (backupFinished(previous, started)) {
         pushToast({
           message: t("settings.backupDrive.backupComplete"),
@@ -320,9 +362,13 @@ export function DriveBackupSettings() {
       while (Date.now() < deadline && !controller.signal.aborted) {
         await sleep(3000, controller.signal);
         if (controller.signal.aborted) return;
+        const ticket = gate.startPoll();
+        if (!ticket) continue;
         try {
           const next = await api.driveBackupStatus(controller.signal);
+          const current = gate.finishPoll(ticket);
           if (controller.signal.aborted) return;
+          if (!current) continue;
           setStatus(next);
           if (backupFinished(previous, next)) {
             pushToast({
@@ -343,8 +389,9 @@ export function DriveBackupSettings() {
             });
             return;
           }
-        } catch (cause) {
-          if (cause instanceof DOMException && cause.name === "AbortError") return;
+        } catch {
+          gate.finishPoll(ticket);
+          if (controller.signal.aborted) return;
           // A transient poll failure: keep waiting until the deadline.
         }
       }
@@ -373,16 +420,19 @@ export function DriveBackupSettings() {
   }
 
   async function patchSettings(
-    patch: DriveSettingsPatch,
+    patch: DriveSettingsUpdate,
     kind: Exclude<SettingsBusy, null>,
   ) {
     if (!status || !status.connected || settingsBusy) return;
     const previous = status;
+    const gate = gateRef.current;
+    const action = gate.startAction();
     setStatus({ ...status, ...patch });
     setSettingsBusy(kind);
     try {
       const next = await api.driveBackupUpdateSettings(patch);
-      setStatus(next);
+      if (gate.finishAction(action)) setStatus(next);
+      if (patch.media_enabled) setSettling(true);
       if (kind === "retention") {
         setRetentionDirty(false);
         pushToast({
@@ -391,7 +441,7 @@ export function DriveBackupSettings() {
         });
       }
     } catch (cause) {
-      setStatus(previous);
+      if (gate.finishAction(action)) setStatus(previous);
       if (isApiError(cause) && cause.code === "plain_mode_unsupported") {
         setPlainBlocked(true);
         setStatus(null);
@@ -404,6 +454,66 @@ export function DriveBackupSettings() {
       });
     } finally {
       setSettingsBusy(null);
+    }
+  }
+
+  async function handleMediaAction(kind: DriveMediaAction) {
+    if (mediaBusy) return;
+    const gate = gateRef.current;
+    const action = gate.startAction();
+    setMediaBusy(true);
+    try {
+      const next = await api.driveMediaAction(kind);
+      if (gate.finishAction(action)) setStatus(next);
+      if (kind !== "pause") setSettling(true);
+    } catch (cause) {
+      gate.finishAction(action);
+      pushToast({
+        message: t(driveErrorKeyFor(cause)),
+        tone: "error",
+        duration: 7000,
+      });
+    } finally {
+      setMediaBusy(false);
+    }
+  }
+
+  async function handleDisconnect(removeFiles: boolean) {
+    if (disconnectBusy) return;
+    const gate = gateRef.current;
+    const action = gate.startAction();
+    setDisconnectBusy(true);
+    try {
+      const next = await api.driveBackupDisconnect(removeFiles);
+      if (gate.finishAction(action)) {
+        setStatus(next);
+        setPlainBlocked(false);
+        setLoadState("ready");
+        clearList();
+      }
+      pushToast({
+        message: t(
+          next.disconnecting
+            ? "settings.backupDrive.disconnecting"
+            : "settings.backupDrive.disconnected",
+        ),
+        tone: next.disconnecting ? "info" : "success",
+      });
+    } catch (cause) {
+      gate.finishAction(action);
+      if (isApiError(cause) && cause.code === "plain_mode_unsupported") {
+        setPlainBlocked(true);
+        setStatus(null);
+        setLoadState("ready");
+      }
+      pushToast({
+        message: t(driveErrorKeyFor(cause)),
+        tone: "error",
+        duration: 7000,
+      });
+    } finally {
+      setDisconnectBusy(false);
+      setDisconnectOpen(false);
     }
   }
 
@@ -450,7 +560,8 @@ export function DriveBackupSettings() {
     ? (formatDriveBackupTime(status.last_attempt_at, now, locale) ??
       formatFullTimestamp(status.last_attempt_at, locale))
     : null;
-  const lastSizeText = formatDriveBackupSize(status?.last_backup_size);
+  const lastSizeText = formatDriveBackupSize(status?.last_backup_size, appLocale);
+  const needsReconnect = status ? driveNeedsReconnect(status) : false;
   const retentionCount = status?.retention_keep ?? DRIVE_RETENTION_DEFAULT;
 
   return (
@@ -513,6 +624,21 @@ export function DriveBackupSettings() {
             </div>
           </div>
         </div>
+      ) : status?.disconnecting ? (
+        <div
+          role="status"
+          className="flex items-start gap-3 rounded-card border border-rule bg-paper-sunk p-4"
+        >
+          <SyncIcon className="mt-0.5 h-5 w-5 shrink-0 text-signal motion-safe:animate-spin" />
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-ink">
+              {t("settings.backupDrive.disconnecting")}
+            </p>
+            <p className="mt-0.5 text-xs leading-5 text-moss">
+              {t("settings.backupDrive.disconnectingHint")}
+            </p>
+          </div>
+        </div>
       ) : status && !status.connected ? (
         <div className="rounded-card border border-rule bg-paper-sunk p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -531,18 +657,24 @@ export function DriveBackupSettings() {
             >
               {connectBusy
                 ? t("settings.backupDrive.connecting")
-                : isReconnectCode(status.last_error_code)
+                : needsReconnect
                   ? t("settings.backupDrive.reconnect")
                   : t("settings.backupDrive.connect")}
             </Button>
           </div>
-          {status.last_error_code ? (
+          {status.last_error_code || needsReconnect ? (
             <div
               role="alert"
               className="mt-3 flex items-start gap-2 border-l-2 border-danger pl-3 text-xs leading-5 text-danger"
             >
               <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
-              <p>{t(driveErrorKey(status.last_error_code))}</p>
+              <p>
+                {t(
+                  needsReconnect
+                    ? "settings.backupDrive.media.accessRevoked"
+                    : driveErrorKey(status.last_error_code),
+                )}
+              </p>
             </div>
           ) : null}
         </div>
@@ -597,7 +729,11 @@ export function DriveBackupSettings() {
               </p>
             ) : null}
 
-            {status.last_error_code ? (
+            {status.last_error_code &&
+            !(
+              isReconnectCode(status.last_error_code) &&
+              status.media?.reason === "access_revoked"
+            ) ? (
               <div
                 role="alert"
                 className="mt-3 flex flex-wrap items-center justify-between gap-2 border-l-2 border-danger pl-3 text-xs leading-5 text-danger"
@@ -720,28 +856,47 @@ export function DriveBackupSettings() {
               />
             </div>
 
-            <div className="flex items-start justify-between gap-4 border-t border-rule pt-4">
-              <div className="min-w-0">
-                <p id={mediaTitleId} className="text-sm font-medium text-ink">
-                  {t("settings.backupDrive.mediaTitle")}
-                </p>
-                <p
-                  id={mediaHintId}
-                  className="mt-0.5 text-xs leading-5 text-moss"
-                >
-                  {t("settings.backupDrive.mediaHint")}
-                </p>
+            {status.media_enabled !== undefined ? (
+              <div className="border-t border-rule pt-4">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="min-w-0">
+                    <p
+                      id={mediaTitleId}
+                      className="text-sm font-medium text-ink"
+                    >
+                      {t("settings.backupDrive.mediaTitle")}
+                    </p>
+                    <p
+                      id={mediaHintId}
+                      className="mt-0.5 text-xs leading-5 text-moss"
+                    >
+                      {t("settings.backupDrive.mediaHint")}
+                    </p>
+                  </div>
+                  <Switch
+                    checked={status.media_enabled}
+                    onCheckedChange={(next) =>
+                      void patchSettings(
+                        { media_enabled: next },
+                        "media_enabled",
+                      )
+                    }
+                    disabled={settingsBusy !== null}
+                    labelledBy={mediaTitleId}
+                    describedBy={mediaHintId}
+                  />
+                </div>
+                {status.media_enabled && status.media ? (
+                  <DriveMediaPanel
+                    media={status.media}
+                    disabled={mediaBusy || settingsBusy !== null}
+                    connectBusy={connectBusy}
+                    onAction={(action) => void handleMediaAction(action)}
+                    onReconnect={() => void handleConnect()}
+                  />
+                ) : null}
               </div>
-              <Switch
-                checked={status.include_media}
-                onCheckedChange={(next) =>
-                  void patchSettings({ include_media: next }, "include_media")
-                }
-                disabled={settingsBusy !== null}
-                labelledBy={mediaTitleId}
-                describedBy={mediaHintId}
-              />
-            </div>
+            ) : null}
 
             <form
               onSubmit={(event) => void handleRetentionSubmit(event)}
@@ -873,7 +1028,7 @@ export function DriveBackupSettings() {
                       const when =
                         formatDriveBackupTime(entry.created_at, now, locale) ??
                         formatFullTimestamp(entry.created_at, locale);
-                      const size = formatDriveBackupSize(entry.size);
+                      const size = formatDriveBackupSize(entry.size, appLocale);
                       const meta = [size, when].filter(Boolean).join(" · ");
                       return (
                         <li key={entry.id} className="py-2.5 first:pt-0 last:pb-0">
@@ -900,43 +1055,20 @@ export function DriveBackupSettings() {
       ) : null}
 
       <div className="rounded-control border border-rule bg-paper-sunk px-4 py-3 text-xs leading-5 text-moss">
-        <p>{t("settings.backupDrive.privacy")}</p>
+        <p className="mb-1 font-medium text-ink">
+          {t("settings.backupDrive.privacyTitle")}
+        </p>
+        <DrivePrivacy />
         <p className="mt-2">
           {t("settings.backupDrive.retentionNote", { count: retentionCount })}
         </p>
       </div>
 
-      <ConfirmDialog
+      <DriveDisconnectDialog
         open={disconnectOpen}
+        busy={disconnectBusy}
         onClose={() => setDisconnectOpen(false)}
-        title={t("settings.backupDrive.disconnectTitle")}
-        description={t("settings.backupDrive.disconnectBody")}
-        confirmLabel={t("settings.backupDrive.disconnect")}
-        tone="danger"
-        onConfirm={async () => {
-          try {
-            const next = await api.driveBackupDisconnect();
-            setStatus(next);
-            setPlainBlocked(false);
-            setLoadState("ready");
-            clearList();
-            pushToast({
-              message: t("settings.backupDrive.disconnected"),
-              tone: "success",
-            });
-          } catch (cause) {
-            if (isApiError(cause) && cause.code === "plain_mode_unsupported") {
-              setPlainBlocked(true);
-              setStatus(null);
-              setLoadState("ready");
-            }
-            pushToast({
-              message: t(driveErrorKeyFor(cause)),
-              tone: "error",
-              duration: 7000,
-            });
-          }
-        }}
+        onConfirm={(removeFiles) => void handleDisconnect(removeFiles)}
       />
     </div>
   );
