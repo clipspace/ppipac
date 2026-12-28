@@ -160,6 +160,54 @@ jobs:
           fi
           cat "dist/ppipac-desktop-${PLATFORM}.tar.gz.sha256"
 
+      - name: Package (deb)
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          case "$PLATFORM" in
+            linux-x86_64) deb_arch=amd64 ;;
+            linux-aarch64) deb_arch=arm64 ;;
+            *) echo "unknown platform $PLATFORM"; exit 1 ;;
+          esac
+          pkgdir="dist/deb-${PLATFORM}"
+          rm -rf "$pkgdir"
+          mkdir -p "$pkgdir/DEBIAN" \
+            "$pkgdir/usr/bin" \
+            "$pkgdir/usr/share/applications" \
+            "$pkgdir/usr/share/icons/hicolor/192x192/apps" \
+            "$pkgdir/usr/share/icons/hicolor/512x512/apps" \
+            "$pkgdir/usr/share/metainfo" \
+            "$pkgdir/usr/share/doc/ppipac-desktop"
+          cp "target/${TARGET}/release/ppipac-desktop" "$pkgdir/usr/bin/ppipac-desktop"
+          chmod 0755 "$pkgdir/usr/bin/ppipac-desktop"
+          cp ../../LICENSE "$pkgdir/usr/share/doc/ppipac-desktop/"
+          cp ../../packaging/linux/tech.solta.ppipac.desktop "$pkgdir/usr/share/applications/"
+          cp ../../packaging/linux/tech.solta.ppipac.metainfo.xml "$pkgdir/usr/share/metainfo/"
+          for size in 192 512; do
+            curl -fsSL -o "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/tech.solta.ppipac.png" \
+              "https://raw.githubusercontent.com/clipspace/ppipac/${GITHUB_REF_NAME}/apps/desktop/assets/icon-${size}.png" || true
+          done
+          cat > "$pkgdir/DEBIAN/control" <<EOF
+          Package: ppipac-desktop
+          Version: ${version}
+          Section: net
+          Priority: optional
+          Architecture: ${deb_arch}
+          Depends: libgtk-3-0, libxkbcommon0, libwayland-client0, libx11-6, libxcb1, libxcursor1, libxrandr2, libxi6, libxrender1, libxdamage1, libxext6, libxfixes3, libxcomposite1, libglib2.0-0, libpango-1.0-0, libatspi2.0-0, libdrm2, libgl1
+          Maintainer: Solta Tech <jachym@solta.tech>
+          Description: ppipac desktop messaging client
+           Native Rust desktop client for ppipac (iced + wgpu). Talks to a
+           ppipac server over HTTPS and WebSocket and does vault cryptography
+           locally.
+          EOF
+          dpkg-deb --build "$pkgdir" "dist/ppipac-desktop-${version}-${deb_arch}.deb"
+
       - name: Package (windows)
         if: runner.os == 'Windows'
         working-directory: apps/desktop
@@ -215,3 +263,11 @@ jobs:
           files: |
             apps/desktop/dist/ppipac-desktop-${{ matrix.platform }}.*
           fail_on_unmatched_files: true
+
+      - name: Upload deb to the release
+        if: runner.os == 'Linux'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: |
+            apps/desktop/dist/ppipac-desktop-*.deb
