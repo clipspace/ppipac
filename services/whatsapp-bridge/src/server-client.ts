@@ -318,14 +318,21 @@ export function uploadFileName(
 ): string {
   const mime = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
   const extension = MIME_EXTENSIONS[mime] ?? "bin";
-  const trimmed = fileName?.trim() ?? "";
-  if (trimmed === "" || trimmed.toLowerCase() === "file") {
+  // Strip control characters and both path separators, keeping unicode; use
+  // only the basename so traversal segments can never reach the server.
+  const cleaned = (fileName ?? "").replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
+  const base = cleaned.split(/[\\/]/).pop()?.trim() ?? "";
+  if (
+    base === "" ||
+    base === "." ||
+    base === ".." ||
+    base.toLowerCase() === "file"
+  ) {
     return `file.${extension}`;
   }
-  const last = trimmed.split("/").pop() ?? trimmed;
-  const dot = last.lastIndexOf(".");
-  if (dot > 0 && dot < last.length - 1) return last;
-  return `${last}.${extension}`;
+  const dot = base.lastIndexOf(".");
+  if (dot > 0 && dot < base.length - 1) return base;
+  return `${base}.${extension}`;
 }
 
 function trimBase(baseUrl: string): string {

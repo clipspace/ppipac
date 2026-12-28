@@ -14648,9 +14648,13 @@ async fn parse_upload(mut multipart: Multipart) -> Result<UploadParts, AppError>
                     .bytes()
                     .await
                     .map_err(|error| multipart_error(&error))?;
-                if file_name.is_some() {
-                    parts.file_name =
-                        crate::models::normalize_upload_file_name(file_name.as_deref());
+                // Only a real filename overrides one already read from a
+                // separate `file_name` field (an empty multipart filename must
+                // not erase it).
+                if let Some(normalized) =
+                    crate::models::normalize_upload_file_name(file_name.as_deref())
+                {
+                    parts.file_name = Some(normalized);
                 }
                 if let Some(content_type) = content_type {
                     parts.mime_type = content_type;
@@ -14677,7 +14681,11 @@ async fn parse_upload(mut multipart: Multipart) -> Result<UploadParts, AppError>
                     .text()
                     .await
                     .map_err(|error| multipart_error(&error))?;
-                parts.file_name = crate::models::normalize_upload_file_name(Some(&value));
+                // An empty/placeholder `file_name` field must not wipe the real
+                // filename carried by the multipart file part.
+                if let Some(normalized) = crate::models::normalize_upload_file_name(Some(&value)) {
+                    parts.file_name = Some(normalized);
+                }
             }
             "width" => {
                 parts.width = parse_number(
@@ -27811,6 +27819,38 @@ mod tests {
         let (status, body) = server.json(request).await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         assert_eq!(body["media"]["file_name"], "file.png");
+
+        // A real multipart filename must not be wiped by an empty separate
+        // `file_name` field, and path/control characters are stripped.
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"C:\\\\fakepath\\\\Příloha.png\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&png);
+        body.extend_from_slice(b"\r\n");
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file_name\"\r\n\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/internal/users/{}/media", user.id))
+            .header(
+                CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .header(AUTHORIZATION, format!("Bearer {bridge_token}"))
+            .body(Body::from(body))
+            .expect("request");
+        let (status, body) = server.json(request).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["media"]["file_name"], "Příloha.png");
 
         // Omitted filename (the multipart part has no filename attribute).
         let mut body = Vec::new();

@@ -64,10 +64,12 @@ export function isCriticalEvent(envelope: EventEnvelope): boolean {
     case "message": {
       const data = envelope.data as unknown as {
         message?: { historical?: boolean };
-        raw_metadata?: Record<string, unknown>;
       };
+      // Only historical media-unavailable messages may be dropped. A live
+      // failed-media message is a real user-visible row and stays critical;
+      // history batches arrive as `history` (or carry `historical: true`).
       if (data.message?.historical === true) return false;
-      if (data.raw_metadata?.["media_unavailable"] === true) return false;
+      if (envelope.event_id.startsWith("hist-")) return false;
       return true;
     }
     default:
@@ -153,7 +155,10 @@ export class EventDispatcher {
   }
 
   get size(): number {
-    return this.pending.length + this.active;
+    // Retry timers hold admitted tasks waiting to be reinserted, so they must
+    // count against the queue limit; otherwise sustained failures could grow
+    // the pending queue past `queueLimit` when the timers fire.
+    return this.pending.length + this.active + this.retryTimers.size;
   }
 
   /** Returns false when the bounded queue is full or the dispatcher is closed. */
@@ -183,7 +188,7 @@ export class EventDispatcher {
             this.noteDropped("low-priority", evicted.envelope);
           }
         } else if (
-          this.pending.length + this.active >=
+          this.size >=
           this.queueLimit + CRITICAL_QUEUE_RESERVE
         ) {
           this.noteDropped("critical-overflow", envelope);
@@ -336,6 +341,12 @@ export class EventDispatcher {
     const timer = setTimeout(() => {
       this.retryTimers.delete(timer);
       if (this.closed) return;
+      // Counting the timer in `size` keeps this reinsertion within the same
+      // bound; the guard is defence-in-depth against an external race.
+      if (this.pending.length + this.active >= this.queueLimit + CRITICAL_QUEUE_RESERVE) {
+        this.noteDropped("retry-overflow", task.envelope);
+        return;
+      }
       this.pending.push(task);
       this.pump();
     }, delay);

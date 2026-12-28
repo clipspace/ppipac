@@ -897,40 +897,60 @@ pub fn file_extension_for_mime(mime_type: &str) -> Option<&'static str> {
     }
 }
 
+/// Turn a client/bridge filename into a safe display basename: strip path
+/// separators, control characters and traversal-only names while keeping
+/// unicode. Never used as a filesystem path, only shown/saved by clients.
+#[must_use]
+pub fn sanitize_display_file_name(file_name: &str) -> Option<String> {
+    let cleaned: String = file_name
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    let base = cleaned.rsplit(['/', '\\']).next()?.trim();
+    if base.is_empty() || base.chars().all(|character| character == '.') {
+        return None;
+    }
+    Some(base.to_owned())
+}
+
 /// True when a client-supplied filename is empty or the multipart placeholder
 /// `"file"` that browsers/bridges emit when they have no real name.
 #[must_use]
 pub fn is_placeholder_file_name(file_name: &str) -> bool {
-    let trimmed = file_name.trim();
-    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("file")
+    let Some(name) = sanitize_display_file_name(file_name) else {
+        return true;
+    };
+    name.eq_ignore_ascii_case("file")
 }
 
-/// Normalize an uploaded filename for storage: trim it and turn empty/`"file"`
-/// placeholders into `None` so a later ref can derive a real extension.
+/// Normalize an uploaded filename for storage: strip path separators/control
+/// chars, trim it and turn empty/`"file"` placeholders into `None` so a later
+/// ref can derive a real extension.
 #[must_use]
 pub fn normalize_upload_file_name(file_name: Option<&str>) -> Option<String> {
-    let trimmed = file_name?.trim();
-    if is_placeholder_file_name(trimmed) {
+    let name = sanitize_display_file_name(file_name?)?;
+    if name.eq_ignore_ascii_case("file") {
         None
     } else {
-        Some(trimmed.to_owned())
+        Some(name)
     }
 }
 
 /// Serialize a filename for a `MediaRef`, covering legacy rows that stored the
-/// placeholder `"file"` or an extensionless name. A real name keeps its bytes;
-/// a placeholder or extensionless name gets the extension implied by the MIME.
+/// placeholder `"file"`, a path separator or an extensionless name. A real name
+/// keeps its (sanitized) basename; a placeholder or extensionless name gets the
+/// extension implied by the MIME.
 #[must_use]
 pub fn media_file_name_for_ref(file_name: Option<&str>, mime_type: &str) -> Option<String> {
     let usable = file_name
-        .map(str::trim)
-        .filter(|name| !is_placeholder_file_name(name));
+        .and_then(sanitize_display_file_name)
+        .filter(|name| !name.eq_ignore_ascii_case("file"));
     let has_extension = |name: &str| {
         name.rsplit_once('.')
             .is_some_and(|(stem, ext)| !stem.is_empty() && !ext.is_empty())
     };
     match usable {
-        Some(name) if has_extension(name) => Some(name.to_owned()),
+        Some(name) if has_extension(&name) => Some(name.to_owned()),
         Some(name) => match file_extension_for_mime(mime_type) {
             Some(extension) => Some(format!("{name}.{extension}")),
             None => Some(name.to_owned()),
@@ -2375,5 +2395,37 @@ mod tests {
         assert!(filled.native_polls);
         assert!(!filled.media_captions);
         assert!(!filled.native_poll_create);
+    }
+
+    #[test]
+    fn display_file_names_are_sanitized_basenames() {
+        assert_eq!(
+            sanitize_display_file_name("../../etc/passwd").as_deref(),
+            Some("passwd")
+        );
+        assert_eq!(
+            sanitize_display_file_name("C:\\fakepath\\Příloha.pdf").as_deref(),
+            Some("Příloha.pdf")
+        );
+        assert_eq!(
+            sanitize_display_file_name("bad\u{0000}\nname.txt").as_deref(),
+            Some("badname.txt")
+        );
+        assert_eq!(sanitize_display_file_name("..").as_deref(), None);
+        assert_eq!(sanitize_display_file_name("").as_deref(), None);
+        assert!(is_placeholder_file_name("../../file"));
+        assert_eq!(
+            normalize_upload_file_name(Some("../secret/\u{0007}photo.jpg")).as_deref(),
+            Some("photo.jpg")
+        );
+        assert_eq!(normalize_upload_file_name(Some("dir/file")), None);
+        assert_eq!(
+            media_file_name_for_ref(Some("../../legacy/café.png"), "image/png").as_deref(),
+            Some("café.png")
+        );
+        assert_eq!(
+            media_file_name_for_ref(Some("C:\\tmp\\holiday"), "image/jpeg").as_deref(),
+            Some("holiday.jpg")
+        );
     }
 }

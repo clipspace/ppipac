@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { HttpServerClient } from "../src/server-client.js";
+import { HttpServerClient, uploadFileName } from "../src/server-client.js";
 import { uploadIncomingMedia, waveformPeaks } from "../src/whatsapp/media.js";
 
 const TOKEN = "test-bridge-token";
@@ -77,6 +77,20 @@ afterAll(async () => {
   await new Promise<void>((resolve, reject) => {
     if (server === undefined) return resolve();
     server.close((error) => (error ? reject(error) : resolve()));
+  });
+});
+
+describe("upload file names", () => {
+  it("keeps a unicode basename and strips separators and control characters", () => {
+    expect(uploadFileName("Příloha.pdf", "application/pdf")).toBe("Příloha.pdf");
+    expect(
+      uploadFileName("C:\\Users\\alice\\..\\..\\secret\\doc.docx", "application/pdf"),
+    ).toBe("doc.docx");
+    expect(uploadFileName("../../etc/passwd", "text/plain")).toBe("passwd.txt");
+    expect(uploadFileName("bad\u0000name\n.txt", "text/plain")).toBe("badname.txt");
+    expect(uploadFileName("..\\..\\", "image/png")).toBe("file.png");
+    expect(uploadFileName("photo", "image/jpeg")).toBe("photo.jpg");
+    expect(uploadFileName(null, "image/png")).toBe("file.png");
   });
 });
 

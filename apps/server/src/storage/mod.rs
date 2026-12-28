@@ -1318,9 +1318,11 @@ struct ContactBackfillRecord {
     id: String,
     remote_id: Option<String>,
     name: Option<String>,
+    nickname: Option<String>,
     phone_number: Option<String>,
     avatar_url: Option<String>,
     original_name: Option<String>,
+    original_nickname: Option<String>,
     original_phone: Option<String>,
     original_avatar: Option<String>,
     inserted: bool,
@@ -1330,6 +1332,7 @@ impl ContactBackfillRecord {
     fn changed(&self) -> bool {
         self.inserted
             || self.name != self.original_name
+            || self.nickname != self.original_nickname
             || self.phone_number != self.original_phone
             || self.avatar_url != self.original_avatar
     }
@@ -6816,10 +6819,12 @@ impl UserStorage {
 
     /// Merge one LID↔PN contact pair.
     ///
-    /// A canonical PN row inherits a valid LID alias name/phone/avatar when
-    /// its own field is missing or is a masked placeholder, then the duplicate
-    /// LID row is removed (the `chat_aliases` mapping stays so lookups still
-    /// resolve). Without a canonical target the LID row is only sanitized.
+    /// A canonical PN row inherits a valid LID alias name/phone/avatar and
+    /// nickname (an existing canonical nickname wins; the LID one fills an
+    /// empty slot) when its own field is missing or is a masked placeholder,
+    /// then the duplicate LID row is removed. The LID→PN mapping is recorded in
+    /// `chat_aliases` if it was not already present, so lookups still resolve.
+    /// Without a canonical target the LID row is only sanitized.
     async fn cleanup_lid_contact_row(
         &self,
         lid: &str,
@@ -6829,7 +6834,7 @@ impl UserStorage {
             return Ok(());
         }
         let lid_row = sqlx::query(
-            "SELECT name, phone_number, avatar_url FROM contacts \
+            "SELECT name, nickname, phone_number, avatar_url FROM contacts \
              WHERE remote_id = ? LIMIT 1",
         )
         .bind(lid)
@@ -6840,6 +6845,10 @@ impl UserStorage {
         };
         let lid_name_raw: Option<String> = lid_row
             .try_get::<Option<String>, _>("name")?
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let lid_nickname: Option<String> = lid_row
+            .try_get::<Option<String>, _>("nickname")?
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
         let lid_phone_raw: Option<String> = lid_row
@@ -6872,7 +6881,7 @@ impl UserStorage {
         };
 
         let canonical_row = sqlx::query(
-            "SELECT name, phone_number, avatar_url FROM contacts \
+            "SELECT name, nickname, phone_number, avatar_url FROM contacts \
              WHERE remote_id = ? LIMIT 1",
         )
         .bind(canonical)
@@ -6886,6 +6895,13 @@ impl UserStorage {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
         let canonical_name = canonical_name_raw.as_deref().and_then(valid_contact_name);
+        let canonical_nickname: Option<String> = canonical_row
+            .as_ref()
+            .map(|row| row.try_get::<Option<String>, _>("nickname"))
+            .transpose()?
+            .flatten()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
         let canonical_phone_raw: Option<String> = canonical_row
             .as_ref()
             .map(|row| row.try_get::<Option<String>, _>("phone_number"))
@@ -6906,17 +6922,26 @@ impl UserStorage {
         let derived_phone = phone_from_phone_remote(canonical);
 
         let new_name = canonical_name.clone().or(lid_name);
+        // Existing canonical nickname wins; a LID nickname fills only an empty
+        // canonical slot so a user-set nickname is never lost on merge.
+        let new_nickname = canonical_nickname.clone().or(lid_nickname);
         let new_phone = canonical_phone.clone().or(lid_phone).or(derived_phone);
         let new_avatar = canonical_avatar.clone().or(lid_avatar);
         if canonical_row.is_none() {
-            if new_name.is_some() || new_phone.is_some() || new_avatar.is_some() {
+            if new_name.is_some()
+                || new_nickname.is_some()
+                || new_phone.is_some()
+                || new_avatar.is_some()
+            {
                 sqlx::query(
-                    "INSERT INTO contacts (id, remote_id, name, phone_number, avatar_url, updated_at) \
-                     VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(remote_id) DO NOTHING",
+                    "INSERT INTO contacts \
+                     (id, remote_id, name, nickname, phone_number, avatar_url, updated_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(remote_id) DO NOTHING",
                 )
                 .bind(Uuid::new_v4().to_string())
                 .bind(canonical)
                 .bind(new_name.as_deref())
+                .bind(new_nickname.as_deref())
                 .bind(new_phone.as_deref())
                 .bind(new_avatar.as_deref())
                 .bind(now)
@@ -6924,14 +6949,16 @@ impl UserStorage {
                 .await?;
             }
         } else if new_name != canonical_name
+            || new_nickname != canonical_nickname
             || new_phone != canonical_phone
             || new_avatar != canonical_avatar
         {
             sqlx::query(
-                "UPDATE contacts SET name = ?, phone_number = ?, avatar_url = ?, updated_at = ? \
-                 WHERE remote_id = ?",
+                "UPDATE contacts SET name = ?, nickname = ?, phone_number = ?, avatar_url = ?, \
+                 updated_at = ? WHERE remote_id = ?",
             )
             .bind(new_name.as_deref())
+            .bind(new_nickname.as_deref())
             .bind(new_phone.as_deref())
             .bind(new_avatar.as_deref())
             .bind(now)
@@ -6939,8 +6966,32 @@ impl UserStorage {
             .execute(&self.pool)
             .await?;
         }
-        // The merged LID duplicate is no longer needed; the alias row in
-        // chat_aliases remains and keeps resolving the LID to the canonical PN.
+        // Record the LID→PN mapping even when the caller did not already
+        // persist one, so later LID senders/chats/notifications resolve the
+        // surviving canonical contact.
+        let alias_exists: Option<String> = sqlx::query_scalar(
+            "SELECT canonical_remote_id FROM chat_aliases WHERE remote_id = ? \
+             ORDER BY created_at ASC LIMIT 1",
+        )
+        .bind(lid)
+        .fetch_optional(&self.pool)
+        .await?;
+        if alias_exists.is_none() {
+            sqlx::query(
+                "INSERT INTO chat_aliases \
+                 (remote_id, canonical_remote_id, source, account_id, created_at) \
+                 SELECT ?, ?, 'whatsapp', NULL, ? \
+                 WHERE NOT EXISTS (SELECT 1 FROM chat_aliases WHERE remote_id = ?)",
+            )
+            .bind(lid)
+            .bind(canonical)
+            .bind(now)
+            .bind(lid)
+            .execute(&self.pool)
+            .await?;
+        }
+        // The merged LID duplicate is no longer needed; its alias row keeps
+        // resolving the LID to the canonical PN.
         sqlx::query("DELETE FROM contacts WHERE remote_id = ?")
             .bind(lid)
             .execute(&self.pool)
@@ -7053,7 +7104,8 @@ impl UserStorage {
         }
 
         let rows = sqlx::query(
-            "SELECT id, remote_id, name, phone_number, avatar_url FROM contacts ORDER BY id ASC",
+            "SELECT id, remote_id, name, nickname, phone_number, avatar_url \
+             FROM contacts ORDER BY id ASC",
         )
         .fetch_all(&mut *tx)
         .await?;
@@ -7062,6 +7114,7 @@ impl UserStorage {
             let id: String = row.try_get("id")?;
             let remote_id: Option<String> = row.try_get("remote_id")?;
             let raw_name: Option<String> = row.try_get("name")?;
+            let raw_nickname: Option<String> = row.try_get("nickname")?;
             let raw_phone: Option<String> = row.try_get("phone_number")?;
             let raw_avatar: Option<String> = row.try_get("avatar_url")?;
             if remote_id.as_deref().is_some_and(is_non_person_jid) {
@@ -7082,6 +7135,11 @@ impl UserStorage {
             if trimmed_name.is_some() && valid_name.is_none() {
                 report.cleared_names += 1;
             }
+            let trimmed_nickname = raw_nickname
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
             let valid_phone = match remote_id.as_deref() {
                 Some(remote) if is_lid_remote(remote) => {
                     sanitize_contact_phone(remote, raw_phone.as_deref())
@@ -7096,6 +7154,7 @@ impl UserStorage {
                 id,
                 remote_id,
                 name: valid_name,
+                nickname: trimmed_nickname.clone(),
                 phone_number: valid_phone,
                 avatar_url: raw_avatar
                     .as_deref()
@@ -7103,6 +7162,7 @@ impl UserStorage {
                     .filter(|value| !value.is_empty())
                     .map(str::to_owned),
                 original_name: trimmed_name,
+                original_nickname: trimmed_nickname,
                 original_phone: raw_phone
                     .as_deref()
                     .map(str::trim)
@@ -7152,16 +7212,38 @@ impl UserStorage {
             if !is_lid_remote(&lid) || to_delete.contains(&records[index].id) {
                 continue;
             }
-            let canonical = aliases.get(&lid).cloned().or_else(|| {
+            let alias_canonical = aliases.get(&lid).cloned();
+            let phone_canonical = if alias_canonical.is_none() {
                 records[index]
                     .phone_number
                     .as_deref()
                     .map(search_digits)
                     .and_then(|digits| phone_to_remote.get(&digits).cloned())
-            });
+            } else {
+                None
+            };
+            let canonical = alias_canonical.clone().or(phone_canonical.clone());
             let Some(canonical) = canonical else {
                 continue;
             };
+            // A phone-number-only match had no recorded mapping. Write the
+            // LID→PN alias before deleting the LID contact row, otherwise later
+            // LID senders/chats/notifications can no longer resolve the name.
+            if alias_canonical.is_none() {
+                sqlx::query(
+                    "INSERT INTO chat_aliases \
+                     (remote_id, canonical_remote_id, source, account_id, created_at) \
+                     SELECT ?, ?, 'whatsapp', NULL, ? \
+                     WHERE NOT EXISTS (SELECT 1 FROM chat_aliases WHERE remote_id = ?)",
+                )
+                .bind(&lid)
+                .bind(&canonical)
+                .bind(now)
+                .bind(&lid)
+                .execute(&mut *tx)
+                .await?;
+                aliases.insert(lid.clone(), canonical.clone());
+            }
             let canonical_index = if let Some(&existing) = index_by_remote.get(&canonical) {
                 existing
             } else {
@@ -7170,9 +7252,11 @@ impl UserStorage {
                     id: Uuid::new_v4().to_string(),
                     remote_id: Some(canonical.clone()),
                     name: None,
+                    nickname: None,
                     phone_number: phone_from_phone_remote(&canonical),
                     avatar_url: None,
                     original_name: None,
+                    original_nickname: None,
                     original_phone: None,
                     original_avatar: None,
                     inserted: true,
@@ -7181,12 +7265,17 @@ impl UserStorage {
                 new_index
             };
             let lid_name = records[index].name.clone();
+            let lid_nickname = records[index].nickname.clone();
             let lid_phone = records[index].phone_number.clone();
             let lid_avatar = records[index].avatar_url.clone();
             {
                 let target = &mut records[canonical_index];
                 if target.name.is_none() {
                     target.name = lid_name;
+                }
+                // Existing canonical nickname wins; LID nickname fills Empty.
+                if target.nickname.is_none() {
+                    target.nickname = lid_nickname;
                 }
                 if target.phone_number.is_none() {
                     target.phone_number = lid_phone;
@@ -7214,9 +7303,13 @@ impl UserStorage {
             }
             if record.inserted {
                 sqlx::query(
-                    "INSERT INTO contacts (id, remote_id, name, phone_number, avatar_url, updated_at) \
-                     VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(remote_id) DO UPDATE SET \
+                    "INSERT INTO contacts \
+                     (id, remote_id, name, nickname, phone_number, avatar_url, updated_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(remote_id) DO UPDATE SET \
                        name = COALESCE(excluded.name, contacts.name), \
+                       nickname = CASE \
+                         WHEN contacts.nickname IS NOT NULL AND TRIM(contacts.nickname) <> '' \
+                         THEN contacts.nickname ELSE excluded.nickname END, \
                        phone_number = COALESCE(excluded.phone_number, contacts.phone_number), \
                        avatar_url = COALESCE(excluded.avatar_url, contacts.avatar_url), \
                        updated_at = excluded.updated_at",
@@ -7224,6 +7317,7 @@ impl UserStorage {
                 .bind(&record.id)
                 .bind(record.remote_id.as_deref())
                 .bind(record.name.as_deref())
+                .bind(record.nickname.as_deref())
                 .bind(record.phone_number.as_deref())
                 .bind(record.avatar_url.as_deref())
                 .bind(now)
@@ -7231,10 +7325,11 @@ impl UserStorage {
                 .await?;
             } else {
                 sqlx::query(
-                    "UPDATE contacts SET name = ?, phone_number = ?, avatar_url = ?, updated_at = ? \
-                     WHERE id = ?",
+                    "UPDATE contacts SET name = ?, nickname = ?, phone_number = ?, \
+                     avatar_url = ?, updated_at = ? WHERE id = ?",
                 )
                 .bind(record.name.as_deref())
+                .bind(record.nickname.as_deref())
                 .bind(record.phone_number.as_deref())
                 .bind(record.avatar_url.as_deref())
                 .bind(now)
@@ -7347,6 +7442,11 @@ impl UserStorage {
             let title: String = row.try_get("title")?;
             let account: Option<String> = row.try_get("account_id")?;
             let title_custom: i64 = row.try_get("title_custom").unwrap_or(0);
+            // Legacy databases add `title_custom` with default 0, so an old
+            // user rename cannot be told apart from a cached push name.
+            // Policy: legacy (title_custom=0) direct chats are repaired once to
+            // a valid saved contact name; titles set through PATCH after this
+            // release carry title_custom=1 and are never overwritten.
             if title_custom != 0 {
                 continue;
             }
@@ -10927,6 +11027,8 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         // Left group tombstone; hidden from every list and `/sync`.
         ("left_at", "INTEGER"),
         // A user-renamed chat title must survive contact/network repairs.
+        // Legacy rows default to 0 and are repaired once on open (policy: old
+        // custom titles are indistinguishable from cached push names).
         ("title_custom", "INTEGER NOT NULL DEFAULT 0"),
         // Meta peer pk stored while awaiting the first send that creates the
         // real network thread (Instagram needs_send). Cleared implicitly once
@@ -14240,18 +14342,19 @@ mod tests {
     async fn learning_an_alias_cleans_the_lid_contact_row() {
         let (_dir, _manager, _user, storage) = plain_storage().await;
         let now = now_ms();
-        for (remote_id, name, phone) in [
-            ("123@lid", None, Some("+123")),
-            ("420123@s.whatsapp.net", Some("Peer"), Some("+420123")),
+        for (remote_id, name, nickname, phone) in [
+            ("123@lid", None, Some("LidNick"), Some("+123")),
+            ("420123@s.whatsapp.net", Some("Peer"), None, Some("+420123")),
         ] {
             sqlx::query(
                 "INSERT INTO contacts \
                  (id, remote_id, name, nickname, phone_number, avatar_url, updated_at) \
-                 VALUES (?, ?, ?, NULL, ?, NULL, ?)",
+                 VALUES (?, ?, ?, ?, ?, NULL, ?)",
             )
             .bind(Uuid::new_v4().to_string())
             .bind(remote_id)
             .bind(name)
+            .bind(nickname)
             .bind(phone)
             .bind(now)
             .execute(storage.pool())
@@ -14265,21 +14368,24 @@ mod tests {
             .expect("learn");
 
         // The merged LID duplicate is removed; the canonical row has its data
-        // and the alias mapping still resolves the LID.
+        // (including the LID nickname) and the alias still resolves the LID.
         let lid_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM contacts WHERE remote_id = ?")
             .bind("123@lid")
             .fetch_one(storage.pool())
             .await
             .expect("lid count");
         assert_eq!(lid_rows, 0);
-        let row = sqlx::query("SELECT name, phone_number FROM contacts WHERE remote_id = ?")
-            .bind("420123@s.whatsapp.net")
-            .fetch_one(storage.pool())
-            .await
-            .expect("canonical contact");
+        let row =
+            sqlx::query("SELECT name, nickname, phone_number FROM contacts WHERE remote_id = ?")
+                .bind("420123@s.whatsapp.net")
+                .fetch_one(storage.pool())
+                .await
+                .expect("canonical contact");
         let name: Option<String> = row.try_get("name").expect("name");
+        let nickname: Option<String> = row.try_get("nickname").expect("nickname");
         let phone: Option<String> = row.try_get("phone_number").expect("phone");
         assert_eq!(name.as_deref(), Some("Peer"));
+        assert_eq!(nickname.as_deref(), Some("LidNick"));
         assert_eq!(phone.as_deref(), Some("+420123"));
         assert_eq!(
             storage
@@ -14287,6 +14393,61 @@ mod tests {
                 .await
                 .expect("alias"),
             Some("420123@s.whatsapp.net".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn cleanup_lid_contact_row_keeps_nickname_and_writes_missing_alias() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let now = now_ms();
+        for (remote_id, name, nickname) in [
+            ("555@lid", "Peer Lid", Some("LidNick")),
+            ("420555@s.whatsapp.net", "Peer", None),
+        ] {
+            sqlx::query(
+                "INSERT INTO contacts \
+                 (id, remote_id, name, nickname, phone_number, avatar_url, updated_at) \
+                 VALUES (?, ?, ?, ?, NULL, NULL, ?)",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(remote_id)
+            .bind(name)
+            .bind(nickname)
+            .bind(now)
+            .execute(storage.pool())
+            .await
+            .expect("contact");
+        }
+        let chat = make_chat(&storage, "group-cleanup@g.us", "Team").await;
+        // No chat_aliases row exists yet: cleanup must create one while merging.
+        storage
+            .cleanup_lid_contact_row("555@lid", Some("420555@s.whatsapp.net"))
+            .await
+            .expect("cleanup");
+        assert_eq!(
+            storage
+                .canonical_remote_id("555@lid", None)
+                .await
+                .expect("alias"),
+            Some("420555@s.whatsapp.net".to_owned())
+        );
+        let contacts = storage.list_contacts().await.expect("contacts");
+        let canonical = contacts
+            .iter()
+            .find(|contact| contact.id == "420555@s.whatsapp.net")
+            .expect("canonical");
+        assert_eq!(canonical.name.as_deref(), Some("Peer"));
+        assert_eq!(canonical.nickname.as_deref(), Some("LidNick"));
+        assert!(contacts.iter().all(|contact| contact.id != "555@lid"));
+        // The LID sender now resolves through the written alias to the
+        // canonical contact name.
+        assert_eq!(
+            storage
+                .notification_sender_name(chat.id, "555@lid", None)
+                .await
+                .expect("name")
+                .as_deref(),
+            Some("Peer")
         );
     }
 
@@ -14478,6 +14639,27 @@ mod tests {
         .execute(storage.pool())
         .await
         .expect("custom contact");
+        sqlx::query(
+            "INSERT INTO contacts \
+             (id, remote_id, name, nickname, phone_number, avatar_url, updated_at) \
+             VALUES (?, ?, ?, NULL, ?, NULL, ?)",
+        )
+        .bind("c-legacy")
+        .bind("420444@s.whatsapp.net")
+        .bind("Legacy Saved")
+        .bind("+420444")
+        .bind(now)
+        .execute(storage.pool())
+        .await
+        .expect("legacy contact");
+        // The LID row carries a user-set nickname that must move to the
+        // canonical PN row when the duplicate is deleted.
+        sqlx::query("UPDATE contacts SET nickname = ? WHERE id = ?")
+            .bind("JakNick")
+            .bind("c-lid")
+            .execute(storage.pool())
+            .await
+            .expect("lid nickname");
 
         let masked_chat = make_chat(&storage, "420777604766@s.whatsapp.net", "tmp").await;
         let push_chat = make_chat(&storage, "420111@s.whatsapp.net", "tmp").await;
@@ -14493,12 +14675,30 @@ mod tests {
             })
             .await
             .expect("custom chat");
+        let legacy_custom_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420444@s.whatsapp.net".to_owned()),
+                title: "My Legacy Custom".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("legacy custom-looking chat");
         sqlx::query("UPDATE chats SET title = ?, title_custom = 1 WHERE id = ?")
             .bind("My Custom Title")
             .bind(custom_remote_chat.id.to_string())
             .execute(storage.pool())
             .await
             .expect("custom title");
+        sqlx::query("UPDATE chats SET title = ? WHERE id = ?")
+            .bind("My Legacy Custom")
+            .bind(legacy_custom_chat.id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("legacy title with default title_custom=0");
         sqlx::query("UPDATE chats SET title = ? WHERE id = ?")
             .bind("+420∙∙∙∙∙∙∙66")
             .bind(masked_chat.id.to_string())
@@ -14537,7 +14737,7 @@ mod tests {
         assert_eq!(report.merged_lid_duplicates, 1);
         assert_eq!(report.cleared_names, 2);
         assert_eq!(report.refreshed_messages, 1);
-        assert_eq!(report.renamed_chats, 2);
+        assert_eq!(report.renamed_chats, 3);
 
         let contacts = storage.list_contacts().await.expect("contacts");
         let canonical = contacts
@@ -14545,6 +14745,7 @@ mod tests {
             .find(|contact| contact.id == "420777604766@s.whatsapp.net")
             .expect("canonical");
         assert_eq!(canonical.name.as_deref(), Some("Jakub Sixta"));
+        assert_eq!(canonical.nickname.as_deref(), Some("JakNick"));
         assert_eq!(canonical.phone_number.as_deref(), Some("+420777604766"));
         assert!(contacts
             .iter()
@@ -14589,6 +14790,15 @@ mod tests {
             .expect("chat")
             .expect("row");
         assert_eq!(custom_title.title, "My Custom Title");
+        // Legacy rows all default title_custom=0, so a pre-existing custom
+        // title is repaired once to the valid saved contact name (documented
+        // policy). Rows with title_custom=1 above are preserved.
+        let legacy_title = storage
+            .get_chat(legacy_custom_chat.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(legacy_title.title, "Legacy Saved");
 
         let messages = storage
             .list_messages(group.id, None, 10, false, None)
@@ -14605,6 +14815,74 @@ mod tests {
             .await
             .expect("backfill again");
         assert_eq!(second, ContactNameBackfillReport::default());
+    }
+
+    #[tokio::test]
+    async fn backfill_phone_fallback_merges_nickname_and_writes_alias() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let now = now_ms();
+        for (id, remote_id, name, nickname, phone) in [
+            (
+                "c-pn-phone",
+                "420666111222@s.whatsapp.net",
+                "Honza Novák",
+                Some("CanonNick"),
+                "+420666111222",
+            ),
+            (
+                "c-lid-phone",
+                "888111222333@lid",
+                "Honza Lid",
+                Some("LidNick"),
+                "+420666111222",
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO contacts \
+                 (id, remote_id, name, nickname, phone_number, avatar_url, updated_at) \
+                 VALUES (?, ?, ?, ?, ?, NULL, ?)",
+            )
+            .bind(id)
+            .bind(remote_id)
+            .bind(name)
+            .bind(nickname)
+            .bind(phone)
+            .bind(now)
+            .execute(storage.pool())
+            .await
+            .expect("contact");
+        }
+        let chat = make_chat(&storage, "group-phone-fallback@g.us", "Team").await;
+        // No chat_aliases row: the merge is driven by the shared phone number.
+        let report = storage.backfill_contact_names().await.expect("backfill");
+        assert_eq!(report.merged_lid_duplicates, 1);
+        assert_eq!(
+            storage
+                .canonical_remote_id("888111222333@lid", None)
+                .await
+                .expect("alias"),
+            Some("420666111222@s.whatsapp.net".to_owned())
+        );
+        let contacts = storage.list_contacts().await.expect("contacts");
+        let canonical = contacts
+            .iter()
+            .find(|contact| contact.id == "420666111222@s.whatsapp.net")
+            .expect("canonical");
+        assert_eq!(canonical.name.as_deref(), Some("Honza Novák"));
+        // Existing canonical nickname wins over the LID nickname.
+        assert_eq!(canonical.nickname.as_deref(), Some("CanonNick"));
+        assert!(contacts
+            .iter()
+            .all(|contact| contact.id != "888111222333@lid"));
+        // LID sender resolves through the newly written alias.
+        assert_eq!(
+            storage
+                .notification_sender_name(chat.id, "888111222333@lid", None)
+                .await
+                .expect("name")
+                .as_deref(),
+            Some("Honza Novák")
+        );
     }
 
     #[tokio::test]
