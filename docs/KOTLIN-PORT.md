@@ -17,8 +17,8 @@ it, one slice at a time.
 ## Sync state
 
 ```yaml
-last_synced_beta: bb14ad8ef0d46cca416b013fce2e6c66420a58db
-synced_at: 2026-12-28T04:02:31+01:00
+last_synced_beta: b32e8d427ed92c33f65dff9280c8e8d78db61a0e
+synced_at: 2026-12-28T05:19:21+01:00
 branch_synced: origin/beta
 ```
 
@@ -42,6 +42,16 @@ The forty-third run merged `origin/beta` at `bb14ad8e` cleanly (merge
 `db8304ba`; shared files took the beta side, no conflict touched
 `apps/android/**` or the port docs) and its intake maps the 7 commits since
 `2876ab6` (no `packages/contracts` / `BETA-CONTRACT.md` / `client-core` change).
+The forty-fourth run merged `origin/beta` at `b32e8d42` cleanly (merge
+`2a5f29ac`; docs only, shared files took the beta side, no conflict touched
+`apps/android/**` or the port docs) and its intake maps the single docs commit
+since `bb14ad8e` (no `apps/mobile` / `packages/contracts` / `client-core` /
+`apps/server` / `services` change; `docs/BETA-CONTRACT.md` and `docs/API.md`
+document behaviour from the already-mapped `174aca5`, `2876ab6`, `0a22dab`,
+`0957ec7`, `8a6cc10`, `6cf72ca6`, `bb14ad8`, `36ab26c`, `0957ec7` commits,
+including server-side contact backfill/`title_custom`/`chat_aliases` and
+`message.participant` history authors — no new client request/response shape;
+rows stay as they are).
 The fortieth run's intake maps the 228 beta commits since `f3aa069ef1bf32132f7ce0de8fbbe0acc97982f4`: stale flips for
 rows 1, 16, 17, 19, 21, 29 and 31 (rows 4/5 were already stale), new rows
 69–88, and contract changes around Snapchat/SMS sources, pins, notification
@@ -283,6 +293,7 @@ got (or `—`). Build result is `unit+apk green` / `failed: <task>`.
 
 | Date | Beta sha | Slice | Commit | Build | Blocker |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | b32e8d427 | intake: merged origin/beta b32e8d42 (clean merge 2a5f29ac; 1 commit since bb14ad8e) — b32e8d42 docs only (DONE/TODO/API/BETA-CONTRACT/CLIENT-PARITY/DEPLOYMENT): documents already-mapped contact naming/backfill, search folding/exclusion, media filenames, history batching/WA creds caps, view-once stubs, `message.participant` history authors, Kotlin port status; no apps/mobile, packages, client-core, server or services source change and no new client request/response shape. No row flips; last_synced_beta -> b32e8d42. | this commit | — | — |
 | 2026-12-28 | bb14ad8ef | drive backup: pure Drive backup/callback rules (callback parse/toast, error copy map, auth URL guard, time/size format, retention parse/step, status/list normalization, backup-finished, pending callback store seam); tests in DriveBackupTest (row 73 not started to in progress; API/settings UI/OAuth flow remain) | this commit | unit+apk green | — |
 | 2026-12-28 | bb14ad8ef | snapchat: pure snapchat-session rules (navigation allow-list, signed-in URL/auth paths, cookie expiry/normalization/harvest, sign-in readiness, login config, web session/verify request, error copy, redaction, recovery state, probe parse); tests in SnapchatTest (row 72 not started to in progress; login sheet/WebView/accounts row remain) | this commit | unit+apk green | — |
 | 2026-12-28 | bb14ad8ef | camera: pure camera helpers (framing, resize target, lens chips, access/flash/mode/zoom, recording clock/abort, capture mapping) + camera-route bridge join/clamp/cancel semantics; tests in CameraTest (row 71 not started to in progress; CameraX preview/controls/review screen + composer entry remain) | this commit | unit+apk green | — |
