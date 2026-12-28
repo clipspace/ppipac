@@ -1,18 +1,25 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<component type="desktop">
+<component type="desktop-application">
   <id>tech.solta.ppipac</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-FSL-1.1-Apache-2.0</project_license>
   <name>ppipac</name>
-  <summary>ppipac desktop messaging client</summary>
+  <summary>All your chats in one place</summary>
+  <developer id="tech.solta"><name>Solta Tech</name></developer>
   <description>
-    <p>Native Rust desktop client for ppipac (iced + wgpu). Talks to a ppipac server over HTTPS and WebSocket and does vault cryptography locally.</p>
+    <p>Native desktop client for a ppipac server. It brings conversations from several networks into one inbox. The vault is unlocked on your device.</p>
+    <p>Networks other than WhatsApp and Instagram are experimental.</p>
   </description>
-  <url type="homepage">https://github.com/clipspace/ppipac</url>
-  <url type="bugtracker">https://github.com/clipspace/ppipac/issues</url>
-  <launchable type="desktop-id">tech.solta.ppipac.desktop</launchable>
   <categories>
     <category>Network</category>
     <category>InstantMessaging</category>
   </categories>
+  <launchable type="desktop-id">tech.solta.ppipac.desktop</launchable>
   <icon type="stock">tech.solta.ppipac</icon>
-  <metadata_license>CC0-1.0</metadata_license>
+  <url type="homepage">https://github.com/clipspace/ppipac</url>
+  <url type="bugtracker">https://github.com/clipspace/ppipac/issues</url>
+  <provides><binary>ppipac-desktop</binary></provides>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+  </content_rating>
 </component>

@@ -1,42 +1,37 @@
-# PKGBUILD pro ppipac-desktop-bin (AUR)
-# Zdroj: https://github.com/clipspace/ppipac/releases/tag/desktop-v0.2.3
-#
-# Poznámky pro správce balíčku:
-# - Přesné runtime závislosti je třeba ověřit z uvolněné binárky (ldd / readelf)
-#   a z toho, jaké knihovny aplikace načítaje za běhu (dlopen): wayland,
-#   libxkbcommon, vulkan nebo OpenGL (gl). Seznam v depends= je výchozí odhad
-#   pro build s iced + wgpu.
-# - sha256sums se doplní až při vydání (asset .sha256 na GitHub releases);
-#   dočasně 'SKIP' — nahradit skutečnými hashy před publikováním do AUR.
-# - Binárka z releases je už stripped, proto options=('!strip').
-# - Desktop soubor a metainfo najdete v packaging/linux/ tohoto repozitáře
-#   (tech.solta.ppipac.desktop, tech.solta.ppipac.metainfo.xml); pro AUR
-#   ponecháno mimo tento balíček.
-
+# Maintainer: OckoTajny
 pkgname=ppipac-desktop-bin
 pkgver=0.2.3
 pkgrel=1
-pkgdesc="ppipac desktop messaging client (native Rust, iced + wgpu)"
+pkgdesc="All your chats in one place: native desktop client for a ppipac server"
 arch=('x86_64' 'aarch64')
 url="https://github.com/clipspace/ppipac"
 license=('LicenseRef-FSL-1.1-Apache-2.0')
-depends=('gtk3' 'libxkbcommon' 'wayland' 'libx11' 'libxcb' 'libxcursor'
-         'libxrandr' 'libxi' 'libxrender' 'libxdamage' 'libxext' 'libxfixes'
-         'libxcomposite' 'glib2' 'pango' 'at-spi2-core' 'libdrm' 'mesa')
-# TODO: ověřit přes ldd/readelf + dlopen knihovny (wayland, libxkbcommon,
-# vulkan nebo gl); přidat/odebrat podle skutečné binárky.
+# Everything except glibc and gcc-libs is opened at run time, so namcap cannot see it.
+depends=('gcc-libs' 'glibc' 'hicolor-icon-theme' 'libglvnd' 'libx11' 'libxcursor'
+         'libxi' 'libxkbcommon' 'libxkbcommon-x11' 'wayland')
+optdepends=('vulkan-driver: hardware rendering through Vulkan')
 provides=('ppipac-desktop')
 conflicts=('ppipac-desktop')
-options=('!strip')
-
-source_x86_64=("ppipac-desktop-linux-x86_64-${pkgver}.tar.gz::https://github.com/clipspace/ppipac/releases/download/desktop-v${pkgver}/ppipac-desktop-linux-x86_64.tar.gz")
-source_aarch64=("ppipac-desktop-linux-aarch64-${pkgver}.tar.gz::https://github.com/clipspace/ppipac/releases/download/desktop-v${pkgver}/ppipac-desktop-linux-aarch64.tar.gz")
-
-sha256sums_x86_64=('SKIP')
-sha256sums_aarch64=('SKIP')
+options=('!strip' '!debug')
+_raw="https://raw.githubusercontent.com/clipspace/ppipac/desktop-v$pkgver/apps/desktop/assets"
+source=("$pkgname-$pkgver-192.png::$_raw/icon-192.png"
+        "$pkgname-$pkgver-512.png::$_raw/icon-512.png"
+        'tech.solta.ppipac.desktop')
+source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/desktop-v$pkgver/ppipac-desktop-linux-x86_64.tar.gz")
+source_aarch64=("$pkgname-$pkgver-aarch64.tar.gz::$url/releases/download/desktop-v$pkgver/ppipac-desktop-linux-aarch64.tar.gz")
+sha256sums=('4ade1f053ea8e61cbf732b8f23ec6aded3de9c5e6d1fd6f8034556cb318fd28d'
+            '79611ec4256c7425c7d12d9650cc4298c0a3230e3c0c94726a92d352a7772cc8'
+            '2880c41c459dacdd5850ef551803b9581bb335eeec633237a0e60e54761d6b4d')
+sha256sums_x86_64=('3db20ba902acac230fe8bb0998372590fcef12248acc330d1132b5d289d4669c')
+sha256sums_aarch64=('28ffacd97bfdef339de22ad53ca1c3aa4cb58386c175c4fae9ba4af9167cd074')
 
 package() {
-  install -Dm0755 ppipac-desktop "${pkgdir}/usr/bin/ppipac-desktop"
-  install -Dm0644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
-  install -Dm0644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  install -Dm755 ppipac-desktop "$pkgdir/usr/bin/ppipac-desktop"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 tech.solta.ppipac.desktop -t "$pkgdir/usr/share/applications"
+  local size
+  for size in 192 512; do
+    install -Dm644 "$pkgname-$pkgver-$size.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x$size/apps/tech.solta.ppipac.png"
+  done
 }

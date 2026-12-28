@@ -17,15 +17,12 @@ FEED="https://github.com/$REPO/releases.atom"
 say() { printf 'ppipac: %s\n' "$*" >&2; }
 die() { printf 'ppipac: %s\n' "$*" >&2; exit 1; }
 
-# Escape a value for a Desktop Entry key so it can be written verbatim into a
-# .desktop file: backslash, space, comma and semicolon get a backslash prefix.
-desktop_escape() {
-    value=$1
-    value=$(printf '%s' "$value" | sed 's/\\/\\\\/g')
-    value=$(printf '%s' "$value" | sed 's/ /\\ /g')
-    value=$(printf '%s' "$value" | sed 's/,/\\,/g')
-    value=$(printf '%s' "$value" | sed 's/;/\\;/g')
-    printf '%s' "$value"
+# Quote a path as one Desktop Entry Exec argument: double quotes, with the
+# characters the spec reserves inside them escaped, then the string-level
+# backslash escape on top, and % doubled because it starts a field code.
+desktop_exec() {
+    # shellcheck disable=SC2016 # the $ and ` are sed literals, not expansions
+    printf '"%s"' "$(printf '%s' "$1" | sed -e 's/[\\"`$]/\\&/g' -e 's/\\/\\\\/g' -e 's/%/%%/g')"
 }
 
 os=$(uname -s)
@@ -71,8 +68,18 @@ if [ -z "${XDG_DATA_HOME:-}" ] && [ -z "${HOME:-}" ]; then
 fi
 data_dir=${XDG_DATA_HOME:-${HOME:?HOME is not set}/.local/share}
 
-# --uninstall: odstranit JEN soubory, které tento skript sám nainstaloval.
-# Uživatelská data (config, vault atd.) se nikdy neodstraňují.
+# Menus pick new files up on their own eventually; this only makes it instant.
+refresh_menu() {
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$data_dir/applications" >/dev/null 2>&1 || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -qt "$data_dir/icons/hicolor" >/dev/null 2>&1 || true
+    fi
+}
+
+# --uninstall removes only the files this script installs. Settings, the session
+# and the message cache stay.
 if [ "${1:-}" = "--uninstall" ]; then
     desktop_file="$data_dir/applications/tech.solta.ppipac.desktop"
     icon_192="$data_dir/icons/hicolor/192x192/apps/tech.solta.ppipac.png"
@@ -90,14 +97,7 @@ if [ "${1:-}" = "--uninstall" ]; then
         fi
     done
 
-    if command -v update-desktop-database >/dev/null 2>&1; then
-        update-desktop-database "$data_dir/applications" 2>/dev/null ||
-            say "warning: update-desktop-database failed after uninstall"
-    fi
-    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-        gtk-update-icon-cache -q "$data_dir/icons/hicolor" 2>/dev/null ||
-            say "warning: gtk-update-icon-cache failed after uninstall"
-    fi
+    refresh_menu
 
     if [ "$removed" -eq 0 ]; then
         say "nothing was removed (no ppipac files were installed)"
@@ -172,61 +172,46 @@ install -m 0755 "$tmp/ppipac-desktop" "$bin_dir/.ppipac-desktop.$$" ||
 mv -f "$bin_dir/.ppipac-desktop.$$" "$bin_dir/ppipac-desktop" ||
     die "cannot install into $bin_dir"
 
-# Desktopový soubor, ikony a aktualizace cache — idempotentní: opakované
-# spuštění je přepíše stejně jako binárku.
-desktop_dir="$data_dir/applications"
-desktop_file="$desktop_dir/tech.solta.ppipac.desktop"
-mkdir -p "$desktop_dir" || die "cannot create $desktop_dir"
-
-exec_path=$(desktop_escape "$bin_dir/ppipac-desktop")
-cat > "$desktop_file" <<EOF
+# Application menu entry and icon. The client already works at this point, so
+# nothing here may fail the install.
+add_menu_entry() {
+    apps_dir="$data_dir/applications"
+    icons_dir="$data_dir/icons/hicolor"
+    mkdir -p "$apps_dir" "$icons_dir/192x192/apps" "$icons_dir/512x512/apps" || return 1
+    for size in 192 512; do
+        if curl -fsSL --max-time 30 -o "$tmp/icon-$size.png" \
+            "https://raw.githubusercontent.com/$REPO/$tag/apps/desktop/assets/icon-$size.png"; then
+            install -m 0644 "$tmp/icon-$size.png" "$icons_dir/${size}x$size/apps/tech.solta.ppipac.png" || return 1
+        else
+            say "could not download the $size px icon"
+        fi
+    done
+    cat > "$tmp/ppipac.desktop" <<EOF || return 1
 [Desktop Entry]
-Version=1.0
 Type=Application
+Version=1.0
 Name=ppipac
-Exec=$exec_path
+GenericName=Messenger
+Comment=All your chats in one place
+Exec=$(desktop_exec "$bin_dir/ppipac-desktop")
+Icon=tech.solta.ppipac
 Terminal=false
 Categories=Network;InstantMessaging;
-StartupWMClass=ppipac-desktop
-# Poznámka: aplikace v kódu nenastavuje app_id, takže výchozí WM_CLASS je
-# název binárky (ppipac-desktop). Pokud aplikace nebo desktopový agent
-# app_id nastaví, tuto hodnotu případně aktualizuj.
-Icon=tech.solta.ppipac
-Comment=ppipac desktop client
-NoDisplay=false
+Keywords=chat;messages;whatsapp;instagram;
+StartupWMClass=tech.solta.ppipac
 EOF
+    install -m 0644 "$tmp/ppipac.desktop" "$apps_dir/tech.solta.ppipac.desktop" || return 1
+    refresh_menu
+}
 
-icon_base="https://raw.githubusercontent.com/$REPO/$tag/apps/desktop/assets/icon"
-for size in 192 512; do
-    icon_dir="$data_dir/icons/hicolor/${size}x${size}/apps"
-    mkdir -p "$icon_dir" || die "cannot create $icon_dir"
-    curl -fsSL -o "$icon_dir/tech.solta.ppipac.png" "${icon_base}-${size}.png" 2>/dev/null ||
-        say "warning: cannot download the ${size}x${size} icon, continuing without it"
-done
-
-if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database "$desktop_dir" 2>/dev/null ||
-        say "warning: update-desktop-database failed"
-fi
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -q "$data_dir/icons/hicolor" 2>/dev/null ||
-        say "warning: gtk-update-icon-cache failed"
+if [ "$os" = Linux ]; then
+    add_menu_entry || say "could not add ppipac to the application menu"
 fi
 
 # Binaries are unsigned. A fresh curl download usually has no quarantine flag,
 # but clear one if it is there so Gatekeeper does not block the first launch.
 if [ "$os" = Darwin ] && command -v xattr >/dev/null 2>&1; then
     xattr -dr com.apple.quarantine "$bin_dir/ppipac-desktop" 2>/dev/null || true
-fi
-
-# Na macOS zkusit vytvořit položku v nabídce (odkaz v ~/Applications).
-if [ "$os" = Darwin ]; then
-    if [ -d "$HOME/Applications" ] || mkdir -p "$HOME/Applications" 2>/dev/null; then
-        ln -sf "$bin_dir/ppipac-desktop" "$HOME/Applications/ppipac-desktop" 2>/dev/null ||
-            say "warning: cannot create a menu item in ~/Applications, continuing"
-    else
-        say "warning: cannot create ~/Applications, no menu item added"
-    fi
 fi
 
 case ":$PATH:" in

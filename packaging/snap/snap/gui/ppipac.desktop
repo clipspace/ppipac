@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ppipac
+GenericName=Messenger
+Comment=All your chats in one place
+Exec=ppipac
+Icon=${SNAP}/meta/gui/icon.png
+Terminal=false
+Categories=Network;InstantMessaging;
+Keywords=chat;messages;whatsapp;instagram;
+StartupWMClass=tech.solta.ppipac

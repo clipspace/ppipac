@@ -1,0 +1,31 @@
+name: ppipac
+base: core22
+version: '0.2.3'
+summary: All your chats in one place
+description: |
+  Native desktop client for a ppipac server. It brings conversations from
+  several networks into one inbox. The vault is unlocked on your device.
+license: FSL-1.1-ALv2
+# Raise to stable once a built snap has been tried on a real desktop.
+grade: devel
+confinement: strict
+
+architectures:
+  - build-on: amd64
+  - build-on: arm64
+
+apps:
+  ppipac:
+    command: bin/ppipac-desktop
+    # Brings EGL/Vulkan, wayland, x11, desktop and opengl plugs with it.
+    extensions: [gnome]
+    plugs: [network, audio-playback, home]
+
+parts:
+  client:
+    plugin: dump
+    source:
+      - on amd64: https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.3/ppipac-desktop-linux-x86_64.tar.gz
+      - on arm64: https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.3/ppipac-desktop-linux-aarch64.tar.gz
+    organize:
+      ppipac-desktop: bin/ppipac-desktop
