@@ -625,12 +625,24 @@ impl AuthService {
                 .db
                 .find_user_by_username(&input.username)
                 .await?
-                .is_some();
+                .is_some()
+            || self.is_someones_display_name(&input.username).await?;
 
         Ok(UsernameCheckResponse {
             available: !taken,
             registration_open: instance.registration_open(user_count),
         })
+    }
+
+    /// Whether a new username would read as the name somebody already goes by.
+    /// Callers answer exactly as for a taken username, so nobody learns whose
+    /// it is.
+    async fn is_someones_display_name(&self, username: &str) -> Result<bool, AppError> {
+        Ok(self.db.list_users().await?.iter().any(|user| {
+            user.display_name
+                .as_deref()
+                .is_some_and(|name| crate::display_name::matches_username(name, username))
+        }))
     }
 
     /// Change how the account is shown to other people. The username, and so
@@ -649,7 +661,11 @@ impl AuthService {
         // Registration takes the same lock, so no account can claim the name as
         // its username between this check and the write.
         let _guard = self.registration.lock().await;
-        if let Some(name) = display_name.as_deref() {
+        // Your own username is yours to show, even next to a lookalike.
+        let foreign = display_name
+            .as_deref()
+            .filter(|name| name.to_lowercase() != user.username);
+        if let Some(name) = foreign {
             let taken = self.db.list_users().await?.iter().any(|other| {
                 other.id != user.id && crate::display_name::matches_username(name, &other.username)
             });
@@ -681,6 +697,7 @@ impl AuthService {
             .find_user_by_username(&input.username)
             .await?
             .is_some()
+            || self.is_someones_display_name(&input.username).await?
         {
             return Err(AppError::conflict("username is already taken"));
         }

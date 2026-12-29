@@ -12,6 +12,10 @@ use crate::error::AppError;
 /// Longest accepted display name, in Unicode scalar values.
 pub const MAX_CHARS: usize = 40;
 
+/// Accents one letter may carry. Real writing needs at most three; more is
+/// drawn over the lines above and below.
+const MAX_MARKS: usize = 3;
+
 fn invalid(message: &str) -> AppError {
     AppError::bad_request_code("invalid_display_name", message)
 }
@@ -43,6 +47,9 @@ pub fn normalize(input: Option<&str>) -> Result<Option<String>, AppError> {
     if !name.chars().any(is_visible) {
         return Err(invalid("display name has no visible characters"));
     }
+    if stacks_marks(&name) {
+        return Err(invalid("display name stacks too many accents"));
+    }
     if name.chars().count() > MAX_CHARS {
         return Err(invalid("display name must be 1-40 characters"));
     }
@@ -52,20 +59,54 @@ pub fn normalize(input: Option<&str>) -> Result<Option<String>, AppError> {
     Ok(Some(name))
 }
 
-/// Whether `name` reads as `username`, ignoring case, invisible characters and
-/// letters borrowed from another script. Accents stay significant: `Jáchym` is
-/// a different, legitimate name next to an account called `jachym`.
+/// Whether `name` reads as `username`, ignoring case, invisible characters,
+/// punctuation around it, letters borrowed from another script and characters
+/// drawn alike (`I`/`l`/`1`, `O`/`0`). Accents stay significant: `Jáchym` is a
+/// different, legitimate name next to an account called `jachym`.
 #[must_use]
 pub fn matches_username(name: &str, username: &str) -> bool {
     let fold = |value: &str| -> String {
-        value
+        let folded: String = value
             .nfkc()
             .filter(|character| !is_invisible(*character))
             .flat_map(char::to_lowercase)
             .map(foreign_lookalike)
-            .collect()
+            .map(|character| match character {
+                'i' | '1' => 'l',
+                '0' => 'o',
+                other => other,
+            })
+            .collect();
+        let core = folded.trim_matches(|character: char| !character.is_alphanumeric());
+        // A username may consist of nothing but `-` and `_`.
+        if core.is_empty() {
+            folded
+        } else {
+            core.to_owned()
+        }
     };
     fold(name) == fold(username)
+}
+
+/// Counted on the decomposed text, so `ế` spends two of the marks it may have.
+fn stacks_marks(name: &str) -> bool {
+    let mut marks = 0;
+    for character in name.nfd().filter(|character| !is_joiner(*character)) {
+        marks = if is_combining_mark(character) {
+            marks + 1
+        } else {
+            0
+        };
+        if marks > MAX_MARKS {
+            return true;
+        }
+    }
+    false
+}
+
+/// Invisible, but not a mark: it must not restart the count.
+fn is_joiner(character: char) -> bool {
+    is_invisible(character) && !is_combining_mark(character)
 }
 
 const fn is_bidi_control(character: char) -> bool {
@@ -104,33 +145,36 @@ fn is_visible(character: char) -> bool {
     !character.is_whitespace() && !is_invisible(character) && !is_combining_mark(character)
 }
 
-/// Lowercase Cyrillic, Greek and Latin-extended letters drawn like an ASCII one.
+/// Lowercase Cyrillic, Greek and Latin-extended letters and small capitals drawn
+/// like an ASCII one.
 const fn foreign_lookalike(character: char) -> char {
     match character {
-        'а' | 'α' | 'ɑ' => 'a',
-        'в' | 'β' => 'b',
+        'а' | 'α' | 'ɑ' | 'ᴀ' => 'a',
+        'в' | 'β' | 'ʙ' => 'b',
         'с' | 'ϲ' | 'ᴄ' => 'c',
-        'ԁ' => 'd',
-        'е' | 'ε' | 'є' => 'e',
-        'ɡ' => 'g',
-        'һ' | 'н' => 'h',
-        'і' | 'ι' | 'ı' | 'ɩ' => 'i',
-        'ј' => 'j',
-        'к' | 'κ' => 'k',
+        'ԁ' | 'ᴅ' => 'd',
+        'е' | 'ε' | 'є' | 'ᴇ' => 'e',
+        'ꜰ' => 'f',
+        'ɡ' | 'ɢ' => 'g',
+        'һ' | 'н' | 'ʜ' => 'h',
+        'і' | 'ι' | 'ı' | 'ɩ' | 'ɪ' => 'i',
+        'ј' | 'ᴊ' => 'j',
+        'к' | 'κ' | 'ᴋ' => 'k',
         'ӏ' | 'ⅼ' | 'ʟ' | 'ǀ' => 'l',
-        'м' | 'μ' => 'm',
-        'п' | 'η' => 'n',
-        'о' | 'ο' | 'σ' => 'o',
+        'м' | 'μ' | 'ᴍ' => 'm',
+        'п' | 'η' | 'ɴ' => 'n',
+        'о' | 'ο' | 'σ' | 'ᴏ' => 'o',
         'р' | 'ρ' | 'ᴘ' => 'p',
-        'ԛ' => 'q',
-        'г' => 'r',
-        'ѕ' => 's',
-        'т' | 'τ' => 't',
-        'υ' | 'ս' => 'u',
-        'ν' | 'ѵ' => 'v',
-        'ԝ' | 'ω' => 'w',
+        'ԛ' | 'ꞯ' => 'q',
+        'г' | 'ʀ' => 'r',
+        'ѕ' | 'ꜱ' => 's',
+        'т' | 'τ' | 'ᴛ' => 't',
+        'υ' | 'ս' | 'ᴜ' => 'u',
+        'ν' | 'ѵ' | 'ᴠ' => 'v',
+        'ԝ' | 'ω' | 'ᴡ' => 'w',
         'х' | 'χ' => 'x',
-        'у' | 'γ' => 'y',
+        'у' | 'γ' | 'ʏ' => 'y',
+        'ᴢ' => 'z',
         other => other,
     }
 }
@@ -155,10 +199,10 @@ fn skeleton(name: &str, symbols: bool) -> String {
         .collect()
 }
 
-/// Nobody may pass for the instance's own account.
+/// Nobody may pass for the instance's own account, alone or with words around it.
 fn resembles_assistant(name: &str) -> bool {
     let own = skeleton(crate::assistant::TITLE, false);
-    skeleton(name, false) == own || skeleton(name, true) == own
+    skeleton(name, false).contains(&own) || skeleton(name, true).contains(&own)
 }
 
 #[cfg(test)]
@@ -228,6 +272,9 @@ mod tests {
             "Clip\u{200b}Pal",
             "Clip Pal!",
             "🤖 Clip Pal ✓",
+            "ᴄʟɪᴘ ᴘᴀʟ",
+            "Clip Pal Support",
+            "The real C1ip-Pa1 2",
         ] {
             assert_eq!(code(name), "reserved_display_name", "{name}");
         }
@@ -238,11 +285,41 @@ mod tests {
 
     #[test]
     fn a_username_is_matched_by_look_not_by_accent() {
-        for name in ["bob", "BOB", "Ｂｏｂ", "bоb", "b\u{200b}ob"] {
+        for name in [
+            "bob",
+            "BOB",
+            "Ｂｏｂ",
+            "bоb",
+            "b\u{200b}ob",
+            "B0b",
+            "bob.",
+            "~ ʙᴏʙ ✓",
+        ] {
             assert!(matches_username(name, "bob"), "{name:?}");
         }
         for name in ["Böb", "bob 2", "b-ob", "Bobby"] {
             assert!(!matches_username(name, "bob"), "{name:?}");
+        }
+        for name in ["Bill", "BiII", "b1ll", "bl11!"] {
+            assert!(matches_username(name, "bill"), "{name}");
+        }
+        assert!(matches_username("___", "___"));
+        assert!(!matches_username("!!!", "___"));
+    }
+
+    #[test]
+    fn limits_stacked_accents() {
+        for name in ["Trần Thế Huế", "a\u{301}\u{302}\u{303}", "กี่ ปุ่น", "क्षि"]
+        {
+            assert!(normalize(Some(name)).is_ok(), "{name}");
+        }
+        for name in [
+            "a\u{301}\u{302}\u{303}\u{304}",
+            // One accent is already part of the letter.
+            "á\u{302}\u{303}\u{304}",
+            "a\u{301}\u{302}\u{200d}\u{303}\u{304}",
+        ] {
+            assert_eq!(code(name), "invalid_display_name", "{name:?}");
         }
     }
 }
