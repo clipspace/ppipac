@@ -18,7 +18,7 @@ use axum::http::header::{
     CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RANGE,
 };
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
@@ -215,6 +215,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             Method::OPTIONS,
         ])
         .allow_headers([AUTHORIZATION, CONTENT_TYPE])
+        .expose_headers([AVATAR_VARIANT_HEADER])
         .allow_credentials(true);
 
     let max_upload = state.config.max_upload_bytes;
@@ -2738,7 +2739,10 @@ async fn is_mentioned_self(
     let mut identity = SelfMentionIdentity::default();
     identity.add_identifier(&user.username);
     identity.add_name(&user.username);
-    identity.add_name(user.shown_name());
+    // Only people on this instance know that name.
+    if chat.source == Source::Local {
+        identity.add_name(user.shown_name());
+    }
     let (_, account, _) = chat_capabilities(state, user.id, chat).await?;
     let account_id = chat
         .account_id
@@ -2794,7 +2798,14 @@ async fn is_mentioned_self(
 /// (chat storage and thus account aliases/message mentions are unavailable).
 /// Still honours direct chats, `@all`/provider group mentions and username
 /// boundaries instead of the old raw-substring check.
-fn fallback_mentions_self(user: &User, text: Option<&str>, is_direct: bool) -> bool {
+///
+/// `shown_name` is the display name, given only for chats on this instance.
+fn fallback_mentions_self(
+    user: &User,
+    shown_name: Option<&str>,
+    text: Option<&str>,
+    is_direct: bool,
+) -> bool {
     if is_direct {
         return true;
     }
@@ -2804,7 +2815,9 @@ fn fallback_mentions_self(user: &User, text: Option<&str>, is_direct: bool) -> b
     let mut identity = SelfMentionIdentity::default();
     identity.add_identifier(&user.username);
     identity.add_name(&user.username);
-    identity.add_name(user.shown_name());
+    if let Some(name) = shown_name {
+        identity.add_name(name);
+    }
     let lower = text.to_lowercase();
     contains_mention_all_lower(&lower)
         || identity
@@ -3012,7 +3025,12 @@ pub(crate) async fn notify_locked_local(
 ) {
     let (title, body) = locked_local_notification(pending);
     let content = notification_content(pending.kind, pending.text.as_deref(), None, None);
-    let self_mentioned = fallback_mentions_self(user, pending.text.as_deref(), false);
+    let self_mentioned = fallback_mentions_self(
+        user,
+        Some(user.shown_name()),
+        pending.text.as_deref(),
+        false,
+    );
     deliver_push(
         state,
         user,
@@ -3166,7 +3184,7 @@ async fn queue_locked_event(
         );
         let mention_text = bridge_mention_text(text.as_deref(), event.message.poll.as_ref());
         let is_direct = event.chat.kind == ChatKind::Direct;
-        let self_mentioned = fallback_mentions_self(user, mention_text.as_deref(), is_direct);
+        let self_mentioned = fallback_mentions_self(user, None, mention_text.as_deref(), is_direct);
         // No chat or message ids while the vault is locked, and no picture:
         // the signed media route resolves through storage that is not open.
         deliver_push(
@@ -12708,6 +12726,10 @@ fn avatar_client() -> Result<reqwest::Client, AppError> {
         .map_err(|error| AppError::internal(format!("avatar client: {error}")))
 }
 
+/// Says that a `size=full` answer is only the list photo, because the original
+/// could not be fetched right now.
+const AVATAR_VARIANT_HEADER: HeaderName = HeaderName::from_static("x-avatar-variant");
+
 /// `size=full` asks for the original photo of an opened avatar.
 fn avatar_full_requested(query: &HashMap<String, String>) -> Result<bool, AppError> {
     match query.get("size").map(|size| size.trim()) {
@@ -12747,7 +12769,12 @@ async fn full_avatar_response(
         Some(bytes) => avatar_response(headers, bytes),
         None => {
             let content_type = crate::storage::sniff_image_mime(&base).unwrap_or("image/jpeg");
-            cached_bytes_response(headers, content_type, base, "private, no-cache")
+            let mut response =
+                cached_bytes_response(headers, content_type, base, "private, no-cache");
+            response
+                .headers_mut()
+                .insert(AVATAR_VARIANT_HEADER, HeaderValue::from_static("thumbnail"));
+            response
         }
     }
 }
@@ -33633,6 +33660,7 @@ mod tests {
                 assert_eq!(bytes, large, "{path}");
                 assert_eq!(headers[CACHE_CONTROL], "private, max-age=86400");
                 assert_ne!(headers[ETAG], small_headers[ETAG]);
+                assert!(!headers.contains_key("x-avatar-variant"));
             }
             let (_, _, bytes) = server.raw(get_request(path, &token)).await;
             assert_eq!(bytes, small, "{path} keeps its small photo");
@@ -33667,10 +33695,13 @@ mod tests {
         // A smaller or unusable download never wins over the stored photo.
         for bad in [solid_png(32, 32), b"<html>".to_vec()] {
             storage.store_avatar(chats[0], &small).expect("small");
+            let html = bad.starts_with(b"<");
             *original.lock().expect("photo") = Some(bad);
-            let (status, _, bytes) = server.raw(get_request(&full, &token)).await;
+            let (status, headers, bytes) = server.raw(get_request(&full, &token)).await;
             assert_eq!(status, StatusCode::OK);
             assert_eq!(bytes, small);
+            // Only the unusable answer leaves the original unknown.
+            assert_eq!(headers.contains_key("x-avatar-variant"), html);
             storage.delete_chat_avatar(chats[0]);
         }
 
@@ -34316,6 +34347,101 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_username_cannot_be_somebodys_display_name() {
+        let server = TestServer::with_config(|config| config.max_users = 5).await;
+        let (alice, _) = register_plain(&server, "alice").await;
+        set_display_name(&server, &alice, &json!("Marie.")).await;
+        let mut answers = Vec::new();
+        for username in ["marie", "rnarie", "alice"] {
+            let (_, body) = server
+                .json(json_request(
+                    Method::POST,
+                    "/api/v1/auth/username",
+                    &json!({"username": username}),
+                    None,
+                ))
+                .await;
+            assert_eq!(
+                body["available"],
+                username == "rnarie",
+                "{username}: {body}"
+            );
+            if username == "rnarie" {
+                continue;
+            }
+            let (status, body) = server
+                .json(json_request(
+                    Method::POST,
+                    "/api/v1/auth/register",
+                    &json!({
+                        "username": username,
+                        "password": "correct horse battery",
+                        "storage_mode": "plain",
+                    }),
+                    None,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            answers.push(body["error"].clone());
+        }
+        // Nothing tells a display name from a username.
+        assert_eq!(answers[0]["code"], answers[1]["code"]);
+        assert_eq!(answers[0]["message"], answers[1]["message"]);
+    }
+
+    #[tokio::test]
+    async fn a_plain_vault_catches_up_on_names_at_startup() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice, alice_user) = register_plain(&server, "alice").await;
+        let (bob, _) = register_plain(&server, "bob").await;
+        let chat = start_dm(&server, &alice, "bob").await;
+        say(&server, &alice, &chat, "hi").await;
+        // The server stopped after saving the name and before spreading it.
+        server
+            .state
+            .db
+            .set_display_name(alice_user.id, Some("Ada"))
+            .await
+            .expect("name");
+        assert_eq!(inbox_dm(&server, &bob).await["title"], "alice");
+
+        let server = server.restart().await;
+        for _ in 0..200 {
+            if inbox_dm(&server, &bob).await["title"] == "Ada" {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("the vault kept the old name");
+    }
+
+    #[test]
+    fn a_display_name_is_a_mention_only_on_this_instance() {
+        let user = User {
+            id: Uuid::new_v4(),
+            username: "alice".to_owned(),
+            display_name: Some("Ada".to_owned()),
+            storage_mode: StorageMode::Plain,
+            role: UserRole::User,
+            created_at: Utc::now(),
+        };
+        let text = Some("hello @Ada");
+        assert!(fallback_mentions_self(
+            &user,
+            Some(user.shown_name()),
+            text,
+            false
+        ));
+        assert!(!fallback_mentions_self(&user, None, text, false));
+        assert!(fallback_mentions_self(
+            &user,
+            None,
+            Some("hello @alice"),
+            false
+        ));
+    }
+
+    #[tokio::test]
     async fn user_updated_reaches_only_people_who_share_a_chat() {
         let server = TestServer::with_config(|config| config.max_users = 5).await;
         let (alice, alice_user) = register_plain(&server, "alice").await;
@@ -34324,7 +34450,10 @@ mod tests {
         crate::assistant::ensure_user(&server.state)
             .await
             .expect("assistant");
-        start_dm(&server, &alice, "bob").await;
+        // Opening a chat is not sharing one: carol has not heard from alice.
+        start_dm(&server, &alice, "carol").await;
+        let chat = start_dm(&server, &alice, "bob").await;
+        say(&server, &alice, &chat, "hi").await;
 
         let mut events = server.state.ws.subscribe();
         set_display_name(&server, &alice, &json!("Ada")).await;
@@ -34385,8 +34514,8 @@ mod tests {
         assert!(
             drain_hub(&mut events, "user.updated")
                 .iter()
-                .any(|(user, _)| *user == bob_user.id),
-            "a locked peer still hears about it"
+                .all(|(user, _)| *user != bob_user.id),
+            "a locked peer learns it from the vault, once that opens"
         );
 
         assert_eq!(server.json(unlock()).await.0, StatusCode::OK);

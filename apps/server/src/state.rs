@@ -340,6 +340,7 @@ impl AppState {
             pending_receipts,
         };
         state.spawn_unlock_listener();
+        state.spawn_plain_name_catch_up().await?;
         if scheduler_enabled {
             crate::scheduler::spawn(&state);
         }
@@ -524,6 +525,23 @@ impl AppState {
         }
     }
 
+    /// A plain vault never unlocks, so a rename it missed (the server stopped
+    /// midway) is caught up on at startup.
+    async fn spawn_plain_name_catch_up(&self) -> Result<(), AppError> {
+        let mut users = self.db.list_users().await?;
+        users.retain(|user| user.storage_mode == StorageMode::Plain);
+        if users.is_empty() {
+            return Ok(());
+        }
+        let app = self.detached();
+        tokio::spawn(async move {
+            for user in users {
+                crate::local::refresh_names(&app, &user).await;
+            }
+        });
+        Ok(())
+    }
+
     /// React to vault lock/unlock by dropping cached per-user handles, stopping
     /// the bridge session (which holds plaintext), and telling the UI.
     fn spawn_unlock_listener(&self) {
@@ -615,6 +633,11 @@ impl AppState {
                     Ok(UnlockEvent::InboxWaiting(user_id)) => {
                         if let Ok(Some(user)) = app.db.find_user_by_id(user_id).await {
                             crate::local::flush_inbox(&app, &user).await;
+                            // A late copy may still carry an older name.
+                            let names_state = app.detached();
+                            tokio::spawn(async move {
+                                crate::local::refresh_names(&names_state, &user).await;
+                            });
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {}

@@ -7336,9 +7336,30 @@ impl UserStorage {
         owner: Uuid,
         names: &HashMap<Uuid, String>,
     ) -> Result<Vec<Uuid>, AppError> {
+        let mut delay = std::time::Duration::from_millis(50);
+        for attempt in 0..4 {
+            match self.sync_local_names_once(owner, names).await {
+                Err(error) if attempt < 3 && error.is_busy() => {
+                    tokio::time::sleep(delay).await;
+                    delay *= 2;
+                }
+                result => return result,
+            }
+        }
+        Err(AppError::internal("local name sync retries exhausted"))
+    }
+
+    async fn sync_local_names_once(
+        &self,
+        owner: Uuid,
+        names: &HashMap<Uuid, String>,
+    ) -> Result<Vec<Uuid>, AppError> {
         let now = now_ms();
         let mut changed = Vec::new();
-        let mut tx = self.pool.begin().await?;
+        // Takes the write lock before reading: a transaction that starts as a
+        // reader is refused at once, without the busy timeout, when somebody
+        // else wrote in between.
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let rows = sqlx::query(
             "SELECT id, remote_id FROM chats \
              WHERE account_id IS NULL AND remote_id LIKE 'ppipac:%'",
@@ -16286,5 +16307,35 @@ mod tests {
             leftovers.is_empty(),
             "our own temp must be cleaned up on error: {leftovers:?}"
         );
+    }
+
+    /// A bridge message can be written at the same moment (accounts reconnect
+    /// on unlock too). The rename waits for it instead of getting lost.
+    #[tokio::test]
+    async fn local_names_wait_for_a_concurrent_writer() {
+        let (_dir, _manager, user, storage) = plain_storage().await;
+        let peer = Uuid::new_v4();
+        let (low, high) = (user.id.min(peer), user.id.max(peer));
+        let chat = make_chat(&storage, &format!("ppipac:dm:{low}:{high}"), "bob").await;
+        let mut writer = storage
+            .pool()
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .expect("writer");
+        sqlx::query("UPDATE chats SET unread_count = 3 WHERE id = ?")
+            .bind(chat.id.to_string())
+            .execute(&mut *writer)
+            .await
+            .expect("write");
+        let names = HashMap::from([(peer, "Bobby".to_owned())]);
+        let renaming = storage.sync_local_names_once(user.id, &names);
+        let finishing = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            writer.commit().await.expect("commit");
+        };
+        let (changed, ()) = tokio::join!(renaming, finishing);
+        assert_eq!(changed.expect("first attempt succeeds"), [chat.id]);
+        let row = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!((row.title.as_str(), row.unread_count), ("Bobby", 3));
     }
 }

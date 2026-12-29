@@ -750,7 +750,7 @@ pub async fn refresh_names(state: &AppState, user: &User) {
     }
     .await;
     if let Err(error) = result {
-        tracing::debug!(code = error.code(), "could not refresh local names");
+        tracing::warn!(code = error.code(), "could not refresh local names");
     }
 }
 
@@ -779,7 +779,8 @@ async fn apply_names(
 
 /// Spread a changed display name: update the copies in every open vault, then
 /// send `user.updated` to the user and to the people who share a room with
-/// them. A locked vault catches up in [`refresh_names`] when it opens.
+/// them. A locked vault, whose rooms nobody can see, hears nothing now and
+/// catches up in [`refresh_names`] when it opens.
 pub async fn announce_profile(state: &AppState, user_id: Uuid) -> Result<(), AppError> {
     let _guard = PROFILE_ANNOUNCEMENTS.lock().await;
     let users = state.db.list_users().await?;
@@ -832,28 +833,31 @@ async fn rename_in_vault(
     match result {
         Ok(rooms) => Some(rooms),
         Err(error) => {
-            tracing::debug!(code = error.code(), "could not rename in a vault");
+            // A locked vault is the ordinary case, anything else is not.
+            if error.code() == "locked" {
+                tracing::debug!("a locked vault will learn the new name later");
+            } else {
+                tracing::warn!(code = error.code(), "could not rename in a vault");
+            }
             None
         }
     }
 }
 
-/// Whether two accounts share a local room, judged by whichever vaults are
-/// readable. A 1:1 room exists as soon as one side has it; the lobby counts
-/// when every readable side has joined it.
+/// Whether the peer has a room in which they see `user`: their 1:1 chat, or the
+/// lobby when both have joined it. Judged by the peer's own vault, because a 1:1
+/// chat opened by one side does not exist for the other until something is said.
 fn shares_room(
-    first: Uuid,
-    second: Uuid,
-    first_rooms: Option<&[String]>,
-    second_rooms: Option<&[String]>,
+    user: Uuid,
+    peer: Uuid,
+    user_rooms: Option<&[String]>,
+    peer_rooms: Option<&[String]>,
 ) -> bool {
-    let known: Vec<&[String]> = [first_rooms, second_rooms].into_iter().flatten().collect();
-    let dm = dm_room(first, second);
-    known.iter().any(|rooms| rooms.contains(&dm))
-        || (!known.is_empty()
-            && known
-                .iter()
-                .all(|rooms| rooms.iter().any(|room| room == LOBBY_ROOM)))
+    let has = |rooms: Option<&[String]>, wanted: &str| {
+        rooms.is_some_and(|rooms| rooms.iter().any(|room| room == wanted))
+    };
+    has(peer_rooms, &dm_room(user, peer))
+        || (has(peer_rooms, LOBBY_ROOM) && has(user_rooms, LOBBY_ROOM))
 }
 
 /// Copy a just-sent local message to the other participants.
