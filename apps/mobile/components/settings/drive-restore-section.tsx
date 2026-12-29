@@ -49,7 +49,7 @@ export function DriveRestoreSection({
   onReconnect: () => void;
 }) {
   const { t } = useI18n();
-  const { quickUnlockReset } = useAuth();
+  const { quickUnlockReset, quickUnlock } = useAuth();
   const { supported, restore, act, refresh, watch } = useDriveRestore();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -146,7 +146,7 @@ export function DriveRestoreSection({
         </>
       ) : null}
       {error ? <Notice tone="danger">{t(error)}</Notice> : null}
-      {quickUnlockReset ? (
+      {quickUnlockReset && !quickUnlock?.pin && !quickUnlock?.bio ? (
         <Notice tone="warn">
           {t("settings.backupDrive.restore.quickUnlock")}
         </Notice>

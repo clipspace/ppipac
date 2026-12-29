@@ -423,27 +423,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (vault: Extract<Vault, { mode: "encrypted" }>) => {
       const session = sessionRef.current;
       if (!session) return;
-      const dek = restoreDekRef.current;
-      restoreDekRef.current = null;
       const sameKey =
         hasEncryptedVault(session.vault) &&
         session.vault.verifier_b64 === vault.verifier_b64;
-      sessionRef.current = { ...session, vault };
-      setKekSource(vaultKekSource(vault));
-      await writeSession(sessionRef.current).catch(() => undefined);
-      if (sameKey) {
-        zeroize(dek);
-        return;
+      const before = sameKey
+        ? null
+        : await readQuickUnlockState().catch(() => null);
+      if (!sameKey) {
+        // Before the new vault is stored: a start interrupted in between must
+        // not find saved copies of the old key next to it.
+        await Promise.all([
+          disableQuickPinStore().catch(() => undefined),
+          forgetQuickDevice().catch(() => undefined),
+        ]);
+        // After the PIN: both rewrite the same stored settings.
+        await disableQuickBioStore().catch(() => undefined);
       }
-      zeroize(dekRef.current);
-      dekRef.current = dek;
-      const before = await readQuickUnlockState().catch(() => null);
-      await Promise.all([
-        disableQuickPinStore().catch(() => undefined),
-        forgetQuickDevice().catch(() => undefined),
-      ]);
-      // After the PIN: both rewrite the same stored settings.
-      await disableQuickBioStore().catch(() => undefined);
+      if (sessionRef.current?.token !== session.token) return;
+      // Taken only now: a lock meanwhile has overwritten and dropped it.
+      const dek = restoreDekRef.current;
+      restoreDekRef.current = null;
+      sessionRef.current = { ...sessionRef.current, vault };
+      setKekSource(vaultKekSource(vault));
+      if (!sameKey) {
+        zeroize(dekRef.current);
+        dekRef.current = dek;
+      } else {
+        zeroize(dek);
+      }
+      await writeSession(sessionRef.current).catch(() => undefined);
+      if (sameKey) return;
       if (dek && dekRef.current === dek) await rememberDevice(dek);
       await refreshQuickUnlock();
       if (before?.pin || before?.bio) setQuickUnlockReset(true);
