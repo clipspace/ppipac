@@ -3614,8 +3614,16 @@ async fn update_profile(
         .await?;
     if user.display_name != session.user.display_name {
         // The name is saved; a failed announcement must not report otherwise.
-        if let Err(error) = crate::local::announce_profile(&state, user.id).await {
-            tracing::warn!(code = error.code(), "could not announce a new display name");
+        // It runs on its own, so a client that hangs up cannot stop it halfway
+        // through the vaults.
+        let user_id = user.id;
+        let announcement = tokio::spawn(async move {
+            if let Err(error) = crate::local::announce_profile(&state, user_id).await {
+                tracing::warn!(code = error.code(), "could not announce a new display name");
+            }
+        });
+        if announcement.await.is_err() {
+            tracing::warn!("announcing a new display name panicked");
         }
     }
     Ok(Json(ProfileResponse { user }))

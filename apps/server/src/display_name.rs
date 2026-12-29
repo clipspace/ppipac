@@ -4,7 +4,7 @@
 //! backups are keyed to it). A display name is only what people read, so the
 //! rules here are about being readable and not passing for somebody else.
 
-use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::char::{canonical_combining_class, is_combining_mark};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::error::AppError;
@@ -14,7 +14,11 @@ pub const MAX_CHARS: usize = 40;
 
 /// Accents one letter may carry. Real writing needs at most three; more is
 /// drawn over the lines above and below.
-const MAX_MARKS: usize = 3;
+const MAX_ACCENTS: usize = 3;
+
+/// Marks of any kind on one letter. Burmese and Indic vowel signs are marks too
+/// and take their own room; `ဖြိုး` has four of them.
+const MAX_MARKS: usize = 5;
 
 fn invalid(message: &str) -> AppError {
     AppError::bad_request_code("invalid_display_name", message)
@@ -90,14 +94,15 @@ pub fn matches_username(name: &str, username: &str) -> bool {
 
 /// Counted on the decomposed text, so `ế` spends two of the marks it may have.
 fn stacks_marks(name: &str) -> bool {
-    let mut marks = 0;
+    let (mut marks, mut accents) = (0, 0);
     for character in name.nfd().filter(|character| !is_joiner(*character)) {
-        marks = if is_combining_mark(character) {
-            marks + 1
-        } else {
-            0
-        };
-        if marks > MAX_MARKS {
+        if !is_combining_mark(character) {
+            (marks, accents) = (0, 0);
+            continue;
+        }
+        marks += 1;
+        accents += usize::from(canonical_combining_class(character) != 0);
+        if marks > MAX_MARKS || accents > MAX_ACCENTS {
             return true;
         }
     }
@@ -309,8 +314,19 @@ mod tests {
 
     #[test]
     fn limits_stacked_accents() {
-        for name in ["Trần Thế Huế", "a\u{301}\u{302}\u{303}", "กี่ ปุ่น", "क्षि"]
-        {
+        for name in [
+            "Trần Thế Huế",
+            "a\u{301}\u{302}\u{303}",
+            "กี่ ปุ่น",
+            "น้ำผึ้ง",
+            "क्षि",
+            "स्त्रीं",
+            "ဖြိုး",
+            "မြို့",
+            "ကျွန်ုပ်",
+            "مُحَمَّدٌ",
+            "Nguyễn Thị Ngọc",
+        ] {
             assert!(normalize(Some(name)).is_ok(), "{name}");
         }
         for name in [
@@ -318,6 +334,8 @@ mod tests {
             // One accent is already part of the letter.
             "á\u{302}\u{303}\u{304}",
             "a\u{301}\u{302}\u{200d}\u{303}\u{304}",
+            // These have no combining class but pile up all the same.
+            "ก็็็็็็",
         ] {
             assert_eq!(code(name), "invalid_display_name", "{name:?}");
         }
