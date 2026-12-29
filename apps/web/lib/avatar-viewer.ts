@@ -35,14 +35,14 @@ export interface ViewerPhoto {
  */
 export async function loadViewerPhoto(
   path: string,
-  fetchBlob: (path: string, signal?: AbortSignal) => Promise<Blob>,
+  fetchPhoto: (path: string, signal?: AbortSignal) => Promise<ViewerPhoto>,
   signal?: AbortSignal,
 ): Promise<ViewerPhoto> {
   try {
-    const blob = await fetchBlob(fullAvatarPath(path), signal);
-    if (blob.size > 0) return { blob, full: true };
+    const photo = await fetchPhoto(fullAvatarPath(path), signal);
+    if (photo.blob.size > 0) return photo;
   } catch (cause) {
     if (signal?.aborted) throw cause;
   }
-  return { blob: await fetchBlob(path, signal), full: false };
+  return { ...(await fetchPhoto(path, signal)), full: false };
 }

@@ -37,7 +37,7 @@ export function AvatarViewer({ name, path, previewUrl, onClose }: AvatarViewerPr
     setShown(false);
     loadViewerPhoto(
       path,
-      (target, signal) => api.avatarBlob(target, signal),
+      (target, signal) => api.avatarPhoto(target, signal),
       controller.signal,
     )
       .then((loaded) => {

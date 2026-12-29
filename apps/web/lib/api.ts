@@ -1,3 +1,4 @@
+import type { ViewerPhoto } from "@/lib/avatar-viewer";
 import {
   API_BASE_PATH,
   type AuthResponse,
@@ -1273,6 +1274,11 @@ export const api = {
    * row that scrolled away cancel the request; a hung server is cut off too.
    */
   async avatarBlob(path: string, signal?: AbortSignal): Promise<Blob> {
+    return (await api.avatarPhoto(path, signal)).blob;
+  },
+
+  /** `full` is false when the server could only send the list-size photo. */
+  async avatarPhoto(path: string, signal?: AbortSignal): Promise<ViewerPhoto> {
     const token = authToken();
     if (!token) {
       throw new ApiError(401, "unauthorized", "No session token");
@@ -1321,7 +1327,10 @@ export const api = {
         throw new ApiError(response.status, code, message);
       }
 
-      return response.blob();
+      return {
+        blob: await response.blob(),
+        full: response.headers.get("X-Avatar-Variant") !== "thumbnail",
+      };
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);

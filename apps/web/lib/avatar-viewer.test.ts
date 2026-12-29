@@ -34,7 +34,7 @@ describe("viewer photo", () => {
   const big = new Blob(["bigger"], { type: "image/jpeg" });
 
   it("requests only the full variant when it is available", async () => {
-    const fetchBlob = vi.fn(async (_path: string) => big);
+    const fetchBlob = vi.fn(async (_path: string) => ({ blob: big, full: true }));
     await expect(loadViewerPhoto("/p", fetchBlob)).resolves.toEqual({
       blob: big,
       full: true,
@@ -45,13 +45,22 @@ describe("viewer photo", () => {
   it("falls back to the list photo when full fails or is empty", async () => {
     for (const answer of [
       () => Promise.reject(new Error("offline")),
-      () => Promise.resolve(new Blob([])),
+      () => Promise.resolve({ blob: new Blob([]), full: true }),
     ]) {
       const photo = await loadViewerPhoto("/p", (path) =>
-        path === "/p" ? Promise.resolve(small) : answer(),
+        path === "/p" ? Promise.resolve({ blob: small, full: true }) : answer(),
       );
       expect(photo).toEqual({ blob: small, full: false });
     }
+  });
+
+  it("says so when the server could not get the original", async () => {
+    const fetchPhoto = vi.fn(async () => ({ blob: small, full: false }));
+    await expect(loadViewerPhoto("/p", fetchPhoto)).resolves.toEqual({
+      blob: small,
+      full: false,
+    });
+    expect(fetchPhoto).toHaveBeenCalledTimes(1);
   });
 
   it("does not fall back after the viewer was closed", async () => {
