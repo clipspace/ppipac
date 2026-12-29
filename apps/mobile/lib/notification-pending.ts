@@ -10,7 +10,11 @@ import { kv } from "./kv";
 import type { NotificationStep } from "./notification-actions";
 
 const PENDING_KEY = "ppipac.notification.pending";
+const PENDING_PAYLOADS_KEY = "ppipac.notification.payloads";
 const MAX_PENDING = 20;
+const MAX_PENDING_PAYLOADS = 50;
+
+export type PendingNotificationPayload = Record<string, unknown>;
 
 export type PendingNotificationStep = Extract<
   NotificationStep,
@@ -41,6 +45,64 @@ async function readPending(): Promise<PendingNotificationStep[]> {
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter(isPendingStep) : [];
+  } catch {
+    return [];
+  }
+}
+
+function isPendingPayload(value: unknown): value is PendingNotificationPayload {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function payloadRecord(
+  value: unknown,
+): PendingNotificationPayload | null {
+  if (typeof value === "string") {
+    try {
+      return payloadRecord(JSON.parse(value) as unknown);
+    } catch {
+      return null;
+    }
+  }
+  if (!isPendingPayload(value)) return null;
+  const copy: PendingNotificationPayload = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry === undefined || typeof entry === "function") continue;
+    copy[key] = entry;
+  }
+  return Object.keys(copy).length > 0 ? copy : null;
+}
+
+function payloadText(
+  payload: PendingNotificationPayload,
+  key: string,
+): string {
+  const value = payload[key];
+  if (typeof value === "string") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return "";
+}
+
+/** Identity of one queued payload for dedupe across taps and replays. */
+export function pendingPayloadKey(payload: PendingNotificationPayload): string {
+  const chat = payloadText(payload, "chat_id") || payloadText(payload, "chat_ref");
+  const messageId = payloadText(payload, "message_id");
+  if (messageId) return `${chat}:${messageId}`;
+  const timestamp = payloadText(payload, "timestamp");
+  const sender = payloadText(payload, "sender_id");
+  const text = payloadText(payload, "text") || payloadText(payload, "body");
+  return `${chat}:${timestamp}:${sender}:${text}`;
+}
+
+async function readPendingPayloads(): Promise<PendingNotificationPayload[]> {
+  try {
+    const raw = await kv.getItem(PENDING_PAYLOADS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((entry) => payloadRecord(entry))
+      .filter((entry): entry is PendingNotificationPayload => entry !== null);
   } catch {
     return [];
   }
@@ -89,6 +151,51 @@ export function takePendingSteps(): Promise<PendingNotificationStep[]> {
         await kv.removeItem(PENDING_KEY);
       } catch {
         // A failed clear only risks replaying an idempotent action.
+      }
+    }
+    return pending;
+  });
+}
+
+/** Remember full FCM payloads while the vault is locked / user unauthenticated. */
+export function rememberPendingPayloads(
+  payloads: readonly unknown[],
+): Promise<void> {
+  return enqueue(async () => {
+    try {
+      const incoming = payloads
+        .map((entry) => payloadRecord(entry))
+        .filter((entry): entry is PendingNotificationPayload => entry !== null);
+      if (incoming.length === 0) return;
+      const next = await readPendingPayloads();
+      for (const payload of incoming) {
+        const key = pendingPayloadKey(payload);
+        const index = next.findIndex((item) => pendingPayloadKey(item) === key);
+        if (index >= 0) next[index] = payload;
+        else next.push(payload);
+      }
+      await kv.setItem(
+        PENDING_PAYLOADS_KEY,
+        JSON.stringify(next.slice(-MAX_PENDING_PAYLOADS)),
+      );
+    } catch {
+      // Storage gone: the live/in-memory flow still seeds what it can.
+    }
+  });
+}
+
+export function peekPendingPayloads(): Promise<PendingNotificationPayload[]> {
+  return enqueue(async () => readPendingPayloads());
+}
+
+export function takePendingPayloads(): Promise<PendingNotificationPayload[]> {
+  return enqueue(async () => {
+    const pending = await readPendingPayloads();
+    if (pending.length > 0) {
+      try {
+        await kv.removeItem(PENDING_PAYLOADS_KEY);
+      } catch {
+        // A failed clear only risks replaying an idempotent seed.
       }
     }
     return pending;

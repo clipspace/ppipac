@@ -31,6 +31,8 @@ interface ReplyNativeModule {
   peekStaleReplies?: () => unknown;
   ackStaleReplies?: (idsJson: string) => boolean | void;
   takeStaleReplies?: () => unknown;
+  /** Newer APK: full pending FCM payloads saved while the app was killed. */
+  consumePendingMessages?: () => unknown;
 }
 
 let nativeModule: ReplyNativeModule | null | undefined;
@@ -165,6 +167,23 @@ export async function ackStaleReplyDrafts(ids: string[]): Promise<void> {
     native.ackStaleReplies(JSON.stringify(valid));
   } catch {
     // The entry stays in native storage and is retried on the next launch.
+  }
+}
+
+/**
+ * Read pending notification message payloads saved natively while the app was
+ * killed. Optional-safe: an older APK without the method (or a JS-only OTA on
+ * an older APK) simply returns an empty result.
+ */
+export function takeNativePendingNotificationMessages(): unknown {
+  const native = getNativeModule();
+  if (!native) return [];
+  try {
+    const method = native.consumePendingMessages;
+    if (typeof method !== "function") return [];
+    return method.call(native);
+  } catch {
+    return [];
   }
 }
 

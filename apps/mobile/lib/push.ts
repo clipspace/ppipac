@@ -10,6 +10,10 @@ import {
   NOTIFICATION_ACTIONS,
   type LockedChatTarget,
 } from "./notification-actions";
+import {
+  extractNotificationPayloads,
+  type NotificationPayload,
+} from "./notification-seed";
 import { lockedChatFromData } from "./notification-task-payload";
 import { shouldNotifyUpdate, updateNoticeBody } from "./update-notice";
 
@@ -150,15 +154,26 @@ export async function unregisterPushToken(): Promise<void> {
   await SecureStore.deleteItemAsync(TOKEN_KEY).catch(() => {});
 }
 
+/**
+ * Full FCM data carried by a notification response (including a native
+ * `expoNotification.data` wrapper when present). Extracted before the response
+ * is cleared so the chat/message cache can show the message immediately.
+ */
+export function notificationPayloadsFromResponse(
+  response: Notifications.NotificationResponse,
+): NotificationPayload[] {
+  return extractNotificationPayloads(response);
+}
+
 /** A chat id from an FCM payload, if it looks like one. */
 export function chatIdFromNotification(
   response: Notifications.NotificationResponse,
 ): string | null {
-  const data = response.notification.request.content.data as
-    | Record<string, unknown>
-    | undefined;
-  const chatId = data?.chat_id;
-  return typeof chatId === "string" && chatId.length > 0 ? chatId : null;
+  for (const payload of notificationPayloadsFromResponse(response)) {
+    const chatId = payload.chat_id;
+    if (typeof chatId === "string" && chatId.length > 0) return chatId;
+  }
+  return null;
 }
 
 /**

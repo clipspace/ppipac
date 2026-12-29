@@ -20,6 +20,7 @@ import {
   normalizeStaleReplies,
   peekStaleReplyDrafts,
   resetReplyConfirmationForTests,
+  takeNativePendingNotificationMessages,
   takeStaleReplyDrafts,
 } from "./reply-confirmation";
 
@@ -145,6 +146,27 @@ describe("inline reply outcome bridge", () => {
     };
     await ackStaleReplyDrafts(["s1", "", "s2"]);
     expect(ack).toHaveBeenCalledWith(JSON.stringify(["s1", "s2"]));
+  });
+
+  it("reads optional native pending message payloads safely", () => {
+    hoisted.native = {
+      finishReply: () => false,
+      consumePendingMessages: () => JSON.stringify([{ chat_id: "chat-1" }]),
+    };
+    expect(takeNativePendingNotificationMessages()).toBe(
+      JSON.stringify([{ chat_id: "chat-1" }]),
+    );
+    resetReplyConfirmationForTests();
+    hoisted.native = { finishReply: () => false };
+    expect(takeNativePendingNotificationMessages()).toEqual([]);
+    resetReplyConfirmationForTests();
+    hoisted.native = {
+      finishReply: () => false,
+      consumePendingMessages: () => {
+        throw new Error("native failure");
+      },
+    };
+    expect(takeNativePendingNotificationMessages()).toEqual([]);
   });
 
   it("skips ack when there is nothing persisted", async () => {

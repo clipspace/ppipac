@@ -23,7 +23,15 @@ import {
   claimNotificationResponse,
   setAppUnlockedForNotifications,
 } from "@/lib/notification-handled";
-import { takePendingSteps } from "@/lib/notification-pending";
+import { takePendingSteps, rememberPendingPayloads } from "@/lib/notification-pending";
+import {
+  extractNotificationPayloads,
+  hasNotificationMessageTarget,
+  seedFromNotificationPayloads,
+  seedFromPendingNotificationPayloads,
+  seedLockedNotificationPayloads,
+  cacheSentNotificationMessage,
+} from "@/lib/notification-seed";
 import {
   lockedChatFromData,
   REPLY_TOKEN_DATA_KEY,
@@ -34,21 +42,60 @@ import {
   finishNotificationReply,
   mergeStaleReplyDraft,
   peekStaleReplyDrafts,
+  takeNativePendingNotificationMessages,
 } from "@/lib/reply-confirmation";
 import { syncDelta, updateChat } from "@/lib/sync";
-import type { ChatRow } from "@/lib/types";
+import type { BetaMessage, ChatRow } from "@/lib/types";
 import {
   chatIdFromNotification,
   dismissChatNotification,
   dismissLockedChatNotifications,
   dismissMutedChatNotifications,
   getActiveChatForNotifications,
+  notificationPayloadsFromResponse,
   registerPushToken,
 } from "@/lib/push";
 
 /** A short honest result, since a background action has no UI of its own. */
 function notice(text: string): void {
   if (Platform.OS === "android") ToastAndroid.show(text, ToastAndroid.LONG);
+}
+
+/** Full FCM payloads saved by the native receiver while the app was killed. */
+function extractNativePendingPayloads() {
+  return extractNotificationPayloads(
+    takeNativePendingNotificationMessages(),
+  ).filter(hasNotificationMessageTarget);
+}
+
+/**
+ * Merge the native receiver's pending push payloads into the query cache.
+ * Runs on unlock and when the app returns to the foreground; idempotent by
+ * server message id, and locked-only entries stay queued for resolution.
+ */
+async function seedNativePendingMessages(): Promise<void> {
+  try {
+    const nativePayloads = extractNativePendingPayloads();
+    if (nativePayloads.length === 0) return;
+    const withChat = nativePayloads.filter((payload) => {
+      const id = payload.chat_id;
+      return typeof id === "string" && id.length > 0;
+    });
+    const unresolved = nativePayloads.filter((payload) => {
+      const id = payload.chat_id;
+      return !(typeof id === "string" && id.length > 0);
+    });
+    if (unresolved.length > 0) {
+      await rememberPendingPayloads(unresolved);
+    }
+    if (withChat.length > 0) {
+      await seedFromNotificationPayloads(withChat, {
+        activeChatId: getActiveChatForNotifications(),
+      });
+    }
+  } catch {
+    // Missing native module or bad payload: unlock/foreground must still work.
+  }
 }
 
 /** Mark as Read / Mute, once the vault is open and the API can be used. */
@@ -96,6 +143,15 @@ async function openLockedChat(
     );
     if (!chat) return true;
     updateChat(chat);
+    try {
+      // A locked-vault banner had no chat/message id; seed its remembered
+      // payload against the resolved chat id before opening the thread.
+      await seedLockedNotificationPayloads(chat.id, target, {
+        activeChatId: getActiveChatForNotifications(),
+      });
+    } catch {
+      // The seed is an optimisation; opening the chat still works.
+    }
     if (getActiveChatForNotifications() !== chat.id) {
       openChatFromNotification(router, chat.id);
     }
@@ -173,46 +229,85 @@ export function PushBridge() {
       });
       if (!claimNotificationResponse(key)) return;
 
-      // Clear right after claiming so a process kill during the network send
-      // cannot replay this response on the next launch.
+      const data = response.notification.request.content.data as
+        | Record<string, unknown>
+        | undefined;
+      const extractedPayloads = notificationPayloadsFromResponse(response);
+      const payloadData = extractedPayloads[0] ?? data;
+      const messageId =
+        typeof payloadData?.message_id === "string" &&
+        payloadData.message_id.length > 0
+          ? payloadData.message_id
+          : null;
+      const chatId =
+        typeof payloadData?.chat_id === "string" && payloadData.chat_id.length > 0
+          ? payloadData.chat_id
+          : chatIdFromNotification(response);
+      const title =
+        typeof response.notification.request.content.title === "string"
+          ? response.notification.request.content.title
+          : typeof payloadData?.title === "string"
+            ? payloadData.title
+            : null;
+      const isReply = response.actionIdentifier === NOTIFICATION_ACTIONS.reply;
+      const replyTokenValue = payloadData?.[REPLY_TOKEN_DATA_KEY] ?? data?.[REPLY_TOKEN_DATA_KEY];
+      const replyToken =
+        typeof replyTokenValue === "string" && replyTokenValue.length > 0
+          ? replyTokenValue
+          : null;
+      const unlockedNow = statusRef.current === "unlocked";
+      const steps = planNotificationResponse({
+        action: response.actionIdentifier,
+        isDefaultAction:
+          response.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER,
+        chatId,
+        lockedChat: lockedChatFromData(payloadData),
+        text: response.userText ?? "",
+        route: typeof payloadData?.route === "string" ? payloadData.route : null,
+        notificationId: identifier,
+        notificationDate: response.notification.date,
+        messageId,
+        unlocked: unlockedNow,
+        activeChatId: getActiveChatForNotifications(),
+      });
+
+      // Extract and retain/seed the full FCM payload before clearing the
+      // native response. The chat screen then paints the notification's
+      // message immediately instead of waiting for `/messages` or `/sync`.
+      try {
+        const payloads = extractedPayloads.filter(
+          hasNotificationMessageTarget,
+        );
+        if (payloads.length > 0) {
+          if (unlockedNow) {
+            await seedFromNotificationPayloads(payloads, {
+              activeChatId: getActiveChatForNotifications(),
+            });
+            // Locked-vault banners have no chat_id yet: keep them until
+            // `openLockedChat` resolves the conversation after unlock.
+            const unresolved = payloads.filter((payload) => {
+              const id = payload.chat_id;
+              return !(typeof id === "string" && id.length > 0);
+            });
+            if (unresolved.length > 0) {
+              await rememberPendingPayloads(unresolved);
+            }
+          } else {
+            await rememberPendingPayloads(payloads);
+          }
+        }
+      } catch {
+        // Seeding is best effort; notification actions still have to run.
+      }
+
+      // Clear after extracting/seeding so a process kill during the network
+      // send cannot replay this response on the next launch.
       try {
         Notifications.clearLastNotificationResponse();
       } catch {
         // Older expo-notifications: the `handled` key still covers this run.
       }
 
-      const data = response.notification.request.content.data as
-        | Record<string, unknown>
-        | undefined;
-      const messageId =
-        typeof data?.message_id === "string" && data.message_id.length > 0
-          ? data.message_id
-          : null;
-      const chatId = chatIdFromNotification(response);
-      const title =
-        typeof response.notification.request.content.title === "string"
-          ? response.notification.request.content.title
-          : null;
-      const isReply = response.actionIdentifier === NOTIFICATION_ACTIONS.reply;
-      const replyToken =
-        typeof data?.[REPLY_TOKEN_DATA_KEY] === "string" &&
-        (data[REPLY_TOKEN_DATA_KEY] as string).length > 0
-          ? (data[REPLY_TOKEN_DATA_KEY] as string)
-          : null;
-      const steps = planNotificationResponse({
-        action: response.actionIdentifier,
-        isDefaultAction:
-          response.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER,
-        chatId,
-        lockedChat: lockedChatFromData(data),
-        text: response.userText ?? "",
-        route: typeof data?.route === "string" ? data.route : null,
-        notificationId: identifier,
-        notificationDate: response.notification.date,
-        messageId,
-        unlocked: statusRef.current === "unlocked",
-        activeChatId: getActiveChatForNotifications(),
-      });
       if (
         isReply &&
         chatId &&
@@ -256,13 +351,26 @@ export function PushBridge() {
             break;
           case "send": {
             let sent = true;
+            let saved: BetaMessage | null = null;
             try {
-              await api.sendMessage(step.chatId, {
+              saved = await api.sendMessage(step.chatId, {
                 text: step.text,
                 client_id: step.clientId,
               });
             } catch {
               sent = false;
+            }
+            if (sent && saved) {
+              try {
+                await cacheSentNotificationMessage(saved, {
+                  chatId: step.chatId,
+                  clientId: step.clientId,
+                  title,
+                  activeChatId: getActiveChatForNotifications(),
+                });
+              } catch {
+                // Cache seeding is best effort; the send itself succeeded.
+              }
             }
             const outcome = planReplySendOutcome(
               step.chatId,
@@ -361,7 +469,10 @@ export function PushBridge() {
     };
     void reconcile();
     const subscription = AppState.addEventListener("change", (next) => {
-      if (next === "active") void reconcile();
+      if (next === "active") {
+        void reconcile();
+        void seedNativePendingMessages();
+      }
     });
     return () => subscription.remove();
   }, [router, status]);
@@ -393,10 +504,29 @@ export function PushBridge() {
       }
     };
     void (async () => {
+      // Payloads saved natively while the app process was killed (optional
+      // newer APK). Older APKs return an empty list.
+      await seedNativePendingMessages();
+      // Seed any payload remembered while the vault was locked before queued
+      // open steps navigate to the chat.
+      try {
+        await seedFromPendingNotificationPayloads({
+          activeChatId: getActiveChatForNotifications(),
+        });
+      } catch {
+        // Best effort.
+      }
       for (const step of steps) await runQueuedStep(step);
       // Steps saved by the headless task while the vault was killed/locked.
       const persisted = await takePendingSteps();
       for (const step of persisted) await runQueuedStep(step);
+      try {
+        await seedFromPendingNotificationPayloads({
+          activeChatId: getActiveChatForNotifications(),
+        });
+      } catch {
+        // Best effort.
+      }
     })();
   }, [router, status]);
 

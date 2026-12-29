@@ -171,6 +171,16 @@ export function flushQueryCacheSave(): void {
   cacheSave.flush();
 }
 
+/**
+ * Cancel the debounced write and persist the current cache now, awaited by
+ * notification seeding (including a headless task that must finish its write
+ * before the process can be torn down).
+ */
+export async function persistQueryCacheNow(): Promise<void> {
+  cacheSave.cancel();
+  await persistQueryCache();
+}
+
 /** Remove plaintext message bodies and media refs (used when the vault locks). */
 export function purgeMessageCache(): void {
   queryClient.removeQueries({ queryKey: ["messages"] });

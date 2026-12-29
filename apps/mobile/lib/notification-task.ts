@@ -36,15 +36,22 @@ import {
   planNotificationResponse,
   planReplySendOutcome,
 } from "./notification-actions";
-import { rememberPendingStep } from "./notification-pending";
+import { rememberPendingStep, rememberPendingPayloads } from "./notification-pending";
 import {
   backgroundPlannerInput,
   parseBackgroundNotificationResponse,
 } from "./notification-task-payload";
+import {
+  cacheSentNotificationMessage,
+  extractNotificationPayloads,
+  hasNotificationMessageTarget,
+  seedFromPendingNotificationPayloads,
+} from "./notification-seed";
 import { CHANNEL_ID, dismissChatNotification } from "./push";
 import { finishNotificationReply } from "./reply-confirmation";
 import { openQuickDevice } from "./quick-unlock";
 import { loadServerUrl, readSession } from "./settings";
+import type { BetaMessage } from "./types";
 
 export const BACKGROUND_NOTIFICATION_TASK = "ppipac-notification-response";
 
@@ -115,6 +122,18 @@ export async function runBackgroundNotificationResponse(
   // Clear the stored response right after claiming it: a network send can be
   // slow and a cold process restart would otherwise replay it with an empty
   // claim map. The deterministic reply client_id still protects a resend.
+  const incomingPayloads = extractNotificationPayloads(payload).filter(
+    hasNotificationMessageTarget,
+  );
+  try {
+    if (incomingPayloads.length > 0) {
+      // Persist before clearing so a locked/killed follow-up can seed the
+      // incoming bubble as soon as the vault opens.
+      await rememberPendingPayloads(incomingPayloads);
+    }
+  } catch {
+    // Storage gone; the live response flow still handles an open app.
+  }
   try {
     Notifications.clearLastNotificationResponse();
   } catch {
@@ -125,6 +144,13 @@ export async function runBackgroundNotificationResponse(
   try {
     const unlocked =
       isAppUnlockedForNotifications() || (await prepareHeadlessVault());
+    if (unlocked && incomingPayloads.length > 0) {
+      try {
+        await seedFromPendingNotificationPayloads({ activeChatId: null });
+      } catch {
+        // Seed is best effort; the action below must still run.
+      }
+    }
     const steps = planNotificationResponse(
       backgroundPlannerInput(response, unlocked),
     );
@@ -154,13 +180,28 @@ export async function runBackgroundNotificationResponse(
           break;
         case "send": {
           let sent = true;
+          let saved: BetaMessage | null = null;
           try {
-            await api.sendMessage(step.chatId, {
+            saved = await api.sendMessage(step.chatId, {
               text: step.text,
               client_id: step.clientId,
             });
           } catch {
             sent = false;
+          }
+          if (sent && saved) {
+            try {
+              // Show my own reply instantly when the app is next opened,
+              // reconciled with the later WS/sync echo by id/client_id.
+              await cacheSentNotificationMessage(saved, {
+                chatId: step.chatId,
+                clientId: step.clientId,
+                title: response.title,
+                activeChatId: null,
+              });
+            } catch {
+              // Cache seeding is best effort; the send itself succeeded.
+            }
           }
           const outcome = planReplySendOutcome(step.chatId, step.text, sent);
           if (outcome.draft) {

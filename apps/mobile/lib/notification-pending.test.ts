@@ -27,7 +27,13 @@ const hoisted = vi.hoisted(() => {
 
 vi.mock("./kv", () => ({ kv: hoisted.kv }));
 
-import { rememberPendingStep, takePendingSteps } from "./notification-pending";
+import {
+  pendingPayloadKey,
+  rememberPendingPayloads,
+  rememberPendingStep,
+  takePendingPayloads,
+  takePendingSteps,
+} from "./notification-pending";
 
 beforeEach(() => {
   hoisted.kv.clear();
@@ -55,5 +61,41 @@ describe("pending notification queue", () => {
     await expect(takePendingSteps()).resolves.toEqual([
       { type: "queue-open-chat", chatId: "chat-1" },
     ]);
+  });
+
+  it("keeps full notification payloads and dedupes by chat/message identity", async () => {
+    const first = {
+      chat_id: "chat-1",
+      message_id: "msg-1",
+      text: "hello",
+      sender_name: "Ada",
+      kind: "text",
+      timestamp: "1765000000000",
+      source: "whatsapp",
+      picture: "https://ppipac.test/p",
+      is_group: "true",
+      unread: "2",
+    };
+    const updated = { ...first, text: "hello updated" };
+    await Promise.all([
+      rememberPendingPayloads([first]),
+      rememberPendingPayloads([updated]),
+    ]);
+    const pending = await takePendingPayloads();
+    expect(pending).toEqual([updated]);
+    expect(pendingPayloadKey(pending[0]!)).toBe("chat-1:msg-1");
+  });
+
+  it("keeps locked banners without message_id by their target/timestamp and clears on take", async () => {
+    const locked = {
+      chat_ref: "42@s.whatsapp.net",
+      chat_ref_account: "acc-1",
+      text: "hi",
+      timestamp: "1765000000000",
+      locked: "true",
+    };
+    await rememberPendingPayloads([locked]);
+    expect(await takePendingPayloads()).toEqual([locked]);
+    expect(await takePendingPayloads()).toEqual([]);
   });
 });

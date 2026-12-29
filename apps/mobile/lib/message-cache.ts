@@ -107,6 +107,50 @@ export function messageClientId(
   return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
 
+const NOTIFICATION_SYNTHETIC_PREFIX = "notification:";
+
+/** Synthetic id used when an old/malformed push has no server message id. */
+export function isSyntheticNotificationId(id: string): boolean {
+  return id.startsWith(NOTIFICATION_SYNTHETIC_PREFIX);
+}
+
+function isNotificationSyntheticRow(message: BetaMessage): boolean {
+  return (
+    isSyntheticNotificationId(message.id) ||
+    message.raw_metadata?.notification_synthetic_id === true
+  );
+}
+
+/**
+ * Match a synthetic notification-seeded incoming row against its canonical
+ * server row when the push carried no message id. Only used for notification
+ * synthetic rows, so ordinary equal-text messages never collapse.
+ */
+export function notificationSeedContentMatches(
+  left: Pick<
+    BetaMessage,
+    "chat_id" | "direction" | "kind" | "text" | "sender_id" | "timestamp"
+  >,
+  right: Pick<
+    BetaMessage,
+    "chat_id" | "direction" | "kind" | "text" | "sender_id" | "timestamp"
+  >,
+): boolean {
+  if (left.chat_id !== right.chat_id) return false;
+  if (left.direction !== "incoming" || right.direction !== "incoming") {
+    return false;
+  }
+  if ((left.kind ?? "text") !== (right.kind ?? "text")) return false;
+  const leftAt = timeValue(left.timestamp);
+  const rightAt = timeValue(right.timestamp);
+  if (leftAt <= 0 || rightAt <= 0) return false;
+  if (Math.abs(leftAt - rightAt) > 60_000) return false;
+  const leftSender = left.sender_id?.trim() ?? "";
+  const rightSender = right.sender_id?.trim() ?? "";
+  if (leftSender && rightSender && leftSender !== rightSender) return false;
+  return (left.text ?? "") === (right.text ?? "");
+}
+
 /**
  * Stable row identity: the client id survives the optimistic `local:*` →
  * saved server id swap, so the bubble stays mounted (and keeps its entrance
@@ -341,6 +385,10 @@ function mergeSavedMessage(
     ...existing,
     ...incoming,
     client_id: incoming.client_id ?? existing.client_id,
+    // Compact server rows can omit a sender name/avatar the notification
+    // already knew; never blank those while reconciling the same message.
+    sender_name: incoming.sender_name ?? existing.sender_name ?? null,
+    sender_avatar: incoming.sender_avatar ?? existing.sender_avatar ?? null,
     status: promoteReceiptStatus(existing.status, incoming.status),
     // A server echo that only drops/adds VS16 on a reaction keeps the glyph
     // already on screen, so the chip is not remounted by the echo.
@@ -496,11 +544,21 @@ function mergeDuplicateMessages(left: BetaMessage, right: BetaMessage): BetaMess
       : right;
   const loser = winner === left ? right : left;
   if (winner === loser) return winner;
+  const winnerSeeded =
+    isNotificationSyntheticRow(winner) ||
+    winner.raw_metadata?.notification_seed === true;
+  const loserSeeded =
+    isNotificationSyntheticRow(loser) ||
+    loser.raw_metadata?.notification_seed === true;
+  // A canonical row supersedes the lighter notification seed: never resurrect
+  // the seed's fake media ref or pending marker through metadata merging.
+  const dropSeedExtras = loserSeeded && !winnerSeeded;
   const layered: BetaMessage = { ...loser, ...winner };
   const carried = carryLocalPending(layered, loser);
   const text =
     carried.text ?? (!carried.deleted && !loser.deleted ? loser.text : null);
-  const media = carried.media ?? loser.media ?? null;
+  const media =
+    carried.media ?? (dropSeedExtras ? null : loser.media ?? null);
   return {
     ...carried,
     client_id: carried.client_id ?? loser.client_id,
@@ -520,7 +578,9 @@ function mergeDuplicateMessages(left: BetaMessage, right: BetaMessage): BetaMess
     status: preferredDuplicateStatus(carried.status, loser.status),
     reactions: mergeSavedReactions(carried.reactions, loser.reactions) ?? [],
     reads: mergeSavedReads(carried.reads, loser.reads),
-    raw_metadata: mergeDuplicateRawMetadata(carried, loser),
+    raw_metadata: dropSeedExtras
+      ? winner.raw_metadata ?? null
+      : mergeDuplicateRawMetadata(carried, loser),
     poll: carried.poll ?? loser.poll ?? null,
     viewed_at: carried.viewed_at ?? loser.viewed_at ?? null,
     revealed_at: carried.revealed_at ?? loser.revealed_at ?? null,
@@ -818,8 +878,17 @@ function insertMessageCore(data: MessagePages, message: BetaMessage): MessagePag
     data,
     (item) => item.id !== incoming.id && sameMediaGroupRole(item, incoming),
   );
+  const syntheticMatch = locateMessage(
+    data,
+    (item) =>
+      item.id !== incoming.id &&
+      !isSyntheticNotificationId(incoming.id) &&
+      isNotificationSyntheticRow(item) &&
+      notificationSeedContentMatches(item, incoming),
+  );
   const optimisticMatch = findCompatibleOptimistic(data, incoming);
-  const primary = exact ?? byClient ?? byRemote ?? byGroup ?? optimisticMatch;
+  const primary =
+    exact ?? byClient ?? byRemote ?? byGroup ?? syntheticMatch ?? optimisticMatch;
   if (!primary) {
     const first = data.pages[0];
     if (!first) {
@@ -854,7 +923,14 @@ function insertMessageCore(data: MessagePages, message: BetaMessage): MessagePag
       removeIds.add(item.id);
     }
   }
-  for (const row of [exact, byClient, byRemote, byGroup, optimisticMatch]) {
+  for (const row of [
+    exact,
+    byClient,
+    byRemote,
+    byGroup,
+    syntheticMatch,
+    optimisticMatch,
+  ]) {
     if (row) removeIds.add(row.message.id);
   }
 
