@@ -237,12 +237,12 @@ export function setActiveLocale(locale: Locale): void {
   activeLocale = locale;
 }
 
-/** Translate in the active locale, with English fallback, without a hook. */
 /** The interface language in use right now, for code outside React. */
 export function getActiveLocale(): Locale {
   return activeLocale;
 }
 
+/** Translate in the active locale, with English fallback, without a hook. */
 export function translateCurrent(
   key: TranslationKey,
   params?: TranslationParams,
