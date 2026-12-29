@@ -11,6 +11,11 @@ const val MAX_PENDING_PUSHES = 50
 const val PENDING_PUSH_TTL_MS = 24 * 60 * 60 * 1000L
 const val PENDING_TEXT_RECONCILE_MS = 2 * 60 * 1000L
 
+/** Bounded avatar fetch retry policy shared by the native notification loader. */
+const val AVATAR_MAX_RETRIES = 2
+private val AVATAR_RETRY_DELAYS_MS = longArrayOf(500L, 1500L)
+const val AVATAR_NEGATIVE_CACHE_TTL_MS = 12L * 1000
+
 /** One message row kept in a conversation notification. */
 data class ThreadLine(
   val at: Long,
@@ -61,6 +66,104 @@ data class PendingPushMessage(
  * the deterministic inline-reply client id can be tested without a device.
  */
 object NotificationLogic {
+  /** The effective avatar URL for one MessagingStyle sender row. */
+  fun senderRowAvatarUrl(
+    isGroup: Boolean,
+    senderAvatar: String?,
+    chatAvatar: String?,
+  ): String {
+    val sender = senderAvatar?.trim().orEmpty()
+    if (sender.isNotEmpty()) return sender
+    if (isGroup) return ""
+    return chatAvatar?.trim().orEmpty()
+  }
+
+  /** The conversation icon URL: group photo, or the 1:1 contact photo. */
+  fun conversationAvatarUrl(
+    isGroup: Boolean,
+    chatAvatar: String?,
+    senderAvatar: String?,
+  ): String? {
+    val chat = chatAvatar?.trim().orEmpty()
+    if (isGroup) return chat.ifEmpty { null }
+    return senderAvatar?.trim().orEmpty().ifEmpty { chat }.ifEmpty { null }
+  }
+
+  /**
+   * Stable per-sender cache key: `chatId + senderId` (falling back to the
+   * display name only for legacy rows that never carried a sender id). Returns
+   * null when either half is missing so unattributed rows never share a face.
+   */
+  fun senderAvatarCacheKey(
+    chatId: String,
+    senderId: String,
+    senderName: String = "",
+  ): String? {
+    val chat = chatId.trim()
+    val identity = senderId.trim().ifEmpty { senderName.trim() }
+    if (chat.isEmpty() || identity.isEmpty()) return null
+    return "$chat\u0000$identity"
+  }
+
+  data class SenderAvatarNeed(
+    val url: String,
+    val senderId: String,
+    val senderName: String,
+    val cacheKey: String?,
+  )
+
+  /**
+   * Decide which sender avatar URLs a banner render still has to fetch.
+   *
+   * Rows whose URL is already cached need nothing. Rows covered by a
+   * per-sender last-good bitmap render immediately from that fallback; only
+   * the sender's newest URL is refreshed in the background, so stale history
+   * URLs are not re-fetched. Outgoing ("You") rows never request an avatar.
+   */
+  fun senderAvatarNeeds(
+    chatId: String?,
+    isGroup: Boolean,
+    lines: List<ThreadLine>,
+    chatAvatar: String?,
+    urlCached: (String) -> Boolean,
+    senderLastGoodExists: (String) -> Boolean,
+  ): List<SenderAvatarNeed> {
+    val needs = LinkedHashMap<String, SenderAvatarNeed>()
+    val latestBySender = LinkedHashMap<String, SenderAvatarNeed>()
+    for (line in lines) {
+      if (line.isOutgoing) continue
+      val url = senderRowAvatarUrl(isGroup, line.avatar, chatAvatar)
+      if (url.isEmpty()) continue
+      val cacheKey = senderAvatarCacheKey(chatId.orEmpty(), line.senderId, line.sender)
+      val need = SenderAvatarNeed(url, line.senderId, line.sender, cacheKey)
+      if (cacheKey != null) latestBySender[cacheKey] = need
+      if (urlCached(url)) continue
+      if (cacheKey != null && senderLastGoodExists(cacheKey)) continue
+      needs.putIfAbsent((cacheKey ?: "") + "|" + url, need)
+    }
+    for ((cacheKey, need) in latestBySender) {
+      if (urlCached(need.url)) continue
+      needs.putIfAbsent(cacheKey + "|" + need.url, need)
+    }
+    return needs.values.toList()
+  }
+
+  /** Whether an HTTP status from an image fetch is worth retrying. */
+  fun isRetryableImageStatus(code: Int): Boolean =
+    code == 408 || code == 425 || code == 429 || code in 500..599
+
+  /** Backoff before retry [retryIndex] (0-based): 500ms, then 1500ms. */
+  fun avatarRetryDelayMs(retryIndex: Int): Long {
+    val index = retryIndex.coerceAtLeast(0)
+    return AVATAR_RETRY_DELAYS_MS.getOrElse(index) { AVATAR_RETRY_DELAYS_MS.last() }
+  }
+
+  fun shouldRetryAvatar(
+    retryable: Boolean,
+    retriesDone: Int,
+    maxRetries: Int = AVATAR_MAX_RETRIES,
+  ): Boolean = retryable && retriesDone < maxRetries.coerceAtLeast(0)
+
   /** Text shown in the MessagingStyle row, including send state for own rows. */
   fun lineDisplayText(line: ThreadLine): String = when {
     !line.isOutgoing -> line.text
@@ -308,5 +411,39 @@ object NotificationLogic {
       hash *= 0x01000193
     }
     return Integer.toHexString(hash).padStart(8, '0')
+  }
+}
+
+/**
+ * Short in-memory negative cache for failed avatar fetches. A new message/push
+ * clears the affected URLs so the latest avatar is retried right away instead
+ * of staying stuck behind an old failure.
+ */
+class AvatarNegativeCache(private val ttlMs: Long = AVATAR_NEGATIVE_CACHE_TTL_MS) {
+  private val blockedUntil = HashMap<String, Long>()
+
+  fun isBlocked(key: String, now: Long = System.currentTimeMillis()): Boolean {
+    val until = blockedUntil[key] ?: return false
+    if (until <= now) {
+      blockedUntil.remove(key)
+      return false
+    }
+    return true
+  }
+
+  fun markFailed(
+    key: String,
+    now: Long = System.currentTimeMillis(),
+    ttl: Long = ttlMs,
+  ) {
+    blockedUntil[key] = now + ttl.coerceAtLeast(0L)
+  }
+
+  fun clear(key: String) {
+    blockedUntil.remove(key)
+  }
+
+  fun clearAll() {
+    blockedUntil.clear()
   }
 }

@@ -294,6 +294,175 @@ class NotificationLogicTest {
   }
 
   @Test
+  fun senderAvatarUrlSelectionAndLastGoodKeysAreStable() {
+    assertEquals(
+      "https://example.test/sender.jpg",
+      NotificationLogic.senderRowAvatarUrl(true, "https://example.test/sender.jpg", "https://example.test/group.jpg"),
+    )
+    assertEquals("", NotificationLogic.senderRowAvatarUrl(true, null, "https://example.test/group.jpg"))
+    assertEquals(
+      "https://example.test/chat.jpg",
+      NotificationLogic.senderRowAvatarUrl(false, null, "https://example.test/chat.jpg"),
+    )
+    assertEquals(
+      "https://example.test/chat.jpg",
+      NotificationLogic.conversationAvatarUrl(true, "https://example.test/chat.jpg", "https://example.test/sender.jpg"),
+    )
+    assertEquals(
+      "https://example.test/sender.jpg",
+      NotificationLogic.conversationAvatarUrl(false, "https://example.test/chat.jpg", "https://example.test/sender.jpg"),
+    )
+    assertNull(NotificationLogic.conversationAvatarUrl(true, null, "https://example.test/sender.jpg"))
+
+    val key = NotificationLogic.senderAvatarCacheKey("chat-1", "alice")
+    assertNotNull(key)
+    assertEquals(key, NotificationLogic.senderAvatarCacheKey(" chat-1 ", " alice ", "Alice"))
+    assertTrue(key != NotificationLogic.senderAvatarCacheKey("chat-1", "bob"))
+    assertTrue(key != NotificationLogic.senderAvatarCacheKey("chat-2", "alice"))
+    assertEquals(
+      NotificationLogic.senderAvatarCacheKey("chat-1", "", "Legacy Name"),
+      NotificationLogic.senderAvatarCacheKey("chat-1", "Legacy Name"),
+    )
+    assertNull(NotificationLogic.senderAvatarCacheKey("", "alice"))
+    assertNull(NotificationLogic.senderAvatarCacheKey("chat-1", "", ""))
+  }
+
+  @Test
+  fun senderAvatarNeedsSkipsCachedOutgoingAndLastGoodRowsButRefreshesLatestUrl() {
+    val lines = listOf(
+      incoming(1_000L, "old", "m-1", senderId = "alice").copy(avatar = "https://example.test/a-v1.jpg"),
+      incoming(2_000L, "new", "m-2", senderId = "alice").copy(avatar = "https://example.test/a-v2.jpg"),
+      incoming(3_000L, "bob", "m-3", senderId = "bob").copy(avatar = "https://example.test/b.jpg"),
+      NotificationLogic.appendOutgoingPending(emptyList(), "my reply", "c-1", "tok", 4_000L).single(),
+    )
+    val aliceKey = NotificationLogic.senderAvatarCacheKey("chat-1", "alice")!!
+    val bobKey = NotificationLogic.senderAvatarCacheKey("chat-1", "bob")!!
+
+    // No cache at all: both rows of alice dedupe to their URLs, bob and the
+    // latest alice URL (v2) are requested; outgoing "You" is never requested.
+    val fresh = NotificationLogic.senderAvatarNeeds(
+      chatId = "chat-1",
+      isGroup = true,
+      lines = lines,
+      chatAvatar = "https://example.test/group.jpg",
+      urlCached = { false },
+      senderLastGoodExists = { false },
+    )
+    assertEquals(
+      listOf("https://example.test/a-v1.jpg", "https://example.test/a-v2.jpg", "https://example.test/b.jpg"),
+      fresh.map { it.url },
+    )
+    assertTrue(fresh.none { it.senderId == "me" || it.senderName == "You" })
+
+    // With alice's last-good present, only her newest URL is refreshed, and
+    // bob still needs a fetch.
+    val withLastGood = NotificationLogic.senderAvatarNeeds(
+      chatId = "chat-1",
+      isGroup = true,
+      lines = lines,
+      chatAvatar = "https://example.test/group.jpg",
+      urlCached = { false },
+      senderLastGoodExists = { it == aliceKey },
+    )
+    assertEquals(
+      setOf("https://example.test/a-v2.jpg", "https://example.test/b.jpg"),
+      withLastGood.map { it.url }.toSet(),
+    )
+    assertEquals(aliceKey, withLastGood.first { it.senderId == "alice" }.cacheKey)
+
+    // Once all URLs are cached nothing is scheduled, even for bob.
+    val cached = NotificationLogic.senderAvatarNeeds(
+      chatId = "chat-1",
+      isGroup = true,
+      lines = lines,
+      chatAvatar = "https://example.test/group.jpg",
+      urlCached = { true },
+      senderLastGoodExists = { it == bobKey },
+    )
+    assertTrue(cached.isEmpty())
+
+    // History and outgoing rows are untouched by planning an avatar refresh.
+    assertEquals(4, lines.size)
+    assertTrue(lines.last().isOutgoing)
+    assertEquals("my reply · Sending…", NotificationLogic.lineDisplayText(lines.last()))
+  }
+
+  @Test
+  fun senderAvatarNeedsUsesChatAvatarFallbackForDirectChatOnly() {
+    val direct = listOf(
+      ThreadLine(
+        at = 1_000L,
+        sender = "Alice",
+        senderId = "alice",
+        avatar = "",
+        text = "hi",
+      ),
+    )
+    val needs = NotificationLogic.senderAvatarNeeds(
+      chatId = "chat-1",
+      isGroup = false,
+      lines = direct,
+      chatAvatar = "https://example.test/chat.jpg",
+      urlCached = { false },
+      senderLastGoodExists = { false },
+    )
+    assertEquals(listOf("https://example.test/chat.jpg"), needs.map { it.url })
+    assertEquals(NotificationLogic.senderAvatarCacheKey("chat-1", "alice"), needs.single().cacheKey)
+
+    val groupNeeds = NotificationLogic.senderAvatarNeeds(
+      chatId = "chat-1",
+      isGroup = true,
+      lines = direct,
+      chatAvatar = "https://example.test/chat.jpg",
+      urlCached = { false },
+      senderLastGoodExists = { false },
+    )
+    assertTrue(groupNeeds.isEmpty())
+  }
+
+  @Test
+  fun avatarRetryPolicyIsBoundedWithBackoffAndRetryableStatuses() {
+    assertTrue(NotificationLogic.shouldRetryAvatar(retryable = true, retriesDone = 0))
+    assertTrue(NotificationLogic.shouldRetryAvatar(retryable = true, retriesDone = AVATAR_MAX_RETRIES - 1))
+    assertFalse(NotificationLogic.shouldRetryAvatar(retryable = true, retriesDone = AVATAR_MAX_RETRIES))
+    assertFalse(NotificationLogic.shouldRetryAvatar(retryable = false, retriesDone = 0))
+
+    val first = NotificationLogic.avatarRetryDelayMs(0)
+    val second = NotificationLogic.avatarRetryDelayMs(1)
+    assertTrue(first > 0L)
+    assertTrue(second > first)
+    assertEquals(second, NotificationLogic.avatarRetryDelayMs(99))
+
+    for (code in listOf(408, 425, 429, 500, 502, 503, 599)) {
+      assertTrue("HTTP $code should retry", NotificationLogic.isRetryableImageStatus(code))
+    }
+    for (code in listOf(400, 401, 403, 404, 410, 304, 200)) {
+      assertFalse("HTTP $code should not retry", NotificationLogic.isRetryableImageStatus(code))
+    }
+  }
+
+  @Test
+  fun avatarNegativeCacheExpiresAndClearsOnNewPush() {
+    val cache = AvatarNegativeCache(ttlMs = 12_000L)
+    val key = "1048576|https://example.test/sender.jpg"
+    assertFalse(cache.isBlocked(key, now = 1_000L))
+    cache.markFailed(key, now = 1_000L)
+    assertTrue(cache.isBlocked(key, now = 1_001L))
+    assertTrue(cache.isBlocked(key, now = 12_999L))
+    // TTL expiry unblocks without a new push.
+    assertFalse(cache.isBlocked(key, now = 13_000L))
+
+    cache.markFailed(key, now = 20_000L)
+    assertTrue(cache.isBlocked(key, now = 20_001L))
+    // A new push/new-message render clears the URL so the fetch retries now.
+    cache.clear(key)
+    assertFalse(cache.isBlocked(key, now = 20_002L))
+    cache.markFailed(key, now = 30_000L)
+    cache.clearAll()
+    assertFalse(cache.isBlocked(key, now = 30_001L))
+  }
+
+  @Test
   fun inlineReplyClientIdMatchesJsImplementation() {
     assertEquals(
       "reply-8d9c36ac-81f89c79-c8b80fa7-f89081fd",

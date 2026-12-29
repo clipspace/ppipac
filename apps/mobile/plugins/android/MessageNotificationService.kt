@@ -42,6 +42,8 @@ import androidx.core.graphics.PathParser
 import androidx.core.graphics.drawable.IconCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import dev.ppipac.mobile.notifications.AVATAR_NEGATIVE_CACHE_TTL_MS
+import dev.ppipac.mobile.notifications.AvatarNegativeCache
 import dev.ppipac.mobile.notifications.NotificationLogic
 import dev.ppipac.mobile.notifications.NotificationStore
 import dev.ppipac.mobile.notifications.PendingPushMessage
@@ -75,9 +77,7 @@ private const val CHANNEL_ID = "messages-v3"
 
 /** Background image fetch limits; never block onMessageReceived on the network. */
 private const val IMAGE_CONNECT_TIMEOUT_MS = 4000
-private const val IMAGE_READ_TIMEOUT_MS = 6000
-private const val IMAGE_FETCH_RETRIES = 1
-private const val IMAGE_RETRY_BACKOFF_MS = 350L
+private const val IMAGE_READ_TIMEOUT_MS = 12000
 private const val MAX_REDIRECTS = 3
 private const val MAX_IMAGE_EDGE = 512
 private const val MAX_AVATAR_BYTES = 1024 * 1024
@@ -87,11 +87,12 @@ private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024
 private const val AVATAR_CACHE_DIR = "notif-avatars"
 private const val AVATAR_CACHE_URL_PREFIX = "url-"
 private const val AVATAR_CACHE_CHAT_PREFIX = "chat-"
+private const val AVATAR_CACHE_SENDER_PREFIX = "sender-"
 private const val AVATAR_CACHE_MAX_FILES = 128
 private const val AVATAR_CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
-private const val AVATAR_NEGATIVE_TTL_MS = 60L * 1000
+private const val AVATAR_NEGATIVE_TTL_MS = AVATAR_NEGATIVE_CACHE_TTL_MS
 private const val MAX_DISK_AVATAR_BYTES = 2 * 1024 * 1024
-private const val AVATAR_WORKERS = 2
+private const val AVATAR_WORKERS = 4
 
 /** Private cache folder shared with SystemUI through the notification provider. */
 private const val PREVIEW_CACHE_DIR = "notifications"
@@ -204,11 +205,7 @@ internal fun conversationAvatarUrl(
   isGroup: Boolean,
   chatAvatar: String?,
   senderAvatar: String?,
-): String? {
-  val chat = chatAvatar?.trim().orEmpty()
-  if (isGroup) return chat.ifEmpty { null }
-  return senderAvatar?.trim().orEmpty().ifEmpty { chat }.ifEmpty { null }
-}
+): String? = NotificationLogic.conversationAvatarUrl(isGroup, chatAvatar, senderAvatar)
 
 /**
  * The face on one MessagingStyle sender row, shared by 1:1 and group banners.
@@ -223,12 +220,7 @@ internal fun senderRowAvatar(
   isGroup: Boolean,
   senderAvatar: String?,
   chatAvatar: String?,
-): String {
-  val sender = senderAvatar?.trim().orEmpty()
-  if (sender.isNotEmpty()) return sender
-  if (isGroup) return ""
-  return chatAvatar?.trim().orEmpty()
-}
+): String = NotificationLogic.senderRowAvatarUrl(isGroup, senderAvatar, chatAvatar)
 
 /** The sender name printed above one message row. */
 internal fun senderRowName(senderName: String?, conversationTitle: String): String =
@@ -295,6 +287,10 @@ class MessageNotificationService : FirebaseMessagingService() {
     val senderAvatar = data["sender_avatar"]?.trim()?.ifEmpty { null }
     val chatAvatar = data["avatar"]?.trim()?.ifEmpty { null }
     val pictureUrl = data["picture"]?.trim()?.ifEmpty { null }
+    // A fresh push invalidates any recent fetch failure for these URLs so the
+    // newest avatar is retried immediately instead of staying behind a stale
+    // negative-cache entry.
+    AssetLoader.clearNegativeForUrls(listOf(senderAvatar, chatAvatar, pictureUrl))
     val source = data["source"]?.trim()?.lowercase().orEmpty()
     val unread = data["unread"]?.toIntOrNull()?.takeIf { it > 0 }
     val dataMessageId = data["message_id"]?.trim().orEmpty()
@@ -407,7 +403,7 @@ private fun renderBanner(
     // Keep the last real photo for this chat visible while a new URL version
     // downloads, and across transient server/cache failures.
     val realPhoto = cachedConversation ?: lastGood
-    if (initial && chatId != null && cachedConversation != null && lastGood == null) {
+    if (chatId != null && cachedConversation != null && lastGood == null) {
       // A URL-cache hit from another chat must still seed this chat's last-good
       // fallback before the URL version changes or expires.
       AssetLoader.cacheLastGood(context, chatId, cachedConversation)
@@ -416,7 +412,6 @@ private fun renderBanner(
     val conversationIcon = photo?.let { conversationAvatar(context, it, state.source) }
     val picture = pictureUrl?.let { cachedAvatar(context, it) }
     val missingConversationUrl = conversationUrl?.takeIf { cachedConversation == null }
-    val missingRowUrls = ArrayList<String>()
 
     val tag = state.tag
     val conversationTitle = state.title
@@ -489,8 +484,19 @@ private fun renderBanner(
             .setKey(line.senderId.ifEmpty { line.sender })
             .apply {
               val rowUrl = senderRowAvatar(thread.isGroup, line.avatar, state.chatAvatar)
-              val icon = if (rowUrl.isEmpty()) null else cachedAvatar(context, rowUrl)
-              if (icon == null && rowUrl.isNotEmpty()) missingRowUrls.add(rowUrl)
+              val senderKey = NotificationLogic.senderAvatarCacheKey(
+                chatId.orEmpty(),
+                line.senderId,
+                line.sender,
+              )
+              var icon = if (rowUrl.isEmpty()) null else cachedAvatar(context, rowUrl)
+              if (icon != null) {
+                // Any URL cache hit also seeds this sender's URL-independent
+                // fallback so a later `?v=` change never regresses to initials.
+                if (senderKey != null) seedSenderLastGood(context, senderKey, icon)
+              } else if (senderKey != null) {
+                icon = cachedSenderLastGoodAvatar(context, senderKey)
+              }
               if (icon != null) setIcon(IconCompat.createWithBitmap(circleBitmap(icon)))
             }
             .build()
@@ -582,22 +588,54 @@ private fun renderBanner(
       return false
     }
 
+    // Every render - the first push as well as silent rebuilds after a reply,
+    // history change or late image - schedules any still-missing assets. A
+    // rebuild used to only re-post cached faces and leave missing rows stuck
+    // on initials forever.
     if (initial) {
-      val savedState = state.copy(slot = postedSlot)
-      saveBannerState(context, savedState)
-      val appContext = context.applicationContext
-      val refresh = {
-        refreshBannerAfterAssets(appContext, tag, chatId, state.bannerToken)
+      saveBannerState(context, state.copy(slot = postedSlot))
+    }
+    val appContext = context.applicationContext
+    val refresh = {
+      refreshBannerAfterAssets(appContext, tag, chatId, state.bannerToken)
+    }
+    if (missingConversationUrl != null) {
+      AssetLoader.load(
+        appContext,
+        missingConversationUrl,
+        MAX_AVATAR_BYTES,
+        lastGoodChatId = chatId,
+        ignoreNegative = initial,
+      ) { refresh() }
+    }
+    if (thread != null) {
+      val rowNeeds = NotificationLogic.senderAvatarNeeds(
+        chatId = chatId,
+        isGroup = thread.isGroup,
+        lines = thread.lines,
+        chatAvatar = state.chatAvatar,
+        urlCached = { url -> cachedAvatar(context, url) != null },
+        senderLastGoodExists = { key -> cachedSenderLastGoodAvatar(context, key) != null },
+      )
+      for (need in rowNeeds) {
+        AssetLoader.load(
+          appContext,
+          need.url,
+          MAX_AVATAR_BYTES,
+          lastGoodChatId = null,
+          lastGoodSenderKey = need.cacheKey,
+          ignoreNegative = initial,
+        ) { refresh() }
       }
-      if (missingConversationUrl != null) {
-        AssetLoader.load(appContext, missingConversationUrl, MAX_AVATAR_BYTES, chatId) { refresh() }
-      }
-      for (url in missingRowUrls.distinct()) {
-        AssetLoader.load(appContext, url, MAX_AVATAR_BYTES, null) { refresh() }
-      }
-      if (pictureUrl != null && picture == null) {
-        AssetLoader.load(appContext, pictureUrl, MAX_IMAGE_BYTES, null) { refresh() }
-      }
+    }
+    if (pictureUrl != null && picture == null) {
+      AssetLoader.load(
+        appContext,
+        pictureUrl,
+        MAX_IMAGE_BYTES,
+        lastGoodChatId = null,
+        ignoreNegative = initial,
+      ) { refresh() }
     }
     return true
   }
@@ -740,6 +778,7 @@ private class AssetFetchJob(
   val maxBytes: Int,
 ) {
   val lastGoodChatIds = LinkedHashSet<String>()
+  val lastGoodSenderKeys = LinkedHashSet<String>()
   val callbacks = ArrayList<() -> Unit>()
 }
 
@@ -757,7 +796,7 @@ private object AssetLoader {
     java.lang.Thread(runnable, "ppipac-notification-image").apply { isDaemon = true }
   }
   private val inFlight = HashMap<String, AssetFetchJob>()
-  private val negativeUntil = HashMap<String, Long>()
+  private val negativeCache = AvatarNegativeCache(AVATAR_NEGATIVE_TTL_MS)
 
   /** Persist an already-loaded real conversation photo as this chat's fallback. */
   fun cacheLastGood(context: Context, chatId: String, bitmap: Bitmap) {
@@ -768,11 +807,34 @@ private object AssetLoader {
     }
   }
 
+  /** Persist one sender's last-good face keyed by chat + sender identity. */
+  fun cacheSenderLastGood(context: Context, senderKey: String, bitmap: Bitmap) {
+    val app = context.applicationContext
+    synchronized(FACE_CACHE) { FACE_CACHE[SENDER_LAST_GOOD_CACHE_PREFIX + senderKey] = bitmap }
+    executor.execute {
+      writeAvatarFile(app, AVATAR_CACHE_SENDER_PREFIX, senderKey, bitmap)
+    }
+  }
+
+  /** Forget recent failures for URLs carried by a new push so they retry now. */
+  fun clearNegativeForUrls(rawUrls: Collection<String?>) {
+    synchronized(LOCK) {
+      for (rawUrl in rawUrls) {
+        val url = rawUrl?.trim().orEmpty()
+        if (url.isEmpty()) continue
+        negativeCache.clear("$MAX_AVATAR_BYTES|$url")
+        negativeCache.clear("$MAX_IMAGE_BYTES|$url")
+      }
+    }
+  }
+
   fun load(
     context: Context,
     rawUrl: String,
     maxBytes: Int,
     lastGoodChatId: String?,
+    lastGoodSenderKey: String? = null,
+    ignoreNegative: Boolean = false,
     onAvailable: () -> Unit,
   ) {
     val url = rawUrl.trim()
@@ -781,8 +843,8 @@ private object AssetLoader {
     val jobKey = "$maxBytes|$url"
     val job = synchronized(LOCK) {
       val now = System.currentTimeMillis()
-      val blockedUntil = negativeUntil[jobKey]
-      if (blockedUntil != null && blockedUntil > now) return
+      if (ignoreNegative) negativeCache.clear(jobKey)
+      if (negativeCache.isBlocked(jobKey, now)) return
       if (cachedFace(url) != null) {
         mainHandler.post {
           try {
@@ -796,11 +858,13 @@ private object AssetLoader {
       val existing = inFlight[jobKey]
       if (existing != null) {
         if (lastGoodChatId != null) existing.lastGoodChatIds.add(lastGoodChatId)
+        if (lastGoodSenderKey != null) existing.lastGoodSenderKeys.add(lastGoodSenderKey)
         existing.callbacks.add(onAvailable)
         return
       }
       val created = AssetFetchJob(app, url, maxBytes)
       if (lastGoodChatId != null) created.lastGoodChatIds.add(lastGoodChatId)
+      if (lastGoodSenderKey != null) created.lastGoodSenderKeys.add(lastGoodSenderKey)
       created.callbacks.add(onAvailable)
       inFlight[jobKey] = created
       created
@@ -822,15 +886,18 @@ private object AssetLoader {
       for (chatId in job.lastGoodChatIds) {
         rememberLastGoodAvatar(job.context, chatId, bitmap)
       }
+      for (senderKey in job.lastGoodSenderKeys) {
+        rememberSenderLastGoodAvatar(job.context, senderKey, bitmap)
+      }
       callbacks = synchronized(LOCK) {
         inFlight.remove(jobKey)
-        negativeUntil.remove(jobKey)
+        negativeCache.clear(jobKey)
         job.callbacks.toList()
       }
     } else {
       synchronized(LOCK) {
         inFlight.remove(jobKey)
-        negativeUntil[jobKey] = System.currentTimeMillis() + AVATAR_NEGATIVE_TTL_MS
+        negativeCache.markFailed(jobKey)
       }
     }
     if (callbacks.isNotEmpty()) {
@@ -847,14 +914,15 @@ private object AssetLoader {
   }
 
   private fun fetchBitmapWithRetry(url: String, maxBytes: Int): Bitmap? {
-    var attempt = 0
+    var retriesDone = 0
     while (true) {
       val outcome = fetchBitmapOnce(url, maxBytes)
       if (outcome.bitmap != null) return outcome.bitmap
-      if (!outcome.retryable || attempt >= IMAGE_FETCH_RETRIES) return null
-      attempt++
+      if (!NotificationLogic.shouldRetryAvatar(outcome.retryable, retriesDone)) return null
+      val delayMs = NotificationLogic.avatarRetryDelayMs(retriesDone)
+      retriesDone++
       try {
-        java.lang.Thread.sleep(IMAGE_RETRY_BACKOFF_MS)
+        java.lang.Thread.sleep(delayMs)
       } catch (error: InterruptedException) {
         java.lang.Thread.currentThread().interrupt()
         return null
@@ -895,7 +963,7 @@ private object AssetLoader {
           }
           if (code !in 200..299) {
             Log.d(TAG, "notification image returned HTTP $code for $url")
-            val retryable = code == 408 || code == 425 || code == 429 || code in 500..599
+            val retryable = NotificationLogic.isRetryableImageStatus(code)
             return FetchOutcome(null, retryable)
           }
           val contentType = connection.contentType?.lowercase().orEmpty()
@@ -1065,6 +1133,7 @@ private fun discardPreview(context: Context, preview: NotificationPreview) {
 
 private const val FACE_CACHE_LIMIT = 64
 private const val LAST_GOOD_CACHE_PREFIX = "last-good:"
+private const val SENDER_LAST_GOOD_CACHE_PREFIX = "sender-last-good:"
 private val AVATAR_DISK_LOCK = Any()
 private const val HEX_DIGITS = "0123456789abcdef"
 private const val PHONE_GLYPH_PATH =
@@ -1111,6 +1180,40 @@ private fun cachedLastGoodAvatar(context: Context, chatId: String): Bitmap? {
 private fun rememberLastGoodAvatar(context: Context, chatId: String, bitmap: Bitmap) {
   synchronized(FACE_CACHE) { FACE_CACHE[LAST_GOOD_CACHE_PREFIX + chatId] = bitmap }
   writeAvatarFile(context, AVATAR_CACHE_CHAT_PREFIX, chatId, bitmap)
+}
+
+/** One sender's last real face, independent of the URL's `?v=` token. */
+private fun cachedSenderLastGoodAvatar(context: Context, senderKey: String): Bitmap? {
+  val memoryKey = SENDER_LAST_GOOD_CACHE_PREFIX + senderKey
+  synchronized(FACE_CACHE) { FACE_CACHE[memoryKey] }?.let { return it }
+  val bitmap = readDiskBitmap(avatarFile(context, AVATAR_CACHE_SENDER_PREFIX, senderKey))
+    ?: return null
+  synchronized(FACE_CACHE) { FACE_CACHE[memoryKey] = bitmap }
+  return bitmap
+}
+
+private fun rememberSenderLastGoodAvatar(
+  context: Context,
+  senderKey: String,
+  bitmap: Bitmap,
+) {
+  synchronized(FACE_CACHE) { FACE_CACHE[SENDER_LAST_GOOD_CACHE_PREFIX + senderKey] = bitmap }
+  writeAvatarFile(context, AVATAR_CACHE_SENDER_PREFIX, senderKey, bitmap)
+}
+
+/** Seed the sender fallback when a URL-cache hit already produced the face. */
+private fun seedSenderLastGood(context: Context, senderKey: String, bitmap: Bitmap) {
+  val memoryKey = SENDER_LAST_GOOD_CACHE_PREFIX + senderKey
+  val present = synchronized(FACE_CACHE) { FACE_CACHE.containsKey(memoryKey) }
+  if (present) return
+  val file = avatarFile(context, AVATAR_CACHE_SENDER_PREFIX, senderKey)
+  val freshDisk = file.isFile &&
+    System.currentTimeMillis() - file.lastModified() <= AVATAR_CACHE_TTL_MS
+  if (freshDisk) {
+    synchronized(FACE_CACHE) { FACE_CACHE[memoryKey] = bitmap }
+    return
+  }
+  AssetLoader.cacheSenderLastGood(context, senderKey, bitmap)
 }
 
 private fun cacheKey(value: String): String {
@@ -1179,7 +1282,7 @@ private fun writeAvatarFile(context: Context, prefix: String, key: String, bitma
   }
 }
 
-/** Cap the cache by count and age; only our own `url-`/`chat-` PNGs are touched. */
+/** Cap the cache by count and age; only our own `url-`/`chat-`/`sender-` PNGs are touched. */
 private fun pruneAvatarCache(dir: File) {
   val now = System.currentTimeMillis()
   val entries = dir.listFiles() ?: return
@@ -1192,7 +1295,11 @@ private fun pruneAvatarCache(dir: File) {
     .filter {
       it.isFile &&
         it.name.endsWith(".png") &&
-        (it.name.startsWith(AVATAR_CACHE_URL_PREFIX) || it.name.startsWith(AVATAR_CACHE_CHAT_PREFIX))
+        (
+          it.name.startsWith(AVATAR_CACHE_URL_PREFIX) ||
+            it.name.startsWith(AVATAR_CACHE_CHAT_PREFIX) ||
+            it.name.startsWith(AVATAR_CACHE_SENDER_PREFIX)
+          )
     }
     .sortedByDescending { it.lastModified() }
   files.forEachIndexed { index, file ->
@@ -1412,6 +1519,12 @@ private fun publishConversationShortcut(
       .setShortLabel(label)
       .setLongLabel(label)
       .setIcon(icon)
+      .setPerson(
+        Person.Builder()
+          .setName(label)
+          .setKey(chatId)
+          .build(),
+      )
       .setIntent(launch)
       .setLongLived(true)
       .build()
