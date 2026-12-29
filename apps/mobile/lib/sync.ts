@@ -7,6 +7,7 @@ import type { Contact, WhatsAppStatus } from "@ppipac/contracts";
 
 import { api, getSessionGeneration, isNotFound } from "./api";
 import { normalizeAccounts, normalizeChat, normalizeMessage } from "./beta";
+import { mergeContactList } from "./contact-names";
 import { pruneMediaCacheOnce } from "./media-cache-gc";
 import {
   mergeMessages,
@@ -27,6 +28,16 @@ function setWhatsapp(status: WhatsAppStatus | null | undefined): void {
 
 function setContacts(contacts: Contact[] | undefined): void {
   if (contacts) queryClient.setQueryData(queryKeys.contacts, contacts);
+}
+
+/** Delta `/sync` returns only changed contacts; merge them into the cache. */
+function mergeContacts(contacts: Contact[] | undefined): void {
+  if (!contacts || contacts.length === 0) return;
+  const current = queryClient.getQueryData<Contact[]>(queryKeys.contacts);
+  queryClient.setQueryData(
+    queryKeys.contacts,
+    mergeContactList(current, contacts),
+  );
 }
 
 function setAccounts(accounts: unknown): void {
@@ -217,7 +228,7 @@ async function runSyncDelta(generation: number): Promise<boolean> {
     dropDeletedChats(payload.deleted_chat_ids);
     mergeChats(normalizeChatRows(payload.chats));
     mergeDeltaMessages(payload);
-    setContacts(payload.contacts);
+    mergeContacts(payload.contacts);
     setWhatsapp(payload.whatsapp);
     setAccounts(payload.accounts);
     applied = true;

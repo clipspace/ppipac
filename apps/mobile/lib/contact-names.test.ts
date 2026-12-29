@@ -9,6 +9,8 @@ import {
   isMaskedPlaceholder,
   isPlaceholderName,
   lookupIdentityMap,
+  looksLikeOpaqueHandle,
+  mergeContactList,
   participantDisplayName,
   phoneFromIdentity,
   resolveChatTitle,
@@ -74,9 +76,14 @@ describe("validDisplayName", () => {
       "Pending",
       "Deleted",
       "💀💀",
+      "d5ifzkzfxtjnzas5yrrzslrzs",
+      "anna123456789",
     ]) {
       expect(validDisplayName(bad), bad).toBeNull();
     }
+    expect(looksLikeOpaqueHandle("d5ifzkzfxtjnzas5yrrzslrzs")).toBe(true);
+    expect(looksLikeOpaqueHandle("Wookie <3")).toBe(false);
+    expect(looksLikeOpaqueHandle("Marihuana")).toBe(false);
   });
 
   it("keeps real names with diacritics, digits, emoji and placeholder substrings", () => {
@@ -212,6 +219,44 @@ describe("buildContactDirectory", () => {
     ]);
     expect(directory.nameFor(PN)).toBe("LID Alias");
     expect(directory.nameFor("420602051566")).toBe("LID Alias");
+  });
+
+  it("resolves a raw LID sender to the PN contact with alias_ids and phone", () => {
+    const directory = buildContactDirectory([
+      contact({
+        id: PN,
+        name: "Wookie <3",
+        phone_number: PHONE,
+        alias_ids: [LID],
+      }),
+    ]);
+    expect(directory.nameFor(LID)).toBe("Wookie <3");
+    expect(directory.phoneFor(LID)).toBe(PHONE);
+    expect(directory.contactFor(LID)?.id).toBe(PN);
+    expect(senderDisplayName(LID, "Damian Losos", directory)).toBe("Wookie <3");
+    expect(senderDisplayName(LID, "d5ifzkzfxtjnzas5yrrzslrzs", directory)).toBe(
+      "Wookie <3",
+    );
+    // Without a contact alias, an opaque token is never shown as a name.
+    expect(
+      senderDisplayName(LID, "d5ifzkzfxtjnzas5yrrzslrzs"),
+    ).toBeNull();
+  });
+
+  it("merges contact.updated and sync deltas by id without dropping others", () => {
+    const existing = [
+      contact({ id: LID, name: "Old" }),
+      contact({ id: PN, name: "Other", alias_ids: [] }),
+    ];
+    const merged = mergeContactList(existing, [
+      contact({ id: LID, name: "Wookie <3", alias_ids: [PN] }),
+    ]);
+    expect(merged).toHaveLength(2);
+    expect(merged.find((item) => item.id === LID)).toMatchObject({
+      name: "Wookie <3",
+      alias_ids: [PN],
+    });
+    expect(merged.find((item) => item.id === PN)?.name).toBe("Other");
   });
 
   it("uses a valid nickname when the primary name is missing or masked", () => {

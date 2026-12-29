@@ -20,7 +20,7 @@ import {
   RealtimeClient,
   type RealtimeStatus,
 } from "@ppipac/client-core";
-import type { ScheduledMessage, WhatsAppStatus } from "@ppipac/contracts";
+import type { Contact, ScheduledMessage, WhatsAppStatus } from "@ppipac/contracts";
 
 import { api } from "./api";
 import { translateCurrent } from "./i18n/locales";
@@ -36,6 +36,7 @@ import {
   normalizePoll,
   SOURCE_META,
 } from "./beta";
+import { mergeContactList } from "./contact-names";
 import { messageSnippet } from "./format";
 import { pinsAfterMessageUpdate } from "./pinned-message";
 import {
@@ -492,6 +493,36 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             }
             scheduleQueryCacheSave();
           }
+          return;
+        }
+        case "contact.updated": {
+          const raw = (data as { contact?: unknown } | null)?.contact as
+            | Partial<Contact>
+            | undefined;
+          if (!raw || typeof raw.id !== "string" || raw.id.trim() === "") return;
+          const contact: Contact = {
+            id: raw.id,
+            name: typeof raw.name === "string" ? raw.name : null,
+            nickname: typeof raw.nickname === "string" ? raw.nickname : null,
+            phone_number:
+              typeof raw.phone_number === "string" ? raw.phone_number : null,
+            avatar_url:
+              typeof raw.avatar_url === "string" ? raw.avatar_url : null,
+            alias_ids: Array.isArray(raw.alias_ids)
+              ? raw.alias_ids.filter(
+                  (alias): alias is string =>
+                    typeof alias === "string" && alias.trim() !== "",
+                )
+              : [],
+          };
+          const current = queryClient.getQueryData<Contact[]>(
+            queryKeys.contacts,
+          );
+          queryClient.setQueryData(
+            queryKeys.contacts,
+            mergeContactList(current, [contact]),
+          );
+          scheduleQueryCacheSave();
           return;
         }
         case "chat.deleted": {

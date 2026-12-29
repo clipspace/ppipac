@@ -71,6 +71,7 @@ function contact(overrides: Partial<Contact> = {}): Contact {
     nickname: null,
     phone_number: null,
     avatar_url: null,
+    alias_ids: [],
     ...overrides,
   };
 }

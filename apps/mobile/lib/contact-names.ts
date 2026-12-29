@@ -171,6 +171,22 @@ const FALLBACK_NAMES = new Set([
   "một người",
 ]);
 
+/**
+ * True for an opaque username/contact handle (`d5ifzkzfxtjnzas5yrrzslrzs`)
+ * that must never be displayed as a person's name. Mirrors the bridge/server
+ * rule: reject long single-token lowercase alphanumeric ids.
+ */
+export function looksLikeOpaqueHandle(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === "" || /\s/u.test(trimmed)) return false;
+  if (!/^[a-z0-9._-]+$/u.test(trimmed)) return false;
+  const length = trimmed.length;
+  if (length < 12) return false;
+  if (/\d/.test(trimmed)) return true;
+  const hasVowel = /[aeiouy]/.test(trimmed);
+  return (length >= 18 && !hasVowel) || length >= 24;
+}
+
 /** True when a string carries masked phone glyphs instead of a real name. */
 export function isMaskedPlaceholder(value: unknown): boolean {
   if (typeof value !== "string") return false;
@@ -192,9 +208,40 @@ export function validDisplayName(value: unknown): string | null {
   if (UUID_SHAPE.test(name)) return null;
   if (ANY_JID.test(name)) return null;
   if (EMAIL_LIKE.test(name)) return null;
+  if (looksLikeOpaqueHandle(name)) return null;
   if (!NAME_SIGNAL.test(name)) return null;
   if (FALLBACK_NAMES.has(name.toLowerCase())) return null;
   return name;
+}
+
+/**
+ * Merge incoming contacts into the cached directory list by id (bootstrap
+ * replaces the whole list; `/sync` deltas and `contact.updated` events merge).
+ * Returns the same array when nothing changed.
+ */
+export function mergeContactList<T extends ContactNameLike>(
+  current: readonly T[] | undefined,
+  incoming: readonly T[],
+): T[] {
+  const base = current ? [...current] : [];
+  const indexById = new Map<string, number>();
+  for (let index = 0; index < base.length; index += 1) {
+    const id = base[index]?.id;
+    if (typeof id === "string" && id !== "") indexById.set(id, index);
+  }
+  let changed = current === undefined && incoming.length === 0 ? false : incoming.length > 0;
+  for (const contact of incoming) {
+    const id = typeof contact.id === "string" ? contact.id.trim() : "";
+    if (id === "") continue;
+    const existingIndex = indexById.get(id);
+    if (existingIndex === undefined) {
+      indexById.set(id, base.length);
+      base.push(contact);
+    } else {
+      base[existingIndex] = contact;
+    }
+  }
+  return changed || base.length > 0 ? base : [...base];
 }
 
 /** True when the value is not a usable human name. */
