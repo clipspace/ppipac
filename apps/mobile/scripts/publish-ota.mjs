@@ -46,10 +46,12 @@ for (const required of ["app.json", "package.json", "app"]) {
  * string table can be checked directly without dumping 50+ MB of text.
  */
 const FEATURE_MARKERS = [
-  "InstagramReelsView", // components/experimental/instagram-reels.tsx
-  "instagram-reel:", // components/experimental/instagram-reels.tsx playbackId prefix
+  "feed-reel:", // components/experimental/experimental-reels.tsx playbackId prefix
   "https://wa.me/", // lib/whatsapp-call.ts call link prefix
   "call.missed", // lib/call-message.ts missed-call i18n key
+  "same-build", // lib/update-install.ts automatic same-build guard
+  "updates.apkSameBuild", // lib/i18n/locales/*.ts same-build copy (19 locales)
+  "settings.account.displayName", // components/settings/display-name-field.tsx
 ];
 
 const ROUTE_EXTENSIONS = new Set([".tsx", ".ts", ".jsx", ".js"]);
