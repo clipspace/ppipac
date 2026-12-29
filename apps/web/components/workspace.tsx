@@ -1,7 +1,14 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type {
   Chat,
   MediaRef,
@@ -90,8 +97,8 @@ import {
   retryOutboxEntry,
   sendErrorMetadata,
   sendFailureCode,
-  updateOutboxAfterUpload,
   upsertOutboxEntry,
+  waitingOutboxCount,
   type OutboxEntry,
   type OutboxFlushGate,
   type OutboxPendingFile,
@@ -114,6 +121,14 @@ import {
 } from "@/lib/notification-sound";
 import { usePreferences } from "@/lib/use-preferences";
 import { renameSender } from "@/lib/display-name";
+import {
+  claimOutbox,
+  discardOutboxEntries,
+  outboxUploads,
+  ownsOutbox,
+  uploadOutboxFile,
+  uploadRetryNotice,
+} from "@/lib/outbox-upload";
 import { formatRelativeTime, messageSnippet } from "@/lib/format";
 import { formatDueTime } from "@/lib/scheduling";
 import type { RealtimeEvent } from "@/lib/ws";
@@ -193,6 +208,14 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const [outboxEntries, setOutboxEntries] = useState<OutboxEntry[]>([]);
   const [outboxFlushing, setOutboxFlushing] = useState(false);
   const outboxRef = useRef<OutboxEntry[]>([]);
+  const ownerRef = useRef({});
+  // Before every effect that touches the queue.
+  useEffect(() => claimOutbox(ownerRef.current), []);
+  const uploadProgress = useSyncExternalStore(
+    outboxUploads.subscribe,
+    outboxUploads.progress,
+    outboxUploads.progress,
+  );
   const outboxFlushGateRef = useRef<OutboxFlushGate>({
     flushing: false,
     resumePending: false,
@@ -526,6 +549,8 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   }, [chatId, nextCursor, loadingOlder, pushToast]);
 
   const commitOutbox = useCallback((next: OutboxEntry[]) => {
+    // A replaced workspace must not write its stale copy over the live queue.
+    if (!ownsOutbox(ownerRef.current)) return;
     outboxRef.current = next;
     setOutboxEntries(next);
     const uid = outboxUserIdRef.current;
@@ -576,10 +601,74 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     }, delay);
   }, []);
 
+  const uploadEntry = useCallback(
+    async (uid: string, clientId: string) => {
+      const outcome = await uploadOutboxFile(
+        {
+          entries: () => outboxRef.current,
+          commit: commitOutbox,
+          active: () =>
+            ownsOutbox(ownerRef.current) && outboxUserIdRef.current === uid,
+          loadBlob: (id) => loadOutboxMedia(uid, id),
+          upload: (file, options) => api.uploadMedia(file, options),
+        },
+        clientId,
+      );
+      if (outcome.result === "dropped") return;
+      const { temporary_id: rowId, chat_id: entryChatId } = outcome.entry;
+      if (outcome.result === "uploaded") {
+        void deleteOutboxMedia(uid, clientId);
+        updateOutboxRows(rowId, entryChatId, (current) =>
+          attachOptimisticMedia(current, rowId, outcome.media),
+        );
+        void flushOutboxRef.current?.();
+        return;
+      }
+      if (outcome.result === "missing" || outcome.result === "fail") {
+        const code = outcome.result === "missing" ? "media_missing" : outcome.code;
+        updateOutboxRows(rowId, entryChatId, (current) =>
+          markOptimisticFailed(current, rowId, sendErrorMetadata(code)),
+        );
+        setPreviews((current) => ({
+          ...current,
+          [entryChatId]: "Message not sent",
+        }));
+        pushToastRef.current({
+          message:
+            outcome.result === "missing"
+              ? "The attachment is no longer available in this browser. Reattach and send."
+              : `${describeError(outcome.error)} You can retry from the message.`,
+          tone: "error",
+        });
+        // Messages written after it no longer have to wait.
+        void flushOutboxRef.current?.();
+        return;
+      }
+      if (outcome.result === "pause") {
+        updateOutboxRows(rowId, entryChatId, (current) =>
+          markOptimisticPaused(current, rowId, outcome.code),
+        );
+        return;
+      }
+      updateOutboxRows(rowId, entryChatId, (current) =>
+        markOptimisticQueued(current, rowId, outcome.code),
+      );
+      if (outcome.entry.attempts <= 1) {
+        pushToastRef.current({
+          message: uploadRetryNotice(outcome.error, navigator.onLine),
+          tone: "info",
+        });
+      }
+      scheduleOutboxTimer();
+    },
+    [commitOutbox, scheduleOutboxTimer, updateOutboxRows],
+  );
+
   const flushOutbox = useCallback(
     async (options?: { resumePaused?: boolean }) => {
       const uid = outboxUserIdRef.current;
       if (!uid || lockedRef.current || !userRef.current) return;
+      if (!ownsOutbox(ownerRef.current)) return;
       if (typeof navigator !== "undefined" && navigator.onLine === false) return;
       const requested = requestOutboxFlush(outboxFlushGateRef.current, options);
       outboxFlushGateRef.current = requested.gate;
@@ -641,6 +730,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         };
         while (true) {
           if (lockedRef.current || !userRef.current) break;
+          if (!ownsOutbox(ownerRef.current)) break;
           if (typeof navigator !== "undefined" && navigator.onLine === false) {
             break;
           }
@@ -656,147 +746,19 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             sendingEntry.pending_file &&
             !(sendingEntry.body.media_ids && sendingEntry.body.media_ids.length > 0)
           ) {
-            const pending = sendingEntry.pending_file;
-            const blob = await loadOutboxMedia(uid, clientId);
-            if (!blob) {
-              commitOutbox(
-                markOutboxFailed(
-                  outboxRef.current,
-                  clientId,
-                  "media_missing",
-                  Date.now(),
-                ),
-              );
-              updateOutboxRows(
-                sendingEntry.temporary_id,
-                sendingEntry.chat_id,
-                (current) =>
-                  markOptimisticFailed(
-                    current,
-                    sendingEntry.temporary_id,
-                    sendErrorMetadata("media_missing"),
-                  ),
-              );
-              pushToastRef.current({
-                message:
-                  "The attachment is no longer available in this browser. Reattach and send.",
-                tone: "error",
-              });
-              continue;
-            }
-            let mediaRef: MediaRef;
-            try {
-              const file = new File([blob], pending.name, {
-                type: pending.mime_type || blob.type || "application/octet-stream",
-              });
-              mediaRef = await api.uploadMedia(file, {
-                kind: pending.kind,
-                viewOnce: pending.view_once,
-              });
-            } catch (error) {
-              if (isApiError(error) && error.status === 401) {
-                commitOutbox(
-                  markOutboxPaused(
-                    outboxRef.current,
-                    clientId,
-                    "unauthorized",
-                    Date.now(),
-                  ),
-                );
-                updateOutboxRows(
-                  sendingEntry.temporary_id,
-                  sendingEntry.chat_id,
-                  (current) =>
-                    markOptimisticPaused(
-                      current,
-                      sendingEntry.temporary_id,
-                      "unauthorized",
-                    ),
-                );
-                break;
-              }
-              const kind = classifySendFailure(error);
-              const code = sendFailureCode(error);
-              const disposition = outboxFailureDisposition(
-                kind,
-                sendingEntry.attempts,
-              );
-              if (disposition === "fail") {
-                commitOutbox(
-                  markOutboxFailed(outboxRef.current, clientId, code, Date.now()),
-                );
-                updateOutboxRows(
-                  sendingEntry.temporary_id,
-                  sendingEntry.chat_id,
-                  (current) =>
-                    markOptimisticFailed(
-                      current,
-                      sendingEntry.temporary_id,
-                      sendErrorMetadata(code),
-                    ),
-                );
-                setPreviews((current) => ({
-                  ...current,
-                  [sendingEntry.chat_id]: "Message not sent",
-                }));
-                pushToastRef.current({
-                  message: `${tRef.current("composer.messageNotSent")} You can retry from the message.`,
-                  tone: "error",
-                });
-                continue;
-              }
-              if (disposition === "pause") {
-                commitOutbox(
-                  markOutboxPaused(outboxRef.current, clientId, code, Date.now()),
-                );
-                updateOutboxRows(
-                  sendingEntry.temporary_id,
-                  sendingEntry.chat_id,
-                  (current) =>
-                    markOptimisticPaused(
-                      current,
-                      sendingEntry.temporary_id,
-                      code,
-                    ),
-                );
-                break;
-              }
-              commitOutbox(
-                markOutboxRetry(outboxRef.current, clientId, code, Date.now()),
-              );
-              updateOutboxRows(
-                sendingEntry.temporary_id,
-                sendingEntry.chat_id,
-                (current) =>
-                  markOptimisticQueued(current, sendingEntry.temporary_id, code),
-              );
-              break;
-            }
-            commitOutbox(
-              updateOutboxAfterUpload(
-                outboxRef.current,
-                clientId,
-                mediaRef,
-                Date.now(),
-              ),
-            );
-            void deleteOutboxMedia(uid, clientId);
-            updateOutboxRows(
-              sendingEntry.temporary_id,
-              sendingEntry.chat_id,
-              (current) =>
-                attachOptimisticMedia(
-                  current,
-                  sendingEntry.temporary_id,
-                  mediaRef,
-                ),
-            );
+            // Uploads run beside this loop: the entry stays "sending", which
+            // holds back later messages of its chat but of no other chat.
+            void uploadEntry(uid, clientId);
+            continue;
           }
 
           const entry = findOutboxEntry(outboxRef.current, clientId);
           if (!entry) continue;
           try {
             const saved = await api.sendMessage(entry.chat_id, entry.body);
+            // Another workspace loaded the queue meanwhile. It repeats the
+            // request with the same client id and gets this very message.
+            if (!ownsOutbox(ownerRef.current)) break;
             if (saved.status === "failed") {
               const decision = decideServerFailedMessage(
                 saved as BetaMessage & { remote_id?: string | null },
@@ -872,6 +834,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             void deleteOutboxMedia(uid, clientId);
             reconcileSavedRow(entry, saved);
           } catch (error) {
+            if (!ownsOutbox(ownerRef.current)) break;
             if (isApiError(error) && error.status === 401) {
               commitOutbox(
                 markOutboxPaused(
@@ -941,9 +904,19 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         }
       }
     },
-    [commitOutbox, scheduleOutboxTimer, updateOutboxRows],
+    [commitOutbox, scheduleOutboxTimer, updateOutboxRows, uploadEntry],
   );
   flushOutboxRef.current = flushOutbox;
+
+  const uploadingEntry = outboxEntries.find(
+    (entry) =>
+      entry.chat_id === chatId &&
+      entry.thread_id === null &&
+      uploadProgress.has(entry.client_id),
+  );
+  const chatUploadProgress = uploadingEntry
+    ? (uploadProgress.get(uploadingEntry.client_id) ?? null)
+    : null;
 
   const sendMessage = useCallback(
     async (input: ComposerSendInput): Promise<boolean> => {
@@ -955,33 +928,8 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       const clientId = crypto.randomUUID();
       const temporaryId = `local:${crypto.randomUUID()}`;
 
-      let mediaRef: MediaRef | null = null;
-      let uploadNetworkFailure: unknown = null;
-      if (input.file && online) {
-        try {
-          mediaRef = await api.uploadMedia(input.file, {
-            kind: input.kind ?? mediaKindForFile(input.file),
-            viewOnce: input.viewOnce,
-            onProgress: input.onProgress,
-          });
-        } catch (error) {
-          if (isApiError(error) && error.status === 401) return false;
-          const kind = classifySendFailure(error);
-          if (
-            kind === "network" ||
-            kind === "transient" ||
-            kind === "unknown"
-          ) {
-            uploadNetworkFailure = error;
-          } else {
-            pushToast({ message: describeError(error), tone: "error" });
-            return false;
-          }
-        }
-      }
-
       const pendingFile: OutboxPendingFile | null =
-        input.file && !mediaRef
+        input.file
           ? {
               name: input.file.name,
               mime_type: input.file.type || "application/octet-stream",
@@ -1000,22 +948,14 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           : {}),
         ...(input.mentionAll ? { mention_all: true } : {}),
       };
-      const body: BetaMessageCreate = mediaRef
-        ? {
-            media_ids: [mediaRef.id],
-            ...(text ? { text } : {}),
-            ...common,
-          }
-        : { ...(text ? { text } : {}), ...common };
+      const body: BetaMessageCreate = { ...(text ? { text } : {}), ...common };
 
-      let mediaPersisted = true;
-      if (pendingFile && input.file) {
-        try {
-          mediaPersisted = await saveOutboxMedia(user.id, clientId, input.file);
-        } catch {
-          mediaPersisted = false;
-        }
-      }
+      // The file is held in memory from here on and written to disk in the
+      // background, so a reload or a crash can still finish the send.
+      const persisting =
+        pendingFile && input.file
+          ? saveOutboxMedia(user.id, clientId, input.file).catch(() => false)
+          : null;
 
       const entry = createOutboxEntry({
         client_id: clientId,
@@ -1023,9 +963,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         chat_id: chatId,
         body,
         sender_id: user.id,
-        kind: mediaRef?.kind ?? (pendingFile?.kind ?? "text"),
+        kind: pendingFile?.kind ?? "text",
         text: text || null,
-        media: mediaRef,
+        media: null,
         reply_to: input.replyTo,
         view_once: input.viewOnce,
         thread_id: threadId,
@@ -1034,12 +974,8 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         source: (activeSource as BetaMessage["source"]) ?? null,
         account_id: activeAccount?.id ?? null,
         pending_file: pendingFile,
-        status: mediaPersisted ? "queued" : "failed",
-        last_error: mediaPersisted ? null : "media_storage_failed",
       });
 
-      const queueImmediately =
-        mediaPersisted && (!online || uploadNetworkFailure !== null);
       const optimistic: BetaMessage = {
         id: temporaryId,
         chat_id: chatId,
@@ -1048,7 +984,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         direction: "outgoing",
         kind: entry.kind,
         text: text || null,
-        media: mediaRef,
+        media: null,
         timestamp: entry.created_at,
         edited_at: null,
         deleted: false,
@@ -1058,12 +994,8 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         viewed_at: null,
         reply_to: input.replyTo,
         reactions: [],
-        status: mediaPersisted ? "pending" : "failed",
-        raw_metadata: !mediaPersisted
-          ? sendErrorMetadata("media_storage_failed")
-          : queueImmediately
-            ? queuedMetadata(null)
-            : null,
+        status: "pending",
+        raw_metadata: online ? null : queuedMetadata(null),
         // Contracts may not list "sms" in Message["source"] yet; the client
         // keeps the wider ChatSource union until the contract update lands.
         source: activeSource as BetaMessage["source"],
@@ -1107,36 +1039,21 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       );
       commitOutbox(upsertOutboxEntry(outboxRef.current, entry));
 
-      if (!mediaPersisted) {
-        setPreviews((current) => ({ ...current, [chatId]: "Message not sent" }));
-        pushToast({
-          message:
-            "The attachment could not be saved for offline sending. Keep this tab open and retry, or reattach it.",
-          tone: "error",
-        });
-        return true;
-      }
-      if (uploadNetworkFailure !== null) {
-        const code = sendFailureCode(uploadNetworkFailure);
-        commitOutbox(
-          markOutboxRetry(outboxRef.current, clientId, code, Date.now()),
-        );
-        updateOutboxRows(temporaryId, chatId, (current) =>
-          markOptimisticQueued(current, temporaryId, code),
-        );
-        pushToast({
-          message:
-            "No connection. Message queued; it will send when you are back online.",
-          tone: "info",
-        });
-        scheduleOutboxTimer();
-        return true;
-      }
       if (!online) {
         pushToast({
           message:
             "You are offline. Message queued; it will send when you are back online.",
           tone: "info",
+        });
+        // Do not wait for the disk: until this returns, the composer still
+        // holds the message that is already queued.
+        void persisting?.then((saved) => {
+          if (saved) return;
+          pushToast({
+            message:
+              "The attachment could not be saved for offline sending. Keep this tab open until it is sent.",
+            tone: "error",
+          });
         });
         return true;
       }
@@ -1151,8 +1068,6 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       flushOutbox,
       locked,
       pushToast,
-      scheduleOutboxTimer,
-      updateOutboxRows,
       user,
     ],
   );
@@ -1215,15 +1130,16 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
 
   useEffect(() => {
     const counts = outboxCounts(outboxEntries);
+    const waiting = waitingOutboxCount(outboxEntries);
     const sending = outboxEntries.filter((entry) => entry.status === "sending");
     const retrying =
       outboxFlushing &&
-      (counts.queued > 0 ||
+      (waiting > 0 ||
         sending.some(
           (entry) => entry.attempts > 1 || entry.last_error !== null,
         ));
     setOutboxStatus({
-      queued: counts.queued,
+      queued: waiting,
       paused: counts.paused,
       failed: counts.failed,
       retrying,
@@ -1604,19 +1520,18 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
 
   const deleteMessage = useCallback(
     async (message: Message, forEveryone: boolean) => {
-      const matchedEntries = outboxRef.current.filter(
-        (entry) =>
-          entry.temporary_id === message.id ||
-          (Boolean(message.client_id) && entry.client_id === message.client_id),
+      discardOutboxEntries(
+        {
+          entries: () => outboxRef.current,
+          commit: commitOutbox,
+          deleteBlob: (id) => {
+            outboxUploads.forget(id);
+            if (user?.id) void deleteOutboxMedia(user.id, id);
+          },
+          flush: () => void flushOutboxRef.current?.(),
+        },
+        message,
       );
-      if (matchedEntries.length > 0) {
-        let next = outboxRef.current;
-        for (const entry of matchedEntries) {
-          next = removeOutboxEntry(next, entry.client_id);
-          if (user?.id) void deleteOutboxMedia(user.id, entry.client_id);
-        }
-        commitOutbox(next);
-      }
       if (isOptimisticId(message.id)) {
         const remaining = messagesRef.current.filter(
           (item) => item.id !== message.id,
@@ -2410,6 +2325,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             source={activeSource}
             account={activeAccount}
             capabilities={activeCapabilities}
+            uploadProgress={chatUploadProgress}
             currentUserId={user?.id ?? ""}
             threadCounts={threadCounts}
             highlightMessageId={highlightMessageId}

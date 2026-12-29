@@ -311,17 +311,26 @@ export function removeOutboxEntry(
   return entries.filter((entry) => !matches(entry, id));
 }
 
+function carriesAttachment(entry: OutboxEntry): boolean {
+  return entry.pending_file !== null || (entry.body.media_ids?.length ?? 0) > 0;
+}
+
 /**
  * Strict FIFO per chat: the first row is the chat's head and no later row in
  * the same chat may overtake it (including failed, paused, sending or backing
  * off heads). Different chats are independent, so a ready head of another
  * chat can proceed while one chat waits.
+ *
+ * The one exception is an attachment refused for good (too large, wrong type):
+ * holding up everything written after it would leave the chat stuck until the
+ * file is discarded.
  */
 function outboxChatHeads(entries: readonly OutboxEntry[]): OutboxEntry[] {
   const blockedChats = new Set<string>();
   const heads: OutboxEntry[] = [];
   for (const entry of entries) {
     if (blockedChats.has(entry.chat_id)) continue;
+    if (entry.status === "failed" && carriesAttachment(entry)) continue;
     blockedChats.add(entry.chat_id);
     heads.push(entry);
   }
@@ -507,6 +516,28 @@ export function updateOutboxAfterUpload(
   );
 }
 
+/** The attachment is on the server: the entry is ready to be sent right away. */
+export function markOutboxUploaded(
+  entries: readonly OutboxEntry[],
+  id: string,
+  media: MediaRef,
+  nowMs = Date.now(),
+): OutboxEntry[] {
+  return updateOutboxAfterUpload(entries, id, media, nowMs).map((entry) =>
+    matches(entry, id)
+      ? {
+          ...entry,
+          status: "queued",
+          // Attempts count sends; the upload had its own.
+          attempts: 0,
+          next_attempt_at: iso(nowMs),
+          last_error: null,
+          paused: false,
+        }
+      : entry,
+  );
+}
+
 /** Move an entry's optimistic row id to the server row id after a 201 failed
  * response reconciles the temp row in place, so later updates hit the row. */
 export function rekeyOutboxEntry(
@@ -625,6 +656,12 @@ const TRANSIENT_CODES = new Set([
   "http_503",
   "http_504",
 ]);
+
+/** No answer at all, as opposed to a server that answered it is unwell. */
+export function isConnectionFailure(error: unknown): boolean {
+  const { status, code } = errorShape(error);
+  return status === 0 || NETWORK_CODES.has((code ?? "").trim().toLowerCase());
+}
 
 /** Classify a send/upload failure into retryable, paused or permanent. */
 export function classifySendFailure(
@@ -774,6 +811,22 @@ export function decideServerFailedMessage(
   return { action: "retry", ...info };
 }
 
+/**
+ * Queued messages worth announcing. One that only waits for the message before
+ * it to finish sending or uploading is on its way, not stuck.
+ */
+export function waitingOutboxCount(entries: readonly OutboxEntry[]): number {
+  const busyChats = new Set(
+    outboxChatHeads(entries)
+      .filter((head) => head.status === "sending")
+      .map((head) => head.chat_id),
+  );
+  return entries.filter(
+    (entry) =>
+      entry.status === "queued" && !entry.paused && !busyChats.has(entry.chat_id),
+  ).length;
+}
+
 export interface OutboxMessageOutboxMetadata {
   queued: boolean;
   paused: boolean;
@@ -799,6 +852,22 @@ export function isOutboxQueuedMessage(
   if (message.status !== "pending") return false;
   const meta = outboxMessageMetadata(message.raw_metadata);
   return meta?.queued === true && !meta.paused;
+}
+
+/**
+ * Why a queued row is not going out right now: `connection` needs the network
+ * back, `retry` waits for the next attempt, `null` means it is simply being
+ * sent or uploaded.
+ */
+export function outboxWaitReason(
+  message: Pick<Message, "status" | "raw_metadata">,
+  online: boolean,
+): "connection" | "retry" | null {
+  if (!isOutboxQueuedMessage(message)) return null;
+  if (!online) return "connection";
+  const code = outboxMessageMetadata(message.raw_metadata)?.error;
+  if (!code) return null;
+  return isConnectionFailure({ code }) ? "connection" : "retry";
 }
 
 export function isOutboxPausedMessage(

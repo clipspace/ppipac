@@ -62,6 +62,8 @@ interface ConversationProps {
   onBack: () => void;
   onLoadOlder: () => Promise<void>;
   onRetry: () => void;
+  /** Percent of the running attachment upload in this chat. */
+  uploadProgress?: number | null;
   onSend: (input: ComposerSendInput) => Promise<boolean>;
   onSchedule?: (input: ComposerSendInput, at: Date) => Promise<boolean>;
   onSaveEdit: (text: string, message: Message) => Promise<boolean>;
@@ -100,6 +102,7 @@ export function Conversation({
   source,
   account,
   capabilities,
+  uploadProgress = null,
   currentUserId,
   threadCounts,
   highlightMessageId = null,
@@ -733,6 +736,7 @@ export function Conversation({
         replyTo={replyTo}
         editing={editing}
         draftKey={chat.id}
+        uploadProgress={uploadProgress}
         onCancelReply={() => setReplyTo(null)}
         onCancelEdit={() => setEditing(null)}
         onSend={onSend}

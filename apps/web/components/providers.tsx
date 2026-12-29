@@ -27,6 +27,7 @@ import {
   setApiToken,
 } from "@/lib/api";
 import { applyUserUpdate } from "@/lib/display-name";
+import { clearDraftAttachments } from "@/lib/draft-attachments";
 import {
   bytesToBase64,
   createVault,
@@ -197,6 +198,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     dekRef.current = null;
     tokenRef.current = null;
     setApiToken(null);
+    clearDraftAttachments();
     clearStoredSession();
   }, []);
 
