@@ -32,18 +32,21 @@ use sqlx::{Row, SqlitePool};
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
-use crate::contact_names::{is_non_person_jid, is_placeholder_name, valid_contact_name};
+use crate::contact_names::{
+    is_non_person_jid, is_placeholder_name, looks_like_opaque_contact_token, valid_contact_name,
+};
 use crate::crypto::{self, UserKey};
 use crate::error::AppError;
 use crate::mentions::{MentionRef, NameSource};
 use crate::models::{
     from_ms, muted_at, now_ms, reply_text_snippet, to_ms, view_once_reply_label, Chat, ChatKind,
     ChatMediaCounts, ChatMediaFilter, ChatMediaItem, ChatMediaItemKind, ChatMediaPage,
-    ChatParticipant, ChatWithLastMessage, Contact, DeliveryStatus, Direction, Media, MediaKind,
-    MediaRef, Message, MessageContext, MessageKind, MessagePage, MessageRead, MessageReplyMedia,
-    MessageReplyPreview, NewChat, NewContact, NewMedia, NewMessage, NewSmsCommand,
-    NotificationLevel, Poll, PollVote, QuotedMessageSnapshot, Reaction, SearchChatHit, SmsCommand,
-    SmsCommandStatus, SmsDevice, Source, StorageMode, User, Vault, QUOTED_SNAPSHOT_METADATA_KEY,
+    ChatParticipant, ChatWithLastMessage, Contact, ContactSyncOutcome, DeliveryStatus, Direction,
+    Media, MediaKind, MediaRef, Message, MessageContext, MessageKind, MessagePage, MessageRead,
+    MessageReplyMedia, MessageReplyPreview, NewChat, NewContact, NewContactSync, NewMedia,
+    NewMessage, NewSmsCommand, NotificationLevel, Poll, PollVote, QuotedMessageSnapshot, Reaction,
+    SearchChatHit, SmsCommand, SmsCommandStatus, SmsDevice, Source, StorageMode, User, Vault,
+    QUOTED_SNAPSHOT_METADATA_KEY,
 };
 use crate::rules::{
     MessageWithChat, Rule, RuleDraft, RulePatch, RuleRun, RuleRunInsert, MAX_RULES,
@@ -289,20 +292,29 @@ async fn resolve_direct_title_with_conn(
     if valid_contact_name(candidate).is_some() {
         return Ok(candidate.to_owned());
     }
-    if let Some(canonical) = canonical.as_deref() {
-        if let Some(phone) = phone_from_phone_remote(canonical) {
-            let candidate_digits = search_digits(candidate);
-            let phone_digits = search_digits(&phone);
-            if candidate.is_empty() || candidate == remote_id || candidate_digits != phone_digits {
-                return Ok(phone);
-            }
-            return Ok(candidate.to_owned());
+    if let Some(phone) =
+        phone_from_phone_remote(canonical_id).or_else(|| phone_from_phone_remote(remote_id))
+    {
+        let candidate_digits = search_digits(candidate);
+        let phone_digits = search_digits(&phone);
+        if candidate.is_empty()
+            || candidate == remote_id
+            || candidate_digits != phone_digits
+            || looks_like_opaque_contact_token(candidate)
+        {
+            return Ok(phone);
         }
+        return Ok(candidate.to_owned());
     }
     if is_lid_remote(remote_id) && is_lid_digits_phone(remote_id, candidate) {
         if let Some(label) = lid_display_label(remote_id) {
             return Ok(label);
         }
+    }
+    if looks_like_opaque_contact_token(candidate) {
+        // Never show an opaque username token as a direct chat title; the
+        // client falls back to its neutral phone/conversation label.
+        return Ok(String::new());
     }
     Ok(candidate.to_owned())
 }
@@ -467,6 +479,10 @@ const MESSAGES_SCHEMA: &[&str] = &[
         id TEXT PRIMARY KEY,
         remote_id TEXT UNIQUE,
         name TEXT,
+        name_source TEXT,
+        saved_name TEXT,
+        verified_name TEXT,
+        notify_name TEXT,
         nickname TEXT,
         phone_number TEXT,
         avatar_url TEXT,
@@ -1373,10 +1389,18 @@ struct ContactBackfillRecord {
     id: String,
     remote_id: Option<String>,
     name: Option<String>,
+    name_source: Option<String>,
+    saved_name: Option<String>,
+    verified_name: Option<String>,
+    notify_name: Option<String>,
     nickname: Option<String>,
     phone_number: Option<String>,
     avatar_url: Option<String>,
     original_name: Option<String>,
+    original_name_source: Option<String>,
+    original_saved_name: Option<String>,
+    original_verified_name: Option<String>,
+    original_notify_name: Option<String>,
     original_nickname: Option<String>,
     original_phone: Option<String>,
     original_avatar: Option<String>,
@@ -1387,10 +1411,220 @@ impl ContactBackfillRecord {
     fn changed(&self) -> bool {
         self.inserted
             || self.name != self.original_name
+            || self.name_source != self.original_name_source
+            || self.saved_name != self.original_saved_name
+            || self.verified_name != self.original_verified_name
+            || self.notify_name != self.original_notify_name
             || self.nickname != self.original_nickname
             || self.phone_number != self.original_phone
             || self.avatar_url != self.original_avatar
     }
+}
+
+/// Priority of a stored contact name source: saved > verified > notify >
+/// legacy (NULL source, e.g. rows from older releases).
+fn contact_name_source_priority(source: Option<&str>) -> u8 {
+    match source {
+        Some("saved") => 4,
+        Some("verified") => 3,
+        Some("notify") => 2,
+        Some(_) => 2,
+        None => 1,
+    }
+}
+
+fn canonical_name_source(source: Option<&str>) -> Option<&'static str> {
+    match source {
+        Some("saved") => Some("saved"),
+        Some("verified") => Some("verified"),
+        Some("notify") | Some(_) => Some("notify"),
+        None => None,
+    }
+}
+
+fn clean_contact_name(value: Option<&str>) -> Option<String> {
+    value.and_then(valid_contact_name)
+}
+
+/// Build source buckets from existing columns + legacy `name`/`name_source`.
+/// A valid legacy display with source NULL stays in `legacy` (priority 1) so a
+/// new push/verified/saved name can upgrade it.
+fn existing_contact_name_buckets(
+    name: Option<&str>,
+    source: Option<&str>,
+    saved_name: Option<&str>,
+    verified_name: Option<&str>,
+    notify_name: Option<&str>,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
+    let mut saved = clean_contact_name(saved_name);
+    let mut verified = clean_contact_name(verified_name);
+    let mut notify = clean_contact_name(notify_name);
+    let mut legacy = None;
+    if let Some(valid) = clean_contact_name(name) {
+        match canonical_name_source(source) {
+            Some("saved") => {
+                saved.get_or_insert(valid);
+            }
+            Some("verified") => {
+                verified.get_or_insert(valid);
+            }
+            Some("notify") => {
+                notify.get_or_insert(valid);
+            }
+            _ => legacy = Some(valid),
+        };
+    }
+    (saved, verified, notify, legacy)
+}
+
+/// Best display from source buckets, returning (name, source, priority).
+fn resolve_display_name(
+    saved: Option<&String>,
+    verified: Option<&String>,
+    notify: Option<&String>,
+    legacy: Option<&String>,
+) -> (Option<String>, Option<&'static str>, u8) {
+    if let Some(name) = saved {
+        (Some(name.clone()), Some("saved"), 4)
+    } else if let Some(name) = verified {
+        (Some(name.clone()), Some("verified"), 3)
+    } else if let Some(name) = notify {
+        (Some(name.clone()), Some("notify"), 2)
+    } else if let Some(name) = legacy {
+        (Some(name.clone()), None, 1)
+    } else {
+        (None, None, 0)
+    }
+}
+
+/// Aliases known for one contact id from `chat_aliases` (both directions).
+fn contact_aliases_for(contact_id: &str, aliases: &HashMap<String, String>) -> Vec<String> {
+    let mut ids = Vec::new();
+    for (alias, canonical) in aliases {
+        let twin = if canonical == contact_id {
+            Some(alias.as_str())
+        } else if alias == contact_id {
+            Some(canonical.as_str())
+        } else {
+            None
+        };
+        if let Some(twin) = twin {
+            if twin != contact_id && !ids.iter().any(|id| id == twin) {
+                ids.push(twin.to_owned());
+            }
+        }
+    }
+    ids.sort();
+    ids
+}
+
+/// Keep a contact's direct chat title and stored sender names in step with the
+/// best known name. `refresh_all` overwrites valid push-name sender labels too
+/// (saved/verified names win); otherwise only placeholders are repaired. A
+/// user-custom chat title (`title_custom=1`) is never touched.
+async fn apply_contact_name_to_chat_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    remote_id: &str,
+    name: &str,
+    refresh_all: bool,
+    now: i64,
+) -> Result<(Vec<Uuid>, Vec<Uuid>), AppError> {
+    let mut sender_ids = vec![remote_id.to_owned()];
+    let canonical = sqlx::query_scalar::<_, String>(
+        "SELECT canonical_remote_id FROM chat_aliases WHERE remote_id = ? \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(remote_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let canonical_id = canonical.as_deref().unwrap_or(remote_id);
+    if !sender_ids.iter().any(|id| id == canonical_id) {
+        sender_ids.push(canonical_id.to_owned());
+    }
+    let alias_rows = sqlx::query_scalar::<_, String>(
+        "SELECT remote_id FROM chat_aliases \
+         WHERE canonical_remote_id = ? OR remote_id = ?",
+    )
+    .bind(canonical_id)
+    .bind(canonical_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for alias in alias_rows {
+        if !sender_ids.contains(&alias) {
+            sender_ids.push(alias);
+        }
+    }
+    sender_ids.retain(|id| !id.is_empty());
+
+    let mut renamed_chats = Vec::new();
+    let chat_rows = sqlx::query(
+        "SELECT id, title, title_custom FROM chats WHERE kind = 'direct' AND ( \
+           remote_id = ? OR remote_id = ? OR remote_id IN ( \
+             SELECT remote_id FROM chat_aliases WHERE canonical_remote_id = ? \
+           ) \
+         )",
+    )
+    .bind(remote_id)
+    .bind(canonical_id)
+    .bind(canonical_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for row in chat_rows {
+        let id_str: String = row.try_get("id")?;
+        let title: String = row.try_get("title")?;
+        let title_custom: i64 = row.try_get("title_custom").unwrap_or(0);
+        if title_custom != 0 || title == name {
+            continue;
+        }
+        sqlx::query("UPDATE chats SET title = ?, updated_at = ? WHERE id = ?")
+            .bind(name)
+            .bind(now)
+            .bind(&id_str)
+            .execute(&mut **tx)
+            .await?;
+        let id = Uuid::parse_str(&id_str)
+            .map_err(|error| AppError::internal(format_args!("invalid chat id: {error}")))?;
+        if !renamed_chats.contains(&id) {
+            renamed_chats.push(id);
+        }
+    }
+
+    let mut refreshed_messages = Vec::new();
+    for sender_id in &sender_ids {
+        let rows = sqlx::query("SELECT id, sender_name FROM messages WHERE sender_id = ?")
+            .bind(sender_id)
+            .fetch_all(&mut **tx)
+            .await?;
+        for row in rows {
+            let id_str: String = row.try_get("id")?;
+            let sender_name: Option<String> = row.try_get("sender_name")?;
+            let should_refresh = if refresh_all {
+                sender_name.as_deref() != Some(name)
+            } else {
+                sender_name.as_deref().is_some_and(is_placeholder_name)
+            };
+            if !should_refresh {
+                continue;
+            }
+            sqlx::query("UPDATE messages SET sender_name = ?, updated_at = ? WHERE id = ?")
+                .bind(name)
+                .bind(now)
+                .bind(&id_str)
+                .execute(&mut **tx)
+                .await?;
+            let id = Uuid::parse_str(&id_str)
+                .map_err(|error| AppError::internal(format_args!("invalid message id: {error}")))?;
+            if !refreshed_messages.contains(&id) {
+                refreshed_messages.push(id);
+            }
+        }
+    }
+    Ok((renamed_chats, refreshed_messages))
 }
 
 pub struct UserStorage {
@@ -7179,7 +7413,8 @@ impl UserStorage {
             return Ok(());
         }
         let lid_row = sqlx::query(
-            "SELECT name, nickname, phone_number, avatar_url FROM contacts \
+            "SELECT name, name_source, saved_name, verified_name, notify_name, \
+                    nickname, phone_number, avatar_url FROM contacts \
              WHERE remote_id = ? LIMIT 1",
         )
         .bind(lid)
@@ -7192,6 +7427,35 @@ impl UserStorage {
             .try_get::<Option<String>, _>("name")?
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
+        let lid_source_raw: Option<String> = lid_row
+            .try_get::<Option<String>, _>("name_source")?
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let lid_saved_raw: Option<String> = lid_row
+            .try_get::<Option<String>, _>("saved_name")?
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let lid_verified_raw: Option<String> = lid_row
+            .try_get::<Option<String>, _>("verified_name")?
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let lid_notify_raw: Option<String> = lid_row
+            .try_get::<Option<String>, _>("notify_name")?
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let (lid_saved, lid_verified, lid_notify, lid_legacy) = existing_contact_name_buckets(
+            lid_name_raw.as_deref(),
+            lid_source_raw.as_deref(),
+            lid_saved_raw.as_deref(),
+            lid_verified_raw.as_deref(),
+            lid_notify_raw.as_deref(),
+        );
+        let (lid_name_display, _, _) = resolve_display_name(
+            lid_saved.as_ref(),
+            lid_verified.as_ref(),
+            lid_notify.as_ref(),
+            lid_legacy.as_ref(),
+        );
         let lid_nickname: Option<String> = lid_row
             .try_get::<Option<String>, _>("nickname")?
             .map(|value| value.trim().to_owned())
@@ -7226,7 +7490,8 @@ impl UserStorage {
         };
 
         let canonical_row = sqlx::query(
-            "SELECT name, nickname, phone_number, avatar_url FROM contacts \
+            "SELECT name, name_source, saved_name, verified_name, notify_name, \
+                    nickname, phone_number, avatar_url FROM contacts \
              WHERE remote_id = ? LIMIT 1",
         )
         .bind(canonical)
@@ -7239,7 +7504,49 @@ impl UserStorage {
             .flatten()
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty());
-        let canonical_name = canonical_name_raw.as_deref().and_then(valid_contact_name);
+        let canonical_source_raw: Option<String> = canonical_row
+            .as_ref()
+            .map(|row| row.try_get::<Option<String>, _>("name_source"))
+            .transpose()?
+            .flatten()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let canonical_saved_raw: Option<String> = canonical_row
+            .as_ref()
+            .map(|row| row.try_get::<Option<String>, _>("saved_name"))
+            .transpose()?
+            .flatten()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let canonical_verified_raw: Option<String> = canonical_row
+            .as_ref()
+            .map(|row| row.try_get::<Option<String>, _>("verified_name"))
+            .transpose()?
+            .flatten()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let canonical_notify_raw: Option<String> = canonical_row
+            .as_ref()
+            .map(|row| row.try_get::<Option<String>, _>("notify_name"))
+            .transpose()?
+            .flatten()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let (canonical_saved, canonical_verified, canonical_notify, canonical_legacy) =
+            existing_contact_name_buckets(
+                canonical_name_raw.as_deref(),
+                canonical_source_raw.as_deref(),
+                canonical_saved_raw.as_deref(),
+                canonical_verified_raw.as_deref(),
+                canonical_notify_raw.as_deref(),
+            );
+        let (canonical_display, _, _) = resolve_display_name(
+            canonical_saved.as_ref(),
+            canonical_verified.as_ref(),
+            canonical_notify.as_ref(),
+            canonical_legacy.as_ref(),
+        );
+        let canonical_name = canonical_display;
         let canonical_nickname: Option<String> = canonical_row
             .as_ref()
             .map(|row| row.try_get::<Option<String>, _>("nickname"))
@@ -7266,7 +7573,17 @@ impl UserStorage {
             .filter(|value| !value.is_empty());
         let derived_phone = phone_from_phone_remote(canonical);
 
-        let new_name = canonical_name.clone().or(lid_name);
+        let new_saved = canonical_saved.or(lid_saved);
+        let new_verified = canonical_verified.or(lid_verified);
+        let new_notify = canonical_notify.or(lid_notify);
+        let new_legacy = canonical_legacy.or(lid_legacy);
+        let (new_name, new_source, _) = resolve_display_name(
+            new_saved.as_ref(),
+            new_verified.as_ref(),
+            new_notify.as_ref(),
+            new_legacy.as_ref(),
+        );
+        let _ = lid_name_display;
         // Existing canonical nickname wins; a LID nickname fills only an empty
         // canonical slot so a user-set nickname is never lost on merge.
         let new_nickname = canonical_nickname.clone().or(lid_nickname);
@@ -7280,12 +7597,17 @@ impl UserStorage {
             {
                 sqlx::query(
                     "INSERT INTO contacts \
-                     (id, remote_id, name, nickname, phone_number, avatar_url, updated_at) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(remote_id) DO NOTHING",
+                     (id, remote_id, name, name_source, saved_name, verified_name, \
+                      notify_name, nickname, phone_number, avatar_url, updated_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(remote_id) DO NOTHING",
                 )
                 .bind(Uuid::new_v4().to_string())
                 .bind(canonical)
                 .bind(new_name.as_deref())
+                .bind(new_source)
+                .bind(new_saved.as_deref())
+                .bind(new_verified.as_deref())
+                .bind(new_notify.as_deref())
                 .bind(new_nickname.as_deref())
                 .bind(new_phone.as_deref())
                 .bind(new_avatar.as_deref())
@@ -7294,15 +7616,24 @@ impl UserStorage {
                 .await?;
             }
         } else if new_name != canonical_name
+            || new_source != canonical_source_raw.as_deref()
+            || new_saved != canonical_saved_raw
+            || new_verified != canonical_verified_raw
+            || new_notify != canonical_notify_raw
             || new_nickname != canonical_nickname
             || new_phone != canonical_phone
             || new_avatar != canonical_avatar
         {
             sqlx::query(
-                "UPDATE contacts SET name = ?, nickname = ?, phone_number = ?, avatar_url = ?, \
-                 updated_at = ? WHERE remote_id = ?",
+                "UPDATE contacts SET name = ?, name_source = ?, saved_name = ?, \
+                 verified_name = ?, notify_name = ?, nickname = ?, phone_number = ?, \
+                 avatar_url = ?, updated_at = ? WHERE remote_id = ?",
             )
             .bind(new_name.as_deref())
+            .bind(new_source)
+            .bind(new_saved.as_deref())
+            .bind(new_verified.as_deref())
+            .bind(new_notify.as_deref())
             .bind(new_nickname.as_deref())
             .bind(new_phone.as_deref())
             .bind(new_avatar.as_deref())
@@ -7529,7 +7860,7 @@ impl UserStorage {
     pub async fn backfill_contact_names(&self) -> Result<ContactNameBackfillReport, AppError> {
         let mut report = ContactNameBackfillReport::default();
         let now = now_ms();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
         let alias_rows = sqlx::query(
             "SELECT remote_id, canonical_remote_id FROM chat_aliases \
@@ -7545,7 +7876,8 @@ impl UserStorage {
         }
 
         let rows = sqlx::query(
-            "SELECT id, remote_id, name, nickname, phone_number, avatar_url \
+            "SELECT id, remote_id, name, name_source, saved_name, verified_name, \
+                    notify_name, nickname, phone_number, avatar_url \
              FROM contacts ORDER BY id ASC",
         )
         .fetch_all(&mut *tx)
@@ -7555,6 +7887,10 @@ impl UserStorage {
             let id: String = row.try_get("id")?;
             let remote_id: Option<String> = row.try_get("remote_id")?;
             let raw_name: Option<String> = row.try_get("name")?;
+            let raw_source: Option<String> = row.try_get("name_source")?;
+            let raw_saved: Option<String> = row.try_get("saved_name")?;
+            let raw_verified: Option<String> = row.try_get("verified_name")?;
+            let raw_notify: Option<String> = row.try_get("notify_name")?;
             let raw_nickname: Option<String> = row.try_get("nickname")?;
             let raw_phone: Option<String> = row.try_get("phone_number")?;
             let raw_avatar: Option<String> = row.try_get("avatar_url")?;
@@ -7576,6 +7912,52 @@ impl UserStorage {
             if trimmed_name.is_some() && valid_name.is_none() {
                 report.cleared_names += 1;
             }
+            let trimmed_source = raw_source
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            let trimmed_saved = raw_saved
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            let trimmed_verified = raw_verified
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            let trimmed_notify = raw_notify
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            let saved = clean_contact_name(trimmed_saved.as_deref());
+            let verified = clean_contact_name(trimmed_verified.as_deref());
+            let notify = clean_contact_name(trimmed_notify.as_deref());
+            for (raw, valid) in [
+                (&trimmed_saved, &saved),
+                (&trimmed_verified, &verified),
+                (&trimmed_notify, &notify),
+            ] {
+                if raw.is_some() && valid.is_none() {
+                    report.cleared_names += 1;
+                }
+            }
+            let (saved_bucket, verified_bucket, notify_bucket, legacy_bucket) =
+                existing_contact_name_buckets(
+                    valid_name.as_deref(),
+                    trimmed_source.as_deref(),
+                    saved.as_deref(),
+                    verified.as_deref(),
+                    notify.as_deref(),
+                );
+            let (display_name, display_source, _) = resolve_display_name(
+                saved_bucket.as_ref(),
+                verified_bucket.as_ref(),
+                notify_bucket.as_ref(),
+                legacy_bucket.as_ref(),
+            );
             let trimmed_nickname = raw_nickname
                 .as_deref()
                 .map(str::trim)
@@ -7594,7 +7976,11 @@ impl UserStorage {
             records.push(ContactBackfillRecord {
                 id,
                 remote_id,
-                name: valid_name,
+                name: display_name,
+                name_source: display_source.map(str::to_owned),
+                saved_name: saved_bucket,
+                verified_name: verified_bucket,
+                notify_name: notify_bucket,
                 nickname: trimmed_nickname.clone(),
                 phone_number: valid_phone,
                 avatar_url: raw_avatar
@@ -7603,6 +7989,10 @@ impl UserStorage {
                     .filter(|value| !value.is_empty())
                     .map(str::to_owned),
                 original_name: trimmed_name,
+                original_name_source: trimmed_source,
+                original_saved_name: trimmed_saved,
+                original_verified_name: trimmed_verified,
+                original_notify_name: trimmed_notify,
                 original_nickname: trimmed_nickname,
                 original_phone: raw_phone
                     .as_deref()
@@ -7693,10 +8083,18 @@ impl UserStorage {
                     id: Uuid::new_v4().to_string(),
                     remote_id: Some(canonical.clone()),
                     name: None,
+                    name_source: None,
+                    saved_name: None,
+                    verified_name: None,
+                    notify_name: None,
                     nickname: None,
                     phone_number: phone_from_phone_remote(&canonical),
                     avatar_url: None,
                     original_name: None,
+                    original_name_source: None,
+                    original_saved_name: None,
+                    original_verified_name: None,
+                    original_notify_name: None,
                     original_nickname: None,
                     original_phone: None,
                     original_avatar: None,
@@ -7706,13 +8104,52 @@ impl UserStorage {
                 new_index
             };
             let lid_name = records[index].name.clone();
+            let lid_source = records[index].name_source.clone();
+            let lid_saved = records[index].saved_name.clone();
+            let lid_verified = records[index].verified_name.clone();
+            let lid_notify = records[index].notify_name.clone();
             let lid_nickname = records[index].nickname.clone();
             let lid_phone = records[index].phone_number.clone();
             let lid_avatar = records[index].avatar_url.clone();
             {
                 let target = &mut records[canonical_index];
-                if target.name.is_none() {
+                let target_priority = if target.name.is_some() {
+                    contact_name_source_priority(target.name_source.as_deref())
+                } else {
+                    0
+                };
+                let lid_priority = if lid_name.is_some() {
+                    contact_name_source_priority(lid_source.as_deref())
+                } else {
+                    0
+                };
+                if target.saved_name.is_none() {
+                    target.saved_name = lid_saved;
+                }
+                if target.verified_name.is_none() {
+                    target.verified_name = lid_verified;
+                }
+                if target.notify_name.is_none() {
+                    target.notify_name = lid_notify;
+                }
+                if target.name.is_none() || lid_priority > target_priority {
                     target.name = lid_name;
+                    target.name_source = lid_source;
+                }
+                let legacy = if target.name_source.is_none() {
+                    target.name.clone()
+                } else {
+                    None
+                };
+                let (best_name, best_source, best_priority) = resolve_display_name(
+                    target.saved_name.as_ref(),
+                    target.verified_name.as_ref(),
+                    target.notify_name.as_ref(),
+                    legacy.as_ref(),
+                );
+                if best_priority > target_priority {
+                    target.name = best_name;
+                    target.name_source = best_source.map(str::to_owned);
                 }
                 // Existing canonical nickname wins; LID nickname fills Empty.
                 if target.nickname.is_none() {
@@ -7745,9 +8182,14 @@ impl UserStorage {
             if record.inserted {
                 sqlx::query(
                     "INSERT INTO contacts \
-                     (id, remote_id, name, nickname, phone_number, avatar_url, updated_at) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(remote_id) DO UPDATE SET \
+                     (id, remote_id, name, name_source, saved_name, verified_name, notify_name, \
+                      nickname, phone_number, avatar_url, updated_at) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(remote_id) DO UPDATE SET \
                        name = COALESCE(excluded.name, contacts.name), \
+                       name_source = COALESCE(excluded.name_source, contacts.name_source), \
+                       saved_name = COALESCE(excluded.saved_name, contacts.saved_name), \
+                       verified_name = COALESCE(excluded.verified_name, contacts.verified_name), \
+                       notify_name = COALESCE(excluded.notify_name, contacts.notify_name), \
                        nickname = CASE \
                          WHEN contacts.nickname IS NOT NULL AND TRIM(contacts.nickname) <> '' \
                          THEN contacts.nickname ELSE excluded.nickname END, \
@@ -7758,6 +8200,10 @@ impl UserStorage {
                 .bind(&record.id)
                 .bind(record.remote_id.as_deref())
                 .bind(record.name.as_deref())
+                .bind(record.name_source.as_deref())
+                .bind(record.saved_name.as_deref())
+                .bind(record.verified_name.as_deref())
+                .bind(record.notify_name.as_deref())
                 .bind(record.nickname.as_deref())
                 .bind(record.phone_number.as_deref())
                 .bind(record.avatar_url.as_deref())
@@ -7766,10 +8212,15 @@ impl UserStorage {
                 .await?;
             } else {
                 sqlx::query(
-                    "UPDATE contacts SET name = ?, nickname = ?, phone_number = ?, \
+                    "UPDATE contacts SET name = ?, name_source = ?, saved_name = ?, \
+                     verified_name = ?, notify_name = ?, nickname = ?, phone_number = ?, \
                      avatar_url = ?, updated_at = ? WHERE id = ?",
                 )
                 .bind(record.name.as_deref())
+                .bind(record.name_source.as_deref())
+                .bind(record.saved_name.as_deref())
+                .bind(record.verified_name.as_deref())
+                .bind(record.notify_name.as_deref())
                 .bind(record.nickname.as_deref())
                 .bind(record.phone_number.as_deref())
                 .bind(record.avatar_url.as_deref())
@@ -7780,11 +8231,21 @@ impl UserStorage {
             }
         }
 
-        // Build the valid-name lookups used to refresh masked message senders.
-        let mut names_by_remote: HashMap<String, String> = HashMap::new();
-        let mut names_by_phone: HashMap<String, String> = HashMap::new();
+        // Build the valid-name lookups used to refresh masked/stale message
+        // senders. Priority follows saved > verified > notify > legacy.
+        let mut names_by_remote: HashMap<String, (String, u8)> = HashMap::new();
+        let mut names_by_phone: HashMap<String, (String, u8)> = HashMap::new();
+        let remember_name =
+            |map: &mut HashMap<String, (String, u8)>, key: String, name: String, priority: u8| {
+                match map.get(&key) {
+                    Some((_, existing)) if *existing >= priority => {}
+                    _ => {
+                        map.insert(key, (name, priority));
+                    }
+                }
+            };
         for record in &records {
-            if to_delete.contains(&record.id) || record.inserted {
+            if to_delete.contains(&record.id) {
                 continue;
             }
             let Some(remote_id) = record.remote_id.as_deref() else {
@@ -7796,45 +8257,37 @@ impl UserStorage {
             if is_non_person_jid(remote_id) {
                 continue;
             }
-            names_by_remote
-                .entry(remote_id.to_owned())
-                .or_insert(name.clone());
+            let priority = contact_name_source_priority(record.name_source.as_deref());
+            remember_name(
+                &mut names_by_remote,
+                remote_id.to_owned(),
+                name.clone(),
+                priority,
+            );
             if let Some(phone) = record.phone_number.as_deref() {
                 let digits = search_digits(phone);
                 if digits.len() >= 6 {
-                    names_by_phone.entry(digits).or_insert_with(|| name.clone());
+                    remember_name(&mut names_by_phone, digits, name, priority);
                 }
             }
         }
-        // Include canonical rows inserted during the merge pass.
-        for record in &records {
-            if !record.inserted {
-                continue;
-            }
-            let Some(remote_id) = record.remote_id.as_deref() else {
-                continue;
-            };
-            if let Some(name) = record.name.clone() {
-                names_by_remote.entry(remote_id.to_owned()).or_insert(name);
-            }
-        }
-        let resolve_sender_name = |sender_id: &str| -> Option<String> {
+        let resolve_sender_name = |sender_id: &str| -> Option<(String, u8)> {
             let sender_id = sender_id.trim();
             if sender_id.is_empty() || is_non_person_jid(sender_id) {
                 return None;
             }
-            if let Some(name) = names_by_remote.get(sender_id) {
-                return Some(name.clone());
+            if let Some(found) = names_by_remote.get(sender_id) {
+                return Some(found.clone());
             }
             if let Some(canonical) = aliases.get(sender_id) {
-                if let Some(name) = names_by_remote.get(canonical) {
-                    return Some(name.clone());
+                if let Some(found) = names_by_remote.get(canonical) {
+                    return Some(found.clone());
                 }
             }
             let digits = search_digits(sender_id);
             if digits.len() >= 6 {
-                if let Some(name) = names_by_phone.get(&digits) {
-                    return Some(name.clone());
+                if let Some(found) = names_by_phone.get(&digits) {
+                    return Some(found.clone());
                 }
             }
             None
@@ -7853,17 +8306,26 @@ impl UserStorage {
             let Some(sender_name) = sender_name else {
                 continue;
             };
-            if valid_contact_name(&sender_name).is_some() {
-                continue;
-            }
-            let Some(sender_id) = sender_id.as_deref() else {
-                continue;
-            };
-            let Some(resolved) = resolve_sender_name(sender_id) else {
-                continue;
+            let incoming_valid = valid_contact_name(&sender_name).is_some();
+            let resolved = sender_id
+                .as_deref()
+                .and_then(|sender| resolve_sender_name(sender));
+            let next_name: Option<String> = if incoming_valid {
+                match resolved {
+                    // A higher-priority saved/verified name replaces a stale
+                    // push-name sender label; a legacy/notify name only repairs
+                    // placeholders so old chat push names are not churned.
+                    Some((name, priority)) if priority >= 3 && name != sender_name => Some(name),
+                    _ => continue,
+                }
+            } else {
+                // Masked placeholder or opaque username token: use a resolved
+                // valid contact name when one exists, otherwise clear the
+                // display name so the client falls back to a phone/number.
+                resolved.map(|(name, _)| name)
             };
             sqlx::query("UPDATE messages SET sender_name = ?, updated_at = ? WHERE id = ?")
-                .bind(&resolved)
+                .bind(next_name.as_deref())
                 .bind(now)
                 .bind(&id)
                 .execute(&mut *tx)
@@ -7917,6 +8379,32 @@ impl UserStorage {
     }
 
     pub async fn upsert_contacts(&self, contacts: Vec<NewContact>) -> Result<(), AppError> {
+        let inputs: Vec<NewContactSync> = contacts.into_iter().map(Into::into).collect();
+        self.upsert_contacts_with_sources(inputs).await?;
+        Ok(())
+    }
+
+    /// Upsert contacts while preserving name source priority. Returns which
+    /// contacts, direct chats and messages changed so the bridge-event handler
+    /// can broadcast live updates.
+    #[allow(clippy::too_many_lines)]
+    pub async fn upsert_contacts_with_sources(
+        &self,
+        contacts: Vec<NewContactSync>,
+    ) -> Result<ContactSyncOutcome, AppError> {
+        struct NormalizedSync {
+            remote_id: Option<String>,
+            display_name: Option<String>,
+            name_source: Option<&'static str>,
+            saved_name: Option<String>,
+            verified_name: Option<String>,
+            notify_name: Option<String>,
+            legacy_name: Option<String>,
+            explicit_source: bool,
+            phone_number: Option<String>,
+            avatar_url: Option<String>,
+        }
+
         let mut normalized = Vec::with_capacity(contacts.len());
         for contact in contacts {
             let original = contact.remote_id.clone();
@@ -7929,13 +8417,32 @@ impl UserStorage {
                 continue;
             }
             let mut remote_id = contact.remote_id.filter(|remote| !remote.trim().is_empty());
-            let name = contact.name.as_deref().and_then(valid_contact_name);
+            let explicit_source = contact.name_source.is_some();
+            let mut saved = clean_contact_name(contact.saved_name.as_deref());
+            let mut verified = clean_contact_name(contact.verified_name.as_deref());
+            let mut notify = clean_contact_name(contact.notify_name.as_deref());
+            let legacy = clean_contact_name(contact.name.as_deref());
+            match canonical_name_source(contact.name_source.as_deref()) {
+                Some("saved") if saved.is_none() => saved = legacy.clone(),
+                Some("verified") if verified.is_none() => verified = legacy.clone(),
+                Some("notify") if notify.is_none() => notify = legacy.clone(),
+                None if saved.is_none() && verified.is_none() && notify.is_none() => {
+                    notify = legacy.clone();
+                }
+                _ => {}
+            }
+            let (display_name, name_source, _) =
+                resolve_display_name(saved.as_ref(), verified.as_ref(), notify.as_ref(), None);
             let mut phone_number = original
                 .as_deref()
                 .and_then(|remote| sanitize_contact_phone(remote, contact.phone_number.as_deref()))
                 .or_else(|| {
                     if original.is_none() {
-                        contact.phone_number.clone()
+                        contact
+                            .phone_number
+                            .clone()
+                            .map(|phone| phone.trim().to_owned())
+                            .filter(|phone| !phone.is_empty())
                     } else {
                         None
                     }
@@ -7950,51 +8457,223 @@ impl UserStorage {
                     }
                 }
             }
-            normalized.push(NewContact {
+            normalized.push(NormalizedSync {
                 remote_id,
-                name,
+                display_name,
+                name_source,
+                saved_name: saved,
+                verified_name: verified,
+                notify_name: notify,
+                legacy_name: legacy,
+                explicit_source,
                 phone_number,
                 avatar_url: contact.avatar_url,
             });
         }
-        let mut tx = self.pool.begin().await?;
+
+        let mut outcome = ContactSyncOutcome::default();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let now = now_ms();
         for contact in normalized {
             let id = Uuid::new_v4().to_string();
-            if let Some(remote_id) = contact.remote_id.as_deref() {
-                sqlx::query(
-                    "INSERT INTO contacts (id, remote_id, name, phone_number, avatar_url, updated_at) \
-                     VALUES (?, ?, ?, ?, ?, ?) \
-                     ON CONFLICT(remote_id) DO UPDATE SET \
-                       name = COALESCE(excluded.name, contacts.name), \
-                       phone_number = COALESCE(excluded.phone_number, contacts.phone_number), \
-                       avatar_url = COALESCE(excluded.avatar_url, contacts.avatar_url), \
-                       updated_at = excluded.updated_at",
-                )
-                .bind(&id)
-                .bind(remote_id)
-                .bind(contact.name.as_deref())
-                .bind(contact.phone_number.as_deref())
-                .bind(contact.avatar_url.as_deref())
-                .bind(now)
-                .execute(&mut *tx)
-                .await?;
-            } else {
+            let Some(remote_id) = contact.remote_id.as_deref() else {
                 sqlx::query(
                     "INSERT INTO contacts (id, remote_id, name, phone_number, avatar_url, updated_at) \
                      VALUES (?, NULL, ?, ?, ?, ?)",
                 )
                 .bind(&id)
-                .bind(contact.name.as_deref())
+                .bind(contact.display_name.as_deref())
                 .bind(contact.phone_number.as_deref())
                 .bind(contact.avatar_url.as_deref())
                 .bind(now)
                 .execute(&mut *tx)
                 .await?;
+                continue;
+            };
+
+            let existing = sqlx::query(
+                "SELECT id, name, name_source, saved_name, verified_name, notify_name, \
+                        phone_number, avatar_url FROM contacts WHERE remote_id = ? LIMIT 1",
+            )
+            .bind(remote_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            let existing_values = if let Some(row) = existing.as_ref() {
+                let raw_name: Option<String> = row.try_get("name")?;
+                let raw_source: Option<String> = row.try_get("name_source")?;
+                let raw_saved: Option<String> = row.try_get("saved_name")?;
+                let raw_verified: Option<String> = row.try_get("verified_name")?;
+                let raw_notify: Option<String> = row.try_get("notify_name")?;
+                let (ex_saved, ex_verified, ex_notify, ex_legacy) = existing_contact_name_buckets(
+                    raw_name.as_deref(),
+                    raw_source.as_deref(),
+                    raw_saved.as_deref(),
+                    raw_verified.as_deref(),
+                    raw_notify.as_deref(),
+                );
+                let (ex_display, ex_source, ex_priority) = resolve_display_name(
+                    ex_saved.as_ref(),
+                    ex_verified.as_ref(),
+                    ex_notify.as_ref(),
+                    ex_legacy.as_ref(),
+                );
+                Some((
+                    row.try_get::<String, _>("id")?,
+                    raw_name,
+                    raw_source,
+                    raw_saved,
+                    raw_verified,
+                    raw_notify,
+                    row.try_get::<Option<String>, _>("phone_number")?,
+                    row.try_get::<Option<String>, _>("avatar_url")?,
+                    ex_saved,
+                    ex_verified,
+                    ex_notify,
+                    ex_legacy,
+                    ex_display,
+                    ex_source,
+                    ex_priority,
+                ))
+            } else {
+                None
+            };
+
+            let (
+                existing_id,
+                raw_name,
+                raw_source,
+                raw_saved,
+                raw_verified,
+                raw_notify,
+                existing_phone,
+                existing_avatar,
+                ex_saved,
+                ex_verified,
+                ex_notify,
+                ex_legacy,
+                ex_display,
+                ex_source,
+                ex_priority,
+            ) = if let Some(values) = existing_values {
+                values
+            } else {
+                (
+                    id.clone(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    0u8,
+                )
+            };
+            let _ = ex_source;
+
+            let merged_saved = contact.saved_name.clone().or(ex_saved);
+            let merged_verified = contact.verified_name.clone().or(ex_verified);
+            let merged_notify = contact.notify_name.clone().or(ex_notify);
+            let (new_display, new_source, new_priority) = resolve_display_name(
+                merged_saved.as_ref(),
+                merged_verified.as_ref(),
+                merged_notify.as_ref(),
+                ex_legacy.as_ref(),
+            );
+            let display_changed = new_display != ex_display;
+            let source_upgraded = new_priority > ex_priority;
+            let new_phone = contact
+                .phone_number
+                .clone()
+                .or_else(|| existing_phone.clone());
+            let new_avatar = contact
+                .avatar_url
+                .clone()
+                .filter(|url| !url.trim().is_empty())
+                .or_else(|| existing_avatar.clone());
+            let changed = existing.is_none()
+                || raw_name != new_display
+                || raw_source != new_source.map(str::to_owned)
+                || raw_saved != merged_saved
+                || raw_verified != merged_verified
+                || raw_notify != merged_notify
+                || existing_phone != new_phone
+                || existing_avatar != new_avatar;
+
+            if changed {
+                if existing.is_none() {
+                    sqlx::query(
+                        "INSERT INTO contacts \
+                         (id, remote_id, name, name_source, saved_name, verified_name, \
+                          notify_name, phone_number, avatar_url, updated_at) \
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    )
+                    .bind(&existing_id)
+                    .bind(remote_id)
+                    .bind(new_display.as_deref())
+                    .bind(new_source)
+                    .bind(merged_saved.as_deref())
+                    .bind(merged_verified.as_deref())
+                    .bind(merged_notify.as_deref())
+                    .bind(new_phone.as_deref())
+                    .bind(new_avatar.as_deref())
+                    .bind(now)
+                    .execute(&mut *tx)
+                    .await?;
+                } else {
+                    sqlx::query(
+                        "UPDATE contacts SET name = ?, name_source = ?, saved_name = ?, \
+                         verified_name = ?, notify_name = ?, phone_number = ?, avatar_url = ?, \
+                         updated_at = ? WHERE id = ?",
+                    )
+                    .bind(new_display.as_deref())
+                    .bind(new_source)
+                    .bind(merged_saved.as_deref())
+                    .bind(merged_verified.as_deref())
+                    .bind(merged_notify.as_deref())
+                    .bind(new_phone.as_deref())
+                    .bind(new_avatar.as_deref())
+                    .bind(now)
+                    .bind(&existing_id)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                if !outcome.changed_contacts.contains(&remote_id.to_owned()) {
+                    outcome.changed_contacts.push(remote_id.to_owned());
+                }
             }
+
+            if let Some(name) = new_display.as_deref() {
+                if (display_changed || source_upgraded)
+                    && (new_priority >= 3 || (contact.explicit_source && new_priority >= 2))
+                {
+                    let refresh_all = new_priority >= 3;
+                    let (renamed, refreshed) =
+                        apply_contact_name_to_chat_tx(&mut tx, remote_id, name, refresh_all, now)
+                            .await?;
+                    for chat_id in renamed {
+                        if !outcome.renamed_chats.contains(&chat_id) {
+                            outcome.renamed_chats.push(chat_id);
+                        }
+                    }
+                    for message_id in refreshed {
+                        if !outcome.refreshed_messages.contains(&message_id) {
+                            outcome.refreshed_messages.push(message_id);
+                        }
+                    }
+                }
+            }
+            let _ = contact.legacy_name;
         }
         tx.commit().await?;
-        Ok(())
+        Ok(outcome)
     }
 
     /// Replace the member list of a chat. Group metadata arrives as a whole,
@@ -8321,91 +9000,36 @@ impl UserStorage {
             return Ok(());
         };
         let canonical = self.canonical_alias_lookup(remote_id).await?;
-        let canonical = canonical.as_deref().unwrap_or(remote_id);
-        let rows = sqlx::query(
-            "SELECT id, remote_id, title, title_custom FROM chats \
-             WHERE kind = 'direct' AND ( \
-               remote_id = ? OR remote_id = ? OR remote_id IN ( \
-                 SELECT remote_id FROM chat_aliases WHERE canonical_remote_id = ? \
-               ) \
-             )",
+        let canonical_id = canonical.as_deref().unwrap_or(remote_id);
+        // A lower-priority push/chat title must never replace a stored saved or
+        // verified contact name. When the stored high-priority name differs,
+        // skip; the contact sync path renames with the authoritative name.
+        let stored = sqlx::query(
+            "SELECT name, name_source FROM contacts \
+             WHERE remote_id = ? OR remote_id = ? \
+             ORDER BY CASE WHEN remote_id = ? THEN 0 ELSE 1 END, updated_at DESC LIMIT 1",
         )
         .bind(remote_id)
-        .bind(canonical)
-        .bind(canonical)
-        .fetch_all(&self.pool)
+        .bind(canonical_id)
+        .bind(canonical_id)
+        .fetch_optional(&self.pool)
         .await?;
-        let now = now_ms();
-        for row in rows {
-            let id: String = row.try_get("id")?;
-            let title: String = row.try_get("title")?;
-            let title_custom: i64 = row.try_get("title_custom").unwrap_or(0);
-            // A user-renamed chat keeps its custom title across contact syncs.
-            if title_custom != 0 || title == name {
-                continue;
-            }
-            // A valid saved contact name repairs masked placeholders and cached
-            // push-name titles alike; group titles are never touched here.
-            sqlx::query("UPDATE chats SET title = ?, updated_at = ? WHERE id = ?")
-                .bind(&name)
-                .bind(now)
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
-        }
-        let mut sender_ids = vec![remote_id.to_owned(), canonical.to_owned()];
-        let alias_rows = sqlx::query_scalar::<_, String>(
-            "SELECT remote_id FROM chat_aliases WHERE canonical_remote_id = ?",
-        )
-        .bind(canonical)
-        .fetch_all(&self.pool)
-        .await?;
-        for alias in alias_rows {
-            if !sender_ids.contains(&alias) {
-                sender_ids.push(alias);
-            }
-        }
-        sender_ids.retain(|id| !id.is_empty());
-        self.refresh_placeholder_sender_names(&sender_ids, &name)
-            .await?;
-        Ok(())
-    }
-
-    /// Replace masked/placeholder `messages.sender_name` values for one contact
-    /// once a valid saved name is known.
-    async fn refresh_placeholder_sender_names(
-        &self,
-        sender_ids: &[String],
-        name: &str,
-    ) -> Result<usize, AppError> {
-        if sender_ids.is_empty() {
-            return Ok(0);
-        }
-        let now = now_ms();
-        let mut refreshed = 0usize;
-        for sender_id in sender_ids {
-            let rows = sqlx::query(
-                "SELECT id, sender_name FROM messages \
-                 WHERE sender_id = ? AND sender_name IS NOT NULL",
-            )
-            .bind(sender_id)
-            .fetch_all(&self.pool)
-            .await?;
-            for row in rows {
-                let id: String = row.try_get("id")?;
-                let sender_name: Option<String> = row.try_get("sender_name")?;
-                if sender_name.as_deref().is_some_and(is_placeholder_name) {
-                    sqlx::query("UPDATE messages SET sender_name = ?, updated_at = ? WHERE id = ?")
-                        .bind(name)
-                        .bind(now)
-                        .bind(&id)
-                        .execute(&self.pool)
-                        .await?;
-                    refreshed += 1;
+        if let Some(row) = stored {
+            let stored_name: Option<String> = row.try_get("name")?;
+            let stored_source: Option<String> = row.try_get("name_source")?;
+            if contact_name_source_priority(stored_source.as_deref()) >= 3 {
+                if let Some(valid) = clean_contact_name(stored_name.as_deref()) {
+                    if valid != name {
+                        return Ok(());
+                    }
                 }
             }
         }
-        Ok(refreshed)
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let now = now_ms();
+        apply_contact_name_to_chat_tx(&mut tx, remote_id, &name, false, now).await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn list_contacts(&self) -> Result<Vec<Contact>, AppError> {
@@ -8495,6 +9119,9 @@ impl UserStorage {
                     || contact.avatar_url.is_some()
             })
             .collect();
+        for contact in &mut contacts {
+            contact.alias_ids = contact_aliases_for(&contact.id, &aliases);
+        }
         contacts.sort_by(|left, right| {
             left.name
                 .as_deref()
@@ -8504,6 +9131,122 @@ impl UserStorage {
                 .then_with(|| left.id.cmp(&right.id))
         });
         Ok(contacts)
+    }
+
+    /// One contact by public id (remote id or local row id), including aliases.
+    /// Used to broadcast a `contact.updated` event after a bridge contact sync.
+    pub async fn get_contact(&self, id: &str) -> Result<Option<Contact>, AppError> {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let mut row = sqlx::query(
+            "SELECT id, remote_id, name, nickname, phone_number, avatar_url, updated_at \
+             FROM contacts WHERE remote_id = ? OR id = ? LIMIT 1",
+        )
+        .bind(trimmed)
+        .bind(trimmed)
+        .fetch_optional(&self.pool)
+        .await?;
+        if row.is_none() {
+            // The caller may hold a LID alias whose contact row is canonical.
+            if let Some(canonical) = self.canonical_alias_lookup(trimmed).await? {
+                row = sqlx::query(
+                    "SELECT id, remote_id, name, nickname, phone_number, avatar_url, updated_at \
+                     FROM contacts WHERE remote_id = ? LIMIT 1",
+                )
+                .bind(canonical)
+                .fetch_optional(&self.pool)
+                .await?;
+            }
+        }
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let mut contact = contact_from_row(&row)?;
+        contact.name = contact.name.as_deref().and_then(valid_contact_name);
+        let alias_rows = sqlx::query(
+            "SELECT remote_id, canonical_remote_id FROM chat_aliases \
+             ORDER BY created_at ASC, remote_id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut aliases: HashMap<String, String> = HashMap::new();
+        for alias_row in alias_rows {
+            let remote: String = alias_row.try_get("remote_id")?;
+            let canonical: String = alias_row.try_get("canonical_remote_id")?;
+            aliases.entry(remote).or_insert(canonical);
+        }
+        contact.alias_ids = contact_aliases_for(&contact.id, &aliases);
+        Ok(Some(contact))
+    }
+
+    /// Best display name known for a contact id (or its alias) with its source
+    /// priority (saved=4 > verified=3 > notify=2 > legacy=1). Used so incoming
+    /// push names never beat saved/verified contact names in stored sender
+    /// fields while a newer push can still refresh a legacy/notify contact.
+    pub async fn contact_display_name(
+        &self,
+        remote_id: &str,
+        account_id: Option<Uuid>,
+    ) -> Result<(Option<String>, u8), AppError> {
+        let canonical = self.canonical_remote_id(remote_id, account_id).await?;
+        let canonical_id = canonical.as_deref().unwrap_or(remote_id);
+        let mut ids = vec![canonical_id.to_owned()];
+        if !ids.iter().any(|id| id == remote_id) {
+            ids.push(remote_id.to_owned());
+        }
+        let alias_rows = sqlx::query_scalar::<_, String>(
+            "SELECT remote_id FROM chat_aliases WHERE canonical_remote_id = ?",
+        )
+        .bind(canonical_id)
+        .fetch_all(&self.pool)
+        .await?;
+        for alias in alias_rows {
+            if !ids.iter().any(|id| id == &alias) {
+                ids.push(alias);
+            }
+        }
+        let mut best_name: Option<String> = None;
+        let mut best_priority = 0u8;
+        for id in ids {
+            if id.trim().is_empty() {
+                continue;
+            }
+            let row = sqlx::query(
+                "SELECT name, name_source, saved_name, verified_name, notify_name \
+                 FROM contacts WHERE remote_id = ? LIMIT 1",
+            )
+            .bind(&id)
+            .fetch_optional(&self.pool)
+            .await?;
+            let Some(row) = row else {
+                continue;
+            };
+            let raw_name: Option<String> = row.try_get("name")?;
+            let raw_source: Option<String> = row.try_get("name_source")?;
+            let raw_saved: Option<String> = row.try_get("saved_name")?;
+            let raw_verified: Option<String> = row.try_get("verified_name")?;
+            let raw_notify: Option<String> = row.try_get("notify_name")?;
+            let (saved, verified, notify, legacy) = existing_contact_name_buckets(
+                raw_name.as_deref(),
+                raw_source.as_deref(),
+                raw_saved.as_deref(),
+                raw_verified.as_deref(),
+                raw_notify.as_deref(),
+            );
+            let (display, _source, priority) = resolve_display_name(
+                saved.as_ref(),
+                verified.as_ref(),
+                notify.as_ref(),
+                legacy.as_ref(),
+            );
+            if priority > best_priority && display.is_some() {
+                best_name = display;
+                best_priority = priority;
+            }
+        }
+        Ok((best_name, best_priority))
     }
 
     /// Contacts updated at or after `since_ms`, oldest first. Used by `/sync`.
@@ -8553,10 +9296,25 @@ impl UserStorage {
             None => query.bind(since_ms),
         };
         let rows = query.bind(limit).fetch_all(&self.pool).await?;
+        let alias_rows = sqlx::query(
+            "SELECT remote_id, canonical_remote_id FROM chat_aliases \
+             ORDER BY created_at ASC, remote_id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut aliases: HashMap<String, String> = HashMap::new();
+        for alias_row in alias_rows {
+            let remote: String = alias_row.try_get("remote_id")?;
+            let canonical: String = alias_row.try_get("canonical_remote_id")?;
+            aliases.entry(remote).or_insert(canonical);
+        }
         let mut contacts = Vec::with_capacity(rows.len());
         for row in &rows {
             let id: String = row.try_get("id")?;
-            contacts.push((id, contact_from_row(row)?));
+            let mut contact = contact_from_row(row)?;
+            contact.name = contact.name.as_deref().and_then(valid_contact_name);
+            contact.alias_ids = contact_aliases_for(&contact.id, &aliases);
+            contacts.push((id, contact));
         }
         Ok(contacts)
     }
@@ -10885,6 +11643,7 @@ fn contact_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Contact, AppError> 
         nickname: row.try_get("nickname")?,
         phone_number: row.try_get("phone_number")?,
         avatar_url: row.try_get("avatar_url")?,
+        alias_ids: Vec::new(),
         updated_at: from_ms(updated_at),
     })
 }
@@ -11653,8 +12412,17 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
     )
     .await?;
 
-    // Contacts: optional user-set nickname, preserved across sync upserts.
-    ensure_column(pool, "contacts", "nickname", "TEXT").await?;
+    // Contacts: optional user-set nickname, preserved across sync upserts, and
+    // source-tagged names so a push update never overwrites a saved name.
+    for (name, definition) in [
+        ("nickname", "TEXT"),
+        ("name_source", "TEXT"),
+        ("saved_name", "TEXT"),
+        ("verified_name", "TEXT"),
+        ("notify_name", "TEXT"),
+    ] {
+        ensure_column(pool, "contacts", name, definition).await?;
+    }
 
     // Media: ephemeral/view-once and voice metadata.
     for (name, definition) in [
@@ -15149,6 +15917,347 @@ mod tests {
             .expect("rename");
         let contacts = storage.list_contacts().await.expect("contacts");
         assert_eq!(contacts[0].name.as_deref(), Some("Jakub S."));
+    }
+
+    #[tokio::test]
+    async fn saved_contact_name_beats_push_and_refreshes_title_and_messages() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let remote = "420732938001@s.whatsapp.net";
+        let chat = make_chat(&storage, remote, remote).await;
+        let mut message = message_with(chat.id, "wa-push-1", "hi", 1_000);
+        message.sender_id = Some(remote.to_owned());
+        message.sender_name = Some("Damian Losos".to_owned());
+        let message = storage.insert_message(message).await.expect("message");
+
+        // Push name arrives first: it may be displayed while no saved name is known.
+        storage
+            .upsert_contacts_with_sources(vec![NewContactSync {
+                remote_id: Some(remote.to_owned()),
+                name: Some("Damian Losos".to_owned()),
+                name_source: Some("notify".to_owned()),
+                notify_name: Some("Damian Losos".to_owned()),
+                phone_number: Some("+420732938001".to_owned()),
+                ..NewContactSync::default()
+            }])
+            .await
+            .expect("push sync");
+        let contact = storage
+            .get_contact(remote)
+            .await
+            .expect("contact")
+            .expect("row");
+        assert_eq!(contact.name.as_deref(), Some("Damian Losos"));
+
+        // Saved address-book name arrives from the app-state contact sync:
+        // contact, direct chat title and existing (valid push-name) messages
+        // all move to the saved name and the outcome names them for broadcast.
+        let outcome = storage
+            .upsert_contacts_with_sources(vec![NewContactSync {
+                remote_id: Some(remote.to_owned()),
+                name: Some("Wookie <3".to_owned()),
+                name_source: Some("saved".to_owned()),
+                saved_name: Some("Wookie <3".to_owned()),
+                notify_name: Some("Damian Losos".to_owned()),
+                phone_number: Some("+420732938001".to_owned()),
+                ..NewContactSync::default()
+            }])
+            .await
+            .expect("saved sync");
+        assert!(outcome.renamed_chats.contains(&chat.id), "{outcome:?}");
+        assert!(
+            outcome.refreshed_messages.contains(&message.id),
+            "{outcome:?}"
+        );
+        let contact = storage
+            .get_contact(remote)
+            .await
+            .expect("contact")
+            .expect("row");
+        assert_eq!(contact.name.as_deref(), Some("Wookie <3"));
+        let refreshed_chat = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(refreshed_chat.title, "Wookie <3");
+        let refreshed_message = storage
+            .get_message(message.id)
+            .await
+            .expect("message")
+            .expect("row");
+        assert_eq!(refreshed_message.sender_name.as_deref(), Some("Wookie <3"));
+
+        // A later push-name update must never downgrade the saved name,
+        // chat title or stored sender names (only notify_name is remembered).
+        let outcome = storage
+            .upsert_contacts_with_sources(vec![NewContactSync {
+                remote_id: Some(remote.to_owned()),
+                name: Some("Damian New".to_owned()),
+                name_source: Some("notify".to_owned()),
+                notify_name: Some("Damian New".to_owned()),
+                ..NewContactSync::default()
+            }])
+            .await
+            .expect("push update");
+        assert!(outcome.renamed_chats.is_empty(), "{outcome:?}");
+        assert!(outcome.refreshed_messages.is_empty(), "{outcome:?}");
+        let contact = storage
+            .get_contact(remote)
+            .await
+            .expect("contact")
+            .expect("row");
+        assert_eq!(contact.name.as_deref(), Some("Wookie <3"));
+        let chat_after = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(chat_after.title, "Wookie <3");
+        let message_after = storage
+            .get_message(message.id)
+            .await
+            .expect("message")
+            .expect("row");
+        assert_eq!(message_after.sender_name.as_deref(), Some("Wookie <3"));
+        let notify_name: Option<String> =
+            sqlx::query_scalar("SELECT notify_name FROM contacts WHERE remote_id = ?")
+                .bind(remote)
+                .fetch_one(storage.pool())
+                .await
+                .expect("notify");
+        assert_eq!(notify_name.as_deref(), Some("Damian New"));
+
+        // A user-custom chat title is never overwritten by a saved rename.
+        sqlx::query("UPDATE chats SET title = ?, title_custom = 1 WHERE id = ?")
+            .bind("Můj název")
+            .bind(chat.id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("custom");
+        storage
+            .upsert_contacts_with_sources(vec![NewContactSync {
+                remote_id: Some(remote.to_owned()),
+                name: Some("Wookie 2".to_owned()),
+                name_source: Some("saved".to_owned()),
+                saved_name: Some("Wookie 2".to_owned()),
+                ..NewContactSync::default()
+            }])
+            .await
+            .expect("saved rename");
+        let custom_chat = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(custom_chat.title, "Můj název");
+        let contact = storage
+            .get_contact(remote)
+            .await
+            .expect("contact")
+            .expect("row");
+        assert_eq!(contact.name.as_deref(), Some("Wookie 2"));
+    }
+
+    #[tokio::test]
+    async fn contact_alias_ids_expose_lid_twin() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let lid = "82536487207026@lid";
+        let pn = "420732938001@s.whatsapp.net";
+        storage
+            .upsert_contacts(vec![NewContact {
+                remote_id: Some(pn.to_owned()),
+                name: Some("Wookie <3".to_owned()),
+                phone_number: Some("+420732938001".to_owned()),
+                avatar_url: None,
+            }])
+            .await
+            .expect("contact");
+        storage
+            .upsert_chat_alias(lid, pn, None)
+            .await
+            .expect("alias");
+        let contacts = storage.list_contacts().await.expect("contacts");
+        let contact = contacts
+            .iter()
+            .find(|contact| contact.id == pn)
+            .expect("canonical");
+        assert_eq!(contact.alias_ids, vec![lid.to_owned()]);
+        let single = storage
+            .get_contact(pn)
+            .await
+            .expect("get")
+            .expect("contact");
+        assert_eq!(single.alias_ids, vec![lid.to_owned()]);
+        let synced = storage.contacts_since(0, 50).await.expect("contacts since");
+        let synced = synced
+            .iter()
+            .find(|contact| contact.id == pn)
+            .expect("synced");
+        assert_eq!(synced.alias_ids, vec![lid.to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn backfill_updates_stale_saved_name_and_repairs_opaque_token() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let now = now_ms();
+        let pn = "420732938001@s.whatsapp.net";
+        let opaque_pn = "420722716449@s.whatsapp.net";
+        let opaque = "d5ifzkzfxtjnzas5yrrzslrzs";
+        // A saved_name column already holds the real address-book name while
+        // the cached display/title/messages still carry the old push name.
+        sqlx::query(
+            "INSERT INTO contacts \
+             (id, remote_id, name, name_source, saved_name, notify_name, phone_number, updated_at) \
+             VALUES (?, ?, ?, 'saved', ?, ?, ?, ?)",
+        )
+        .bind("c-saved")
+        .bind(pn)
+        .bind("Damian Losos")
+        .bind("Wookie <3")
+        .bind("Damian Losos")
+        .bind("+420732938001")
+        .bind(now)
+        .execute(storage.pool())
+        .await
+        .expect("saved contact");
+        // An older username leak: opaque token stored as the display name.
+        sqlx::query(
+            "INSERT INTO contacts \
+             (id, remote_id, name, phone_number, updated_at) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind("c-opaque")
+        .bind(opaque_pn)
+        .bind(opaque)
+        .bind("+420722716449")
+        .bind(now)
+        .execute(storage.pool())
+        .await
+        .expect("opaque contact");
+
+        let saved_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(pn.to_owned()),
+                title: "Damian Losos".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("saved chat");
+        let opaque_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(opaque_pn.to_owned()),
+                title: "opaque".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("opaque chat");
+        // Simulate a title written by an older release before name validation.
+        sqlx::query("UPDATE chats SET title = ? WHERE id = ?")
+            .bind(opaque)
+            .bind(opaque_chat.id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("opaque title");
+        let group = make_chat(&storage, "group@s.whatsapp.net", "Team").await;
+        let mut stale = message_with(group.id, "wa-stale-saved", "hi", 1_000);
+        stale.sender_id = Some(pn.to_owned());
+        stale.sender_name = Some("Damian Losos".to_owned());
+        let stale = storage.insert_message(stale).await.expect("stale");
+        let mut leaked = message_with(group.id, "wa-opaque", "hi", 2_000);
+        leaked.sender_id = Some(opaque_pn.to_owned());
+        leaked.sender_name = Some(opaque.to_owned());
+        let leaked = storage.insert_message(leaked).await.expect("leaked");
+
+        let report = storage.backfill_contact_names().await.expect("backfill");
+        assert!(report.refreshed_messages >= 2, "{report:?}");
+        assert!(report.renamed_chats >= 2, "{report:?}");
+        assert!(report.cleared_names >= 1, "{report:?}");
+
+        let contact = storage
+            .get_contact(pn)
+            .await
+            .expect("contact")
+            .expect("row");
+        assert_eq!(contact.name.as_deref(), Some("Wookie <3"));
+        let saved_chat = storage
+            .get_chat(saved_chat.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(saved_chat.title, "Wookie <3");
+        let stale = storage
+            .get_message(stale.id)
+            .await
+            .expect("msg")
+            .expect("row");
+        assert_eq!(stale.sender_name.as_deref(), Some("Wookie <3"));
+
+        let opaque_contact = storage
+            .get_contact(opaque_pn)
+            .await
+            .expect("opaque contact")
+            .expect("row");
+        assert!(opaque_contact.name.is_none(), "{opaque_contact:?}");
+        let opaque_chat = storage
+            .get_chat(opaque_chat.id)
+            .await
+            .expect("chat")
+            .expect("row");
+        assert_eq!(opaque_chat.title, "+420722716449");
+        let leaked = storage
+            .get_message(leaked.id)
+            .await
+            .expect("msg")
+            .expect("row");
+        assert!(leaked.sender_name.is_none(), "{leaked:?}");
+
+        // Idempotent second pass.
+        let second = storage.backfill_contact_names().await.expect("second");
+        assert_eq!(second, ContactNameBackfillReport::default());
+    }
+
+    #[tokio::test]
+    async fn rename_direct_chat_respects_saved_priority_and_custom_title() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let remote = "420111222333@s.whatsapp.net";
+        storage
+            .upsert_contacts_with_sources(vec![NewContactSync {
+                remote_id: Some(remote.to_owned()),
+                name: Some("Saved Name".to_owned()),
+                name_source: Some("saved".to_owned()),
+                saved_name: Some("Saved Name".to_owned()),
+                ..NewContactSync::default()
+            }])
+            .await
+            .expect("saved");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(remote.to_owned()),
+                title: "Saved Name".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        // A pushed name must not overwrite the stored saved name.
+        storage
+            .rename_direct_chat(remote, "Push Name")
+            .await
+            .expect("rename push");
+        let unchanged = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(unchanged.title, "Saved Name");
+        // Custom title is kept even when the authoritative name changes.
+        sqlx::query("UPDATE chats SET title = ?, title_custom = 1 WHERE id = ?")
+            .bind("Custom")
+            .bind(chat.id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("custom");
+        storage
+            .rename_direct_chat(remote, "Other Saved")
+            .await
+            .expect("rename custom");
+        let unchanged = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(unchanged.title, "Custom");
     }
 
     #[tokio::test]

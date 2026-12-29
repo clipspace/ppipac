@@ -1139,6 +1139,10 @@ pub struct Contact {
     pub nickname: Option<String>,
     pub phone_number: Option<String>,
     pub avatar_url: Option<String>,
+    /// LID/PN aliases known for this contact (from `chat_aliases`), so a
+    /// client can resolve a raw LID sender to this contact and its phone.
+    #[serde(default)]
+    pub alias_ids: Vec<String>,
     /// Internal sync cursor column. Never serialized.
     #[serde(skip)]
     pub updated_at: DateTime<Utc>,
@@ -2049,6 +2053,45 @@ pub struct NewContact {
     pub name: Option<String>,
     pub phone_number: Option<String>,
     pub avatar_url: Option<String>,
+}
+
+/// Contact sync input that preserves the name source priority. `name_source`
+/// is `saved`, `verified`, `notify` (or absent for legacy callers). The
+/// source-specific fields are kept so backfill and later lower-priority events
+/// can never erase a saved address-book name.
+#[derive(Debug, Clone, Default)]
+pub struct NewContactSync {
+    pub remote_id: Option<String>,
+    pub name: Option<String>,
+    pub name_source: Option<String>,
+    pub saved_name: Option<String>,
+    pub verified_name: Option<String>,
+    pub notify_name: Option<String>,
+    pub phone_number: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
+impl From<NewContact> for NewContactSync {
+    fn from(contact: NewContact) -> Self {
+        Self {
+            remote_id: contact.remote_id,
+            name: contact.name.clone(),
+            name_source: None,
+            saved_name: None,
+            verified_name: None,
+            notify_name: contact.name,
+            phone_number: contact.phone_number,
+            avatar_url: contact.avatar_url,
+        }
+    }
+}
+
+/// What a contact sync changed, so the API can broadcast live updates.
+#[derive(Debug, Default, Clone)]
+pub struct ContactSyncOutcome {
+    pub changed_contacts: Vec<String>,
+    pub renamed_chats: Vec<Uuid>,
+    pub refreshed_messages: Vec<Uuid>,
 }
 
 /* ------------------------------------------------------------------------- */

@@ -6870,7 +6870,7 @@ components:
 
     Contact:
       type: object
-      required: [id, name, nickname, phone_number, avatar_url]
+      required: [id, name, nickname, phone_number, avatar_url, alias_ids]
       properties:
         id:
           type: string
@@ -6885,6 +6885,11 @@ components:
         avatar_url:
           type: [string, "null"]
           format: uri
+        alias_ids:
+          type: array
+          items:
+            type: string
+          description: Known LID/PN aliases for this contact from chat_aliases.
 
     ContactNicknameUpdate:
       type: object

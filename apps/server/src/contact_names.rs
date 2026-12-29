@@ -54,11 +54,42 @@ const PLACEHOLDER_NAMES: &[&str] = &[
     "deleted",
 ];
 
+/// True for an opaque username/contact handle (`d5ifzkzfxtjnzas5yrrzslrzs`)
+/// rather than a human name. Mirrors the bridge/mobile rule: a long single
+/// lowercase alphanumeric token (with digits, or a very long lowercase id) is
+/// not a display name. Human names with spaces, capitals or diacritics stay.
+#[must_use]
+pub fn looks_like_opaque_contact_token(value: &str) -> bool {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if !trimmed.chars().all(|character| {
+        character.is_ascii_lowercase()
+            || character.is_ascii_digit()
+            || matches!(character, '.' | '_' | '-')
+    }) {
+        return false;
+    }
+    let length = trimmed.chars().count();
+    if length < 12 {
+        return false;
+    }
+    if trimmed.chars().any(|character| character.is_ascii_digit()) {
+        return true;
+    }
+    let has_vowel = trimmed
+        .chars()
+        .any(|character| matches!(character, 'a' | 'e' | 'i' | 'o' | 'u' | 'y'));
+    (length >= 18 && !has_vowel) || length >= 24
+}
+
 /// Return the trimmed name when it is a plausible human/saved contact name.
 ///
 /// Rejects empty strings, masked phone placeholders (`+420∙∙∙∙∙∙∙66`),
 /// phone-number-only values, digits, JIDs (including group/broadcast/newsletter
-/// ids), values without any letter and generic placeholders such as `Unknown`.
+/// ids), opaque usernames (`d5ifzkzfxtjnzas5yrrzslrzs`), values without any
+/// letter and generic placeholders such as `Unknown`.
 #[must_use]
 pub fn valid_contact_name(value: &str) -> Option<String> {
     let trimmed = value.trim();
@@ -69,6 +100,9 @@ pub fn valid_contact_name(value: &str) -> Option<String> {
         return None;
     }
     if contains_jid(trimmed) {
+        return None;
+    }
+    if looks_like_opaque_contact_token(trimmed) {
         return None;
     }
     if !trimmed.chars().any(char::is_alphabetic) {
@@ -132,9 +166,26 @@ mod tests {
             "null",
             "💀💀",
             "---",
+            "d5ifzkzfxtjnzas5yrrzslrzs",
+            "anna123456789",
         ] {
             assert_eq!(valid_contact_name(raw), None, "{raw:?}");
             assert!(is_placeholder_name(raw), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn keeps_human_names_and_rejects_opaque_username_tokens() {
+        for name in ["Wookie <3", "Jakub Sixta", "Jana Maršálová", "Marihuana"] {
+            assert_eq!(valid_contact_name(name).as_deref(), Some(name));
+        }
+        for token in [
+            "d5ifzkzfxtjnzas5yrrzslrzs",
+            "anna123456789",
+            "bcdfghjklmnpqrstvwxz",
+        ] {
+            assert!(looks_like_opaque_contact_token(token), "{token}");
+            assert_eq!(valid_contact_name(token), None, "{token}");
         }
     }
 

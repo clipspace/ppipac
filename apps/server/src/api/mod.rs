@@ -53,11 +53,13 @@ use crate::error::AppError;
 use crate::mentions::{
     contains_at_all, is_mentionable_jid, mention_token, replace_at_token, MentionRef,
 };
+#[cfg(test)]
+use crate::models::NewContact;
 use crate::models::{
     now, now_ms, AccountStatus, BridgeAccount, Capabilities, Chat, ChatKind, ChatMediaFilter,
     ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact, DeliveryStatus, Direction,
     InstanceSettings, Media, MediaKind, MediaRef, Message, MessageKind, MessageRead, NewChat,
-    NewContact, NewMedia, NewMessage, NewPoll, NotificationLevel, PinnedMessageSummary, Poll,
+    NewContactSync, NewMedia, NewMessage, NewPoll, NotificationLevel, PinnedMessageSummary, Poll,
     PollOption, PollTotal, PollVoter, QuotedMessageSnapshot, Reminder, ScheduledMessage,
     ScheduledStatus, SearchChatHit, Source, StorageMode, User, UserRole, Vault,
     WhatsAppConnectionState, WhatsAppStatus, QUOTED_SNAPSHOT_METADATA_KEY,
@@ -16617,6 +16619,15 @@ struct ContactEvent {
     lid_remote_id: Option<String>,
     #[serde(default)]
     name: Option<String>,
+    /// `saved`, `verified` or `notify` (older bridges omit it).
+    #[serde(default)]
+    name_source: Option<String>,
+    #[serde(default)]
+    saved_name: Option<String>,
+    #[serde(default)]
+    verified_name: Option<String>,
+    #[serde(default)]
+    notify_name: Option<String>,
     #[serde(default)]
     phone_number: Option<String>,
     #[serde(default)]
@@ -16939,7 +16950,6 @@ async fn upsert_contacts_event(
     // A contact event often carries the address-book name before the chat
     // metadata does; use it to repair a direct chat stuck on a phone number.
     let mut merges = Vec::new();
-    let mut renames = Vec::new();
     let mut kept_contacts = Vec::with_capacity(contacts.len());
     for contact in contacts {
         if is_non_person_jid(&contact.remote_id) {
@@ -16955,23 +16965,52 @@ async fn upsert_contacts_event(
                 merges.push((alias_id, canonical_id));
             }
         }
-        if let Some(name) = contact.name.as_deref().and_then(valid_contact_name) {
-            renames.push((contact.remote_id.clone(), name));
-        }
-        kept_contacts.push(NewContact {
+        let legacy_unsourced = contact.name_source.is_none()
+            && contact.saved_name.is_none()
+            && contact.verified_name.is_none()
+            && contact.notify_name.is_none();
+        let (name_source, saved_name) = if legacy_unsourced {
+            (Some("saved".to_owned()), contact.name.clone())
+        } else {
+            (contact.name_source, contact.saved_name)
+        };
+        kept_contacts.push(NewContactSync {
             remote_id: Some(contact.remote_id),
             name: contact.name,
+            name_source,
+            saved_name,
+            verified_name: contact.verified_name,
+            notify_name: contact.notify_name,
             phone_number: contact.phone_number,
             avatar_url: contact.avatar_url,
         });
     }
-    storage.upsert_contacts(kept_contacts).await?;
-    for (remote_id, name) in renames {
-        storage.rename_direct_chat(&remote_id, &name).await?;
+    let outcome = storage.upsert_contacts_with_sources(kept_contacts).await?;
+    let mut dropped_search = false;
+    if !outcome.refreshed_messages.is_empty() {
+        state.search.drop_user(user_id).await;
+        dropped_search = true;
+    }
+    for remote_id in &outcome.changed_contacts {
+        if let Some(contact) = storage.get_contact(remote_id).await? {
+            state.ws.broadcast(
+                user_id,
+                json!({"type": "contact.updated", "data": {"contact": &contact}}),
+            );
+        }
+    }
+    for chat_id in &outcome.renamed_chats {
+        if let Some(chat) = storage.get_chat(*chat_id).await? {
+            broadcast_chat(state, storage, user_id, chat).await?;
+        }
+    }
+    for message_id in &outcome.refreshed_messages {
+        if let Some(message) = storage.get_message(*message_id).await? {
+            broadcast_message(state, user_id, "message.updated", &message);
+        }
     }
     // Apply the removal after the contact upserts so a client never loses the
     // surviving chat while the canonical row is still being written.
-    let mut dropped_search = false;
     for (alias_id, canonical_id) in merges {
         if !dropped_search {
             state.search.drop_user(user_id).await;
@@ -17833,7 +17872,28 @@ async fn resolved_sender_name(
     sender_id: Option<&str>,
     raw_name: Option<&str>,
 ) -> Result<Option<String>, AppError> {
-    if let Some(name) = raw_name.and_then(valid_contact_name) {
+    let raw_valid = raw_name.and_then(valid_contact_name);
+    let raw_priority = if raw_valid.is_some() { 2u8 } else { 0u8 };
+    // A saved/verified contact name beats the raw push name; a push name is
+    // only an equal-priority (notify) or higher-than-legacy source.
+    if let Some(sender_id) = sender_id {
+        if !sender_id.trim().is_empty() && !is_non_person_jid(sender_id) {
+            let (contact_name, contact_priority) =
+                storage.contact_display_name(sender_id, account_id).await?;
+            if let Some(name) = contact_name {
+                if contact_priority > raw_priority {
+                    return Ok(Some(name));
+                }
+                if contact_priority == raw_priority && contact_priority >= 3 {
+                    return Ok(Some(name));
+                }
+                if raw_valid.is_none() {
+                    return Ok(Some(name));
+                }
+            }
+        }
+    }
+    if let Some(name) = raw_valid {
         return Ok(Some(name));
     }
     let Some(sender_id) = sender_id else {
@@ -50417,6 +50477,17 @@ mod tests {
             }),
             "the LID digit phone never survives: {contacts:?}"
         );
+        let canonical_contact = contacts
+            .iter()
+            .find(|contact| contact.id == "420123@s.whatsapp.net")
+            .expect("canonical contact");
+        assert!(
+            canonical_contact
+                .alias_ids
+                .iter()
+                .any(|alias| alias == "123@lid"),
+            "alias_ids exposes the LID twin: {canonical_contact:?}"
+        );
         let events = drain_ws_events(&mut rx);
         assert!(
             events.iter().any(|(user_id, event)| {
@@ -50430,6 +50501,119 @@ mod tests {
         let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["chats"].as_array().expect("chats").len(), 1, "{body}");
+    }
+
+    #[tokio::test]
+    async fn bridge_saved_contact_event_updates_and_broadcasts_contact_chat_and_message() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "saved-contact-broadcast").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let pn = "420732938001@s.whatsapp.net";
+        let lid = "82536487207026@lid";
+        let chat = storage
+            .upsert_chat(direct_chat(pn, "Damian Losos"))
+            .await
+            .expect("chat");
+        storage
+            .upsert_contacts(vec![NewContact {
+                remote_id: Some(pn.to_owned()),
+                name: Some("Damian Losos".to_owned()),
+                phone_number: Some("+420732938001".to_owned()),
+                avatar_url: None,
+            }])
+            .await
+            .expect("contact");
+        storage
+            .upsert_chat_alias(lid, pn, None)
+            .await
+            .expect("alias");
+        let mut pushed = direct_message(chat.id, "wa-push-saved-1");
+        pushed.sender_id = Some(pn.to_owned());
+        pushed.sender_name = Some("Damian Losos".to_owned());
+        let pushed = storage.insert_message(pushed).await.expect("message");
+        let mut rx = server.state.ws.subscribe();
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "contacts",
+                user.id,
+                "evt-saved-contact-broadcast",
+                json!({
+                    "contacts": [{
+                        "remote_id": pn,
+                        "lid_remote_id": lid,
+                        "name": "Wookie <3",
+                        "name_source": "saved",
+                        "saved_name": "Wookie <3",
+                        "notify_name": "Damian Losos",
+                        "phone_number": "+420732938001",
+                    }]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let contact = storage
+            .get_contact(pn)
+            .await
+            .expect("contact")
+            .expect("row");
+        assert_eq!(contact.name.as_deref(), Some("Wookie <3"));
+        assert!(contact.alias_ids.iter().any(|alias| alias == lid));
+        let chat_row = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!(chat_row.title, "Wookie <3");
+        let message = storage
+            .get_message(pushed.id)
+            .await
+            .expect("message")
+            .expect("row");
+        assert_eq!(message.sender_name.as_deref(), Some("Wookie <3"));
+
+        let events = drain_ws_events(&mut rx);
+        assert!(
+            events.iter().any(|(user_id, event)| {
+                *user_id == user.id
+                    && event["type"] == "contact.updated"
+                    && event["data"]["contact"]["id"] == pn
+                    && event["data"]["contact"]["name"] == "Wookie <3"
+                    && event["data"]["contact"]["alias_ids"]
+                        .as_array()
+                        .is_some_and(|ids| ids.iter().any(|id| id == lid))
+            }),
+            "contact.updated with saved name and alias_ids: {events:?}"
+        );
+        assert!(
+            events.iter().any(|(user_id, event)| {
+                *user_id == user.id
+                    && event["type"] == "chat.updated"
+                    && event["data"]["chat"]["title"] == "Wookie <3"
+            }),
+            "chat.updated with the saved title: {events:?}"
+        );
+        assert!(
+            events.iter().any(|(user_id, event)| {
+                *user_id == user.id
+                    && event["type"] == "message.updated"
+                    && event["data"]["message"]["id"] == pushed.id.to_string()
+                    && event["data"]["message"]["sender_name"] == "Wookie <3"
+            }),
+            "message.updated for refreshed sender names: {events:?}"
+        );
+
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/contacts", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let contacts = body["contacts"].as_array().expect("contacts");
+        let api_contact = contacts
+            .iter()
+            .find(|contact| contact["id"] == pn)
+            .expect("api contact");
+        assert_eq!(api_contact["name"], "Wookie <3");
+        assert!(api_contact["alias_ids"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|id| id == lid)));
     }
 
     #[tokio::test]

@@ -2223,6 +2223,8 @@ export interface Contact {
   nickname: string | null;
   phone_number: string | null;
   avatar_url: string | null;
+  /** Known LID/PN aliases from `chat_aliases`; lets clients resolve raw LID senders. */
+  alias_ids: string[];
 }
 
 export interface ContactNicknameUpdate {
@@ -2328,6 +2330,7 @@ export const WS_EVENT_TYPES = [
   "message.deleted",
   "chat.updated",
   "chat.deleted",
+  "contact.updated",
   "account.updated",
   "connection",
   "poll.updated",
@@ -2378,6 +2381,11 @@ export interface MessageDeletedEvent {
 export interface ChatUpdatedEvent {
   type: "chat.updated";
   data: { chat: Chat };
+}
+
+export interface ContactUpdatedEvent {
+  type: "contact.updated";
+  data: { contact: Contact };
 }
 
 export interface ChatDeletedEvent {
@@ -2550,6 +2558,7 @@ export type WsEvent =
   | MessageDeletedEvent
   | ChatUpdatedEvent
   | ChatDeletedEvent
+  | ContactUpdatedEvent
   | AccountUpdatedEvent
   | ConnectionEvent
   | PollUpdatedEvent
