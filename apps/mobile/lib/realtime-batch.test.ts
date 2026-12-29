@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyNoticeOps,
   coalesceRealtimeEvents,
+  deltaOnReady,
   REALTIME_BATCH_MAX,
   REALTIME_BATCH_MS,
   runRealtimeEvents,
@@ -14,6 +15,14 @@ import {
 const messageNew = (id: string): RealtimeEvent => ({
   type: "message.new",
   data: { message: { id } },
+});
+
+describe("delta after a socket connects", () => {
+  it("never skips the gap between the bootstrap and the first socket", () => {
+    expect(deltaOnReady(1, true)).toBe("now");
+    expect(deltaOnReady(1, false)).toBe("after-bootstrap");
+    expect(deltaOnReady(2, false)).toBe("now");
+  });
 });
 
 describe("realtime event coalescing", () => {

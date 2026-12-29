@@ -8,6 +8,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -496,6 +497,158 @@ impl Database {
                 .fetch_all(&self.pool)
                 .await?;
         rows.iter().map(|row| Ok(row.try_get("token")?)).collect()
+    }
+
+    /// Remember which language a phone uses, for text the server has to write
+    /// itself (the unlock hint of a locked-vault banner).
+    pub async fn set_push_token_locale(
+        &self,
+        user_id: Uuid,
+        token: &str,
+        locale: &str,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "INSERT INTO push_token_locales (user_id, token, locale) \
+             SELECT user_id, token, ? FROM push_tokens WHERE user_id = ? AND token = ? \
+             ON CONFLICT(user_id, token) DO UPDATE SET locale = excluded.locale",
+        )
+        .bind(locale)
+        .bind(user_id.to_string())
+        .bind(token.trim())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Token to language for one account; a phone that never said is absent.
+    pub async fn push_token_locales(
+        &self,
+        user_id: Uuid,
+    ) -> Result<HashMap<String, String>, AppError> {
+        let rows = sqlx::query("SELECT token, locale FROM push_token_locales WHERE user_id = ?")
+            .bind(user_id.to_string())
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|row| Ok((row.try_get("token")?, row.try_get("locale")?)))
+            .collect()
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Locked-vault inbox                                                    */
+    /* --------------------------------------------------------------------- */
+
+    /// Publish the key others may seal with. Written on every unlock.
+    pub async fn set_inbox_key(&self, user_id: Uuid, public_key: &[u8]) -> Result<(), AppError> {
+        sqlx::query(
+            "INSERT INTO vault_inbox_keys (user_id, public_key) VALUES (?, ?) \
+             ON CONFLICT(user_id) DO UPDATE SET public_key = excluded.public_key",
+        )
+        .bind(user_id.to_string())
+        .bind(public_key)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn inbox_key(&self, user_id: Uuid) -> Result<Option<Vec<u8>>, AppError> {
+        Ok(
+            sqlx::query_scalar("SELECT public_key FROM vault_inbox_keys WHERE user_id = ?")
+                .bind(user_id.to_string())
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Store one sealed item and drop the oldest ones past `keep`.
+    pub async fn push_inbox(
+        &self,
+        user_id: Uuid,
+        lane: &str,
+        sealed: &[u8],
+        keep: i64,
+    ) -> Result<i64, AppError> {
+        let user = user_id.to_string();
+        let id = sqlx::query(
+            "INSERT INTO vault_inbox (user_id, lane, sealed, created_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(&user)
+        .bind(lane)
+        .bind(sealed)
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?
+        .last_insert_rowid();
+        sqlx::query(
+            "DELETE FROM vault_inbox WHERE user_id = ? AND lane = ? AND id <= \
+             (SELECT id FROM vault_inbox WHERE user_id = ? AND lane = ? \
+              ORDER BY id DESC LIMIT 1 OFFSET ?)",
+        )
+        .bind(&user)
+        .bind(lane)
+        .bind(&user)
+        .bind(lane)
+        .bind(keep)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    pub async fn replace_inbox(&self, id: i64, sealed: &[u8]) -> Result<(), AppError> {
+        sqlx::query("UPDATE vault_inbox SET sealed = ? WHERE id = ?")
+            .bind(sealed)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_inbox(&self, id: i64) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM vault_inbox WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Ids waiting in one lane, oldest first.
+    pub async fn inbox_ids(&self, user_id: Uuid, lane: &str) -> Result<Vec<i64>, AppError> {
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM vault_inbox WHERE user_id = ? AND lane = ? ORDER BY id",
+        )
+        .bind(user_id.to_string())
+        .bind(lane)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn inbox_item(&self, id: i64) -> Result<Option<Vec<u8>>, AppError> {
+        Ok(
+            sqlx::query_scalar("SELECT sealed FROM vault_inbox WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn inbox_bytes(&self, user_id: Uuid, lane: &str) -> Result<i64, AppError> {
+        Ok(sqlx::query_scalar(
+            "SELECT COALESCE(SUM(LENGTH(sealed)), 0) FROM vault_inbox \
+             WHERE user_id = ? AND lane = ?",
+        )
+        .bind(user_id.to_string())
+        .bind(lane)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub async fn inbox_waiting(&self, user_id: Uuid) -> Result<bool, AppError> {
+        let found: i64 =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM vault_inbox WHERE user_id = ?)")
+                .bind(user_id.to_string())
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(found != 0)
     }
 
     /// Drop registrations FCM reported as dead.
@@ -2741,6 +2894,28 @@ const SERVER_SCHEMA: &[&str] = &[
         PRIMARY KEY(user_id, token)
     )",
     "CREATE INDEX IF NOT EXISTS idx_push_tokens_token ON push_tokens(token)",
+    "CREATE TABLE IF NOT EXISTS push_token_locales (
+        user_id TEXT NOT NULL,
+        token TEXT NOT NULL,
+        locale TEXT NOT NULL,
+        PRIMARY KEY(user_id, token),
+        FOREIGN KEY(user_id, token) REFERENCES push_tokens(user_id, token) ON DELETE CASCADE
+    )",
+    // Messages that arrived for a locked vault. `sealed` can only be opened
+    // with the recipient's DEK, which the server does not have while the vault
+    // is locked; the public key can only seal (see crypto::seal_inbox).
+    "CREATE TABLE IF NOT EXISTS vault_inbox_keys (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        public_key BLOB NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS vault_inbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        lane TEXT NOT NULL,
+        sealed BLOB NOT NULL,
+        created_at INTEGER NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_vault_inbox_user ON vault_inbox(user_id, lane, id)",
     // SMS gateway device-token auth lives in the global DB for the same reason
     // as push tokens: the phone must authenticate and heartbeat while the vault
     // is locked. The per-user messages.db mirrors the device list for status.

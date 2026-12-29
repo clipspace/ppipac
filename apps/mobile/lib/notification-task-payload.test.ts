@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { NOTIFICATION_ACTIONS } from "./notification-actions";
 import {
+  lockedChatFromData,
   backgroundPlannerInput,
   parseBackgroundNotificationResponse,
 } from "./notification-task-payload";
@@ -137,5 +138,19 @@ describe("background notification response payload", () => {
     });
     expect(response?.route).toBe("updates");
     expect(response?.chatId).toBeNull();
+  });
+});
+
+describe("locked-vault banner data", () => {
+  it("reads the chat a tap should open after the unlock", () => {
+    expect(
+      lockedChatFromData({ chat_ref: "42@s.whatsapp.net", chat_ref_account: "acc" }),
+    ).toEqual({ remoteId: "42@s.whatsapp.net", accountId: "acc" });
+    expect(lockedChatFromData({ chat_ref: "ppipac:lobby" })).toEqual({
+      remoteId: "ppipac:lobby",
+      accountId: null,
+    });
+    expect(lockedChatFromData({ chat_id: "chat-1" })).toBeNull();
+    expect(lockedChatFromData(null)).toBeNull();
   });
 });

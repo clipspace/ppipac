@@ -21,6 +21,9 @@ bridge protocol (not part of the public API).
 > - `GET /api/v1/directory/search` and `POST /api/v1/chats/direct/start`
 >   (cross-source contact lookup + direct chat creation; also
 >   `POST /api/v1/chats/direct/from-message` for WhatsApp private reply).
+> - `GET /api/v1/chats/resolve?remote_id=…&account_id=…` finds the chat a
+>   locked-vault notification was about (`423` while locked, `404` unknown).
+>   `POST /api/v1/push/tokens` accepts an optional `locale`.
 > - SMS gateway: `POST /api/v1/sms/devices`, `GET /api/v1/sms/status`,
 >   `POST /api/v1/sms/devices/revoke`, `POST /api/v1/sms/chats`,
 >   `POST /api/v1/sms/heartbeat`, `GET/POST /api/v1/sms/commands[/claim|/ack]`

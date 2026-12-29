@@ -304,6 +304,7 @@ impl AppState {
         };
 
         let push = crate::push::PushDispatcher::new(config.clone(), Arc::clone(&db), fcm.clone());
+        let local_db = Arc::clone(&db);
         let state = Self {
             config,
             db,
@@ -319,7 +320,7 @@ impl AppState {
             rules,
             instance,
             scheduler_wake: Arc::new(tokio::sync::Notify::new()),
-            local: Arc::new(crate::local::LocalQueue::default()),
+            local: Arc::new(crate::local::LocalQueue::new(local_db)),
             fcm,
             push,
             directory_cache: Arc::new(std::sync::Mutex::new(
@@ -567,8 +568,7 @@ impl AppState {
                         }
                         scheduler_wake.notify_waiters();
                         if let Ok(Some(user)) = app.db.find_user_by_id(user_id).await {
-                            crate::local::flush_pending(&app, user.clone()).await;
-                            crate::api::flush_pending_bridge(&app, &user).await;
+                            crate::local::flush_inbox(&app, &user).await;
                             // Beeper-style user sessions live only while the
                             // vault is open; reconnect them after a restart.
                             let resume_state = Arc::new(app.detached());
@@ -604,6 +604,11 @@ impl AppState {
                                 ),
                             }
                         });
+                    }
+                    Ok(UnlockEvent::InboxWaiting(user_id)) => {
+                        if let Ok(Some(user)) = app.db.find_user_by_id(user_id).await {
+                            crate::local::flush_inbox(&app, &user).await;
+                        }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(broadcast::error::RecvError::Closed) => break,

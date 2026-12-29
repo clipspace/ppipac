@@ -4,9 +4,13 @@ import * as Notifications from "expo-notifications";
 import * as SecureStore from "expo-secure-store";
 
 import { api } from "./api";
-import { translateCurrent } from "./i18n/locales";
+import { getActiveLocale, translateCurrent } from "./i18n/locales";
 import { kv } from "./kv";
-import { NOTIFICATION_ACTIONS } from "./notification-actions";
+import {
+  NOTIFICATION_ACTIONS,
+  type LockedChatTarget,
+} from "./notification-actions";
+import { lockedChatFromData } from "./notification-task-payload";
 import { shouldNotifyUpdate, updateNoticeBody } from "./update-notice";
 
 const TOKEN_KEY = "ppipac.push.token";
@@ -126,7 +130,7 @@ export async function registerPushToken(): Promise<void> {
     if (!value) return;
     currentToken = value;
     await SecureStore.setItemAsync(TOKEN_KEY, value).catch(() => {});
-    await api.registerPushToken(value);
+    await api.registerPushToken(value, getActiveLocale());
   } catch {
     // No Play services, a dev client, or push disabled on the server: the app
     // still works, it just does not get native notifications.
@@ -174,6 +178,29 @@ export async function dismissChatNotification(chatId: string): Promise<void> {
         | Record<string, unknown>
         | undefined;
       if (data?.chat_id !== chatId) continue;
+      await Notifications.dismissNotificationAsync(
+        notification.request.identifier,
+      ).catch(() => {});
+    }
+  } catch {
+    // No permission or unsupported platform: dismissal is best effort.
+  }
+}
+
+/** Remove every "unlock to read" banner of a chat that is now open. */
+export async function dismissLockedChatNotifications(
+  target: LockedChatTarget,
+): Promise<void> {
+  try {
+    const presented = await Notifications.getPresentedNotificationsAsync();
+    for (const notification of presented) {
+      const found = lockedChatFromData(notification.request.content.data);
+      if (
+        found?.remoteId !== target.remoteId ||
+        found.accountId !== target.accountId
+      ) {
+        continue;
+      }
       await Notifications.dismissNotificationAsync(
         notification.request.identifier,
       ).catch(() => {});

@@ -112,6 +112,19 @@ function receiptStatus(data: unknown): string | null {
  * including repeated `message.new`/`message.deleted` — is kept in arrival
  * order.
  */
+/**
+ * What a `ready` socket event needs. Something can arrive after the bootstrap
+ * snapshot but before the socket listens (messages that waited for the unlock,
+ * for example), so the first connection needs a delta as well; while the
+ * bootstrap is still running it has to wait for its cursor.
+ */
+export function deltaOnReady(
+  readyCount: number,
+  bootstrapped: boolean,
+): "now" | "after-bootstrap" {
+  return readyCount > 1 || bootstrapped ? "now" : "after-bootstrap";
+}
+
 export function coalesceRealtimeEvents(
   events: readonly RealtimeEvent[],
 ): RealtimeEvent[] {
