@@ -101,6 +101,19 @@ function receiptStatus(data: unknown): string | null {
 }
 
 /**
+ * What a `ready` socket event needs. Something can arrive after the bootstrap
+ * snapshot but before the socket listens (messages that waited for the unlock,
+ * for example), so the first connection needs a delta as well; while the
+ * bootstrap is still running it has to wait for its cursor.
+ */
+export function deltaOnReady(
+  readyCount: number,
+  bootstrapped: boolean,
+): "now" | "after-bootstrap" {
+  return readyCount > 1 || bootstrapped ? "now" : "after-bootstrap";
+}
+
+/**
  * Collapse repeated `message.updated` per message id, `chat.updated` per chat
  * id, and `receipt` batches per message id to one event at the position of
  * that message's last occurrence, so ordering relative to `message.new` /

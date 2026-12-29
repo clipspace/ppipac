@@ -2284,6 +2284,7 @@ export const ru: Record<TranslationKey, string> = {
   "discord.hideHeader": "Скрыть заголовок",
   "discord.signInTitle": "Вход в Discord",
   "discord.hint": "Войдите в Discord в браузере ppipac. Ваш пароль, hCaptcha и любая проверка остаются на странице Discord; ppipac читает токен сеанса только после входа. Если это не сработает, используйте пароль или токен вручную.",
+  "discord.passkeyHint": "Ключи доступа и ключи безопасности не работают в этом браузере. Если Discord их запросит, нажмите «Verify with something else» и введите код из приложения, SMS или резервный код.",
   "discord.loading": "Загрузка Discord…",
   "discord.detecting": "Ожидание завершения входа в Discord…",
   "discord.detectedTitle": "Сеанс Discord обнаружен",

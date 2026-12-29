@@ -74,6 +74,8 @@ fn password_hasher() -> Argon2<'static> {
 pub enum UnlockEvent {
     Locked(Uuid),
     Unlocked(Uuid),
+    /// Something was queued for a vault that opened in the meantime.
+    InboxWaiting(Uuid),
 }
 
 struct UnlockedKey {
@@ -138,6 +140,14 @@ impl UnlockRegistry {
             },
         );
         let _ = self.events.send(UnlockEvent::Unlocked(user_id));
+    }
+
+    /// Ask for another inbox replay when the vault opened while an item was
+    /// being queued: the replay triggered by that unlock may have missed it.
+    pub fn nudge_inbox(&self, user_id: Uuid) {
+        if self.peek_key(user_id).is_some() {
+            let _ = self.events.send(UnlockEvent::InboxWaiting(user_id));
+        }
     }
 
     /// Apply the account's `system.auto_lock_minutes` choice to a live vault.

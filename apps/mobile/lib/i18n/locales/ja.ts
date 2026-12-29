@@ -2271,6 +2271,7 @@ export const ja: Record<TranslationKey, string> = {
   "discord.hideHeader": "ヘッダーを非表示",
   "discord.signInTitle": "Discord にサインイン",
   "discord.hint": "ppipac のブラウザーで Discord にサインインしてください。パスワード、hCaptcha、その他の認証はすべて Discord のページ内に留まり、ppipac はサインイン後にセッショントークンのみを読み取ります。うまくいかない場合は、パスワードまたはトークンを手動で使用してください。",
+  "discord.passkeyHint": "このブラウザーではパスキーとセキュリティキーは使えません。Discord に求められたら「Verify with something else」をタップし、認証アプリのコード、SMS、またはバックアップコードを使ってください。",
   "discord.loading": "Discord を読み込んでいます…",
   "discord.detecting": "Discord のサインイン完了を待っています…",
   "discord.detectedTitle": "Discord のセッションを検出しました",

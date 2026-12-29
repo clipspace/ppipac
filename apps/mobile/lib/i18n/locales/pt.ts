@@ -2289,6 +2289,7 @@ export const pt: Record<TranslationKey, string> = {
   "discord.hideHeader": "Ocultar cabeçalho",
   "discord.signInTitle": "Iniciar sessão no Discord",
   "discord.hint": "Inicie sessão no Discord no navegador do ppipac. A sua palavra-passe, o hCaptcha e qualquer verificação ficam na página do Discord; o ppipac apenas lê o token de sessão depois de ter sessão iniciada. Se falhar, use a palavra-passe ou um token manualmente.",
+  "discord.passkeyHint": "As chaves de acesso e de segurança não funcionam neste navegador. Se o Discord pedir uma, toque em “Verify with something else” e use um código da app de autenticação, um SMS ou um código de reserva.",
   "discord.loading": "A carregar o Discord…",
   "discord.detecting": "A aguardar a conclusão do início de sessão no Discord…",
   "discord.detectedTitle": "Sessão do Discord detetada",

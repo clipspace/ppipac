@@ -2283,6 +2283,7 @@ export const es: Record<TranslationKey, string> = {
   "discord.hideHeader": "Ocultar encabezado",
   "discord.signInTitle": "Iniciar sesión en Discord",
   "discord.hint": "Inicia sesión en Discord en el navegador de ppipac. Tu contraseña, el hCaptcha y cualquier verificación permanecen en la página de Discord; ppipac solo lee el token de sesión cuando has iniciado sesión. Si falla, usa tu contraseña o un token manualmente.",
+  "discord.passkeyHint": "Las llaves de acceso y de seguridad no funcionan en este navegador. Si Discord las pide, toca «Verify with something else» y usa un código de la app de autenticación, un SMS o un código de respaldo.",
   "discord.loading": "Cargando Discord…",
   "discord.detecting": "Esperando a que termine el inicio de sesión en Discord…",
   "discord.detectedTitle": "Sesión de Discord detectada",

@@ -2271,6 +2271,7 @@ export const id: Record<TranslationKey, string> = {
   "discord.hideHeader": "Sembunyikan header",
   "discord.signInTitle": "Masuk ke Discord",
   "discord.hint": "Masuk ke Discord di peramban ppipac. Kata sandi, hCaptcha, dan verifikasi apa pun tetap di halaman Discord; ppipac hanya membaca token sesi setelah kamu masuk. Jika itu gagal, gunakan kata sandi atau token secara manual.",
+  "discord.passkeyHint": "Passkey dan kunci keamanan tidak berfungsi di peramban ini. Jika Discord memintanya, ketuk “Verify with something else” lalu gunakan kode autentikator, SMS, atau kode cadangan.",
   "discord.loading": "Memuat Discord…",
   "discord.detecting": "Menunggu proses masuk Discord selesai…",
   "discord.detectedTitle": "Sesi Discord terdeteksi",

@@ -6,7 +6,9 @@
 //! rooms between two accounts. In both cases a message is copied into each
 //! participant's own (individually encrypted) storage. If a participant's
 //! vault is locked the copy is held in memory and delivered on their next
-//! unlock; it is never written as plaintext.
+//! unlock. A second copy, sealed so that only the recipient's vault key can
+//! open it, goes to the server database so a restart does not lose a message
+//! the phone was already notified about. Nothing is written as plaintext.
 //!
 //! Local rooms without a single peer (the lobby) carry text only.
 //! `Capabilities::TEXT_ONLY` is enforced on the server, so media, replies and
@@ -18,17 +20,21 @@
 //! each action updates the other account's own copy and broadcasts the event
 //! there; none of them is a network claim.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
+use crate::crypto::{self, UserKey};
+use crate::db::Database;
 use crate::error::AppError;
 use crate::models::{
     Chat, ChatKind, DeliveryStatus, Direction, MediaKind, Message, MessageKind, NewChat, NewMedia,
-    NewMessage, Source, User,
+    NewMessage, Source, StorageMode, User,
 };
 use crate::state::AppState;
 use crate::storage::UserStorage;
@@ -46,7 +52,7 @@ const DM_PREFIX: &str = "ppipac:dm:";
 /// Media bytes read from the sender's vault, ready to be re-encrypted into a
 /// recipient's own vault. Kept in memory with a copy waiting for a locked vault;
 /// it is never written to disk unencrypted.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PendingMedia {
     pub kind: MediaKind,
     pub mime_type: String,
@@ -61,7 +67,13 @@ pub struct PendingMedia {
     pub waveform: Option<Vec<u32>>,
     pub transcription: Option<String>,
     pub transcription_status: Option<String>,
+    /// Sealed behind the JSON header instead of inside it.
+    #[serde(skip, default = "no_bytes")]
     pub bytes: Arc<[u8]>,
+}
+
+fn no_bytes() -> Arc<[u8]> {
+    Arc::from(Vec::new())
 }
 
 impl fmt::Debug for PendingMedia {
@@ -76,8 +88,11 @@ impl fmt::Debug for PendingMedia {
 }
 
 /// A copy waiting for a locked vault.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingLocal {
+    /// Row of the sealed copy on disk, once there is one.
+    #[serde(skip)]
+    pub inbox_id: Option<i64>,
     pub room: String,
     /// Title of the recipient's copy (`ppipac lobby`, or the sender's name).
     pub chat_title: String,
@@ -114,7 +129,7 @@ impl PendingLocal {
 }
 
 /// A follow-up action that belongs to a copy already in the recipient's vault.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum LocalMutationAction {
     Edit { text: String },
     Delete { reason: String },
@@ -122,8 +137,10 @@ pub enum LocalMutationAction {
 }
 
 /// An edit/delete/reaction waiting for a locked vault.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingMutation {
+    #[serde(skip)]
+    pub inbox_id: Option<i64>,
     pub room: String,
     /// The actor's id; reactions are stored under it on both sides.
     pub actor_id: Uuid,
@@ -134,17 +151,20 @@ pub struct PendingMutation {
 
 /// An inbound bridge message whose account was locked. It cannot be decrypted
 /// or stored yet, so the raw event waits in memory and is replayed on unlock.
-/// The phone is notified right away; the words never touch the disk.
-#[derive(Debug, Clone)]
+/// The phone is notified right away; on disk the event exists only sealed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingBridgeMessage {
+    #[serde(skip)]
+    pub inbox_id: Option<i64>,
     /// `"message"` or `"call"`; the unlock replay dispatches on it.
     pub kind: String,
     pub data: serde_json::Value,
     pub source: Source,
     pub account_id: Option<Uuid>,
-    /// Event timestamp in milliseconds, used only to keep the queue ordered:
-    /// the queue drops the oldest context, so an event older than everything
-    /// waiting is refused instead of evicting a fresher one.
+    /// When the bridge received the event, in milliseconds. It keeps the queue
+    /// ordered: the queue drops the oldest context, so an event older than
+    /// everything waiting is refused instead of evicting a fresher one. The
+    /// replay also judges a message's age against it.
     pub timestamp_ms: i64,
 }
 
@@ -158,6 +178,57 @@ const MAX_QUEUED: usize = 500;
 /// the `[attachment]` text marker instead of keeping their bytes in memory.
 const MAX_QUEUED_MEDIA_BYTES: usize = 32 * 1024 * 1024;
 
+/// Sealed follow-ups kept on disk per account.
+const MAX_SEALED_MUTATIONS: usize = 2000;
+
+/// The three queues as they are named in the `vault_inbox` table.
+#[derive(Debug, Clone, Copy)]
+enum Lane {
+    Copy,
+    Mutation,
+    Bridge,
+}
+
+impl Lane {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Copy => "copy",
+            Self::Mutation => "mutation",
+            Self::Bridge => "bridge",
+        }
+    }
+
+    const fn keep(self) -> i64 {
+        match self {
+            Self::Copy | Self::Bridge => MAX_QUEUED as i64,
+            Self::Mutation => MAX_SEALED_MUTATIONS as i64,
+        }
+    }
+
+    /// Binds a sealed item to its owner and queue.
+    fn aad(self, user_id: Uuid) -> String {
+        format!("ppipac:v1:inbox:{user_id}:{}", self.as_str())
+    }
+}
+
+/// `header length (u32 LE) || JSON header || attachment bytes`.
+fn encode_item<T: Serialize>(item: &T, bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    let header = Zeroizing::new(serde_json::to_vec(item).ok()?);
+    let length = u32::try_from(header.len()).ok()?;
+    let mut output = Zeroizing::new(Vec::with_capacity(4 + header.len() + bytes.len()));
+    output.extend_from_slice(&length.to_le_bytes());
+    output.extend_from_slice(&header);
+    output.extend_from_slice(bytes);
+    Some(output)
+}
+
+fn decode_item<T: serde::de::DeserializeOwned>(plain: &[u8]) -> Option<(T, &[u8])> {
+    let (length, rest) = plain.split_first_chunk::<4>()?;
+    let length = usize::try_from(u32::from_le_bytes(*length)).ok()?;
+    let (header, bytes) = rest.split_at_checked(length)?;
+    Some((serde_json::from_slice(header).ok()?, bytes))
+}
+
 /// Queued copies for one locked account plus the media bytes they currently
 /// account for.
 #[derive(Debug, Default)]
@@ -167,10 +238,17 @@ struct QueuedCopies {
     budget_logged: bool,
 }
 
-/// In-memory queue of copies for users whose vault is locked. At-least-once:
-/// insertion deduplicates by `remote_id`, so a replay cannot double-post.
-#[derive(Debug)]
+/// Queue of copies for users whose vault is locked, mirrored to disk in sealed
+/// form. At-least-once: insertion deduplicates by `remote_id`, so a replay
+/// cannot double-post.
+///
+/// An account that has not unlocked since sealing was introduced has no public
+/// key yet; its items wait in memory only, as they always did.
 pub struct LocalQueue {
+    /// `None` only in unit tests of the in-memory rules.
+    db: Option<Arc<Database>>,
+    /// One replay per account at a time; see [`flush_inbox`].
+    replays: Mutex<HashMap<Uuid, Arc<Mutex<()>>>>,
     pending: Mutex<HashMap<Uuid, QueuedCopies>>,
     mutations: Mutex<HashMap<Uuid, Vec<PendingMutation>>>,
     bridge: Mutex<HashMap<Uuid, VecDeque<PendingBridgeMessage>>>,
@@ -180,6 +258,8 @@ pub struct LocalQueue {
 impl Default for LocalQueue {
     fn default() -> Self {
         Self {
+            db: None,
+            replays: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             mutations: Mutex::new(HashMap::new()),
             bridge: Mutex::new(HashMap::new()),
@@ -188,7 +268,217 @@ impl Default for LocalQueue {
     }
 }
 
+impl fmt::Debug for LocalQueue {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("LocalQueue").finish_non_exhaustive()
+    }
+}
+
 impl LocalQueue {
+    #[must_use]
+    pub fn new(db: Arc<Database>) -> Self {
+        Self {
+            db: Some(db),
+            ..Self::default()
+        }
+    }
+
+    async fn replay_lock(&self, user_id: Uuid) -> Arc<Mutex<()>> {
+        Arc::clone(self.replays.lock().await.entry(user_id).or_default())
+    }
+
+    /// Seal one item for its owner. `None` when it can only wait in memory.
+    async fn seal<T: Serialize>(
+        &self,
+        user_id: Uuid,
+        lane: Lane,
+        item: &T,
+        bytes: &[u8],
+    ) -> Option<(&Arc<Database>, Vec<u8>)> {
+        let db = self.db.as_ref()?;
+        let public = match db.inbox_key(user_id).await {
+            Ok(Some(public)) => <[u8; crypto::INBOX_KEY_LEN]>::try_from(public).ok()?,
+            Ok(None) => {
+                tracing::debug!(%user_id, "no inbox key yet; a queued item waits in memory only");
+                return None;
+            }
+            Err(error) => {
+                tracing::warn!(%user_id, code = error.code(), "could not read an inbox key");
+                return None;
+            }
+        };
+        let plain = encode_item(item, bytes)?;
+        match crypto::seal_inbox(&public, &plain, lane.aad(user_id).as_bytes()) {
+            Ok(sealed) => Some((db, sealed)),
+            Err(error) => {
+                tracing::warn!(%user_id, %error, "could not seal a queued item");
+                None
+            }
+        }
+    }
+
+    /// Write the sealed copy of an item, returning its row id.
+    async fn persist<T: Serialize>(
+        &self,
+        user_id: Uuid,
+        lane: Lane,
+        item: &T,
+        bytes: &[u8],
+    ) -> Option<i64> {
+        let (db, sealed) = self.seal(user_id, lane, item, bytes).await?;
+        match db
+            .push_inbox(user_id, lane.as_str(), &sealed, lane.keep())
+            .await
+        {
+            Ok(id) => Some(id),
+            Err(error) => {
+                tracing::warn!(%user_id, code = error.code(), "could not store a queued item");
+                None
+            }
+        }
+    }
+
+    /// Forget the sealed copy of an item that was delivered or given up.
+    pub async fn settle(&self, inbox_id: Option<i64>) {
+        let (Some(db), Some(id)) = (self.db.as_ref(), inbox_id) else {
+            return;
+        };
+        if let Err(error) = db.delete_inbox(id).await {
+            // Harmless: the next replay is deduplicated by remote id.
+            tracing::warn!(
+                code = error.code(),
+                "could not remove a delivered queue item"
+            );
+        }
+    }
+
+    /// Rows of one lane that are not in memory, opened with the vault key.
+    async fn load_sealed<T: serde::de::DeserializeOwned>(
+        &self,
+        user_id: Uuid,
+        lane: Lane,
+        key: &UserKey,
+        known: &HashSet<i64>,
+        mut accept: impl FnMut(i64, T, &[u8]),
+    ) -> Result<(), AppError> {
+        let Some(db) = self.db.as_ref() else {
+            return Ok(());
+        };
+        let aad = lane.aad(user_id);
+        for id in db.inbox_ids(user_id, lane.as_str()).await? {
+            if known.contains(&id) {
+                continue;
+            }
+            let Some(sealed) = db.inbox_item(id).await? else {
+                continue;
+            };
+            let opened = crypto::open_inbox(key, &sealed, aad.as_bytes()).ok();
+            if let Some((item, bytes)) = opened.as_deref().and_then(|plain| decode_item(plain)) {
+                accept(id, item, bytes);
+            } else {
+                // Keep the row: dropping it would hide a real message loss.
+                tracing::warn!(%user_id, id, "a sealed queue item could not be opened");
+            }
+        }
+        Ok(())
+    }
+
+    /// Bring back what a previous server process had queued. Everything on
+    /// disk that is not in memory is older than what is in memory, so it goes
+    /// in front.
+    async fn restore(&self, user_id: Uuid, key: &UserKey) -> Result<(), AppError> {
+        {
+            let mut pending = self.pending.lock().await;
+            let queue = pending.entry(user_id).or_default();
+            let known = queue.entries.iter().filter_map(|i| i.inbox_id).collect();
+            let mut found: Vec<PendingLocal> = Vec::new();
+            self.load_sealed(
+                user_id,
+                Lane::Copy,
+                key,
+                &known,
+                |id, mut item: PendingLocal, bytes| {
+                    item.inbox_id = Some(id);
+                    if let Some(media) = item.media.as_mut() {
+                        media.bytes = Arc::from(bytes);
+                    }
+                    found.push(item);
+                },
+            )
+            .await?;
+            for item in found.into_iter().rev() {
+                queue.media_bytes = queue.media_bytes.saturating_add(item.media_bytes());
+                queue.entries.push_front(item);
+            }
+        }
+        {
+            let mut mutations = self.mutations.lock().await;
+            let entries = mutations.entry(user_id).or_default();
+            let known = entries.iter().filter_map(|i| i.inbox_id).collect();
+            let mut found: Vec<PendingMutation> = Vec::new();
+            self.load_sealed(
+                user_id,
+                Lane::Mutation,
+                key,
+                &known,
+                |id, mut item: PendingMutation, _| {
+                    item.inbox_id = Some(id);
+                    found.push(item);
+                },
+            )
+            .await?;
+            entries.splice(0..0, found);
+        }
+        let mut bridge = self.bridge.lock().await;
+        let entries = bridge.entry(user_id).or_default();
+        let known = entries.iter().filter_map(|i| i.inbox_id).collect();
+        let mut found: Vec<PendingBridgeMessage> = Vec::new();
+        self.load_sealed(
+            user_id,
+            Lane::Bridge,
+            key,
+            &known,
+            |id, mut item: PendingBridgeMessage, _| {
+                item.inbox_id = Some(id);
+                found.push(item);
+            },
+        )
+        .await?;
+        for item in found.into_iter().rev() {
+            entries.push_front(item);
+        }
+        Ok(())
+    }
+
+    /// Whether anything waits for this account, in memory or on disk.
+    async fn has_waiting(&self, user_id: Uuid) -> bool {
+        if self
+            .pending
+            .lock()
+            .await
+            .get(&user_id)
+            .is_some_and(|queue| !queue.entries.is_empty())
+            || self
+                .mutations
+                .lock()
+                .await
+                .get(&user_id)
+                .is_some_and(|entries| !entries.is_empty())
+            || self
+                .bridge
+                .lock()
+                .await
+                .get(&user_id)
+                .is_some_and(|entries| !entries.is_empty())
+        {
+            return true;
+        }
+        match self.db.as_ref() {
+            Some(db) => db.inbox_waiting(user_id).await.unwrap_or(false),
+            None => false,
+        }
+    }
+
     #[cfg(test)]
     fn with_media_budget(media_budget: usize) -> Self {
         Self {
@@ -208,7 +498,7 @@ impl LocalQueue {
     /// already waiting, so accepting it would evict fresher context for staler
     /// context. A refused event was not queued anywhere, so the caller must not
     /// record it as applied — the bridge's retry can still deliver it.
-    pub async fn push_bridge(&self, user_id: Uuid, item: PendingBridgeMessage) -> bool {
+    pub async fn push_bridge(&self, user_id: Uuid, mut item: PendingBridgeMessage) -> bool {
         let mut bridge = self.bridge.lock().await;
         let entries = bridge.entry(user_id).or_default();
         if entries.len() >= MAX_QUEUED {
@@ -222,7 +512,9 @@ impl LocalQueue {
                 );
                 return false;
             }
-            entries.pop_front();
+            if let Some(dropped) = entries.pop_front() {
+                self.settle(dropped.inbox_id).await;
+            }
             tracing::warn!(
                 %user_id,
                 capacity = MAX_QUEUED,
@@ -230,6 +522,9 @@ impl LocalQueue {
                 reason = "queue at capacity",
                 "locked-vault queue is full — dropped the oldest queued message"
             );
+        }
+        if item.inbox_id.is_none() {
+            item.inbox_id = self.persist(user_id, Lane::Bridge, &item, &[]).await;
         }
         entries.push_back(item);
         true
@@ -253,6 +548,7 @@ impl LocalQueue {
         if queue.entries.len() >= MAX_QUEUED {
             if let Some(dropped) = queue.entries.pop_front() {
                 queue.media_bytes = queue.media_bytes.saturating_sub(dropped.media_bytes());
+                self.settle(dropped.inbox_id).await;
             }
             tracing::warn!(
                 %user_id,
@@ -264,7 +560,19 @@ impl LocalQueue {
         }
         let mut item = item;
         let bytes = item.media_bytes();
-        if bytes > 0 && queue.media_bytes.saturating_add(bytes) > self.media_budget {
+        // After a restart the memory is empty but the sealed attachments still
+        // take their share. An item that already has a row was admitted before.
+        let mut held = queue.media_bytes;
+        if bytes > 0 && item.inbox_id.is_none() {
+            if let Some(db) = self.db.as_ref() {
+                let sealed = db
+                    .inbox_bytes(user_id, Lane::Copy.as_str())
+                    .await
+                    .unwrap_or(0);
+                held = held.max(usize::try_from(sealed).unwrap_or(0));
+            }
+        }
+        if bytes > 0 && item.inbox_id.is_none() && held.saturating_add(bytes) > self.media_budget {
             item.degrade_attachment();
             if !queue.budget_logged {
                 queue.budget_logged = true;
@@ -278,6 +586,12 @@ impl LocalQueue {
             }
         } else {
             queue.media_bytes = queue.media_bytes.saturating_add(bytes);
+        }
+        if item.inbox_id.is_none() {
+            let bytes = item.media.as_ref().map(|media| Arc::clone(&media.bytes));
+            item.inbox_id = self
+                .persist(user_id, Lane::Copy, &item, bytes.as_deref().unwrap_or(&[]))
+                .await;
         }
         queue.entries.push_back(item.clone());
         item
@@ -296,7 +610,7 @@ impl LocalQueue {
     /// Queue an edit/delete/reaction for a locked vault. Repeated edits of the
     /// same message collapse into the latest text so a long offline stretch
     /// cannot flood the queue with stale drafts.
-    pub async fn push_mutation(&self, user_id: Uuid, item: PendingMutation) {
+    pub async fn push_mutation(&self, user_id: Uuid, mut item: PendingMutation) {
         let mut pending = self.mutations.lock().await;
         let entries = pending.entry(user_id).or_default();
         if matches!(item.action, LocalMutationAction::Edit { .. }) {
@@ -306,11 +620,28 @@ impl LocalQueue {
                     && matches!(entry.action, LocalMutationAction::Edit { .. })
             }) {
                 existing.action = item.action;
+                // Same place in the order, newest text. A row left over from a
+                // requeue of the newer edit itself is no longer needed.
+                if item.inbox_id != existing.inbox_id {
+                    self.settle(item.inbox_id).await;
+                }
+                if let Some(id) = existing.inbox_id {
+                    if let Some((db, sealed)) =
+                        self.seal(user_id, Lane::Mutation, existing, &[]).await
+                    {
+                        if let Err(error) = db.replace_inbox(id, &sealed).await {
+                            tracing::warn!(code = error.code(), "could not update a queued edit");
+                        }
+                    }
+                }
                 return;
             }
         }
         if entries.len() >= 500 && matches!(item.action, LocalMutationAction::Edit { .. }) {
             return;
+        }
+        if item.inbox_id.is_none() {
+            item.inbox_id = self.persist(user_id, Lane::Mutation, &item, &[]).await;
         }
         entries.push(item);
     }
@@ -570,6 +901,7 @@ pub async fn deliver_local_message_as(
         }
     }
     let base = PendingLocal {
+        inbox_id: None,
         room: room.to_owned(),
         chat_title: String::new(),
         source_message_id: message.id,
@@ -631,6 +963,7 @@ pub async fn deliver_local_message_as(
                 let stored = state.local.push(user.id, pending).await;
                 if locked {
                     crate::api::notify_locked_local(state, &user, &stored).await;
+                    state.unlocks.nudge_inbox(user.id);
                 }
             }
         }
@@ -761,6 +1094,8 @@ async fn deliver_to_storage(
     }
     let is_direct = kind == ChatKind::Direct;
     let copy = insert_local_copy(storage, user, chat.id, pending, &remote_id).await?;
+    // Same as every bridged message: without it the chat never looks unread.
+    let chat = storage.increment_unread(chat.id).await?;
     crate::api::index_message(state, user.id, storage, &copy).await;
     crate::api::broadcast_message_event(state, user.id, "message.new", &copy);
     let chat_id = chat.id;
@@ -1089,6 +1424,7 @@ async fn fan_out_mutation(
         return Ok(());
     };
     let pending = PendingMutation {
+        inbox_id: None,
         room: room.to_owned(),
         actor_id: actor.id,
         target_id,
@@ -1105,7 +1441,12 @@ async fn fan_out_mutation(
             }
         }
         // Locked vault: hold it beside the queued message copies.
-        Err(_) => state.local.push_mutation(peer.id, pending).await,
+        Err(error) => {
+            state.local.push_mutation(peer.id, pending).await;
+            if error.code() == "locked" {
+                state.unlocks.nudge_inbox(peer.id);
+            }
+        }
     }
     Ok(())
 }
@@ -1232,12 +1573,58 @@ where
             }
             return false;
         }
+        queue.settle(item.inbox_id).await;
     }
     true
 }
 
+/// Replay everything that waited for this vault: first what this process holds
+/// in memory together with what an earlier process left sealed on disk, then
+/// the bridge events. Does nothing while the vault is locked.
+pub async fn flush_inbox(state: &AppState, user: &User) {
+    let lock = state.local.replay_lock(user.id).await;
+    let _replay = lock.lock().await;
+    if user.storage_mode == StorageMode::Encrypted {
+        let Some(key) = state.unlocks.peek_key(user.id) else {
+            return;
+        };
+        if let Err(error) = state
+            .db
+            .set_inbox_key(user.id, &crypto::inbox_public_key(&key))
+            .await
+        {
+            tracing::warn!(code = error.code(), "could not publish an inbox key");
+        }
+        if let Err(error) = state.local.restore(user.id, &key).await {
+            tracing::warn!(code = error.code(), "could not read the sealed queue");
+        }
+    }
+    flush_pending(state, user.clone()).await;
+    crate::api::flush_pending_bridge(state, user).await;
+}
+
+/// How long a read waits for a replay that is still running.
+const REPLAY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Let a just-unlocked client read its inbox only after the waiting messages
+/// are stored, so the first chat list already contains them.
+///
+/// The replay runs in its own task: a client that disconnects must not cancel
+/// it halfway through.
+pub async fn wait_for_inbox(state: &Arc<AppState>, user: &User) {
+    let lock = state.local.replay_lock(user.id).await;
+    if lock.try_lock().is_ok() && !state.local.has_waiting(user.id).await {
+        return;
+    }
+    let (task_state, task_user) = (Arc::clone(state), user.clone());
+    let replay = tokio::spawn(async move { flush_inbox(&task_state, &task_user).await });
+    if tokio::time::timeout(REPLAY_WAIT, replay).await.is_err() {
+        tracing::debug!(user_id = %user.id, "queued messages are still being stored");
+    }
+}
+
 /// Deliver copies that waited for this user's vault to unlock.
-pub async fn flush_pending(state: &AppState, user: User) {
+async fn flush_pending(state: &AppState, user: User) {
     let pending = state.local.take(user.id).await;
     let mutations = state.local.take_mutations(user.id).await;
     if pending.is_empty() && mutations.is_empty() {
@@ -1297,6 +1684,7 @@ async fn flush_pending_mutations<F, Fut>(
             }
             return;
         }
+        queue.settle(item.inbox_id).await;
     }
 }
 
@@ -1326,6 +1714,7 @@ mod tests {
 
     fn pending_bridge(timestamp_ms: i64) -> PendingBridgeMessage {
         PendingBridgeMessage {
+            inbox_id: None,
             kind: "message".to_owned(),
             data: serde_json::json!({ "timestamp_ms": timestamp_ms }),
             source: Source::Whatsapp,
@@ -1370,6 +1759,7 @@ mod tests {
 
     fn pending_copy(index: usize) -> PendingLocal {
         PendingLocal {
+            inbox_id: None,
             room: "ppipac:lobby".to_owned(),
             chat_title: LOBBY_TITLE.to_owned(),
             source_message_id: Uuid::new_v4(),
@@ -1384,6 +1774,7 @@ mod tests {
 
     fn pending_photo(text: Option<&str>, bytes: usize) -> PendingLocal {
         PendingLocal {
+            inbox_id: None,
             room: "ppipac:dm:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222".to_owned(),
             chat_title: "sender".to_owned(),
             source_message_id: Uuid::new_v4(),
@@ -1500,6 +1891,7 @@ mod tests {
         let user = Uuid::new_v4();
         let make = |index: usize| {
             PendingMutation {
+            inbox_id: None,
             room: "ppipac:dm:11111111-1111-1111-1111-111111111111:22222222-2222-2222-2222-222222222222".to_owned(),
             actor_id: Uuid::new_v4(),
             target_id: Uuid::from_u128(index as u128 + 1),

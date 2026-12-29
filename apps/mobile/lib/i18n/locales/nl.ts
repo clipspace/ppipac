@@ -2271,6 +2271,7 @@ export const nl: Record<TranslationKey, string> = {
   "discord.hideHeader": "Koptekst verbergen",
   "discord.signInTitle": "Aanmelden bij Discord",
   "discord.hint": "Meld je in de browser van ppipac aan bij Discord. Je wachtwoord, hCaptcha en eventuele verificatie blijven op de pagina van Discord; ppipac leest pas na aanmelding het sessietoken. Als dat niet lukt, gebruik je handmatig je wachtwoord of een token.",
+  "discord.passkeyHint": "Passkeys en beveiligingssleutels werken niet in deze browser. Vraagt Discord erom, tik dan op ‘Verify with something else’ en gebruik een authenticator-, sms- of back-upcode.",
   "discord.loading": "Discord laden…",
   "discord.detecting": "Wachten tot de aanmelding bij Discord is voltooid…",
   "discord.detectedTitle": "Discord-sessie gedetecteerd",

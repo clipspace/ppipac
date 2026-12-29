@@ -4,8 +4,8 @@ import { AppState, Platform, ToastAndroid } from "react-native";
 import { useRouter } from "expo-router";
 import * as Notifications from "expo-notifications";
 
-import { openChatFromNotification } from "@/lib/chat-nav";
-import { api } from "@/lib/api";
+import { openChatFromNotification, type ChatNavRouter } from "@/lib/chat-nav";
+import { api, isLocked } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { normalizeChat } from "@/lib/beta";
 import { translateCurrent } from "@/lib/i18n/locales";
@@ -16,6 +16,7 @@ import {
   notificationResponseKey,
   planNotificationResponse,
   planReplySendOutcome,
+  type LockedChatTarget,
   type NotificationStep,
 } from "@/lib/notification-actions";
 import {
@@ -23,7 +24,10 @@ import {
   setAppUnlockedForNotifications,
 } from "@/lib/notification-handled";
 import { takePendingSteps } from "@/lib/notification-pending";
-import { REPLY_TOKEN_DATA_KEY } from "@/lib/notification-task-payload";
+import {
+  lockedChatFromData,
+  REPLY_TOKEN_DATA_KEY,
+} from "@/lib/notification-task-payload";
 import { queryClient, queryKeys, useCachedData } from "@/lib/query";
 import {
   ackStaleReplyDrafts,
@@ -31,10 +35,12 @@ import {
   mergeStaleReplyDraft,
   peekStaleReplyDrafts,
 } from "@/lib/reply-confirmation";
+import { syncDelta, updateChat } from "@/lib/sync";
 import type { ChatRow } from "@/lib/types";
 import {
   chatIdFromNotification,
   dismissChatNotification,
+  dismissLockedChatNotifications,
   dismissMutedChatNotifications,
   getActiveChatForNotifications,
   registerPushToken,
@@ -72,6 +78,34 @@ async function applyChatAction(chatId: string, action: string): Promise<void> {
       ),
     );
   }
+}
+
+/**
+ * Open the chat of a banner that arrived while the vault was locked. The
+ * server stores the waiting messages before it answers, so the chat exists
+ * even when this was the first message from that person. Returns false when the
+ * server is still locked and the tap has to wait for the unlock.
+ */
+async function openLockedChat(
+  router: ChatNavRouter,
+  target: LockedChatTarget,
+): Promise<boolean> {
+  try {
+    const chat = normalizeChat(
+      await api.resolveChat(target.remoteId, target.accountId),
+    );
+    if (!chat) return true;
+    updateChat(chat);
+    if (getActiveChatForNotifications() !== chat.id) {
+      openChatFromNotification(router, chat.id);
+    }
+    void dismissLockedChatNotifications(target);
+  } catch (cause) {
+    if (isLocked(cause)) return false;
+    // Unknown chat, or a server without this route: the inbox still catches up.
+    void syncDelta().catch(() => undefined);
+  }
+  return true;
 }
 
 /**
@@ -115,6 +149,15 @@ export function PushBridge() {
         pathname: "/(app)/settings/[section]",
         params: { section: "device" },
       });
+    };
+
+    /** Only the last chat the reader picked should open on unlock. */
+    const queueOpen = (step: NotificationStep) => {
+      queued.current = queued.current.filter(
+        (item) =>
+          item.type !== "queue-open-chat" && item.type !== "queue-resolve-chat",
+      );
+      queued.current.push(step);
     };
 
     const handle = async (response: Notifications.NotificationResponse) => {
@@ -161,6 +204,7 @@ export function PushBridge() {
         isDefaultAction:
           response.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER,
         chatId,
+        lockedChat: lockedChatFromData(data),
         text: response.userText ?? "",
         route: typeof data?.route === "string" ? data.route : null,
         notificationId: identifier,
@@ -199,6 +243,13 @@ export function PushBridge() {
             // and running the steps; never stack a copy of it on top.
             if (getActiveChatForNotifications() === step.chatId) break;
             openChatFromNotification(router, step.chatId);
+            break;
+          case "resolve-chat":
+            // The app can believe it is open after a server restart; the
+            // refusal shows the unlock screen and the tap waits behind it.
+            if (!(await openLockedChat(router, step))) {
+              queueOpen({ ...step, type: "queue-resolve-chat" });
+            }
             break;
           case "open-updates":
             openUpdates();
@@ -257,11 +308,8 @@ export function PushBridge() {
             }
             break;
           case "queue-open-chat":
-            // Only the last chat the reader picked should open on unlock.
-            queued.current = queued.current.filter(
-              (item) => item.type !== "queue-open-chat",
-            );
-            queued.current.push(step);
+          case "queue-resolve-chat":
+            queueOpen(step);
             break;
           case "queue-chat-action":
           case "queue-route":
@@ -327,6 +375,8 @@ export function PushBridge() {
         if (getActiveChatForNotifications() !== step.chatId) {
           openChatFromNotification(router, step.chatId);
         }
+      } else if (step.type === "queue-resolve-chat") {
+        if (!(await openLockedChat(router, step))) queued.current.push(step);
       } else if (step.type === "queue-chat-action") {
         await applyChatAction(step.chatId, step.action);
       } else if (step.type === "queue-route") {

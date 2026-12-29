@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { loadAllDictionaries, SUPPORTED_LOCALES, translate } from "./i18n/locales";
@@ -14,7 +17,6 @@ import {
   DISCORD_LOGIN_RECOVERY_INITIAL,
   DISCORD_LOGIN_URL,
   DISCORD_MISSING_TOKEN,
-  DISCORD_MOBILE_USER_AGENT,
   DISCORD_NOT_SIGNED_IN,
   DISCORD_PAGE_PROBE_SCRIPT,
   DISCORD_PAGE_PROBE_TYPE,
@@ -24,6 +26,7 @@ import {
   buildDiscordWebSession,
   classifyDiscordNavigation,
   clearDiscordBrowserData,
+  discordCleanupSettled,
   containsDiscordToken,
   discordAccountCredentials,
   discordAccountFailure,
@@ -478,7 +481,6 @@ describe("Discord injected probe and readiness", () => {
       mode: "user",
       user_token: TOKEN,
     });
-    expect(DISCORD_MOBILE_USER_AGENT).toContain("Mobile");
     expect(DISCORD_LOGIN_URL).toBe("https://discord.com/login");
     expect(DISCORD_DEFAULT_LOGIN_URL).toBe(DISCORD_LOGIN_URL);
     expect(DISCORD_CAPTURE_POLL_MS).toBe(500);
@@ -634,12 +636,43 @@ describe("Discord error copy and recovery", () => {
     await clearDiscordBrowserData({ cookieManager: null });
   });
 
+  it("loads the login page only after the old cookies are gone", async () => {
+    const order: string[] = [];
+    let finish = () => {};
+    const cleanup = new Promise<void>((resolve) => {
+      finish = () => {
+        order.push("cleared");
+        resolve();
+      };
+    });
+    const page = discordCleanupSettled(cleanup).then(() => order.push("page"));
+    await Promise.resolve();
+    expect(order).toEqual([]);
+    finish();
+    await page;
+    expect(order).toEqual(["cleared", "page"]);
+    // A stuck or failing cookie store cannot block the sign-in.
+    await discordCleanupSettled(new Promise(() => {}), 5);
+    await discordCleanupSettled(Promise.reject(new Error("no jar")));
+  });
+
+  it("does not pretend to be another browser", () => {
+    const sheet = readFileSync(
+      fileURLToPath(
+        new URL("../components/discord-login-sheet.tsx", import.meta.url).href,
+      ),
+      "utf8",
+    );
+    expect(sheet).not.toMatch(/userAgent=/);
+  });
+
   it("ships every Discord locale key in every locale", () => {
     const keys = [
       "accounts.signInWithDiscord",
       "discord.signInTitle",
       "discord.hideHeader",
       "discord.hint",
+      "discord.passkeyHint",
       "discord.loading",
       "discord.detecting",
       "discord.detectedTitle",

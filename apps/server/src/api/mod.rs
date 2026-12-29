@@ -312,6 +312,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/chats/read", post(mark_all_chats_read))
         .route("/assistant/chat", post(open_assistant_chat))
+        .route("/chats/resolve", get(resolve_chat))
         .route("/chats/{id}", get(get_chat).patch(patch_chat))
         .route("/chats/{id}/avatar", get(chat_avatar))
         .route("/chats/{id}/senders/{sender}/avatar", get(sender_avatar))
@@ -2019,6 +2020,9 @@ pub(crate) struct PushTokenRequest {
     token: String,
     #[serde(default)]
     platform: String,
+    /// Interface language, for banners whose text the server writes.
+    #[serde(default)]
+    locale: Option<String>,
 }
 
 /// Register this phone's FCM token for the signed-in account. Tokens live in
@@ -2035,6 +2039,16 @@ async fn register_push_token(
         .db
         .register_push_token(session.user.id, &request.token, &request.platform)
         .await?;
+    if let Some(locale) = request
+        .locale
+        .as_deref()
+        .filter(|locale| crate::push::is_supported_locale(locale))
+    {
+        state
+            .db
+            .set_push_token_locale(session.user.id, &request.token, locale)
+            .await?;
+    }
     Ok(Json(json!({"ok": true})))
 }
 
@@ -2976,6 +2990,7 @@ pub(crate) async fn notify_incoming(
             kind: Some(message.kind.as_str().to_owned()),
             timestamp: Some(message.timestamp.timestamp_millis().to_string()),
             sender_avatar,
+            locked_chat: None,
             is_group,
             source,
             unread,
@@ -3015,6 +3030,10 @@ pub(crate) async fn notify_locked_local(
             kind: Some(pending.kind.as_str().to_owned()),
             timestamp: Some(pending.timestamp.timestamp_millis().to_string()),
             sender_avatar: None,
+            locked_chat: Some(crate::push::LockedChat {
+                remote_id: pending.room.clone(),
+                account_id: None,
+            }),
             is_group: None,
             source: Some(Source::Local.as_str().to_owned()),
             unread: None,
@@ -3100,6 +3119,7 @@ async fn queue_locked_event(
         .push_bridge(
             user.id,
             crate::local::PendingBridgeMessage {
+                inbox_id: None,
                 kind: "message".to_owned(),
                 data,
                 source: context.source,
@@ -3166,6 +3186,10 @@ async fn queue_locked_event(
                 kind: Some(event.message.kind.as_str().to_owned()),
                 timestamp: Some(timestamp_ms.to_string()),
                 sender_avatar: None,
+                locked_chat: Some(crate::push::LockedChat {
+                    remote_id: event.chat.remote_id.clone(),
+                    account_id: context.account_id,
+                }),
                 is_group: None,
                 source: Some(source_name),
                 unread: None,
@@ -3173,6 +3197,7 @@ async fn queue_locked_event(
         )
         .await;
     }
+    state.unlocks.nudge_inbox(user.id);
     // Only a queued event is recorded as applied. A refused one returned above,
     // so a bridge retry of a message we did not keep is not answered
     // `duplicate` and can still be stored after the unlock.
@@ -3212,6 +3237,7 @@ async fn queue_locked_call_event(
         .push_bridge(
             user.id,
             crate::local::PendingBridgeMessage {
+                inbox_id: None,
                 kind: "call".to_owned(),
                 data,
                 source: context.source,
@@ -3260,12 +3286,17 @@ async fn queue_locked_call_event(
             kind: Some(MessageKind::Call.as_str().to_owned()),
             timestamp: Some(call_timestamp_ms.to_string()),
             sender_avatar: None,
+            locked_chat: Some(crate::push::LockedChat {
+                remote_id: event.chat_remote_id.clone(),
+                account_id: context.account_id,
+            }),
             is_group: Some(event.is_group),
             source: Some(context.source.as_str().to_owned()),
             unread: None,
         },
     )
     .await;
+    state.unlocks.nudge_inbox(user.id);
     let _ = state
         .db
         .record_bridge_event(scope_key, &envelope.event_id, user.id)
@@ -3273,8 +3304,18 @@ async fn queue_locked_call_event(
     Ok(Json(json!({"ok": true, "queued": true})))
 }
 
+/// Whether replaying the same queued event again cannot succeed by itself. The
+/// excluded codes depend on state or timing (session, lock, order, load).
+fn is_permanent_replay_error(error: &AppError) -> bool {
+    let status = error.status();
+    status.is_client_error() && !matches!(status.as_u16(), 401 | 408 | 409 | 423 | 425 | 429)
+}
+
 /// Replay messages that arrived while the vault was locked. The phone already
 /// saw a notification, so `notify` is off to avoid a second banner.
+///
+/// An event that fails permanently goes back to the queue and the rest of the
+/// batch continues; a transient failure stops the replay to keep the order.
 pub(crate) async fn flush_pending_bridge(state: &AppState, user: &User) {
     let queued = state.local.take_bridge(user.id).await;
     if queued.is_empty() {
@@ -3288,7 +3329,8 @@ pub(crate) async fn flush_pending_bridge(state: &AppState, user: &User) {
         }
         return;
     };
-    for item in queued {
+    let mut items = queued.into_iter();
+    while let Some(item) = items.next() {
         let context = EventContext {
             source: item.source,
             account_id: item.account_id,
@@ -3298,33 +3340,51 @@ pub(crate) async fn flush_pending_bridge(state: &AppState, user: &User) {
                 Ok(event) => handle_call_event(state, &storage, user, event, context, false).await,
                 Err(error) => {
                     tracing::warn!(%error, "queued bridge call no longer parses");
+                    state.local.settle(item.inbox_id).await;
                     continue;
                 }
             }
         } else {
             match serde_json::from_value::<MessageEvent>(item.data.clone()) {
                 Ok(event) => {
-                    handle_bridge_message(state, &storage, user, event, context, false).await
+                    let received_at = DateTime::from_timestamp_millis(item.timestamp_ms);
+                    handle_bridge_message(state, &storage, user, event, context, false, received_at)
+                        .await
                 }
                 Err(error) => {
                     tracing::warn!(%error, "queued bridge message no longer parses");
+                    state.local.settle(item.inbox_id).await;
                     continue;
                 }
             }
         };
         if let Err(error) = result {
+            if is_permanent_replay_error(&error) {
+                tracing::warn!(
+                    code = error.code(),
+                    "a queued bridge event cannot be replayed; keeping it and continuing"
+                );
+                if !state.local.push_bridge(user.id, item).await {
+                    tracing::warn!("could not re-queue a bridge event after a failed replay");
+                }
+                continue;
+            }
             tracing::debug!(
                 code = error.code(),
                 "could not replay a queued bridge message"
             );
-            if !state.local.push_bridge(user.id, item).await {
-                tracing::warn!(
-                    user_id = %user.id,
-                    "could not re-queue a bridge message after a failed replay"
-                );
+            // Keep the failed event and everything after it, in order.
+            for waiting in std::iter::once(item).chain(items) {
+                if !state.local.push_bridge(user.id, waiting).await {
+                    tracing::warn!(
+                        user_id = %user.id,
+                        "could not re-queue a bridge message after a failed replay"
+                    );
+                }
             }
-            break;
+            return;
         }
+        state.local.settle(item.inbox_id).await;
     }
 }
 
@@ -3338,6 +3398,8 @@ struct BannerMeta {
     kind: Option<String>,
     timestamp: Option<String>,
     sender_avatar: Option<String>,
+    /// Where a tap should lead when the vault is locked and no chat id is known.
+    locked_chat: Option<crate::push::LockedChat>,
     /// Group/channel chats get the chat icon; a 1:1 keeps the sender photo.
     is_group: Option<bool>,
     /// Network source (`whatsapp`, ...), drawn as a badge on the avatar.
@@ -3395,6 +3457,7 @@ async fn deliver_push(
         body,
         chat_id: chat_id.map(|id| id.to_string()),
         message_id: message_id.map(|id| id.to_string()),
+        locked_chat: meta.locked_chat,
         avatar,
         picture,
         is_group: meta.is_group,
@@ -3705,6 +3768,7 @@ async fn bootstrap(
         .unwrap_or(BOOTSTRAP_DEFAULT_CONTACTS_LIMIT)
         .clamp(1, BOOTSTRAP_DEFAULT_CONTACTS_LIMIT);
     let storage = state.storage_for(&session.user).await?;
+    crate::local::wait_for_inbox(&state, &session.user).await;
     if let Err(error) =
         crate::sms::expire_stale_for_storage(&state, &storage, user_id, crate::models::now_ms())
             .await
@@ -3818,6 +3882,7 @@ async fn sync(
     let chat_ids_slice = chat_ids.as_deref();
 
     let storage = state.storage_for(&session.user).await?;
+    crate::local::wait_for_inbox(&state, &session.user).await;
     if let Err(error) = crate::sms::expire_stale_for_storage(
         &state,
         &storage,
@@ -4147,6 +4212,36 @@ async fn get_chat(
         Arc::clone(&storage),
         chat.clone(),
     );
+    Ok(Json(
+        chat_dto(&state, session.user.id, &storage, chat).await?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct ResolveChatQuery {
+    remote_id: String,
+    account_id: Option<Uuid>,
+}
+
+/// Find a chat by the network id a locked-vault notification carried. The chat
+/// may not have existed when the phone was notified, so the waiting messages
+/// are stored first.
+async fn resolve_chat(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Query(query): Query<ResolveChatQuery>,
+) -> Result<Json<ChatDto>, AppError> {
+    let storage = state.storage_for(&session.user).await?;
+    crate::local::wait_for_inbox(&state, &session.user).await;
+    // The notification may name a LID whose chat lives under its phone id.
+    let remote_id = storage
+        .canonical_remote_id(&query.remote_id, query.account_id)
+        .await?
+        .unwrap_or(query.remote_id);
+    let chat = storage
+        .get_chat_by_remote_id_scoped(&remote_id, query.account_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("chat not found"))?;
     Ok(Json(
         chat_dto(&state, session.user.id, &storage, chat).await?,
     ))
@@ -17012,7 +17107,7 @@ async fn bridge_events(
         }
         "message" => {
             let data = parse_event_data::<MessageEvent>(envelope.data, "message")?;
-            handle_bridge_message(&state, &storage, &user, data, context, true).await?;
+            handle_bridge_message(&state, &storage, &user, data, context, true, None).await?;
         }
         "message_update" => {
             let data = parse_event_data::<MessageUpdateEvent>(envelope.data, "message_update")?;
@@ -17549,6 +17644,10 @@ async fn resolved_sender_name(
         .await
 }
 
+/// Store one bridge message and tell the clients about it.
+///
+/// `received_at` is set when a message that waited for an unlock is replayed:
+/// its age is then judged by when it arrived, not by when the vault opened.
 async fn handle_bridge_message(
     state: &AppState,
     storage: &Arc<UserStorage>,
@@ -17556,6 +17655,7 @@ async fn handle_bridge_message(
     event: MessageEvent,
     context: EventContext,
     notify: bool,
+    received_at: Option<DateTime<Utc>>,
 ) -> Result<(), AppError> {
     let user_id = user.id;
     let explicit_avatar_removal = chat_event_explicit_avatar_removal(&event.chat);
@@ -17955,25 +18055,37 @@ async fn handle_bridge_message(
     index_message(state, user_id, storage, &message).await;
 
     let historical = event.message.historical;
-    let backlog_by_age = if !historical && event.message.direction == Direction::Incoming {
-        let account_created_at = match context.account_id {
-            Some(account_id) => state
-                .db
-                .find_bridge_account(account_id)
-                .await?
-                .map(|(_, account)| account.created_at),
-            None => None,
+    let (backlog_by_age, old_by_clock) =
+        if !historical && event.message.direction == Direction::Incoming {
+            let account_created_at = match context.account_id {
+                Some(account_id) => state
+                    .db
+                    .find_bridge_account(account_id)
+                    .await?
+                    .map(|(_, account)| account.created_at),
+                None => None,
+            };
+            let chat_created_at = storage.chat_created_at(chat.id).await?;
+            let clock = now();
+            let received_at = received_at.map_or(clock, |at| at.min(clock));
+            (
+                is_stale_incoming_message(
+                    message_timestamp,
+                    received_at,
+                    account_created_at,
+                    // The replay itself may have just created the chat row.
+                    chat_created_at.map(|at| at.min(received_at)),
+                ),
+                is_stale_incoming_message(
+                    message_timestamp,
+                    clock,
+                    account_created_at,
+                    chat_created_at,
+                ),
+            )
+        } else {
+            (false, false)
         };
-        let chat_created_at = storage.chat_created_at(chat.id).await?;
-        is_stale_incoming_message(
-            message_timestamp,
-            now(),
-            account_created_at,
-            chat_created_at,
-        )
-    } else {
-        false
-    };
     let quiet_backlog = historical || backlog_by_age;
     if !quiet_backlog && event.message.direction == Direction::Incoming {
         storage.increment_unread(chat.id).await?;
@@ -17982,6 +18094,8 @@ async fn handle_bridge_message(
     // Rules run for historical imports (existing label/route behaviour) and
     // live messages, but never for timestamp-stale backlog that arrived without
     // the flag: a reconnect sync must not replay automations hundreds of times.
+    // That age is always measured by the clock, so a message that waited hours
+    // for an unlock shows as unread but never triggers a late auto-reply.
     // A failed evaluation is logged by code and never drops the message.
     // Historical/backfill evaluation keeps local actions (labels, local mute)
     // but never propagates a mute to the bridge, so stale history cannot mute
@@ -17991,7 +18105,7 @@ async fn handle_bridge_message(
     } else {
         ActionServices::from_state(state)
     };
-    if !backlog_by_age && preference_flag(state, user_id, "messaging.rules", true).await {
+    if !old_by_clock && preference_flag(state, user_id, "messaging.rules", true).await {
         if let Err(error) = state
             .rules
             .evaluate_message(storage, user, &message, &services)
@@ -20878,6 +20992,20 @@ mod tests {
             let app = router(Arc::clone(&state));
             Self {
                 _dir: dir,
+                state,
+                app,
+            }
+        }
+
+        /// The same data directory opened by a new server process: memory is
+        /// gone and every vault is locked.
+        async fn restart(self) -> Self {
+            let config = self.state.config.clone();
+            self.state.shutdown().await;
+            let state = Arc::new(AppState::new(config).await.expect("state"));
+            let app = router(Arc::clone(&state));
+            Self {
+                _dir: self._dir,
                 state,
                 app,
             }
@@ -27999,6 +28127,7 @@ mod tests {
     #[test]
     fn locked_local_notification_names_the_conversation_once() {
         let pending = crate::local::PendingLocal {
+            inbox_id: None,
             room: "ppipac:dm:00000000-0000-0000-0000-000000000001:00000000-0000-0000-0000-000000000002".to_owned(),
             chat_title: "clip pal".to_owned(),
             source_message_id: Uuid::new_v4(),
@@ -45160,6 +45289,413 @@ mod tests {
         assert_eq!(messages[0].text.as_deref(), Some("while away"));
     }
 
+    async fn set_vault(server: &TestServer, token: &str, key: Option<&UserKey>) {
+        let (path, body) = match key {
+            Some(key) => (
+                "/api/v1/auth/unlock",
+                json!({"dek_b64": crypto::b64_encode(key.as_bytes())}),
+            ),
+            None => ("/api/v1/auth/lock", json!({})),
+        };
+        let (status, body) = server
+            .json(json_request(Method::POST, path, &body, Some(token)))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    async fn wait_for_inbox_key(server: &TestServer, user: &User) {
+        for _ in 0..200 {
+            if server
+                .state
+                .db
+                .inbox_key(user.id)
+                .await
+                .expect("inbox key")
+                .is_some()
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the unlock did not publish an inbox key");
+    }
+
+    #[tokio::test]
+    async fn messages_for_a_locked_vault_survive_a_server_restart() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, alice) = register_plain(&server, "alice").await;
+        let (bob_token, bob, key) = register_encrypted(&server, "bob").await;
+        set_vault(&server, &bob_token, Some(&key)).await;
+        wait_for_inbox_key(&server, &bob).await;
+        // Restarting is what locked the vault in the reported case.
+        let server = server.restart().await;
+
+        let chat = open_local_direct(&server, &alice_token, "bob").await;
+        let png = tiny_png();
+        let photo = upload_test_media(&server, &alice_token, &png).await;
+        let mut sent_ids = Vec::new();
+        for body in [
+            json!({"text": "first zebra"}),
+            json!({"text": "photo zebra", "media_ids": [photo]}),
+            json!({"text": "typo zebra"}),
+        ] {
+            let (status, sent) = server
+                .json(json_request(
+                    Method::POST,
+                    &format!("/api/v1/chats/{chat}/messages"),
+                    &body,
+                    Some(&alice_token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "{sent}");
+            sent_ids.push(sent["id"].as_str().expect("id").to_owned());
+        }
+        for text in ["fixed zebra", "final zebra"] {
+            let (status, body) = server
+                .json(json_request(
+                    Method::PATCH,
+                    &format!("/api/v1/messages/{}", sent_ids[2]),
+                    &json!({"text": text}),
+                    Some(&alice_token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        let event = message_event(bob.id, "wa-restart", "wa-restart-1", "bridge zebra");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &event,
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // Nothing readable reached the disk for Bob.
+        let mut rows = 0;
+        for lane in ["copy", "mutation", "bridge"] {
+            for id in server.state.db.inbox_ids(bob.id, lane).await.expect("ids") {
+                let sealed = server.state.db.inbox_item(id).await.expect("row").unwrap();
+                assert!(!sealed.windows(5).any(|window| window == b"zebra"));
+                assert!(!sealed.windows(4).any(|window| window == &png[..4]));
+                rows += 1;
+            }
+        }
+        assert_eq!(
+            rows, 5,
+            "three copies, one collapsed edit, one bridge event"
+        );
+
+        // A second restart loses the memory queue; the sealed one stays.
+        let server = server.restart().await;
+        let room = crate::local::dm_room(alice.id, bob.id);
+        let resolve = format!("/api/v1/chats/resolve?remote_id={room}");
+        let (status, _) = server.json(get_request(&resolve, &bob_token)).await;
+        assert_eq!(status, StatusCode::LOCKED);
+        set_vault(&server, &bob_token, Some(&key)).await;
+
+        // The very first read after the unlock already has the new chat, which
+        // did not exist for Bob when his phone was notified.
+        let (status, boot) = server
+            .json(get_request("/api/v1/bootstrap", &bob_token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{boot}");
+        let row = boot["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|row| row["last_message"]["text"] == "final zebra")
+            .unwrap_or_else(|| panic!("the direct chat is missing: {boot}"));
+        assert_eq!(row["chat"]["unread_count"], 3);
+        let bob_chat = row["chat"]["id"].as_str().expect("chat id").to_owned();
+        let (status, resolved) = server.json(get_request(&resolve, &bob_token)).await;
+        assert_eq!(status, StatusCode::OK, "{resolved}");
+        assert_eq!(resolved["id"], bob_chat.as_str());
+        let (status, _) = server
+            .json(get_request(
+                "/api/v1/chats/resolve?remote_id=nobody",
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let storage = server.state.storage_for(&bob).await.expect("storage");
+        let page = storage
+            .list_messages(bob_chat.parse().unwrap(), None, 10, false, None)
+            .await
+            .expect("messages");
+        assert_eq!(page.messages.len(), 3);
+        let media = page
+            .messages
+            .iter()
+            .find_map(|message| message.media.as_ref())
+            .expect("the photo survived");
+        let (status, _, bytes) = server
+            .raw(get_request(
+                &format!("/api/v1/media/{}", media.id),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(bytes, png);
+        let bridged = storage
+            .get_chat_by_remote_id_scoped("wa-restart", None)
+            .await
+            .expect("lookup")
+            .expect("bridge chat");
+        assert_eq!(bridged.unread_count, 1);
+
+        // Delivered items leave the disk, and another unlock adds nothing.
+        assert!(!server.state.db.inbox_waiting(bob.id).await.expect("rows"));
+        let server = server.restart().await;
+        set_vault(&server, &bob_token, Some(&key)).await;
+        let (_, boot) = server
+            .json(get_request("/api/v1/bootstrap", &bob_token))
+            .await;
+        let row = boot["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|row| row["chat"]["id"] == bob_chat.as_str())
+            .expect("chat");
+        assert_eq!(row["chat"]["unread_count"], 3);
+    }
+
+    /// Queue one bridge message for a locked vault as if the bridge had
+    /// received it `received` minutes ago, already `age` minutes old.
+    async fn queue_bridge_message(
+        server: &TestServer,
+        user: &User,
+        chat: &str,
+        received: i64,
+        age: i64,
+        media: Option<Value>,
+    ) {
+        let mut event = message_event(user.id, chat, &format!("{chat}-1"), "waited long");
+        event["timestamp"] = json!(timestamp_minutes_ago(received));
+        event["data"]["message"]["timestamp"] = json!(timestamp_minutes_ago(received + age));
+        if let Some(media) = media {
+            event["data"]["message"]["media"] = media;
+        }
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &event,
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["queued"], true, "{body}");
+    }
+
+    /// The unread count of a bridge chat after the first read that follows an
+    /// unlock, which waits for the replay.
+    async fn unread_after_unlock(server: &TestServer, token: &str, user: &User, chat: &str) -> u32 {
+        let (status, boot) = server.json(get_request("/api/v1/bootstrap", token)).await;
+        assert_eq!(status, StatusCode::OK, "{boot}");
+        let storage = server.state.storage_for(user).await.expect("storage");
+        storage
+            .get_chat_by_remote_id_scoped(chat, None)
+            .await
+            .expect("lookup")
+            .unwrap_or_else(|| panic!("{chat} was not replayed"))
+            .unread_count
+            .try_into()
+            .expect("unread count")
+    }
+
+    #[tokio::test]
+    async fn a_bridge_message_that_waited_an_hour_for_the_unlock_is_unread() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (token, user, key) = register_encrypted(&server, "longwait").await;
+        set_vault(&server, &token, Some(&key)).await;
+        let (status, rule) = create_rule_api(
+            &server,
+            &token,
+            rule_request(
+                "Late",
+                json!({"all": [{"field": "text", "op": "contains", "value": "waited"}]}),
+                json!({"actions": [{"type": "mute"}]}),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{rule}");
+        set_vault(&server, &token, None).await;
+
+        queue_bridge_message(&server, &user, "wa-waited", 60, 0, None).await;
+        for _ in 0..80 {
+            if hits.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let mut rx = server.state.ws.subscribe();
+        set_vault(&server, &token, Some(&key)).await;
+        assert_eq!(
+            unread_after_unlock(&server, &token, &user, "wa-waited").await,
+            1
+        );
+        let events = drain_ws_events(&mut rx);
+        assert!(
+            events
+                .iter()
+                .any(|(_, event)| event["type"] == "message.new"),
+            "{events:?}"
+        );
+
+        // Shown as new, but no automation this late and no second push.
+        let rule_id = rule["id"].as_str().expect("rule id");
+        let (status, runs) = server
+            .json(get_request(
+                &format!("/api/v1/rules/{rule_id}/runs"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{runs}");
+        assert_eq!(runs["runs"].as_array().expect("runs").len(), 0, "{runs}");
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_queued_message_that_was_old_on_receipt_stays_quiet() {
+        let server = TestServer::new().await;
+        let (token, user, key) = register_encrypted(&server, "oldonreceipt").await;
+        queue_bridge_message(&server, &user, "wa-backlog", 60, 15, None).await;
+
+        let mut rx = server.state.ws.subscribe();
+        set_vault(&server, &token, Some(&key)).await;
+        assert_eq!(
+            unread_after_unlock(&server, &token, &user, "wa-backlog").await,
+            0
+        );
+        let events = drain_ws_events(&mut rx);
+        assert!(
+            events
+                .iter()
+                .all(|(_, event)| event["type"] != "message.new"),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_permanently_failing_queued_event_does_not_block_the_next_one() {
+        let server = TestServer::new().await;
+        let (token, user, key) = register_encrypted(&server, "poisoned").await;
+        let missing = json!({
+            "id": Uuid::new_v4(),
+            "kind": "image",
+            "mime_type": "image/png",
+            "size_bytes": 4,
+            "thumbnail_available": false,
+            "view_once": false,
+            "ephemeral": false,
+        });
+        queue_bridge_message(&server, &user, "wa-poison", 1, 0, Some(missing)).await;
+        queue_bridge_message(&server, &user, "wa-healthy", 1, 0, None).await;
+
+        set_vault(&server, &token, Some(&key)).await;
+        // The second read replays the kept event again and must not loop.
+        for _ in 0..2 {
+            assert_eq!(
+                unread_after_unlock(&server, &token, &user, "wa-healthy").await,
+                1
+            );
+        }
+        let kept = server.state.local.take_bridge(user.id).await;
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].data["chat"]["remote_id"], "wa-poison");
+    }
+
+    #[tokio::test]
+    async fn resolving_a_chat_follows_a_lid_alias() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "lidresolve").await;
+        let phone = "420777111222@s.whatsapp.net";
+        let event = message_event(user.id, phone, "wa-lid-1", "hello");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/internal/bridge/events",
+                &event,
+                Some(&server.state.config.bridge_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        storage
+            .learn_lid_alias("555@lid", phone, None)
+            .await
+            .expect("alias");
+        let stored = storage
+            .get_chat_by_remote_id_scoped(phone, None)
+            .await
+            .expect("lookup")
+            .expect("chat");
+        for remote_id in ["555@lid", phone] {
+            let (status, chat) = server
+                .json(get_request(
+                    &format!("/api/v1/chats/resolve?remote_id={remote_id}"),
+                    &token,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{chat}");
+            assert_eq!(chat["id"], stored.id.to_string());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delta_sync_after_the_unlock_returns_the_waiting_message() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice_token, _alice) = register_plain(&server, "alice").await;
+        let (bob_token, bob, key) = register_encrypted(&server, "bob").await;
+        set_vault(&server, &bob_token, Some(&key)).await;
+        wait_for_inbox_key(&server, &bob).await;
+        let (_, boot) = server
+            .json(get_request("/api/v1/bootstrap", &bob_token))
+            .await;
+        let cursor = boot["cursor"].as_str().expect("cursor").to_owned();
+        set_vault(&server, &bob_token, None).await;
+
+        let chat = open_local_direct(&server, &alice_token, "bob").await;
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat}/messages"),
+                &json!({"text": "are you there"}),
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+
+        set_vault(&server, &bob_token, Some(&key)).await;
+        let (status, delta) = server
+            .json(get_request(
+                &format!("/api/v1/sync?since={cursor}"),
+                &bob_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{delta}");
+        assert!(
+            delta["messages"]
+                .as_array()
+                .expect("messages")
+                .iter()
+                .any(|message| message["text"] == "are you there"),
+            "{delta}"
+        );
+    }
+
     #[tokio::test]
     async fn a_refused_locked_vault_push_is_not_recorded_as_applied() {
         let server = TestServer::new().await;
@@ -45196,6 +45732,7 @@ mod tests {
                     .push_bridge(
                         user.id,
                         crate::local::PendingBridgeMessage {
+                            inbox_id: None,
                             kind: "message".to_owned(),
                             data: json!({}),
                             source: Source::Whatsapp,

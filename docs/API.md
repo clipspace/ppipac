@@ -21,6 +21,9 @@ bridge protocol (not part of the public API).
 > - `GET /api/v1/directory/search` and `POST /api/v1/chats/direct/start`
 >   (cross-source contact lookup + direct chat creation; also
 >   `POST /api/v1/chats/direct/from-message` for WhatsApp private reply).
+> - `GET /api/v1/chats/resolve?remote_id=…&account_id=…` finds the chat a
+>   locked-vault notification was about (`423` while locked, `404` unknown).
+>   `POST /api/v1/push/tokens` accepts an optional `locale`.
 > - SMS gateway: `POST /api/v1/sms/devices`, `GET /api/v1/sms/status`,
 >   `POST /api/v1/sms/devices/revoke`, `POST /api/v1/sms/chats`,
 >   `POST /api/v1/sms/heartbeat`, `GET/POST /api/v1/sms/commands[/claim|/ack]`
@@ -382,7 +385,14 @@ The response is `multipart/mixed` with a `manifest` part and an empty
 `runtimeVersion` is the APK's `runtimeVersion` (currently the app version), so
 a bundle is only offered to the build that can run it. `Expo-Current-Update-ID`
 is honoured: the manifest the client already runs is answered with `204`.
-Current OTA releases (2026-12-26): runtime `0.9.3` serves
+Current OTA releases (2026-12-28): runtime `0.9.3` serves
+`182f39ff-2dd3-55e5-a0f7-6c1db9aae1d0` (42 assets, bundle 11,609,069 B,
+sha256-b64url `LvHXIaVAeF1Coxh9IARzlFln6z7QelMWZIXfHa4VD_M`, created
+2026-12-28T20:50:36.711Z, built from `127e9c88`; Instagram feed fixes 1-6 +
+Google Drive file backup card; no APK/`latest.json` change; backup
+`/home/jachym/ppipac-handoff/zaloha-ota-20261228-215054`; replaces
+`b130cff3-60fe-583f-ad27-7c13000cd609`, created 2026-12-28T02:45:34.623Z).
+Earlier 0.9.3 record (2026-12-26):
 `95d7355e-3f04-57bb-a465-6435dc0cdd7c` (42 assets, bundle 11,205,657 B,
 sha256-b64url `Mo-1BGuloKyA0Tfqg6a55ek8D6Tj2MsIVgCUGgGAKLI`, created
 2026-12-26T21:52:06.172Z; Pin to chat + flat action sheet — contains

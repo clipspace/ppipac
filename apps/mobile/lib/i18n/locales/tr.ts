@@ -2271,6 +2271,7 @@ export const tr: Record<TranslationKey, string> = {
   "discord.hideHeader": "Başlığı gizle",
   "discord.signInTitle": "Discord'a giriş yap",
   "discord.hint": "Discord'a ppipac'in tarayıcısında giriş yapın. Parolanız, hCaptcha ve tüm doğrulamalar Discord'un sayfasında kalır; ppipac oturum belirtecini yalnızca siz giriş yaptıktan sonra okur. Bu başarısız olursa parolanızı veya bir belirteci elle kullanın.",
+  "discord.passkeyHint": "Geçiş anahtarları ve güvenlik anahtarları bu tarayıcıda çalışmaz. Discord isterse “Verify with something else” seçeneğine dokunun ve doğrulama uygulaması, SMS veya yedek kod kullanın.",
   "discord.loading": "Discord yükleniyor…",
   "discord.detecting": "Discord girişinin tamamlanması bekleniyor…",
   "discord.detectedTitle": "Discord oturumu algılandı",

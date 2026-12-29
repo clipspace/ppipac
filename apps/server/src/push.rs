@@ -252,6 +252,49 @@ pub const PUSH_COALESCE_WINDOW: Duration = Duration::from_secs(10);
 /// Upper bound on simultaneous FCM HTTP sends across all conversations.
 pub const MAX_CONCURRENT_FCM_SENDS: usize = 4;
 
+/// The chat a locked-vault banner belongs to. The chat row cannot be looked up
+/// (or may not exist yet), so the phone resolves this after the unlock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockedChat {
+    pub remote_id: String,
+    pub account_id: Option<Uuid>,
+}
+
+/// "Unlock to read" in every interface language of the app.
+const UNLOCK_HINTS: &[(&str, &str)] = &[
+    ("en", "Unlock ppipac to read it"),
+    ("cs", "Odemkni ppipac a zpráva se ti ukáže"),
+    ("de", "Entsperre ppipac, um sie zu lesen"),
+    ("es", "Desbloquea ppipac para leerlo"),
+    ("fr", "Déverrouille ppipac pour le lire"),
+    ("genz", "unlock ppipac to see it fr"),
+    ("id", "Buka kunci ppipac untuk membacanya"),
+    ("it", "Sblocca ppipac per leggerlo"),
+    ("ja", "ppipac のロックを解除すると読めます"),
+    ("ko", "ppipac 잠금을 해제하면 읽을 수 있어요"),
+    ("nl", "Ontgrendel ppipac om het te lezen"),
+    ("pl", "Odblokuj ppipac, aby przeczytać"),
+    ("pt", "Desbloqueia o ppipac para ler"),
+    ("ru", "Разблокируйте ppipac, чтобы прочитать"),
+    ("sk", "Odomkni ppipac a správa sa ti zobrazí"),
+    ("tr", "Okumak için ppipac kilidini aç"),
+    ("uk", "Розблокуйте ppipac, щоб прочитати"),
+    ("vi", "Mở khóa ppipac để đọc"),
+    ("zh", "解锁 ppipac 即可查看"),
+];
+
+#[must_use]
+pub fn is_supported_locale(locale: &str) -> bool {
+    UNLOCK_HINTS.iter().any(|(code, _)| *code == locale)
+}
+
+fn unlock_hint(locale: Option<&str>) -> &'static str {
+    UNLOCK_HINTS
+        .iter()
+        .find(|(code, _)| Some(*code) == locale)
+        .map_or(UNLOCK_HINTS[0].1, |(_, hint)| *hint)
+}
+
 /// An owned banner for the coalescing queue, which outlives the ingest call.
 #[derive(Debug, Default, Clone)]
 pub struct OwnedBanner {
@@ -259,6 +302,8 @@ pub struct OwnedBanner {
     pub body: String,
     pub chat_id: Option<String>,
     pub message_id: Option<String>,
+    /// Set only while the vault is locked.
+    pub locked_chat: Option<LockedChat>,
     pub avatar: Option<String>,
     pub picture: Option<String>,
     pub is_group: Option<bool>,
@@ -278,6 +323,30 @@ pub struct OwnedSender {
 }
 
 impl OwnedBanner {
+    /// A locked-vault banner says that the message waits behind the unlock;
+    /// without it the message seems to be missing from the app.
+    #[must_use]
+    fn with_unlock_hint(&self, locale: Option<&str>) -> Self {
+        let mut banner = self.clone();
+        if banner.locked_chat.is_some() {
+            let hint = unlock_hint(locale);
+            banner.body = format!("{}\n🔒 {hint}", banner.body);
+            banner.text = banner.text.map(|text| format!("{text}\n🔒 {hint}"));
+        }
+        banner
+    }
+
+    /// Conversation used for rate limiting. Two people writing to a locked
+    /// vault must not replace each other's banner.
+    fn conversation(&self, chat_id: Option<Uuid>) -> Option<Uuid> {
+        chat_id.or_else(|| {
+            let chat = self.locked_chat.as_ref()?;
+            let account = chat.account_id.map(|id| id.to_string()).unwrap_or_default();
+            let digest = crate::crypto::sha256(format!("{account}:{}", chat.remote_id).as_bytes());
+            Uuid::from_slice(&digest[..16]).ok()
+        })
+    }
+
     #[must_use]
     pub fn as_banner(&self) -> Banner<'_> {
         Banner {
@@ -285,6 +354,7 @@ impl OwnedBanner {
             body: &self.body,
             chat_id: self.chat_id.as_deref(),
             message_id: self.message_id.as_deref(),
+            locked_chat: self.locked_chat.as_ref(),
             avatar: self.avatar.as_deref(),
             picture: self.picture.as_deref(),
             is_group: self.is_group,
@@ -308,8 +378,8 @@ struct PushJob {
     banner: OwnedBanner,
 }
 
-/// The conversation a push belongs to; locked-vault pushes have no chat id
-/// and coalesce together per user.
+/// The conversation a push belongs to; see [`OwnedBanner::conversation`] for
+/// locked-vault pushes, which have no chat id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct PushKey {
     pub user_id: Uuid,
@@ -469,7 +539,10 @@ impl PushDispatcher {
     /// immediately; following messages replace one pending banner and are
     /// flushed once the window closes with the newest content.
     pub fn submit(&self, user_id: Uuid, chat_id: Option<Uuid>, banner: OwnedBanner) {
-        let key = PushKey { user_id, chat_id };
+        let key = PushKey {
+            user_id,
+            chat_id: banner.conversation(chat_id),
+        };
         let job = PushJob { user_id, banner };
         match self.inner.coalescer.admit(key, job, Instant::now()) {
             PushAdmit::SendNow(job) => {
@@ -506,11 +579,8 @@ impl PushDispatcher {
 
     async fn send_job(&self, job: PushJob) {
         if self.inner.config.ntfy_topic.is_some() {
-            crate::notify::spawn(
-                self.inner.config.clone(),
-                job.banner.title.clone(),
-                job.banner.body.clone(),
-            );
+            let banner = job.banner.with_unlock_hint(None);
+            crate::notify::spawn(self.inner.config.clone(), banner.title, banner.body);
         }
         let Some(fcm) = self.inner.fcm.as_ref() else {
             return;
@@ -525,13 +595,24 @@ impl PushDispatcher {
         if tokens.is_empty() {
             return;
         }
-        let banner = job.banner.as_banner();
+        let locales = if job.banner.locked_chat.is_some() {
+            self.inner
+                .db
+                .push_token_locales(job.user_id)
+                .await
+                .unwrap_or_default()
+        } else {
+            HashMap::new()
+        };
         let mut dead = Vec::new();
         for token in tokens {
             let Ok(_permit) = self.inner.fcm_permits.acquire().await else {
                 return;
             };
-            match fcm.send(&token, &banner).await {
+            let banner = job
+                .banner
+                .with_unlock_hint(locales.get(&token).map(String::as_str));
+            match fcm.send(&token, &banner.as_banner()).await {
                 Ok(()) => {}
                 Err(PushError::InvalidToken) => dead.push(token),
                 Err(error) => {
@@ -575,6 +656,7 @@ pub struct Banner<'a> {
     pub body: &'a str,
     pub chat_id: Option<&'a str>,
     pub message_id: Option<&'a str>,
+    pub locked_chat: Option<&'a LockedChat>,
     /// The conversation photo, drawn as the notification's large icon (left).
     pub avatar: Option<&'a str>,
     /// A message image, drawn as the promoted big picture (right thumbnail).
@@ -627,6 +709,13 @@ fn payload(token: &str, banner: &Banner<'_>) -> Value {
     ] {
         if let Some(value) = value {
             data.insert(key.to_owned(), text(value));
+        }
+    }
+    if let Some(chat) = banner.locked_chat {
+        data.insert("locked".to_owned(), text("true"));
+        data.insert("chat_ref".to_owned(), text(&chat.remote_id));
+        if let Some(account) = chat.account_id {
+            data.insert("chat_ref_account".to_owned(), text(&account.to_string()));
         }
     }
     if let Some(count) = banner.unread.filter(|count| *count > 0) {
@@ -713,6 +802,7 @@ mod tests {
             body: "Anna: see you at six",
             chat_id: Some("chat-1"),
             message_id: Some("message-1"),
+            locked_chat: None,
             avatar: Some("https://ppipac.test/api/v1/notify/avatar/u/c/t"),
             picture: Some("https://ppipac.test/api/v1/notify/media/u/m/t"),
             text: Some("see you at six"),
@@ -897,6 +987,48 @@ mod tests {
         for value in body["data"].as_object().unwrap().values() {
             assert!(value.is_string(), "{value}");
         }
+    }
+
+    #[test]
+    fn a_locked_banner_names_its_chat_and_asks_for_the_unlock() {
+        let account = Uuid::new_v4();
+        let owned = OwnedBanner {
+            title: "Jachym".to_owned(),
+            body: "hi".to_owned(),
+            text: Some("hi".to_owned()),
+            locked_chat: Some(LockedChat {
+                remote_id: "chat-remote".to_owned(),
+                account_id: Some(account),
+            }),
+            ..OwnedBanner::default()
+        };
+        let czech = owned.with_unlock_hint(Some("cs"));
+        let message = payload("device-token", &czech.as_banner());
+        let data = &message["message"]["data"];
+        assert_eq!(data["locked"], "true");
+        assert_eq!(data["chat_ref"], "chat-remote");
+        assert_eq!(data["chat_ref_account"], account.to_string());
+        assert!(data.get("chat_id").is_none());
+        assert_eq!(data["title"], "Jachym");
+        assert_eq!(data["text"], "hi\n🔒 Odemkni ppipac a zpráva se ti ukáže");
+        assert!(owned
+            .with_unlock_hint(Some("xx"))
+            .body
+            .ends_with("Unlock ppipac to read it"));
+
+        // Another chat must not share the rate-limit slot.
+        let mut other = owned.clone();
+        other.locked_chat.as_mut().unwrap().remote_id = "someone-else".to_owned();
+        assert_ne!(owned.conversation(None), other.conversation(None));
+        assert_eq!(owned.conversation(None), owned.conversation(None));
+
+        // An open vault keeps the plain text.
+        let open = OwnedBanner {
+            locked_chat: None,
+            ..owned
+        };
+        assert_eq!(open.with_unlock_hint(Some("cs")).body, "hi");
+        assert_eq!(UNLOCK_HINTS.len(), 19);
     }
 
     fn push_job(user_id: Uuid, body: &str) -> PushJob {

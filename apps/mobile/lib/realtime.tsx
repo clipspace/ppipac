@@ -63,6 +63,7 @@ import {
 import {
   applyNoticeOps,
   coalesceRealtimeEvents,
+  deltaOnReady,
   REALTIME_BATCH_MS,
   runRealtimeEvents,
   shouldFlushRealtimeEvent,
@@ -167,6 +168,8 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   const clientRef = useRef<RealtimeClient | null>(null);
   const readyRef = useRef(0);
   const bootOkRef = useRef(false);
+  /** The socket was ready before the bootstrap finished. */
+  const deltaAfterBootRef = useRef(false);
   const backgroundAtRef = useRef(0);
   const syncInFlight = useRef(false);
   /** Coalesces a burst of `sync` hints (a bridge backlog) into one delta. */
@@ -234,9 +237,11 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           setPhase((current) =>
             current === "syncing" ? current : bootOkRef.current ? "live" : "offline",
           );
-          // The first connection follows the launch bootstrap. Only a
-          // reconnect needs a delta.
-          if (readyRef.current > 1) void runDelta();
+          if (deltaOnReady(readyRef.current, bootOkRef.current) === "now") {
+            void runDelta();
+          } else {
+            deltaAfterBootRef.current = true;
+          }
           // The socket may have been away while texts arrived: catch the
           // gateway up (throttled, so ready + foreground collapse into one).
           void syncSmsOnOpen();
@@ -930,6 +935,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
 
     let cancelled = false;
     bootOkRef.current = false;
+    deltaAfterBootRef.current = false;
     setPhase("syncing");
     void (async () => {
       try {
@@ -943,6 +949,10 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           adoptDisplayName(profile.id, profile.display_name);
         }
         setPhase("live");
+        if (deltaAfterBootRef.current) {
+          deltaAfterBootRef.current = false;
+          void runDelta();
+        }
       } catch {
         if (cancelled) return;
         bootOkRef.current = false;
@@ -954,7 +964,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [adoptDisplayName, enabled, serverUrl, sessionToken, setWhatsapp]);
+  }, [adoptDisplayName, enabled, runDelta, serverUrl, sessionToken, setWhatsapp]);
 
   /* ---------------------------------------------------------- socket life */
 

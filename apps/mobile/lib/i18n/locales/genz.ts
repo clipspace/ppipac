@@ -2203,6 +2203,7 @@ export const genz: Record<TranslationKey, string> = {
   "discord.hideHeader": "Hide header 🙈",
   "discord.signInTitle": "Sign in to Discord 👋",
   "discord.hint": "Sign in to Discord in ppipac's browser. Your password, hCaptcha and any verification stay on Discord's page; ppipac only reads the session token once you're signed in. If that flops, use your password or a token manually. 👀",
+  "discord.passkeyHint": "Passkeys and security keys are a no-go in this browser. If Discord asks, tap “Verify with something else” and use an authenticator, SMS or backup code. 🔑",
   "discord.loading": "Loading Discord… hang tight ⏳",
   "discord.detecting": "Waiting for Discord sign-in to finish… ⏳",
   "discord.detectedTitle": "Discord session detected, W ✅",

@@ -4,7 +4,10 @@
  * bundle: `{ actionIdentifier, userText?, notification: { date, request: { identifier, content: { data } } } }`.
  */
 
-import type { NotificationResponseInput } from "./notification-actions";
+import type {
+  LockedChatTarget,
+  NotificationResponseInput,
+} from "./notification-actions";
 
 const DEFAULT_ACTION = "expo.modules.notifications.actions.DEFAULT";
 /** Data key carrying the native reply token (mirrors MessageNotificationService.kt). */
@@ -31,6 +34,14 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+/** The chat a locked-vault banner names, from its FCM data. */
+export function lockedChatFromData(value: unknown): LockedChatTarget | null {
+  const data = asRecord(value);
+  const remoteId = nonEmptyString(data?.chat_ref);
+  if (!remoteId) return null;
+  return { remoteId, accountId: nonEmptyString(data?.chat_ref_account) };
 }
 
 export function parseBackgroundNotificationResponse(
