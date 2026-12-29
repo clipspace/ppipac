@@ -10,6 +10,7 @@
 import { Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
 import { createCachedAsync } from "./cached-async";
+import { parsePendingRestore, type PendingRestore } from "./drive-restore";
 import { kv } from "./kv";
 import type { User, Vault } from "@ppipac/contracts";
 
@@ -35,6 +36,8 @@ export interface StoredSession {
   user: User;
   vault: Vault | null;
   serverUrl: string;
+  /** A restore from Google Drive that has not reached the messages yet. */
+  pendingRestore?: PendingRestore;
 }
 
 let cachedServerUrl: string | null = null;
@@ -147,10 +150,12 @@ export async function readSession(): Promise<StoredSession | null> {
     ) {
       return null;
     }
+    const pending = parsePendingRestore(parsed.pendingRestore);
     return {
       token: parsed.token,
       user: parsed.user,
       vault: parsed.vault ?? null,
+      ...(pending ? { pendingRestore: pending } : {}),
       serverUrl:
         typeof parsed.serverUrl === "string" ? parsed.serverUrl : (cachedServerUrl ?? ""),
     };
@@ -165,6 +170,28 @@ export async function writeSession(session: StoredSession): Promise<void> {
 
 export async function clearSession(): Promise<void> {
   await secureDelete(SESSION_KEY);
+}
+
+const SEEN_RESTORE_PREFIX = "ppipac.restore.seen.";
+
+/** The last restore whose data this device has already taken over. */
+export async function readSeenRestore(userId: string): Promise<string | null> {
+  try {
+    return await kv.getItem(SEEN_RESTORE_PREFIX + userId);
+  } catch {
+    return null;
+  }
+}
+
+export async function writeSeenRestore(
+  userId: string,
+  restoreId: string,
+): Promise<void> {
+  try {
+    await kv.setItem(SEEN_RESTORE_PREFIX + userId, restoreId);
+  } catch {
+    // Worst case the caches are dropped once more on the next start.
+  }
 }
 
 export async function readSyncCursor(): Promise<string | null> {

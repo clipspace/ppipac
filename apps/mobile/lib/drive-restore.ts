@@ -15,6 +15,7 @@ import {
   formatDriveCount,
   formatDriveSize,
   isReconnectCode,
+  type DriveStatus,
 } from "./drive-media";
 import type { TranslationKey } from "./i18n";
 
@@ -286,6 +287,29 @@ export function shouldOfferRestore(list: RestoreBackupList): boolean {
     list.backups.some(
       (entry) => !entry.problem && entry.made_by_current_vault !== true,
     )
+  );
+}
+
+/**
+ * Whether the chat list offers a restore: on an empty account, connected or
+ * not, because that is where a person on a new installation looks first.
+ */
+export function shouldShowRestoreCard(
+  status: Pick<DriveStatus, "configured" | "disconnecting"> | null | undefined,
+  context: {
+    empty: boolean;
+    supported: boolean | null;
+    active: boolean;
+    dismissedThisSession: boolean;
+  },
+): boolean {
+  return Boolean(
+    status?.configured &&
+      !status.disconnecting &&
+      context.empty &&
+      context.supported === true &&
+      !context.active &&
+      !context.dismissedThisSession,
   );
 }
 
@@ -570,6 +594,14 @@ export function restoreErrorKey(code: string | null | undefined): TranslationKey
   const normalized = code?.trim().toLowerCase() ?? "";
   if (isReconnectCode(normalized)) return "settings.backupDrive.error.reconnect";
   return ERROR_KEYS[normalized] ?? `${K}.failed.other`;
+}
+
+/** Why a file of a restored account is not there; null for other errors. */
+export function missingMediaKey(
+  code: string | null | undefined,
+): TranslationKey | null {
+  if (code === "media_restoring") return `${K}.mediaRestoring`;
+  return code === "media_missing" ? `${K}.mediaMissing` : null;
 }
 
 /* ------------------------------------------- taking over the new state */

@@ -42,7 +42,14 @@ import {
   setApiToken,
   subscribeConnectivity,
 } from "./api";
+import { runAccountReset } from "./account-reset";
 import type { AuthStatus } from "./auth-route";
+import {
+  settleRestore,
+  type PendingRestore,
+  type RestoreStatus,
+} from "./drive-restore";
+import type { RestoreKey } from "./restore-key";
 import { success, warn } from "./haptics";
 import { resetAvatarCaches } from "./avatars";
 import { clearLinkPreviewCaches } from "./link-preview-client";
@@ -76,8 +83,10 @@ import { signInError, type SignInStep } from "./sign-in";
 import {
   clearSession,
   loadServerUrl,
+  readSeenRestore,
   readSession,
   saveServerUrl,
+  writeSeenRestore,
   writeSession,
   type StoredSession,
 } from "./settings";
@@ -95,6 +104,15 @@ import {
 } from "./startup";
 
 export type { AuthStatus };
+
+export interface RestoreStart {
+  backupId: string;
+  /** From `prepareRestoreKey`; its key belongs to `auth` from now on. */
+  key: RestoreKey;
+  replaceExisting: boolean;
+  /** The last restore known before this one. */
+  previousId: string | null;
+}
 
 interface AuthContextValue {
   status: AuthStatus;
@@ -141,6 +159,16 @@ interface AuthContextValue {
   enableQuickDevice: () => Promise<void>;
   disableQuickUnlock: (kind: "pin" | "bio" | "device") => Promise<void>;
   refreshQuickUnlock: () => Promise<void>;
+  /** Send a restore from Google Drive and remember what it will change. */
+  startRestore: (input: RestoreStart) => Promise<RestoreStatus | null>;
+  /** Bring this device in line with the server's last restore. */
+  settleWithRestore: (restore: RestoreStatus | null) => Promise<void>;
+  /** A restore started here has not reached the messages yet. */
+  restorePending: boolean;
+  /** Grows when the account's data was replaced; lists load again. */
+  dataEpoch: number;
+  /** The restore brought another key, so quick PIN and biometrics are gone. */
+  quickUnlockReset: boolean;
   lock: () => Promise<void>;
   lockFromServer: () => void;
   logout: () => Promise<void>;
@@ -172,11 +200,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [quickUnlock, setQuickUnlock] = useState<QuickUnlockState | null>(null);
   const [serverCheckPending, setServerCheckPending] = useState(false);
+  const [restorePending, setRestorePending] = useState(false);
+  const [dataEpoch, setDataEpoch] = useState(0);
+  const [quickUnlockReset, setQuickUnlockReset] = useState(false);
 
   const sessionRef = useRef<StoredSession | null>(null);
   const dekRef = useRef<Uint8Array | null>(null);
   const statusRef = useRef<AuthStatus>("booting");
   const mountedRef = useRef(true);
+  /** The restored account's key, in memory until its messages are here. */
+  const restoreDekRef = useRef<Uint8Array | null>(null);
+  const restoreStartingRef = useRef(false);
+  /** A lock was ignored during a restore and has to be checked afterwards. */
+  const ignoredLockRef = useRef(false);
+  const settleQueueRef = useRef<Promise<void>>(Promise.resolve());
   const serverCheckPendingRef = useRef(false);
   const serverCheckInFlightRef = useRef(false);
   /** Suppresses the global 401 sign-out while `/auth/unlock` itself answers. */
@@ -307,6 +344,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearSensitiveCaches();
       }
       sessionRef.current = session;
+      setRestorePending(Boolean(session.pendingRestore));
       setApiToken(session.token);
       setSessionToken(session.token);
       setUser(session.user);
@@ -318,8 +356,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const dropSession = useCallback(() => {
     sessionRef.current = null;
-    zeroize(dekRef.current);
+    zeroize(dekRef.current, restoreDekRef.current);
     dekRef.current = null;
+    restoreDekRef.current = null;
+    ignoredLockRef.current = false;
+    setRestorePending(false);
+    setQuickUnlockReset(false);
     serverCheckPendingRef.current = false;
     if (mountedRef.current) setServerCheckPending(false);
     setApiToken(null);
@@ -345,13 +387,168 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [clearSensitiveCaches]);
 
   const lockLocally = useCallback(() => {
-    zeroize(dekRef.current);
+    zeroize(dekRef.current, restoreDekRef.current);
     dekRef.current = null;
+    restoreDekRef.current = null;
     serverCheckPendingRef.current = false;
     if (mountedRef.current) setServerCheckPending(false);
     purgeMessageCache();
     setAuthStatus("locked");
   }, [setAuthStatus]);
+
+  /* ---------------------------------------------- restore from Google Drive */
+
+  const rememberRestore = useCallback((pending: PendingRestore | null) => {
+    const session = sessionRef.current;
+    setRestorePending(pending !== null);
+    if (!session) return Promise.resolve();
+    const { pendingRestore: _previous, ...rest } = session;
+    const next = pending ? { ...rest, pendingRestore: pending } : rest;
+    sessionRef.current = next;
+    return writeSession(next).catch(() => undefined);
+  }, []);
+
+  /**
+   * The server answers "locked" for a moment while it swaps the data. If the
+   * vault really is locked, that shows as soon as the restore ends.
+   */
+  const ignoresLock = useCallback(() => {
+    if (!sessionRef.current?.pendingRestore) return false;
+    ignoredLockRef.current = true;
+    return true;
+  }, []);
+
+  /** Swap the old key for the one that opens the restored data. */
+  const adoptRestoredVault = useCallback(
+    async (vault: Extract<Vault, { mode: "encrypted" }>) => {
+      const session = sessionRef.current;
+      if (!session) return;
+      const dek = restoreDekRef.current;
+      restoreDekRef.current = null;
+      const sameKey =
+        hasEncryptedVault(session.vault) &&
+        session.vault.verifier_b64 === vault.verifier_b64;
+      sessionRef.current = { ...session, vault };
+      setKekSource(vaultKekSource(vault));
+      await writeSession(sessionRef.current).catch(() => undefined);
+      if (sameKey) {
+        zeroize(dek);
+        return;
+      }
+      zeroize(dekRef.current);
+      dekRef.current = dek;
+      const before = await readQuickUnlockState().catch(() => null);
+      await Promise.all([
+        disableQuickPinStore().catch(() => undefined),
+        forgetQuickDevice().catch(() => undefined),
+      ]);
+      // After the PIN: both rewrite the same stored settings.
+      await disableQuickBioStore().catch(() => undefined);
+      if (dek && dekRef.current === dek) await rememberDevice(dek);
+      await refreshQuickUnlock();
+      if (before?.pin || before?.bio) setQuickUnlockReset(true);
+    },
+    [refreshQuickUnlock, rememberDevice],
+  );
+
+  const settleWithRestore = useCallback(
+    (restore: RestoreStatus | null): Promise<void> => {
+      const run = async () => {
+        const session = sessionRef.current;
+        if (!session || restoreStartingRef.current) return;
+        const userId = session.user.id;
+        const seen = await readSeenRestore(userId);
+        const pending = sessionRef.current?.pendingRestore ?? null;
+        if (sessionRef.current?.token !== session.token) return;
+        if (restoreStartingRef.current) return;
+        const result = settleRestore(restore, pending, seen);
+        if (result.kind === "none") return;
+        if (result.kind === "adopt" && restore) {
+          if (result.vault) await adoptRestoredVault(result.vault);
+          clearSensitiveCaches();
+          await runAccountReset(userId);
+          // Last: an interrupted takeover starts over on the next launch.
+          await writeSeenRestore(userId, restore.id);
+        } else {
+          zeroize(restoreDekRef.current);
+          restoreDekRef.current = null;
+        }
+        if (sessionRef.current?.token !== session.token) return;
+        await rememberRestore(null);
+        if (result.kind === "adopt") setDataEpoch((value) => value + 1);
+        if (!ignoredLockRef.current) return;
+        ignoredLockRef.current = false;
+        const snapshot = await api.session().catch(() => null);
+        if (snapshot?.locked && statusRef.current === "unlocked") lockLocally();
+      };
+      settleQueueRef.current = settleQueueRef.current.then(run, run);
+      return settleQueueRef.current;
+    },
+    [adoptRestoredVault, clearSensitiveCaches, lockLocally, rememberRestore],
+  );
+
+  /** Before the stored vault is used: it may be the one from before. */
+  const settlePendingRestore = useCallback(async () => {
+    if (!sessionRef.current?.pendingRestore) return;
+    try {
+      await settleWithRestore(await api.driveRestoreStatus());
+    } catch {
+      // Offline or signed out; the caller finds out by itself.
+    }
+  }, [settleWithRestore]);
+
+  const startRestore = useCallback(
+    async (input: RestoreStart): Promise<RestoreStatus | null> => {
+      const session = sessionRef.current;
+      const { dek, vault } = input.key;
+      if (!session) {
+        zeroize(dek);
+        throw new Error(translateCurrent("auth.signInFirst"));
+      }
+      const pending: PendingRestore = {
+        user_id: session.user.id,
+        backup_id: input.backupId,
+        restore_id: null,
+        previous_id: input.previousId,
+        vault,
+      };
+      const isOurs = () => sessionRef.current?.pendingRestore === pending;
+      restoreStartingRef.current = true;
+      setQuickUnlockReset(false);
+      zeroize(restoreDekRef.current);
+      // A copy: the caller overwrites the key it handed over.
+      restoreDekRef.current = dek.slice();
+      try {
+        // Stored first: the server may act on a request whose reply is lost.
+        await rememberRestore(pending);
+        const restore = await api.driveRestoreStart({
+          backup_id: input.backupId,
+          dek_b64: bytesToBase64(dek),
+          vault,
+          replace_existing: input.replaceExisting,
+        });
+        if (isOurs()) {
+          await rememberRestore({ ...pending, restore_id: restore?.id ?? null });
+        }
+        return restore;
+      } catch (error) {
+        const code =
+          error && typeof error === "object" && "status" in error
+            ? Number((error as { status: unknown }).status)
+            : 0;
+        if (code >= 400 && code < 500 && isOurs()) {
+          zeroize(restoreDekRef.current);
+          restoreDekRef.current = null;
+          await rememberRestore(null);
+        }
+        throw error;
+      } finally {
+        zeroize(dek);
+        restoreStartingRef.current = false;
+      }
+    },
+    [rememberRestore],
+  );
 
   /* --------------------------------------------------------------- restore */
 
@@ -432,7 +629,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         };
         sessionRef.current = merged;
         setUser(snapshot.user);
-        void writeSession(merged);
+        await writeSession(merged).catch(() => undefined);
+        if (merged.pendingRestore) {
+          setRestorePending(true);
+          await settlePendingRestore();
+          if (!current()) {
+            prefetchedKey?.dispose();
+            return;
+          }
+          if (sessionRef.current?.vault !== merged.vault) {
+            // The messages were replaced while the app was closed: the saved
+            // key belongs to the old ones.
+            prefetchedKey?.dispose();
+            prefetchedKey = null;
+          }
+        }
 
         if (snapshot.user.storage_mode === "encrypted") {
           if (!hasEncryptedVault(stored.vault)) {
@@ -530,6 +741,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     markServerCheckPending,
     refreshQuickUnlock,
     setAuthStatus,
+    settlePendingRestore,
     unlockOnServer,
   ]);
 
@@ -564,13 +776,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setAuthStatus("signed_out");
       },
       onLocked: () => {
-        if (statusRef.current !== "unlocked") return;
+        if (statusRef.current !== "unlocked" || ignoresLock()) return;
         lockLocally();
         warn();
       },
     });
     return () => setApiStatusHandlers({ onUnauthorized: null, onLocked: null });
-  }, [dropSession, lockLocally, setAuthStatus]);
+  }, [dropSession, ignoresLock, lockLocally, setAuthStatus]);
 
   /* ---------------------------------------------------------------- actions */
 
@@ -795,6 +1007,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const unlockWithQuickPin = useCallback(
     async (pin: string) => {
+      await settlePendingRestore();
       const session = sessionRef.current;
       if (!session || !hasEncryptedVault(session.vault)) {
         throw new Error(translateCurrent("auth.signInFirst"));
@@ -807,11 +1020,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await refreshQuickUnlock();
       }
     },
-    [refreshQuickUnlock, unlockWithCachedDek],
+    [refreshQuickUnlock, settlePendingRestore, unlockWithCachedDek],
   );
 
   const unlockWithQuickBio = useCallback(
     async () => {
+      await settlePendingRestore();
       const session = sessionRef.current;
       if (!session || !hasEncryptedVault(session.vault)) {
         throw new Error(translateCurrent("auth.signInFirst"));
@@ -835,7 +1049,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await refreshQuickUnlock();
       }
     },
-    [refreshQuickUnlock, unlockWithCachedDek],
+    [refreshQuickUnlock, settlePendingRestore, unlockWithCachedDek],
   );
 
   const currentDek = useCallback(() => {
@@ -879,6 +1093,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const unlock = useCallback(
     async (pin: string) => {
+      await settlePendingRestore();
       const session = sessionRef.current;
       if (!session) throw new Error(translateCurrent("auth.signInFirst"));
       const vault = session.vault;
@@ -922,6 +1137,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       refreshVaultCost,
       rememberDevice,
       setAuthStatus,
+      settlePendingRestore,
       unlockOnServer,
     ],
   );
@@ -1025,8 +1241,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [lockLocally, refreshQuickUnlock]);
 
   const lockFromServer = useCallback(() => {
-    if (statusRef.current === "unlocked") lockLocally();
-  }, [lockLocally]);
+    if (statusRef.current === "unlocked" && !ignoresLock()) lockLocally();
+  }, [ignoresLock, lockLocally]);
 
   const logout = useCallback(async () => {
     // Revoke the SMS gateway while this session still exists, then wipe the
@@ -1145,6 +1361,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       enableQuickDevice,
       disableQuickUnlock,
       refreshQuickUnlock,
+      startRestore,
+      settleWithRestore,
+      restorePending,
+      dataEpoch,
+      quickUnlockReset,
       lock,
       lockFromServer,
       logout,
@@ -1154,6 +1375,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }),
     [
       changeServer,
+      startRestore,
+      settleWithRestore,
+      restorePending,
+      dataEpoch,
+      quickUnlockReset,
       continueOffline,
       disableQuickUnlock,
       enableQuickBio,

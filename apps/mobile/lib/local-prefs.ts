@@ -297,6 +297,15 @@ export async function saveDraft(chatId: string, text: string): Promise<void> {
   }
 }
 
+/** The drafts belong to chats that a restore has just replaced. */
+export async function clearDrafts(): Promise<void> {
+  await loadDrafts();
+  drafts = {};
+  notify(draftListeners);
+  dismissDraftSave();
+  await persistDrafts();
+}
+
 let draftSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
 function dismissDraftSave(): void {

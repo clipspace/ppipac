@@ -46,13 +46,18 @@ export function RestoreOnResume() {
  * freeze the process for hours. `0` disables the idle lock.
  */
 export function AutoLock() {
-  const { status, lock } = useAuth();
+  const { status, lock, restorePending } = useAuth();
   const preferences = usePreferences();
   const minutes = preferences["system.auto_lock_minutes"];
   const locking = useRef(false);
 
+  const held = useRef(restorePending);
+  held.current = restorePending;
+
   const lockNow = useCallback(() => {
-    if (locking.current) return;
+    // Locking before the messages are here would end a restore. The next check
+    // after it locks a phone that nobody has touched meanwhile.
+    if (locking.current || held.current) return;
     locking.current = true;
     // `lock()` always drops the local key, even if the server call fails.
     void lock().finally(() => {

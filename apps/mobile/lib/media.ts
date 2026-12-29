@@ -15,6 +15,7 @@ import {
   galleryPermissionRequired,
   saveFileToGallery,
 } from "./auto-save";
+import { missingMediaKey } from "./drive-restore";
 import { createShareMutex } from "./export-guard";
 import { api } from "./api";
 import { translateCurrent } from "./i18n/locales";
@@ -523,6 +524,17 @@ export function imageSource(
   };
 }
 
+/** Copy for a file that a Drive restore has not brought back (yet). */
+function missingMediaCopy(body: string): string | null {
+  try {
+    const envelope = JSON.parse(body) as { error?: { code?: string } };
+    const key = missingMediaKey(envelope.error?.code);
+    return key ? translateCurrent(key) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Web cannot send headers from an <Image>; fetch an object URL instead. */
 export async function fetchMediaObjectUrl(
   mediaId: string,
@@ -537,10 +549,14 @@ export async function fetchMediaObjectUrl(
     headers: api.mediaHeaders(),
   });
   if (!response.ok) {
+    const missing =
+      response.status === 404
+        ? missingMediaCopy(await response.text().catch(() => ""))
+        : null;
     throw new Error(
       response.status === 410
         ? translateCurrent("err.viewOnceOpened")
-        : translateCurrent("media.loadFailed"),
+        : (missing ?? translateCurrent("media.loadFailed")),
     );
   }
   const blob = await response.blob();
@@ -795,10 +811,17 @@ export async function downloadMedia(
         throw new Error(translateCurrent("media.downloadInterrupted"));
       }
       if (result.status !== 200) {
+        // The error body landed in the target file; it is deleted below.
+        const missing =
+          result.status === 404
+            ? missingMediaCopy(
+                await FileSystem.readAsStringAsync(result.uri).catch(() => ""),
+              )
+            : null;
         throw new Error(
           result.status === 410
             ? translateCurrent("err.viewOnceOpened")
-            : translateCurrent("media.downloadFailed"),
+            : (missing ?? translateCurrent("media.downloadFailed")),
         );
       }
       if (epoch !== mediaCacheEpoch) {

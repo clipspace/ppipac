@@ -96,6 +96,12 @@ import {
   type DriveStatus,
 } from "./drive-media";
 import {
+  parseRestoreBackups,
+  parseRestoreStatus,
+  type RestoreBackupList,
+  type RestoreStatus,
+} from "./drive-restore";
+import {
   normalizeDirectorySearchResponse,
   normalizeDirectStartResponse,
 } from "./directory-normalize";
@@ -184,6 +190,11 @@ export function getSessionGeneration(): number {
 export function setApiToken(next: string | null): void {
   if (next !== token) sessionGeneration += 1;
   token = next;
+}
+
+/** Orphan requests still running, although the session stays the same. */
+export function startNewSessionGeneration(): void {
+  sessionGeneration += 1;
 }
 
 export function getApiToken(): string | null {
@@ -334,6 +345,14 @@ function driveStatusOrThrow(raw: unknown): DriveStatus {
     );
   }
   return status;
+}
+
+function restoreStatusOrThrow(raw: unknown): RestoreStatus | null {
+  const restore = parseRestoreStatus(raw);
+  if (restore === undefined) {
+    throw new ApiError(500, "invalid_response", "Restore response was invalid");
+  }
+  return restore;
 }
 
 /** Watch authenticated failures for session expiry and auto-lock. */
@@ -2204,6 +2223,60 @@ export const api = {
       );
       return driveStatusOrThrow(raw);
     }),
+
+  driveRestoreBackups: (signal?: AbortSignal): Promise<RestoreBackupList> =>
+    guarded(async () => {
+      const list = parseRestoreBackups(
+        await requireClient().get<unknown>(
+          `${API}/backup/drive/restore/backups`,
+          signal ? { signal } : {},
+        ),
+      );
+      if (!list) {
+        throw new ApiError(
+          500,
+          "invalid_response",
+          "Backup list response was invalid",
+        );
+      }
+      return list;
+    }),
+
+  /** Null when nothing was ever restored. Works with a locked vault. */
+  driveRestoreStatus: (): Promise<RestoreStatus | null> =>
+    guarded(async () =>
+      restoreStatusOrThrow(
+        await requireClient().get<unknown>(
+          `${API}/backup/drive/restore/status`,
+        ),
+      ),
+    ),
+
+  driveRestoreStart: (body: {
+    backup_id: string;
+    dek_b64: string;
+    vault: EncryptedVault;
+    replace_existing: boolean;
+  }): Promise<RestoreStatus | null> =>
+    guarded(async () =>
+      restoreStatusOrThrow(
+        await requireClient().post<unknown>(
+          `${API}/backup/drive/restore/start`,
+          body,
+        ),
+      ),
+    ),
+
+  driveRestoreAction: (
+    action: "cancel" | "retry",
+  ): Promise<RestoreStatus | null> =>
+    guarded(async () =>
+      restoreStatusOrThrow(
+        await requireClient().post<unknown>(
+          `${API}/backup/drive/restore/${action}`,
+        ),
+      ),
+    ),
 
   /* ----------------------------------------------------------- bootstrap/sync */
 
