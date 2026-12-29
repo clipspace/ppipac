@@ -1845,6 +1845,8 @@ export const cs: Record<TranslationKey, string> = {
   "offline.checking": "Kontroluji…",
   "offline.outboxQueuedOne": "1 zpráva čeká ve frontě · odešle se, až bude připojení",
   "offline.outboxQueuedOther": "{count} zpráv čeká ve frontě · odešlou se, až bude připojení",
+  "offline.outboxRetryingOne": "1 zpráva zatím neodešla · zkouší se znovu",
+  "offline.outboxRetryingOther": "Zatím neodeslané zprávy: {count} · zkouší se znovu",
   "offline.outboxLockedOne": "1 zpráva čeká · pro odeslání odemkněte",
   "offline.outboxLockedOther": "{count} zpráv čeká · pro odeslání odemkněte",
   "offline.outboxSendNow": "Odeslat teď",

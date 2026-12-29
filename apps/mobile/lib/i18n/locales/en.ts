@@ -1852,6 +1852,8 @@ export const en = {
   "offline.checking": "Checking…",
   "offline.outboxQueuedOne": "1 message queued · sends when back online",
   "offline.outboxQueuedOther": "{count} messages queued · sends when back online",
+  "offline.outboxRetryingOne": "1 message not sent yet · trying again",
+  "offline.outboxRetryingOther": "{count} messages not sent yet · trying again",
   "offline.outboxLockedOne": "1 message waiting · unlock to send",
   "offline.outboxLockedOther": "{count} messages waiting · unlock to send",
   "offline.outboxSendNow": "Send now",

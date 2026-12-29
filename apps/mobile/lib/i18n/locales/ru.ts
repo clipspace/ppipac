@@ -1860,6 +1860,8 @@ export const ru: Record<TranslationKey, string> = {
   "offline.checking": "Проверка…",
   "offline.outboxQueuedOne": "1 message queued · sends when back online",
   "offline.outboxQueuedOther": "{count} messages queued · sends when back online",
+  "offline.outboxRetryingOne": "1 сообщение ещё не отправлено · пробуем снова",
+  "offline.outboxRetryingOther": "Ещё не отправлено сообщений: {count} · пробуем снова",
   "offline.outboxLockedOne": "1 message waiting · unlock to send",
   "offline.outboxLockedOther": "{count} messages waiting · unlock to send",
   "offline.outboxSendNow": "Send now",

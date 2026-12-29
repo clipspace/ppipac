@@ -3,6 +3,7 @@ import { View, type StyleProp, type ViewStyle } from "react-native";
 
 import { offlineBanner } from "@/lib/offline";
 import { useI18n } from "@/lib/i18n";
+import { outboxRetrying } from "@/lib/outbox";
 import { retryOutboxNow } from "@/lib/outbox-runtime";
 import { colors } from "@/lib/theme";
 import { useOffline } from "@/lib/use-offline";
@@ -19,10 +20,10 @@ import { Notice } from "./ui/notice";
 export function OfflineBanner({ style }: { style?: StyleProp<ViewStyle> }) {
   const { t } = useI18n();
   const { offline, lastContactAt, retry } = useOffline();
-  const { counts } = useOutbox();
+  const { counts, entries } = useOutbox();
   const [checking, setChecking] = useState(false);
 
-  const queued = counts.pending;
+  const queued = offline ? counts.pending : outboxRetrying(entries);
   const locked = counts.paused;
   const waiting = queued + locked;
 
@@ -36,9 +37,16 @@ export function OfflineBanner({ style }: { style?: StyleProp<ViewStyle> }) {
 
   const queueLabel =
     queued > 0
-      ? t(queued === 1 ? "offline.outboxQueuedOne" : "offline.outboxQueuedOther", {
-          count: queued,
-        })
+      ? t(
+          offline
+            ? queued === 1
+              ? "offline.outboxQueuedOne"
+              : "offline.outboxQueuedOther"
+            : queued === 1
+              ? "offline.outboxRetryingOne"
+              : "offline.outboxRetryingOther",
+          { count: queued },
+        )
       : locked > 0
         ? t(locked === 1 ? "offline.outboxLockedOne" : "offline.outboxLockedOther", {
             count: locked,
