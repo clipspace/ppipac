@@ -5662,35 +5662,64 @@ impl UserStorage {
             .ok_or_else(|| AppError::internal("media disappeared after insert"))
     }
 
+    /// Was the file view-once, expiring or in a disappearing message, or is it
+    /// a copy of such a file? Unreadable metadata counts as yes.
+    pub async fn media_is_transient(&self, id: Uuid) -> Result<bool, AppError> {
+        let inventory = self.media_backup_inventory(Some(id)).await?;
+        Ok(inventory.items.get(&id).is_some_and(|item| {
+            matches!(
+                item.verdict,
+                MediaBackupVerdict::Never | MediaBackupVerdict::Unknown
+            )
+        }))
+    }
+
+    /// Keep a file out of cloud backups for good. Call it before a message
+    /// uses the file: until then it is not backed up anyway.
+    pub async fn exclude_media_from_cloud(&self, id: Uuid) -> Result<(), AppError> {
+        sqlx::query("UPDATE media SET no_cloud_backup = 1 WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Copy one attachment for a new message row, resetting transient flags.
     /// Forwarding kept view-once media as an ordinary message must not carry
     /// the original media row's view-once/expiry state onto the new message.
+    /// Only the exclusion from cloud backups is inherited.
     pub async fn copy_media_reset_transient(
         &self,
         media: &MediaRef,
         view_once: bool,
     ) -> Result<Media, AppError> {
         let (_, bytes) = self.read_media_bytes(media.id).await?;
-        self.insert_media(
-            NewMedia {
-                id: None,
-                kind: media.kind,
-                mime_type: media.mime_type.clone(),
-                file_name: media.file_name.clone(),
-                width: media.width,
-                height: media.height,
-                duration_ms: media.duration_ms,
-                view_once,
-                ephemeral: false,
-                expires_at: None,
-                voice_note: media.voice_note,
-                waveform: media.waveform.clone(),
-                transcription: media.transcription.clone(),
-                transcription_status: media.transcription_status.clone(),
-            },
-            &bytes,
-        )
-        .await
+        let transient = self.media_is_transient(media.id).await?;
+        let copy = self
+            .insert_media(
+                NewMedia {
+                    id: None,
+                    kind: media.kind,
+                    mime_type: media.mime_type.clone(),
+                    file_name: media.file_name.clone(),
+                    width: media.width,
+                    height: media.height,
+                    duration_ms: media.duration_ms,
+                    view_once,
+                    ephemeral: false,
+                    expires_at: None,
+                    voice_note: media.voice_note,
+                    waveform: media.waveform.clone(),
+                    transcription: media.transcription.clone(),
+                    transcription_status: media.transcription_status.clone(),
+                },
+                &bytes,
+            )
+            .await?;
+        if transient {
+            self.exclude_media_from_cloud(copy.id).await?;
+        }
+        Ok(copy)
     }
 
     pub async fn get_media(&self, id: Uuid) -> Result<Option<Media>, AppError> {
@@ -5800,7 +5829,7 @@ impl UserStorage {
         // One statement, so files and messages come from the same moment.
         let mut rows = sqlx::query(
             "SELECT md.id AS media_id, md.size_bytes, md.sha256, md.created_at, \
-                md.view_once AS media_view_once, md.ephemeral, md.expires_at, \
+                md.view_once AS media_view_once, md.ephemeral, md.expires_at, md.no_cloud_backup, \
                 m.id AS message_id, m.view_once, m.deleted_at, m.hidden_at, m.timestamp, \
                 m.raw_metadata, m.raw_metadata_enc \
              FROM media md LEFT JOIN messages m ON m.media_id = md.id \
@@ -5818,6 +5847,7 @@ impl UserStorage {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     let transient = row.try_get::<i64, _>("media_view_once")? != 0
                         || row.try_get::<i64, _>("ephemeral")? != 0
+                        || row.try_get::<i64, _>("no_cloud_backup")? != 0
                         || row.try_get::<Option<i64>, _>("expires_at")?.is_some();
                     entry.insert(MediaBackupItem {
                         id,
@@ -11331,6 +11361,9 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         ("waveform", "TEXT"),
         ("transcription", "TEXT"),
         ("transcription_status", "TEXT"),
+        // Server-only: a copy of content that was meant to vanish. It is an
+        // ordinary file here, but must not reach a cloud backup.
+        ("no_cloud_backup", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         ensure_column(pool, "media", name, definition).await?;
     }

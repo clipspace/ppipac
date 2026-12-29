@@ -1086,3 +1086,78 @@ async fn archives_from_before_a_database_loss_are_never_evicted() {
     let left = archives(&media);
     assert!(left.contains(&good[0]) && left.len() <= 3, "{left:?}");
 }
+
+/* ------------------------------------------------------------------------- */
+/* Vanishing content on side paths                                           */
+/* ------------------------------------------------------------------------- */
+
+/// An ordinary message showing `media_id`, as a forward would create it.
+async fn forwarded(media: &Media, person: &Person, media_id: Uuid) {
+    let storage = media.storage(person).await;
+    let (_, message) = media.photo_with(person, b"-", |_, _| {}).await;
+    storage
+        .set_message_media(message, media_id)
+        .await
+        .expect("forward");
+}
+
+#[tokio::test]
+async fn copies_of_vanishing_media_stay_out_of_the_backup() {
+    let media = Media::new().await;
+    let alice = media.linked("alice").await;
+    let bob = media.linked("bob").await;
+    let (once, _) = media
+        .photo_with(&alice, b"once", |media, message| {
+            media.view_once = true;
+            message.view_once = true;
+        })
+        .await;
+    let (timed, _) = media
+        .photo_with(&alice, b"timed", |_, message| {
+            message.raw_metadata = Some(json!({"network_ephemeral": true}));
+        })
+        .await;
+    let (plain, _) = media.photo(&alice, b"plain").await;
+
+    let storage = media.storage(&alice).await;
+    let state = &media.server.state;
+    for original in [once, timed] {
+        let shown = storage.find_message_by_media_id(original).await;
+        let source = shown.expect("db").expect("row").media.expect("media");
+        let copy = storage
+            .copy_media_reset_transient(&source, false)
+            .await
+            .expect("copy");
+        assert!(!copy.view_once && !copy.ephemeral, "an ordinary file here");
+        forwarded(&media, &alice, copy.id).await;
+        // Forwarding the forward does not wash the mark off.
+        let shown = storage.find_message_by_media_id(copy.id).await;
+        let shown = shown.expect("db").expect("row").media.expect("media");
+        let again = storage
+            .copy_media_reset_transient(&shown, false)
+            .await
+            .expect("copy");
+        forwarded(&media, &alice, again.id).await;
+        // Into another account over a local room.
+        let pending = crate::local::read_sender_media(state, &alice.user, again.id)
+            .await
+            .expect("read");
+        let bobs = media.storage(&bob).await;
+        let received = crate::local::copy_media_into_storage(&bobs, &bob.user, &pending)
+            .await
+            .expect("fan-out");
+        forwarded(&media, &bob, received).await;
+    }
+    let pending = crate::local::read_sender_media(state, &alice.user, plain)
+        .await
+        .expect("read");
+    let bobs = media.storage(&bob).await;
+    let received = crate::local::copy_media_into_storage(&bobs, &bob.user, &pending)
+        .await
+        .expect("fan-out");
+    forwarded(&media, &bob, received).await;
+
+    media.work_for_days(1).await;
+    media.assert_on_drive(&alice, &[(plain, b"plain")]);
+    media.assert_on_drive(&bob, &[(received, b"plain")]);
+}
