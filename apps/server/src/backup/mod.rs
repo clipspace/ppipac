@@ -1095,11 +1095,8 @@ async fn run_backup_job(
     };
     let owner_tag = media_crypto::MediaKeys::new(&key, &user.username).owner_tag();
     state.db.set_drive_owner_tag(user.id, &owner_tag).await?;
-    let archive_name = format!(
-        "ppipac-vault-{}-{}.ppbak",
-        user.username,
-        Utc::now().format("%Y%m%dT%H%M%SZ")
-    );
+    // Google sees the name; it says nothing about whose archive it is.
+    let archive_name = format!("ppipac-{}.ppbak", Uuid::new_v4().simple());
 
     let folder_id = match ensure_folder_authed(state, &account).await {
         Ok(folder_id) => {

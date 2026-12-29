@@ -480,11 +480,13 @@ fn upload_body_metadata(
     owner_tag: Option<&str>,
 ) -> Value {
     let mut properties = serde_json::Map::new();
-    if let Some(tag) = owner_tag {
-        properties.insert(super::media_drive::PROP_OWNER.to_owned(), json!(tag));
-    }
+    // The tag stands for the owner without naming them; only an archive that
+    // has none carries the username, as all of them used to.
+    match owner_tag {
+        Some(tag) => properties.insert(super::media_drive::PROP_OWNER.to_owned(), json!(tag)),
+        None => properties.insert("ppipac_user".to_owned(), json!(metadata.username)),
+    };
     properties.insert("ppipac_kind".to_owned(), json!("vault-backup"));
-    properties.insert("ppipac_user".to_owned(), json!(metadata.username));
     properties.insert("version".to_owned(), json!(ARCHIVE_VERSION.to_string()));
     properties.insert(
         "includes_media".to_owned(),

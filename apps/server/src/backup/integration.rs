@@ -1275,13 +1275,9 @@ async fn manual_run_uploads_archive_and_backups_list_and_disconnect() {
             .map(String::as_str),
         Some("vault-backup")
     );
-    assert_eq!(
-        uploaded
-            .app_properties
-            .get("ppipac_user")
-            .map(String::as_str),
-        Some("runuser")
-    );
+    // Google learns no username: the opaque owner tag stands for it.
+    assert!(!uploaded.app_properties.contains_key("ppipac_user"));
+    assert!(uploaded.app_properties.contains_key("ppipac_owner"));
     assert_eq!(
         uploaded.app_properties.get("version").map(String::as_str),
         Some("1")
