@@ -334,7 +334,13 @@ describe("HD media dual-upload companion messages", () => {
           baseMessage("quoted-reply", {
             extendedTextMessage: {
               text: "reply",
-              contextInfo: { stanzaId: "quoted-id" },
+              contextInfo: {
+                stanzaId: "quoted-id",
+                participant: SENDER_JID,
+                quotedMessage: {
+                  extendedTextMessage: { text: "original quoted text" },
+                },
+              },
             },
           }),
           baseMessage("poll-message", {
@@ -353,6 +359,16 @@ describe("HD media dual-upload companion messages", () => {
           .map((event) => event.data.message.remote_id)
           .sort(),
       ).toEqual(["album-child", "plain-image", "poll-message", "quoted-reply"]);
+      const quoted = messageEvents(events).find(
+        (event) => event.data.message.remote_id === "quoted-reply",
+      );
+      expect(quoted?.data.message.reply_to_remote_id).toBe("quoted-id");
+      expect(quoted?.data.message.quoted_snapshot).toMatchObject({
+        remote_id: "quoted-id",
+        sender_remote_id: SENDER_JID,
+        kind: "text",
+        text_snippet: "original quoted text",
+      });
       expect(skipLogs(debugLogs)).toHaveLength(0);
     } finally {
       await session.stop();

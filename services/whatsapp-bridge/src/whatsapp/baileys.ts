@@ -180,6 +180,7 @@ import {
   extractPollUpdate,
   extractPollVoteHashes,
   extractProtocolInfo,
+  extractQuotedSnapshot,
   extractReplyTo,
   extractText,
   isLidJid,
@@ -4112,6 +4113,9 @@ class BaileysSession implements WhatsAppSession {
     if (kind === "system") return null;
     const text = extractText(content);
     const replyTo = extractReplyTo(content);
+    const quotedSnapshot = extractQuotedSnapshot(content, {
+      senderNameFor: (id) => this.contactNames.get(id) ?? null,
+    });
     const mediaInfo = extractMediaInfo(content);
     // A WhatsApp placeholder is not a message: it stands in for content that
     // never arrived, and the real stanza carries the same id later. Storing it
@@ -4338,6 +4342,7 @@ class BaileysSession implements WhatsAppSession {
       ...(media !== undefined ? { media } : {}),
       ...(pollState !== undefined ? { poll: pollState } : {}),
       ...(replyTo !== null ? { reply_to_remote_id: replyTo } : {}),
+      ...(quotedSnapshot !== null ? { quoted_snapshot: quotedSnapshot } : {}),
       ...(status !== undefined ? { status } : {}),
       ...(options.historical ? { historical: true } : {}),
       ...(ephemeral.ephemeral ? { ephemeral: true } : {}),

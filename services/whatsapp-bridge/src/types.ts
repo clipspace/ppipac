@@ -461,6 +461,18 @@ export interface MessageChatRef {
   lid_remote_id?: string;
 }
 
+export interface QuotedMessageSnapshot {
+  remote_id?: string;
+  sender_remote_id?: string;
+  sender_name?: string;
+  kind?: MessageKind;
+  text_snippet?: string;
+  media_kind?: MediaKind;
+  media_mime_type?: string;
+  view_once?: boolean;
+  deleted?: boolean;
+}
+
 export interface BridgeMessage {
   remote_id: string;
   sender_remote_id: string;
@@ -474,6 +486,11 @@ export interface BridgeMessage {
   poll?: BridgePoll;
   view_once: boolean;
   reply_to_remote_id?: string;
+  /**
+   * Bounded snapshot of the quoted message from `contextInfo.quotedMessage`,
+   * so the server can render a reply preview when the target row is not stored.
+   */
+  quoted_snapshot?: QuotedMessageSnapshot;
   status?: DeliveryStatus;
   /** True for messages imported from WhatsApp history. */
   historical?: boolean;

@@ -4,6 +4,7 @@ import type {
   DeliveryStatus,
   MediaKind,
   MessageKind,
+  QuotedMessageSnapshot,
   ReceiptStatus,
 } from "../types.js";
 import {
@@ -290,6 +291,108 @@ export function extractReplyTo(content: unknown): string | null {
   if (!isRecord(contextInfo)) return null;
   const stanzaId = contextInfo["stanzaId"];
   return typeof stanzaId === "string" && stanzaId.length > 0 ? stanzaId : null;
+}
+
+const QUOTED_TEXT_MAX_CHARS = 200;
+
+/** Bound a quoted text snippet the same way the server bounds reply previews. */
+function quotedTextSnippet(value: string | null): string | undefined {
+  if (value === null) return undefined;
+  const trimmed = value.trim();
+  if (trimmed === "") return undefined;
+  const chars = Array.from(trimmed);
+  const capped = chars.slice(0, QUOTED_TEXT_MAX_CHARS).join("");
+  return chars.length > QUOTED_TEXT_MAX_CHARS ? `${capped}…` : capped;
+}
+
+/**
+ * Snapshot the quoted message in `contextInfo.quotedMessage` for resilient
+ * reply previews. Unwraps ephemeral/view-once wrappers with the same helpers as
+ * top-level messages; a view-once quoted message keeps only its kind and the
+ * `view_once` flag (no caption, no media metadata). Text is bounded and media
+ * bytes are never read.
+ */
+export function extractQuotedSnapshot(
+  content: unknown,
+  options: { senderNameFor?: (id: string) => string | null | undefined } = {},
+): QuotedMessageSnapshot | null {
+  const normalized = normalizeContent(content);
+  if (normalized === undefined) return null;
+  const type = getContentType(normalized);
+  if (type === undefined) return null;
+  const inner = normalized[type];
+  if (!isRecord(inner)) return null;
+  const contextInfo = inner["contextInfo"];
+  if (!isRecord(contextInfo)) return null;
+  const stanzaId = contextInfo["stanzaId"];
+  if (typeof stanzaId !== "string" || stanzaId.trim() === "") return null;
+  const quotedMessage = contextInfo["quotedMessage"];
+  if (!isRecord(quotedMessage)) return null;
+
+  const rawParticipant = contextInfo["participant"];
+  const participant =
+    typeof rawParticipant === "string" && rawParticipant.trim() !== ""
+      ? canonicalUserId(rawParticipant)
+      : undefined;
+  const nameCandidates = [
+    typeof contextInfo["pushName"] === "string"
+      ? contextInfo["pushName"]
+      : undefined,
+    typeof quotedMessage["pushName"] === "string"
+      ? quotedMessage["pushName"]
+      : undefined,
+    participant !== undefined
+      ? options.senderNameFor?.(participant)
+      : undefined,
+  ];
+  const senderName = nameCandidates
+    .map((candidate) => validContactName(candidate))
+    .find((candidate) => candidate !== undefined);
+
+  const rawKind = messageKindFromContent(quotedMessage);
+  const viewOnce = detectViewOnce(quotedMessage);
+  const protocol = extractProtocolInfo(quotedMessage);
+  // WhatsApp revoke protocol message (type 0) quotes as deleted content.
+  const deleted =
+    rawKind === "system" &&
+    protocol?.type === 0 &&
+    !isRecord(quotedMessage["reactionMessage"]);
+  const kind: MessageKind | undefined =
+    rawKind === "system" ? undefined : rawKind;
+
+  if (deleted) {
+    return {
+      remote_id: stanzaId.trim().slice(0, 256),
+      ...(participant !== undefined ? { sender_remote_id: participant } : {}),
+      ...(senderName !== undefined ? { sender_name: senderName } : {}),
+      deleted: true,
+    };
+  }
+  if (viewOnce) {
+    return {
+      remote_id: stanzaId.trim().slice(0, 256),
+      ...(participant !== undefined ? { sender_remote_id: participant } : {}),
+      ...(senderName !== undefined ? { sender_name: senderName } : {}),
+      ...(kind !== undefined ? { kind } : {}),
+      view_once: true,
+    };
+  }
+
+  const snippet = quotedTextSnippet(extractText(quotedMessage));
+  const mediaInfo = extractMediaInfo(quotedMessage);
+  return {
+    remote_id: stanzaId.trim().slice(0, 256),
+    ...(participant !== undefined ? { sender_remote_id: participant } : {}),
+    ...(senderName !== undefined ? { sender_name: senderName } : {}),
+    ...(kind !== undefined ? { kind } : {}),
+    ...(snippet !== undefined ? { text_snippet: snippet } : {}),
+    ...(mediaInfo !== null
+      ? {
+          media_kind: mediaInfo.kind,
+          media_mime_type: mediaInfo.mimeType.slice(0, 128),
+        }
+      : {}),
+  };
 }
 
 export interface ExtractedMediaInfo {

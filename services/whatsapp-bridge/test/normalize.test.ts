@@ -18,6 +18,7 @@ import {
   extractMediaInfo,
   extractMessageAssociation,
   extractProtocolInfo,
+  extractQuotedSnapshot,
   extractReplyTo,
   extractText,
   getContentType,
@@ -111,6 +112,133 @@ describe("content normalization", () => {
       kind: "document",
       fileName: "report.pdf",
     });
+  });
+
+  it("snapshots quoted text with sender, participant and bounded text", () => {
+    const long = "x".repeat(260);
+    const content = {
+      extendedTextMessage: {
+        text: "my reply",
+        contextInfo: {
+          stanzaId: "quoted-text-id",
+          participant: "420792266256:12@s.whatsapp.net",
+          pushName: "Alice",
+          quotedMessage: {
+            extendedTextMessage: { text: long },
+          },
+        },
+      },
+    };
+    expect(extractQuotedSnapshot(content)).toEqual({
+      remote_id: "quoted-text-id",
+      sender_remote_id: "420792266256@s.whatsapp.net",
+      sender_name: "Alice",
+      kind: "text",
+      text_snippet: `${"x".repeat(200)}…`,
+    });
+    expect(extractReplyTo(content)).toBe("quoted-text-id");
+  });
+
+  it("snapshots quoted media metadata without bytes and uses a contact fallback name", () => {
+    const content = {
+      imageMessage: {
+        mimetype: "image/jpeg",
+        caption: "look at this",
+        contextInfo: {
+          stanzaId: "quoted-media-id",
+          participant: "420792266256@s.whatsapp.net",
+          quotedMessage: {
+            imageMessage: {
+              mimetype: "image/jpeg",
+              caption: "quoted photo caption",
+              width: 800,
+              height: 600,
+              jpegThumbnail: new Uint8Array([1, 2, 3]),
+            },
+          },
+        },
+      },
+    };
+    expect(
+      extractQuotedSnapshot(content, {
+        senderNameFor: (id) => (id === "420792266256@s.whatsapp.net" ? "Anna" : null),
+      }),
+    ).toEqual({
+      remote_id: "quoted-media-id",
+      sender_remote_id: "420792266256@s.whatsapp.net",
+      sender_name: "Anna",
+      kind: "image",
+      text_snippet: "quoted photo caption",
+      media_kind: "image",
+      media_mime_type: "image/jpeg",
+    });
+  });
+
+  it("keeps a quoted view-once message generic and content-free", () => {
+    const content = {
+      extendedTextMessage: {
+        text: "reply",
+        contextInfo: {
+          stanzaId: "quoted-once-id",
+          participant: "420792266256@s.whatsapp.net",
+          quotedMessage: {
+            viewOnceMessageV2: {
+              message: {
+                imageMessage: {
+                  mimetype: "image/jpeg",
+                  caption: "private once caption",
+                  viewOnce: true,
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const snapshot = extractQuotedSnapshot(content);
+    expect(snapshot).toEqual({
+      remote_id: "quoted-once-id",
+      sender_remote_id: "420792266256@s.whatsapp.net",
+      kind: "image",
+      view_once: true,
+    });
+    const serialized = JSON.stringify(snapshot);
+    expect(serialized).not.toContain("private once caption");
+    expect(serialized).not.toContain("image/jpeg");
+  });
+
+  it("unwraps ephemeral quoted messages and ignores replies without quoted content", () => {
+    expect(
+      extractQuotedSnapshot({
+        ephemeralMessage: {
+          message: {
+            extendedTextMessage: {
+              text: "reply",
+              contextInfo: {
+                stanzaId: "quoted-ephemeral",
+                quotedMessage: {
+                  ephemeralMessage: {
+                    message: { conversation: "ephemeral quote" },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    ).toEqual({
+      remote_id: "quoted-ephemeral",
+      kind: "text",
+      text_snippet: "ephemeral quote",
+    });
+    expect(
+      extractQuotedSnapshot({
+        extendedTextMessage: {
+          text: "reply",
+          contextInfo: { stanzaId: "quoted-no-content" },
+        },
+      }),
+    ).toBeNull();
   });
 
   it("handles viewOnceMessageV2Extension wrappers", () => {
