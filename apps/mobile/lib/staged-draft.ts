@@ -221,6 +221,10 @@ export function createStagedDraftStore(
       };
       submission.then(done, done);
     },
+    /** The send of this chat that is being saved right now, if any. */
+    submission(chatId: string): Promise<unknown> | null {
+      return submissions.get(chatId) ?? null;
+    },
     async clear(): Promise<void> {
       drafts = new Map();
       submissions.clear();

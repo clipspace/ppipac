@@ -31,6 +31,11 @@ export function rememberUpload(
   return upload;
 }
 
+/** This file's upload, running or finished, unless a message already took it. */
+export function rememberedUpload(uri: string): Promise<MediaRef> | null {
+  return running.get(uri) ?? null;
+}
+
 /** Tie the file's upload to the one message that will carry it. */
 export function handOffUpload(clientId: string, uri: string): void {
   const upload = running.get(uri);

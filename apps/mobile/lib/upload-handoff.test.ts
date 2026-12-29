@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   forgetUploads,
   handOffUpload,
+  rememberedUpload,
   rememberUpload,
   takeHandedUpload,
 } from "./upload-handoff";
@@ -34,6 +35,14 @@ describe("upload hand-off", () => {
     expect(await takeHandedUpload("client-2")).toBeNull();
     expect((await takeHandedUpload("client-1"))?.id).toBe("m1");
     expect(await takeHandedUpload("client-1")).toBeNull();
+  });
+
+  it("lets a reopened chat join an upload until a message takes it", async () => {
+    void rememberUpload("file:///a.jpg", Promise.resolve(ref("m1")));
+    expect((await rememberedUpload("file:///a.jpg"))?.id).toBe("m1");
+    expect(rememberedUpload("file:///b.jpg")).toBeNull();
+    handOffUpload("client-1", "file:///a.jpg");
+    expect(rememberedUpload("file:///a.jpg")).toBeNull();
   });
 
   it("falls back to a fresh upload when the first one fails", async () => {

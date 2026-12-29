@@ -116,9 +116,12 @@ describe("staged draft store", () => {
         finish = resolve;
       }).then(() => store.save("chat-1", toStagedDraft([], false))),
     );
+    expect(store.submission("chat-1")).not.toBeNull();
     const reopened = store.read("chat-1");
     finish();
     expect(await reopened).toBeNull();
+    expect(store.submission("chat-1")).toBeNull();
+    expect(store.submission("chat-2")).toBeNull();
   });
 
   it("does not store browser handles and clears on sign-out", async () => {
