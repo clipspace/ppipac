@@ -109,6 +109,7 @@ const DRIVE_ERROR_KEYS: Record<string, TranslationKey> = {
   drive_auth_failed: "settings.backupDrive.error.reconnect",
   locked: "settings.backupDrive.error.locked",
   vault_locked: "settings.backupDrive.error.locked",
+  restore_in_progress: "settings.backupDrive.restore.error.running",
   drive_not_connected: "settings.backupDrive.error.notConnected",
   drive_unavailable: "settings.backupDrive.error.unavailable",
   drive_rate_limited: "settings.backupDrive.error.rateLimited",

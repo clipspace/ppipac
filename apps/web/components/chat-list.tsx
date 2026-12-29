@@ -588,7 +588,7 @@ export function ChatList({
         )}
       </div>
 
-      <DriveBackupCard />
+      <DriveBackupCard empty={!loading && !error && chats.length === 0} />
 
       <NewChatDialog
         open={newChatOpen}

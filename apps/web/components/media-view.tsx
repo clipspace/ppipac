@@ -12,8 +12,10 @@ import {
   PauseIcon,
   PlayIcon,
 } from "@/components/ui/icons";
-import { ApiError, api } from "@/lib/api";
+import { ApiError, api, apiErrorCode } from "@/lib/api";
+import { missingMediaKey } from "@/lib/drive-restore";
 import { formatBytes, formatDuration } from "@/lib/format";
+import { useI18n } from "@/lib/i18n/provider";
 
 type MediaStatus = "idle" | "loading" | "ready" | "gone" | "locked" | "error";
 
@@ -32,6 +34,7 @@ function isLocked(error: unknown): boolean {
 }
 
 export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
+  const { t } = useI18n();
   const media = message.media;
   const isViewOnce = message.view_once;
   const archivedCopy = message.deleted && Boolean(media);
@@ -68,6 +71,11 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
       return;
     }
     setStatus("error");
+    const missing = missingMediaKey(apiErrorCode(cause));
+    if (missing) {
+      setError(t(missing));
+      return;
+    }
     setError(cause instanceof Error ? cause.message : "Media could not be loaded.");
   }
 

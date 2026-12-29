@@ -79,3 +79,8 @@ export async function prepareRestoreKey(input: {
     throw error;
   }
 }
+
+/** Overwrite a key that will not be used after all. */
+export function dropRestoreKey(key: RestoreKey | null): void {
+  zeroize(key?.dek);
+}

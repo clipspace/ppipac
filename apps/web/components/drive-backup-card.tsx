@@ -1,39 +1,48 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
+import { useRouter } from "next/navigation";
 
+import { useDriveRestore } from "@/components/drive-restore-provider";
 import { useAuth } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { api } from "@/lib/api";
 import { driveErrorKeyFor, isSafeDriveAuthUrl } from "@/lib/drive-backup";
-import { shouldShowDriveCard } from "@/lib/drive-media";
+import { shouldShowDriveCard, type DriveStatus } from "@/lib/drive-media";
+import { shouldShowRestoreCard } from "@/lib/drive-restore";
 import { useI18n } from "@/lib/i18n/provider";
+import { markRestoreWanted } from "@/lib/restore-store";
 
 /**
  * The answer per account for this page load. The chat list remounts on every
  * chat change, and "Not now" must hold for the session even if saving failed.
  */
-const decisions = new Map<string, boolean>();
+const statuses = new Map<string, DriveStatus>();
+const backupDismissed = new Set<string>();
+const restoreDismissed = new Set<string>();
 
 /**
- * Invitation to back up to Google Drive. It sits below the chat rows, so its
- * late arrival never moves a row somebody is about to click.
+ * Invitation to back up to Google Drive, or on an empty account to get a
+ * backup back. It sits below the chat rows, so its late arrival never moves a
+ * row somebody is about to click.
  */
-export function DriveBackupCard() {
+export function DriveBackupCard({ empty = false }: { empty?: boolean }) {
   const { user, storageMode } = useAuth();
   const { t } = useI18n();
   const { pushToast } = useToast();
+  const { supported, restore } = useDriveRestore();
+  const router = useRouter();
   const userId = user?.id ?? null;
-  const [visibleFor, setVisibleFor] = useState<string | null>(null);
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const [, redraw] = useState(0);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    setVisibleFor(null);
+    setLoadedFor(null);
     if (!userId || !storageMode || storageMode === "plain") return;
-    const known = decisions.get(userId);
-    if (known !== undefined) {
-      if (known) setVisibleFor(userId);
+    if (statuses.has(userId)) {
+      setLoadedFor(userId);
       return;
     }
     const controller = new AbortController();
@@ -41,12 +50,8 @@ export function DriveBackupCard() {
       .driveBackupStatus(controller.signal)
       .then((status) => {
         if (controller.signal.aborted) return;
-        const show = shouldShowDriveCard(status, {
-          storageMode,
-          dismissedThisSession: decisions.get(userId) === false,
-        });
-        decisions.set(userId, show);
-        if (show) setVisibleFor(userId);
+        statuses.set(userId, status);
+        setLoadedFor(userId);
       })
       .catch(() => {
         // An invitation is not worth an error; the next visit asks again.
@@ -54,13 +59,30 @@ export function DriveBackupCard() {
     return () => controller.abort();
   }, [storageMode, userId]);
 
-  if (!userId || visibleFor !== userId) return null;
+  if (!userId || loadedFor !== userId) return null;
+  const status = statuses.get(userId);
+  const offersRestore = shouldShowRestoreCard(status, {
+    empty,
+    supported,
+    active: restore?.active === true,
+    dismissedThisSession: restoreDismissed.has(userId),
+  });
+  if (
+    !offersRestore &&
+    !shouldShowDriveCard(status, {
+      storageMode,
+      dismissedThisSession: backupDismissed.has(userId),
+    })
+  ) {
+    return null;
+  }
 
-  async function connect() {
+  async function connect(toRestore: boolean) {
     setBusy(true);
     try {
       const { auth_url } = await api.driveBackupConnect();
       if (isSafeDriveAuthUrl(auth_url)) {
+        if (toRestore) markRestoreWanted();
         window.location.href = auth_url;
         return;
       }
@@ -74,9 +96,22 @@ export function DriveBackupCard() {
     setBusy(false);
   }
 
+  function openRestore(id: string) {
+    if (!statuses.get(id)?.connected) {
+      void connect(true);
+      return;
+    }
+    markRestoreWanted();
+    router.push("/app/settings#drive-backup-settings-title");
+  }
+
   function dismiss(id: string) {
-    decisions.set(id, false);
-    setVisibleFor(null);
+    redraw((value) => value + 1);
+    if (offersRestore) {
+      restoreDismissed.add(id);
+      return;
+    }
+    backupDismissed.add(id);
     api.driveBackupDismissPrompt().catch(() => {
       // Not saved: the card may return after a reload, not in this session.
     });
@@ -84,18 +119,21 @@ export function DriveBackupCard() {
 
   return (
     <DriveBackupCardView
+      kind={offersRestore ? "restore" : "backup"}
       busy={busy}
-      onConnect={() => void connect()}
+      onConnect={() => (offersRestore ? openRestore(userId) : void connect(false))}
       onDismiss={() => dismiss(userId)}
     />
   );
 }
 
 export function DriveBackupCardView({
+  kind = "backup",
   busy,
   onConnect,
   onDismiss,
 }: {
+  kind?: "backup" | "restore";
   busy: boolean;
   onConnect: () => void;
   onDismiss: () => void;
@@ -108,17 +146,27 @@ export function DriveBackupCardView({
       className="shrink-0 border-t border-rule bg-paper px-4 py-3"
     >
       <p id={titleId} className="text-sm font-medium text-ink">
-        {t("settings.backupDrive.card.title")}
+        {t(
+          kind === "restore"
+            ? "settings.backupDrive.restore.card.title"
+            : "settings.backupDrive.card.title",
+        )}
       </p>
       <p className="mt-1 text-xs leading-5 text-moss">
-        {t("settings.backupDrive.card.body")}
+        {t(
+          kind === "restore"
+            ? "settings.backupDrive.restore.card.body"
+            : "settings.backupDrive.card.body",
+        )}
       </p>
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
         <Button variant="primary" size="sm" onClick={onConnect} disabled={busy}>
           {t(
             busy
               ? "settings.backupDrive.connecting"
-              : "settings.backupDrive.card.connect",
+              : kind === "restore"
+                ? "settings.backupDrive.restore.title"
+                : "settings.backupDrive.card.connect",
           )}
         </Button>
         <Button variant="quiet" size="sm" onClick={onDismiss} disabled={busy}>

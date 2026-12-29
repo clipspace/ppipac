@@ -16,6 +16,10 @@ import {
   type DriveMediaAction,
 } from "@/components/drive-media-panel";
 import { DrivePrivacy } from "@/components/drive-privacy";
+import {
+  DriveRestoreSection,
+  type RestoreOffer,
+} from "@/components/drive-restore-section";
 import { useAuth } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import {
@@ -54,6 +58,7 @@ import {
 } from "@/lib/drive-media";
 import { formatFullTimestamp } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
+import { takeRestoreWanted } from "@/lib/restore-store";
 
 type LoadState = "loading" | "ready" | "error";
 type SettingsBusy = "auto_enabled" | "media_enabled" | "retention" | null;
@@ -108,6 +113,8 @@ function DriveBackupAccountSettings() {
   const [disconnectBusy, setDisconnectBusy] = useState(false);
   const [mediaBusy, setMediaBusy] = useState(false);
   const [settling, setSettling] = useState(false);
+  const [restoreOffer, setRestoreOffer] = useState<RestoreOffer>(null);
+  const finishRestoreOffer = useCallback(() => setRestoreOffer(null), []);
   const [visible, setVisible] = useState(true);
   const [runBusy, setRunBusy] = useState(false);
   const [settingsBusy, setSettingsBusy] = useState<SettingsBusy>(null);
@@ -210,6 +217,7 @@ function DriveBackupAccountSettings() {
     const gate = gateRef.current;
     gate.open();
     if (storageMode !== "plain") {
+      if (takeRestoreWanted()) setRestoreOffer("wanted");
       const outcome = parseDriveCallbackQuery(window.location.search);
       if (outcome) {
         window.history.replaceState(
@@ -228,7 +236,10 @@ function DriveBackupAccountSettings() {
           duration: toast.tone === "error" ? 7000 : 5000,
         });
         // The first files are queued moments after connecting.
-        if (outcome.result === "connected") setSettling(true);
+        if (outcome.result === "connected") {
+          setSettling(true);
+          setRestoreOffer((offer) => offer ?? "connected");
+        }
       }
     }
     void loadStatus(controller.signal);
@@ -1053,6 +1064,17 @@ function DriveBackupAccountSettings() {
             ) : null}
           </div>
         </div>
+      ) : null}
+
+      {!isPlain && status?.configured && !status.disconnecting ? (
+        <DriveRestoreSection
+          connected={status.connected}
+          locked={locked}
+          connectBusy={connectBusy}
+          offer={restoreOffer}
+          onOfferDone={finishRestoreOffer}
+          onReconnect={() => void handleConnect()}
+        />
       ) : null}
 
       <div className="rounded-control border border-rule bg-paper-sunk px-4 py-3 text-xs leading-5 text-moss">

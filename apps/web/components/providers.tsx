@@ -42,7 +42,21 @@ import {
   writeStoredSession,
 } from "@/lib/storage";
 import { translate, useI18n, type TranslationKey } from "@/lib/i18n";
+import {
+  settleRestore,
+  type PendingRestore,
+  type RestoreStatus,
+} from "@/lib/drive-restore";
+import type { RestoreKey } from "@/lib/restore-key";
+import {
+  forgetAccountData,
+  readPendingRestore,
+  readSeenRestore,
+  writePendingRestore,
+  writeSeenRestore,
+} from "@/lib/restore-store";
 import { resetPreferencesCache } from "@/lib/use-preferences";
+import { DriveRestoreProvider } from "@/components/drive-restore-provider";
 import { ToastProvider, useToast } from "@/components/ui/toast";
 import { InstanceProvider } from "@/components/instance-provider";
 import { NotificationSoundPrimer } from "@/components/notification-sound-primer";
@@ -79,6 +93,15 @@ interface LoginResult {
   locked: boolean;
 }
 
+export interface RestoreStart {
+  backupId: string;
+  /** From `prepareRestoreKey`; its key is overwritten once it was sent. */
+  key: RestoreKey;
+  replaceExisting: boolean;
+  /** The last restore known before this one. */
+  previousId: string | null;
+}
+
 interface AuthContextValue extends AuthState {
   storageMode: StorageMode | null;
   /** `password` when the vault is wrapped with the account password. */
@@ -93,6 +116,17 @@ interface AuthContextValue extends AuthState {
     current: string,
     next: string,
   ) => Promise<void>;
+  /** Send a restore from Google Drive and remember what it will change. */
+  startRestore: (input: RestoreStart) => Promise<RestoreStatus | null>;
+  /**
+   * Bring this tab in line with the server's last restore. Returns true when
+   * the messages of a restore started here have just arrived.
+   */
+  settleWithRestore: (restore: RestoreStatus | null) => boolean;
+  /** A restore started here has not reached the messages yet. */
+  restorePending: boolean;
+  /** Grows when the account's data was replaced; everything remounts. */
+  dataEpoch: number;
   lock: () => Promise<void>;
   logout: () => Promise<void>;
   refreshSession: () => Promise<void>;
@@ -123,12 +157,14 @@ export function Providers({ children }: { children: React.ReactNode }) {
     <ToastProvider>
       <InstanceProvider>
         <AuthProvider>
-          <RealtimeProvider>
-            <ConnectionsProvider>
-              <NotificationSoundPrimer />
-              {children}
-            </ConnectionsProvider>
-          </RealtimeProvider>
+          <DriveRestoreProvider>
+            <RealtimeProvider>
+              <ConnectionsProvider>
+                <NotificationSoundPrimer />
+                {children}
+              </ConnectionsProvider>
+            </RealtimeProvider>
+          </DriveRestoreProvider>
         </AuthProvider>
       </InstanceProvider>
     </ToastProvider>
@@ -168,6 +204,18 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
   const dekRef = useRef<Uint8Array | null>(null);
   const lastUnauthorizedRef = useRef(0);
   const lastLockNoticeRef = useRef(0);
+  const pendingRestoreRef = useRef<PendingRestore | null>(null);
+  const restoreStartingRef = useRef(false);
+  /** A lock was ignored during a restore and has to be checked afterwards. */
+  const ignoredLockRef = useRef(false);
+  const [restorePending, setRestorePending] = useState(false);
+  const [dataEpoch, setDataEpoch] = useState(0);
+
+  const rememberRestore = useCallback((pending: PendingRestore | null) => {
+    pendingRestoreRef.current = pending;
+    writePendingRestore(pending);
+    setRestorePending(pending !== null);
+  }, []);
 
   const commit = useCallback((next: AuthState) => {
     stateRef.current = next;
@@ -193,7 +241,9 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     tokenRef.current = null;
     setApiToken(null);
     clearStoredSession();
-  }, []);
+    ignoredLockRef.current = false;
+    rememberRestore(null);
+  }, [rememberRestore]);
 
   const invalidateSession = useCallback(() => {
     const now = Date.now();
@@ -213,6 +263,12 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     const current = stateRef.current;
     if (!current.user || current.user.storage_mode === "plain") return;
     if (current.locked) return;
+    if (pendingRestoreRef.current) {
+      // While the server swaps the data it answers "locked" for a moment. If
+      // the vault really is locked, that shows as soon as the restore ends.
+      ignoredLockRef.current = true;
+      return;
+    }
     zeroize(dekRef.current);
     dekRef.current = null;
     const next: AuthState = { ...current, status: "locked", locked: true };
@@ -278,6 +334,93 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [commit, invalidateSession, persist]);
 
+  const settleWithRestore = useCallback(
+    (restore: RestoreStatus | null): boolean => {
+      const current = stateRef.current;
+      if (!current.user || restoreStartingRef.current) return false;
+      const userId = current.user.id;
+      const result = settleRestore(
+        restore,
+        pendingRestoreRef.current,
+        readSeenRestore(userId),
+      );
+      if (result.kind === "none") return false;
+      rememberRestore(null);
+      if (result.kind === "adopt" && restore) {
+        writeSeenRestore(userId, restore.id);
+        forgetAccountData(userId);
+        if (result.vault) {
+          zeroize(dekRef.current);
+          dekRef.current = null;
+          const next: AuthState = { ...current, vault: result.vault };
+          commit(next);
+          persist(next);
+        }
+        setDataEpoch((value) => value + 1);
+      }
+      if (ignoredLockRef.current) {
+        ignoredLockRef.current = false;
+        void refreshSession().catch(() => undefined);
+      }
+      return result.kind === "adopt" && result.vault !== null;
+    },
+    [commit, persist, refreshSession, rememberRestore],
+  );
+
+  /** Before the stored vault is used: it may be the one from before. */
+  const settlePendingRestore = useCallback(async () => {
+    if (!pendingRestoreRef.current || restoreStartingRef.current) return;
+    try {
+      settleWithRestore(await api.driveRestoreStatus());
+    } catch {
+      // Offline or signed out; the caller finds out by itself.
+    }
+  }, [settleWithRestore]);
+
+  const startRestore = useCallback(
+    async (input: RestoreStart): Promise<RestoreStatus | null> => {
+      const user = stateRef.current.user;
+      const { dek, vault } = input.key;
+      if (!user) {
+        zeroize(dek);
+        throw new Error(t("auth.signInAgainVault"));
+      }
+      const pending: PendingRestore = {
+        user_id: user.id,
+        backup_id: input.backupId,
+        restore_id: null,
+        previous_id: input.previousId,
+        vault,
+      };
+      restoreStartingRef.current = true;
+      // Remembered first: the server may act on a request whose reply is lost.
+      rememberRestore(pending);
+      try {
+        const restore = await api.driveRestoreStart({
+          backup_id: input.backupId,
+          dek_b64: bytesToBase64(dek),
+          vault,
+          replace_existing: input.replaceExisting,
+        });
+        if (pendingRestoreRef.current === pending) {
+          rememberRestore({ ...pending, restore_id: restore?.id ?? null });
+        }
+        return restore;
+      } catch (error) {
+        const refused =
+          isApiError(error) && error.status >= 400 && error.status < 500;
+        if (refused && pendingRestoreRef.current === pending) {
+          rememberRestore(null);
+        }
+        throw error;
+      } finally {
+        zeroize(dek);
+        restoreStartingRef.current = false;
+      }
+    },
+    [rememberRestore, t],
+  );
+
   // Restore a tab session once on mount.
   useEffect(() => {
     let cancelled = false;
@@ -292,10 +435,20 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
 
     void api
       .session()
-      .then((session) => {
+      .then(async (session) => {
         if (cancelled) return;
-        const locked =
+        const pending = readPendingRestore(session.user.id);
+        let locked =
           session.user.storage_mode === "encrypted" ? session.locked : false;
+        if (pending && locked) {
+          // A reload in the seconds when the server swaps the data is no lock.
+          const restore = await api.driveRestoreStatus().catch(() => null);
+          if (cancelled) return;
+          if (restore?.active && restore.phase !== "files") {
+            locked = false;
+            ignoredLockRef.current = true;
+          }
+        }
         const next: AuthState = {
           status: locked ? "locked" : "unlocked",
           user: session.user,
@@ -305,6 +458,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
         };
         commit(next);
         persist(next);
+        if (pending) rememberRestore(pending);
       })
       .catch((error: unknown) => {
         if (cancelled) return;
@@ -334,6 +488,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
         };
         commit(next);
         persist(next);
+        rememberRestore(readPendingRestore(fallbackUser.id));
         pushToast({
           message: t("auth.serverUnreachable"),
           tone: "error",
@@ -343,7 +498,15 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [clearLocal, commit, invalidateSession, persist, pushToast, t]);
+  }, [
+    clearLocal,
+    commit,
+    invalidateSession,
+    persist,
+    pushToast,
+    rememberRestore,
+    t,
+  ]);
 
   const establishSession = useCallback(
     async (
@@ -524,6 +687,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const unlock = useCallback(
     async (pin: string): Promise<void> => {
+      await settlePendingRestore();
       const current = stateRef.current;
       if (!current.user) throw new Error(t("auth.signInAgainVault"));
       if (current.user.storage_mode === "plain") {
@@ -574,7 +738,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       commit(next);
       persist(next);
     },
-    [commit, persist, t],
+    [commit, invalidateSession, persist, settlePendingRestore, t],
   );
 
   const lock = useCallback(async () => {
@@ -653,6 +817,10 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       setup,
       login,
       unlock,
+      startRestore,
+      settleWithRestore,
+      restorePending,
+      dataEpoch,
       lock,
       changeSecret,
       logout,
@@ -668,6 +836,10 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
       setup,
       login,
       unlock,
+      startRestore,
+      settleWithRestore,
+      restorePending,
+      dataEpoch,
       lock,
       changeSecret,
       logout,

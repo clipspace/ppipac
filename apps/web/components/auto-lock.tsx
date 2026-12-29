@@ -28,7 +28,7 @@ const MAX_CHECK_MS = 15_000;
  * button (or the server's own lock event) locks the vault.
  */
 export function AutoLock() {
-  const { status, lock } = useAuth();
+  const { status, lock, restorePending } = useAuth();
   const preferences = usePreferences();
   const minutes = preferences["system.auto_lock_minutes"];
   const lastActivity = useRef(Date.now());
@@ -44,7 +44,8 @@ export function AutoLock() {
   }, [lock]);
 
   useEffect(() => {
-    if (status !== "unlocked") return;
+    // Locking before the messages are here would end a restore.
+    if (status !== "unlocked" || restorePending) return;
     lastActivity.current = Date.now();
 
     const mark = () => {
@@ -82,7 +83,7 @@ export function AutoLock() {
       document.removeEventListener("visibilitychange", onVisibility);
       if (timer !== null) window.clearInterval(timer);
     };
-  }, [status, minutes, lockNow]);
+  }, [status, restorePending, minutes, lockNow]);
 
   return null;
 }

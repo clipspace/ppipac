@@ -98,6 +98,12 @@ import {
   type DriveSettingsUpdate,
   type DriveStatus,
 } from "@/lib/drive-media";
+import {
+  parseRestoreBackups,
+  parseRestoreStatus,
+  type RestoreBackupList,
+  type RestoreStatus,
+} from "@/lib/drive-restore";
 
 /**
  * API origin. Empty means "same origin as the web app", which is how a
@@ -287,6 +293,16 @@ async function parseError(
     // Fall through to the status text.
   }
   return { code: `http_${response.status}`, message: response.statusText };
+}
+
+function invalidResponse(): ApiError {
+  return new ApiError(500, "invalid_response", "The response was not valid");
+}
+
+function restoreStatus(raw: unknown): RestoreStatus | null {
+  const restore = parseRestoreStatus(raw);
+  if (restore === undefined) throw invalidResponse();
+  return restore;
 }
 
 /** Drops malformed optional fields; an older server simply sends none. */
@@ -1463,6 +1479,45 @@ export const api = {
   async driveBackupDismissPrompt(): Promise<DriveStatus> {
     return driveStatus(
       await request<DriveStatus>("/backup/drive/prompt/dismiss", { method: "POST" }),
+    );
+  },
+
+  async driveRestoreBackups(signal?: AbortSignal): Promise<RestoreBackupList> {
+    const list = parseRestoreBackups(
+      await request<unknown>("/backup/drive/restore/backups", { signal }),
+    );
+    if (!list) throw invalidResponse();
+    return list;
+  },
+
+  /** Null when nothing was ever restored. Works with a locked vault. */
+  async driveRestoreStatus(signal?: AbortSignal): Promise<RestoreStatus | null> {
+    return restoreStatus(
+      await request<unknown>("/backup/drive/restore/status", { signal }),
+    );
+  },
+
+  async driveRestoreStart(body: {
+    backup_id: string;
+    dek_b64: string;
+    vault: EncryptedVault;
+    replace_existing: boolean;
+  }): Promise<RestoreStatus | null> {
+    return restoreStatus(
+      await request<unknown>("/backup/drive/restore/start", {
+        method: "POST",
+        body,
+      }),
+    );
+  },
+
+  async driveRestoreAction(
+    action: "cancel" | "retry",
+  ): Promise<RestoreStatus | null> {
+    return restoreStatus(
+      await request<unknown>(`/backup/drive/restore/${action}`, {
+        method: "POST",
+      }),
     );
   },
 
