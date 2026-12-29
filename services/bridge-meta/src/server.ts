@@ -489,7 +489,10 @@ export function buildServer(
         "remote_id must be a non-empty string up to 256 characters",
       );
     }
-    const url = await manager.profilePicture(accountId, remoteId);
+    const url =
+      firstString(request.query["size"]) === "full"
+        ? await manager.fullProfilePicture(accountId, remoteId)
+        : await manager.profilePicture(accountId, remoteId);
     return { remote_id: remoteId, url };
   });
 

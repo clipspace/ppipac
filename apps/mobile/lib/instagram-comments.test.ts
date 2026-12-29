@@ -14,6 +14,7 @@ import {
   isConfirmedComment,
   normalizeInstagramComment,
   normalizeInstagramCommentsPage,
+  withPostedComments,
 } from "./instagram-comments";
 
 function raw(id: string, extra: Record<string, unknown> = {}) {
@@ -92,6 +93,28 @@ describe("comment paging", () => {
     const first = applyCommentPage(EMPTY_COMMENT_THREAD, page(["1"], "a"), null);
     const again = applyCommentPage(first, page(["5"], null), null);
     expect(again.items.map((item) => item.id)).toEqual(["5"]);
+  });
+
+  it("keeps a comment posted before the page arrived", () => {
+    const [mine] = page(["77"], null).items;
+    const listed = page(["1", "2"], null).items;
+    const ids = (place: "start" | "end") =>
+      withPostedComments(listed, [mine!], place).map((item) => item.id);
+    expect(ids("start")).toEqual(["77", "1", "2"]);
+    expect(ids("end")).toEqual(["1", "2", "77"]);
+    expect(withPostedComments([...listed, mine!], [mine!], "start")).toHaveLength(3);
+  });
+
+  it("replaces a placeholder with the real comment", () => {
+    const placeholder = normalizeInstagramComment(
+      raw("unconfirmed-1", { text: "text 5" }),
+    )!;
+    const listed = page(["5"], null).items;
+    expect(
+      withPostedComments([placeholder, ...listed], [placeholder], "start").map(
+        (item) => item.id,
+      ),
+    ).toEqual(["5"]);
   });
 
   it("leaves an existing comment in place", () => {

@@ -174,8 +174,14 @@ export function storyDragOutcome(
 export function storyPressIsTap(
   heldMs: number,
   sinceDragMs: number,
+  /** Travel between touch and release, e.g. of a drag left to the system. */
+  movedDp = 0,
 ): boolean {
-  return heldMs <= STORY_HOLD_MS && sinceDragMs >= STORY_TAP_AFTER_DRAG_MS;
+  return (
+    heldMs <= STORY_HOLD_MS &&
+    sinceDragMs >= STORY_TAP_AFTER_DRAG_MS &&
+    movedDp <= STORY_DRAG_ACTIVE_DISTANCE
+  );
 }
 
 /* -------------------------------------------------------------------- reels */

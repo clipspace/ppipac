@@ -87,6 +87,10 @@ describe("story drags", () => {
     expect(storyPressIsTap(80, 10_000)).toBe(true);
     expect(storyPressIsTap(STORY_HOLD_MS + 1, 10_000)).toBe(false);
     expect(storyPressIsTap(80, STORY_TAP_AFTER_DRAG_MS - 1)).toBe(false);
+    expect(storyPressIsTap(80, 10_000, STORY_DRAG_ACTIVE_DISTANCE)).toBe(true);
+    expect(storyPressIsTap(80, 10_000, STORY_DRAG_ACTIVE_DISTANCE + 1)).toBe(
+      false,
+    );
   });
 
   it("finds the neighbouring person and skips people without stories", () => {

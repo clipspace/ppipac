@@ -57,6 +57,8 @@ import {
 
 /** A double tap settles in one beat, the same speed as the viewer's fade. */
 const ZOOM_MS = motion.duration.base;
+/** Thumbnail to full photo, short enough to read as sharpening. */
+const FULL_FADE_MS = 180;
 
 export interface ZoomableImageHandle {
   /** Back to 1× and centred, with no animation. */
@@ -66,6 +68,11 @@ export interface ZoomableImageHandle {
 export interface ZoomableImageProps {
   /** Anything `expo-image` accepts: a URI with headers, or a local file. */
   source: ComponentProps<typeof Image>["source"];
+  /**
+   * A sharper version of the same photo. It fades in over `source` once it has
+   * loaded; if it never does, `source` simply stays.
+   */
+  fullSource?: ComponentProps<typeof Image>["source"];
   /** The photo's intrinsic size; clamps panning to the drawn edges. */
   imageSize?: Size | null;
   accessibilityLabel: string;
@@ -144,6 +151,7 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
   function ZoomableImage(
     {
       source,
+      fullSource = null,
       imageSize,
       accessibilityLabel,
       accessibilityHint,
@@ -771,6 +779,22 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
               // The wrapper above carries the accessible label.
               accessible={false}
             />
+            {fullSource ? (
+              <Image
+                key={String(resetKey ?? "")}
+                source={fullSource}
+                style={[StyleSheet.absoluteFill, styles.image]}
+                contentFit="contain"
+                // Zooming in is the point: keep the photo's own pixels.
+                allowDownscaling={false}
+                transition={reduced ? 0 : FULL_FADE_MS}
+                // The server may answer with the small photo while it cannot get
+                // the full one; opening it again has to ask again.
+                cachePolicy="none"
+                accessibilityIgnoresInvertColors
+                accessible={false}
+              />
+            ) : null}
           </Animated.View>
         </View>
       </GestureDetector>

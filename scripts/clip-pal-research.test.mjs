@@ -95,7 +95,7 @@ test("parseResearchAdminCommand: ordinary chat and other targets stay out", () =
 });
 
 test("canUseCoder allowlist: Jáchym, ocko and Daniel allowed, everyone else denied", () => {
-  for (const user of ["jachymsolta", "dandul"]) {
+  for (const user of ["jachymsolta", "ockotajny", "dandul"]) {
     assert.equal(canUseCoder(user), true, user);
     assert.equal(canUseCoder(user.toUpperCase()), true, `${user} case`);
   }

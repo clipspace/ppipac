@@ -47,6 +47,7 @@ import {
   INSTAGRAM_COMMENT_MAX_LENGTH,
   isConfirmedComment,
   type CommentThread,
+  withPostedComments,
 } from "@/lib/instagram-comments";
 import { colors, fonts, layout, radius, space } from "@/lib/theme";
 import type { InstagramComment } from "@/lib/types";
@@ -101,7 +102,10 @@ export function CommentsSheet({
   const [replies, setReplies] = useState<Record<string, CommentThread>>({});
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [count, setCount] = useState<number | null>(null);
-  const countRef = useRef<number | null>(null);
+  /** Last known count per post, also for one whose panel is closed by now. */
+  const countsRef = useRef(new Map<string, number>());
+  /** Written since the panel opened: top level under "", replies by parent. */
+  const postedRef = useRef(new Map<string, InstagramComment[]>());
   const [composers, setComposers] = useState<Record<string, Composer>>({});
   /** Synchronous guard: state is too late for a double press. */
   const sendingRef = useRef(new Set<string>());
@@ -112,10 +116,11 @@ export function CommentsSheet({
   const onCountChangeRef = useRef(onCountChange);
   onCountChangeRef.current = onCountChange;
 
-  const updateCount = useCallback((key: string, next: number | null) => {
-    countRef.current = next;
-    setCount(next);
-    if (next !== null) onCountChangeRef.current(key, next);
+  const updateCount = useCallback((post: CommentsTarget, next: number) => {
+    const key = composerKey(post);
+    countsRef.current.set(key, next);
+    if (openKeyRef.current === key) setCount(next);
+    onCountChangeRef.current(post.key, next);
   }, []);
 
   const loadComments = useCallback(
@@ -132,9 +137,13 @@ export function CommentsSheet({
           abortRef.current?.signal,
         );
         if (generationRef.current !== generation) return;
-        setThread((current) => applyCommentPage(current, page, cursor));
+        setThread((current) => {
+          const next = applyCommentPage(current, page, cursor);
+          const posted = postedRef.current.get("") ?? [];
+          return { ...next, items: withPostedComments(next.items, posted, "start") };
+        });
         if (page.comment_count !== null) {
-          updateCount(post.key, page.comment_count);
+          updateCount(post, page.comment_count);
         }
       } catch (error) {
         if (generationRef.current !== generation) return;
@@ -172,16 +181,8 @@ export function CommentsSheet({
         if (generationRef.current !== generation) return;
         patch((current) => {
           const next = applyCommentPage(current, page, cursor);
-          // A reply written just now may not be in Instagram's answer yet.
-          return cursor === null
-            ? {
-                ...next,
-                items: appendComments(
-                  next.items,
-                  current.items.filter(isConfirmedComment),
-                ),
-              }
-            : next;
+          const posted = postedRef.current.get(commentId) ?? [];
+          return { ...next, items: withPostedComments(next.items, posted, "end") };
         });
       } catch (error) {
         if (generationRef.current !== generation) return;
@@ -208,7 +209,9 @@ export function CommentsSheet({
     setThread(EMPTY_COMMENT_THREAD);
     setReplies({});
     setExpanded(new Set());
-    countRef.current = target.count ?? null;
+    postedRef.current = new Map();
+    if (target.count === undefined) countsRef.current.delete(openKey ?? "");
+    else countsRef.current.set(openKey ?? "", target.count);
     setCount(target.count ?? null);
     void loadComments(target, null);
     return () => {
@@ -261,6 +264,17 @@ export function CommentsSheet({
     !composer.sending &&
     commentHasBody(composer.draft, composer.replyTo?.username ?? null);
 
+  /** Show what Instagram has now, where the comment would have landed. */
+  const reloadAround = useCallback(
+    (post: CommentsTarget, parentId: string | null) => {
+      void loadComments(post, null);
+      if (!parentId) return;
+      setExpanded((current) => new Set(current).add(parentId));
+      void loadReplies(post, parentId, null);
+    },
+    [loadComments, loadReplies],
+  );
+
   const handleSend = useCallback(async () => {
     if (!shown || !canSend || text === null) return;
     const post = shown;
@@ -278,13 +292,19 @@ export function CommentsSheet({
         parentId,
       );
       patchComposer(key, () => EMPTY_COMPOSER);
+      const known = countsRef.current.get(key);
+      if (known !== undefined) updateCount(post, known + 1);
       // The panel may be closed or show another post by now.
       if (openKeyRef.current !== key) return;
-      if (countRef.current !== null) {
-        updateCount(post.key, countRef.current + 1);
+      if (comment) {
+        const place = parentId ?? "";
+        postedRef.current.set(place, [
+          ...(postedRef.current.get(place) ?? []),
+          comment,
+        ]);
       }
       if (!comment) {
-        void loadComments(post, null);
+        reloadAround(post, parentId);
       } else if (parentId) {
         setReplies((all) => {
           const current = all[parentId] ?? EMPTY_COMMENT_THREAD;
@@ -324,7 +344,7 @@ export function CommentsSheet({
         errorKey === "experimental.comments.postUncertain" &&
         openKeyRef.current === key
       ) {
-        void loadComments(post, null);
+        reloadAround(post, parentId);
       }
     } finally {
       sendingRef.current.delete(key);
@@ -332,8 +352,8 @@ export function CommentsSheet({
   }, [
     canSend,
     composer.replyTo,
-    loadComments,
     patchComposer,
+    reloadAround,
     shown,
     shownKey,
     text,
@@ -413,8 +433,9 @@ export function CommentsSheet({
   };
 
   const renderReplies = (comment: InstagramComment) => {
-    if (comment.reply_count <= 0) return null;
     const state = replies[comment.id] ?? EMPTY_COMMENT_THREAD;
+    const replyCount = Math.max(comment.reply_count, state.items.length);
+    if (replyCount === 0 && !state.loading && !state.error) return null;
     const open = expanded.has(comment.id);
     const showMore = !state.loaded || state.cursor !== null;
     return (
@@ -459,7 +480,7 @@ export function CommentsSheet({
               open
                 ? t("experimental.comments.hideReplies")
                 : t("experimental.comments.viewReplies", {
-                    count: String(comment.reply_count),
+                    count: String(replyCount),
                   })
             }
             expanded={open}

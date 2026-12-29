@@ -21,8 +21,10 @@ export function useImageRetry(
   const delays = retries ? IMAGE_RETRY_DELAYS_MS : NO_RETRIES;
   const uri = value || null;
   const [stored, setStored] = useState(() => imageRetryStart(uri));
-  // A recycled row can carry the previous photo's state for one render.
   const state = stored.uri === uri ? stored : imageRetryStart(uri);
+  // Forget the previous photo right away: a recycled row that returns to it
+  // later must try again instead of finding the old failure.
+  if (state !== stored) setStored(state);
   const delay = imageRetryDelay(state, delays);
 
   useEffect(() => {

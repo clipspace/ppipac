@@ -93,6 +93,8 @@ export interface OutboxEntry {
   attempts: number;
   status: OutboxStatus;
   last_error?: string;
+  /** Machine code of `last_error`; the UI words the reason from it. */
+  last_error_code?: string;
   /** Epoch ms before which this entry must not be retried. */
   next_attempt_at?: number;
   /** Local optimistic cache row id (`local:...`) inserted by the screen. */
@@ -513,17 +515,21 @@ export function orderOutboxEntries(entries: readonly OutboxEntry[]): OutboxEntry
  * entry for a chat is waiting out its retry backoff, newer entries for the same
  * chat wait behind it, while other chats keep moving. `ignoreBackoff` is for
  * explicit triggers (connectivity returned, app foreground, manual retry).
+ *
+ * `skipFailed` is what the runner uses: a permanently failed entry waits for
+ * the person, possibly forever, so the rest of its chat goes on without it.
  */
 export function selectNextOutboxEntry(
   entries: readonly OutboxEntry[],
   now: number = Date.now(),
-  options: { ignoreBackoff?: boolean } = {},
+  options: { ignoreBackoff?: boolean; skipFailed?: boolean } = {},
 ): OutboxEntry | null {
   const seenChats = new Set<string>();
   for (const entry of orderOutboxEntries(entries)) {
     if (entry.status === "sent") continue;
-    // Strict per-chat FIFO: the oldest non-sent entry of a chat is its head,
-    // even when paused/failed/sending/retrying; nothing newer in that chat may
+    if (options.skipFailed && entry.status === "failed") continue;
+    // Strict per-chat FIFO: the oldest remaining entry of a chat is its head,
+    // even when paused/sending/retrying; nothing newer in that chat may
     // overtake it. Other chats still proceed independently.
     if (seenChats.has(entry.chat_id)) continue;
     seenChats.add(entry.chat_id);
@@ -541,6 +547,28 @@ export function selectNextOutboxEntry(
 }
 
 /**
+ * Whether a message sent now would overtake one that is still on its way, for
+ * example a photo whose upload is running. Failed entries are passed over just
+ * as the runner does; a paused head does not hold back new messages.
+ */
+export function outboxHoldsChat(
+  entries: readonly OutboxEntry[],
+  chatId: string,
+): boolean {
+  const head = orderOutboxEntries(entries).find(
+    (entry) =>
+      entry.chat_id === chatId &&
+      entry.status !== "sent" &&
+      entry.status !== "failed",
+  );
+  return (
+    head?.status === "queued" ||
+    head?.status === "uploading" ||
+    head?.status === "sending"
+  );
+}
+
+/**
  * Epoch ms of the earliest queued retry, or null when nothing is waiting.
  * Only each chat's FIFO head matters: a backed-off head blocks its newer
  * entries, so waking for them would spin without sending anything.
@@ -548,14 +576,16 @@ export function selectNextOutboxEntry(
 export function nextOutboxWakeAt(
   entries: readonly OutboxEntry[],
   now: number = Date.now(),
+  options: { skipFailed?: boolean } = {},
 ): number | null {
   const seenChats = new Set<string>();
   let earliest: number | null = null;
   for (const entry of orderOutboxEntries(entries)) {
     if (entry.status === "sent") continue;
+    if (options.skipFailed && entry.status === "failed") continue;
     if (seenChats.has(entry.chat_id)) continue;
     seenChats.add(entry.chat_id);
-    // A failed/paused/sending head blocks its chat until the user acts or the
+    // A paused/sending head blocks its chat until the user acts or the
     // current attempt settles; it never schedules a retry timer for later rows.
     if (entry.status !== "queued") continue;
     const at = entry.next_attempt_at;
@@ -745,7 +775,7 @@ export function markOutboxSent(
   return patchEntry(entries, id, (entry) =>
     entry.status === "sent"
       ? entry
-      : { ...entry, status: "sent", last_error: undefined },
+      : { ...entry, status: "sent", last_error: undefined, last_error_code: undefined },
   );
 }
 
@@ -762,6 +792,7 @@ export function markOutboxRetryable(
       status: "queued",
       attempts,
       last_error: outboxErrorText(error),
+      last_error_code: outboxErrorCode(error),
       next_attempt_at: nextAttemptAt(now, attempts),
     };
   });
@@ -776,6 +807,7 @@ export function markOutboxFailed(
     ...entry,
     status: "failed",
     last_error: outboxErrorText(error),
+    last_error_code: outboxErrorCode(error),
     next_attempt_at: undefined,
   }));
 }
@@ -789,7 +821,12 @@ export function markOutboxPaused(
     ...entry,
     status: "paused_locked",
     attempts: entry.attempts + 1,
-    ...(error !== undefined ? { last_error: outboxErrorText(error) } : {}),
+    ...(error !== undefined
+      ? {
+          last_error: outboxErrorText(error),
+          last_error_code: outboxErrorCode(error),
+        }
+      : {}),
     next_attempt_at: undefined,
   }));
 }
@@ -847,6 +884,7 @@ export function requeueFailedOutboxEntry(
       status: "queued",
       attempts: 0,
       last_error: undefined,
+      last_error_code: undefined,
       next_attempt_at: undefined,
     };
   });
@@ -969,6 +1007,21 @@ export function outboxCounts(
   }
   counts.pending = counts.queued + counts.uploading + counts.sending;
   return counts;
+}
+
+/**
+ * How many messages to mention while the server is reachable: none as long as
+ * everything is simply on its way (the bubble shows an upload), and all that
+ * wait once one of them had to be tried again.
+ */
+export function outboxRetrying(entries: readonly OutboxEntry[]): number {
+  const pending = entries.filter(
+    (entry) =>
+      entry.status === "queued" ||
+      entry.status === "uploading" ||
+      entry.status === "sending",
+  );
+  return pending.some((entry) => entry.attempts > 0) ? pending.length : 0;
 }
 
 /** Build the send body from an entry once uploads have produced media ids. */

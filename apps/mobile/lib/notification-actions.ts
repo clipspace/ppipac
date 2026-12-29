@@ -23,9 +23,18 @@ export const NOTIFICATION_ACTIONS = {
 export type NotificationAction =
   (typeof NOTIFICATION_ACTIONS)[keyof typeof NOTIFICATION_ACTIONS];
 
+/** Where a locked-vault banner leads; the server finds the chat after unlock. */
+export interface LockedChatTarget {
+  remoteId: string;
+  accountId: string | null;
+}
+
 export type NotificationStep =
   | { type: "dismiss" }
   | { type: "open-chat"; chatId: string }
+  /** A locked-vault banner: the chat is known only by its network id. */
+  | ({ type: "resolve-chat" } & LockedChatTarget)
+  | ({ type: "queue-resolve-chat" } & LockedChatTarget)
   | { type: "open-updates" }
   | { type: "send"; chatId: string; text: string; clientId: string }
   | { type: "draft"; chatId: string; text: string }
@@ -43,6 +52,8 @@ export interface NotificationResponseInput {
   /** The tap on the banner body, as opposed to a button. */
   isDefaultAction: boolean;
   chatId: string | null;
+  /** Set instead of `chatId` when the vault was locked on arrival. */
+  lockedChat?: LockedChatTarget | null;
   /** Inline reply text; ignored for every other action. */
   text?: string;
   /** `data.route` from the notification payload (the update notice). */
@@ -208,7 +219,15 @@ export function planNotificationResponse(
     return steps;
   }
 
-  if (!chatId) return steps;
+  if (!chatId) {
+    if (input.isDefaultAction && input.lockedChat) {
+      steps.push({
+        type: input.unlocked ? "resolve-chat" : "queue-resolve-chat",
+        ...input.lockedChat,
+      });
+    }
+    return steps;
+  }
 
   if (input.isDefaultAction) {
     // Tapping a banner for the conversation already on screen must not push

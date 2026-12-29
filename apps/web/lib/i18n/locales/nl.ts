@@ -832,4 +832,32 @@ export const nl: Record<TranslationKey, string> = {
   "settings.backupDrive.offload.file.diskFull": "De ppipac-server heeft geen ruimte meer en kan dit bestand nu niet ophalen.",
   "settings.backupDrive.offload.file.locked": "ppipac is vergrendeld. Ontgrendel het om dit bestand te openen.",
   "settings.backupDrive.offload.file.slow": "Dit duurt even. Misschien komt het bestand van Google Drive.",
+
+  "avatar.open": "Foto van {name} openen",
+  "avatar.loadingFull": "Volledige kwaliteit laden…",
+  "avatar.smallOnly": "Volledige kwaliteit is nu niet beschikbaar.",
+  "avatar.save": "Opslaan",
+  "avatar.share": "Delen",
+  "avatar.shareFailed": "De foto kon niet worden gedeeld.",
+
+  "profile.displayName": "Weergavenaam",
+  "profile.hint": "Anderen zien deze naam in ppipac-chats. Laat leeg om je gebruikersnaam te tonen, die nooit verandert.",
+  "profile.save": "Naam opslaan",
+  "profile.saved": "Naam opgeslagen.",
+  "profile.invalid": "Gebruik 1 tot 40 zichtbare tekens.",
+  "profile.reserved": "Die naam is niet beschikbaar. Kies een andere.",
+  "profile.failed": "De naam kon niet worden opgeslagen. Probeer het opnieuw.",
+
+  "outbox.sendsOnline": "In wachtrij · verstuurt zodra je online bent",
+  "outbox.sendsOnlineHint": "Wordt automatisch verstuurd als de verbinding terug is",
+  "outbox.willRetry": "In wachtrij · probeert opnieuw",
+  "outbox.willRetryHint": "Probeert het automatisch opnieuw",
+  "outbox.noConnection": "Geen verbinding. Het bericht staat in de wachtrij en wordt verstuurd zodra je weer online bent.",
+  "outbox.uploadRetry": "Het uploaden is niet gelukt. Het bericht staat in de wachtrij en wordt automatisch opnieuw geprobeerd.",
+  "outbox.fileNotSaved": "De bijlage kon niet worden opgeslagen voor offline versturen. Houd dit tabblad open tot hij verstuurd is.",
+  "outbox.fileMissing": "De bijlage is niet meer beschikbaar in deze browser. Voeg hem opnieuw toe en verstuur.",
+  "outbox.retryFromMessage": "Je kunt het opnieuw proberen bij het bericht.",
+
+  "auth.unsentLost": "Niet-verzonden berichten: {count}. Bij uitloggen worden ze voorgoed uit deze browser verwijderd.",
+  "auth.signOutKeeps": "Uitloggen beëindigt deze sessie en vergrendelt de kluis. Berichten op de server blijven; nog niet verzonden berichten worden uit deze browser verwijderd.",
 };

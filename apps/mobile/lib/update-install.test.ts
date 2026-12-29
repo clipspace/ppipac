@@ -62,19 +62,43 @@ describe("chooseUpdatePath", () => {
     });
   });
 
-  it("falls back to the newest APK after an OTA failure, even for a reinstall", () => {
+  it("never auto-prompts a same-build APK reinstall after an OTA failure", () => {
     const same = { ...APK, version: "0.6.27", versionCode: 56 };
     expect(
       chooseUpdatePath(pathInput({ otaFailed: true, apk: same })),
+    ).toEqual({ route: "none", reason: "same-build" });
+    expect(
+      chooseUpdatePath(pathInput({ otaFailed: true, apk: same, otaAvailable: false })),
+    ).toEqual({ route: "none", reason: "same-build" });
+  });
+
+  it("allows a same-build reinstall only for an explicit repair path", () => {
+    const same = { ...APK, version: "0.6.27", versionCode: 56 };
+    expect(
+      chooseUpdatePath(
+        pathInput({
+          otaFailed: true,
+          apk: same,
+          allowSameBuildReinstall: true,
+        }),
+      ),
     ).toEqual({
       route: "apk",
       reason: "ota-fallback",
       apk: same,
       reinstall: true,
     });
+  });
+
+  it("still falls back to a strictly newer APK after an OTA failure", () => {
     expect(
-      chooseUpdatePath(pathInput({ otaFailed: true, apk: APK })).route,
-    ).toBe("apk");
+      chooseUpdatePath(pathInput({ otaFailed: true, apk: APK })),
+    ).toEqual({
+      route: "apk",
+      reason: "ota-fallback",
+      apk: APK,
+      reinstall: false,
+    });
   });
 
   it("never offers an older APK or an unsupported platform", () => {

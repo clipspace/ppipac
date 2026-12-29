@@ -22,6 +22,7 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
 pub const KEY_LEN: usize = 32;
@@ -232,6 +233,83 @@ pub fn open(key: &[u8], sealed: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>,
         .map_err(|_| CryptoError::Decrypt)
 }
 
+/// Length of an inbox public key and of the ephemeral key in front of a sealed
+/// inbox item.
+pub const INBOX_KEY_LEN: usize = 32;
+
+fn hmac_parts(key: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(key).expect("HMAC accepts any key length");
+    for part in parts {
+        mac.update(part);
+    }
+    Zeroizing::new(mac.finalize().into_bytes().into())
+}
+
+/// The X25519 secret of a vault's inbox. Derived from the DEK, so it exists
+/// only while the vault is open and survives a password or PIN change.
+fn inbox_secret(key: &UserKey) -> StaticSecret {
+    StaticSecret::from(*hmac_parts(key.as_bytes(), &[b"ppipac:v1:inbox-secret"]))
+}
+
+/// Public half of the inbox key. Safe to store in the clear: it can only seal.
+#[must_use]
+pub fn inbox_public_key(key: &UserKey) -> [u8; INBOX_KEY_LEN] {
+    PublicKey::from(&inbox_secret(key)).to_bytes()
+}
+
+fn inbox_item_key(
+    secret: &StaticSecret,
+    peer: &[u8; INBOX_KEY_LEN],
+    ephemeral: &[u8; INBOX_KEY_LEN],
+    recipient: &[u8; INBOX_KEY_LEN],
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    let shared = secret.diffie_hellman(&PublicKey::from(*peer));
+    // A low-order public key would give everyone the same shared secret.
+    if !shared.was_contributory() {
+        return Err(CryptoError::InvalidKey);
+    }
+    Ok(hmac_parts(
+        shared.as_bytes(),
+        &[b"ppipac:v1:inbox-item", ephemeral, recipient],
+    ))
+}
+
+/// Seal bytes for a locked vault: `ephemeral public key || nonce || ciphertext`.
+///
+/// The server keeps nothing that could open the result; only the recipient's
+/// DEK can (see [`open_inbox`]).
+pub fn seal_inbox(
+    recipient: &[u8; INBOX_KEY_LEN],
+    plaintext: &[u8],
+    aad: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let mut seed = Zeroizing::new([0_u8; 32]);
+    rand::rngs::OsRng.fill_bytes(seed.as_mut());
+    let secret = StaticSecret::from(*seed);
+    let ephemeral = PublicKey::from(&secret).to_bytes();
+    let key = inbox_item_key(&secret, recipient, &ephemeral, recipient)?;
+    let sealed = seal(key.as_ref(), plaintext, aad)?;
+    let mut output = Vec::with_capacity(INBOX_KEY_LEN + sealed.len());
+    output.extend_from_slice(&ephemeral);
+    output.extend_from_slice(&sealed);
+    Ok(output)
+}
+
+/// Open an item produced by [`seal_inbox`] with the recipient's DEK.
+pub fn open_inbox(
+    key: &UserKey,
+    sealed: &[u8],
+    aad: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    let (ephemeral, sealed) = sealed
+        .split_first_chunk::<INBOX_KEY_LEN>()
+        .ok_or(CryptoError::Malformed)?;
+    let secret = inbox_secret(key);
+    let recipient = PublicKey::from(&secret).to_bytes();
+    let item_key = inbox_item_key(&secret, ephemeral, ephemeral, &recipient)?;
+    open(item_key.as_ref(), sealed, aad)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,6 +385,28 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         assert_eq!(sha256_hex(b"abc").len(), 64);
+    }
+
+    #[test]
+    fn inbox_items_open_only_with_the_recipients_key() {
+        let key = test_key(5);
+        let public = inbox_public_key(&key);
+        assert_eq!(public, inbox_public_key(&key));
+        let sealed = seal_inbox(&public, b"hello while locked", b"user:copy").expect("seal");
+        assert!(!sealed.windows(5).any(|window| window == b"hello"));
+        assert_eq!(
+            open_inbox(&key, &sealed, b"user:copy")
+                .expect("open")
+                .as_slice(),
+            b"hello while locked"
+        );
+        assert!(open_inbox(&test_key(6), &sealed, b"user:copy").is_err());
+        assert!(open_inbox(&key, &sealed, b"other:copy").is_err());
+        let mut tampered = sealed.clone();
+        tampered[0] ^= 1;
+        assert!(open_inbox(&key, &tampered, b"user:copy").is_err());
+        assert!(open_inbox(&key, &sealed[..20], b"user:copy").is_err());
+        assert!(seal_inbox(&[0; 32], b"x", b"").is_err());
     }
 
     #[test]

@@ -300,7 +300,7 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
             chat_id: chat.id,
             remote_id: None,
             sender_id: Some(user.id.to_string()),
-            sender_name: Some(user.username.clone()),
+            sender_name: Some(user.shown_name().to_owned()),
             sender_avatar: None,
             direction: Direction::Outgoing,
             kind,

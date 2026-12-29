@@ -973,6 +973,21 @@ impl UserPaths {
             .map(|key| self.avatar_dir().join(format!("sender-{key}.removed")))
     }
 
+    /// Full-size photo of an opened chat avatar (`?size=full`).
+    #[must_use]
+    pub fn avatar_full_file(&self, chat_id: &str) -> Option<PathBuf> {
+        Uuid::parse_str(chat_id)
+            .ok()
+            .map(|_| self.avatar_dir().join(format!("{chat_id}.full")))
+    }
+
+    /// Full-size photo of an opened sender avatar (`?size=full`).
+    #[must_use]
+    pub fn sender_avatar_full_file(&self, remote_id: &str) -> Option<PathBuf> {
+        Self::sender_avatar_key(remote_id)
+            .map(|key| self.avatar_dir().join(format!("sender-{key}.full")))
+    }
+
     fn sender_avatar_key(remote_id: &str) -> Option<String> {
         let filtered: String = remote_id
             .chars()
@@ -1538,6 +1553,10 @@ pub const AVATAR_TRANSIENT_MISS_TTL: Duration = Duration::from_secs(90);
 /// Longer window for a bridge's explicit "no avatar" answer. Still expires so
 /// a privacy change or newly uploaded photo eventually appears.
 pub const AVATAR_NO_AVATAR_MISS_TTL: Duration = Duration::from_secs(30 * 60);
+/// How long an opened full-size avatar is kept before it is fetched again.
+const AVATAR_FULL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// Most full-size avatars kept per user; the oldest go first.
+const AVATAR_FULL_MAX_FILES: usize = 50;
 /// Allowed cached avatar downscale sizes (`?s=` on avatar routes).
 pub const AVATAR_VARIANT_SIZES: [u32; 3] = [64, 128, 256];
 
@@ -6865,7 +6884,46 @@ impl UserStorage {
             let _ = std::fs::remove_file(ttl_file);
         }
         self.remove_avatar_variants(chat_id);
+        if let Some(full) = self.paths.avatar_full_file(&chat_id.to_string()) {
+            let _ = std::fs::remove_file(full);
+        }
         self.clear_avatar_missing(chat_id);
+    }
+
+    /// A full-size avatar fetched for this exact small photo. A changed or
+    /// removed small photo has another digest, so an old original never
+    /// outlives it.
+    pub fn cached_full_avatar(path: &Path, base_digest: &str) -> Option<Vec<u8>> {
+        let raw = Self::read_avatar_file_within(path, AVATAR_FULL_TTL)?;
+        Self::decode_avatar_variant(raw, base_digest)
+    }
+
+    /// Keep a full-size avatar next to the small one, never in place of it,
+    /// and drop expired or excess originals.
+    pub fn store_full_avatar(path: &Path, base_digest: &str, bytes: &[u8]) -> Result<(), AppError> {
+        if !Self::valid_avatar_digest(base_digest) || bytes.is_empty() {
+            return Err(AppError::internal("invalid full avatar"));
+        }
+        let dir = path
+            .parent()
+            .ok_or_else(|| AppError::internal("invalid avatar path"))?;
+        std::fs::create_dir_all(dir)?;
+        atomic_write_private(path, &Self::encode_avatar_variant(base_digest, bytes))?;
+        let mut files: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(dir)?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|file| file != path && file.extension().is_some_and(|ext| ext == "full"))
+            .filter_map(|file| Some((std::fs::metadata(&file).ok()?.modified().ok()?, file)))
+            .collect();
+        files.sort_unstable_by(|left, right| right.0.cmp(&left.0));
+        let now = SystemTime::now();
+        for (index, (modified, file)) in files.into_iter().enumerate() {
+            let expired = now.duration_since(modified).unwrap_or_default() > AVATAR_FULL_TTL;
+            if expired || index + 1 >= AVATAR_FULL_MAX_FILES {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+        Ok(())
     }
 
     /// Distinct incoming sender ids in a chat, newest first. Fallback for
@@ -7044,6 +7102,9 @@ impl UserStorage {
             let _ = std::fs::remove_file(ttl_file);
         }
         self.remove_sender_avatar_variants(remote_id);
+        if let Some(full) = self.paths.sender_avatar_full_file(remote_id) {
+            let _ = std::fs::remove_file(full);
+        }
     }
 
     fn remove_sender_avatar_variants(&self, remote_id: &str) {
@@ -7475,6 +7536,102 @@ impl UserStorage {
             }
         }
         Ok(())
+    }
+
+    /// Room ids of the instance-local chats in this vault.
+    pub async fn local_rooms(&self) -> Result<Vec<String>, AppError> {
+        Ok(sqlx::query_scalar(
+            "SELECT remote_id FROM chats \
+             WHERE account_id IS NULL AND remote_id LIKE 'ppipac:%'",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Bring stored copies of other people's names up to date in local rooms:
+    /// the title of a 1:1 room and the sender of every message.
+    ///
+    /// Only rows that differ are written, so running this on every unlock costs
+    /// nothing when no name changed. A title the owner typed is left alone.
+    /// Returns the chats that changed.
+    pub async fn sync_local_names(
+        &self,
+        owner: Uuid,
+        names: &HashMap<Uuid, String>,
+    ) -> Result<Vec<Uuid>, AppError> {
+        let mut delay = std::time::Duration::from_millis(50);
+        for attempt in 0..4 {
+            match self.sync_local_names_once(owner, names).await {
+                Err(error) if attempt < 3 && error.is_busy() => {
+                    tokio::time::sleep(delay).await;
+                    delay *= 2;
+                }
+                result => return result,
+            }
+        }
+        Err(AppError::internal("local name sync retries exhausted"))
+    }
+
+    async fn sync_local_names_once(
+        &self,
+        owner: Uuid,
+        names: &HashMap<Uuid, String>,
+    ) -> Result<Vec<Uuid>, AppError> {
+        let now = now_ms();
+        let mut changed = Vec::new();
+        // Takes the write lock before reading: a transaction that starts as a
+        // reader is refused at once, without the busy timeout, when somebody
+        // else wrote in between.
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let rows = sqlx::query(
+            "SELECT id, remote_id FROM chats \
+             WHERE account_id IS NULL AND remote_id LIKE 'ppipac:%'",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for row in rows {
+            let chat_id: String = row.try_get("id")?;
+            let room: String = row.try_get("remote_id")?;
+            let people = crate::local::dm_participants(&room);
+            let mut touched = 0;
+            for (person, name) in names {
+                if people.is_some_and(|(a, b)| *person != a && *person != b) {
+                    continue;
+                }
+                if people.is_some() && *person != owner {
+                    touched += sqlx::query(
+                        "UPDATE chats SET title = ?, updated_at = ? \
+                         WHERE id = ? AND title_custom = 0 AND title <> ?",
+                    )
+                    .bind(name)
+                    .bind(now)
+                    .bind(&chat_id)
+                    .bind(name)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+                }
+                touched += sqlx::query(
+                    "UPDATE messages SET sender_name = ?, updated_at = ? \
+                     WHERE chat_id = ? AND sender_id = ? AND sender_name IS NOT ?",
+                )
+                .bind(name)
+                .bind(now)
+                .bind(&chat_id)
+                .bind(person.to_string())
+                .bind(name)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+            }
+            if touched > 0 {
+                changed.push(Uuid::parse_str(&chat_id).map_err(|error| {
+                    AppError::internal(format_args!("invalid chat id: {error}"))
+                })?);
+            }
+        }
+        tx.commit().await?;
+        Ok(changed)
     }
 
     /// Mark a chat title as user-custom so contact/network repairs keep it.
@@ -12042,6 +12199,7 @@ mod tests {
         User {
             id: Uuid::new_v4(),
             username: username.to_owned(),
+            display_name: None,
             storage_mode: mode,
             role: UserRole::User,
             created_at: now(),
@@ -16387,5 +16545,35 @@ mod tests {
             leftovers.is_empty(),
             "our own temp must be cleaned up on error: {leftovers:?}"
         );
+    }
+
+    /// A bridge message can be written at the same moment (accounts reconnect
+    /// on unlock too). The rename waits for it instead of getting lost.
+    #[tokio::test]
+    async fn local_names_wait_for_a_concurrent_writer() {
+        let (_dir, _manager, user, storage) = plain_storage().await;
+        let peer = Uuid::new_v4();
+        let (low, high) = (user.id.min(peer), user.id.max(peer));
+        let chat = make_chat(&storage, &format!("ppipac:dm:{low}:{high}"), "bob").await;
+        let mut writer = storage
+            .pool()
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .expect("writer");
+        sqlx::query("UPDATE chats SET unread_count = 3 WHERE id = ?")
+            .bind(chat.id.to_string())
+            .execute(&mut *writer)
+            .await
+            .expect("write");
+        let names = HashMap::from([(peer, "Bobby".to_owned())]);
+        let renaming = storage.sync_local_names_once(user.id, &names);
+        let finishing = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            writer.commit().await.expect("commit");
+        };
+        let (changed, ()) = tokio::join!(renaming, finishing);
+        assert_eq!(changed.expect("first attempt succeeds"), [chat.id]);
+        let row = storage.get_chat(chat.id).await.expect("chat").expect("row");
+        assert_eq!((row.title.as_str(), row.unread_count), ("Bobby", 3));
     }
 }

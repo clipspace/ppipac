@@ -1,0 +1,172 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  sendMessage: vi.fn(),
+  uploadOutboxMedia: vi.fn(),
+  data: new Map<string, string>(),
+  drafts: new Map<string, string>(),
+}));
+
+vi.mock("react-native", () => ({ Platform: { OS: "web" } }));
+vi.mock("expo-file-system/legacy", () => ({
+  documentDirectory: null,
+  getInfoAsync: async () => ({ exists: true }),
+}));
+vi.mock("./api", () => ({
+  api: { sendMessage: mocks.sendMessage },
+  describeError: () => "error",
+  getConnectivity: () => ({ state: "online" }),
+  probeConnectivity: async () => true,
+  subscribeConnectivity: () => () => undefined,
+}));
+vi.mock("./kv", () => ({
+  kv: {
+    getItem: async (key: string) => mocks.data.get(key) ?? null,
+    setItem: async (key: string, value: string) => void mocks.data.set(key, value),
+    removeItem: async (key: string) => void mocks.data.delete(key),
+    getAllKeys: async () => [...mocks.data.keys()],
+  },
+}));
+vi.mock("./local-prefs", () => ({
+  readDraft: async (chatId: string) => mocks.drafts.get(chatId) ?? "",
+  saveDraft: async (chatId: string, text: string) =>
+    void mocks.drafts.set(chatId, text),
+}));
+vi.mock("./query", () => ({
+  queryClient: { getQueryData: () => undefined, setQueryData: () => undefined },
+  queryKeys: { messages: (id: string) => ["messages", id], chats: ["chats"] },
+  invalidateChatMedia: () => undefined,
+}));
+vi.mock("./update-network-state", () => ({
+  subscribeUpdateNetwork: () => () => undefined,
+}));
+vi.mock("./outbox-upload", () => ({
+  prepareOutboxMediaInputs: async (inputs: unknown) => inputs,
+  uploadOutboxMedia: mocks.uploadOutboxMedia,
+}));
+
+import {
+  cancelOutboxMessage,
+  enqueueOutboxMessage,
+  getOutboxEntryByClientId,
+  getOutboxSnapshot,
+  outboxClientIds,
+  retryOutboxNow,
+  setOutboxAuthState,
+} from "./outbox-runtime";
+import { outboxWaitReason } from "./send-error";
+import { stagedDrafts } from "./staged-draft-store";
+
+const send = (id: string) =>
+  enqueueOutboxMessage({
+    userId: "u1",
+    chatId: "c1",
+    body: { client_id: id, text: id },
+  });
+const sent = () => mocks.sendMessage.mock.calls.map((call) => call[1].client_id);
+
+describe("outbox runtime", () => {
+  afterEach(async () => {
+    await setOutboxAuthState("signed_out", null);
+    mocks.sendMessage.mockReset();
+    mocks.data.clear();
+    mocks.drafts.clear();
+  });
+
+  it("wakes the messages that waited behind it", async () => {
+    await setOutboxAuthState("unlocked", "u1");
+    mocks.sendMessage.mockRejectedValueOnce({ status: 503, code: "unavailable" });
+    mocks.sendMessage.mockImplementation(async (_chat, body) => ({
+      id: `server-${body.client_id}`,
+      status: "sent",
+      ...body,
+    }));
+    await send("first");
+    await vi.waitFor(() =>
+      expect(getOutboxEntryByClientId("first")?.attempts).toBe(1),
+    );
+    await send("second");
+    expect(sent()).toEqual(["first"]);
+    await cancelOutboxMessage("first");
+    await vi.waitFor(() => expect(sent()).toEqual(["first", "second"]), {
+      timeout: 1_000,
+    });
+  });
+
+  it("deletes a refused message without disturbing the ones after it", async () => {
+    await setOutboxAuthState("unlocked", "u1");
+    mocks.sendMessage.mockRejectedValueOnce({ status: 413, code: "file_too_large" });
+    mocks.sendMessage.mockImplementation(async (_chat, body) => ({
+      id: `server-${body.client_id}`,
+      status: "sent",
+      ...body,
+    }));
+    await send("refused");
+    await send("next");
+    await vi.waitFor(() => expect(sent()).toEqual(["refused", "next"]));
+    expect(getOutboxEntryByClientId("refused")?.status).toBe("failed");
+    await cancelOutboxMessage("refused");
+    expect(getOutboxEntryByClientId("refused")).toBeNull();
+    await send("later");
+    await vi.waitFor(() => expect(sent()).toEqual(["refused", "next", "later"]));
+  });
+
+  it("clears a draft left by a crash once its message is delivered", async () => {
+    // The composer never got to clear this caption before the app closed.
+    mocks.drafts.set("c1", "caption");
+    await stagedDrafts.save("c1", {
+      items: [],
+      viewOnce: false,
+      sending: { text: "caption", clientId: "caption" },
+    });
+    mocks.sendMessage.mockImplementation(async (_chat, body) => ({
+      id: "server-1",
+      status: "sent",
+      ...body,
+    }));
+    await setOutboxAuthState("locked", "u1");
+    await send("caption");
+    expect((await outboxClientIds("u1")).has("caption")).toBe(true);
+    await setOutboxAuthState("unlocked", "u1");
+    await vi.waitFor(() => expect(mocks.drafts.get("c1")).toBe(""));
+    expect(await stagedDrafts.read("c1")).toBeNull();
+  });
+});
+
+describe("Send now", () => {
+  afterEach(async () => {
+    await setOutboxAuthState("signed_out", null);
+    mocks.sendMessage.mockReset();
+    mocks.data.clear();
+    mocks.drafts.clear();
+  });
+
+  it("tries right away, says why it failed again and then delivers", async () => {
+    await setOutboxAuthState("unlocked", "u1");
+    mocks.sendMessage.mockImplementation(async (_chat, body) => ({
+      id: "server-1",
+      ...body,
+      status: "failed",
+      raw_metadata: { send_error: { code: "not_connected", message: "x" } },
+    }));
+    await send("stuck");
+    await vi.waitFor(() =>
+      expect(getOutboxEntryByClientId("stuck")?.attempts).toBe(1),
+    );
+    await retryOutboxNow();
+    expect(sent()).toEqual(["stuck", "stuck"]);
+    expect(outboxWaitReason(getOutboxSnapshot().entries)).toEqual({
+      chatId: "c1",
+      detailKey: "message.sendError.session",
+    });
+
+    mocks.sendMessage.mockImplementation(async (_chat, body) => ({
+      id: "server-1",
+      ...body,
+      status: "sent",
+    }));
+    await retryOutboxNow();
+    expect(getOutboxSnapshot().entries).toEqual([]);
+    expect(outboxWaitReason(getOutboxSnapshot().entries)).toBeNull();
+  });
+});

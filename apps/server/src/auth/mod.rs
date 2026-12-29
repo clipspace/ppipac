@@ -74,6 +74,8 @@ fn password_hasher() -> Argon2<'static> {
 pub enum UnlockEvent {
     Locked(Uuid),
     Unlocked(Uuid),
+    /// Something was queued for a vault that opened in the meantime.
+    InboxWaiting(Uuid),
 }
 
 struct UnlockedKey {
@@ -141,6 +143,14 @@ impl UnlockRegistry {
             },
         );
         let _ = self.events.send(UnlockEvent::Unlocked(user_id));
+    }
+
+    /// Ask for another inbox replay when the vault opened while an item was
+    /// being queued: the replay triggered by that unlock may have missed it.
+    pub fn nudge_inbox(&self, user_id: Uuid) {
+        if self.peek_key(user_id).is_some() {
+            let _ = self.events.send(UnlockEvent::InboxWaiting(user_id));
+        }
     }
 
     /// Apply the account's `system.auto_lock_minutes` choice to a live vault.
@@ -653,11 +663,60 @@ impl AuthService {
                 .db
                 .find_user_by_username(&input.username)
                 .await?
-                .is_some();
+                .is_some()
+            || self.is_someones_display_name(&input.username).await?;
 
         Ok(UsernameCheckResponse {
             available: !taken,
             registration_open: instance.registration_open(user_count),
+        })
+    }
+
+    /// Whether a new username would read as the name somebody already goes by.
+    /// Callers answer exactly as for a taken username, so nobody learns whose
+    /// it is.
+    async fn is_someones_display_name(&self, username: &str) -> Result<bool, AppError> {
+        Ok(self.db.list_users().await?.iter().any(|user| {
+            user.display_name
+                .as_deref()
+                .is_some_and(|name| crate::display_name::matches_username(name, username))
+        }))
+    }
+
+    /// Change how the account is shown to other people. The username, and so
+    /// everything stored under it, stays as it is.
+    pub async fn set_display_name(
+        &self,
+        user: &User,
+        display_name: Option<&str>,
+    ) -> Result<User, AppError> {
+        if !self.limiter.check(&format!("profile:{}", user.id)) {
+            return Err(AppError::too_many_requests(
+                "too many changes; try again in a minute",
+            ));
+        }
+        let display_name = crate::display_name::normalize(display_name)?;
+        // Registration takes the same lock, so no account can claim the name as
+        // its username between this check and the write.
+        let _guard = self.registration.lock().await;
+        // Your own username is yours to show, even next to a lookalike.
+        let foreign = display_name
+            .as_deref()
+            .filter(|name| name.to_lowercase() != user.username);
+        if let Some(name) = foreign {
+            let taken = self.db.list_users().await?.iter().any(|other| {
+                other.id != user.id && crate::display_name::matches_username(name, &other.username)
+            });
+            if taken {
+                return Err(crate::display_name::reserved());
+            }
+        }
+        self.db
+            .set_display_name(user.id, display_name.as_deref())
+            .await?;
+        Ok(User {
+            display_name,
+            ..user.clone()
         })
     }
 
@@ -676,6 +735,7 @@ impl AuthService {
             .find_user_by_username(&input.username)
             .await?
             .is_some()
+            || self.is_someones_display_name(&input.username).await?
         {
             return Err(AppError::conflict("username is already taken"));
         }

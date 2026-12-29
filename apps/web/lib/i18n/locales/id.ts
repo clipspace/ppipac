@@ -832,4 +832,32 @@ export const id: Record<TranslationKey, string> = {
   "settings.backupDrive.offload.file.diskFull": "Server ppipac kehabisan ruang, jadi file ini belum bisa diambil.",
   "settings.backupDrive.offload.file.locked": "ppipac terkunci. Buka kuncinya untuk membuka file ini.",
   "settings.backupDrive.offload.file.slow": "Ini agak lama. Mungkin file ini diambil dari Google Drive.",
+
+  "avatar.open": "Buka foto {name}",
+  "avatar.loadingFull": "Memuat kualitas penuh…",
+  "avatar.smallOnly": "Kualitas penuh sedang tidak tersedia.",
+  "avatar.save": "Simpan",
+  "avatar.share": "Bagikan",
+  "avatar.shareFailed": "Foto tidak dapat dibagikan.",
+
+  "profile.displayName": "Nama tampilan",
+  "profile.hint": "Orang lain melihat nama ini di obrolan ppipac. Kosongkan untuk menampilkan nama pengguna Anda, yang tidak pernah berubah.",
+  "profile.save": "Simpan nama",
+  "profile.saved": "Nama disimpan.",
+  "profile.invalid": "Gunakan 1 sampai 40 karakter yang terlihat.",
+  "profile.reserved": "Nama itu tidak tersedia. Pilih yang lain.",
+  "profile.failed": "Nama tidak dapat disimpan. Coba lagi.",
+
+  "outbox.sendsOnline": "Dalam antrean · terkirim saat online",
+  "outbox.sendsOnlineHint": "Terkirim otomatis saat koneksi kembali",
+  "outbox.willRetry": "Dalam antrean · akan dicoba lagi",
+  "outbox.willRetryHint": "Mencoba lagi secara otomatis",
+  "outbox.noConnection": "Tidak ada koneksi. Pesan masuk antrean dan akan terkirim saat kamu online lagi.",
+  "outbox.uploadRetry": "Unggahan gagal. Pesan masuk antrean dan akan dicoba lagi secara otomatis.",
+  "outbox.fileNotSaved": "Lampiran tidak bisa disimpan untuk pengiriman offline. Biarkan tab ini terbuka sampai terkirim.",
+  "outbox.fileMissing": "Lampiran tidak lagi tersedia di browser ini. Lampirkan ulang lalu kirim.",
+  "outbox.retryFromMessage": "Kamu bisa mencoba lagi dari pesannya.",
+
+  "auth.unsentLost": "Pesan belum terkirim: {count}. Keluar akan menghapusnya permanen dari browser ini.",
+  "auth.signOutKeeps": "Keluar akan mengakhiri sesi ini dan mengunci brankas. Pesan di server tetap ada; yang belum terkirim dihapus dari browser ini.",
 };

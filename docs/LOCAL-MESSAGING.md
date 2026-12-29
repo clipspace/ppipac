@@ -26,7 +26,7 @@ into the peer's own vault.
 - A message is **copied** into each recipient's own storage. Each copy is
   encrypted with that account's own vault key, exactly like a bridged message.
 - The sender keeps the original `outgoing` message; other accounts receive an
-  `incoming` copy with the sender's username attached.
+  `incoming` copy with the sender's shown name attached.
 
 The server-side implementation lives in
 [`apps/server/src/local.rs`](../apps/server/src/local.rs). Chat source reporting
@@ -39,7 +39,7 @@ happens in `ChatDto` in
 
 | Field        | Lobby                          | 1:1 room                       |
 | ------------ | ------------------------------ | ------------------------------ |
-| `title`      | `ppipac lobby`                 | the other account's username   |
+| `title`      | `ppipac lobby`                 | the other account's shown name |
 | `kind`       | `group`                        | `direct`                       |
 | `source`     | `local` (reported by `ChatDto`) | `local`                        |
 | `account_id` | `null`                         | `null`                         |
@@ -69,7 +69,7 @@ A fan-out copy is inserted with:
 | `kind`         | `text`, or the media kind (`image`, `video`, `audio`, `sticker`, `document`) for a copied attachment |
 | `direction`    | `incoming`                                 |
 | `sender_id`    | the sender's user UUID as a string         |
-| `sender_name`  | the sender's username                      |
+| `sender_name`  | the sender's display name, or username     |
 | `status`       | `sent`                                     |
 | `text`         | the original text/caption; `null` for a captionless attachment when its media was copied, or `[attachment]` only when the media could not be copied |
 | `media`        | a reference to the recipient's own copied `Media` row (fresh id) |
@@ -100,10 +100,10 @@ serialize their `source` as `local` (`message.source` is `local`, not
   `remote_id` instead of creating a duplicate. Delivery is therefore
   at-least-once rather than exactly-once, and clients can safely re-sync.
 - **Locked vaults.** If an account's vault is locked (or not opened yet),
-  `storage_for()` fails and the copy is held in an in-memory `LocalQueue`.
+  `storage_for()` fails and the copy is held in a `LocalQueue`.
   It is flushed on the account's next unlock. Pending copies are never written
   as plaintext. For media, the plaintext bytes are read from the sender's vault
-  at fan-out time and held in that same in-memory queue; on unlock they are
+  at fan-out time and held in that same queue; on unlock they are
   encrypted with the recipient's own vault key as a fresh `Media` row.
 - **Media copies.** Every recipient gets an independent media row with a new
   UUID and their own bytes (plain for the assistant, encrypted with the
@@ -121,11 +121,17 @@ serialize their `source` as `local` (`message.source` is `local`, not
   **32 MiB**: when adding an attachment would exceed it, its bytes are not
   retained and the queued copy degrades to a `[attachment]` text marker (with a
   warning logged once per locked stretch). This is a bound on an offline
-  stretch, not durable storage.
-- **Lost on restart.** The hold queue is in memory only. If the process
-  restarts while a vault is still locked, copies waiting for that vault are
-  lost. Unlocked accounts already have their copies in storage and are
-  unaffected.
+  stretch, not an archive.
+- **Survives a restart.** Every queued copy, follow-up action and bridge event
+  is also written to `vault_inbox` in `server.db`, sealed with the recipient's
+  public inbox key (X25519 + XChaCha20-Poly1305). The secret half is derived
+  from the DEK, so only an unlocked vault can open a row; the row is deleted
+  after delivery. The public key is published on unlock: an account that has
+  not unlocked since this was introduced still waits in memory only.
+- **Notification of a locked vault.** The push carries `locked`, `chat_ref` and
+  `chat_ref_account` instead of a chat id and ends with an "unlock to read"
+  line. After the unlock the phone calls `GET /api/v1/chats/resolve`, which
+  stores the waiting messages before it answers.
 - **Ordering.** Copies keep the original message timestamp, but delivery time
   can differ per account. The queue preserves insertion order per account.
   There is no global ordering guarantee across accounts.

@@ -17,6 +17,8 @@ import {
   nextAttemptAt,
   nextOutboxWakeAt,
   orderOutboxEntries,
+  outboxHoldsChat,
+  outboxRetrying,
   outboxCounts,
   outboxErrorCode,
   outboxErrorText,
@@ -317,6 +319,19 @@ describe("enqueue and ordering", () => {
     expect(selectNextOutboxEntry(entries, 1_000)?.id).toBe("early");
   });
 
+  it("holds later messages behind a photo that is still uploading", () => {
+    const uploading = entry("photo", { chat_id: "c1", status: "uploading" });
+    expect(outboxHoldsChat([uploading], "c1")).toBe(true);
+    expect(outboxHoldsChat([uploading], "c2")).toBe(false);
+    // A failed photo waits for the person and must not hold back new texts.
+    const failed = entry("photo", { chat_id: "c1", status: "failed" });
+    expect(outboxHoldsChat([failed], "c1")).toBe(false);
+    expect(outboxHoldsChat([], "c1")).toBe(false);
+    // What is queued behind the failed one is still on its way, though.
+    const behind = entry("next", { chat_id: "c1", created_at: 200 });
+    expect(outboxHoldsChat([failed, behind], "c1")).toBe(true);
+  });
+
   it("skips backed-off entries while preserving per-chat FIFO", () => {
     const entries = [
       entry("a1", {
@@ -341,6 +356,19 @@ describe("enqueue and ordering", () => {
     ).toBe(5_000);
     expect(nextOutboxWakeAt([entries[1]!], 1_000)).toBe(1_000);
     expect(nextOutboxWakeAt([entry("x", { status: "failed" })], 1_000)).toBeNull();
+  });
+
+  it("lets the runner pass over a permanently failed entry", () => {
+    const entries = [
+      entry("refused", { status: "failed", created_at: 100 }),
+      entry("next", { created_at: 200 }),
+    ];
+    const skip = { skipFailed: true };
+    expect(selectNextOutboxEntry(entries, 1_000, skip)?.id).toBe("next");
+    expect(nextOutboxWakeAt(entries, 1_000, skip)).toBe(1_000);
+    // Only failed ones: a paused head still keeps its chat in order.
+    const paused = [entry("p", { status: "paused_locked" }), entries[1]!];
+    expect(selectNextOutboxEntry(paused, 1_000, skip)).toBeNull();
   });
 
   it("does not select paused, failed, sending or sent entries", () => {
@@ -542,6 +570,13 @@ describe("quota and counters", () => {
     );
     expect(quota.reason).toBe("entries");
     expect(quota.entry).toBeNull();
+  });
+
+  it("stays quiet online while messages are simply uploading", () => {
+    const uploading = entry("a", { status: "uploading" });
+    expect(outboxRetrying([uploading, entry("b")])).toBe(0);
+    expect(outboxRetrying([entry("a", { attempts: 1 }), entry("b")])).toBe(2);
+    expect(outboxRetrying([entry("a", { status: "failed", attempts: 2 })])).toBe(0);
   });
 
   it("derives pending/paused/failed counts for the banner", () => {

@@ -21,6 +21,9 @@ bridge protocol (not part of the public API).
 > - `GET /api/v1/directory/search` and `POST /api/v1/chats/direct/start`
 >   (cross-source contact lookup + direct chat creation; also
 >   `POST /api/v1/chats/direct/from-message` for WhatsApp private reply).
+> - `GET /api/v1/chats/resolve?remote_id=…&account_id=…` finds the chat a
+>   locked-vault notification was about (`423` while locked, `404` unknown).
+>   `POST /api/v1/push/tokens` accepts an optional `locale`.
 > - SMS gateway: `POST /api/v1/sms/devices`, `GET /api/v1/sms/status`,
 >   `POST /api/v1/sms/devices/revoke`, `POST /api/v1/sms/chats`,
 >   `POST /api/v1/sms/heartbeat`, `GET/POST /api/v1/sms/commands[/claim|/ack]`
@@ -30,7 +33,8 @@ bridge protocol (not part of the public API).
 > - `GET /api/v1/tiktok/oembed` and Instagram feed/media like/save endpoints
 >   behind the mobile experimental feed.
 > - Sync/message `compact` + `limit` params, raw_metadata compact allowlist,
->   media/avatar size variants, `Range` and `ETag`/conditional caching, EXIF
+>   media/avatar size variants (avatars also take `size=full`; a reply with
+>   `X-Avatar-Variant: thumbnail` could not get the original right now), `Range` and `ETag`/conditional caching, EXIF
 >   orientation normalization.
 > - Media thumbnail variants: `GET /api/v1/media/{id}/thumbnail?w=128|256|512|1280`
 >   (1280 JPEG q85 generated from the encrypted original; see
@@ -103,6 +107,7 @@ bridge protocol (not part of the public API).
 | POST | `/api/v1/auth/unlock` | yes | Send DEK over TLS; verifies and caches it in memory |
 | POST | `/api/v1/auth/password` | yes | Change the account password (`current_password`, `new_password`, and `vault` re-wrapped with the new password when it unlocks the vault); ends every other session. `403 wrong_password`, `400 vault_required` |
 | PUT | `/api/v1/auth/vault` | yes + unlocked | Replace the wrapped vault after the client re-wraps its DEK with a new KDF cost |
+| PATCH | `/api/v1/auth/profile` | yes | Choose the name other people see (`display_name`, 1-40 characters; `null` or blank shows the username again). Returns `{user}` and broadcasts `user.updated`. `400 invalid_display_name`, `409 reserved_display_name` (reads as Clip Pal or as another username). In return a new username may not read as somebody's display name; two people may share a display name |
 | POST | `/api/v1/auth/lock` | yes | Zeroize the in-memory DEK immediately |
 | POST | `/api/v1/auth/logout` | yes | Revoke token and lock vault |
 | GET | `/api/v1/auth/session` | yes | Current user, token expiry, lock state |
@@ -682,7 +687,14 @@ The response is `multipart/mixed` with a `manifest` part and an empty
 `runtimeVersion` is the APK's `runtimeVersion` (currently the app version), so
 a bundle is only offered to the build that can run it. `Expo-Current-Update-ID`
 is honoured: the manifest the client already runs is answered with `204`.
-Current OTA releases (2026-12-26): runtime `0.9.3` serves
+Current OTA releases (2026-12-28): runtime `0.9.3` serves
+`182f39ff-2dd3-55e5-a0f7-6c1db9aae1d0` (42 assets, bundle 11,609,069 B,
+sha256-b64url `LvHXIaVAeF1Coxh9IARzlFln6z7QelMWZIXfHa4VD_M`, created
+2026-12-28T20:50:36.711Z, built from `127e9c88`; Instagram feed fixes 1-6 +
+Google Drive file backup card; no APK/`latest.json` change; backup
+`/home/jachym/ppipac-handoff/zaloha-ota-20261228-215054`; replaces
+`b130cff3-60fe-583f-ad27-7c13000cd609`, created 2026-12-28T02:45:34.623Z).
+Earlier 0.9.3 record (2026-12-26):
 `95d7355e-3f04-57bb-a465-6435dc0cdd7c` (42 assets, bundle 11,205,657 B,
 sha256-b64url `Mo-1BGuloKyA0Tfqg6a55ek8D6Tj2MsIVgCUGgGAKLI`, created
 2026-12-26T21:52:06.172Z; Pin to chat + flat action sheet — contains
@@ -756,6 +768,7 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | `vault.unlocked` | `{}` | DEK available again |
 | `scheduled.updated` | `id`, `status`, `send_at`, `last_error` | Queue state changed (no text) |
 | `reminder.due` | `id`, `message_id`, `chat_id`, `due_at` | A reminder is due; nothing is sent |
+| `user.updated` | `user_id`, `username`, `display_name` | A person changed their display name; sent to them and to people whose open vault holds a ppipac chat with them (a locked one catches up at unlock) |
 | `error` | `code`, `message`, `request_id` | Recoverable stream error |
 
 ## Beta multi-source API
@@ -1536,6 +1549,7 @@ First event after connecting:
 | `vault.unlocked` | `{}` | DEK available again |
 | `scheduled.updated` | `id`, `status`, `send_at`, `last_error` | Queue state changed (no text) |
 | `reminder.due` | `id`, `message_id`, `chat_id`, `due_at` | A reminder is due; nothing is sent |
+| `user.updated` | `user_id`, `username`, `display_name` | A person changed their display name; sent to them and to people whose open vault holds a ppipac chat with them (a locked one catches up at unlock) |
 | `error` | `code`, `message`, `request_id` | Recoverable stream error |
 
 Rules:

@@ -24,6 +24,8 @@ interface ThreadPanelProps {
   capabilities: Capabilities;
   source: ChatSource;
   currentUserId: string;
+  /** Percent of the running attachment upload in this thread. */
+  uploadProgress?: number | null;
   onClose: () => void;
   onSend: (input: ComposerSendInput) => Promise<boolean>;
   onSchedule?: (input: ComposerSendInput, at: Date) => Promise<boolean>;
@@ -45,6 +47,7 @@ export function ThreadPanel({
   capabilities,
   source,
   currentUserId,
+  uploadProgress = null,
   onClose,
   onSend,
   onSchedule,
@@ -202,6 +205,7 @@ export function ThreadPanel({
         editing={editing}
         threadId={threadId ?? undefined}
         draftKey={`${chat.id}:thread:${threadId ?? parent.id}`}
+        uploadProgress={uploadProgress}
         onCancelReply={() => setReplyTo(null)}
         onCancelEdit={() => setEditing(null)}
         onSend={onSend}

@@ -9,6 +9,7 @@ import { AppearancePicker } from "@/components/appearance-picker";
 import { ConnectionsPanel } from "@/components/connections-panel";
 import { ControlRoom } from "@/components/control-room";
 import { DriveBackupSettings } from "@/components/drive-backup-settings";
+import { DisplayNameSettings } from "@/components/display-name-settings";
 import { ExportBackup } from "@/components/export-backup";
 import { InstanceSettings } from "@/components/instance-settings";
 import { LegalLinks } from "@/components/legal/legal-links";
@@ -20,6 +21,7 @@ import { useAuth } from "@/components/providers";
 import { TranslationFeedback } from "@/components/translation-feedback";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm";
+import { UnsentWarning } from "@/components/unsent-warning";
 import { LockIcon } from "@/components/ui/icons";
 import { useI18n } from "@/lib/i18n";
 import { formatFullTimestamp } from "@/lib/format";
@@ -55,7 +57,8 @@ function SettingsBody() {
             <h2 className="text-md font-semibold text-ink">
               {t("settings.account")}
             </h2>
-            <dl className="mt-3 space-y-2 text-sm">
+            <DisplayNameSettings />
+            <dl className="mt-5 space-y-2 text-sm">
               <div className="flex flex-wrap justify-between gap-2">
                 <dt className="text-moss">{t("auth.username")}</dt>
                 <dd className="font-medium text-ink">{user?.username ?? "—"}</dd>
@@ -270,6 +273,7 @@ function SettingsBody() {
           router.replace("/login");
         }}
       >
+        <UnsentWarning userId={user?.id} />
         <p className="text-sm leading-6 text-moss">
           {t("settings.logoutDetail")}
         </p>

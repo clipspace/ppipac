@@ -89,10 +89,16 @@ export function failureFrom(
  * OTA stays first when it works: a pending bundle only needs a restart and is
  * never replaced by an APK prompt, unless the OTA path itself just failed
  * (e.g. applying the bundle was refused). A newer `versionCode` is an APK-only
- * update (the runtime changed). When the OTA path has already failed, the
- * newest release from `latest.json` becomes an APK fallback even when its
- * `versionCode` equals the running build — reinstalling the same build is the
- * repair path after a broken bundle — but a strictly older manifest is ignored.
+ * update (the runtime changed). When the OTA path has already failed, a
+ * strictly newer release from `latest.json` becomes an APK fallback; a
+ * strictly older manifest is ignored.
+ *
+ * An APK with the same version/versionCode as the running build is never
+ * offered automatically just because OTA failed — that only produced a
+ * "0.9.3 → 0.9.3" install prompt on every launch while the manifest was down.
+ * Same-build reinstall is allowed only when the caller explicitly asks for a
+ * repair path (`allowSameBuildReinstall`, e.g. Settings or an actual apply
+ * failure).
  */
 export type UpdatePathReason =
   | "ota-pending"
@@ -102,7 +108,8 @@ export type UpdatePathReason =
   | "unsupported"
   | "up-to-date"
   | "no-apk-feed"
-  | "apk-too-old";
+  | "apk-too-old"
+  | "same-build";
 
 export type UpdatePathDecision =
   | { route: "ota"; reason: "ota-pending" | "ota-available" }
@@ -113,7 +120,15 @@ export type UpdatePathDecision =
       /** True when the manifest is not newer, i.e. this reinstalls the build. */
       reinstall: boolean;
     }
-  | { route: "none"; reason: "unsupported" | "up-to-date" | "no-apk-feed" | "apk-too-old" };
+  | {
+      route: "none";
+      reason:
+        | "unsupported"
+        | "up-to-date"
+        | "no-apk-feed"
+        | "apk-too-old"
+        | "same-build";
+    };
 
 export interface UpdatePathInput {
   platform: string;
@@ -127,6 +142,12 @@ export interface UpdatePathInput {
   apk: MobileUpdate | null;
   currentCode: number;
   currentVersion: string;
+  /**
+   * True only for an explicit manual repair (Settings) or an actual apply /
+   * install failure. Automatic OTA failures keep `false` and never prompt a
+   * same-build reinstall.
+   */
+  allowSameBuildReinstall?: boolean;
 }
 
 function isStrictlyOlder(
@@ -153,11 +174,24 @@ export function chooseUpdatePath(input: UpdatePathInput): UpdatePathDecision {
     if (isStrictlyOlder(input.apk, input.currentCode, input.currentVersion)) {
       return { route: "none", reason: "apk-too-old" };
     }
+    if (!newer) {
+      // Same version/versionCode as the running build. Only an explicit repair
+      // may reinstall it; an automatic OTA failure must never prompt it.
+      if (!input.allowSameBuildReinstall) {
+        return { route: "none", reason: "same-build" };
+      }
+      return {
+        route: "apk",
+        reason: "ota-fallback",
+        apk: input.apk,
+        reinstall: true,
+      };
+    }
     return {
       route: "apk",
       reason: "ota-fallback",
       apk: input.apk,
-      reinstall: newer === null,
+      reinstall: false,
     };
   }
   if (input.otaPending) {

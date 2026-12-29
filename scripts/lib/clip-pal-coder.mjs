@@ -4,15 +4,23 @@
 //   A message is a code-change request ("coder") ONLY when it is an explicit,
 //   actionable coding task. Unambiguous imperative verbs (oprav, přidej, změň,
 //   uprav, smaž, přejmenuj, commitni, zbuilduj, refaktoruj, deploy… English
-//   fix / implement / refactor / commit / deploy…) start a job on their own.
+//   fix / implement / refactor / commit / deploy…) start a job on their own,
+//   and so do follow-ups that start with "a…", "a taky…" or "ještě…" before
+//   the imperative.
 //   Ambiguous verbs that also begin ordinary chat (najdi, napiš, zkontroluj,
 //   test, run, find, add, write…) need a second code signal in the same
 //   message: repo, app, ppipac, kód, soubor, commit, build, opencode, deploy,
 //   README, test, branch, endpoint, … ("najdi mi film" stays chat;
 //   "najdi v repu kde je avatar" is a coder job).
+//   Explicit code intent anywhere in a message ("v kódu", "v repu", "coder",
+//   "fixni", "pošli agentovi", a mistyped "Opava v kódu…" + handover) starts a
+//   job even when the request is multi-line or ends with "ok?", "?", "prosím"
+//   or "dík". A plain bug report such as "mám v kódu chybu" has no action and
+//   stays chat.
 //   Everything else goes to the normal chat model:
 //     - empty messages, greetings / thanks / short acknowledgements,
-//     - questions (ends with "?" or starts with a question word),
+//     - questions without a code task (ends with "?" or starts with a question
+//       word),
 //     - complaints, bug reports, feature wishes and feelings ("nemůžu ti se
 //       nahrát obrázek", "potřebuju typing indicator", "chybí mi…", "je tam
 //       bug", "chtěl bych…", "bylo by fajn…", "to je ošklivé").
@@ -52,13 +60,22 @@ const QUESTION_START_RE =
   /^(co|jak|jaky|jaka|jake|jakym|proc|kde|kdy|kdo|kolik|ci|jestli|zda|muzes|muze|muzu|muzeme|je|jsou|byl|byla|bylo|bude|budou|mas|mate|chces|vis|what|how|why|who|when|where|which|can|could|do|does|did|is|are|will|would|should|may|have|has)\b/;
 
 // A limited list of polite/filler lead-ins before a real imperative command.
+// "a taky …" / "ještě …" are follow-ups to an earlier request, so they keep
+// the imperative that follows them.
 const LEAD_IN_RE =
-  /^(hele|poslechni|prosim|please|zkus|zkusme|ok|okay|jo|no|ted|teda|tak|a|hmm+|btw)[\s,:;-]+/;
+  /^(hele|poslechni|prosim|please|zkus|zkusme|ok|okay|jo|no|ted|teda|tak|a|taky|jeste|hmm+|btw)[\s,:;-]+/;
 
 // Imperative coding actions that already imply repo/app work (folded, no
 // diacritics). Complaints and feature wishes never reach this list.
 const STRONG_ACTION_START_RE =
   /^(oprav|opravit|sprav|spravit|fix|fixni|fixnout|pridej|pridat|pridejmi|zmen|zmenit|uprav|upravit|smaz|smazat|prejmenuj|prejmenovat|vytvor|vytvorit|udelej|udeleat|implementuj|implementovat|refaktoruj|refaktorovat|commitni|commitnout|commit|pushni|pushnout|push|nasad|nasadit|deployni|deployovat|deploy|zbuilduj|zbuildit|buildni|build|sestav|sestavit|odstran|odstranit|presun|presunout|prepis|prepsat|zprovozni|zprovoznit|dopln|doplnit|zapracuj|zapracovat|implement|refactor|remove|delete|rename|create|update|change|modify|rewrite|replace|drop|edit)\b/;
+
+// The same imperative verbs, found anywhere in the message. Only used together
+// with an explicit code location ("v kódu tohle oprav"), so ordinary wishes
+// and bug reports cannot trigger it.
+const STRONG_ACTION_WORD_RE = new RegExp(
+  STRONG_ACTION_START_RE.source.replace(/^\^/, ""),
+);
 
 // Verbs that are also common in ordinary chat ("najdi mi film", "napiš
 // básničku", "zkontroluj mi účtenku"). They only start a coder job when the
@@ -76,6 +93,56 @@ const CODE_SIGNAL_RE =
 // "taky pošli agentovi" hands over whatever was said just before.
 const HANDOVER_RE =
   /^(?:to |tohle |taky |i |vsechno )*(posli|predej|dej|zadej)\b.{0,60}\b(agent(?:ovi|um)|coder(?:ovi)?|claud(?:ovi|e))\b/;
+
+// Explicit code intent that is unambiguous anywhere in the message. Broad
+// chat words like "test" or "app" are deliberately left to CODE_SIGNAL_RE so
+// "test jestli to chutná" stays chat.
+const EXPLICIT_CODE_RE =
+  /\b(?:kodu|kode|repu|repo|repozitari|ppipac|opencode|coder(?:ovi|a|u|em)?|readme|endpoint\w*|backend\w*|frontend\w*|script\w*|skript\w*|branch|worktree\w*|typecheck|mjs|tsx?)\b/;
+
+// Imperative verbs that are unmistakably a command even in the middle of a
+// sentence ("to je potřeba fixni hned"). Soft wishes ("bylo by fajn přidat…")
+// and "zkus to opravit" are not in this list.
+const ANYWHERE_ACTION_RE =
+  /\b(?:fixni|fixnout|commitni|commitnout|pushni|pushnout|deployni|deployovat|zbuilduj|zbuildit|refaktoruj|refaktorovat|implementuj|implementovat)\b/;
+
+// Strip trailing question marks, punctuation and polite fillers ("ok?",
+// "prosím", "dík") before checking the request. The original text is never
+// modified or truncated for the job itself.
+function stripTail(text) {
+  let value = String(text ?? "");
+  for (;;) {
+    const next = value
+      .replace(/[\s?!.,;:]+$/, "")
+      .replace(
+        /\s+(?:ok|okay|ok1|prosim|prosimu|diky|dik|dekuji|dekuju|thanks|thank you|thx|please|pls)\b[\s?!.,;:]*$/,
+        "",
+      )
+      .trim();
+    if (next === value) return value.trim();
+    value = next;
+  }
+}
+
+function stripLead(item) {
+  let lead = String(item ?? "").replace(/^[\s,.:;?!\-–—*•]+/, "");
+  lead = lead.replace(/^(?:\d+[.)]|\[\d+\])\s*/, "").trim();
+  for (let i = 0; i < 4; i += 1) {
+    const next = lead.replace(LEAD_IN_RE, "").trim();
+    if (next === lead) break;
+    lead = next;
+  }
+  return lead;
+}
+
+function messageItems(folded) {
+  const items = [];
+  for (const line of String(folded ?? "").split(/\r?\n+/)) {
+    const trimmed = line.trim();
+    if (trimmed) items.push(trimmed);
+  }
+  return items.length ? items : [""];
+}
 
 /** Is `word` "oprav" with at most two letters missing, added or swapped? */
 function looksLikeOprav(word) {
@@ -100,7 +167,7 @@ function isMistypedFix(lead) {
   return Boolean(match) && looksLikeOprav(match[1]);
 }
 
-export const DEFAULT_CODER_USERS = ["jachymsolta", "dandul"];
+export const DEFAULT_CODER_USERS = ["jachymsolta", "ockotajny", "dandul"];
 
 /**
  * Accounts that may start agent jobs. `CLIP_PAL_CODER_USERS` (comma separated
@@ -141,22 +208,41 @@ export function classifyMessage(text) {
   if (!value) return "chat";
   if (GREETING_RE.test(value)) return "chat";
   const folded = fold(value);
-  if (folded.endsWith("?")) return "chat";
-  if (QUESTION_START_RE.test(folded)) return "chat";
-  let lead = folded.replace(/^[\s,.:;-]+/, "");
-  for (let i = 0; i < 3; i += 1) {
-    const next = lead.replace(LEAD_IN_RE, "").trim();
-    if (next === lead) break;
-    lead = next;
-  }
-  if (STRONG_ACTION_START_RE.test(lead)) return "coder";
-  if (isMistypedFix(lead) || HANDOVER_RE.test(lead)) return "coder";
-  if (AMBIGUOUS_ACTION_START_RE.test(lead)) {
-    // Check the rest of the message so the ambiguous verb itself ("test",
+  const core = stripTail(folded);
+  if (!core || GREETING_RE.test(core)) return "chat";
+  const items = messageItems(core);
+  const leads = items.map(stripLead).filter(Boolean);
+  const hasExplicitCode = EXPLICIT_CODE_RE.test(core);
+  const hasCoderWord = /\bcoder(?:ovi|a|u|em)?\b/.test(core);
+  const hasHandover = leads.some((lead) => HANDOVER_RE.test(lead));
+  const hasStrongStart = leads.some(
+    (lead) =>
+      STRONG_ACTION_START_RE.test(lead) ||
+      isMistypedFix(lead) ||
+      HANDOVER_RE.test(lead),
+  );
+  const hasAnywhereAction =
+    ANYWHERE_ACTION_RE.test(core) ||
+    (hasExplicitCode && STRONG_ACTION_WORD_RE.test(core));
+  const hasAmbiguousTask = leads.some((lead) => {
+    if (!AMBIGUOUS_ACTION_START_RE.test(lead)) return false;
+    // Check the rest of the item so the ambiguous verb itself ("test",
     // "run", "find") cannot double as its own code signal.
     const rest = lead.replace(AMBIGUOUS_ACTION_START_RE, "").trim();
-    return CODE_SIGNAL_RE.test(rest) ? "coder" : "chat";
+    return CODE_SIGNAL_RE.test(rest);
+  });
+  if (
+    hasStrongStart ||
+    hasAnywhereAction ||
+    hasHandover ||
+    hasCoderWord
+  ) {
+    return "coder";
   }
+  if (hasAmbiguousTask) return "coder";
+  // Plain questions, chit-chat and complaints without code intent stay chat.
+  const firstLead = leads[0] || "";
+  if (folded.endsWith("?") || QUESTION_START_RE.test(firstLead)) return "chat";
   return "chat";
 }
 

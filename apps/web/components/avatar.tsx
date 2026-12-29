@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { AvatarViewer } from "@/components/avatar-viewer";
 import { api } from "@/lib/api";
 import {
   avatarFailureRetryAfter,
@@ -15,6 +16,7 @@ import {
   senderAvatarPath,
 } from "@/lib/avatars";
 import { initials } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
 
 /** Retries after a failed load, per visible period, before resting on initials. */
 const MAX_AVATAR_ATTEMPTS = 3;
@@ -79,6 +81,8 @@ interface AvatarProps {
    * avatar would announce it twice.
    */
   label?: string;
+  /** Open the photo in full quality on click. Not for use inside a button. */
+  viewable?: boolean;
   className?: string;
 }
 
@@ -99,8 +103,10 @@ export function Avatar({
   eager = false,
   tone = "default",
   label,
+  viewable = false,
   className = "",
 }: AvatarProps) {
+  const { t } = useI18n();
   const cleanName = name.trim() || "?";
   const cleanChatId = chatId?.trim() ?? "";
   const cleanSenderId = senderId?.trim() ?? "";
@@ -129,6 +135,9 @@ export function Avatar({
   const [image, setImage] = useState<{ key: string; url: string } | null>(null);
   const [directLoadedKey, setDirectLoadedKey] = useState<string | null>(null);
   const [inView, setInView] = useState(eager);
+  const [viewing, setViewing] = useState<{ path: string; url: string } | null>(
+    null,
+  );
   const containerRef = useRef<HTMLSpanElement>(null);
   const wasVisibleRef = useRef(eager);
   const shouldLoad = eager || inView;
@@ -139,6 +148,7 @@ export function Avatar({
     setAttempt(0);
     setImage(null);
     setDirectLoadedKey(null);
+    setViewing(null);
     setFailed(cacheKey === null || isAvatarMissing(cacheKey));
   }, [cacheKey]);
 
@@ -225,7 +235,8 @@ export function Avatar({
   const showDirectImage = directSrc !== null && !failed;
   const directImageReady = showDirectImage && directLoadedKey === cacheKey;
   const showImage = authImage !== null || directImageReady;
-  const decorative = !label;
+  const canOpen = viewable && authPath !== null && authImage !== null;
+  const decorative = !label && !canOpen && viewing === null;
   const toneClass =
     tone === "unread"
       ? "border-ink bg-ink text-paper"
@@ -242,8 +253,8 @@ export function Avatar({
     <span
       ref={containerRef}
       aria-hidden={decorative ? true : undefined}
-      role={!decorative && !showImage ? "img" : undefined}
-      aria-label={!decorative && !showImage ? label : undefined}
+      role={label && !showImage ? "img" : undefined}
+      aria-label={label && !showImage ? label : undefined}
       className={`avatar relative inline-grid shrink-0 place-items-center overflow-hidden rounded-full border font-semibold uppercase ${toneClass} ${className}`}
       style={{
         width: size,
@@ -280,6 +291,25 @@ export function Avatar({
           className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-150 ${
             directImageReady ? "opacity-100" : "opacity-0"
           }`}
+        />
+      ) : null}
+
+      {canOpen ? (
+        <button
+          type="button"
+          onClick={() => setViewing({ path: authPath, url: authImage })}
+          aria-label={t("avatar.open", { name: cleanName })}
+          aria-haspopup="dialog"
+          className="absolute inset-0 cursor-zoom-in rounded-full"
+        />
+      ) : null}
+
+      {viewing ? (
+        <AvatarViewer
+          name={cleanName}
+          path={viewing.path}
+          previewUrl={viewing.url}
+          onClose={() => setViewing(null)}
         />
       ) : null}
     </span>

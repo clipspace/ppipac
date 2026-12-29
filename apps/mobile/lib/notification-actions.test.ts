@@ -43,6 +43,32 @@ const button = (action: string, overrides: Partial<NotificationResponseInput> = 
 
 const types = (steps: NotificationStep[]) => steps.map((step) => step.type);
 
+describe("a banner that arrived while the vault was locked", () => {
+  const lockedChat = { remoteId: "ppipac:dm:a:b", accountId: null };
+  const tap = { ...base, chatId: null, lockedChat };
+
+  it("opens the right chat once unlocked, or waits for the unlock", () => {
+    expect(planNotificationResponse(tap)).toEqual([
+      { type: "dismiss" },
+      { type: "resolve-chat", ...lockedChat },
+    ]);
+    expect(planNotificationResponse({ ...tap, unlocked: false })).toEqual([
+      { type: "dismiss" },
+      { type: "queue-resolve-chat", ...lockedChat },
+    ]);
+  });
+
+  it("prefers a known chat id and ignores other actions", () => {
+    expect(types(planNotificationResponse({ ...tap, chatId: "chat-1" }))).toEqual([
+      "dismiss",
+      "open-chat",
+    ]);
+    expect(
+      types(planNotificationResponse({ ...tap, isDefaultAction: false })),
+    ).toEqual(["dismiss"]);
+  });
+});
+
 describe("notification response plan", () => {
   it("always dismisses first, whatever the action", () => {
     // The system's reply spinner only ends when the app cancels or updates the

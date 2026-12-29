@@ -309,6 +309,15 @@ The bridge must run on the same host (default) or a trusted private network.
 - Baileys is an unofficial client. Account bans are possible. Do not use a
   primary WhatsApp number without accepting that risk.
 
+### Messages for a locked vault
+
+A message that arrives while the vault is locked is stored in `server.db`
+sealed with the recipient's X25519 public key. The private key is derived from
+the DEK and exists only while the vault is unlocked, so the disk never holds
+readable text and the server cannot open the row by itself. What remains
+visible is metadata: the account, the queue type, the size and the time. The
+running process still holds the same message in memory until the unlock.
+
 ### Background sync tradeoff
 
 For a bridge to receive messages while the user is "locked", *something* must

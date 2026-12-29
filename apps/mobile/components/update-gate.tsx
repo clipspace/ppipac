@@ -605,7 +605,9 @@ export function UpdateGate() {
         // optional one stays quiet.
         const feedBlocking = shouldShowBlockingUpdateError({
           stage: next.stage,
-          reason: feedReason,
+          // Judge the original OTA failure, not the combined sentence: a
+          // signature/parse error must stay fatal even if latest.json is 502.
+          reason: next.reason,
           required: requiredRef.current === true,
           manual,
         });
@@ -625,6 +627,13 @@ export function UpdateGate() {
         return;
       }
 
+      // Same-build reinstall is a repair path only: explicit Settings request
+      // or a real apply/install failure. Automatic OTA failures never prompt it.
+      const allowSameBuildReinstall =
+        manual ||
+        jsApplyFailedRef.current ||
+        stage === "apply" ||
+        stage === "installer";
       const decision = chooseUpdatePath({
         platform: Platform.OS,
         otaAvailable: hasJsUpdates(),
@@ -633,13 +642,15 @@ export function UpdateGate() {
         apk: release,
         currentCode: currentBuildNumber(),
         currentVersion: currentAppVersion(),
+        allowSameBuildReinstall,
       });
       if (decision.route === "apk") {
         if (!mountedRef.current) return;
         requiredRef.current = decision.apk.required;
         // A voluntary fallback keeps the same Later/snooze rules as any
-        // optional update; a required one is never hidden.
-        if (!decision.apk.required) {
+        // optional update; a required one is never hidden. An explicit manual
+        // or repair request is never suppressed by a previous snooze.
+        if (!decision.apk.required && !manual && !allowSameBuildReinstall) {
           if (
             decision.apk.versionCode > 0 &&
             decision.apk.versionCode === skippedCodeRef.current
@@ -666,7 +677,9 @@ export function UpdateGate() {
       const why =
         release === null
           ? t("updates.noApkRelease")
-          : t("updates.apkOlder");
+          : decision.reason === "same-build"
+            ? t("updates.apkSameBuild")
+            : t("updates.apkOlder");
       const whyReason = `${next.reason}. ${why}`;
       if (
         shouldShowBlockingUpdateError({
@@ -1110,14 +1123,21 @@ export function UpdateGate() {
   const big =
     phase === "prompt" ? `v${update.version}` : (ring.big ?? undefined);
   const small = ring.small;
+  const runningCode = currentBuildNumber();
+  const sameBuild =
+    update.versionCode > 0 && runningCode > 0
+      ? update.versionCode === runningCode
+      : update.version === currentAppVersion();
   const message =
     phase === "prompt"
       ? fallback
         ? `${fallback.line} ${t("updates.apkFallbackQuestion")}`
-        : t("updates.promptAvailable", {
-            version: update.version,
-            current: currentAppVersion(),
-          })
+        : sameBuild
+          ? t("updates.repairCurrentVersion", { version: update.version })
+          : t("updates.promptAvailable", {
+              version: update.version,
+              current: currentAppVersion(),
+            })
       : phase === "downloading"
         ? (notice ??
           (voluntary

@@ -8,6 +8,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -130,6 +131,7 @@ impl Database {
             sqlx::query(statement).execute(&self.pool).await?;
         }
         self.ensure_user_role_column().await?;
+        self.ensure_user_display_name_column().await?;
         self.ensure_bridge_account_error_code_column().await?;
         self.ensure_bridge_account_credentials_version_column()
             .await?;
@@ -181,6 +183,21 @@ impl Database {
         }
         if !has_role {
             sqlx::query("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Existing databases predate display names; `NULL` shows the username.
+    async fn ensure_user_display_name_column(&self) -> Result<(), sqlx::Error> {
+        let present: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('users') WHERE name = 'display_name'",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if present == 0 {
+            sqlx::query("ALTER TABLE users ADD COLUMN display_name TEXT")
                 .execute(&self.pool)
                 .await?;
         }
@@ -451,6 +468,7 @@ impl Database {
         Ok(User {
             id,
             username: username.to_owned(),
+            display_name: None,
             storage_mode,
             role,
             created_at: from_ms(created_at),
@@ -460,7 +478,7 @@ impl Database {
     /// Every account, for instance-local rooms that fan out to all of them.
     pub async fn list_users(&self) -> Result<Vec<User>, AppError> {
         let rows = sqlx::query(
-            "SELECT id, username, storage_mode, role, created_at FROM users ORDER BY created_at",
+            "SELECT id, username, display_name, storage_mode, role, created_at FROM users ORDER BY created_at",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -546,6 +564,158 @@ impl Database {
                 .fetch_all(&self.pool)
                 .await?;
         rows.iter().map(|row| Ok(row.try_get("token")?)).collect()
+    }
+
+    /// Remember which language a phone uses, for text the server has to write
+    /// itself (the unlock hint of a locked-vault banner).
+    pub async fn set_push_token_locale(
+        &self,
+        user_id: Uuid,
+        token: &str,
+        locale: &str,
+    ) -> Result<(), AppError> {
+        sqlx::query(
+            "INSERT INTO push_token_locales (user_id, token, locale) \
+             SELECT user_id, token, ? FROM push_tokens WHERE user_id = ? AND token = ? \
+             ON CONFLICT(user_id, token) DO UPDATE SET locale = excluded.locale",
+        )
+        .bind(locale)
+        .bind(user_id.to_string())
+        .bind(token.trim())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Token to language for one account; a phone that never said is absent.
+    pub async fn push_token_locales(
+        &self,
+        user_id: Uuid,
+    ) -> Result<HashMap<String, String>, AppError> {
+        let rows = sqlx::query("SELECT token, locale FROM push_token_locales WHERE user_id = ?")
+            .bind(user_id.to_string())
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|row| Ok((row.try_get("token")?, row.try_get("locale")?)))
+            .collect()
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Locked-vault inbox                                                    */
+    /* --------------------------------------------------------------------- */
+
+    /// Publish the key others may seal with. Written on every unlock.
+    pub async fn set_inbox_key(&self, user_id: Uuid, public_key: &[u8]) -> Result<(), AppError> {
+        sqlx::query(
+            "INSERT INTO vault_inbox_keys (user_id, public_key) VALUES (?, ?) \
+             ON CONFLICT(user_id) DO UPDATE SET public_key = excluded.public_key",
+        )
+        .bind(user_id.to_string())
+        .bind(public_key)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn inbox_key(&self, user_id: Uuid) -> Result<Option<Vec<u8>>, AppError> {
+        Ok(
+            sqlx::query_scalar("SELECT public_key FROM vault_inbox_keys WHERE user_id = ?")
+                .bind(user_id.to_string())
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Store one sealed item and drop the oldest ones past `keep`.
+    pub async fn push_inbox(
+        &self,
+        user_id: Uuid,
+        lane: &str,
+        sealed: &[u8],
+        keep: i64,
+    ) -> Result<i64, AppError> {
+        let user = user_id.to_string();
+        let id = sqlx::query(
+            "INSERT INTO vault_inbox (user_id, lane, sealed, created_at) VALUES (?, ?, ?, ?)",
+        )
+        .bind(&user)
+        .bind(lane)
+        .bind(sealed)
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?
+        .last_insert_rowid();
+        sqlx::query(
+            "DELETE FROM vault_inbox WHERE user_id = ? AND lane = ? AND id <= \
+             (SELECT id FROM vault_inbox WHERE user_id = ? AND lane = ? \
+              ORDER BY id DESC LIMIT 1 OFFSET ?)",
+        )
+        .bind(&user)
+        .bind(lane)
+        .bind(&user)
+        .bind(lane)
+        .bind(keep)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    pub async fn replace_inbox(&self, id: i64, sealed: &[u8]) -> Result<(), AppError> {
+        sqlx::query("UPDATE vault_inbox SET sealed = ? WHERE id = ?")
+            .bind(sealed)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn delete_inbox(&self, id: i64) -> Result<(), AppError> {
+        sqlx::query("DELETE FROM vault_inbox WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Ids waiting in one lane, oldest first.
+    pub async fn inbox_ids(&self, user_id: Uuid, lane: &str) -> Result<Vec<i64>, AppError> {
+        Ok(sqlx::query_scalar(
+            "SELECT id FROM vault_inbox WHERE user_id = ? AND lane = ? ORDER BY id",
+        )
+        .bind(user_id.to_string())
+        .bind(lane)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    pub async fn inbox_item(&self, id: i64) -> Result<Option<Vec<u8>>, AppError> {
+        Ok(
+            sqlx::query_scalar("SELECT sealed FROM vault_inbox WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn inbox_bytes(&self, user_id: Uuid, lane: &str) -> Result<i64, AppError> {
+        Ok(sqlx::query_scalar(
+            "SELECT COALESCE(SUM(LENGTH(sealed)), 0) FROM vault_inbox \
+             WHERE user_id = ? AND lane = ?",
+        )
+        .bind(user_id.to_string())
+        .bind(lane)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub async fn inbox_waiting(&self, user_id: Uuid) -> Result<bool, AppError> {
+        let found: i64 =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM vault_inbox WHERE user_id = ?)")
+                .bind(user_id.to_string())
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(found != 0)
     }
 
     /// Drop registrations FCM reported as dead.
@@ -726,9 +896,26 @@ impl Database {
         Ok(())
     }
 
+    /// Store an already validated display name, or clear it with `None`.
+    pub async fn set_display_name(
+        &self,
+        id: Uuid,
+        display_name: Option<&str>,
+    ) -> Result<(), AppError> {
+        let result = sqlx::query("UPDATE users SET display_name = ? WHERE id = ?")
+            .bind(display_name)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("user not found"));
+        }
+        Ok(())
+    }
+
     pub async fn find_user_by_username(&self, username: &str) -> Result<Option<User>, AppError> {
         let row = sqlx::query(
-            "SELECT id, username, storage_mode, role, created_at FROM users WHERE username = ?",
+            "SELECT id, username, display_name, storage_mode, role, created_at FROM users WHERE username = ?",
         )
         .bind(username)
         .fetch_optional(&self.pool)
@@ -738,7 +925,7 @@ impl Database {
 
     pub async fn find_user_by_id(&self, id: Uuid) -> Result<Option<User>, AppError> {
         let row = sqlx::query(
-            "SELECT id, username, storage_mode, role, created_at FROM users WHERE id = ?",
+            "SELECT id, username, display_name, storage_mode, role, created_at FROM users WHERE id = ?",
         )
         .bind(id.to_string())
         .fetch_optional(&self.pool)
@@ -753,7 +940,7 @@ impl Database {
         username: &str,
     ) -> Result<Option<(User, String)>, AppError> {
         let row = sqlx::query(
-            "SELECT id, username, storage_mode, role, created_at, password_hash \
+            "SELECT id, username, display_name, storage_mode, role, created_at, password_hash \
              FROM users WHERE username = ?",
         )
         .bind(username)
@@ -847,7 +1034,7 @@ impl Database {
     /// Join a session to its user. The caller checks `expires_at`.
     pub async fn find_session(&self, token_hash: &[u8]) -> Result<Option<(User, i64)>, AppError> {
         let row = sqlx::query(
-            "SELECT u.id, u.username, u.storage_mode, u.role, u.created_at, s.expires_at \
+            "SELECT u.id, u.username, u.display_name, u.storage_mode, u.role, u.created_at, s.expires_at \
              FROM sessions s JOIN users u ON u.id = s.user_id \
              WHERE s.token_hash = ?",
         )
@@ -2657,6 +2844,7 @@ fn user_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<User, AppError> {
     Ok(User {
         id,
         username,
+        display_name: row.try_get("display_name")?,
         storage_mode,
         role,
         created_at: from_ms(created_at),
@@ -2774,6 +2962,7 @@ const SERVER_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL UNIQUE,
+        display_name TEXT,
         password_hash TEXT NOT NULL,
         storage_mode TEXT NOT NULL CHECK(storage_mode IN ('encrypted','plain')),
         role TEXT NOT NULL DEFAULT 'user',
@@ -2848,6 +3037,28 @@ const SERVER_SCHEMA: &[&str] = &[
         PRIMARY KEY(user_id, token)
     )",
     "CREATE INDEX IF NOT EXISTS idx_push_tokens_token ON push_tokens(token)",
+    "CREATE TABLE IF NOT EXISTS push_token_locales (
+        user_id TEXT NOT NULL,
+        token TEXT NOT NULL,
+        locale TEXT NOT NULL,
+        PRIMARY KEY(user_id, token),
+        FOREIGN KEY(user_id, token) REFERENCES push_tokens(user_id, token) ON DELETE CASCADE
+    )",
+    // Messages that arrived for a locked vault. `sealed` can only be opened
+    // with the recipient's DEK, which the server does not have while the vault
+    // is locked; the public key can only seal (see crypto::seal_inbox).
+    "CREATE TABLE IF NOT EXISTS vault_inbox_keys (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        public_key BLOB NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS vault_inbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        lane TEXT NOT NULL,
+        sealed BLOB NOT NULL,
+        created_at INTEGER NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_vault_inbox_user ON vault_inbox(user_id, lane, id)",
     // SMS gateway device-token auth lives in the global DB for the same reason
     // as push tokens: the phone must authenticate and heartbeat while the vault
     // is locked. The per-user messages.db mirrors the device list for status.
@@ -3523,6 +3734,52 @@ mod tests {
         let instance = db.get_instance().await.expect("instance");
         assert!(instance.setup_complete);
         assert_eq!(db.count_users().await.expect("count"), 2);
+    }
+
+    /// A database written by the previous release, Drive tables included, gains
+    /// the column without losing a row.
+    #[tokio::test]
+    async fn display_name_column_is_added_in_place() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("server.db");
+        let db = Database::connect_path(&path).await.expect("create");
+        let user = db
+            .create_user("alice", "hash", StorageMode::Plain, UserRole::Owner, 10)
+            .await
+            .expect("user");
+        sqlx::query("ALTER TABLE users DROP COLUMN display_name")
+            .execute(&db.pool)
+            .await
+            .expect("previous schema");
+        let tables = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT name || ':' || sql FROM sqlite_master \
+                 WHERE type = 'table' AND name <> 'users' ORDER BY name",
+            )
+            .fetch_all(&db.pool)
+            .await
+            .expect("tables")
+        };
+        let before = tables().await;
+        assert!(before.iter().any(|table| table.contains("drive")));
+
+        for _ in 0..2 {
+            db.migrate(DEFAULT_PUBLIC_URL, 0).await.expect("migrate");
+        }
+        assert_eq!(tables().await, before);
+        let found = db.find_user_by_id(user.id).await.expect("find");
+        assert_eq!(found.as_ref(), Some(&user));
+
+        db.set_display_name(user.id, Some("Ada"))
+            .await
+            .expect("set");
+        db.pool.close().await;
+        let reopened = Database::connect_path(&path).await.expect("reopen");
+        let found = reopened.find_user_by_username("alice").await.expect("find");
+        assert_eq!(
+            found.and_then(|user| user.display_name).as_deref(),
+            Some("Ada")
+        );
     }
 
     #[tokio::test]

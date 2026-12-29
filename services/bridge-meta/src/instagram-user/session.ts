@@ -117,6 +117,7 @@ import {
   fetchInstagramFeed,
   fetchInstagramReels,
   fetchInstagramStories,
+  instagramFullAvatarUrl,
   instagramUserAvatarUrl,
   InstagramReelsUnavailableError,
   InstagramStoriesUnavailableError,
@@ -3818,6 +3819,41 @@ export class InstagramUserSession implements MetaSession {
       "Instagram profile picture is temporarily unavailable.",
       503,
     );
+  }
+
+  /**
+   * The inbox only carries a 150 px photo; the original comes from the user's
+   * profile. Falls back to the inbox photo, including for groups, which have
+   * no single owner. The large URL is never remembered as the list photo.
+   */
+  async fullProfilePicture(remoteId: string): Promise<string | null> {
+    const thread = this.threads.get(remoteId);
+    const peer =
+      thread === undefined
+        ? remoteId
+        : thread.kind === "direct"
+          ? [...thread.users.keys()].find((id) => id !== this.selfId)
+          : undefined;
+    if (
+      peer !== undefined &&
+      // Thread ids are much longer numbers than user ids.
+      /^\d{1,20}$/.test(peer) &&
+      this.ig !== null &&
+      this.running &&
+      this.connected
+    ) {
+      try {
+        const user = asRecord(await this.ig.user.info(peer));
+        const url = user === null ? null : instagramFullAvatarUrl(user);
+        if (url !== null) return url;
+      } catch (error) {
+        this.logger.debug(
+          { accountId: this.accountId, error: safeErrorMessage(error) },
+          "Instagram full profile photo lookup failed",
+        );
+      }
+    }
+    return this.profilePicture(remoteId);
   }
 
   /* ----------------------------------------------------------------------- */

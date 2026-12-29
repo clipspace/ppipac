@@ -25,6 +25,7 @@ import type {
   EnableRuleRequest,
   Health,
   LockResponse,
+  User,
   LoginRequest,
   LoginResponse,
   MarkAllReadRequest,
@@ -535,6 +536,11 @@ export function isMissingEndpoint(error: unknown): boolean {
 /** Alias kept for the sync layer's historical name. */
 export const isNotFound = isMissingEndpoint;
 
+/** The server's vault is locked; the global handler already shows the unlock. */
+export function isLocked(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 423;
+}
+
 /** Alias used by the beta queries and screens for the same predicate. */
 export const isUnsupported = isMissingEndpoint;
 
@@ -683,6 +689,12 @@ export const api = {
   }): Promise<OkResponse> =>
     requireClient().post<OkResponse>(`${API}/auth/password`, body),
 
+  /** Set or, with null, clear the name other people see. */
+  updateProfile: (displayName: string | null): Promise<{ user: User }> =>
+    requireClient().patch<{ user: User }>(`${API}/auth/profile`, {
+      display_name: displayName,
+    }),
+
   lock: (): Promise<LockResponse> =>
     requireClient().post<LockResponse>(`${API}/auth/lock`),
 
@@ -752,6 +764,17 @@ export const api = {
       ),
     );
   },
+
+  /** Find the chat a locked-vault notification was about (404 when unknown). */
+  resolveChat: (remoteId: string, accountId: string | null): Promise<Chat> =>
+    guarded(() =>
+      requireClient().get<Chat>(`${API}/chats/resolve`, {
+        query: {
+          remote_id: remoteId,
+          ...(accountId ? { account_id: accountId } : {}),
+        },
+      }),
+    ),
 
   openDirectChat: (username: string): Promise<Chat> =>
     guarded(() => requireClient().post<Chat>(`${API}/chats/direct`, { username })),
@@ -1230,10 +1253,12 @@ export const api = {
   },
 
   /** Register this phone's FCM token with the signed-in account. */
-  async registerPushToken(token: string): Promise<void> {
+  async registerPushToken(token: string, locale: string): Promise<void> {
     await requireClient().post(`${API}/push/tokens`, {
       token,
       platform: "android",
+      // The server writes the "unlock to read" line of a locked-vault banner.
+      locale,
     });
   },
 

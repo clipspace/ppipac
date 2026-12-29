@@ -857,4 +857,32 @@ export const cs: Record<TranslationKey, string> = {
   "settings.backupDrive.offload.file.diskFull": "Na serveru ppipacu došlo místo, takže teď tento soubor nejde stáhnout.",
   "settings.backupDrive.offload.file.locked": "ppipac je zamčený. Odemkněte ho a soubor otevřete.",
   "settings.backupDrive.offload.file.slow": "Trvá to déle. Soubor se možná stahuje z Google Drive.",
+
+  "avatar.open": "Otevřít fotku: {name}",
+  "avatar.loadingFull": "Načítá se plná kvalita…",
+  "avatar.smallOnly": "Plná kvalita teď není dostupná.",
+  "avatar.save": "Uložit",
+  "avatar.share": "Sdílet",
+  "avatar.shareFailed": "Fotku se nepodařilo sdílet.",
+
+  "profile.displayName": "Zobrazované jméno",
+  "profile.hint": "Toto jméno vidí ostatní v ppipac chatech. Když ho necháte prázdné, ukáže se vaše uživatelské jméno, které se nikdy nemění.",
+  "profile.save": "Uložit jméno",
+  "profile.saved": "Jméno uloženo.",
+  "profile.invalid": "Použijte 1 až 40 viditelných znaků.",
+  "profile.reserved": "Toto jméno není dostupné. Zvolte jiné.",
+  "profile.failed": "Jméno se nepodařilo uložit. Zkuste to znovu.",
+
+  "outbox.sendsOnline": "Ve frontě · odešle se po připojení",
+  "outbox.sendsOnlineHint": "Odešle se samo, jakmile se obnoví připojení",
+  "outbox.willRetry": "Ve frontě · zkusí se znovu",
+  "outbox.willRetryHint": "Zkusí to znovu samo",
+  "outbox.noConnection": "Bez připojení. Zpráva je ve frontě a odešle se, až budeš online.",
+  "outbox.uploadRetry": "Nahrání se nepovedlo. Zpráva je ve frontě a zkusí se znovu sama.",
+  "outbox.fileNotSaved": "Přílohu se nepodařilo uložit pro odeslání offline. Nech tuhle kartu otevřenou, dokud se neodešle.",
+  "outbox.fileMissing": "Příloha už v tomhle prohlížeči není. Přilož ji znovu a odešli.",
+  "outbox.retryFromMessage": "Můžeš to zkusit znovu přímo u zprávy.",
+
+  "auth.unsentLost": "Neodeslané zprávy: {count}. Odhlášením se z tohoto prohlížeče nenávratně smažou.",
+  "auth.signOutKeeps": "Odhlášení zruší tuhle relaci a zamkne trezor. Zprávy na serveru zůstanou, dosud neodeslané se z tohoto prohlížeče smažou.",
 };

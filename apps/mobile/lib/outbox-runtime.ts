@@ -24,6 +24,7 @@ import {
 } from "./outbox-reconcile";
 import {
   outboxCounts,
+  outboxHoldsChat,
   outboxMediaBytes,
   type OutboxEntry,
   type OutboxMediaInput,
@@ -53,6 +54,8 @@ import {
 } from "./api";
 import { translateCurrent } from "./i18n/locales";
 import { kv } from "./kv";
+import { releaseSentDraft, stagedDrafts } from "./staged-draft-store";
+import { forgetUploads, takeHandedUpload } from "./upload-handoff";
 import {
   patchMessageInPlace,
   readMessagePages,
@@ -131,10 +134,13 @@ const runner = createOutboxRunner({
   store: outboxStore,
   getUser: () => runnerUserId,
   isUnlocked: () => unlocked && runnerUserId !== null && authUserId === runnerUserId,
-  uploadMedia: async (media) => {
+  uploadMedia: async (media, entry) => {
     // Reuse the composer's preparation + upload path: JPEG conversion/resize
     // for JPEG-only sources, view_once, voice_note, width/height/duration.
-    return uploadOutboxMedia(media);
+    // A transfer the composer already started is finished, not repeated.
+    return (
+      (await takeHandedUpload(entry.client_id)) ?? (await uploadOutboxMedia(media))
+    );
   },
   sendMessage: (chatId, body) => api.sendMessage(chatId, body),
   onResult: (event) => handleResult(event),
@@ -195,6 +201,7 @@ function patchChatRowFailure(
 function handleResult(event: OutboxResultEvent): void {
   if (event.kind === "sent") {
     const { entry, message } = event;
+    void releaseSentDraft(entry.chat_id, entry.client_id).catch(() => undefined);
     updateMessages(entry.chat_id, (data) =>
       applyOutboxSentToPages(data, entry, message),
     );
@@ -359,6 +366,8 @@ async function applyAuthState(
     runnerUserId = null;
     authUserId = null;
     cancelledClientIds.clear();
+    forgetUploads();
+    await stagedDrafts.clear();
     // Always clear persisted outbox state on sign-out, even when the ids are
     // already null (cold signed-out launch, account switch, restore failure).
     await outboxStore.clearAll();
@@ -557,6 +566,18 @@ export function getOutboxEntryByClientId(
   );
 }
 
+/** Whether a new message of this chat has to queue behind waiting ones. */
+export function outboxBlocksDirectSend(chatId: string): boolean {
+  const user = runnerUserId ?? authUserId;
+  return Boolean(user) && outboxHoldsChat(outboxStore.getEntries(user!), chatId);
+}
+
+/** Client ids of everything this account still has in the outbox. */
+export async function outboxClientIds(userId: string): Promise<Set<string>> {
+  const entries = await outboxStore.loadUser(userId).catch(() => []);
+  return new Set(entries.map((entry) => entry.client_id));
+}
+
 /** Whether an outbox entry currently exists (used before enqueueing manually). */
 export function hasOutboxEntryForClientId(clientId: string | null | undefined): boolean {
   return getOutboxEntryByClientId(clientId) !== null;
@@ -618,6 +639,10 @@ export async function cancelOutboxMessage(
   if (!user || !entry) return false;
   await outboxStore.removeEntry(user, entry.id, { deleteMedia: true });
   refreshSnapshot();
+  // Messages behind it may only have been waiting for this one's retry.
+  if (unlocked && runnerUserId === user) {
+    void runner.kick().catch(() => undefined);
+  }
   return true;
 }
 

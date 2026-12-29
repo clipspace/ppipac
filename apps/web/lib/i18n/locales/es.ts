@@ -838,4 +838,32 @@ export const es: Record<TranslationKey, string> = {
   "settings.backupDrive.offload.file.diskFull": "El servidor de ppipac no tiene espacio y no puede traer este archivo ahora mismo.",
   "settings.backupDrive.offload.file.locked": "ppipac está bloqueado. Desbloquéalo para abrir este archivo.",
   "settings.backupDrive.offload.file.slow": "Está tardando un poco. Puede que el archivo venga de Google Drive.",
+
+  "avatar.open": "Abrir la foto de {name}",
+  "avatar.loadingFull": "Cargando en calidad completa…",
+  "avatar.smallOnly": "La calidad completa no está disponible ahora.",
+  "avatar.save": "Guardar",
+  "avatar.share": "Compartir",
+  "avatar.shareFailed": "No se pudo compartir la foto.",
+
+  "profile.displayName": "Nombre visible",
+  "profile.hint": "Los demás ven este nombre en los chats de ppipac. Déjalo vacío para mostrar tu nombre de usuario, que nunca cambia.",
+  "profile.save": "Guardar nombre",
+  "profile.saved": "Nombre guardado.",
+  "profile.invalid": "Usa de 1 a 40 caracteres visibles.",
+  "profile.reserved": "Ese nombre no está disponible. Elige otro.",
+  "profile.failed": "No se pudo guardar el nombre. Inténtalo de nuevo.",
+
+  "outbox.sendsOnline": "En cola · se envía al conectarte",
+  "outbox.sendsOnlineHint": "Se envía automáticamente cuando vuelva la conexión",
+  "outbox.willRetry": "En cola · se reintentará",
+  "outbox.willRetryHint": "Se reintenta automáticamente",
+  "outbox.noConnection": "Sin conexión. El mensaje está en cola y se enviará cuando vuelvas a estar en línea.",
+  "outbox.uploadRetry": "La subida no se completó. El mensaje está en cola y se reintentará automáticamente.",
+  "outbox.fileNotSaved": "No se pudo guardar el adjunto para enviarlo sin conexión. Mantén esta pestaña abierta hasta que se envíe.",
+  "outbox.fileMissing": "El adjunto ya no está disponible en este navegador. Adjúntalo de nuevo y envíalo.",
+  "outbox.retryFromMessage": "Puedes reintentarlo desde el mensaje.",
+
+  "auth.unsentLost": "Mensajes sin enviar: {count}. Al cerrar sesión se borran de este navegador para siempre.",
+  "auth.signOutKeeps": "Cerrar sesión revoca esta sesión y bloquea la bóveda. Los mensajes del servidor se conservan; los que aún no se enviaron se borran de este navegador.",
 };

@@ -7,13 +7,22 @@ import {
 import { UpdateFailureError } from "./update-install";
 
 describe("isTransientUpdateNetworkError", () => {
-  it("treats wrapped DNS/offline/fetch errors as transient", () => {
+  it("treats wrapped DNS/offline/fetch/5xx gateway errors as transient", () => {
     for (const message of [
       "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected. → Caused by: Unable to resolve host \"ppipac.solta.tech\": No address associated with hostname.",
       "java.net.UnknownHostException: Unable to resolve host \"ppipac.solta.tech\"",
       "fetch failed: java.net.UnknownHostException: ppipac.solta.tech",
       "TypeError: Network request failed",
       "The device is offline",
+      "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected. → Caused by: The update server answered 502.",
+      "Failed to download remote update: HTTP 502",
+      "Unexpected status code 502",
+      "502 Bad Gateway",
+      "Service Unavailable",
+      "Gateway Timeout",
+      "The update server answered 503.",
+      "The update server answered 504.",
+      "The update server answered 500.",
     ]) {
       expect(isTransientUpdateNetworkError(message)).toBe(true);
       expect(isTransientUpdateNetworkError(new Error(message))).toBe(true);
@@ -21,6 +30,16 @@ describe("isTransientUpdateNetworkError", () => {
         isTransientUpdateNetworkError(new UpdateFailureError("manifest", message)),
       ).toBe(true);
     }
+    expect(
+      isTransientUpdateNetworkError({ status: 502, code: "bad_gateway" }),
+    ).toBe(true);
+    expect(
+      isTransientUpdateNetworkError(
+        new Error("Call to function 'ExpoUpdates.fetchUpdateAsync' has been rejected.", {
+          cause: new Error("HTTP 503 Service Unavailable"),
+        }),
+      ),
+    ).toBe(true);
   });
 
   it("does not classify real update failures as transient", () => {
@@ -29,6 +48,7 @@ describe("isTransientUpdateNetworkError", () => {
       new UpdateFailureError("apply", "Android refused to reload the update."),
       new UpdateFailureError("installer", "No activity found to open installer."),
       new Error("The update server answered 404."),
+      new Error("The update server answered 401."),
       new Error("Failed to download remote update"),
       new Error(
         "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected. → Caused by: Failed to download remote update: Manifest signature verification failed.",
@@ -47,7 +67,7 @@ describe("isTransientUpdateNetworkError", () => {
 });
 
 describe("shouldShowBlockingUpdateError", () => {
-  it("stays quiet on a non-required transient DNS/offline failure", () => {
+  it("stays quiet on a non-required transient DNS/offline/5xx failure", () => {
     expect(
       shouldShowBlockingUpdateError({
         stage: "manifest",
@@ -68,9 +88,27 @@ describe("shouldShowBlockingUpdateError", () => {
         manual: true,
       }),
     ).toBe(false);
+    for (const reason of [
+      "The update server answered 500.",
+      "The update server answered 502.",
+      "The update server answered 503.",
+      "The update server answered 504.",
+      "HTTP 502 Bad Gateway",
+    ]) {
+      expect(
+        shouldShowBlockingUpdateError({ stage: "manifest", reason }),
+      ).toBe(false);
+      expect(
+        shouldShowBlockingUpdateError({
+          stage: "download",
+          reason,
+          manual: true,
+        }),
+      ).toBe(false);
+    }
   });
 
-  it("surfaces a required release even on a transient network error", () => {
+  it("surfaces a required release even on a transient network/5xx error", () => {
     expect(
       shouldShowBlockingUpdateError({
         stage: "download",
@@ -84,6 +122,13 @@ describe("shouldShowBlockingUpdateError", () => {
         reason: "The device is offline",
         required: true,
         manual: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowBlockingUpdateError({
+        stage: "manifest",
+        reason: "The update server answered 502.",
+        required: true,
       }),
     ).toBe(true);
   });
@@ -121,14 +166,14 @@ describe("shouldShowBlockingUpdateError", () => {
     expect(
       shouldShowBlockingUpdateError({
         stage: "manifest",
-        reason: "The update server answered 500.",
+        reason: "The update server answered 404.",
         manual: true,
       }),
     ).toBe(false);
     expect(
       shouldShowBlockingUpdateError({
         stage: "manifest",
-        reason: "The update server answered 500.",
+        reason: "The update server answered 404.",
       }),
     ).toBe(true);
   });

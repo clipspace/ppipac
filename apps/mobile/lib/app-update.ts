@@ -169,7 +169,17 @@ export async function latestApkRelease(
   }
   // Any answer proves the route to the server works, even a 404 feed.
   reportNetworkContact();
-  if (!response.ok) return null;
+  if (!response.ok) {
+    // A 5xx/gateway failure is transient: surface it as a server error so the
+    // caller can retry quietly instead of treating the feed as "no release".
+    if (response.status >= 500 && response.status <= 599) {
+      throw new Error(
+        `The update server answered ${response.status}.`,
+        { cause: { status: response.status } },
+      );
+    }
+    return null;
+  }
 
   const manifest = parseUpdateManifest(await response.json());
   if (!manifest) return null;

@@ -1,3 +1,4 @@
+import type { ViewerPhoto } from "@/lib/avatar-viewer";
 import {
   API_BASE_PATH,
   type AuthResponse,
@@ -55,6 +56,7 @@ import {
   type SetupRequest,
   type UnlockRequest,
   type UnlockResponse,
+  type UpdateProfileResponse,
   type UsernameCheckRequest,
   type UsernameCheckResponse,
   type Vault,
@@ -271,6 +273,8 @@ function notifyStatus(status: number): void {
   if (status === 423) hooks.onLocked?.();
 }
 
+const SEND_TIMEOUT_MS = 60_000;
+
 interface RequestOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
@@ -278,6 +282,8 @@ interface RequestOptions {
   signal?: AbortSignal;
   /** Do not run the global 401/423 side effects. Login uses this. */
   quiet?: boolean;
+  /** Give up on a server that accepted the request but never answers. */
+  timeoutMs?: number;
 }
 
 async function parseError(
@@ -332,6 +338,30 @@ function driveStatus(raw: DriveStatus): DriveStatus {
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { timeoutMs, ...rest } = options;
+  if (timeoutMs === undefined) return requestOnce<T>(path, rest);
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new ApiError(0, "timeout", "The ppipac server did not answer in time."));
+      controller.abort();
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([
+      requestOnce<T>(path, { ...rest, signal: controller.signal }),
+      expired,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function requestOnce<T>(
+  path: string,
+  options: Omit<RequestOptions, "timeoutMs">,
+): Promise<T> {
   const { method = "GET", body, auth = true, signal, quiet = false } = options;
   const headers = new Headers({ Accept: "application/json" });
   const token = auth ? authToken() : null;
@@ -599,6 +629,14 @@ export const api = {
     return request<{ ok: boolean }>("/auth/password", { method: "POST", body });
   },
 
+  /** `null` clears the name, so the username is shown again. */
+  updateProfile(displayName: string | null): Promise<UpdateProfileResponse> {
+    return request<UpdateProfileResponse>("/auth/profile", {
+      method: "PATCH",
+      body: { display_name: displayName },
+    });
+  },
+
   replaceVault(vault: EncryptedVault): Promise<{ vault: Vault }> {
     return request<{ vault: Vault }>("/auth/vault", {
       method: "PUT",
@@ -801,6 +839,9 @@ export const api = {
     return request<BetaMessage>(`/chats/${encodeURIComponent(chatId)}/messages`, {
       method: "POST",
       body,
+      // One tab sends for all of them, so it must not wait forever. Sending the
+      // same client id again returns the message if it did arrive.
+      timeoutMs: SEND_TIMEOUT_MS,
     });
   },
 
@@ -1294,6 +1335,11 @@ export const api = {
    * row that scrolled away cancel the request; a hung server is cut off too.
    */
   async avatarBlob(path: string, signal?: AbortSignal): Promise<Blob> {
+    return (await api.avatarPhoto(path, signal)).blob;
+  },
+
+  /** `full` is false when the server could only send the list-size photo. */
+  async avatarPhoto(path: string, signal?: AbortSignal): Promise<ViewerPhoto> {
     const token = authToken();
     if (!token) {
       throw new ApiError(401, "unauthorized", "No session token");
@@ -1342,7 +1388,10 @@ export const api = {
         throw new ApiError(response.status, code, message, null, details);
       }
 
-      return response.blob();
+      return {
+        blob: await response.blob(),
+        full: response.headers.get("X-Avatar-Variant") !== "thumbnail",
+      };
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);

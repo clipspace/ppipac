@@ -133,6 +133,11 @@ export interface MetaSession {
   /** Current profile photo URL for a chat or sender, when the source knows one. */
   profilePicture(remoteId: string): Promise<string | null>;
   /**
+   * The largest photo the source offers, looked up on demand when a person
+   * opens it. Sources without a separate original leave this out.
+   */
+  fullProfilePicture?(remoteId: string): Promise<string | null>;
+  /**
    * Search the source's contact directory. Graph-backed accounts have no
    * directory and answer an empty list; Instagram user sessions search cached
    * inbox participants plus one bounded exact-username lookup.

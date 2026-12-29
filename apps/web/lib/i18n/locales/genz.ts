@@ -729,4 +729,32 @@ export const genz: Record<TranslationKey, string> = {
   "settings.backupDrive.offload.file.diskFull": "The ppipac server is out of space, so it can't grab this file rn 📦",
   "settings.backupDrive.offload.file.locked": "ppipac is locked. Unlock it to open this file 🔒",
   "settings.backupDrive.offload.file.slow": "This is taking a sec. The file might be coming from Google Drive ⏳",
+
+  "avatar.open": "Peep {name}'s pic",
+  "avatar.loadingFull": "Loading the HD version…",
+  "avatar.smallOnly": "HD is MIA rn.",
+  "avatar.save": "Save",
+  "avatar.share": "Share",
+  "avatar.shareFailed": "Sharing flopped.",
+
+  "profile.displayName": "Display name",
+  "profile.hint": "This is what everyone sees in ppipac chats. Leave it blank to go by your username, which is locked in forever.",
+  "profile.save": "Save name",
+  "profile.saved": "Name saved, slay.",
+  "profile.invalid": "Keep it 1 to 40 visible characters.",
+  "profile.reserved": "That name's off limits. Pick another.",
+  "profile.failed": "Saving flopped. Run it back.",
+
+  "outbox.sendsOnline": "In line · sends when ur online",
+  "outbox.sendsOnlineHint": "Sends itself once the wifi's back",
+  "outbox.willRetry": "In line · gonna retry",
+  "outbox.willRetryHint": "Tries again on its own",
+  "outbox.noConnection": "No signal bestie. Message is in line and sends when ur back online.",
+  "outbox.uploadRetry": "Upload flopped. Message is in line and retries on its own.",
+  "outbox.fileNotSaved": "Couldn't stash the attachment for offline. Keep this tab open till it sends.",
+  "outbox.fileMissing": "Attachment's gone from this browser. Reattach and send.",
+  "outbox.retryFromMessage": "U can retry from the message.",
+
+  "auth.unsentLost": "Unsent messages: {count}. Logging out yeets them from this browser forever.",
+  "auth.signOutKeeps": "Logging out ends this session and locks the vault. Messages on the server stay; ones not sent yet get deleted from this browser.",
 };

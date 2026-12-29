@@ -832,4 +832,32 @@ export const vi: Record<TranslationKey, string> = {
   "settings.backupDrive.offload.file.diskFull": "Máy chủ ppipac đã hết dung lượng nên hiện không thể lấy tệp này.",
   "settings.backupDrive.offload.file.locked": "ppipac đang bị khóa. Hãy mở khóa để mở tệp này.",
   "settings.backupDrive.offload.file.slow": "Việc này hơi lâu. Có thể tệp đang được tải từ Google Drive.",
+
+  "avatar.open": "Mở ảnh của {name}",
+  "avatar.loadingFull": "Đang tải chất lượng đầy đủ…",
+  "avatar.smallOnly": "Chất lượng đầy đủ hiện không khả dụng.",
+  "avatar.save": "Lưu",
+  "avatar.share": "Chia sẻ",
+  "avatar.shareFailed": "Không thể chia sẻ ảnh.",
+
+  "profile.displayName": "Tên hiển thị",
+  "profile.hint": "Người khác thấy tên này trong các cuộc trò chuyện ppipac. Để trống để hiển thị tên người dùng của bạn, vốn không bao giờ thay đổi.",
+  "profile.save": "Lưu tên",
+  "profile.saved": "Đã lưu tên.",
+  "profile.invalid": "Dùng từ 1 đến 40 ký tự nhìn thấy được.",
+  "profile.reserved": "Tên đó không khả dụng. Hãy chọn tên khác.",
+  "profile.failed": "Không thể lưu tên. Hãy thử lại.",
+
+  "outbox.sendsOnline": "Đang chờ · gửi khi có mạng",
+  "outbox.sendsOnlineHint": "Tự động gửi khi có kết nối trở lại",
+  "outbox.willRetry": "Đang chờ · sẽ thử lại",
+  "outbox.willRetryHint": "Tự động thử lại",
+  "outbox.noConnection": "Không có kết nối. Tin nhắn đang chờ và sẽ được gửi khi bạn trực tuyến trở lại.",
+  "outbox.uploadRetry": "Tải lên không thành công. Tin nhắn đang chờ và sẽ tự động thử lại.",
+  "outbox.fileNotSaved": "Không thể lưu tệp đính kèm để gửi khi ngoại tuyến. Hãy giữ thẻ này mở cho đến khi gửi xong.",
+  "outbox.fileMissing": "Tệp đính kèm không còn trong trình duyệt này. Hãy đính kèm lại rồi gửi.",
+  "outbox.retryFromMessage": "Bạn có thể thử lại từ tin nhắn.",
+
+  "auth.unsentLost": "Tin nhắn chưa gửi: {count}. Đăng xuất sẽ xóa vĩnh viễn chúng khỏi trình duyệt này.",
+  "auth.signOutKeeps": "Đăng xuất sẽ kết thúc phiên này và khóa kho. Tin nhắn trên máy chủ vẫn còn; tin chưa gửi sẽ bị xóa khỏi trình duyệt này.",
 };

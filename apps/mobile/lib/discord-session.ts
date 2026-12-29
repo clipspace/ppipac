@@ -24,14 +24,6 @@ export const DISCORD_DEFAULT_LOGIN_URL = DISCORD_LOGIN_URL;
 /** The signed-in web app entry; Discord redirects it to login when needed. */
 export const DISCORD_APP_URL = "https://discord.com/app";
 
-/**
- * A realistic mobile Safari UA, matching the other in-app browser sign-ins.
- * Discord serves its web login/app to mobile browsers; the default WebView UA
- * can get an "open in app" wall.
- */
-export const DISCORD_MOBILE_USER_AGENT =
-  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
-
 /** Message type the injected Discord page probe sends through `ReactNativeWebView`. */
 export const DISCORD_SESSION_PROBE_TYPE = "discord-token";
 
@@ -848,6 +840,29 @@ export async function clearDiscordBrowserData(
   } catch {
     // Flushing is best effort; the in-memory jar was still cleared.
   }
+}
+
+/** A cookie store that never answers must not keep the sign-in page away. */
+export const DISCORD_CLEANUP_WAIT_MS = 3_000;
+
+/**
+ * Wait until the previous session's cleanup is done before the login page
+ * loads. Clearing cookies is asynchronous: started together with a reload it
+ * would also delete the cookies Discord has just set for the new sign-in, and
+ * the verification that follows would no longer belong to it.
+ */
+export async function discordCleanupSettled(
+  cleanup: Promise<void>,
+  waitMs = DISCORD_CLEANUP_WAIT_MS,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    cleanup.catch(() => undefined),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, waitMs);
+    }),
+  ]);
+  clearTimeout(timer);
 }
 
 /** State machine for the Discord WebView renderer lifecycle. */

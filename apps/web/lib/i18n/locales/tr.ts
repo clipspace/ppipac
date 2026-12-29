@@ -832,4 +832,32 @@ export const tr: Record<TranslationKey, string> = {
   "settings.backupDrive.offload.file.diskFull": "ppipac sunucusunda yer kalmadı, bu yüzden bu dosya şu anda alınamıyor.",
   "settings.backupDrive.offload.file.locked": "ppipac kilitli. Bu dosyayı açmak için kilidini açın.",
   "settings.backupDrive.offload.file.slow": "Bu biraz sürüyor. Dosya Google Drive'dan geliyor olabilir.",
+
+  "avatar.open": "{name} fotoğrafını aç",
+  "avatar.loadingFull": "Tam kalite yükleniyor…",
+  "avatar.smallOnly": "Tam kalite şu anda kullanılamıyor.",
+  "avatar.save": "Kaydet",
+  "avatar.share": "Paylaş",
+  "avatar.shareFailed": "Fotoğraf paylaşılamadı.",
+
+  "profile.displayName": "Görünen ad",
+  "profile.hint": "Diğer kişiler ppipac sohbetlerinde bu adı görür. Hiç değişmeyen kullanıcı adınızı göstermek için boş bırakın.",
+  "profile.save": "Adı kaydet",
+  "profile.saved": "Ad kaydedildi.",
+  "profile.invalid": "1 ile 40 arasında görünür karakter kullanın.",
+  "profile.reserved": "Bu ad kullanılamıyor. Başka bir ad seçin.",
+  "profile.failed": "Ad kaydedilemedi. Tekrar deneyin.",
+
+  "outbox.sendsOnline": "Sırada · çevrimiçi olunca gönderilir",
+  "outbox.sendsOnlineHint": "Bağlantı geri gelince otomatik gönderilir",
+  "outbox.willRetry": "Sırada · yeniden denenecek",
+  "outbox.willRetryHint": "Otomatik olarak yeniden dener",
+  "outbox.noConnection": "Bağlantı yok. Mesaj sırada; yeniden çevrimiçi olduğunda gönderilecek.",
+  "outbox.uploadRetry": "Yükleme tamamlanamadı. Mesaj sırada; otomatik olarak yeniden denenecek.",
+  "outbox.fileNotSaved": "Ek, çevrimdışı gönderim için kaydedilemedi. Gönderilene kadar bu sekmeyi açık tut.",
+  "outbox.fileMissing": "Ek artık bu tarayıcıda yok. Yeniden ekleyip gönder.",
+  "outbox.retryFromMessage": "Mesajın üzerinden yeniden deneyebilirsin.",
+
+  "auth.unsentLost": "Gönderilmemiş mesajlar: {count}. Çıkış yaparsan bu tarayıcıdan kalıcı olarak silinirler.",
+  "auth.signOutKeeps": "Çıkış yapmak bu oturumu kapatır ve kasayı kilitler. Sunucudaki mesajlar kalır; henüz gönderilmeyenler bu tarayıcıdan silinir.",
 };

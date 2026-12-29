@@ -52,7 +52,6 @@ import { replyReducer } from "@/lib/composer-reply";
 import {
   buildMentionIndex,
   composerOwner,
-  draftClientIds,
   draftSeed,
   insertMentionText,
   isStaleDraftEcho,
@@ -109,12 +108,31 @@ import { modeChromeOverrides } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
 import { Checkbox } from "./ui/checkbox";
 import { Icon, type IconName } from "./ui/icons";
-import { IconButton } from "./ui/button";
+import { IconButton, TextButton } from "./ui/button";
 import { Notice } from "./ui/notice";
 import { PressableScale } from "./ui/pressable-scale";
 import { ProgressBar } from "./ui/progress-bar";
 import { Sheet } from "./ui/sheet";
 import { UploadPreview } from "./ui/upload-preview";
+import {
+  isSendableStaged,
+  textAfterSend,
+  toStagedDraft,
+  uploadSummary,
+  withoutQueued,
+  withoutSent,
+  type DraftSending,
+} from "@/lib/staged-draft";
+import { stagedDrafts } from "@/lib/staged-draft-store";
+import { useAuth } from "@/lib/auth";
+import { getDraft, readDraft } from "@/lib/local-prefs";
+import { outboxClientIds } from "@/lib/outbox-runtime";
+import {
+  forgetUpload,
+  handOffUpload,
+  rememberedUpload,
+  rememberUpload,
+} from "@/lib/upload-handoff";
 import { ScheduleSheet } from "./schedule-sheet";
 import { MediaPicker } from "./media-picker";
 import type { BetaMessage, BetaMessageCreate } from "@/lib/types";
@@ -163,6 +181,8 @@ interface ComposerProps {
     body: BetaMessageCreate,
     media?: OptimisticMediaHint,
     localMedia?: ComposerLocalMedia,
+    /** Part of a send that has to go through the outbox as a whole. */
+    queue?: boolean,
   ) => void | Promise<unknown>;
   /** Queue the same message for later; absent when scheduling is unavailable. */
   onSchedule?: (body: BetaMessageCreate, at: Date) => void | Promise<unknown>;
@@ -225,14 +245,15 @@ function mentionRowType(row: MentionListRow): string {
 
 /** Stable default so a chat without members never rebuilds the mention index. */
 const NO_PARTICIPANTS: ChatParticipant[] = [];
+const NO_STAGED: Staged[] = [];
 
 interface Staged {
   /** Stable local key: a media id only exists once the upload has landed. */
   key: string;
   /** The uploaded media; null while the upload is still running or offline. */
   media: MediaRef | null;
-  /** Local file kept in cache when staging happened offline (not uploaded yet). */
-  asset?: UploadAsset;
+  /** The local file, kept from picking so Send never has to wait for it. */
+  file?: UploadAsset;
   name: string;
   /** Local asset URI so the preview appears before the upload finishes. */
   previewUri?: string;
@@ -240,6 +261,8 @@ interface Staged {
   kind: MediaKind;
   /** Recorded in the voice bar, so the upload is sent as a WhatsApp voice note. */
   voiceNote?: boolean;
+  /** The message that carries it, fixed by the first press of Send. */
+  clientId?: string;
   /** The picker's byte count, shown while `media` is absent. */
   size?: number;
   upload: UploadState;
@@ -369,10 +392,6 @@ export const Composer = memo(function Composer({
   const voiceNotesAllowed = preferences["messaging.send_voice_notes"] !== false;
   const [text, setText] = useState("");
   const [staged, setStaged] = useState<Staged[]>([]);
-  const [uploading, setUploading] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const [uploadIndex, setUploadIndex] = useState(0);
-  const [uploadTotal, setUploadTotal] = useState(0);
   const [viewOnce, setViewOnce] = useState(false);
   const [attachMenu, setAttachMenu] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -393,12 +412,17 @@ export const Composer = memo(function Composer({
   const uploadSeq = useRef(0);
   /** Synchronous mirror of `staged`, so rapid paste/upload calls see the cap. */
   const stagedRef = useRef<Staged[]>([]);
+  const viewOnceRef = useRef(false);
+  /** Files a send in progress already gave to the outbox, which uploads them. */
+  const handedOverRef = useRef(new Set<string>());
+  /** Current values for work that finishes after the render that started it. */
+  const convertImagesToJpeg = requiresJpegImageUpload(chatSource, capabilities);
+  const latest = useRef({ offline, editing, replyTo, convertImagesToJpeg });
+  latest.current = { offline, editing, replyTo, convertImagesToJpeg };
   /** False once the composer unmounts, so a camera result cannot upload into a dead screen. */
   const mountedRef = useRef(true);
   /** Guards against two rapid camera taps stacking two camera modals. */
   const cameraOpeningRef = useRef(false);
-  /** How many upload batches/attachments are active; `uploading` stays true until 0. */
-  const pendingUploadsRef = useRef(0);
   /** Photo uploads run one batch at a time so progress and slots stay honest. */
   const [uploadQueue] = useState(() => new SerialTaskQueue());
   /** Dedupe stamp for native image-paste events (commitContent + Paste menu). */
@@ -408,8 +432,11 @@ export const Composer = memo(function Composer({
   /** True from submit latch until every body in the send cycle settles. */
   const [sending, setSending] = useState(false);
   const inFlightRef = useRef(false);
-  /** Stable client ids for the draft currently being submitted. */
-  const draftClientIdsRef = useRef<string[] | null>(null);
+  /** The id a text without attachments keeps while it is tried again. */
+  const textSendRef = useRef<DraftSending | null>(null);
+  /** The send being saved, stored with the draft until the outbox has it. */
+  const sendingRef = useRef<DraftSending | null>(null);
+  const userId = useAuth().user?.id ?? "";
   /** Imperative handle so a controlled clear also clears the native field. */
   const inputRef = useRef<TextInputInstance | null>(null);
   /**
@@ -433,8 +460,6 @@ export const Composer = memo(function Composer({
 
   useEffect(() => {
     if (editing) {
-      updateStaged(() => []);
-      setViewOnce(false);
       setAttachMenu(false);
       setMentions([]);
       setMentionQuery(null);
@@ -495,7 +520,34 @@ export const Composer = memo(function Composer({
     }
   }
 
+  /**
+   * This chat was left while a send was being saved: its text is still stored
+   * and must not come back into the field. Wait until it is known what is left.
+   */
+  const [seedWaits, setSeedWaits] = useState(
+    () => draftKey !== "" && stagedDrafts.submission(draftKey) !== null,
+  );
   useEffect(() => {
+    if (!seedWaits) return;
+    let cancelled = false;
+    const done = () => {
+      if (!cancelled) setSeedWaits(false);
+    };
+    // A turn later, once the cleared text has reached the draft store.
+    const settled = () => setTimeout(done, 0);
+    void Promise.resolve(stagedDrafts.submission(draftKey)).then(settled, settled);
+    return () => {
+      cancelled = true;
+    };
+  }, [draftKey, seedWaits]);
+
+  useEffect(() => {
+    if (seedWaits && !editing) return;
+    if (!editing && seededOwner.current === null && typedSinceSeed.current) {
+      // Something new was written while waiting; it wins over the store.
+      seededOwner.current = owner;
+      return;
+    }
     const seed = draftSeed({
       owner,
       draft: editing ? (editing.text ?? "") : initialText,
@@ -508,23 +560,26 @@ export const Composer = memo(function Composer({
     typedSinceSeed.current = false;
     updateText(seed);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [owner, editing, initialText]);
+  }, [owner, editing, initialText, seedWaits]);
 
   /**
-   * The staged items that hold real media, i.e. what a send can actually
-   * carry. A failed upload stays in the strip (to retry or remove) but is not
-   * content.
+   * Unsent attachments wait out of sight while a message is edited, and are
+   * back when the edit ends.
+   *
+   * What a send can actually carry: uploaded media, and files that are still
+   * uploading or waiting, which the outbox finishes. A failed upload stays in
+   * the strip (to retry or remove) but is not content.
    */
-  const stagedReady = staged.filter(
-    (item) => item.media !== null || item.asset !== undefined,
-  );
+  const strip = editing ? NO_STAGED : staged;
+  const stagedReady = strip.filter(isSendableStaged);
+  /** The upload line; null when nothing in the strip is on its way. */
+  const upload = uploadSummary(strip);
+  const uploading = upload !== null;
   const canSend =
-    !uploading &&
     !recording &&
     (text.trim().length > 0 || stagedReady.length > 0) &&
     !editing?.deleted;
   const sendDisabled = !canSend || sending;
-  const convertImagesToJpeg = requiresJpegImageUpload(chatSource, capabilities);
   const canPhoto = supports(capabilities, "media");
   const canFile = supports(capabilities, "attachments");
   const canVoice = supports(capabilities, "voice") && voiceNotesAllowed;
@@ -597,6 +652,87 @@ export const Composer = memo(function Composer({
     // Mount, and again when connectivity returns.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [offline]);
+
+  /*
+   * Attachments left unsent in this chat come back when it opens again, also
+   * after the app was closed. Files the server does not have yet upload again,
+   * or join their upload if it is still running.
+   * Nothing is saved before the stored ones are read, so they are never
+   * overwritten by an empty strip.
+   */
+  const stagedRestored = useRef(false);
+  useEffect(() => {
+    if (!draftKey) return;
+    let cancelled = false;
+    void (async () => {
+      const draft = await stagedDrafts.read(draftKey);
+      const left = draft
+        ? withoutQueued(
+            draft,
+            userId ? await outboxClientIds(userId) : new Set<string>(),
+          )
+        : null;
+      const sending = draft?.sending;
+      if (sending && left?.textSent) {
+        // Its message is in the outbox already; only the text stayed behind.
+        const stored = await readDraft(draftKey);
+        if (cancelled) return;
+        if (sending.text && latestText.current === sending.text) {
+          updateText("");
+          clearNativeInput();
+        }
+        if (sending.text && stored === sending.text) onTextChange?.("");
+      } else if (sending && left?.items.length === 0) {
+        textSendRef.current = sending;
+      }
+      if (cancelled) return;
+      stagedRestored.current = true;
+      const items = left?.items ?? [];
+      if (items.length > 0) {
+        updateStaged((current) =>
+          [
+            ...items.map((item): Staged => ({
+              key: nextUploadKey(),
+              media: item.media ?? null,
+              ...(item.file ? { file: item.file } : {}),
+              name: item.name,
+              ...(item.file && isPreviewable(item.file.type)
+                ? { previewUri: item.file.uri }
+                : {}),
+              kind: item.kind,
+              ...(item.voiceNote ? { voiceNote: true } : {}),
+              ...(item.clientId ? { clientId: item.clientId } : {}),
+              upload: { phase: "done", progress: 1 },
+            })),
+            ...current,
+          ].slice(0, MAX_PHOTOS),
+        );
+        uploadWaiting();
+        if (left?.viewOnce) setViewOnce(true);
+      } else {
+        void saveStaged();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftKey]);
+
+  function saveStaged(once: boolean = viewOnceRef.current) {
+    if (!draftKey || !stagedRestored.current) return Promise.resolve();
+    return stagedDrafts.save(
+      draftKey,
+      toStagedDraft(stagedRef.current, once, sendingRef.current),
+    );
+  }
+
+  useEffect(() => {
+    viewOnceRef.current = viewOnce;
+    void saveStaged(viewOnce);
+    // Upload progress changes `staged` often and is not worth a write.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewOnce]);
 
   const canMention =
     supports(capabilities, "mentions") && participants.length > 0 && !editing;
@@ -808,25 +944,18 @@ export const Composer = memo(function Composer({
 
   /** Apply a staged-list update and keep the synchronous mirror in step. */
   function updateStaged(updater: (current: Staged[]) => Staged[]) {
-    const next = updater(stagedRef.current);
+    const previous = stagedRef.current;
+    const next = updater(previous);
     stagedRef.current = next;
     setStaged(next);
-  }
-
-  /** Mark a batch as active; the shared flag clears only when every one ends. */
-  function beginUpload() {
-    pendingUploadsRef.current += 1;
-    setUploading(true);
-  }
-
-  function endUpload() {
-    pendingUploadsRef.current = Math.max(0, pendingUploadsRef.current - 1);
-    if (pendingUploadsRef.current === 0) {
-      setUploading(false);
-      setProgress(0);
-      setUploadIndex(0);
-      setUploadTotal(0);
-    }
+    // Progress alone keeps the same items; only a real change is saved.
+    const changed =
+      next.length !== previous.length ||
+      next.some(
+        (item, at) =>
+          item.key !== previous[at]?.key || item.media !== previous[at]?.media,
+      );
+    if (changed && mountedRef.current) void saveStaged();
   }
 
   /** A fresh local key for one staged upload. */
@@ -843,13 +972,21 @@ export const Composer = memo(function Composer({
   function stageUpload(
     asset: UploadAsset,
     kind: MediaKind,
-    options: { voiceNote?: boolean; local?: boolean } = {},
+    options: {
+      voiceNote?: boolean;
+      local?: boolean;
+      /**
+       * A document or a recording takes the whole strip the moment it is
+       * picked, so whatever is added while it uploads stays beside it.
+       */
+      alone?: boolean;
+    } = {},
   ): string {
     const key = nextUploadKey();
     const next: Staged = {
       key,
       media: null,
-      ...(options.local ? { asset } : {}),
+      file: asset,
       name: asset.name,
       ...(isPreviewable(asset.type) ? { previewUri: asset.uri } : {}),
       kind,
@@ -857,25 +994,122 @@ export const Composer = memo(function Composer({
       ...(asset.size !== undefined ? { size: asset.size } : {}),
       upload: options.local ? { phase: "done", progress: 1 } : UPLOAD_START,
     };
-    updateStaged((current) => [...current, next].slice(0, MAX_PHOTOS));
+    updateStaged((current) =>
+      options.alone ? [next] : [...current, next].slice(0, MAX_PHOTOS),
+    );
     return key;
   }
 
   /** An upload hit a dead network: keep the picked file locally for the outbox. */
-  function markStagedLocal(key: string, asset: UploadAsset) {
+  function markStagedLocal(key: string) {
     updateStaged((current) =>
       current.map((item) =>
         item.key === key
-          ? {
-              ...item,
-              asset,
-              media: null,
-              upload: { phase: "done", progress: 1 },
-              ...(isPreviewable(asset.type) ? { previewUri: asset.uri } : {}),
-            }
+          ? { ...item, media: null, upload: { phase: "done", progress: 1 } }
           : item,
       ),
     );
+  }
+
+  /**
+   * Upload one staged file. The transfer is remembered under its local file, so
+   * a message sent meanwhile takes it over instead of uploading it twice.
+   */
+  async function uploadStaged(
+    key: string,
+    asset: UploadAsset,
+    options: { kind: MediaKind; voiceNote?: boolean; join: boolean },
+  ): Promise<void> {
+    const { join, ...uploadOptions } = options;
+    try {
+      const running = join ? rememberedUpload(asset.uri) : null;
+      const media = await (running ??
+        rememberUpload(
+          asset.uri,
+          uploadAsset(asset, {
+            convertImagesToJpeg: latest.current.convertImagesToJpeg,
+            ...uploadOptions,
+            onProgress: (percent) => {
+              applyUpload(key, { type: "progress", percent });
+            },
+          }),
+        ));
+      applyUpload(key, { type: "done" }, media);
+    } catch (cause) {
+      // Already sent or removed: the outbox reports its own outcome.
+      if (!stagedRef.current.some((item) => item.key === key)) return;
+      if (isNetworkFailure(cause)) {
+        // The bytes stay on the phone; the outbox uploads when back.
+        markStagedLocal(key);
+        return;
+      }
+      const message =
+        cause instanceof Error ? cause.message : t("composer.attachFailed");
+      applyUpload(key, { type: "failed", error: message });
+      setError(message);
+    }
+  }
+
+  /**
+   * Upload staged files one after another. Whether a file still needs it is
+   * decided when its turn comes: it may have been sent, handed to the outbox or
+   * removed meanwhile, or the chat may have been left.
+   */
+  function queueUploads(keys: readonly string[], join = false): Promise<void> {
+    return uploadQueue.enqueue(async () => {
+      for (const key of keys) {
+        const item = stagedRef.current.find((entry) => entry.key === key);
+        if (
+          !mountedRef.current ||
+          !item?.file ||
+          item.media ||
+          item.upload.phase !== "uploading" ||
+          handedOverRef.current.has(key)
+        ) {
+          continue;
+        }
+        await uploadStaged(key, item.file, {
+          kind: item.kind,
+          ...(item.voiceNote ? { voiceNote: true } : {}),
+          join,
+        });
+      }
+    });
+  }
+
+  /** Upload what waits on the phone. False when there is nothing to upload. */
+  function uploadWaiting(): boolean {
+    if (latest.current.offline) return false;
+    const keys = stagedRef.current
+      .filter(
+        (item) =>
+          item.file &&
+          !item.media &&
+          item.upload.phase === "done" &&
+          !handedOverRef.current.has(item.key),
+      )
+      .map((item) => item.key);
+    if (keys.length === 0) return false;
+    restartUploads(keys);
+    void queueUploads(keys, true);
+    return true;
+  }
+
+  function restartUploads(keys: readonly string[]) {
+    updateStaged((current) =>
+      current.map((item) =>
+        keys.includes(item.key) ? { ...item, upload: UPLOAD_START } : item,
+      ),
+    );
+  }
+
+  /** Try a refused upload again from the file that is still on the phone. */
+  function retryStaged(key: string) {
+    const item = stagedRef.current.find((entry) => entry.key === key);
+    if (!item?.file || item.upload.phase !== "failed") return;
+    setError(null);
+    restartUploads([key]);
+    void queueUploads([key]);
   }
 
   /**
@@ -915,44 +1149,9 @@ export const Composer = memo(function Composer({
       }
       return;
     }
-    const entries = batch.map((asset) => ({
-      asset,
-      key: stageUpload(asset, kindForMime(asset.type)),
-    }));
-    beginUpload();
-    try {
-      await uploadQueue.enqueue(async () => {
-        setUploadTotal(batch.length);
-        setUploadIndex(1);
-        setProgress(0);
-        for (const [index, { asset, key }] of entries.entries()) {
-          setUploadIndex(index + 1);
-          setProgress(0);
-          try {
-            const media = await uploadAsset(asset, {
-              convertImagesToJpeg,
-              onProgress: (percent) => {
-                setProgress(percent);
-                applyUpload(key, { type: "progress", percent });
-              },
-            });
-            applyUpload(key, { type: "done" }, media);
-          } catch (cause) {
-            if (isNetworkFailure(cause)) {
-              // The bytes stay on the phone; the outbox uploads when back.
-              markStagedLocal(key, asset);
-              continue;
-            }
-            const message =
-              cause instanceof Error ? cause.message : t("composer.attachFailed");
-            applyUpload(key, { type: "failed", error: message });
-            setError(message);
-          }
-        }
-      });
-    } finally {
-      endUpload();
-    }
+    await queueUploads(
+      batch.map((asset) => stageUpload(asset, kindForMime(asset.type))),
+    );
   }
 
   async function attach(source: "photo" | "file" | "voice") {
@@ -965,63 +1164,15 @@ export const Composer = memo(function Composer({
       setTimeout(() => setPickerOpen(true), SHEET_CLOSE_MS);
       return;
     }
-    let key: string | null = null;
-    let asset: UploadAsset | null = null;
-    if (offline) {
-      try {
-        asset = source === "voice" ? await pickAudio() : await pickDocument();
-        if (!asset) return;
-        const kind: MediaKind =
-          source === "voice" ? "audio" : kindForMime(asset.type);
-        const localKey = stageUpload(asset, kind, { local: true });
-        updateStaged((current) => {
-          const stagedLocal = current.find((item) => item.key === localKey);
-          return stagedLocal ? [stagedLocal] : current;
-        });
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
-      }
-      return;
-    }
-    beginUpload();
-    setProgress(0);
     try {
-      asset = source === "voice" ? await pickAudio() : await pickDocument();
+      const asset = source === "voice" ? await pickAudio() : await pickDocument();
       if (!asset) return;
-      const kind: MediaKind = source === "voice" ? "audio" : kindForMime(asset.type);
-      const uploadKey = stageUpload(asset, kind);
-      key = uploadKey;
-      const media = await uploadAsset(asset, {
-        convertImagesToJpeg,
-        ...(source === "voice" ? { kind: "audio" as const } : {}),
-        onProgress: (percent) => {
-          setProgress(percent);
-          applyUpload(uploadKey, { type: "progress", percent });
-        },
-      });
-      applyUpload(key, { type: "done" }, media);
-      // A non-photo attachment is one per message: it replaces the strip once
-      // it lands, exactly as before. If it was removed mid-flight, keep the
-      // rest untouched.
-      updateStaged((current) => {
-        const uploaded = current.find((item) => item.key === key);
-        return uploaded ? [uploaded] : current;
-      });
+      const kind: MediaKind =
+        source === "voice" ? "audio" : kindForMime(asset.type);
+      const key = stageUpload(asset, kind, { local: offline, alone: true });
+      if (!offline) await queueUploads([key]);
     } catch (cause) {
-      if (key && asset && isNetworkFailure(cause)) {
-        markStagedLocal(key, asset);
-        updateStaged((current) => {
-          const kept = current.find((item) => item.key === key);
-          return kept ? [kept] : current;
-        });
-        return;
-      }
-      const message =
-        cause instanceof Error ? cause.message : t("composer.attachFailed");
-      if (key) applyUpload(key, { type: "failed", error: message });
-      setError(message);
-    } finally {
-      endUpload();
+      setError(cause instanceof Error ? cause.message : t("composer.attachFailed"));
     }
   }
 
@@ -1230,52 +1381,12 @@ export const Composer = memo(function Composer({
         type: "audio/mp4",
         ...(Number.isFinite(durationMs) && durationMs > 0 ? { durationMs } : {}),
       };
-      if (offline) {
-        const localKey = stageUpload(asset, "audio", {
-          voiceNote: true,
-          local: true,
-        });
-        updateStaged((current) => {
-          const stagedLocal = current.find((item) => item.key === localKey);
-          return stagedLocal ? [stagedLocal] : current;
-        });
-        return;
-      }
-      beginUpload();
-      setProgress(0);
-      const uploadKey = stageUpload(asset, "audio", { voiceNote: true });
-      try {
-        const media = await uploadAsset(asset, {
-          convertImagesToJpeg,
-          kind: "audio",
-          voiceNote: true,
-          onProgress: (percent) => {
-            setProgress(percent);
-            applyUpload(uploadKey, { type: "progress", percent });
-          },
-        });
-        applyUpload(uploadKey, { type: "done" }, media);
-        // One voice note per message, like a document: it takes the strip.
-        updateStaged((current) => {
-          const uploaded = current.find((item) => item.key === uploadKey);
-          return uploaded ? [uploaded] : current;
-        });
-      } catch (cause) {
-        if (isNetworkFailure(cause)) {
-          markStagedLocal(uploadKey, asset);
-          updateStaged((current) => {
-            const kept = current.find((item) => item.key === uploadKey);
-            return kept ? [kept] : current;
-          });
-          return;
-        }
-        const message =
-          cause instanceof Error ? cause.message : t("composer.recordingFailed");
-        applyUpload(uploadKey, { type: "failed", error: message });
-        setError(message);
-      } finally {
-        endUpload();
-      }
+      const key = stageUpload(asset, "audio", {
+        voiceNote: true,
+        local: offline,
+        alone: true,
+      });
+      if (!offline) await queueUploads([key]);
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : t("composer.recordingFailed"),
@@ -1290,9 +1401,7 @@ export const Composer = memo(function Composer({
    * picked.
    */
   function stagedReadyNow(): Staged[] {
-    return stagedRef.current.filter(
-      (item) => item.media !== null || item.asset !== undefined,
-    );
+    return stagedRef.current.filter(isSendableStaged);
   }
 
   /**
@@ -1302,7 +1411,7 @@ export const Composer = memo(function Composer({
    */
   function canSubmitNow(): boolean {
     if (inFlightRef.current) return false;
-    if (pendingUploadsRef.current > 0 || recordingRef.current) return false;
+    if (recordingRef.current) return false;
     if (editing?.deleted) return false;
     return sendText(latestText.current).length > 0 || stagedReadyNow().length > 0;
   }
@@ -1339,25 +1448,52 @@ export const Composer = memo(function Composer({
     } as BetaMessageCreate));
   }
 
-  function clearDraft() {
-    // Sending is still "the user has typed here": an emptied field must stay
-    // empty even if the store echoes something back a tick later. updateText
-    // advances the synchronous mirror so a queued submit sees an empty draft.
-    typedSinceSeed.current = true;
-    guardSentEcho();
-    updateText("");
-    clearNativeInput();
-    onTextChange?.("");
-    updateStaged(() => []);
+  /**
+   * Take what was sent out of the composer. A queued send clears it only once
+   * its files are saved, so whatever was typed or attached meanwhile stays.
+   * `sentText` is null when the message with the text did not make it.
+   */
+  function clearDraft(sentText: string | null, sentKeys: readonly string[]) {
+    updateStaged((current) => withoutSent(current, sentKeys));
+    if (sentText === null) {
+      void saveStaged();
+      return;
+    }
+    if (mountedRef.current && !latest.current.editing) {
+      // Sending is still "the user has typed here": an emptied field must stay
+      // empty even if the store echoes something back a tick later. updateText
+      // advances the synchronous mirror so a queued submit sees an empty draft.
+      typedSinceSeed.current = true;
+      const rest = textAfterSend(latestText.current, sentText);
+      guardSentEcho();
+      updateText(rest);
+      if (rest === "") {
+        clearNativeInput();
+        setMentions([]);
+      } else {
+        syncNativeInput(rest);
+      }
+      onTextChange?.(rest);
+      onTyping(false);
+    } else {
+      // The chat was left, or the field now holds an edited message: only the
+      // stored draft still has the sent text, perhaps with newer words.
+      onTextChange?.(textAfterSend(getDraft(draftKey), sentText));
+    }
+    void saveStaged(false);
     setViewOnce(false);
     setError(null);
-    setMentions([]);
     setMentionQuery(null);
-    onTyping(false);
   }
 
-  async function submit() {
+  function submit() {
     if (!canSubmitNow()) return;
+    const queued = offline || stagedReadyNow().some((item) => !item.media);
+    const submission = submitDraft();
+    if (draftKey && queued) stagedDrafts.trackSubmission(draftKey, submission);
+  }
+
+  async function submitDraft() {
     // Sending queues in the outbox when offline; editing still needs a server
     // round-trip and keeps the draft so nothing typed is lost.
     if (offline && editing) {
@@ -1380,32 +1516,36 @@ export const Composer = memo(function Composer({
     // see `inFlightRef` (and the cleared draft) immediately.
     inFlightRef.current = true;
     setSending(true);
-    let keepDraftClientIds = false;
     try {
       // Capture the staged items before clearDraft empties the strip so each
       // body's optimistic bubble is drawn as the right kind (video, voice...)
       // and offline picks hand their local file to the chat outbox.
       const readyItems = stagedReadyNow();
+      const sentText = latestText.current;
+      const sentKeys = readyItems.map((item) => item.key);
       const draftBodies = buildBodies();
       if (draftBodies.length === 0) return;
-      // The same draft reuses its ids; a media album gets one distinct id per
-      // body so the server dedupes a repeated submit without collapsing rows.
-      const ids = draftClientIds(
-        draftBodies.length,
-        draftClientIdsRef.current,
-        createClientId,
-      );
-      draftClientIdsRef.current = ids;
+      // A repeated send of the same draft reuses its ids, so neither the outbox
+      // nor the server takes it twice. An id belongs to one attachment, not to
+      // a position: the strip may change between two tries.
+      const ids =
+        readyItems.length > 0
+          ? readyItems.map((item) => item.clientId ?? createClientId())
+          : [
+              textSendRef.current?.text === sentText
+                ? textSendRef.current.clientId
+                : createClientId(),
+            ];
       const bodies = draftBodies.map((body, index) => ({
         ...body,
         client_id: ids[index] ?? createClientId(),
       }));
-      // Offline/queued sends (and any draft holding a local, not-yet-uploaded
-      // asset) keep the draft and staged media until the chat screen confirms
-      // the outbox entry + media copies are persisted. Only then is the draft
-      // cleared; a failed copy leaves it in place with an error.
+      // Offline/queued sends (and any draft holding a file that is not on the
+      // server yet, uploading or waiting) keep the draft and staged media until
+      // the chat screen confirms the outbox entry + media copies are persisted.
+      // Only then is the draft cleared; a failed copy leaves it with an error.
       const durableQueue =
-        offline || readyItems.some((item) => item.asset !== undefined);
+        offline || readyItems.some((item) => item.media === null);
       const releaseReplyIfSpent = () => {
         /*
          * The reply is spent the moment its message exists (the optimistic
@@ -1414,6 +1554,8 @@ export const Composer = memo(function Composer({
          * carries its own `reply_to`. Releasing it with the cleared draft also
          * drops the banner's height from the measured dock in the same frame.
          */
+        // Another reply may have been started while this one was being saved.
+        if (latest.current.replyTo?.id !== replyTo?.id) return;
         if (
           replyReducer(
             { target: replyTo },
@@ -1424,12 +1566,28 @@ export const Composer = memo(function Composer({
         }
       };
       const finishSubmit = () => {
-        clearDraft();
+        // The same words sent again are a new message.
+        textSendRef.current = null;
+        clearDraft(sentText, sentKeys);
         releaseReplyIfSpent();
         kickSendAnimation();
       };
       if (!durableQueue) {
         finishSubmit();
+      } else {
+        for (const key of sentKeys) handedOverRef.current.add(key);
+        const sending = { text: sentText, clientId: bodies[0]!.client_id };
+        sendingRef.current = sending;
+        if (readyItems.length === 0) textSendRef.current = sending;
+        updateStaged((current) =>
+          current.map((item) => {
+            const at = sentKeys.indexOf(item.key);
+            return at === -1 ? item : { ...item, clientId: ids[at] };
+          }),
+        );
+        // Stored before the outbox gets anything: if the app is closed in
+        // between, the ids tell what was queued already.
+        await saveStaged();
       }
       const requests: Promise<unknown>[] = [];
       for (let index = 0; index < bodies.length; index += 1) {
@@ -1441,41 +1599,52 @@ export const Composer = memo(function Composer({
               ...(item.voiceNote ? { voiceNote: true } : {}),
             }
           : undefined;
+        const file = item?.media === null ? item.file : undefined;
         const localMedia: ComposerLocalMedia | undefined =
-          item?.asset !== undefined
+          item && file
             ? {
-                asset: item.asset,
+                asset: file,
                 kind: item.kind,
                 ...(item.voiceNote ? { voiceNote: true } : {}),
                 ...(body.view_once ? { viewOnce: true } : {}),
-                ...(typeof item.asset.width === "number"
-                  ? { width: item.asset.width }
+                ...(typeof file.width === "number" ? { width: file.width } : {}),
+                ...(typeof file.height === "number"
+                  ? { height: file.height }
                   : {}),
-                ...(typeof item.asset.height === "number"
-                  ? { height: item.asset.height }
-                  : {}),
-                ...(typeof item.asset.durationMs === "number"
-                  ? { durationMs: item.asset.durationMs }
+                ...(typeof file.durationMs === "number"
+                  ? { durationMs: file.durationMs }
                   : {}),
               }
             : undefined;
+        // The outbox waits for the transfer that is already running.
+        if (file) handOffUpload(body.client_id, file.uri);
+        else if (item?.file) forgetUpload(item.file.uri);
         // Hand each body off synchronously, in pick order; the chat screen
         // serialises the network requests. The composer stays busy (button
         // disabled, spinner visible) until every body has settled.
         try {
-          requests.push(Promise.resolve(onSend(body, mediaHint, localMedia)));
+          requests.push(Promise.resolve(onSend(body, mediaHint, localMedia, durableQueue)));
         } catch (cause) {
           requests.push(Promise.reject(cause));
         }
       }
       const results = await Promise.allSettled(requests);
       if (durableQueue) {
+        sendingRef.current = null;
         const failure = results.find(
           (result): result is PromiseRejectedResult =>
             result.status === "rejected",
         );
         if (failure) {
-          keepDraftClientIds = true;
+          // What the outbox took is on its way; only the rest stays here.
+          const saved = (_key: string, at: number) =>
+            results[at]?.status === "fulfilled";
+          const firstSaved = results[0]?.status === "fulfilled";
+          const kept = sentKeys.filter((key, at) => !saved(key, at));
+          clearDraft(firstSaved ? sentText : null, sentKeys.filter(saved));
+          if (firstSaved) releaseReplyIfSpent();
+          for (const key of kept) handedOverRef.current.delete(key);
+          void queueUploads(kept, true);
           const message =
             failure.reason instanceof Error && failure.reason.message
               ? failure.reason.message
@@ -1487,7 +1656,6 @@ export const Composer = memo(function Composer({
       }
     } finally {
       inFlightRef.current = false;
-      if (!keepDraftClientIds) draftClientIdsRef.current = null;
       setSending(false);
     }
   }
@@ -1505,12 +1673,16 @@ export const Composer = memo(function Composer({
       setError(t("composer.nothingToSchedule"));
       return;
     }
-    if (stagedReadyNow().some((item) => item.asset && !item.media)) {
-      setError(t("composer.uploadFailed"));
+    if (stagedReadyNow().some((item) => !item.media)) {
+      uploadWaiting();
+      setError(t("composer.scheduleNeedsUpload"));
       return;
     }
     const bodies = buildBodies();
-    clearDraft();
+    clearDraft(
+      latestText.current,
+      stagedReadyNow().map((item) => item.key),
+    );
     for (const body of bodies) {
       await onSchedule(body, at);
     }
@@ -1585,7 +1757,7 @@ export const Composer = memo(function Composer({
         </View>
       ) : null}
 
-      {staged.length > 0 ? (
+      {strip.length > 0 ? (
         <Animated.View
           layout={reduced ? undefined : LAYOUT_SETTLE}
           entering={reduced ? undefined : FADE_IN_FAST}
@@ -1597,7 +1769,7 @@ export const Composer = memo(function Composer({
             contentContainerStyle={styles.stagedRow}
             style={styles.stagedScroll}
           >
-          {staged.map((item, index) => {
+          {strip.map((item, index) => {
             const visual = item.previewUri
               ? { uri: item.previewUri }
               : item.kind === "image" && item.media
@@ -1620,6 +1792,17 @@ export const Composer = memo(function Composer({
                 {/* pointerEvents none: remove stays tappable under the ring. */}
                 {busy || failed || fresh ? (
                   <UploadPreview size={44} state={item.upload} />
+                ) : null}
+                {failed ? (
+                  <Pressable
+                    onPress={() => {
+                      tapLight();
+                      retryStaged(item.key);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${t("composer.uploadFailed")}. ${t("common.tryAgain")}`}
+                    style={StyleSheet.absoluteFill}
+                  />
                 ) : null}
                 <Pressable
                   onPress={() => {
@@ -1663,12 +1846,17 @@ export const Composer = memo(function Composer({
                     </AppText>
                   ) : (
                     <AppText variant="micro">
-                      {formatBytes(item.media?.size_bytes ?? item.asset?.size ?? item.size ?? 0)}
+                      {formatBytes(item.media?.size_bytes ?? item.file?.size ?? item.size ?? 0)}
                     </AppText>
                   )}
                 </View>
                 {failed ? (
-                  <Icon name="alert" size={14} color={colors.danger} />
+                  <TextButton
+                    onPress={() => retryStaged(item.key)}
+                    color={colors.danger}
+                  >
+                    {t("common.tryAgain")}
+                  </TextButton>
                 ) : null}
                 <IconButton
                   icon="close"
@@ -1700,23 +1888,24 @@ export const Composer = memo(function Composer({
         </Animated.View>
       ) : null}
 
-      {uploading ? (
+      {upload ? (
         <View style={styles.upload}>
           <ProgressBar
-            value={progress / 100}
+            value={upload.progress / 100}
             height={4}
             live
             label={t("composer.uploadingAttachment")}
           />
           <AppText variant="micro">
-            {uploadTotal > 1
+            {upload.total > 1
               ? t("composer.uploadingOf", {
-                  index: uploadIndex,
-                  total: uploadTotal,
-                  progress,
+                  index: upload.index,
+                  total: upload.total,
+                  progress: upload.progress,
                 })
-              : t("composer.uploadingProgress", { progress })}
+              : t("composer.uploadingProgress", { progress: upload.progress })}
           </AppText>
+          <AppText variant="micro">{t("composer.sendWhileUploading")}</AppText>
         </View>
       ) : null}
 
@@ -1925,7 +2114,7 @@ export const Composer = memo(function Composer({
             style={styles.input}
             textAlignVertical="top"
             selectionColor={colors.accent}
-            editable={!uploading && !recording}
+            editable={!recording}
             onFocus={() => setImageInputFocused(true)}
             onBlur={() => {
               setImageInputFocused(false);
@@ -2082,9 +2271,9 @@ export const Composer = memo(function Composer({
       <MediaPicker
         visible={pickerOpen}
         limit={photoRoom}
-        convertImagesToJpeg={convertImagesToJpeg}
         onClose={() => setPickerOpen(false)}
         onAdd={attachExistingPhotos}
+        onAddFiles={(assets) => void uploadPhotos(assets)}
         onCamera={() => void attachCamera()}
         onPhone={() => void attachDevicePhotos()}
       />

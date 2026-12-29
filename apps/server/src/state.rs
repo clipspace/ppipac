@@ -311,6 +311,7 @@ impl AppState {
         };
 
         let push = crate::push::PushDispatcher::new(config.clone(), Arc::clone(&db), fcm.clone());
+        let local_db = Arc::clone(&db);
         let state = Self {
             config,
             db,
@@ -326,7 +327,7 @@ impl AppState {
             rules,
             instance,
             scheduler_wake: Arc::new(tokio::sync::Notify::new()),
-            local: Arc::new(crate::local::LocalQueue::default()),
+            local: Arc::new(crate::local::LocalQueue::new(local_db)),
             fcm,
             push,
             directory_cache: Arc::new(std::sync::Mutex::new(
@@ -346,6 +347,7 @@ impl AppState {
             pending_receipts,
         };
         state.spawn_unlock_listener();
+        state.spawn_plain_name_catch_up().await?;
         if scheduler_enabled {
             crate::scheduler::spawn(&state);
         }
@@ -530,6 +532,23 @@ impl AppState {
         }
     }
 
+    /// A plain vault never unlocks, so a rename it missed (the server stopped
+    /// midway) is caught up on at startup.
+    async fn spawn_plain_name_catch_up(&self) -> Result<(), AppError> {
+        let mut users = self.db.list_users().await?;
+        users.retain(|user| user.storage_mode == StorageMode::Plain);
+        if users.is_empty() {
+            return Ok(());
+        }
+        let app = self.detached();
+        tokio::spawn(async move {
+            for user in users {
+                crate::local::refresh_names(&app, &user).await;
+            }
+        });
+        Ok(())
+    }
+
     /// React to vault lock/unlock by dropping cached per-user handles, stopping
     /// the bridge session (which holds plaintext), and telling the UI.
     fn spawn_unlock_listener(&self) {
@@ -574,13 +593,19 @@ impl AppState {
                         }
                         scheduler_wake.notify_waiters();
                         if let Ok(Some(user)) = app.db.find_user_by_id(user_id).await {
-                            crate::local::flush_pending(&app, user.clone()).await;
-                            crate::api::flush_pending_bridge(&app, &user).await;
+                            crate::local::flush_inbox(&app, &user).await;
                             // Beeper-style user sessions live only while the
                             // vault is open; reconnect them after a restart.
                             let resume_state = Arc::new(app.detached());
+                            let names_state = Arc::clone(&resume_state);
+                            let names_user = user.clone();
                             tokio::spawn(async move {
                                 crate::api::resume_accounts(&resume_state, &user).await;
+                            });
+                            // On its own: catching up on names must not hold
+                            // back the reconnect above.
+                            tokio::spawn(async move {
+                                crate::local::refresh_names(&names_state, &names_user).await;
                             });
                         }
                         ws.broadcast(user_id, json!({"type": "vault.unlocked", "data": {}}));
@@ -611,6 +636,16 @@ impl AppState {
                                 ),
                             }
                         });
+                    }
+                    Ok(UnlockEvent::InboxWaiting(user_id)) => {
+                        if let Ok(Some(user)) = app.db.find_user_by_id(user_id).await {
+                            crate::local::flush_inbox(&app, &user).await;
+                            // A late copy may still carry an older name.
+                            let names_state = app.detached();
+                            tokio::spawn(async move {
+                                crate::local::refresh_names(&names_state, &user).await;
+                            });
+                        }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {}
                     Err(broadcast::error::RecvError::Closed) => break,

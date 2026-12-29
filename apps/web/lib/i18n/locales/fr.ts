@@ -843,4 +843,32 @@ export const fr: Record<TranslationKey, string> = {
   "settings.backupDrive.offload.file.diskFull": "Le serveur ppipac n'a plus d'espace et ne peut pas récupérer ce fichier pour le moment.",
   "settings.backupDrive.offload.file.locked": "ppipac est verrouillé. Déverrouillez-le pour ouvrir ce fichier.",
   "settings.backupDrive.offload.file.slow": "Cela prend un peu de temps. Le fichier vient peut-être de Google Drive.",
+
+  "avatar.open": "Ouvrir la photo de {name}",
+  "avatar.loadingFull": "Chargement en pleine qualité…",
+  "avatar.smallOnly": "La pleine qualité n'est pas disponible pour le moment.",
+  "avatar.save": "Enregistrer",
+  "avatar.share": "Partager",
+  "avatar.shareFailed": "Impossible de partager la photo.",
+
+  "profile.displayName": "Nom affiché",
+  "profile.hint": "Les autres voient ce nom dans les discussions ppipac. Laissez-le vide pour afficher votre nom d'utilisateur, qui ne change jamais.",
+  "profile.save": "Enregistrer le nom",
+  "profile.saved": "Nom enregistré.",
+  "profile.invalid": "Utilisez de 1 à 40 caractères visibles.",
+  "profile.reserved": "Ce nom n'est pas disponible. Choisissez-en un autre.",
+  "profile.failed": "Impossible d'enregistrer le nom. Réessayez.",
+
+  "outbox.sendsOnline": "En attente · envoi à la reconnexion",
+  "outbox.sendsOnlineHint": "Envoi automatique au retour de la connexion",
+  "outbox.willRetry": "En attente · nouvel essai prévu",
+  "outbox.willRetryHint": "Nouvel essai automatique",
+  "outbox.noConnection": "Pas de connexion. Le message est en attente et partira quand tu seras de nouveau en ligne.",
+  "outbox.uploadRetry": "L'envoi du fichier a échoué. Le message est en attente et sera réessayé automatiquement.",
+  "outbox.fileNotSaved": "La pièce jointe n'a pas pu être enregistrée pour l'envoi hors ligne. Garde cet onglet ouvert jusqu'à son envoi.",
+  "outbox.fileMissing": "La pièce jointe n'est plus disponible dans ce navigateur. Joins-la à nouveau et envoie.",
+  "outbox.retryFromMessage": "Tu peux réessayer depuis le message.",
+
+  "auth.unsentLost": "Messages non envoyés : {count}. La déconnexion les supprime définitivement de ce navigateur.",
+  "auth.signOutKeeps": "La déconnexion met fin à cette session et verrouille le coffre. Les messages du serveur sont conservés ; ceux qui n'ont pas encore été envoyés sont supprimés de ce navigateur.",
 };
