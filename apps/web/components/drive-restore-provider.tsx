@@ -110,7 +110,13 @@ export function DriveRestoreProvider({
     async (action: "cancel" | "retry") => {
       const gate = gateRef.current;
       const ticket = gate.startAction();
-      const next = await api.driveRestoreAction(action);
+      let next: RestoreStatus | null = null;
+      try {
+        next = await api.driveRestoreAction(action);
+      } catch (cause) {
+        gate.finishAction(ticket);
+        throw cause;
+      }
       if (gate.finishAction(ticket)) show(next);
     },
     [show],
