@@ -740,4 +740,7 @@ export const de: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "Der Anhang konnte nicht für den Offline-Versand gespeichert werden. Lass diesen Tab offen, bis er gesendet ist.",
   "outbox.fileMissing": "Der Anhang ist in diesem Browser nicht mehr verfügbar. Füge ihn neu an und sende ihn.",
   "outbox.retryFromMessage": "Du kannst es direkt bei der Nachricht erneut versuchen.",
+
+  "auth.unsentLost": "Nicht gesendete Nachrichten: {count}. Beim Abmelden werden sie endgültig aus diesem Browser gelöscht.",
+  "auth.signOutKeeps": "Beim Abmelden endet diese Sitzung und der Tresor wird gesperrt. Nachrichten auf dem Server bleiben, noch nicht gesendete werden aus diesem Browser gelöscht.",
 };

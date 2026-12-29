@@ -734,4 +734,7 @@ export const ja: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "オフライン送信用に添付ファイルを保存できませんでした。送信されるまでこのタブを開いたままにしてください。",
   "outbox.fileMissing": "添付ファイルはこのブラウザーにもうありません。もう一度添付して送信してください。",
   "outbox.retryFromMessage": "メッセージから再試行できます。",
+
+  "auth.unsentLost": "未送信のメッセージ: {count}件。ログアウトすると、このブラウザーから完全に削除されます。",
+  "auth.signOutKeeps": "ログアウトするとこのセッションは終了し、保管庫がロックされます。サーバー上のメッセージは残りますが、未送信のものはこのブラウザーから削除されます。",
 };

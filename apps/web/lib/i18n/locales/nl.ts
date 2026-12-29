@@ -734,4 +734,7 @@ export const nl: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "De bijlage kon niet worden opgeslagen voor offline versturen. Houd dit tabblad open tot hij verstuurd is.",
   "outbox.fileMissing": "De bijlage is niet meer beschikbaar in deze browser. Voeg hem opnieuw toe en verstuur.",
   "outbox.retryFromMessage": "Je kunt het opnieuw proberen bij het bericht.",
+
+  "auth.unsentLost": "Niet-verzonden berichten: {count}. Bij uitloggen worden ze voorgoed uit deze browser verwijderd.",
+  "auth.signOutKeeps": "Uitloggen beëindigt deze sessie en vergrendelt de kluis. Berichten op de server blijven; nog niet verzonden berichten worden uit deze browser verwijderd.",
 };

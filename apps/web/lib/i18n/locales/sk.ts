@@ -734,4 +734,7 @@ export const sk: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "Prílohu sa nepodarilo uložiť na odoslanie offline. Nechaj túto kartu otvorenú, kým sa neodošle.",
   "outbox.fileMissing": "Príloha už v tomto prehliadači nie je. Prilož ju znova a odošli.",
   "outbox.retryFromMessage": "Môžeš to skúsiť znova priamo pri správe.",
+
+  "auth.unsentLost": "Neodoslané správy: {count}. Odhlásením sa z tohto prehliadača natrvalo vymažú.",
+  "auth.signOutKeeps": "Odhlásenie zruší túto reláciu a zamkne trezor. Správy na serveri zostanú, zatiaľ neodoslané sa z tohto prehliadača vymažú.",
 };

@@ -742,4 +742,7 @@ export const pt: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "Não foi possível salvar o anexo para envio offline. Mantenha esta aba aberta até ele ser enviado.",
   "outbox.fileMissing": "O anexo não está mais disponível neste navegador. Anexe de novo e envie.",
   "outbox.retryFromMessage": "Você pode tentar de novo pela mensagem.",
+
+  "auth.unsentLost": "Mensagens não enviadas: {count}. Ao sair, elas são apagadas deste navegador para sempre.",
+  "auth.signOutKeeps": "Sair encerra esta sessão e bloqueia o cofre. As mensagens no servidor ficam; as ainda não enviadas são apagadas deste navegador.",
 };

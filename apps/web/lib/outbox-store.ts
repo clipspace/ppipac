@@ -191,6 +191,11 @@ export function syncOutboxEntries(
   return merged;
 }
 
+/** Messages of every tab that signing out would delete. */
+export function unsentMessageCount(userId: string): number {
+  return loadOutboxEntries(userId).length;
+}
+
 /** Explicit sign-out: forget the queue and its files, in every tab. */
 export async function wipeOutbox(userId: string): Promise<void> {
   commitOutboxEntries(userId, loadOutboxEntries(userId), []);

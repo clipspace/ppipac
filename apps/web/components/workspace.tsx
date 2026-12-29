@@ -75,6 +75,7 @@ import {
   confirmedOutboxIds,
   createOutboxEntry,
   decideServerFailedMessage,
+  dropRemovedRows,
   findOutboxEntry,
   finishOutboxFlush,
   markOptimisticPaused,
@@ -595,10 +596,16 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     );
     const merged = syncOutboxEntries(uid, outboxRef.current);
     const present = new Set(merged.map((entry) => entry.client_id));
-    for (const clientId of before.keys()) {
-      if (present.has(clientId)) continue;
+    const gone = [...before.values()].filter(
+      (entry) => !present.has(entry.client_id),
+    );
+    for (const { client_id: clientId } of gone) {
       outboxUploads.forget(clientId);
       void deleteOutboxMedia(uid, clientId);
+    }
+    if (gone.length > 0) {
+      setMessages((current) => dropRemovedRows(current, gone));
+      setThreadMessages((current) => dropRemovedRows(current, gone));
     }
     outboxRef.current = merged;
     setOutboxEntries(merged);

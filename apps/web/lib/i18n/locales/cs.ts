@@ -759,4 +759,7 @@ export const cs: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "Přílohu se nepodařilo uložit pro odeslání offline. Nech tuhle kartu otevřenou, dokud se neodešle.",
   "outbox.fileMissing": "Příloha už v tomhle prohlížeči není. Přilož ji znovu a odešli.",
   "outbox.retryFromMessage": "Můžeš to zkusit znovu přímo u zprávy.",
+
+  "auth.unsentLost": "Neodeslané zprávy: {count}. Odhlášením se z tohoto prohlížeče nenávratně smažou.",
+  "auth.signOutKeeps": "Odhlášení zruší tuhle relaci a zamkne trezor. Zprávy na serveru zůstanou, dosud neodeslané se z tohoto prohlížeče smažou.",
 };

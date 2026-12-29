@@ -648,4 +648,7 @@ export const ko: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "오프라인 전송을 위해 첨부 파일을 저장하지 못했습니다. 전송될 때까지 이 탭을 열어 두세요.",
   "outbox.fileMissing": "첨부 파일이 이 브라우저에 더 이상 없습니다. 다시 첨부해서 보내세요.",
   "outbox.retryFromMessage": "메시지에서 다시 시도할 수 있습니다.",
+
+  "auth.unsentLost": "보내지 않은 메시지: {count}개. 로그아웃하면 이 브라우저에서 영구적으로 삭제됩니다.",
+  "auth.signOutKeeps": "로그아웃하면 이 세션이 종료되고 보관함이 잠깁니다. 서버의 메시지는 남지만 아직 보내지 않은 메시지는 이 브라우저에서 삭제됩니다.",
 };

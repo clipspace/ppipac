@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OutboxLock, webLockAcquire } from "./outbox-lock";
 import {
   createOutboxEntry,
+  dropRemovedRows,
   findOutboxEntry,
   markOutboxFailed,
   markOutboxSending,
@@ -26,6 +27,7 @@ import {
   orphanedMediaKeys,
   saveOutboxMedia,
   syncOutboxEntries,
+  unsentMessageCount,
   wipeOutbox,
 } from "./outbox-store";
 import {
@@ -264,6 +266,15 @@ describe("a tab opened while another one sends", () => {
     expect(reflectOutboxEntry(sent, failed!)).toBe(sent);
   });
 
+  it("drops the local row of a removed entry but not the server's", () => {
+    const gone = [entry("text", 1_000)];
+    const row = optimisticMessageFromEntry(gone[0]!, "me");
+    const other = optimisticMessageFromEntry(entry("other", 1_000), "me");
+    expect(dropRemovedRows([row, other], gone)).toEqual([other]);
+    const saved = [{ ...row, id: "server-1", status: "sent" as const }, other];
+    expect(dropRemovedRows(saved, gone)).toBe(saved);
+  });
+
   it("waits a moment for a file the other tab is still writing", async () => {
     const blob = new Blob(["abc"]);
     let asked = 0;
@@ -280,10 +291,13 @@ describe("leaving", () => {
     b.sync();
     await saveOutboxMedia("me", "photo", new Blob(["abc"]));
     await saveOutboxMedia("someone", "photo", new Blob(["abc"]));
+    // What the sign-out dialog warns about, whichever tab wrote it.
+    expect(unsentMessageCount("me")).toBe(1);
+    expect(unsentMessageCount("someone")).toBe(0);
     await wipeOutbox("me");
     b.sync();
     expect(b.entries).toEqual([]);
-    expect(loadOutboxEntries("me")).toEqual([]);
+    expect(unsentMessageCount("me")).toBe(0);
     expect(await loadOutboxMedia("me", "photo")).toBeNull();
     expect(await loadOutboxMedia("someone", "photo")).not.toBeNull();
   });

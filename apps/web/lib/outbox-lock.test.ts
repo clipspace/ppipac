@@ -47,6 +47,8 @@ function fakeBrowser() {
     tab(tabId: string) {
       const leave: (() => void)[] = [];
       let alive = true;
+      let asleep = false;
+      const missed: (() => void)[] = [];
       const acquire = leaseAcquire({
         storage: {
           getItem: (key) => data.get(key) ?? null,
@@ -56,7 +58,10 @@ function fakeBrowser() {
         now: () => now,
         sleep: (ms) =>
           new Promise((wake) => {
-            sleepers.push({ at: now + ms, wake: () => (alive ? wake() : undefined) });
+            sleepers.push({ at: now + ms, wake: () => {
+              if (asleep) missed.push(wake);
+              else if (alive) wake();
+            } });
           }),
         tabId,
         onLeave: (listener) => {
@@ -67,6 +72,13 @@ function fakeBrowser() {
       return {
         lock: new OutboxLock(acquire),
         close: () => leave.forEach((listener) => listener()),
+        sleep: () => {
+          asleep = true;
+        },
+        wakeUp: () => {
+          asleep = false;
+          missed.splice(0).forEach((wake) => wake());
+        },
         crash: () => {
           alive = false;
         },
@@ -175,6 +187,21 @@ describe("without Web Locks", () => {
     expect(third).not.toHaveBeenCalled();
     await browser.advance(60_000);
     expect(third).toHaveBeenCalled();
+  });
+
+  it("does not take a lease back that expired while the tab slept", async () => {
+    const browser = fakeBrowser();
+    const [a, b] = [browser.tab("a"), browser.tab("b")];
+    void a.lock.run("me", forever);
+    await browser.advance(1_000);
+    a.sleep();
+    const second = vi.fn(forever);
+    void b.lock.run("me", second);
+    await browser.advance(120_000);
+    expect(second).toHaveBeenCalled();
+    a.wakeUp();
+    await browser.advance(30_000);
+    expect([...browser.data.values()].join()).toContain('"tab":"b"');
   });
 
   it("is used when the browser refuses Web Locks", async () => {

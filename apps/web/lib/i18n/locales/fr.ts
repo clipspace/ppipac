@@ -745,4 +745,7 @@ export const fr: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "La pièce jointe n'a pas pu être enregistrée pour l'envoi hors ligne. Garde cet onglet ouvert jusqu'à son envoi.",
   "outbox.fileMissing": "La pièce jointe n'est plus disponible dans ce navigateur. Joins-la à nouveau et envoie.",
   "outbox.retryFromMessage": "Tu peux réessayer depuis le message.",
+
+  "auth.unsentLost": "Messages non envoyés : {count}. La déconnexion les supprime définitivement de ce navigateur.",
+  "auth.signOutKeeps": "La déconnexion met fin à cette session et verrouille le coffre. Les messages du serveur sont conservés ; ceux qui n'ont pas encore été envoyés sont supprimés de ce navigateur.",
 };

@@ -367,6 +367,22 @@ export function recoverSendingEntries(
   );
 }
 
+/**
+ * Another tab sent or discarded these entries: their local rows have no future.
+ * Rows that came from the server stay.
+ */
+export function dropRemovedRows(
+  messages: Message[],
+  removed: readonly OutboxEntry[],
+): Message[] {
+  const ids = new Set(removed.map((entry) => entry.client_id));
+  const next = messages.filter(
+    (message) =>
+      !(isOptimisticId(message.id) && message.client_id && ids.has(message.client_id)),
+  );
+  return next.length === messages.length ? messages : next;
+}
+
 /** Show on already visible rows what another tab did with their entries. */
 export function reflectOutboxEntry(messages: Message[], entry: OutboxEntry): Message[] {
   const index = messages.findIndex(

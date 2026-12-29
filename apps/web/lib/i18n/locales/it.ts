@@ -744,4 +744,7 @@ export const it: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "Impossibile salvare l'allegato per l'invio offline. Tieni aperta questa scheda finché non viene inviato.",
   "outbox.fileMissing": "L'allegato non è più disponibile in questo browser. Allegalo di nuovo e invia.",
   "outbox.retryFromMessage": "Puoi riprovare dal messaggio.",
+
+  "auth.unsentLost": "Messaggi non inviati: {count}. Uscendo vengono eliminati definitivamente da questo browser.",
+  "auth.signOutKeeps": "Uscendo questa sessione viene revocata e la cassaforte si blocca. I messaggi sul server restano; quelli non ancora inviati vengono eliminati da questo browser.",
 };

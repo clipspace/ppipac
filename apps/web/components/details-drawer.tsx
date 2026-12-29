@@ -14,6 +14,7 @@ import { NotificationLevelPicker } from "@/components/notification-level-picker"
 import { ScheduleMenu } from "@/components/schedule-menu";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm";
+import { UnsentWarning } from "@/components/unsent-warning";
 import {
   ArchiveIcon,
   BellOffIcon,
@@ -604,8 +605,8 @@ export function DetailsDrawer({
           <section className="border-t border-rule pt-5">
             <h3 className="text-xs font-semibold text-danger">Danger zone</h3>
             <p className="mt-1 text-2xs leading-5 text-moss">
-              Logging out revokes this session and locks the vault. It does not
-              delete messages. Account deletion is not available in this build.
+              {t("auth.signOutKeeps")} Account deletion is not available in this
+              build.
             </p>
             <Button
               variant="danger"
@@ -638,8 +639,9 @@ export function DetailsDrawer({
           router.replace("/login");
         }}
       >
+        <UnsentWarning userId={user?.id} />
         <p className="text-sm leading-6 text-moss">
-          Messages stay on the server. The vault locks when the session ends. To
+          Messages already sent stay on the server. The vault locks when the session ends. To
           return, sign in as {user?.username ?? "this account"}, then unlock.
         </p>
       </ConfirmDialog>

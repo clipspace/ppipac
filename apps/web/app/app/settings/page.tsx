@@ -21,6 +21,7 @@ import { useAuth } from "@/components/providers";
 import { TranslationFeedback } from "@/components/translation-feedback";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm";
+import { UnsentWarning } from "@/components/unsent-warning";
 import { LockIcon } from "@/components/ui/icons";
 import { useI18n } from "@/lib/i18n";
 import { formatFullTimestamp } from "@/lib/format";
@@ -272,6 +273,7 @@ function SettingsBody() {
           router.replace("/login");
         }}
       >
+        <UnsentWarning userId={user?.id} />
         <p className="text-sm leading-6 text-moss">
           {t("settings.logoutDetail")}
         </p>

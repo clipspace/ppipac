@@ -734,4 +734,7 @@ export const tr: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "Ek, çevrimdışı gönderim için kaydedilemedi. Gönderilene kadar bu sekmeyi açık tut.",
   "outbox.fileMissing": "Ek artık bu tarayıcıda yok. Yeniden ekleyip gönder.",
   "outbox.retryFromMessage": "Mesajın üzerinden yeniden deneyebilirsin.",
+
+  "auth.unsentLost": "Gönderilmemiş mesajlar: {count}. Çıkış yaparsan bu tarayıcıdan kalıcı olarak silinirler.",
+  "auth.signOutKeeps": "Çıkış yapmak bu oturumu kapatır ve kasayı kilitler. Sunucudaki mesajlar kalır; henüz gönderilmeyenler bu tarayıcıdan silinir.",
 };

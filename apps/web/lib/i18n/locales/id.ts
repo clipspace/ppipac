@@ -734,4 +734,7 @@ export const id: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "Lampiran tidak bisa disimpan untuk pengiriman offline. Biarkan tab ini terbuka sampai terkirim.",
   "outbox.fileMissing": "Lampiran tidak lagi tersedia di browser ini. Lampirkan ulang lalu kirim.",
   "outbox.retryFromMessage": "Kamu bisa mencoba lagi dari pesannya.",
+
+  "auth.unsentLost": "Pesan belum terkirim: {count}. Keluar akan menghapusnya permanen dari browser ini.",
+  "auth.signOutKeeps": "Keluar akan mengakhiri sesi ini dan mengunci brankas. Pesan di server tetap ada; yang belum terkirim dihapus dari browser ini.",
 };

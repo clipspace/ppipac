@@ -648,4 +648,7 @@ export const zh: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "无法保存附件以便离线发送。请保持此标签页打开，直到发送完成。",
   "outbox.fileMissing": "此浏览器中已没有该附件。请重新添加后发送。",
   "outbox.retryFromMessage": "你可以在消息处重试。",
+
+  "auth.unsentLost": "未发送的消息：{count}。退出登录会将它们从此浏览器中永久删除。",
+  "auth.signOutKeeps": "退出登录会终止此会话并锁定保险库。服务器上的消息会保留，尚未发送的消息会从此浏览器中删除。",
 };

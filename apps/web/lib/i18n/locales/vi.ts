@@ -734,4 +734,7 @@ export const vi: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "Không thể lưu tệp đính kèm để gửi khi ngoại tuyến. Hãy giữ thẻ này mở cho đến khi gửi xong.",
   "outbox.fileMissing": "Tệp đính kèm không còn trong trình duyệt này. Hãy đính kèm lại rồi gửi.",
   "outbox.retryFromMessage": "Bạn có thể thử lại từ tin nhắn.",
+
+  "auth.unsentLost": "Tin nhắn chưa gửi: {count}. Đăng xuất sẽ xóa vĩnh viễn chúng khỏi trình duyệt này.",
+  "auth.signOutKeeps": "Đăng xuất sẽ kết thúc phiên này và khóa kho. Tin nhắn trên máy chủ vẫn còn; tin chưa gửi sẽ bị xóa khỏi trình duyệt này.",
 };

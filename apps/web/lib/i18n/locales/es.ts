@@ -740,4 +740,7 @@ export const es: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "No se pudo guardar el adjunto para enviarlo sin conexión. Mantén esta pestaña abierta hasta que se envíe.",
   "outbox.fileMissing": "El adjunto ya no está disponible en este navegador. Adjúntalo de nuevo y envíalo.",
   "outbox.retryFromMessage": "Puedes reintentarlo desde el mensaje.",
+
+  "auth.unsentLost": "Mensajes sin enviar: {count}. Al cerrar sesión se borran de este navegador para siempre.",
+  "auth.signOutKeeps": "Cerrar sesión revoca esta sesión y bloquea la bóveda. Los mensajes del servidor se conservan; los que aún no se enviaron se borran de este navegador.",
 };

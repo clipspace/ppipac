@@ -738,4 +738,7 @@ export const pl: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "Nie udało się zapisać załącznika do wysłania offline. Nie zamykaj tej karty, dopóki się nie wyśle.",
   "outbox.fileMissing": "Załącznik nie jest już dostępny w tej przeglądarce. Dołącz go ponownie i wyślij.",
   "outbox.retryFromMessage": "Możesz ponowić próbę przy wiadomości.",
+
+  "auth.unsentLost": "Niewysłane wiadomości: {count}. Wylogowanie trwale usunie je z tej przeglądarki.",
+  "auth.signOutKeeps": "Wylogowanie kończy tę sesję i blokuje sejf. Wiadomości na serwerze zostają, a jeszcze niewysłane zostaną usunięte z tej przeglądarki.",
 };

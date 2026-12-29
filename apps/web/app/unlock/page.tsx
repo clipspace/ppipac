@@ -7,8 +7,11 @@ import { AuthShell } from "@/components/auth/auth-shell";
 import { LockedOnly } from "@/components/auth/require-auth";
 import { authErrorMessage, useAuth } from "@/components/providers";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm";
 import { Field, inputClass } from "@/components/ui/field";
+import { UnsentWarning } from "@/components/unsent-warning";
 import { useI18n } from "@/lib/i18n";
+import { unsentMessageCount } from "@/lib/outbox-store";
 import { consumeReturnTo } from "@/lib/storage";
 
 export default function UnlockPage() {
@@ -26,6 +29,7 @@ function UnlockForm() {
   const [pin, setPin] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -42,9 +46,15 @@ function UnlockForm() {
     }
   }
 
-  async function handleSignOut() {
+  async function signOut() {
     await logout();
     router.replace("/login");
+  }
+
+  /** Ask only when there is something to lose. */
+  function handleSignOut() {
+    if (user && unsentMessageCount(user.id) > 0) setConfirming(true);
+    else void signOut();
   }
 
   return (
@@ -115,6 +125,15 @@ function UnlockForm() {
           </Button>
         </div>
       )}
+      <ConfirmDialog
+        open={confirming}
+        onClose={() => setConfirming(false)}
+        title={t("settings.logoutTitle")}
+        confirmLabel={t("settings.logOut")}
+        onConfirm={signOut}
+      >
+        <UnsentWarning userId={user?.id} />
+      </ConfirmDialog>
     </AuthShell>
   );
 }

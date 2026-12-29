@@ -162,7 +162,10 @@ export function leaseAcquire(host: LeaseHost): AcquireOutbox {
     void (async () => {
       while (active) {
         await host.sleep(RENEW_MS);
-        if (active) write();
+        if (!active) break;
+        // After a long sleep the lease may have passed to another tab.
+        if (read()?.tab === host.tabId) write();
+        else active = false;
       }
     })();
     return release;

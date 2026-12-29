@@ -767,6 +767,9 @@ export const en = {
   "outbox.fileNotSaved": "The attachment could not be saved for offline sending. Keep this tab open until it is sent.",
   "outbox.fileMissing": "The attachment is no longer available in this browser. Reattach and send.",
   "outbox.retryFromMessage": "You can retry from the message.",
+
+  "auth.unsentLost": "Unsent messages: {count}. Signing out deletes them from this browser for good.",
+  "auth.signOutKeeps": "Logging out revokes this session and locks the vault. Messages on the server stay; messages not sent yet are deleted from this browser.",
 } as const;
 
 export type TranslationKey = keyof typeof en;

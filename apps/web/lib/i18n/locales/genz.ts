@@ -631,4 +631,7 @@ export const genz: Record<TranslationKey, string> = {
   "outbox.fileNotSaved": "Couldn't stash the attachment for offline. Keep this tab open till it sends.",
   "outbox.fileMissing": "Attachment's gone from this browser. Reattach and send.",
   "outbox.retryFromMessage": "U can retry from the message.",
+
+  "auth.unsentLost": "Unsent messages: {count}. Logging out yeets them from this browser forever.",
+  "auth.signOutKeeps": "Logging out ends this session and locks the vault. Messages on the server stay; ones not sent yet get deleted from this browser.",
 };

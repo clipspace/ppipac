@@ -264,6 +264,8 @@ function notifyStatus(status: number): void {
   if (status === 423) hooks.onLocked?.();
 }
 
+const SEND_TIMEOUT_MS = 60_000;
+
 interface RequestOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
@@ -271,6 +273,8 @@ interface RequestOptions {
   signal?: AbortSignal;
   /** Do not run the global 401/423 side effects. Login uses this. */
   quiet?: boolean;
+  /** Give up on a server that accepted the request but never answers. */
+  timeoutMs?: number;
 }
 
 async function parseError(
@@ -304,6 +308,30 @@ function driveStatus(raw: DriveStatus): DriveStatus {
 }
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { timeoutMs, ...rest } = options;
+  if (timeoutMs === undefined) return requestOnce<T>(path, rest);
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new ApiError(0, "timeout", "The ppipac server did not answer in time."));
+      controller.abort();
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([
+      requestOnce<T>(path, { ...rest, signal: controller.signal }),
+      expired,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function requestOnce<T>(
+  path: string,
+  options: Omit<RequestOptions, "timeoutMs">,
+): Promise<T> {
   const { method = "GET", body, auth = true, signal, quiet = false } = options;
   const headers = new Headers({ Accept: "application/json" });
   const token = auth ? authToken() : null;
@@ -781,6 +809,9 @@ export const api = {
     return request<BetaMessage>(`/chats/${encodeURIComponent(chatId)}/messages`, {
       method: "POST",
       body,
+      // One tab sends for all of them, so it must not wait forever. Sending the
+      // same client id again returns the message if it did arrive.
+      timeoutMs: SEND_TIMEOUT_MS,
     });
   },
 
