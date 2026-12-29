@@ -431,6 +431,98 @@ Archives made before a restore are not pruned for 30 days after it, whatever
 by the same Google OAuth client. A new server must use the same Google project
 credentials (`GOOGLE_CLIENT_ID`) as the old one, otherwise the list is empty.
 
+### Files only on Google Drive
+
+Old files can be removed from the server once their copy on Drive is proven
+good. **Off by default; only the user turns it on.** Everything lives under
+`/api/v1/backup/drive`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| PATCH | `/settings` `{"keep_old_only_on_drive": true}` | Turn it on or off. Off stops further removal and brings nothing back by itself: offer fetching back |
+| GET | `/status` | Has `offload`, see below |
+| POST | `/offload/fetch-back` `{"disconnect": false, "remove_files": false}` | Bring all files back to the server in the background (`202`, answers with the status). Turns the setting off. With `disconnect` Drive is unlinked after the last file was verified here, with `remove_files` as well after its files on Drive were deleted |
+| POST | `/offload/fetch-back/cancel` | Stop bringing back; what is here stays here |
+| POST | `/offload/resume` | Go on after `stopped` |
+| GET | `/offload/lost` | `{"files": [{"media_id": "…", "size": 1, "since": "…"}]}`, up to 100 |
+
+```json
+"offload": {
+  "enabled": false, "older_than_days": 30,
+  "state": "off", "reason": null,
+  "files": 0, "bytes": 0, "lost_files": 0, "lost_bytes": 0,
+  "fetch_back": null
+}
+```
+
+- `files`, `bytes`: files that are only on Drive, and the space that frees on
+  the server. They may be above 0 while `enabled` is `false`.
+- `state`: `off`; `running` (looking for files to remove); `idle` (all done for
+  now); `waiting` with `reason` `vault_locked`, `offline`, `rate_limited`,
+  `access_revoked`, `paused` (the file backup is paused or off), `restoring`, or
+  `no_recent_archive` (removal needs a message backup of the last 7 days);
+  `stopped` with `reason` `sample_failed`: a trial download was not what it
+  should be, so nothing more is removed until the user calls `/offload/resume`.
+- `lost_files`: files whose only copy is not on Drive any more (somebody deleted
+  it there). Show this; it is never repaired silently, but a copy that turns up
+  again is noticed.
+- `fetch_back` while it is active:
+
+```json
+{ "then": "disconnect", "remove_files": false,
+  "state": "running", "reason": null, "retry_at": null,
+  "done_files": 3, "total_files": 10, "done_bytes": 123, "total_bytes": 456,
+  "needed_bytes": 333, "free_bytes": 99999999 }
+```
+
+  `state` is `running`, `waiting` (`vault_locked`, `offline`, `rate_limited`,
+  `server_disk_full`) or `blocked` (`access_revoked`, `drive_not_connected`,
+  `files_lost`: the rest is here, but some files are neither here nor on Drive;
+  the user has to disconnect with `discard_offloaded` or cancel). It survives a
+  restart and ends as `null`.
+
+Errors of `fetch-back`: `409 nothing_to_fetch`, `409 drive_not_connected`,
+`409 restore_in_progress`, `409 drive_disconnecting`, `409 server_disk_full`
+with `details {"needed_bytes", "free_bytes"}`.
+`PATCH /settings` with `true` answers `409 fetch_back_in_progress` during one.
+
+**Disconnecting.** `POST /disconnect` answers `409 files_only_on_drive` with
+`details {"files": 10, "bytes": 456, "lost_files": 0}` while files are only on
+Drive. Then offer:
+
+1. bring them back first: `POST /offload/fetch-back {"disconnect": true,
+   "remove_files": <as the user chose>}` (recommended);
+2. disconnect anyway: `{"remove_files": …, "discard_offloaded": true}`. Without
+   `remove_files` the files cannot be opened until **the same** Google account
+   is linked again; with it they are **lost for good**. Say so clearly.
+
+**Another Google account.** While files are only on Drive, linking an account
+that does not have them is refused: the redirect has
+`reason=other_google_account`. `POST /connect {"allow_other_account": true}`
+permits it; the files then count as lost until the first account is back.
+
+**Opening a file.** Nothing changes for clients: `GET /media/:id` (also with
+`Range`), forwarding and export work as before, only slower the first time; the
+server keeps opened files for up to a day. Thumbnails always stay on the server.
+When the file cannot be had, `GET /media/:id` answers one of these, never a
+short or empty file. Show a text, not a broken picture:
+
+| Status and code | Meaning |
+| --- | --- |
+| `503 media_drive_unreachable` | Google does not answer or asks to wait (`Retry-After`, `retry_after_ms`); offer "try again" |
+| `503 media_drive_access` | Drive is not linked, or the permission is gone: connect it again |
+| `404 media_lost` | the copy is not on Drive any more |
+| `502 media_damaged` | the copy is not what it should be |
+| `404 media_missing`, `404 media_restoring` | as after a restore |
+
+An account export with media lists files it could not get in `media_errors`:
+`[{"id": "…", "code": "media_drive_unreachable"}]`.
+
+Deleting a message deletes the copy on Drive as before. When the app keeps the
+content of deleted messages, the file is brought back to the server first.
+After a cancelled restore files that are on Drive count as "only on Drive": they
+open on demand, and `/restore/retry` still brings all of them.
+
 ### Media
 
 | Method | Path | Auth | Purpose |
