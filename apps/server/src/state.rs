@@ -568,13 +568,19 @@ impl AppState {
                         scheduler_wake.notify_waiters();
                         if let Ok(Some(user)) = app.db.find_user_by_id(user_id).await {
                             crate::local::flush_pending(&app, user.clone()).await;
-                            crate::local::refresh_names(&app, &user).await;
                             crate::api::flush_pending_bridge(&app, &user).await;
                             // Beeper-style user sessions live only while the
                             // vault is open; reconnect them after a restart.
                             let resume_state = Arc::new(app.detached());
+                            let names_state = Arc::clone(&resume_state);
+                            let names_user = user.clone();
                             tokio::spawn(async move {
                                 crate::api::resume_accounts(&resume_state, &user).await;
+                            });
+                            // On its own: catching up on names must not hold
+                            // back the reconnect above.
+                            tokio::spawn(async move {
+                                crate::local::refresh_names(&names_state, &names_user).await;
                             });
                         }
                         ws.broadcast(user_id, json!({"type": "vault.unlocked", "data": {}}));
