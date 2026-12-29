@@ -1859,6 +1859,8 @@ export const ja: Record<TranslationKey, string> = {
   "offline.checking": "確認中…",
   "offline.outboxQueuedOne": "1 message queued · sends when back online",
   "offline.outboxQueuedOther": "{count} messages queued · sends when back online",
+  "offline.outboxRetryingOne": "1件のメッセージが未送信です · 再試行しています",
+  "offline.outboxRetryingOther": "{count}件のメッセージが未送信です · 再試行しています",
   "offline.outboxLockedOne": "1 message waiting · unlock to send",
   "offline.outboxLockedOther": "{count} messages waiting · unlock to send",
   "offline.outboxSendNow": "Send now",

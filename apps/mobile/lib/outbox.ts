@@ -999,6 +999,21 @@ export function outboxCounts(
   return counts;
 }
 
+/**
+ * How many messages to mention while the server is reachable: none as long as
+ * everything is simply on its way (the bubble shows an upload), and all that
+ * wait once one of them had to be tried again.
+ */
+export function outboxRetrying(entries: readonly OutboxEntry[]): number {
+  const pending = entries.filter(
+    (entry) =>
+      entry.status === "queued" ||
+      entry.status === "uploading" ||
+      entry.status === "sending",
+  );
+  return pending.some((entry) => entry.attempts > 0) ? pending.length : 0;
+}
+
 /** Build the send body from an entry once uploads have produced media ids. */
 export function outboxSendBody(entry: OutboxEntry): BetaMessageCreate {
   const mediaIds = entry.media

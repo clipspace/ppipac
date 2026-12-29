@@ -1802,6 +1802,8 @@ export const ko: Record<TranslationKey, string> = {
   "offline.checking": "확인 중…",
   "offline.outboxQueuedOne": "1 message queued · sends when back online",
   "offline.outboxQueuedOther": "{count} messages queued · sends when back online",
+  "offline.outboxRetryingOne": "메시지 1개가 아직 전송되지 않음 · 다시 시도 중",
+  "offline.outboxRetryingOther": "메시지 {count}개가 아직 전송되지 않음 · 다시 시도 중",
   "offline.outboxLockedOne": "1 message waiting · unlock to send",
   "offline.outboxLockedOther": "{count} messages waiting · unlock to send",
   "offline.outboxSendNow": "Send now",

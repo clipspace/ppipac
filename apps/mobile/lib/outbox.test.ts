@@ -18,6 +18,7 @@ import {
   nextOutboxWakeAt,
   orderOutboxEntries,
   outboxHoldsChat,
+  outboxRetrying,
   outboxCounts,
   outboxErrorCode,
   outboxErrorText,
@@ -569,6 +570,13 @@ describe("quota and counters", () => {
     );
     expect(quota.reason).toBe("entries");
     expect(quota.entry).toBeNull();
+  });
+
+  it("stays quiet online while messages are simply uploading", () => {
+    const uploading = entry("a", { status: "uploading" });
+    expect(outboxRetrying([uploading, entry("b")])).toBe(0);
+    expect(outboxRetrying([entry("a", { attempts: 1 }), entry("b")])).toBe(2);
+    expect(outboxRetrying([entry("a", { status: "failed", attempts: 2 })])).toBe(0);
   });
 
   it("derives pending/paused/failed counts for the banner", () => {
