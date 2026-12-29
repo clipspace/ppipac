@@ -439,9 +439,66 @@ test("runCoderJob: mock runner posts ack then final reply, no real opencode", as
   }
 });
 
-test("canUseCoder: only Jáchym and Daniel may start agents", () => {
+test("classifyMessage: code intent anywhere, trailing ok? and follow-ups become coder", () => {
+  for (const text of [
+    "Opava v kódu všechny tyhle věci co jsem poslal dneska ok?",
+    "taky pošli agentovi",
+    "a taky pošli agentovi",
+    "a oprav to",
+    "ještě přidej test pro parser",
+    "oprav to",
+    "oprav to ok?",
+    "oprav to prosím",
+    "fixni to",
+    "fixni to dík",
+    "v kódu oprav tlačítko",
+    "uprav v repu tlačítko",
+    "tohle oprav v kódu",
+    "pošli to coderovi",
+    "coder to má udělat",
+    "Opava v kódu:\n- oprav přihlášení\n- přidej test\nok?",
+  ]) {
+    assert.equal(classifyMessage(text), "coder", JSON.stringify(text));
+  }
+});
+
+test("classifyMessage: plain questions and chit-chat without code intent stay chat", () => {
+  for (const text of [
+    "ahoj",
+    "ahoj!",
+    "co je nového?",
+    "jak to jde?",
+    "jak se máš?",
+    "mám v kódu chybu",
+    "status ?",
+  ]) {
+    assert.equal(classifyMessage(text), "chat", JSON.stringify(text));
+  }
+});
+
+test("routeMessage: multi-line pile and trailing ok? routes coder with full text intact", () => {
+  const pile =
+    "Opava v kódu všechny tyhle věci co jsem poslal dneska:\n" +
+    "1) oprav přihlášení\n" +
+    "2) přidej tmavý režim\n" +
+    "ok?";
+  const message = { text: pile };
+  assert.equal(classifyMessage(pile), "coder");
+  assert.equal(routeMessage(message), "coder");
+  assert.equal(message.text, pile);
+  const prompt = buildCoderPrompt(message.text);
+  assert.ok(prompt.includes("oprav přihlášení"));
+  assert.ok(prompt.includes("přidej tmavý režim"));
+  assert.ok(!prompt.includes("opravdu"));
+});
+
+test("canUseCoder: only Jáchym, Ocko and Daniel may start agents", () => {
   const allowed = coderUsers({});
-  for (const name of ["jachymsolta", "dandul", "Dandul"]) {
+  assert.deepEqual(
+    [...allowed].sort(),
+    ["dandul", "jachymsolta", "ockotajny"],
+  );
+  for (const name of ["jachymsolta", "ockotajny", "dandul", "Dandul", "OckoTajny"]) {
     assert.equal(canUseCoder(name, allowed), true, name);
   }
   for (const name of ["clippal", "somebody", "dandul2", "", null, undefined]) {
