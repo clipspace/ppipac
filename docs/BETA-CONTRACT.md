@@ -493,6 +493,16 @@ account, source). The public API never returns credentials. The bridge receives
 them only over loopback at start; no logging. Tokens must be revocable from the
 UI (`logout`/delete).
 
+## Google Drive backup
+
+- Bridges mark content that is meant to vanish (`view_once`, `ephemeral`,
+  `ephemeral_seconds`, `expires_at`, Meta's `raven_media` with `view_mode`) in
+  the message or its `raw_metadata`. The server keeps such content out of the
+  archive and off Drive; a mark that only arrives with a replay or an edit
+  removes a copy that was made already.
+- The clients' API is in `docs/API.md` ("Drive encrypted backups" and "Restore
+  from Google Drive"), setup and limits in `docs/DEPLOYMENT.md`.
+
 ## UI requirements (web is the beta reference)
 
 - Unified inbox: source rail/filter, account switcher, source badges, unread,

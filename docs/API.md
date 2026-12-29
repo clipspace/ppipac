@@ -191,7 +191,10 @@ plaintext header carries `version`, `username`, `created_at`, `cipher`,
 `chunk_size`, KDF info and the `wrapped_dek_b64` (AAD binds header hash and
 chunk index). Contents: `vault.json` (without `verifier_b64`), a consistent
 `messages.db` snapshot via `VACUUM INTO`, `whatsapp/creds.enc` and per-account
-`accounts/<id>/credentials.enc`. Media files are never in the archive.
+`accounts/<id>/credentials.enc`. Media files are never in the archive. The
+snapshot has no content of view-once and disappearing messages; messages that
+were deleted but are kept by the app stay in it. Names on Drive are random and
+the properties carry an opaque owner tag; older archives carry the username.
 Avatars, caches, WAL/SHM and `*.bak-*` files are excluded. Manual restore steps
 (derive KEK from header KDF, unwrap DEK, decrypt chunks, unpack into
 `DATA/users/<username>/`, recreate verifier) are documented in
@@ -208,8 +211,10 @@ server, default `1000000`, `0` for no limit). Live instance: redirect
 **Schedule/limits:** worker scans user dirs every 5 s (mtime + digest) and
 marks dirty; auto backup debounces 60 s after the last change with a 5 min max
 wait, skips while locked and resumes on unlock; per-user mutex; Drive folder
-`ppipac-backups`; multipart/resumable upload with retries; retention prunes old
-backups by default keeping 10 on the user's Drive.
+`ppipac-backups`; multipart/resumable upload with retries; retention keeps the
+newest `retention_keep` archives, one per day for 7 days and one per week for 4
+weeks, and never prunes much richer archives or anything on the day the message
+database shrank or was created anew (`apps/server/src/backup/retention.rs`).
 
 **Media files** are uploaded one by one, newest first, to
 `ppipac-backups/media`, each only once (`apps/server/src/backup/media.rs`).
@@ -217,9 +222,10 @@ Every file is encrypted before it leaves the server with a key derived from the
 vault DEK (`media_crypto.rs` documents the format); names on Drive are keyed
 hashes and sizes are padded, so Google sees no content, name, type or exact
 size. The worker needs an unlocked vault and never extends the unlock window.
-View-once, expiring and disappearing content is never uploaded, and a copy is
-deleted when its last message is deleted. Files the database suddenly lost are
-kept for a day when they are many, and forever when the database is empty.
+View-once, expiring and disappearing content is never uploaded, also not when
+it was forwarded. A copy is deleted when its last message is deleted, and only
+with a record of that deletion: files that are just missing in the database
+stay on Drive.
 
 `status.media` has `state` (`off`, `idle`, `running`, `waiting`, `paused`,
 `blocked`, `done`), `reason` (`vault_locked`, `offline`, `rate_limited`,

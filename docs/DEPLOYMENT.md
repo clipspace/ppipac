@@ -164,6 +164,76 @@ Baking `PUBLIC_URL` in breaks every other hostname through CORS.
   view-once media are retained for the owner until purged.
 - Test a restore on a second host before you need it.
 
+### Encrypted backup to Google Drive (optional)
+
+Every user can link their own Google account in the settings. Set it up once
+per server:
+
+1. In the Google Cloud console create a project, enable the **Google Drive
+   API**, and configure the OAuth consent screen with the scopes `openid`,
+   `email` and `https://www.googleapis.com/auth/drive.file`. While the app is
+   in "testing", add every user as a test user; Google then also ends each link
+   after 7 days, so publish it for real use.
+2. Create an OAuth client of the type **Web application** with the redirect URI
+   `<PUBLIC_URL>/api/v1/backup/drive/callback`.
+3. Put `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `BACKUP_TOKEN_KEY`
+   (`openssl rand -base64 32`; encrypts the Google tokens in the database) into
+   `deploy/.env`. Losing `BACKUP_TOKEN_KEY` only means linking again.
+4. Optional: `DRIVE_MEDIA_BYTES_PER_SEC` limits the upload of files for the
+   whole server (default `1000000`, `0` for no limit).
+
+**Keep the OAuth client.** With the scope `drive.file` Google shows an app only
+the files that the same OAuth project created. A new server can restore the
+backups of an old one only when it uses the credentials of the same Google
+Cloud project. Write them down somewhere else than on the server.
+
+What Google gets, all of it encrypted before it leaves the server:
+
+- An archive for every state worth keeping: messages, chats, contacts, rules
+  and the credentials of linked networks. Its readable header has the username,
+  the time, the key derivation settings and the key wrapped by the user's
+  password or PIN, because a restore needs them. **So an archive is only as
+  strong as that password or PIN**: whoever gets the file can guess offline. A
+  short numeric PIN does not withstand that. The server never sees the PIN and
+  cannot check it; clients can tell from `kdf.kek_source` whether a PIN is used
+  and should ask for a longer one or the password.
+- One file for every attachment, with a random-looking name and a padded size.
+- Properties: the kind of file, a tag that is the same for all files of an
+  account, checksums of the encrypted content. Names of new archives are
+  random; those made before this version contain the username.
+
+What never goes there: view-once media, disappearing messages and their files
+(the rows stay in the archive without content), avatars, caches and everything
+in the server's own database (accounts, preferences, scheduled messages,
+reminders). Messages that a user or a sender deleted are kept in the archive as
+long as ppipac keeps them; their files are deleted from Drive.
+
+Which archives are kept: the newest ones up to the user's limit (default 10),
+one for each of the last 7 days and one for each of the last 4 weeks that have
+any. Archives with more than twice as many messages, or more than twice the
+size, than the newest one are never deleted, and nothing is deleted for a day
+after such a drop or after the message database was created anew. An attachment
+is deleted from Drive only when its deletion was recorded, never because it is
+missing on the server.
+
+Limits to know about:
+
+- The link is confirmed at Google by whoever opens the consent page; ppipac
+  cannot tell whether that is the person who asked for it, because phones and
+  the desktop app open it in another browser. Do not confirm a consent page
+  that somebody sent you: your Drive would be linked to their account.
+- Archives from before the owner tag are never pruned, and after unlinking once
+  "delete everything" does not find them. Delete them on Drive by hand.
+- Unlinking does not revoke the permission at Google; users can do so at
+  <https://myaccount.google.com/permissions>. Deleting a ppipac account leaves
+  its files on Drive, so use "delete everything" first.
+- After linking another Google account, files deleted in ppipac while the first
+  one is not linked stay on that Drive until it is linked again.
+- A file is held in memory as a whole while it is uploaded. That is fine at the
+  default size limit; think of it before raising `INTERNAL_MAX_UPLOAD_BYTES`.
+- `server.db` and `messages.db` store size and SHA-256 of attachments in the
+  clear. Whoever can read them can tell that a user has a file they know.
+
 ## 6. Updates
 
 - Server/web/desktop: build from the `beta` branch, run the full test matrix,
