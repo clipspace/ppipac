@@ -9,6 +9,7 @@ import {
   textAfterSend,
   toStagedDraft,
   uploadSummary,
+  withoutQueued,
   withoutSent,
   type StagedLike,
 } from "./staged-draft";
@@ -139,6 +140,63 @@ describe("staged draft store", () => {
     await store.clear();
     expect(await store.read("chat-1")).toBeNull();
     expect(storage.data.has(STAGED_DRAFTS_KEY)).toBe(false);
+  });
+
+  it("does not offer again what the outbox already has after a crash", async () => {
+    const storage = memory();
+    // Send was pressed with two photos; the app died with the first one queued.
+    await createStagedDraftStore(storage).save(
+      "chat-1",
+      toStagedDraft(
+        [staged("a", { clientId: "id-a" }), staged("b", { clientId: "id-b" })],
+        true,
+        { text: "caption", clientId: "id-a" },
+      ),
+    );
+    const draft = (await createStagedDraftStore(storage).read("chat-1"))!;
+    const left = withoutQueued(draft, new Set(["id-a"]));
+    expect(left.items.map((item) => item.clientId)).toEqual(["id-b"]);
+    expect(left.textSent).toBe(true);
+    // View once went with the first photo.
+    expect(left.viewOnce).toBe(false);
+    // Nothing queued: everything returns with its id, so a repeat is deduped.
+    const all = withoutQueued(draft, new Set());
+    expect(all.items.map((item) => item.clientId)).toEqual(["id-a", "id-b"]);
+    expect(all).toMatchObject({ viewOnce: true, textSent: false });
+  });
+
+  it("lets go of a message once it was delivered", async () => {
+    const storage = memory();
+    const store = createStagedDraftStore(storage);
+    await store.save(
+      "chat-1",
+      toStagedDraft(
+        [staged("a", { clientId: "id-a" }), staged("b", { clientId: "id-b" })],
+        false,
+        { text: "caption", clientId: "id-a" },
+      ),
+    );
+    expect(await store.release("chat-1", "other")).toBeNull();
+    expect(await store.release("chat-2", "id-a")).toBeNull();
+    expect(await store.release("chat-1", "id-a")).toBe("caption");
+    expect((await store.read("chat-1"))?.items.map((item) => item.name)).toEqual([
+      "b.jpg",
+    ]);
+    expect(await store.release("chat-1", "id-b")).toBeNull();
+    expect(await store.read("chat-1")).toBeNull();
+  });
+
+  it("remembers a text without attachments that was being saved", async () => {
+    const storage = memory();
+    const sending = { text: "hi", clientId: "id-t" };
+    await createStagedDraftStore(storage).save(
+      "chat-1",
+      toStagedDraft([], false, sending),
+    );
+    const store = createStagedDraftStore(storage);
+    expect((await store.read("chat-1"))?.sending).toEqual(sending);
+    expect(await store.release("chat-1", "id-t")).toBe("hi");
+    expect(await store.read("chat-1")).toBeNull();
   });
 
   it("ignores a damaged document", () => {

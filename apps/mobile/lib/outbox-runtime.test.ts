@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   sendMessage: vi.fn(),
   uploadOutboxMedia: vi.fn(),
   data: new Map<string, string>(),
+  drafts: new Map<string, string>(),
 }));
 
 vi.mock("react-native", () => ({ Platform: { OS: "web" } }));
@@ -26,6 +27,11 @@ vi.mock("./kv", () => ({
     getAllKeys: async () => [...mocks.data.keys()],
   },
 }));
+vi.mock("./local-prefs", () => ({
+  readDraft: async (chatId: string) => mocks.drafts.get(chatId) ?? "",
+  saveDraft: async (chatId: string, text: string) =>
+    void mocks.drafts.set(chatId, text),
+}));
 vi.mock("./query", () => ({
   queryClient: { getQueryData: () => undefined, setQueryData: () => undefined },
   queryKeys: { messages: (id: string) => ["messages", id], chats: ["chats"] },
@@ -43,8 +49,10 @@ import {
   cancelOutboxMessage,
   enqueueOutboxMessage,
   getOutboxEntryByClientId,
+  outboxClientIds,
   setOutboxAuthState,
 } from "./outbox-runtime";
+import { stagedDrafts } from "./staged-draft-store";
 
 const send = (id: string) =>
   enqueueOutboxMessage({
@@ -54,7 +62,7 @@ const send = (id: string) =>
   });
 const sent = () => mocks.sendMessage.mock.calls.map((call) => call[1].client_id);
 
-describe("cancelling an outbox message", () => {
+describe("outbox runtime", () => {
   afterEach(async () => {
     await setOutboxAuthState("signed_out", null);
     mocks.sendMessage.mockReset();
@@ -97,5 +105,26 @@ describe("cancelling an outbox message", () => {
     expect(getOutboxEntryByClientId("refused")).toBeNull();
     await send("later");
     await vi.waitFor(() => expect(sent()).toEqual(["refused", "next", "later"]));
+  });
+
+  it("clears a draft left by a crash once its message is delivered", async () => {
+    // The composer never got to clear this caption before the app closed.
+    mocks.drafts.set("c1", "caption");
+    await stagedDrafts.save("c1", {
+      items: [],
+      viewOnce: false,
+      sending: { text: "caption", clientId: "caption" },
+    });
+    mocks.sendMessage.mockImplementation(async (_chat, body) => ({
+      id: "server-1",
+      status: "sent",
+      ...body,
+    }));
+    await setOutboxAuthState("locked", "u1");
+    await send("caption");
+    expect((await outboxClientIds("u1")).has("caption")).toBe(true);
+    await setOutboxAuthState("unlocked", "u1");
+    await vi.waitFor(() => expect(mocks.drafts.get("c1")).toBe(""));
+    expect(await stagedDrafts.read("c1")).toBeNull();
   });
 });

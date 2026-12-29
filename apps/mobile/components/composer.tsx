@@ -52,7 +52,6 @@ import { replyReducer } from "@/lib/composer-reply";
 import {
   buildMentionIndex,
   composerOwner,
-  draftClientIds,
   draftSeed,
   insertMentionText,
   isStaleDraftEcho,
@@ -120,10 +119,14 @@ import {
   textAfterSend,
   toStagedDraft,
   uploadSummary,
+  withoutQueued,
   withoutSent,
+  type DraftSending,
 } from "@/lib/staged-draft";
 import { stagedDrafts } from "@/lib/staged-draft-store";
-import { getDraft } from "@/lib/local-prefs";
+import { useAuth } from "@/lib/auth";
+import { getDraft, readDraft } from "@/lib/local-prefs";
+import { outboxClientIds } from "@/lib/outbox-runtime";
 import {
   forgetUpload,
   handOffUpload,
@@ -258,6 +261,8 @@ interface Staged {
   kind: MediaKind;
   /** Recorded in the voice bar, so the upload is sent as a WhatsApp voice note. */
   voiceNote?: boolean;
+  /** The message that carries it, fixed by the first press of Send. */
+  clientId?: string;
   /** The picker's byte count, shown while `media` is absent. */
   size?: number;
   upload: UploadState;
@@ -427,8 +432,11 @@ export const Composer = memo(function Composer({
   /** True from submit latch until every body in the send cycle settles. */
   const [sending, setSending] = useState(false);
   const inFlightRef = useRef(false);
-  /** Stable client ids for the draft currently being submitted. */
-  const draftClientIdsRef = useRef<string[] | null>(null);
+  /** The id a text without attachments keeps while it is tried again. */
+  const textSendRef = useRef<DraftSending | null>(null);
+  /** The send being saved, stored with the draft until the outbox has it. */
+  const sendingRef = useRef<DraftSending | null>(null);
+  const userId = useAuth().user?.id ?? "";
   /** Imperative handle so a controlled clear also clears the native field. */
   const inputRef = useRef<TextInputInstance | null>(null);
   /**
@@ -656,10 +664,30 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (!draftKey) return;
     let cancelled = false;
-    void stagedDrafts.read(draftKey).then((draft) => {
+    void (async () => {
+      const draft = await stagedDrafts.read(draftKey);
+      const left = draft
+        ? withoutQueued(
+            draft,
+            userId ? await outboxClientIds(userId) : new Set<string>(),
+          )
+        : null;
+      const sending = draft?.sending;
+      if (sending && left?.textSent) {
+        // Its message is in the outbox already; only the text stayed behind.
+        const stored = await readDraft(draftKey);
+        if (cancelled) return;
+        if (sending.text && latestText.current === sending.text) {
+          updateText("");
+          clearNativeInput();
+        }
+        if (sending.text && stored === sending.text) onTextChange?.("");
+      } else if (sending && left?.items.length === 0) {
+        textSendRef.current = sending;
+      }
       if (cancelled) return;
       stagedRestored.current = true;
-      const items = draft?.items ?? [];
+      const items = left?.items ?? [];
       if (items.length > 0) {
         updateStaged((current) =>
           [
@@ -673,17 +701,18 @@ export const Composer = memo(function Composer({
                 : {}),
               kind: item.kind,
               ...(item.voiceNote ? { voiceNote: true } : {}),
+              ...(item.clientId ? { clientId: item.clientId } : {}),
               upload: { phase: "done", progress: 1 },
             })),
             ...current,
           ].slice(0, MAX_PHOTOS),
         );
         uploadWaiting();
-        if (draft?.viewOnce) setViewOnce(true);
-      } else if (stagedRef.current.length > 0) {
-        saveStaged();
+        if (left?.viewOnce) setViewOnce(true);
+      } else {
+        void saveStaged();
       }
-    });
+    })();
     return () => {
       cancelled = true;
     };
@@ -691,13 +720,16 @@ export const Composer = memo(function Composer({
   }, [draftKey]);
 
   function saveStaged(once: boolean = viewOnceRef.current) {
-    if (!draftKey || !stagedRestored.current) return;
-    void stagedDrafts.save(draftKey, toStagedDraft(stagedRef.current, once));
+    if (!draftKey || !stagedRestored.current) return Promise.resolve();
+    return stagedDrafts.save(
+      draftKey,
+      toStagedDraft(stagedRef.current, once, sendingRef.current),
+    );
   }
 
   useEffect(() => {
     viewOnceRef.current = viewOnce;
-    saveStaged(viewOnce);
+    void saveStaged(viewOnce);
     // Upload progress changes `staged` often and is not worth a write.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewOnce]);
@@ -923,7 +955,7 @@ export const Composer = memo(function Composer({
         (item, at) =>
           item.key !== previous[at]?.key || item.media !== previous[at]?.media,
       );
-    if (changed && mountedRef.current) saveStaged();
+    if (changed && mountedRef.current) void saveStaged();
   }
 
   /** A fresh local key for one staged upload. */
@@ -1419,12 +1451,18 @@ export const Composer = memo(function Composer({
   /**
    * Take what was sent out of the composer. A queued send clears it only once
    * its files are saved, so whatever was typed or attached meanwhile stays.
+   * `sentText` is null when the message with the text did not make it.
    */
-  function clearDraft(sentText: string, sentKeys: readonly string[]) {
-    // Sending is still "the user has typed here": an emptied field must stay
-    // empty even if the store echoes something back a tick later. updateText
-    // advances the synchronous mirror so a queued submit sees an empty draft.
+  function clearDraft(sentText: string | null, sentKeys: readonly string[]) {
+    updateStaged((current) => withoutSent(current, sentKeys));
+    if (sentText === null) {
+      void saveStaged();
+      return;
+    }
     if (mountedRef.current && !latest.current.editing) {
+      // Sending is still "the user has typed here": an emptied field must stay
+      // empty even if the store echoes something back a tick later. updateText
+      // advances the synchronous mirror so a queued submit sees an empty draft.
       typedSinceSeed.current = true;
       const rest = textAfterSend(latestText.current, sentText);
       guardSentEcho();
@@ -1442,9 +1480,7 @@ export const Composer = memo(function Composer({
       // stored draft still has the sent text, perhaps with newer words.
       onTextChange?.(textAfterSend(getDraft(draftKey), sentText));
     }
-    updateStaged((current) => withoutSent(current, sentKeys));
-    // The chat may already be closed; its stored draft still has to go.
-    if (!mountedRef.current) saveStaged(false);
+    void saveStaged(false);
     setViewOnce(false);
     setError(null);
     setMentionQuery(null);
@@ -1480,7 +1516,6 @@ export const Composer = memo(function Composer({
     // see `inFlightRef` (and the cleared draft) immediately.
     inFlightRef.current = true;
     setSending(true);
-    let keepDraftClientIds = false;
     try {
       // Capture the staged items before clearDraft empties the strip so each
       // body's optimistic bubble is drawn as the right kind (video, voice...)
@@ -1490,14 +1525,17 @@ export const Composer = memo(function Composer({
       const sentKeys = readyItems.map((item) => item.key);
       const draftBodies = buildBodies();
       if (draftBodies.length === 0) return;
-      // The same draft reuses its ids; a media album gets one distinct id per
-      // body so the server dedupes a repeated submit without collapsing rows.
-      const ids = draftClientIds(
-        draftBodies.length,
-        draftClientIdsRef.current,
-        createClientId,
-      );
-      draftClientIdsRef.current = ids;
+      // A repeated send of the same draft reuses its ids, so neither the outbox
+      // nor the server takes it twice. An id belongs to one attachment, not to
+      // a position: the strip may change between two tries.
+      const ids =
+        readyItems.length > 0
+          ? readyItems.map((item) => item.clientId ?? createClientId())
+          : [
+              textSendRef.current?.text === sentText
+                ? textSendRef.current.clientId
+                : createClientId(),
+            ];
       const bodies = draftBodies.map((body, index) => ({
         ...body,
         client_id: ids[index] ?? createClientId(),
@@ -1528,6 +1566,8 @@ export const Composer = memo(function Composer({
         }
       };
       const finishSubmit = () => {
+        // The same words sent again are a new message.
+        textSendRef.current = null;
         clearDraft(sentText, sentKeys);
         releaseReplyIfSpent();
         kickSendAnimation();
@@ -1536,6 +1576,18 @@ export const Composer = memo(function Composer({
         finishSubmit();
       } else {
         for (const key of sentKeys) handedOverRef.current.add(key);
+        const sending = { text: sentText, clientId: bodies[0]!.client_id };
+        sendingRef.current = sending;
+        if (readyItems.length === 0) textSendRef.current = sending;
+        updateStaged((current) =>
+          current.map((item) => {
+            const at = sentKeys.indexOf(item.key);
+            return at === -1 ? item : { ...item, clientId: ids[at] };
+          }),
+        );
+        // Stored before the outbox gets anything: if the app is closed in
+        // between, the ids tell what was queued already.
+        await saveStaged();
       }
       const requests: Promise<unknown>[] = [];
       for (let index = 0; index < bodies.length; index += 1) {
@@ -1578,15 +1630,21 @@ export const Composer = memo(function Composer({
       }
       const results = await Promise.allSettled(requests);
       if (durableQueue) {
+        sendingRef.current = null;
         const failure = results.find(
           (result): result is PromiseRejectedResult =>
             result.status === "rejected",
         );
         if (failure) {
-          keepDraftClientIds = true;
-          // Still in the strip, so their uploads carry on here.
-          for (const key of sentKeys) handedOverRef.current.delete(key);
-          void queueUploads(sentKeys, true);
+          // What the outbox took is on its way; only the rest stays here.
+          const saved = (_key: string, at: number) =>
+            results[at]?.status === "fulfilled";
+          const firstSaved = results[0]?.status === "fulfilled";
+          const kept = sentKeys.filter((key, at) => !saved(key, at));
+          clearDraft(firstSaved ? sentText : null, sentKeys.filter(saved));
+          if (firstSaved) releaseReplyIfSpent();
+          for (const key of kept) handedOverRef.current.delete(key);
+          void queueUploads(kept, true);
           const message =
             failure.reason instanceof Error && failure.reason.message
               ? failure.reason.message
@@ -1598,7 +1656,6 @@ export const Composer = memo(function Composer({
       }
     } finally {
       inFlightRef.current = false;
-      if (!keepDraftClientIds) draftClientIdsRef.current = null;
       setSending(false);
     }
   }

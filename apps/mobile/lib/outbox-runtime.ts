@@ -54,7 +54,7 @@ import {
 } from "./api";
 import { translateCurrent } from "./i18n/locales";
 import { kv } from "./kv";
-import { stagedDrafts } from "./staged-draft-store";
+import { releaseSentDraft, stagedDrafts } from "./staged-draft-store";
 import { forgetUploads, takeHandedUpload } from "./upload-handoff";
 import {
   patchMessageInPlace,
@@ -201,6 +201,7 @@ function patchChatRowFailure(
 function handleResult(event: OutboxResultEvent): void {
   if (event.kind === "sent") {
     const { entry, message } = event;
+    void releaseSentDraft(entry.chat_id, entry.client_id).catch(() => undefined);
     updateMessages(entry.chat_id, (data) =>
       applyOutboxSentToPages(data, entry, message),
     );
@@ -561,6 +562,12 @@ export function getOutboxEntryByClientId(
 export function outboxBlocksDirectSend(chatId: string): boolean {
   const user = runnerUserId ?? authUserId;
   return Boolean(user) && outboxHoldsChat(outboxStore.getEntries(user!), chatId);
+}
+
+/** Client ids of everything this account still has in the outbox. */
+export async function outboxClientIds(userId: string): Promise<Set<string>> {
+  const entries = await outboxStore.loadUser(userId).catch(() => []);
+  return new Set(entries.map((entry) => entry.client_id));
 }
 
 /** Whether an outbox entry currently exists (used before enqueueing manually). */

@@ -12,6 +12,8 @@ export interface StagedLike {
   name: string;
   kind: MediaKind;
   voiceNote?: boolean;
+  /** Set once Send was pressed; the message keeps it however often it is tried. */
+  clientId?: string;
   upload: UploadState;
 }
 
@@ -22,11 +24,37 @@ export interface StagedDraftItem {
   voiceNote?: boolean;
   media?: MediaRef;
   file?: UploadAsset;
+  clientId?: string;
+}
+
+/** A send that was being saved when this draft was written. */
+export interface DraftSending {
+  /** The field's text, carried by the message with `clientId`. */
+  text: string;
+  clientId: string;
 }
 
 export interface StagedDraft {
   items: StagedDraftItem[];
   viewOnce: boolean;
+  sending?: DraftSending;
+}
+
+/**
+ * What of a stored draft is still unsent. The app may have been closed after
+ * messages were queued but before the composer let go of them; those are in the
+ * outbox and must not be offered for sending again.
+ */
+export function withoutQueued(
+  draft: StagedDraft,
+  queued: ReadonlySet<string>,
+): { items: StagedDraftItem[]; viewOnce: boolean; textSent: boolean } {
+  const items = draft.items.filter(
+    (item) => !item.clientId || !queued.has(item.clientId),
+  );
+  const textSent = Boolean(draft.sending && queued.has(draft.sending.clientId));
+  // View once belongs to the message that carries the text.
+  return { items, viewOnce: draft.viewOnce && !textSent, textSent };
 }
 
 /**
@@ -81,8 +109,10 @@ export function uploadSummary(
 export function toStagedDraft(
   staged: readonly StagedLike[],
   viewOnce: boolean,
+  sending: DraftSending | null = null,
 ): StagedDraft {
   return {
+    ...(sending ? { sending } : {}),
     viewOnce: viewOnce && staged.length > 0,
     items: staged.map((item) => ({
       name: item.name,
@@ -90,6 +120,7 @@ export function toStagedDraft(
       ...(item.voiceNote ? { voiceNote: true } : {}),
       ...(item.media ? { media: item.media } : {}),
       ...(item.file ? { file: item.file } : {}),
+      ...(item.clientId ? { clientId: item.clientId } : {}),
     })),
   };
 }
@@ -111,7 +142,9 @@ export function encodeStagedDrafts(
       const { file: _file, ...rest } = item;
       return rest;
     });
-    if (items.length > 0) out[chatId] = { items, viewOnce: draft.viewOnce };
+    if (items.length > 0 || draft.sending) {
+      out[chatId] = { ...draft, items };
+    }
   }
   return JSON.stringify(out);
 }
@@ -138,8 +171,17 @@ export function decodeStagedDrafts(
       const draft = value as Partial<StagedDraft> | null;
       if (!draft || !Array.isArray(draft.items)) continue;
       const items = draft.items.filter(validItem);
-      if (items.length > 0) {
-        drafts.set(chatId, { items, viewOnce: draft.viewOnce === true });
+      const sending =
+        typeof draft.sending?.text === "string" &&
+        typeof draft.sending.clientId === "string"
+          ? draft.sending
+          : null;
+      if (items.length > 0 || sending) {
+        drafts.set(chatId, {
+          items,
+          viewOnce: draft.viewOnce === true,
+          ...(sending ? { sending } : {}),
+        });
       }
     }
   } catch {
@@ -202,16 +244,35 @@ export function createStagedDraftStore(
           kept.push(item);
         }
       }
-      return kept.length > 0 ? { ...draft, items: kept } : null;
+      return kept.length > 0 || draft.sending ? { ...draft, items: kept } : null;
     },
     async save(chatId: string, draft: StagedDraft): Promise<void> {
       const current = await load();
-      if (draft.items.length === 0) {
+      if (draft.items.length === 0 && !draft.sending) {
         if (!current.delete(chatId)) return;
       } else {
         current.set(chatId, draft);
       }
       await persist(current);
+    },
+    /**
+     * A queued message was delivered: whatever the draft still holds of it goes.
+     * Returns the text it carried, or null when the text was not in it.
+     */
+    async release(chatId: string, clientId: string): Promise<string | null> {
+      const current = await load();
+      const draft = current.get(chatId);
+      if (!draft) return null;
+      const left = withoutQueued(draft, new Set([clientId]));
+      if (left.items.length === draft.items.length && !left.textSent) return null;
+      const { sending, ...rest } = draft;
+      await this.save(chatId, {
+        ...rest,
+        items: left.items,
+        viewOnce: left.viewOnce,
+        ...(sending && !left.textSent ? { sending } : {}),
+      });
+      return left.textSent ? (sending?.text ?? null) : null;
     },
     /** A composer opened meanwhile must not show attachments that are leaving. */
     trackSubmission(chatId: string, submission: Promise<unknown>): void {
