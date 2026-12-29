@@ -17,7 +17,8 @@
 //! bytes` entries. By default it holds:
 //!
 //! - `vault.json` (kdf + wrapped_dek_b64, verifier omitted)
-//! - `messages.db` (consistent `VACUUM INTO` snapshot)
+//! - `messages.db` (consistent `VACUUM INTO` snapshot without the content of
+//!   view-once and disappearing messages)
 //! - `whatsapp/creds.enc`
 //! - `accounts/<account_id>/credentials.enc`
 //!
@@ -51,9 +52,11 @@ use chrono::SecondsFormat;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
+use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
+use sqlx::{Row, SqlitePool};
 use uuid::Uuid;
 
 use crate::config::Config;
@@ -223,7 +226,7 @@ pub async fn build_archive_file(
     };
 
     let snapshot_path = job_dir.join("messages.db");
-    let contents = snapshot_messages_db(&paths, &snapshot_path).await?;
+    let contents = snapshot_messages_db(&paths, &snapshot_path, &user.username, key).await?;
 
     let archive_path = job_dir.join("vault-backup.ppbak");
     let vault_bytes = serde_json::to_vec(&serde_json::json!({
@@ -325,9 +328,13 @@ pub async fn build_archive_file(
     })
 }
 
+/// Write a consistent copy of the user's database without the content that is
+/// meant to vanish. The live database is only read.
 async fn snapshot_messages_db(
     paths: &UserPaths,
     snapshot_path: &Path,
+    username: &str,
+    key: &UserKey,
 ) -> Result<SnapshotContents, AppError> {
     // Never create a missing per-user messages.db as a backup side effect;
     // an in-memory empty database gives a valid empty snapshot instead.
@@ -339,21 +346,7 @@ async fn snapshot_messages_db(
     } else {
         SqliteConnectOptions::new().in_memory(true)
     };
-    let pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await?;
-    let result = sqlx::query("VACUUM INTO ?")
-        .bind(snapshot_path.to_string_lossy().to_string())
-        .execute(&pool)
-        .await;
-    pool.close().await;
-    result?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(snapshot_path, fs::Permissions::from_mode(0o600))?;
-    }
+    vacuum_into(options, snapshot_path).await?;
     if !exists {
         // A database that is not there is as new as it gets.
         return Ok(SnapshotContents {
@@ -361,27 +354,171 @@ async fn snapshot_messages_db(
             created_at: Some(crate::models::now_ms()),
         });
     }
-    let options = SqliteConnectOptions::new().filename(snapshot_path);
+    let snapshot = || {
+        SqliteConnectOptions::new()
+            .filename(snapshot_path)
+            .foreign_keys(false)
+            // No side files with remains of what is scrubbed.
+            .journal_mode(SqliteJournalMode::Memory)
+            .synchronous(SqliteSynchronous::Off)
+    };
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
-        .connect_with(options)
+        .connect_with(snapshot())
         .await?;
-    // Both are only hints: a database without these tables is still archived.
-    let messages = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
-        .fetch_one(&pool)
-        .await
-        .ok();
-    let created_at: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-        .bind(storage::DB_CREATED_AT)
-        .fetch_optional(&pool)
-        .await
-        .ok()
-        .flatten();
+    let result = async {
+        let scrubbed = scrub_vanishing(&pool, username, key).await?;
+        // Both are only hints: a database without these tables is archived too.
+        let messages = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+            .fetch_one(&pool)
+            .await
+            .ok();
+        let created_at: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+                .bind(storage::DB_CREATED_AT)
+                .fetch_optional(&pool)
+                .await
+                .ok()
+                .flatten();
+        let contents = SnapshotContents {
+            messages,
+            created_at: created_at.and_then(|at| at.parse().ok()),
+        };
+        Ok::<_, AppError>((scrubbed, contents))
+    }
+    .await;
     pool.close().await;
-    Ok(SnapshotContents {
-        messages,
-        created_at: created_at.and_then(|at| at.parse().ok()),
-    })
+    let (scrubbed, contents) = result?;
+    if scrubbed {
+        // Overwritten values may survive in the slack of their pages; only a
+        // rebuilt file is free of them.
+        let rebuilt = snapshot_path.with_extension("rebuilt");
+        vacuum_into(snapshot(), &rebuilt).await?;
+        fs::rename(&rebuilt, snapshot_path)?;
+    }
+    Ok(contents)
+}
+
+async fn vacuum_into(source: SqliteConnectOptions, target: &Path) -> Result<(), AppError> {
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(source)
+        .await?;
+    let result = sqlx::query("VACUUM INTO ?")
+        .bind(target.to_string_lossy().to_string())
+        .execute(&pool)
+        .await;
+    pool.close().await;
+    result?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(target, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+/// Remove the content of view-once and disappearing messages from a snapshot
+/// and what the database knows about their files. The rows stay, so replies
+/// keep their target; they show as viewed or as no longer available. Messages
+/// the user or a sender deleted are kept on purpose: the app keeps them, too.
+/// Returns whether there was anything to remove.
+async fn scrub_vanishing(
+    pool: &SqlitePool,
+    username: &str,
+    key: &UserKey,
+) -> Result<bool, AppError> {
+    let tables: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master \
+         WHERE type = 'table' AND name IN ('messages', 'media')",
+    )
+    .fetch_one(pool)
+    .await?;
+    if tables < 2 {
+        return Ok(false);
+    }
+    for table in ["messages", "media"] {
+        // Missing until the account is opened by this version once.
+        storage::ensure_column(
+            pool,
+            table,
+            storage::NO_CLOUD_BACKUP,
+            "INTEGER NOT NULL DEFAULT 0",
+        )
+        .await?;
+    }
+
+    let mut vanishing: Vec<String> = Vec::new();
+    {
+        let mut rows = sqlx::query(
+            "SELECT m.id, m.raw_metadata, m.raw_metadata_enc, \
+                (m.view_once != 0 OR m.no_cloud_backup != 0 OR COALESCE(md.view_once, 0) != 0 \
+                    OR COALESCE(md.ephemeral, 0) != 0 OR md.expires_at IS NOT NULL) AS marked \
+             FROM messages m LEFT JOIN media md ON md.id = m.media_id \
+             WHERE marked OR m.raw_metadata IS NOT NULL",
+        )
+        .fetch(pool);
+        while let Some(row) = rows.try_next().await? {
+            let id: String = row.try_get("id")?;
+            if row.try_get::<i64, _>("marked")? != 0 {
+                vanishing.push(id);
+                continue;
+            }
+            let Some(raw) = row.try_get::<Option<String>, _>("raw_metadata")? else {
+                continue;
+            };
+            let raw = if row.try_get::<i64, _>("raw_metadata_enc")? == 0 {
+                raw
+            } else {
+                let aad = crypto::aad(username, "message.raw_metadata", &id);
+                match crypto::decrypt_field(key, &aad, &raw) {
+                    Ok(raw) => raw,
+                    // Nobody can read it, nor what it said about the message.
+                    Err(_) => continue,
+                }
+            };
+            let disappears = serde_json::from_str(&raw)
+                .is_ok_and(|metadata| crate::models::metadata_is_disappearing(&metadata));
+            if disappears {
+                vanishing.push(id);
+            }
+        }
+    }
+
+    let now = crate::models::now_ms();
+    let mut tx = pool.begin().await?;
+    let mut scrubbed = !vanishing.is_empty();
+    for id in &vanishing {
+        sqlx::query(
+            "UPDATE messages SET text = NULL, text_enc = 0, mentions = NULL, mentions_enc = 0, \
+                raw_metadata = NULL, raw_metadata_enc = 0, poll_json = NULL, poll_enc = 0, \
+                reactions = '[]', no_cloud_backup = 1, \
+                viewed_at = CASE WHEN view_once != 0 THEN COALESCE(viewed_at, ?1) \
+                    ELSE viewed_at END, \
+                deleted_at = CASE WHEN view_once != 0 THEN deleted_at \
+                    ELSE COALESCE(deleted_at, ?1) END, \
+                deleted_reason = CASE WHEN view_once != 0 THEN deleted_reason \
+                    ELSE COALESCE(deleted_reason, 'disappeared') END \
+             WHERE id = ?2",
+        )
+        .bind(now)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let files = sqlx::query(
+        "UPDATE media SET file_name = NULL, sha256 = NULL, waveform = NULL, \
+            transcription = NULL, transcription_status = NULL, thumbnail_available = 0, \
+            no_cloud_backup = 1 \
+         WHERE view_once != 0 OR ephemeral != 0 OR expires_at IS NOT NULL \
+            OR no_cloud_backup != 0 \
+            OR id IN (SELECT media_id FROM messages WHERE no_cloud_backup != 0)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    scrubbed |= files.rows_affected() > 0;
+    tx.commit().await?;
+    Ok(scrubbed)
 }
 
 fn hash_file(path: &Path) -> std::io::Result<(u64, String)> {

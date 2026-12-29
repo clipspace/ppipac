@@ -1332,3 +1332,83 @@ async fn the_archive_list_shows_only_the_own_ones() {
         }
     }
 }
+
+#[tokio::test]
+async fn the_archive_leaves_out_what_is_meant_to_vanish() {
+    let media = Media::new().await;
+    let person = media.linked("alice").await;
+    let text = |text: &'static str, metadata: Option<Value>| {
+        move |_: &mut NewMedia, message: &mut NewMessage| {
+            message.text = Some(text.to_owned());
+            message.raw_metadata = metadata;
+        }
+    };
+    let (_, once) = media
+        .photo_with(&person, b"1", |media, message| {
+            media.view_once = true;
+            media.file_name = Some("only-once.jpg".to_owned());
+            message.view_once = true;
+            message.text = Some("once".to_owned());
+        })
+        .await;
+    let timer = json!({"ephemeral_seconds": 86_400});
+    let (_, timed) = media
+        .photo_with(&person, b"2", text("timed", Some(timer)))
+        .await;
+    let (_, plain) = media
+        .photo_with(&person, b"3", text("plain", Some(json!({"platform": "x"}))))
+        .await;
+    let (_, deleted) = media.photo_with(&person, b"4", text("deleted", None)).await;
+    let live = media.storage(&person).await;
+    live.mark_deleted(deleted, None).await.expect("delete");
+    // The stored ciphertexts are what must not be found in the archive.
+    let stored = |id: Uuid| {
+        let pool = live.pool().clone();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT text FROM messages WHERE id = ?")
+                .bind(id.to_string())
+                .fetch_one(&pool)
+                .await
+                .expect("text")
+        }
+    };
+    let secrets = [
+        stored(once).await,
+        stored(timed).await,
+        "only-once.jpg".to_owned(),
+    ];
+    let kept = [stored(plain).await, stored(deleted).await];
+
+    media.post(&person, "run", json!({})).await;
+    let archive = {
+        let fake = media.fake();
+        let archives = fake.files.iter();
+        let mut archives = archives.filter(|(id, _)| id.starts_with("archive-"));
+        archives.next().expect("archive").1.clone()
+    };
+    let name = archive.metadata["name"].as_str().expect("name");
+    assert!(
+        !name.contains("alice") && name.ends_with(".ppbak"),
+        "{name}"
+    );
+    assert!(!archive.metadata["appProperties"]
+        .to_string()
+        .contains("alice"));
+
+    let opened = archive::decrypt_archive_bytes(&archive.bytes, &person.key, "alice");
+    let database = &opened.expect("open").entries["messages.db"];
+    let contains = |text: &str| {
+        let text = text.as_bytes();
+        database.windows(text.len()).any(|window| window == text)
+    };
+    for secret in &secrets {
+        assert!(!contains(secret), "left in the archive");
+    }
+    for text in &kept {
+        assert!(contains(text), "missing in the archive");
+    }
+    // Nothing changed here.
+    let once = live.get_message(once).await.expect("db").expect("row");
+    assert_eq!(once.text.as_deref(), Some("once"));
+    assert!(once.viewed_at.is_none());
+}

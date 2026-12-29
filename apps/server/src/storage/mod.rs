@@ -585,6 +585,9 @@ const MESSAGES_SCHEMA: &[&str] = &[
 /// Missing in databases from before the key existed.
 pub const DB_CREATED_AT: &str = "db_created_at";
 
+/// Column of `messages` and `media`: keep the row's content out of backups.
+pub(crate) const NO_CLOUD_BACKUP: &str = "no_cloud_backup";
+
 /// Triggers, so that every way of deleting (also through a foreign key) leaves
 /// its evidence in the same transaction. Created after the column migrations.
 const MESSAGES_TRIGGERS: &[&str] = &[
@@ -11471,7 +11474,7 @@ async fn migrate_chats_uniqueness(pool: &SqlitePool) -> Result<(), AppError> {
     Ok(())
 }
 
-async fn ensure_column(
+pub(crate) async fn ensure_column(
     pool: &SqlitePool,
     table: &str,
     name: &str,
