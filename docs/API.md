@@ -155,8 +155,9 @@ account; pass `include_deleted=0` to omit them. Attachment metadata is always
 present. `include_media=1` adds `{"id", "mime_type", "file_name",
 "size_bytes", "sha256", "bytes_base64"}` entries, which makes the file much
 larger. The response is decrypted plaintext with
-`Content-Disposition: attachment` and `Cache-Control: no-store`. **There is no
-HTTP import/restore endpoint yet**, and the UI says so.
+`Content-Disposition: attachment` and `Cache-Control: no-store`. **This export
+cannot be imported**; a restore works from the
+[Drive backups](#restore-from-google-drive).
 
 ### Drive encrypted backups
 
@@ -223,8 +224,203 @@ kept for a day when they are many, and forever when the database is empty.
 `status.media` has `state` (`off`, `idle`, `running`, `waiting`, `paused`,
 `blocked`, `done`), `reason` (`vault_locked`, `offline`, `rate_limited`,
 `drive_full`, `access_revoked`), `retry_at`, and file and byte counts for
-total, done, pending and failed. Restoring media in the app is not there yet;
-the format allows it with the DEK and the username alone.
+total, done, pending and failed.
+
+### Restore from Google Drive
+
+Everything lives under `/api/v1/backup/drive/restore`. The account must be
+encrypted, linked to Google Drive (same OAuth flow as for the backup) and, for
+the list, start and retry, **unlocked**.
+
+**Trust model.** Unchanged: the PIN or password never leaves the client. The
+client unwraps the key (DEK) of the backup on the device and sends only the
+DEK, exactly like `POST /auth/unlock`.
+
+**Which secret opens the account afterwards: the one that opens it now.** The
+client wraps the backup's DEK again with the secret of the account on *this*
+server. The old PIN or password is needed once, during the restore, and is not
+needed any more (older archives on Drive still open only with the secret they
+were made with). The sign-in password does not change either.
+
+**The username must be the same.** Every record is bound to it. A backup of
+another username is listed with `problem: "other_username"` and cannot be
+started; tell the user to create the account under `backup.username`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/restore/backups` | Backups found on Drive, newest first, and what is in this account |
+| POST | `/restore/start` | Start (`202`) |
+| GET | `/restore/status` | Progress; poll every 2 s while `restore.active` |
+| POST | `/restore/cancel` | Stop |
+| POST | `/restore/retry` | Continue a cancelled restore or try failed files again |
+
+`GET /restore/backups` → `200`
+
+```json
+{
+  "current_vault": { "version": 1, "mode": "encrypted", "kdf": {"…": "…"},
+                     "wrapped_dek_b64": "…", "verifier_b64": "…" },
+  "account": { "empty": false, "chats": 3, "messages": 120, "files": 8 },
+  "backups": [{
+    "id": "drive-file-id",
+    "created_at": "2026-12-28T18:00:00Z",
+    "size": 1234567,
+    "username": "alice",
+    "made_by_current_vault": false,
+    "problem": null,
+    "vault": { "version": 1, "mode": "encrypted",
+               "kdf": { "algo": "argon2id", "kek_source": "password", "salt_b64": "…",
+                        "m_cost": 19456, "t_cost": 2, "p_cost": 1 },
+               "wrapped_dek_b64": "…" }
+  }]
+}
+```
+
+- `problem`: `null` (can be restored), `other_username`, `unreadable`
+  (damaged or not an archive), `unsupported` (made by a newer ppipac). With a
+  problem `vault` is `null`; `username` is `null` when it cannot be read.
+- `made_by_current_vault`: `true` when this very account made it, `false` when
+  another one did, `null` when unknown (old archives). A new account that was
+  linked a while ago may already have uploaded its own almost empty archive as
+  the newest one, so **preselect the newest backup without a problem whose
+  `made_by_current_vault` is not `true`**, else the newest without a problem.
+- `backups[].vault` has **no `verifier_b64`**: `unlockVault` therefore cannot be
+  used on it as it is.
+- `vault.kdf.kek_source` tells what to ask for: `"password"` = the account
+  password of that time, `"pin"` or missing = the vault PIN of that time.
+- `account.empty` is `messages == 0 && files == 0`.
+
+`POST /restore/start`
+
+```json
+{ "backup_id": "drive-file-id", "dek_b64": "…32 bytes…",
+  "vault": { "…": "complete encrypted vault, see below" },
+  "replace_existing": false }
+```
+
+What the client does before the request (all functions exist in
+`packages/client-core/src/vault.ts` except the first):
+
+1. `backupDek = openBackupKey(backup.vault, oldSecret, username)`: **new
+   function**, the same as `unlockVault` without its last step (the comparison
+   with `verifier_b64`). KEK = Argon2id(secret, salt, cost), then
+   XChaCha20-Poly1305 decryption of `wrapped_dek_b64` (nonce 24 bytes first)
+   with AAD `vaultAad(username)`. A decryption error means a wrong password or
+   PIN (`wrong_pin`); nothing has been sent or changed yet.
+2. `currentDek = unlockVault(current_vault, currentSecret, username)`: checks
+   the secret of this account, then `zeroize(currentDek)`. Which secret:
+   `vaultKekSource(current_vault)`. Try `oldSecret` first; ask only when it
+   does not fit.
+3. `vault = rewrapVault({ ...current_vault, verifier_b64:
+   bytesToBase64(computeVerifier(backupDek, username)) }, backupDek, username,
+   currentSecret)`, then `unlockVault(vault, currentSecret, username)` once as
+   a self-check. The server can check `verifier_b64`, but not whether the
+   secret really opens the vault.
+4. Send `dek_b64 = bytesToBase64(backupDek)`, then `zeroize(backupDek)`.
+
+`202` answers like `GET /restore/status`. Checks run in this order; on any error
+nothing was changed:
+
+| Status and code | Meaning |
+| --- | --- |
+| `403 plain_mode_unsupported`, `503 drive_not_configured`, `409 drive_not_connected`, `409 drive_disconnecting` | as for the backup |
+| `423 locked` | unlock the account first |
+| `400 bad_request` | malformed body or DEK |
+| `400 vault_mismatch` | `vault` does not belong to `dek_b64`, or its `kek_source` differs from `current_vault` |
+| `409 restore_in_progress` | one is running already |
+| `404 backup_not_found` | not on this Drive (any more) |
+| `409 backup_other_username`, `409 backup_unreadable`, `409 backup_unsupported` | see `problem` |
+| `403 backup_key_wrong` | the DEK does not open the backup, or the backup is damaged (never `401`, which means signed out) |
+| `409 account_not_empty` | ask for confirmation, then repeat with `replace_existing: true`; the error object has `"details": {"chats": 3, "messages": 120, "files": 8}` |
+| `502 reconnect_required`, `drive_auth_failed`, `drive_rate_limited`, `drive_unavailable` | Google; the list uses these too |
+
+`GET /restore/status` → `200` (works with a locked vault)
+
+```json
+{ "restore": {
+  "id": "uuid", "active": true,
+  "state": "running", "phase": "files", "reason": null, "retry_at": null,
+  "backup_id": "…", "backup_created_at": "…", "replace_existing": true,
+  "started_at": "…", "messages_restored_at": "…", "finished_at": null,
+  "download": { "done_bytes": 1234567, "total_bytes": 1234567 },
+  "chats": 42, "messages": 15000,
+  "files": { "total": 900, "done": 120, "pending": 778, "failed": 2,
+             "missing": 1, "damaged": 1,
+             "total_bytes": 123456789, "done_bytes": 2345678,
+             "never_backed_up": 3 },
+  "previous_copy_until": null
+} }
+```
+
+`{"restore": null}` when there never was one. After it ends, the last one stays
+visible.
+
+- `phase`: `downloading` → `checking` → `switching` → `files`. Until `switching`
+  the account is untouched. `switching` takes seconds; data routes may answer
+  `423` meanwhile, so do not show the unlock screen while the phase is
+  `switching`.
+- **`messages_restored_at` becomes set: the messages are here.** Drop every
+  local cache of this account (chats, messages, sync cursors, search, drafts,
+  a stored vault or quick-unlock copy of the old DEK), store the `vault` that
+  was sent as the current one, and load `/bootstrap` anew. The session of the
+  client that started the restore stays signed in and unlocked with the new
+  DEK; all other sessions are signed out. The app is fully usable from here on
+  while files keep arriving, newest first.
+- `state` and `reason`:
+
+| `state` | `reason` | Meaning |
+| --- | --- | --- |
+| `running` | `null` | working |
+| `waiting` | `vault_locked` | phase `files` only: continues after unlocking |
+| `waiting` | `offline`, `rate_limited` | tries again by itself at `retry_at` |
+| `waiting` | `server_disk_full` | the server has no space left; tries again at `retry_at` |
+| `blocked` | `access_revoked`, `drive_not_connected` | connect Google Drive again; continues by itself |
+| `blocked` | `other_google_account` | connect the account the backup is in |
+| `done` | `null` | finished; `files.failed` may be above 0 |
+| `failed` | see below | ended before the messages were replaced; **the account is as it was**; start again |
+| `cancelled` | `null` | with `messages_restored_at`: messages stay, the remaining files were not fetched. Without: nothing changed |
+
+  Reasons of `failed`: `interrupted` (server restart), `vault_locked` (locked
+  before the messages were ready), `backup_damaged`, `backup_gone`,
+  `account_not_empty` (messages arrived meanwhile and replacing was not
+  confirmed), `vault_changed` (password or PIN changed meanwhile),
+  `access_revoked`, `offline` (gave up), `server_disk_full`, `busy` (try again),
+  `internal`.
+- `files`: only files that should be on Drive. `failed` = `missing` (no copy on
+  Drive) + `damaged`. `never_backed_up` counts view-once and disappearing
+  content, which is never uploaded; it is not an error.
+- `previous_copy_until`: with `replace_existing` the replaced data is kept on
+  the server for 7 days after the end (only the server's administrator can put
+  it back, see `docs/DEPLOYMENT.md`).
+
+`POST /restore/cancel` → `200` status. `409 restore_not_active` when nothing
+runs, `409 restore_switching` in the short phase `switching`.
+
+`POST /restore/retry` → `200` status. Puts failed files back in the queue and
+continues a cancelled restore in phase `files`. `409 restore_not_active` when
+the messages were never restored (start again) or nothing is left to do.
+
+While a file has not arrived, `GET /media/:id` answers `404 media_restoring`;
+if it will not come, `404 media_missing`. Show "still being restored" or "not
+available", not a broken picture.
+
+WebSocket: `{"type": "backup.restore", "data": {"restore": {…}}}`, the status
+object, is sent on every change of state or phase, not for every file.
+
+During a restore the automatic archive, retention, file upload and all
+deletions on Drive are suspended; `POST /backup/drive/run` and `disconnect`
+with `remove_files` answer `409 restore_in_progress`, and
+`GET /backup/drive/status` has `"restoring": true`.
+
+**Not restored:** sign-ins of WhatsApp and other networks (two servers using one
+session would break it; link them again. What is linked on this server now stays
+linked), preferences, scheduled messages and reminders. When the backup has
+another key, scheduled messages and reminders of the replaced account are
+removed with it.
+
+**Limitation:** with the `drive.file` permission an app sees only files created
+by the same Google OAuth client. A new server must use the same Google project
+credentials (`GOOGLE_CLIENT_ID`) as the old one, otherwise the list is empty.
 
 ### Media
 
