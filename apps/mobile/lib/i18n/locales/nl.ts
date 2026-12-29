@@ -1847,6 +1847,8 @@ export const nl: Record<TranslationKey, string> = {
   "offline.checking": "Controleren…",
   "offline.outboxQueuedOne": "1 message queued · sends when back online",
   "offline.outboxQueuedOther": "{count} messages queued · sends when back online",
+  "offline.outboxRetryingOne": "1 bericht nog niet verzonden · wordt opnieuw geprobeerd",
+  "offline.outboxRetryingOther": "{count} berichten nog niet verzonden · wordt opnieuw geprobeerd",
   "offline.outboxLockedOne": "1 message waiting · unlock to send",
   "offline.outboxLockedOther": "{count} messages waiting · unlock to send",
   "offline.outboxSendNow": "Send now",

@@ -679,6 +679,35 @@ describe("outbox runner", () => {
     expect(h.fs.files.has(secondFile)).toBe(false);
   });
 
+  it("sends the rest of a batch when one photo is refused, also after a restart", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    for (const id of ["a", "b", "c", "d"]) {
+      await addPhoto(h, { id, client_id: `cid-${id}` });
+    }
+    h.api.uploadMedia
+      .mockResolvedValueOnce(mediaRef("m-a"))
+      .mockRejectedValueOnce({ status: 413, code: "file_too_large" });
+    await h.runner.flush();
+    const sent = () =>
+      h.api.sendMessage.mock.calls.map((call) => call[1].client_id);
+    expect(sent()).toEqual(["cid-a", "cid-c", "cid-d"]);
+    expect(h.store.getEntries("u1").map((entry) => entry.id)).toEqual(["b"]);
+    expect(h.store.getEntry("u1", "b")?.status).toBe("failed");
+
+    // A queue stored with a refused head must not stay stuck either.
+    await addPhoto(h, { id: "e", client_id: "cid-e" });
+    h.runner.stop();
+    await h.runner.start("u1");
+    await h.runner.flush();
+    expect(sent()).toEqual(["cid-a", "cid-c", "cid-d", "cid-e"]);
+
+    // Try again still works for the refused one.
+    await h.runner.retryEntry("b");
+    expect(sent().at(-1)).toBe("cid-b");
+    expect(h.store.getEntries("u1")).toEqual([]);
+  });
+
   it("marks a missing local file failed with a clear error instead of uploading", async () => {
     const h = setup();
     await h.runner.start("u1");

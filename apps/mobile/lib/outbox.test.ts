@@ -17,6 +17,7 @@ import {
   nextAttemptAt,
   nextOutboxWakeAt,
   orderOutboxEntries,
+  outboxRetrying,
   outboxCounts,
   outboxErrorCode,
   outboxErrorText,
@@ -343,6 +344,19 @@ describe("enqueue and ordering", () => {
     expect(nextOutboxWakeAt([entry("x", { status: "failed" })], 1_000)).toBeNull();
   });
 
+  it("lets the runner pass over a permanently failed entry", () => {
+    const entries = [
+      entry("refused", { status: "failed", created_at: 100 }),
+      entry("next", { created_at: 200 }),
+    ];
+    const skip = { skipFailed: true };
+    expect(selectNextOutboxEntry(entries, 1_000, skip)?.id).toBe("next");
+    expect(nextOutboxWakeAt(entries, 1_000, skip)).toBe(1_000);
+    // Only failed ones: a paused head still keeps its chat in order.
+    const paused = [entry("p", { status: "paused_locked" }), entries[1]!];
+    expect(selectNextOutboxEntry(paused, 1_000, skip)).toBeNull();
+  });
+
   it("does not select paused, failed, sending or sent entries", () => {
     const entries = [
       entry("a", { chat_id: "c1", status: "paused_locked" }),
@@ -542,6 +556,13 @@ describe("quota and counters", () => {
     );
     expect(quota.reason).toBe("entries");
     expect(quota.entry).toBeNull();
+  });
+
+  it("stays quiet online while messages are simply uploading", () => {
+    const uploading = entry("a", { status: "uploading" });
+    expect(outboxRetrying([uploading, entry("b")])).toBe(0);
+    expect(outboxRetrying([entry("a", { attempts: 1 }), entry("b")])).toBe(2);
+    expect(outboxRetrying([entry("a", { status: "failed", attempts: 2 })])).toBe(0);
   });
 
   it("derives pending/paused/failed counts for the banner", () => {

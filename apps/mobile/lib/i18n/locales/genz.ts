@@ -1779,6 +1779,8 @@ export const genz: Record<TranslationKey, string> = {
   "offline.checking": "Checking… 👀",
   "offline.outboxQueuedOne": "1 message queued · sends when back online",
   "offline.outboxQueuedOther": "{count} messages queued · sends when back online",
+  "offline.outboxRetryingOne": "1 message still stuck · running it back 🔁",
+  "offline.outboxRetryingOther": "{count} messages still stuck · running it back 🔁",
   "offline.outboxLockedOne": "1 message waiting · unlock to send",
   "offline.outboxLockedOther": "{count} messages waiting · unlock to send",
   "offline.outboxSendNow": "Send now",

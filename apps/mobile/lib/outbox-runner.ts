@@ -166,7 +166,7 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
 
   function scheduleWake(userId: string): void {
     const entries = store.getEntries(userId);
-    const at = nextOutboxWakeAt(entries, now());
+    const at = nextOutboxWakeAt(entries, now(), { skipFailed: true });
     if (at === null) {
       cancelTimer();
       return;
@@ -442,6 +442,7 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
       const entries = store.getEntries(user);
       const entry = selectNextOutboxEntry(entries, now(), {
         ignoreBackoff: useIgnoreBackoff,
+        skipFailed: true,
       });
       if (!entry) {
         scheduleWake(user);

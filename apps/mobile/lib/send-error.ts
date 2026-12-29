@@ -7,6 +7,7 @@
  */
 
 import { translateCurrent, type TranslationKey } from "./i18n/locales";
+import { orderOutboxEntries, type OutboxEntry } from "./outbox";
 import type { BetaMessage } from "./types";
 
 export type SendErrorDetailKey =
@@ -154,6 +155,31 @@ export function sendErrorDetail(
   if (message.status !== "failed") return null;
   const info = parseSendError(message.raw_metadata);
   return translateCurrent(info?.detailKey ?? "message.sendError.generic");
+}
+
+/**
+ * Why the oldest waiting message did not get through on its last attempt, so
+ * the queue banner can say what "Send now" ran into and in which chat.
+ */
+export function outboxWaitReason(
+  entries: readonly OutboxEntry[],
+): { chatId: string; detailKey: SendErrorDetailKey } | null {
+  const entry = orderOutboxEntries(entries).find(
+    (item) =>
+      item.attempts > 0 &&
+      item.last_error !== undefined &&
+      (item.status === "queued" ||
+        item.status === "uploading" ||
+        item.status === "sending"),
+  );
+  if (!entry) return null;
+  return {
+    chatId: entry.chat_id,
+    detailKey: classifySendError(
+      entry.last_error_code ?? null,
+      entry.last_error ?? null,
+    ),
+  };
 }
 
 /** Exposed for callers that only have a persisted failure row. */
