@@ -22,6 +22,7 @@ import {
   formatTime,
   groupMessages,
 } from "@/lib/format";
+import { messageSenderName } from "@/lib/display-name";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import { isPlainEmojiOnlyMessage } from "@/lib/appearance-choices";
 import { isApiError, api } from "@/lib/api";
@@ -61,6 +62,8 @@ interface ConversationProps {
   onBack: () => void;
   onLoadOlder: () => Promise<void>;
   onRetry: () => void;
+  /** Percent of the running attachment upload in this chat. */
+  uploadProgress?: number | null;
   onSend: (input: ComposerSendInput) => Promise<boolean>;
   onSchedule?: (input: ComposerSendInput, at: Date) => Promise<boolean>;
   onSaveEdit: (text: string, message: Message) => Promise<boolean>;
@@ -84,16 +87,6 @@ interface ConversationProps {
   onCreatePoll: (request: PollCreateRequest) => Promise<void>;
 }
 
-function senderName(message: Message, chat: Chat): string {
-  if (message.direction === "outgoing") return "You";
-  const metadata = message.raw_metadata;
-  if (metadata && typeof metadata.sender_name === "string" && metadata.sender_name.trim()) {
-    return metadata.sender_name.trim();
-  }
-  if (chat.kind === "group" || chat.kind === "channel") return "Someone";
-  return chat.title;
-}
-
 export function Conversation({
   chat,
   chatId,
@@ -109,6 +102,7 @@ export function Conversation({
   source,
   account,
   capabilities,
+  uploadProgress = null,
   currentUserId,
   threadCounts,
   highlightMessageId = null,
@@ -359,6 +353,7 @@ export function Conversation({
           enabled={sourceHasProfilePhotos(source) || Boolean(chat.avatar_url)}
           size={36}
           eager
+          viewable
         />
 
         <div className="min-w-0 flex-1">
@@ -623,7 +618,7 @@ export function Conversation({
                     const lastIndex = groupMessages.length - 1;
                     const firstMessage =
                       groupMessages[0] ?? groupMessages[lastIndex]!;
-                    const sender = senderName(firstMessage, chat);
+                    const sender = messageSenderName(firstMessage, chat);
                     const emojiOnlyGroup =
                       groupMessages.length > 0 &&
                       groupMessages.every((message) =>
@@ -651,6 +646,7 @@ export function Conversation({
                               enabled={sourceHasProfilePhotos(source)}
                               size={20}
                               className="self-center"
+                              viewable
                             />
                           ) : null}
                           <span className="msg-sender font-medium text-ink">
@@ -673,7 +669,7 @@ export function Conversation({
                                 message={displayMessage}
                                 captionMessage={caption}
                                 chatTitle={chat.title}
-                                senderLabel={senderName(message, chat)}
+                                senderLabel={messageSenderName(message, chat)}
                                 replyMessage={
                                   message.reply_to
                                     ? messageById.get(message.reply_to) ?? null
@@ -740,6 +736,7 @@ export function Conversation({
         replyTo={replyTo}
         editing={editing}
         draftKey={chat.id}
+        uploadProgress={uploadProgress}
         onCancelReply={() => setReplyTo(null)}
         onCancelEdit={() => setEditing(null)}
         onSend={onSend}

@@ -30,11 +30,11 @@ import {
 import type { Capabilities, ChatSource } from "@/lib/beta";
 import { messagePoll, messageThreadId, type BetaMessage } from "@/lib/beta";
 import { SOURCE_LABELS, supports } from "@/lib/capabilities";
-import { formatFullTimestamp, formatTime, linkify, messageSnippet, splitMentions } from "@/lib/format";
+import { formatFullTimestamp, formatTime, linkify, messageKindLabel, messageSnippet, splitMentions } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { captionRetryTarget } from "@/lib/media-group";
 import { isOptimisticId } from "@/lib/message-store";
-import { isOutboxPausedMessage, isOutboxQueuedMessage } from "@/lib/outbox";
+import { isOutboxPausedMessage, outboxWaitReason } from "@/lib/outbox";
 import { isMessagePinnedAt, PIN_DURATIONS } from "@/lib/pinned";
 import { canRetryMessage } from "@/lib/send-resilience";
 import { sendErrorTranslationKey } from "@/lib/send-error";
@@ -160,7 +160,10 @@ export function MessageItem({
   const outgoing = message.direction === "outgoing";
   const hidden = message.deleted && !message.text && !message.media;
   const failed = message.status === "failed";
-  const queuedOffline = isOutboxQueuedMessage(message);
+  const waitReason = outboxWaitReason(
+    message,
+    typeof navigator === "undefined" || navigator.onLine,
+  );
   const pausedOutbox = isOutboxPausedMessage(message);
   const caption = captionMessage;
   const captionFailed = caption?.status === "failed";
@@ -340,6 +343,9 @@ export function MessageItem({
                 onUpdated={onUpdated}
               />
             </div>
+          ) : isOptimisticId(message.id) &&
+            ["image", "video", "audio", "document", "sticker"].includes(message.kind) ? (
+            <p className="text-xs text-moss">{messageKindLabel(message.kind)}</p>
           ) : null}
 
           {poll && onVotePoll && onClosePoll ? (
@@ -484,13 +490,19 @@ export function MessageItem({
               <ClockIcon className="h-3 w-3" />
               Paused · unlock or sign in
             </span>
-          ) : queuedOffline ? (
+          ) : waitReason ? (
             <span
               className="inline-flex items-center gap-1 text-moss"
-              title="Sends automatically when the connection returns"
+              title={
+                waitReason === "connection"
+                  ? t("outbox.sendsOnlineHint")
+                  : t("outbox.willRetryHint")
+              }
             >
               <ClockIcon className="h-3 w-3" />
-              Queued · sends when online
+              {waitReason === "connection"
+                ? t("outbox.sendsOnline")
+                : t("outbox.willRetry")}
             </span>
           ) : (
             <span

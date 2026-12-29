@@ -133,6 +133,35 @@ export function applyCommentPage(
   };
 }
 
+/**
+ * Keep comments written in this session visible when a page arrives that does
+ * not list them yet, and drop a placeholder once the real comment shows up.
+ */
+export function withPostedComments(
+  items: readonly InstagramComment[],
+  posted: readonly InstagramComment[],
+  place: "start" | "end",
+): InstagramComment[] {
+  const twin = (comment: InstagramComment) =>
+    items.some(
+      (item) =>
+        isConfirmedComment(item) &&
+        item.text.trim() === comment.text.trim() &&
+        item.author.username === comment.author.username,
+    );
+  const outdated = new Set(
+    posted
+      .filter((comment) => !isConfirmedComment(comment) && twin(comment))
+      .map((comment) => comment.id),
+  );
+  const listed = items.filter((item) => !outdated.has(item.id));
+  const ids = new Set(listed.map((item) => item.id));
+  const missing = posted.filter(
+    (comment) => !ids.has(comment.id) && !outdated.has(comment.id),
+  );
+  return place === "start" ? [...missing, ...listed] : [...listed, ...missing];
+}
+
 /** Where Instagram files a reply: always below the top-level comment. */
 export function commentReplyParentId(comment: InstagramComment): string {
   return comment.parent_id ?? comment.id;

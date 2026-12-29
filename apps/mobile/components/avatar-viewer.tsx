@@ -28,7 +28,12 @@ import Animated, {
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { api } from "@/lib/api";
+import { api, getApiBaseUrl } from "@/lib/api";
+import {
+  firstLoadable,
+  fullAvatarUri,
+  isServerAvatarUri,
+} from "@/lib/avatars";
 import {
   afterGesture,
   allowsBackdropClose,
@@ -64,6 +69,7 @@ export interface AvatarRect {
 }
 
 interface AvatarRequest {
+  /** The list thumbnail; shown at once while the full photo loads. */
   uri: string;
   title: string;
   /**
@@ -158,6 +164,14 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
   } | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const apiBaseUrl = getApiBaseUrl() ?? "";
+  const fullUri = request ? fullAvatarUri(request.uri, apiBaseUrl) : null;
+  // The token goes to this server only, whatever URL a caller hands over.
+  const headers =
+    request && isServerAvatarUri(request.uri, apiBaseUrl)
+      ? api.mediaHeaders()
+      : {};
 
   const progress = useSharedValue(0);
   /** 1 while the photo is being scaled out of a measured rect. */
@@ -304,9 +318,9 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
    *
    * The photo is behind the same bearer token as everything else, so it is
    * downloaded with `api.mediaHeaders()` first; `refresh` is on because a
-   * profile photo can change and a stale cached copy would be a lie. There is
-   * no separate full-size route — the API serves one cached JPEG per chat or
-   * sender, and that is what the viewer already shows.
+   * profile photo can change and a stale cached copy would be a lie. The full
+   * photo is what leaves the app; the thumbnail only stands in when it cannot
+   * be loaded.
    */
   async function exportPhoto(action: "save" | "share") {
     if (!request || exporting) return;
@@ -314,17 +328,17 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
     setNotice(null);
     setExporting({ action, progress: 0 });
     try {
-      const uri = await downloadAuthenticatedFile(
-        request.uri,
-        avatarFileName(request.uri),
-        {
-          headers: api.mediaHeaders(),
-          refresh: true,
-          onProgress: (progress) =>
-            setExporting((current) =>
-              current ? { ...current, progress } : current,
-            ),
-        },
+      const uri = await firstLoadable(
+        fullUri ? [fullUri, request.uri] : [request.uri],
+        (source) =>
+          downloadAuthenticatedFile(source, avatarFileName(source), {
+            headers,
+            refresh: true,
+            onProgress: (progress) =>
+              setExporting((current) =>
+                current ? { ...current, progress } : current,
+              ),
+          }),
       );
       if (action === "save") {
         const outcome = await savePhotoFile(uri, {
@@ -573,7 +587,8 @@ export function AvatarViewerProvider({ children }: { children: ReactNode }) {
                 >
                   <ZoomableImage
                     ref={zoomRef}
-                    source={{ uri: request.uri, headers: api.mediaHeaders() }}
+                    source={{ uri: request.uri, headers }}
+                    fullSource={fullUri ? { uri: fullUri, headers } : null}
                     resetKey={request.uri}
                     accessibilityLabel={translateCurrent("a11y.profilePhotoOf", {
                       title: request.title,

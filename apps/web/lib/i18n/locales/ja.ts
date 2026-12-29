@@ -709,4 +709,32 @@ export const ja: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Drive の接続中に Google のサインインに失敗しました。もう一度お試しください。",
   "settings.backupDrive.callback.no_refresh_token": "Google がオフラインアクセスを許可しませんでした。Google アカウントの権限から ppipac を削除して、もう一度接続してください。",
   "settings.backupDrive.callback.error": "Google Drive の接続に失敗しました。もう一度お試しください。",
+
+  "avatar.open": "{name}の写真を開く",
+  "avatar.loadingFull": "フル画質を読み込み中…",
+  "avatar.smallOnly": "現在フル画質は利用できません。",
+  "avatar.save": "保存",
+  "avatar.share": "共有",
+  "avatar.shareFailed": "写真を共有できませんでした。",
+
+  "profile.displayName": "表示名",
+  "profile.hint": "ppipacのチャットで他の人に表示される名前です。空にすると、変更されることのないユーザー名が表示されます。",
+  "profile.save": "名前を保存",
+  "profile.saved": "名前を保存しました。",
+  "profile.invalid": "表示できる文字を1～40文字で入力してください。",
+  "profile.reserved": "その名前は使用できません。別の名前を選んでください。",
+  "profile.failed": "名前を保存できませんでした。もう一度お試しください。",
+
+  "outbox.sendsOnline": "待機中 · オンラインになると送信",
+  "outbox.sendsOnlineHint": "接続が戻ると自動的に送信されます",
+  "outbox.willRetry": "待機中 · 再試行します",
+  "outbox.willRetryHint": "自動的に再試行します",
+  "outbox.noConnection": "接続がありません。メッセージは待機中で、オンラインに戻ると送信されます。",
+  "outbox.uploadRetry": "アップロードできませんでした。メッセージは待機中で、自動的に再試行されます。",
+  "outbox.fileNotSaved": "オフライン送信用に添付ファイルを保存できませんでした。送信されるまでこのタブを開いたままにしてください。",
+  "outbox.fileMissing": "添付ファイルはこのブラウザーにもうありません。もう一度添付して送信してください。",
+  "outbox.retryFromMessage": "メッセージから再試行できます。",
+
+  "auth.unsentLost": "未送信のメッセージ: {count}件。ログアウトすると、このブラウザーから完全に削除されます。",
+  "auth.signOutKeeps": "ログアウトするとこのセッションは終了し、保管庫がロックされます。サーバー上のメッセージは残りますが、未送信のものはこのブラウザーから削除されます。",
 };

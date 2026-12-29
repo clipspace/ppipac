@@ -623,4 +623,32 @@ export const zh: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "连接 Drive 时 Google 登录失败。请重试。",
   "settings.backupDrive.callback.no_refresh_token": "Google 未授予离线访问权限。请从 Google 账户权限中移除 ppipac 并再次连接。",
   "settings.backupDrive.callback.error": "连接 Google Drive 失败。请重试。",
+
+  "avatar.open": "打开 {name} 的照片",
+  "avatar.loadingFull": "正在加载原图…",
+  "avatar.smallOnly": "暂时无法获取原图。",
+  "avatar.save": "保存",
+  "avatar.share": "分享",
+  "avatar.shareFailed": "无法分享照片。",
+
+  "profile.displayName": "显示名称",
+  "profile.hint": "其他人在 ppipac 聊天中会看到此名称。留空则显示您的用户名，用户名永远不会改变。",
+  "profile.save": "保存名称",
+  "profile.saved": "名称已保存。",
+  "profile.invalid": "请使用 1 到 40 个可见字符。",
+  "profile.reserved": "该名称不可用，请换一个。",
+  "profile.failed": "无法保存名称，请重试。",
+
+  "outbox.sendsOnline": "排队中 · 联网后发送",
+  "outbox.sendsOnlineHint": "恢复连接后自动发送",
+  "outbox.willRetry": "排队中 · 将重试",
+  "outbox.willRetryHint": "自动重试",
+  "outbox.noConnection": "没有网络连接。消息已排队，恢复联网后会发送。",
+  "outbox.uploadRetry": "上传未成功。消息已排队，将自动重试。",
+  "outbox.fileNotSaved": "无法保存附件以便离线发送。请保持此标签页打开，直到发送完成。",
+  "outbox.fileMissing": "此浏览器中已没有该附件。请重新添加后发送。",
+  "outbox.retryFromMessage": "你可以在消息处重试。",
+
+  "auth.unsentLost": "未发送的消息：{count}。退出登录会将它们从此浏览器中永久删除。",
+  "auth.signOutKeeps": "退出登录会终止此会话并锁定保险库。服务器上的消息会保留，尚未发送的消息会从此浏览器中删除。",
 };

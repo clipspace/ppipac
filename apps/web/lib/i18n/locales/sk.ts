@@ -709,4 +709,32 @@ export const sk: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Prihlásenie Google zlyhalo počas pripájania Drive. Skúste znova.",
   "settings.backupDrive.callback.no_refresh_token": "Google neudelil offline prístup. Odstráňte ppipac z oprávnení účtu Google a pripojte sa znova.",
   "settings.backupDrive.callback.error": "Pripojenie Google Drive zlyhalo. Skúste znova.",
+
+  "avatar.open": "Otvoriť fotku: {name}",
+  "avatar.loadingFull": "Načítava sa plná kvalita…",
+  "avatar.smallOnly": "Plná kvalita teraz nie je dostupná.",
+  "avatar.save": "Uložiť",
+  "avatar.share": "Zdieľať",
+  "avatar.shareFailed": "Fotku sa nepodarilo zdieľať.",
+
+  "profile.displayName": "Zobrazované meno",
+  "profile.hint": "Toto meno vidia ostatní v ppipac chatoch. Ak ho necháte prázdne, zobrazí sa vaše používateľské meno, ktoré sa nikdy nemení.",
+  "profile.save": "Uložiť meno",
+  "profile.saved": "Meno uložené.",
+  "profile.invalid": "Použite 1 až 40 viditeľných znakov.",
+  "profile.reserved": "Toto meno nie je dostupné. Zvoľte iné.",
+  "profile.failed": "Meno sa nepodarilo uložiť. Skúste to znova.",
+
+  "outbox.sendsOnline": "Vo fronte · odošle sa po pripojení",
+  "outbox.sendsOnlineHint": "Odošle sa samo, keď sa obnoví pripojenie",
+  "outbox.willRetry": "Vo fronte · skúsi sa znova",
+  "outbox.willRetryHint": "Skúsi to znova samo",
+  "outbox.noConnection": "Bez pripojenia. Správa je vo fronte a odošle sa, keď budeš online.",
+  "outbox.uploadRetry": "Nahranie sa nepodarilo. Správa je vo fronte a skúsi sa znova sama.",
+  "outbox.fileNotSaved": "Prílohu sa nepodarilo uložiť na odoslanie offline. Nechaj túto kartu otvorenú, kým sa neodošle.",
+  "outbox.fileMissing": "Príloha už v tomto prehliadači nie je. Prilož ju znova a odošli.",
+  "outbox.retryFromMessage": "Môžeš to skúsiť znova priamo pri správe.",
+
+  "auth.unsentLost": "Neodoslané správy: {count}. Odhlásením sa z tohto prehliadača natrvalo vymažú.",
+  "auth.signOutKeeps": "Odhlásenie zruší túto reláciu a zamkne trezor. Správy na serveri zostanú, zatiaľ neodoslané sa z tohto prehliadača vymažú.",
 };

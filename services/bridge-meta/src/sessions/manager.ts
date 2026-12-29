@@ -430,6 +430,16 @@ export class MetaSessionManager {
     return this.requireEntry(accountId).session.closePoll(request);
   }
 
+  async fullProfilePicture(
+    accountId: string,
+    remoteId: string,
+  ): Promise<string | null> {
+    const { session } = this.requireEntry(accountId);
+    return session.fullProfilePicture === undefined
+      ? session.profilePicture(remoteId)
+      : session.fullProfilePicture(remoteId);
+  }
+
   async profilePicture(
     accountId: string,
     remoteId: string,

@@ -169,6 +169,22 @@ export function instagramUserAvatarUrl(user: Json): string | null {
   );
 }
 
+/** The largest profile photo in the payload, for the opened full-size view. */
+export function instagramFullAvatarUrl(user: Json): string | null {
+  const largest = [
+    ...asArray(user["hd_profile_pic_versions"]),
+    user["hd_profile_pic_url_info"],
+  ]
+    .map(asRecord)
+    .map((entry) => ({
+      url: asHttpUrl(entry?.["url"]),
+      width: asDimension(entry?.["width"]),
+    }))
+    .filter((entry) => entry.url !== null)
+    .sort((left, right) => right.width - left.width)[0];
+  return largest?.url ?? instagramUserAvatarUrl(user);
+}
+
 export function normalizeInstagramAuthor(
   raw: unknown,
 ): InstagramBrowseAuthor | null {

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { WhatsAppStatus } from "@ppipac/contracts";
+import { shownName, type WhatsAppStatus } from "@ppipac/contracts";
 
 import { useConnections } from "@/components/connections-provider";
 import { useAuth } from "@/components/providers";
@@ -253,13 +253,13 @@ export function StatusSpine({ onLock }: { onLock: () => void }) {
         <Link
           href="/app/settings"
           className="flex w-full flex-col items-center gap-1 px-1 py-2 text-spine-soft hover:text-spine-ink focus-visible:outline-spine-signal"
-          aria-label={`Account settings for ${user?.username ?? "this account"}`}
+          aria-label={`Account settings for ${user ? shownName(user) : "this account"}`}
         >
           <span className="grid h-7 w-7 place-items-center rounded-full border border-spine-soft text-2xs font-semibold text-spine-ink">
-            {initials(user?.username ?? "?")}
+            {initials(user ? shownName(user) : "?")}
           </span>
           <span className="hidden max-w-full truncate text-2xs xl:block">
-            {user?.username ?? "Account"}
+            {user ? shownName(user) : "Account"}
           </span>
           <SettingsIcon className="h-3 w-3 xl:hidden" />
         </Link>

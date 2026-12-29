@@ -14,6 +14,7 @@ mod contact_names;
 mod crypto;
 mod db;
 mod directory;
+mod display_name;
 mod downloads;
 mod engine;
 mod error;

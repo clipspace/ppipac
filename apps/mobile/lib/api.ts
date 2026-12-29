@@ -25,6 +25,7 @@ import type {
   EnableRuleRequest,
   Health,
   LockResponse,
+  User,
   LoginRequest,
   LoginResponse,
   MarkAllReadRequest,
@@ -662,6 +663,12 @@ export const api = {
     vault?: EncryptedVault;
   }): Promise<OkResponse> =>
     requireClient().post<OkResponse>(`${API}/auth/password`, body),
+
+  /** Set or, with null, clear the name other people see. */
+  updateProfile: (displayName: string | null): Promise<{ user: User }> =>
+    requireClient().patch<{ user: User }>(`${API}/auth/profile`, {
+      display_name: displayName,
+    }),
 
   lock: (): Promise<LockResponse> =>
     requireClient().post<LockResponse>(`${API}/auth/lock`),

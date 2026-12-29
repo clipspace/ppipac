@@ -16,7 +16,7 @@ import * as MediaLibrary from "expo-media-library/legacy";
 import type { MediaRef } from "@ppipac/contracts";
 
 import { api } from "@/lib/api";
-import { imageSource, uploadAsset } from "@/lib/media";
+import { imageSource } from "@/lib/media";
 import {
   GALLERY_PAGE_SIZE,
   galleryItemsToUploadAssets,
@@ -31,6 +31,7 @@ import {
   type GalleryItem,
   type GallerySelection,
 } from "@/lib/media-picker";
+import type { UploadAsset } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
 import { colors, fonts, layout, radius, space } from "@/lib/theme";
 import { GalleryVideoThumb } from "./gallery-video-thumb";
@@ -76,19 +77,19 @@ async function withPlayableUris(
 export function MediaPicker({
   visible,
   limit,
-  convertImagesToJpeg = false,
   onClose,
   onAdd,
+  onAddFiles,
   onCamera,
   onPhone,
 }: {
   visible: boolean;
   /** How many more photos the composer can take. */
   limit: number;
-  /** Convert non-JPEG phone photos for a JPEG-only target (Instagram private API). */
-  convertImagesToJpeg?: boolean;
   onClose: () => void;
   onAdd: (media: MediaRef[]) => void;
+  /** Files from the phone; the composer uploads them while the person types. */
+  onAddFiles: (assets: UploadAsset[]) => void;
   onCamera: () => void;
   onPhone: () => void;
 }) {
@@ -101,12 +102,8 @@ export function MediaPicker({
   const [access, setAccess] = useState<AccessState | "checking">("checking");
   const [phoneLoading, setPhoneLoading] = useState(false);
   const [phoneError, setPhoneError] = useState<string | null>(null);
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const fetchToken = useRef(0);
-  /** Already uploaded assets survive a retry of the same picker session. */
-  const uploadedRef = useRef(new Map<string, MediaRef>());
 
   const gallery = useQuery({
     queryKey: ["media-gallery"],
@@ -149,12 +146,10 @@ export function MediaPicker({
 
   useEffect(() => {
     if (!visible) return;
-    uploadedRef.current.clear();
     setSelected([]);
     setPhoneSelection([]);
     setPhoneItems([]);
     setSource("phone");
-    setUploadError(null);
     setPhoneError(null);
     void readPermission();
   }, [visible, readPermission]);
@@ -229,59 +224,29 @@ export function MediaPicker({
       if (current.length >= limit) return current;
       return [...current, item];
     });
-    setUploadError(null);
   }
 
   function togglePhone(item: GalleryItem) {
     setPhoneSelection((current) => toggleSelection(current, item.id, limit));
-    setUploadError(null);
   }
 
   function clearSelection() {
-    if (uploading) return;
     if (source === "phone") setPhoneSelection([]);
     else setSelected([]);
-    setUploadError(null);
   }
 
-  async function commit() {
-    if (uploading) return;
+  function commit() {
     if (source === "ppipac") {
       if (selected.length === 0) return;
       onAdd(selected);
       setSelected([]);
-      onClose();
-      return;
-    }
-    const chosen = selectedItems(phoneSelection, phoneItems);
-    if (chosen.length === 0) return;
-    setUploading(true);
-    setUploadError(null);
-    try {
-      const uploaded: MediaRef[] = [];
-      for (const asset of galleryItemsToUploadAssets(chosen)) {
-        const prior = uploadedRef.current.get(asset.uri);
-        if (prior) {
-          uploaded.push(prior);
-          continue;
-        }
-        const result = await uploadAsset(asset, { convertImagesToJpeg });
-        uploadedRef.current.set(asset.uri, result);
-        uploaded.push(result);
-      }
-      onAdd(uploaded);
-      uploadedRef.current.clear();
+    } else {
+      const chosen = selectedItems(phoneSelection, phoneItems);
+      if (chosen.length === 0) return;
+      onAddFiles(galleryItemsToUploadAssets(chosen));
       setPhoneSelection([]);
-      onClose();
-    } catch (cause) {
-      setUploadError(
-        cause instanceof Error && cause.message
-          ? cause.message
-          : t("media.picker.uploadFailed"),
-      );
-    } finally {
-      setUploading(false);
     }
+    onClose();
   }
 
   function retryPhone() {
@@ -300,12 +265,11 @@ export function MediaPicker({
   const listCount = source === "phone" ? phoneItems.length : media.length;
   const awaitingAccess = source === "phone" && access === "checking";
   const loadingPhone = source === "phone" && access === "granted" && phoneLoading;
-  const selectionAction = selectionActionCopy({ count: selectedCount, uploading });
+  const selectionAction = selectionActionCopy({ count: selectedCount });
   const action = {
     ...selectionAction,
-    status: uploading
-      ? t("media.picker.statusUploading")
-      : selectedCount === 0
+    status:
+      selectedCount === 0
         ? t("media.picker.statusPick")
         : t("media.picker.statusSelected", { count: selectedCount }),
     action:
@@ -314,13 +278,8 @@ export function MediaPicker({
         : selectedCount > 1
           ? t("media.picker.actionAddOther", { count: selectedCount })
           : t("media.picker.actionAdd"),
-    accessibilityLabel: uploading
-      ? selectedCount > 0
-        ? selectedCount === 1
-          ? t("media.picker.a11yUploadingOne", { count: selectedCount })
-          : t("media.picker.a11yUploadingOther", { count: selectedCount })
-        : t("media.picker.a11yUploading")
-      : selectedCount === 0
+    accessibilityLabel:
+      selectedCount === 0
         ? t("media.picker.a11yPick")
         : selectedCount === 1
           ? t("media.picker.a11yAddOne", { count: selectedCount })
@@ -366,13 +325,12 @@ export function MediaPicker({
                 </Pressable>
               ) : null}
               <Pressable
-                onPress={() => void commit()}
+                onPress={commit}
                 disabled={!action.canCommit}
                 accessibilityRole="button"
                 accessibilityLabel={action.accessibilityLabel}
                 accessibilityState={{
                   disabled: !action.canCommit,
-                  busy: uploading,
                 }}
                 style={({ pressed }) => [
                   styles.add,
@@ -380,22 +338,17 @@ export function MediaPicker({
                   pressed ? { opacity: 0.85 } : null,
                 ]}
               >
-                {uploading ? (
-                  <ActivityIndicator color={colors.accentInk} size="small" />
-                ) : (
-                  <AppText
-                    variant="button"
-                    color={colors.accentInk}
-                    numberOfLines={1}
-                    style={styles.addText}
-                  >
-                    {action.action}
-                  </AppText>
-                )}
+                <AppText
+                  variant="button"
+                  color={colors.accentInk}
+                  numberOfLines={1}
+                  style={styles.addText}
+                >
+                  {action.action}
+                </AppText>
               </Pressable>
             </View>
           </View>
-          {uploadError ? <Notice tone="danger">{uploadError}</Notice> : null}
         </View>
       }
     >

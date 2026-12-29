@@ -6,6 +6,7 @@ import {
   configureApi,
   setApiToken,
 } from "@/lib/api";
+import { classifySendFailure } from "@/lib/outbox";
 
 function jsonError(status: number, code: string, message: string): Response {
   return new Response(JSON.stringify({ error: { code, message } }), {
@@ -181,5 +182,39 @@ describe("api response handling", () => {
     await expect(api.startAccountLogin("acc-1")).rejects.toMatchObject({
       code: "invalid_response",
     });
+  });
+});
+
+describe("sending to a server that never answers", () => {
+  it("gives up after a minute with an error that is retried", async () => {
+    vi.useFakeTimers();
+    try {
+      setApiToken("token");
+      let aborted = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (_url: string, init: RequestInit) =>
+            new Promise((_, reject) => {
+              init.signal?.addEventListener("abort", () => {
+                aborted = true;
+                reject(new DOMException("aborted", "AbortError"));
+              });
+            }),
+        ),
+      );
+      const failure = api
+        .sendMessage("chat", { client_id: "c1", text: "hi" })
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const error = await failure;
+      expect(error).toMatchObject({ status: 0, code: "timeout" });
+      expect(classifySendFailure(error)).toBe("network");
+      expect(aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

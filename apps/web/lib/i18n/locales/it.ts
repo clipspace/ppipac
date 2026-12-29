@@ -719,4 +719,32 @@ export const it: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Accesso a Google non riuscito durante la connessione a Drive. Riprova.",
   "settings.backupDrive.callback.no_refresh_token": "Google non ha concesso l'accesso offline. Rimuovi ppipac dai permessi del tuo account Google e connettiti di nuovo.",
   "settings.backupDrive.callback.error": "Connessione a Google Drive non riuscita. Riprova.",
+
+  "avatar.open": "Apri la foto di {name}",
+  "avatar.loadingFull": "Caricamento a piena qualità…",
+  "avatar.smallOnly": "La piena qualità non è disponibile al momento.",
+  "avatar.save": "Salva",
+  "avatar.share": "Condividi",
+  "avatar.shareFailed": "Impossibile condividere la foto.",
+
+  "profile.displayName": "Nome visualizzato",
+  "profile.hint": "Gli altri vedono questo nome nelle chat ppipac. Lascialo vuoto per mostrare il tuo nome utente, che non cambia mai.",
+  "profile.save": "Salva nome",
+  "profile.saved": "Nome salvato.",
+  "profile.invalid": "Usa da 1 a 40 caratteri visibili.",
+  "profile.reserved": "Questo nome non è disponibile. Scegline un altro.",
+  "profile.failed": "Impossibile salvare il nome. Riprova.",
+
+  "outbox.sendsOnline": "In coda · si invia quando sei online",
+  "outbox.sendsOnlineHint": "Si invia da solo quando torna la connessione",
+  "outbox.willRetry": "In coda · nuovo tentativo in arrivo",
+  "outbox.willRetryHint": "Riprova automaticamente",
+  "outbox.noConnection": "Nessuna connessione. Il messaggio è in coda e partirà quando torni online.",
+  "outbox.uploadRetry": "Il caricamento non è riuscito. Il messaggio è in coda e verrà ritentato automaticamente.",
+  "outbox.fileNotSaved": "Impossibile salvare l'allegato per l'invio offline. Tieni aperta questa scheda finché non viene inviato.",
+  "outbox.fileMissing": "L'allegato non è più disponibile in questo browser. Allegalo di nuovo e invia.",
+  "outbox.retryFromMessage": "Puoi riprovare dal messaggio.",
+
+  "auth.unsentLost": "Messaggi non inviati: {count}. Uscendo vengono eliminati definitivamente da questo browser.",
+  "auth.signOutKeeps": "Uscendo questa sessione viene revocata e la cassaforte si blocca. I messaggi sul server restano; quelli non ancora inviati vengono eliminati da questo browser.",
 };

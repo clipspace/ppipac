@@ -94,11 +94,13 @@ import {
   type PrefetchScope,
 } from "./startup";
 
+import type { ProfileUser } from "./profile-name";
+
 export type { AuthStatus };
 
 interface AuthContextValue {
   status: AuthStatus;
-  user: User | null;
+  user: ProfileUser | null;
   serverUrl: string | null;
   storageMode: StorageMode | null;
   /** Secret needed to unlock the vault: the account password or a PIN. */
@@ -137,6 +139,10 @@ interface AuthContextValue {
     current: string,
     next: string,
   ) => Promise<void>;
+  /** Save the name other people see (null clears it); returns what was kept. */
+  changeDisplayName: (name: string | null) => Promise<string | null>;
+  /** Take over a display name that changed on another device. */
+  adoptDisplayName: (userId: string, name: string | null) => void;
   /** Keep the sealed DEK so the next launch needs no prompt. */
   enableQuickDevice: () => Promise<void>;
   disableQuickUnlock: (kind: "pin" | "bio" | "device") => Promise<void>;
@@ -164,7 +170,7 @@ function hasEncryptedVault(vault: Vault | null): vault is Extract<Vault, { mode:
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>("booting");
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<ProfileUser | null>(null);
   const [serverUrl, setServerUrl] = useState<string | null>(null);
   const [kekSource, setKekSource] = useState<KekSource | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
@@ -926,6 +932,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     ],
   );
 
+  const adoptDisplayName = useCallback((userId: string, name: string | null) => {
+    const session = sessionRef.current;
+    if (!session || session.user.id !== userId) return;
+    const current: ProfileUser = session.user;
+    if (current.display_name === name) return;
+    const next: ProfileUser = { ...current, display_name: name };
+    const updated: StoredSession = { ...session, user: next };
+    sessionRef.current = updated;
+    setUser(next);
+    void writeSession(updated);
+  }, []);
+
+  const changeDisplayName = useCallback(
+    async (name: string | null) => {
+      const response = await api.updateProfile(name);
+      const saved: ProfileUser = response.user;
+      const kept = saved.display_name ?? null;
+      adoptDisplayName(saved.id, kept);
+      return kept;
+    },
+    [adoptDisplayName],
+  );
+
   const changeSecret = useCallback(
     async (kind: "password" | "pin", current: string, next: string) => {
       const session = sessionRef.current;
@@ -1142,6 +1171,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       enableQuickPin,
       enableQuickBio,
       changeSecret,
+      changeDisplayName,
+      adoptDisplayName,
       enableQuickDevice,
       disableQuickUnlock,
       refreshQuickUnlock,
@@ -1158,6 +1189,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       disableQuickUnlock,
       enableQuickBio,
       changeSecret,
+      changeDisplayName,
+      adoptDisplayName,
       enableQuickDevice,
       enableQuickPin,
       hasStoredSession,

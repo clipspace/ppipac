@@ -715,4 +715,32 @@ export const de: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Die Google-Anmeldung beim Verbinden von Drive ist fehlgeschlagen. Versuche es erneut.",
   "settings.backupDrive.callback.no_refresh_token": "Google hat keinen Offlinezugriff gewährt. Entferne ppipac aus den Berechtigungen deines Google-Kontos und verbinde erneut.",
   "settings.backupDrive.callback.error": "Das Verbinden von Google Drive ist fehlgeschlagen. Versuche es erneut.",
+
+  "avatar.open": "Foto von {name} öffnen",
+  "avatar.loadingFull": "Volle Qualität wird geladen…",
+  "avatar.smallOnly": "Volle Qualität ist gerade nicht verfügbar.",
+  "avatar.save": "Speichern",
+  "avatar.share": "Teilen",
+  "avatar.shareFailed": "Das Foto konnte nicht geteilt werden.",
+
+  "profile.displayName": "Anzeigename",
+  "profile.hint": "Andere sehen diesen Namen in ppipac-Chats. Leer lassen, um den Benutzernamen anzuzeigen, der sich nie ändert.",
+  "profile.save": "Namen speichern",
+  "profile.saved": "Name gespeichert.",
+  "profile.invalid": "Verwende 1 bis 40 sichtbare Zeichen.",
+  "profile.reserved": "Dieser Name ist nicht verfügbar. Wähle einen anderen.",
+  "profile.failed": "Der Name konnte nicht gespeichert werden. Versuche es erneut.",
+
+  "outbox.sendsOnline": "In Warteschlange · wird online gesendet",
+  "outbox.sendsOnlineHint": "Wird automatisch gesendet, sobald die Verbindung wieder da ist",
+  "outbox.willRetry": "In Warteschlange · neuer Versuch folgt",
+  "outbox.willRetryHint": "Versucht es automatisch erneut",
+  "outbox.noConnection": "Keine Verbindung. Die Nachricht wartet und wird gesendet, sobald du wieder online bist.",
+  "outbox.uploadRetry": "Der Upload hat nicht geklappt. Die Nachricht wartet und wird automatisch erneut versucht.",
+  "outbox.fileNotSaved": "Der Anhang konnte nicht für den Offline-Versand gespeichert werden. Lass diesen Tab offen, bis er gesendet ist.",
+  "outbox.fileMissing": "Der Anhang ist in diesem Browser nicht mehr verfügbar. Füge ihn neu an und sende ihn.",
+  "outbox.retryFromMessage": "Du kannst es direkt bei der Nachricht erneut versuchen.",
+
+  "auth.unsentLost": "Nicht gesendete Nachrichten: {count}. Beim Abmelden werden sie endgültig aus diesem Browser gelöscht.",
+  "auth.signOutKeeps": "Beim Abmelden endet diese Sitzung und der Tresor wird gesperrt. Nachrichten auf dem Server bleiben, noch nicht gesendete werden aus diesem Browser gelöscht.",
 };

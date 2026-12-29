@@ -717,4 +717,32 @@ export const pt: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "O início de sessão Google falhou ao ligar o Drive. Tente novamente.",
   "settings.backupDrive.callback.no_refresh_token": "O Google não concedeu acesso offline. Remova o ppipac das permissões da sua conta Google e volte a ligar.",
   "settings.backupDrive.callback.error": "Não foi possível ligar o Google Drive. Tente novamente.",
+
+  "avatar.open": "Abrir a foto de {name}",
+  "avatar.loadingFull": "A carregar em qualidade total…",
+  "avatar.smallOnly": "A qualidade total não está disponível agora.",
+  "avatar.save": "Guardar",
+  "avatar.share": "Partilhar",
+  "avatar.shareFailed": "Não foi possível partilhar a foto.",
+
+  "profile.displayName": "Nome visível",
+  "profile.hint": "As outras pessoas veem este nome nas conversas do ppipac. Deixe vazio para mostrar o seu nome de utilizador, que nunca muda.",
+  "profile.save": "Guardar nome",
+  "profile.saved": "Nome guardado.",
+  "profile.invalid": "Use de 1 a 40 caracteres visíveis.",
+  "profile.reserved": "Esse nome não está disponível. Escolha outro.",
+  "profile.failed": "Não foi possível guardar o nome. Tente novamente.",
+
+  "outbox.sendsOnline": "Na fila · envia quando houver conexão",
+  "outbox.sendsOnlineHint": "Envia automaticamente quando a conexão voltar",
+  "outbox.willRetry": "Na fila · nova tentativa em breve",
+  "outbox.willRetryHint": "Tenta de novo automaticamente",
+  "outbox.noConnection": "Sem conexão. A mensagem está na fila e será enviada quando você voltar a ficar online.",
+  "outbox.uploadRetry": "O envio do arquivo falhou. A mensagem está na fila e será tentada de novo automaticamente.",
+  "outbox.fileNotSaved": "Não foi possível salvar o anexo para envio offline. Mantenha esta aba aberta até ele ser enviado.",
+  "outbox.fileMissing": "O anexo não está mais disponível neste navegador. Anexe de novo e envie.",
+  "outbox.retryFromMessage": "Você pode tentar de novo pela mensagem.",
+
+  "auth.unsentLost": "Mensagens não enviadas: {count}. Ao sair, elas são apagadas deste navegador para sempre.",
+  "auth.signOutKeeps": "Sair encerra esta sessão e bloqueia o cofre. As mensagens no servidor ficam; as ainda não enviadas são apagadas deste navegador.",
 };

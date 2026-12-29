@@ -17,6 +17,7 @@ import {
   nextAttemptAt,
   nextOutboxWakeAt,
   orderOutboxEntries,
+  outboxHoldsChat,
   outboxRetrying,
   outboxCounts,
   outboxErrorCode,
@@ -316,6 +317,19 @@ describe("enqueue and ordering", () => {
       "late",
     ]);
     expect(selectNextOutboxEntry(entries, 1_000)?.id).toBe("early");
+  });
+
+  it("holds later messages behind a photo that is still uploading", () => {
+    const uploading = entry("photo", { chat_id: "c1", status: "uploading" });
+    expect(outboxHoldsChat([uploading], "c1")).toBe(true);
+    expect(outboxHoldsChat([uploading], "c2")).toBe(false);
+    // A failed photo waits for the person and must not hold back new texts.
+    const failed = entry("photo", { chat_id: "c1", status: "failed" });
+    expect(outboxHoldsChat([failed], "c1")).toBe(false);
+    expect(outboxHoldsChat([], "c1")).toBe(false);
+    // What is queued behind the failed one is still on its way, though.
+    const behind = entry("next", { chat_id: "c1", created_at: 200 });
+    expect(outboxHoldsChat([failed, behind], "c1")).toBe(true);
   });
 
   it("skips backed-off entries while preserving per-chat FIFO", () => {

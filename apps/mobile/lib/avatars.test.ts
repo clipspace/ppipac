@@ -8,6 +8,9 @@ import {
   canFetchSenderAvatar,
   chatAvatarCacheKey,
   chatAvatarVersion,
+  firstLoadable,
+  fullAvatarUri,
+  isServerAvatarUri,
   senderAvatarCacheKey,
   sourceHasProfilePhotos,
 } from "./avatars";
@@ -187,5 +190,49 @@ describe("group avatar version", () => {
     expect(chatAvatarVersion({ kind: "group" }, [])).toBeNull();
     expect(chatAvatarVersion({ kind: "group" }, undefined)).toBeNull();
     expect(chatAvatarVersion(null, [{ id: "7" }])).toBeNull();
+  });
+});
+
+describe("full-size avatar", () => {
+  const base = "https://ppipac.example";
+  const chat = `${base}/api/v1/chats/c%401/avatar`;
+
+  it("replaces the thumbnail parameters and keeps the version", () => {
+    expect(fullAvatarUri(`${chat}?v=abc&s=128&r=2`, base)).toBe(
+      `${chat}?v=abc&size=full`,
+    );
+    expect(fullAvatarUri(chat, `${base}/`)).toBe(`${chat}?size=full`);
+    expect(
+      fullAvatarUri(`${base}/api/v1/chats/c/senders/42/avatar?s=64`, base),
+    ).toBe(`${base}/api/v1/chats/c/senders/42/avatar?size=full`);
+  });
+
+  it("never treats a foreign URL as the server's own", () => {
+    for (const uri of [
+      "https://cdn.example/a.jpg?s=1",
+      "https://ppipac.example.evil.com/api/v1/chats/c/avatar",
+      `${base}/api/v1/chats/c/media/1`,
+      `https://evil.example/?u=${chat}`,
+    ]) {
+      expect(isServerAvatarUri(uri, base)).toBe(false);
+      expect(fullAvatarUri(uri, base)).toBeNull();
+    }
+    expect(isServerAvatarUri("/api/v1/chats/c/avatar", "")).toBe(false);
+  });
+
+  it("falls back to the thumbnail when the full photo fails", async () => {
+    const tried: string[] = [];
+    const result = await firstLoadable(["full", "small"], async (uri) => {
+      tried.push(uri);
+      if (uri === "full") throw new Error("503");
+      return uri;
+    });
+    expect(result).toBe("small");
+    expect(tried).toEqual(["full", "small"]);
+    await expect(
+      firstLoadable(["full", "small"], async (uri) => {
+        throw new Error(uri);
+      }),
+    ).rejects.toThrow("small");
   });
 });

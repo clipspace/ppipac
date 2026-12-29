@@ -742,6 +742,34 @@ export const en = {
   "settings.backupDrive.callback.oauth_failed": "Google sign-in failed while connecting Drive. Try again.",
   "settings.backupDrive.callback.no_refresh_token": "Google did not grant offline access. Remove ppipac from your Google account permissions and connect again.",
   "settings.backupDrive.callback.error": "Connecting Google Drive failed. Try again.",
+
+  "avatar.open": "Open {name}'s photo",
+  "avatar.loadingFull": "Loading full quality…",
+  "avatar.smallOnly": "Full quality isn't available right now.",
+  "avatar.save": "Save",
+  "avatar.share": "Share",
+  "avatar.shareFailed": "The photo could not be shared.",
+
+  "profile.displayName": "Display name",
+  "profile.hint": "Other people see this name in ppipac chats. Leave it empty to show your username, which never changes.",
+  "profile.save": "Save name",
+  "profile.saved": "Name saved.",
+  "profile.invalid": "Use 1 to 40 visible characters.",
+  "profile.reserved": "That name is not available. Choose another one.",
+  "profile.failed": "The name could not be saved. Try again.",
+
+  "outbox.sendsOnline": "Queued · sends when online",
+  "outbox.sendsOnlineHint": "Sends automatically when the connection returns",
+  "outbox.willRetry": "Queued · will retry",
+  "outbox.willRetryHint": "Tries again automatically",
+  "outbox.noConnection": "No connection. Message queued; it will send when you are back online.",
+  "outbox.uploadRetry": "The upload did not go through. Message queued; it will retry automatically.",
+  "outbox.fileNotSaved": "The attachment could not be saved for offline sending. Keep this tab open until it is sent.",
+  "outbox.fileMissing": "The attachment is no longer available in this browser. Reattach and send.",
+  "outbox.retryFromMessage": "You can retry from the message.",
+
+  "auth.unsentLost": "Unsent messages: {count}. Signing out deletes them from this browser for good.",
+  "auth.signOutKeeps": "Logging out revokes this session and locks the vault. Messages on the server stay; messages not sent yet are deleted from this browser.",
 } as const;
 
 export type TranslationKey = keyof typeof en;

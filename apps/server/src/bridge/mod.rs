@@ -905,6 +905,29 @@ impl BridgeClient {
         account_id: Uuid,
         remote_id: &str,
     ) -> Result<Option<String>, BridgeError> {
+        self.profile_picture_account_query(account_id, &[("remote_id", remote_id)])
+            .await
+    }
+
+    /// The largest photo the source offers. Older bridges ignore `size` and
+    /// answer with the ordinary photo.
+    pub async fn full_profile_picture_account(
+        &self,
+        account_id: Uuid,
+        remote_id: &str,
+    ) -> Result<Option<String>, BridgeError> {
+        self.profile_picture_account_query(
+            account_id,
+            &[("remote_id", remote_id), ("size", "full")],
+        )
+        .await
+    }
+
+    async fn profile_picture_account_query(
+        &self,
+        account_id: Uuid,
+        query: &[(&str, &str)],
+    ) -> Result<Option<String>, BridgeError> {
         #[derive(serde::Deserialize)]
         struct Avatar {
             url: Option<String>,
@@ -912,7 +935,7 @@ impl BridgeClient {
         let response = self
             .http
             .get(self.account_path(account_id, "profile-picture"))
-            .query(&[("remote_id", remote_id)])
+            .query(query)
             .send()
             .await?;
         if !response.status().is_success() {

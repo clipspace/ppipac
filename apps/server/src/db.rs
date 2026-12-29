@@ -131,6 +131,7 @@ impl Database {
             sqlx::query(statement).execute(&self.pool).await?;
         }
         self.ensure_user_role_column().await?;
+        self.ensure_user_display_name_column().await?;
         self.ensure_bridge_account_error_code_column().await?;
         self.ensure_bridge_account_credentials_version_column()
             .await?;
@@ -156,6 +157,21 @@ impl Database {
         }
         if !has_role {
             sqlx::query("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Existing databases predate display names; `NULL` shows the username.
+    async fn ensure_user_display_name_column(&self) -> Result<(), sqlx::Error> {
+        let present: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_table_info('users') WHERE name = 'display_name'",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if present == 0 {
+            sqlx::query("ALTER TABLE users ADD COLUMN display_name TEXT")
                 .execute(&self.pool)
                 .await?;
         }
@@ -402,6 +418,7 @@ impl Database {
         Ok(User {
             id,
             username: username.to_owned(),
+            display_name: None,
             storage_mode,
             role,
             created_at: from_ms(created_at),
@@ -411,7 +428,7 @@ impl Database {
     /// Every account, for instance-local rooms that fan out to all of them.
     pub async fn list_users(&self) -> Result<Vec<User>, AppError> {
         let rows = sqlx::query(
-            "SELECT id, username, storage_mode, role, created_at FROM users ORDER BY created_at",
+            "SELECT id, username, display_name, storage_mode, role, created_at FROM users ORDER BY created_at",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -829,9 +846,26 @@ impl Database {
         Ok(())
     }
 
+    /// Store an already validated display name, or clear it with `None`.
+    pub async fn set_display_name(
+        &self,
+        id: Uuid,
+        display_name: Option<&str>,
+    ) -> Result<(), AppError> {
+        let result = sqlx::query("UPDATE users SET display_name = ? WHERE id = ?")
+            .bind(display_name)
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("user not found"));
+        }
+        Ok(())
+    }
+
     pub async fn find_user_by_username(&self, username: &str) -> Result<Option<User>, AppError> {
         let row = sqlx::query(
-            "SELECT id, username, storage_mode, role, created_at FROM users WHERE username = ?",
+            "SELECT id, username, display_name, storage_mode, role, created_at FROM users WHERE username = ?",
         )
         .bind(username)
         .fetch_optional(&self.pool)
@@ -841,7 +875,7 @@ impl Database {
 
     pub async fn find_user_by_id(&self, id: Uuid) -> Result<Option<User>, AppError> {
         let row = sqlx::query(
-            "SELECT id, username, storage_mode, role, created_at FROM users WHERE id = ?",
+            "SELECT id, username, display_name, storage_mode, role, created_at FROM users WHERE id = ?",
         )
         .bind(id.to_string())
         .fetch_optional(&self.pool)
@@ -856,7 +890,7 @@ impl Database {
         username: &str,
     ) -> Result<Option<(User, String)>, AppError> {
         let row = sqlx::query(
-            "SELECT id, username, storage_mode, role, created_at, password_hash \
+            "SELECT id, username, display_name, storage_mode, role, created_at, password_hash \
              FROM users WHERE username = ?",
         )
         .bind(username)
@@ -950,7 +984,7 @@ impl Database {
     /// Join a session to its user. The caller checks `expires_at`.
     pub async fn find_session(&self, token_hash: &[u8]) -> Result<Option<(User, i64)>, AppError> {
         let row = sqlx::query(
-            "SELECT u.id, u.username, u.storage_mode, u.role, u.created_at, s.expires_at \
+            "SELECT u.id, u.username, u.display_name, u.storage_mode, u.role, u.created_at, s.expires_at \
              FROM sessions s JOIN users u ON u.id = s.user_id \
              WHERE s.token_hash = ?",
         )
@@ -2703,6 +2737,7 @@ fn user_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<User, AppError> {
     Ok(User {
         id,
         username,
+        display_name: row.try_get("display_name")?,
         storage_mode,
         role,
         created_at: from_ms(created_at),
@@ -2820,6 +2855,7 @@ const SERVER_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
         username TEXT NOT NULL UNIQUE,
+        display_name TEXT,
         password_hash TEXT NOT NULL,
         storage_mode TEXT NOT NULL CHECK(storage_mode IN ('encrypted','plain')),
         role TEXT NOT NULL DEFAULT 'user',
@@ -3529,6 +3565,52 @@ mod tests {
         let instance = db.get_instance().await.expect("instance");
         assert!(instance.setup_complete);
         assert_eq!(db.count_users().await.expect("count"), 2);
+    }
+
+    /// A database written by the previous release, Drive tables included, gains
+    /// the column without losing a row.
+    #[tokio::test]
+    async fn display_name_column_is_added_in_place() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("server.db");
+        let db = Database::connect_path(&path).await.expect("create");
+        let user = db
+            .create_user("alice", "hash", StorageMode::Plain, UserRole::Owner, 10)
+            .await
+            .expect("user");
+        sqlx::query("ALTER TABLE users DROP COLUMN display_name")
+            .execute(&db.pool)
+            .await
+            .expect("previous schema");
+        let tables = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT name || ':' || sql FROM sqlite_master \
+                 WHERE type = 'table' AND name <> 'users' ORDER BY name",
+            )
+            .fetch_all(&db.pool)
+            .await
+            .expect("tables")
+        };
+        let before = tables().await;
+        assert!(before.iter().any(|table| table.contains("drive")));
+
+        for _ in 0..2 {
+            db.migrate(DEFAULT_PUBLIC_URL, 0).await.expect("migrate");
+        }
+        assert_eq!(tables().await, before);
+        let found = db.find_user_by_id(user.id).await.expect("find");
+        assert_eq!(found.as_ref(), Some(&user));
+
+        db.set_display_name(user.id, Some("Ada"))
+            .await
+            .expect("set");
+        db.pool.close().await;
+        let reopened = Database::connect_path(&path).await.expect("reopen");
+        let found = reopened.find_user_by_username("alice").await.expect("find");
+        assert_eq!(
+            found.and_then(|user| user.display_name).as_deref(),
+            Some("Ada")
+        );
     }
 
     #[tokio::test]

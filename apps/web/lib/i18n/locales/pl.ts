@@ -713,4 +713,32 @@ export const pl: Record<TranslationKey, string> = {
   "settings.backupDrive.callback.oauth_failed": "Logowanie przez Google nie powiodło się podczas łączenia z Drive. Spróbuj ponownie.",
   "settings.backupDrive.callback.no_refresh_token": "Google nie przyznał dostępu offline. Usuń ppipac z uprawnień konta Google i połącz ponownie.",
   "settings.backupDrive.callback.error": "Połączenie z Google Drive nie powiodło się. Spróbuj ponownie.",
+
+  "avatar.open": "Otwórz zdjęcie: {name}",
+  "avatar.loadingFull": "Wczytywanie pełnej jakości…",
+  "avatar.smallOnly": "Pełna jakość jest teraz niedostępna.",
+  "avatar.save": "Zapisz",
+  "avatar.share": "Udostępnij",
+  "avatar.shareFailed": "Nie udało się udostępnić zdjęcia.",
+
+  "profile.displayName": "Nazwa wyświetlana",
+  "profile.hint": "Inni widzą tę nazwę w czatach ppipac. Zostaw puste, aby pokazywać nazwę użytkownika, która nigdy się nie zmienia.",
+  "profile.save": "Zapisz nazwę",
+  "profile.saved": "Nazwa zapisana.",
+  "profile.invalid": "Użyj od 1 do 40 widocznych znaków.",
+  "profile.reserved": "Ta nazwa jest niedostępna. Wybierz inną.",
+  "profile.failed": "Nie udało się zapisać nazwy. Spróbuj ponownie.",
+
+  "outbox.sendsOnline": "W kolejce · wyśle się po połączeniu",
+  "outbox.sendsOnlineHint": "Wyśle się automatycznie, gdy wróci połączenie",
+  "outbox.willRetry": "W kolejce · spróbuje ponownie",
+  "outbox.willRetryHint": "Ponawia automatycznie",
+  "outbox.noConnection": "Brak połączenia. Wiadomość czeka w kolejce i wyśle się, gdy wrócisz online.",
+  "outbox.uploadRetry": "Przesyłanie się nie powiodło. Wiadomość czeka w kolejce i zostanie ponowiona automatycznie.",
+  "outbox.fileNotSaved": "Nie udało się zapisać załącznika do wysłania offline. Nie zamykaj tej karty, dopóki się nie wyśle.",
+  "outbox.fileMissing": "Załącznik nie jest już dostępny w tej przeglądarce. Dołącz go ponownie i wyślij.",
+  "outbox.retryFromMessage": "Możesz ponowić próbę przy wiadomości.",
+
+  "auth.unsentLost": "Niewysłane wiadomości: {count}. Wylogowanie trwale usunie je z tej przeglądarki.",
+  "auth.signOutKeeps": "Wylogowanie kończy tę sesję i blokuje sejf. Wiadomości na serwerze zostają, a jeszcze niewysłane zostaną usunięte z tej przeglądarki.",
 };

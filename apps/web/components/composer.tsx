@@ -40,6 +40,12 @@ import {
   capabilityLimitations,
   pollCreationReadOnly,
 } from "@/lib/capabilities";
+import {
+  heldDraft,
+  holdDraft,
+  readDraftAttachment,
+  writeDraftAttachment,
+} from "@/lib/draft-attachments";
 import { formatBytes } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { mediaKindForFile } from "@/lib/media";
@@ -59,7 +65,8 @@ export interface ComposerSendInput {
   threadId: string | null;
   mentions?: string[];
   mentionAll?: boolean;
-  onProgress: (percent: number) => void;
+  /** Only for sends that keep the composer waiting (scheduling). */
+  onProgress?: (percent: number) => void;
 }
 
 interface ComposerProps {
@@ -75,6 +82,8 @@ interface ComposerProps {
   editing: Message | null;
   threadId?: string | null;
   draftKey?: string;
+  /** Percent of this chat's queued attachment upload, if one is running. */
+  uploadProgress?: number | null;
   onCancelReply: () => void;
   onCancelEdit: () => void;
   onSend: (input: ComposerSendInput) => Promise<boolean>;
@@ -158,6 +167,7 @@ export function Composer({
   editing,
   threadId = null,
   draftKey,
+  uploadProgress = null,
   onCancelReply,
   onCancelEdit,
   onSend,
@@ -170,9 +180,14 @@ export function Composer({
   const preferences = usePreferences();
   const voiceNotesAllowed = preferences["messaging.send_voice_notes"] !== false;
   const [text, setText] = useState("");
-  const [file, setFile] = useState<File | null>(null);
-  const [kindOverride, setKindOverride] = useState<MediaKind | null>(null);
-  const [viewOnce, setViewOnce] = useState(false);
+  // Another chat was open in between: bring back the file chosen here.
+  const [staged] = useState(() => readDraftAttachment(draftKey));
+  const [inTransit] = useState(() => heldDraft(draftKey));
+  const [file, setFile] = useState<File | null>(staged?.file ?? null);
+  const [kindOverride, setKindOverride] = useState<MediaKind | null>(
+    staged?.kind ?? null,
+  );
+  const [viewOnce, setViewOnce] = useState(staged?.viewOnce ?? false);
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
   const [mentionRefs, setMentionRefs] = useState<Record<string, string>>({});
@@ -194,14 +209,40 @@ export function Composer({
   useEffect(() => {
     if (!draftKey || loadedDraftRef.current === draftKey) return;
     loadedDraftRef.current = draftKey;
+    if (inTransit) return;
     const draft = readDraft(draftKey);
     if (draft) setText((current) => (current ? current : draft));
-  }, [draftKey]);
+  }, [draftKey, inTransit]);
+
+  // This chat's draft is just being scheduled; take it back if that fails.
+  useEffect(() => {
+    if (!inTransit) return;
+    let open = true;
+    void inTransit.then((draft) => {
+      if (!open || !draft) return;
+      setText((current) => current || draft.text);
+      const returned = draft.attachment;
+      if (!returned) return;
+      setFile((current) => current ?? returned.file);
+      setKindOverride((current) => current ?? returned.kind);
+      setViewOnce((current) => current || returned.viewOnce);
+    });
+    return () => {
+      open = false;
+    };
+  }, [inTransit]);
 
   useEffect(() => {
     if (!draftKey || editing || !dirtyDraftRef.current) return;
     writeDraft(draftKey, text);
   }, [draftKey, editing, text]);
+
+  useEffect(() => {
+    writeDraftAttachment(
+      draftKey,
+      file ? { file, kind: kindOverride, viewOnce } : null,
+    );
+  }, [draftKey, file, kindOverride, viewOnce]);
 
   useEffect(() => {
     if (!editing) return;
@@ -319,8 +360,8 @@ export function Composer({
       return;
     }
 
-    setPending(true);
-    setProgress(file ? 0 : null);
+    // The message is queued at once and its file uploads in the background, so
+    // the composer stays usable for the next one.
     const mentions = activeMentions();
     const mentionAllValue =
       mentionAllSelected && /(^|\s)@all(?=\s|$)/i.test(value);
@@ -334,11 +375,13 @@ export function Composer({
         threadId,
         ...(mentions.length > 0 ? { mentions } : {}),
         ...(mentionAllValue ? { mentionAll: true } : {}),
-        onProgress: (percent) => setProgress(percent),
       });
       if (accepted) {
-        setText("");
-        setFile(null);
+        // Keep anything typed while the message was being queued.
+        setText((current) => (current === text ? "" : current));
+        setFile((current) => (current === file ? null : current));
+        // Said here too: another chat may be open, so no effect would run.
+        writeDraftAttachment(draftKey, null);
         setKindOverride(null);
         setViewOnce(false);
         setMentionRefs({});
@@ -356,8 +399,6 @@ export function Composer({
       setError(cause instanceof Error ? cause.message : t("composer.messageNotSent"));
     } finally {
       pendingRef.current = false;
-      setPending(false);
-      setProgress(null);
     }
   }
 
@@ -370,8 +411,9 @@ export function Composer({
     const mentions = activeMentions();
     const mentionAllValue =
       mentionAllSelected && /(^|\s)@all(?=\s|$)/i.test(text.trim());
+    const attachment = file ? { file, kind: kindOverride, viewOnce } : null;
     try {
-      const accepted = await onSchedule(
+      const scheduling = onSchedule(
         {
           text: text.trim(),
           file,
@@ -385,6 +427,8 @@ export function Composer({
         },
         at,
       );
+      holdDraft(draftKey, { text, attachment }, scheduling);
+      const accepted = await scheduling;
       if (accepted) {
         setText("");
         setFile(null);
@@ -393,7 +437,8 @@ export function Composer({
         setMentionRefs({});
         setMentionAllSelected(false);
         dirtyDraftRef.current = false;
-        writeDraft(draftKey, "");
+        // Another composer for this chat may hold newer text by now.
+        if (readDraft(draftKey) === text) writeDraft(draftKey, "");
         onCancelReply();
       } else {
         setError(t("composer.messageNotScheduled"));
@@ -425,7 +470,9 @@ export function Composer({
     event: ChangeEvent<HTMLInputElement>,
     kind: MediaKind | null = null,
   ) {
-    const selected = event.target.files?.[0] ?? null;
+    const selected = event.target.files?.[0];
+    // Closing the picker keeps what was chosen before.
+    if (!selected) return;
     setFile(selected);
     setKindOverride(kind);
     setViewOnce(false);
@@ -534,6 +581,7 @@ export function Composer({
     setVoiceSeconds(0);
   }
 
+  const shownProgress = progress ?? uploadProgress;
   const attachKind = file ? kindOverride ?? mediaKindForFile(file) : null;
   const canViewOnce =
     source === "whatsapp" &&
@@ -812,26 +860,27 @@ export function Composer({
           </Button>
         </div>
 
-        {progress !== null ? (
+        {shownProgress !== null ? (
           <div className="mt-1.5 flex items-center gap-2" aria-live="polite">
             <div
               className="h-1 flex-1 bg-rule"
               role="progressbar"
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={progress}
+              aria-valuenow={shownProgress}
               aria-label="Upload progress"
             >
               <div
                 className="h-full bg-ink transition-[width]"
-                style={{ width: `${progress}%` }}
+                style={{ width: `${shownProgress}%` }}
               />
             </div>
             <span className="w-24 text-right text-2xs tabular-nums text-moss">
-              Uploading {progress}%
+              Uploading {shownProgress}%
             </span>
           </div>
-        ) : (
+        ) : null}
+        {progress !== null ? null : (
           <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1">
               {canAttach ? (
