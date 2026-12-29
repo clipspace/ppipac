@@ -2120,12 +2120,18 @@ export const api = {
       return driveStatusOrThrow(raw);
     }),
 
+  /**
+   * `allowOther` links a Google account without the files that are only on
+   * Drive; they count as lost until the first account is back.
+   */
   driveBackupConnect: async (
     returnTo?: string,
+    allowOther = false,
   ): Promise<DriveConnectResponse> => {
-    const body: DriveConnectRequest = returnTo
-      ? { return_to: returnTo }
-      : {};
+    const body: DriveConnectRequest & { allow_other_account?: boolean } = {
+      ...(returnTo ? { return_to: returnTo } : {}),
+      ...(allowOther ? { allow_other_account: true } : {}),
+    };
     const raw = await guarded(() =>
       requireClient().post<DriveConnectResponse>(
         `${API}/backup/drive/connect`,
@@ -2147,15 +2153,51 @@ export const api = {
     return raw;
   },
 
-  /** `removeFiles` also deletes the copies on Drive, in the background. */
-  driveBackupDisconnect: (removeFiles = false): Promise<DriveStatus> =>
+  /**
+   * `removeFiles` also deletes the copies on Drive, in the background.
+   * `discardOffloaded` gives up files that are only there.
+   */
+  driveBackupDisconnect: (
+    removeFiles = false,
+    discardOffloaded = false,
+  ): Promise<DriveStatus> =>
     guarded(async () => {
       const raw = await requireClient().post<unknown>(
         `${API}/backup/drive/disconnect`,
-        { remove_files: removeFiles },
+        {
+          remove_files: removeFiles,
+          ...(discardOffloaded ? { discard_offloaded: true } : {}),
+        },
       );
       return driveStatusOrThrow(raw);
     }),
+
+  /** Bring all files that are only on Drive back to the server. */
+  driveFetchBack: (
+    options: { disconnect?: boolean; removeFiles?: boolean } = {},
+  ): Promise<DriveStatus> =>
+    guarded(async () =>
+      driveStatusOrThrow(
+        await requireClient().post<unknown>(
+          `${API}/backup/drive/offload/fetch-back`,
+          {
+            disconnect: options.disconnect === true,
+            remove_files: options.removeFiles === true,
+          },
+        ),
+      ),
+    ),
+
+  driveOffloadAction: (
+    action: "resume" | "fetch-back/cancel",
+  ): Promise<DriveStatus> =>
+    guarded(async () =>
+      driveStatusOrThrow(
+        await requireClient().post<unknown>(
+          `${API}/backup/drive/offload/${action}`,
+        ),
+      ),
+    ),
 
   driveBackupRun: (): Promise<DriveStatus> =>
     guarded(async () => {
