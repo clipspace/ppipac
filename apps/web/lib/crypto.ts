@@ -22,6 +22,9 @@ export const DEFAULT_KDF = {
 
 export type KdfCost = Pick<VaultKdf, "m_cost" | "t_cost" | "p_cost">;
 
+/** The vault stored inside a Drive backup: everything but the verifier. */
+export type BackupVault = Omit<EncryptedVault, "verifier_b64">;
+
 /** Which secret unwraps the DEK. Older vaults default to a separate PIN. */
 export function vaultKekSource(vault: EncryptedVault): KekSource {
   return vault.kdf.kek_source === "password" ? "password" : "pin";
@@ -96,7 +99,9 @@ export function verifyDek(
   return constantTimeEqual(computeVerifier(dek, username), expected);
 }
 
-function assertVaultShape(vault: Vault): asserts vault is EncryptedVault {
+function assertVaultShape(
+  vault: Vault | BackupVault,
+): asserts vault is EncryptedVault {
   if (vault.version !== 1 || vault.mode !== "encrypted") {
     throw new VaultUnlockError("invalid_vault", "Not an encrypted vault");
   }
@@ -188,12 +193,12 @@ export async function createVault(
 }
 
 /**
- * Derive the KEK from the PIN, unwrap the DEK, and check the local verifier.
- * A wrong PIN and a tampered vault both fail here; the caller should show one
- * honest message for either.
+ * Derive the KEK from the secret and unwrap the DEK, without a verifier to
+ * compare with. The AEAD tag alone tells a wrong secret (`wrong_pin`); a Drive
+ * backup carries no verifier, so this is how its key is opened.
  */
-export async function unlockVault(
-  vault: Vault,
+export async function openBackupKey(
+  vault: BackupVault | Vault,
   pin: string,
   username: string,
 ): Promise<Uint8Array> {
@@ -229,6 +234,22 @@ export async function unlockVault(
     zeroize(dek);
     throw new VaultUnlockError("invalid_vault", "Unexpected DEK length");
   }
+
+  return dek;
+}
+
+/**
+ * Derive the KEK from the PIN, unwrap the DEK, and check the local verifier.
+ * A wrong PIN and a tampered vault both fail here; the caller should show one
+ * honest message for either.
+ */
+export async function unlockVault(
+  vault: Vault,
+  pin: string,
+  username: string,
+): Promise<Uint8Array> {
+  assertVaultShape(vault);
+  const dek = await openBackupKey(vault, pin, username);
 
   if (!verifyDek(vault, dek, username)) {
     zeroize(dek);
