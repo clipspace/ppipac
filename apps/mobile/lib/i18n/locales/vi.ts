@@ -791,6 +791,8 @@ export const vi: Record<TranslationKey, string> = {
   "updates.serverUnreachable": "Không thể kết nối tới máy chủ cập nhật.",
   "updates.noApkRelease": "Nguồn cập nhật không trả về bản phát hành APK nào.",
   "updates.apkOlder": "APK mới nhất cũ hơn bản dựng này.",
+  "updates.apkSameBuild": "APK mới nhất là bản dựng đã được cài đặt.",
+  "updates.repairCurrentVersion": "Cài đặt lại ppipac {version} để sửa chữa bản dựng này.",
   "updates.jsDownloadFailed": "Không thể tải xuống bản cập nhật JavaScript.",
   "updates.jsSubtitle": "ppipac · Cập nhật JavaScript",
   "updates.downloading": "Đang tải xuống",

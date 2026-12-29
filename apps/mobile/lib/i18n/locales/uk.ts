@@ -805,6 +805,8 @@ export const uk: Record<TranslationKey, string> = {
   "updates.serverUnreachable": "Сервер оновлень недоступний.",
   "updates.noApkRelease": "Стрічка оновлень не повернула жодного випуску APK.",
   "updates.apkOlder": "Найновіший APK старіший за цю збірку.",
+  "updates.apkSameBuild": "Найновіший APK — це вже встановлена версія.",
+  "updates.repairCurrentVersion": "Перевстановіть ppipac {version}, щоб відновити цю версію.",
   "updates.jsDownloadFailed": "Не вдалося завантажити оновлення JavaScript.",
   "updates.jsSubtitle": "ppipac · оновлення JavaScript",
   "updates.downloading": "Завантаження",

@@ -791,6 +791,8 @@ export const tr: Record<TranslationKey, string> = {
   "updates.serverUnreachable": "Güncelleme sunucusuna ulaşılamadı.",
   "updates.noApkRelease": "Güncelleme akışı hiçbir APK sürümü döndürmedi.",
   "updates.apkOlder": "En yeni APK bu yapıdan daha eski.",
+  "updates.apkSameBuild": "En yeni APK, zaten yüklü olan sürümdür.",
+  "updates.repairCurrentVersion": "Bu sürümü onarmak için ppipac {version} uygulamasını yeniden yükleyin.",
   "updates.jsDownloadFailed": "JavaScript güncellemesi indirilemedi.",
   "updates.jsSubtitle": "ppipac · JavaScript güncellemesi",
   "updates.downloading": "İndiriliyor",

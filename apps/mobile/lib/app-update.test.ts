@@ -175,7 +175,7 @@ describe("latestApkRelease manifest fetch", () => {
     );
   });
 
-  it("returns null for non-ok and malformed responses without throwing", async () => {
+  it("returns null for non-ok 4xx and malformed responses without throwing", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => jsonResponse({ error: "missing" }, 404)),
@@ -192,6 +192,18 @@ describe("latestApkRelease manifest fetch", () => {
     await expect(
       latestApkRelease("https://ppipac.example"),
     ).resolves.toBeNull();
+  });
+
+  it("throws a transient server error for manifest 5xx responses", async () => {
+    for (const status of [500, 502, 503, 504]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => jsonResponse({ error: "down" }, status)),
+      );
+      await expect(
+        latestApkRelease("https://ppipac.example"),
+      ).rejects.toThrow(`The update server answered ${status}.`);
+    }
   });
 
   it("reports a network failure and rethrows the original error", async () => {

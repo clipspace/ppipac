@@ -734,6 +734,8 @@ export const zh: Record<TranslationKey, string> = {
   "updates.serverUnreachable": "无法连接更新服务器。",
   "updates.noApkRelease": "更新源未返回任何 APK 发布版本。",
   "updates.apkOlder": "最新的 APK 比此版本更旧。",
+  "updates.apkSameBuild": "最新的 APK 是已安装的版本。",
+  "updates.repairCurrentVersion": "重新安装 ppipac {version} 以修复此版本。",
   "updates.jsDownloadFailed": "无法下载 JavaScript 更新。",
   "updates.jsSubtitle": "ppipac · JavaScript 更新",
   "updates.downloading": "正在下载",

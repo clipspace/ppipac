@@ -803,6 +803,8 @@ export const de: Record<TranslationKey, string> = {
   "updates.serverUnreachable": "Der Update-Server ist nicht erreichbar.",
   "updates.noApkRelease": "Der Update-Feed lieferte keine APK-Version.",
   "updates.apkOlder": "Die neueste APK ist älter als dieser Build.",
+  "updates.apkSameBuild": "Das neueste APK ist die bereits installierte Version.",
+  "updates.repairCurrentVersion": "Installiere ppipac {version} neu, um diesen Build zu reparieren.",
   "updates.jsDownloadFailed": "Das JavaScript-Update konnte nicht heruntergeladen werden.",
   "updates.jsSubtitle": "ppipac · JavaScript-Update",
   "updates.downloading": "Wird heruntergeladen",

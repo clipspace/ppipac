@@ -809,6 +809,8 @@ export const pt: Record<TranslationKey, string> = {
   "updates.serverUnreachable": "Não foi possível contactar o servidor de atualizações.",
   "updates.noApkRelease": "O feed de atualizações não devolveu nenhuma versão APK.",
   "updates.apkOlder": "O APK mais recente é mais antigo do que esta compilação.",
+  "updates.apkSameBuild": "O APK mais recente é a versão já instalada.",
+  "updates.repairCurrentVersion": "Reinstale o ppipac {version} para reparar esta versão.",
   "updates.jsDownloadFailed": "Não foi possível transferir a atualização de JavaScript.",
   "updates.jsSubtitle": "ppipac · atualização de JavaScript",
   "updates.downloading": "A transferir",

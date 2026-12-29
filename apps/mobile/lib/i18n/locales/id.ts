@@ -791,6 +791,8 @@ export const id: Record<TranslationKey, string> = {
   "updates.serverUnreachable": "Server pembaruan tidak dapat dijangkau.",
   "updates.noApkRelease": "Umpan pembaruan tidak mengembalikan rilis APK.",
   "updates.apkOlder": "APK terbaru lebih lama daripada build ini.",
+  "updates.apkSameBuild": "APK terbaru adalah versi yang sudah terpasang.",
+  "updates.repairCurrentVersion": "Pasang ulang ppipac {version} untuk memperbaiki build ini.",
   "updates.jsDownloadFailed": "Pembaruan JavaScript tidak dapat diunduh.",
   "updates.jsSubtitle": "ppipac · pembaruan JavaScript",
   "updates.downloading": "Mengunduh",

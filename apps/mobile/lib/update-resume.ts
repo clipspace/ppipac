@@ -268,6 +268,21 @@ const NETWORK_HINTS = [
 ];
 
 /**
+ * Gateway/server failures are transient for update checks/fetches: the route
+ * works, the server is just temporarily unable to answer (e.g. the ppipac
+ * stack is restarting behind a 502). Match explicit HTTP status wording only,
+ * so a manifest parse/signature/checksum error with an unrelated number in it
+ * stays fatal. 4xx answers are deliberately not matched.
+ */
+const TRANSIENT_HTTP_HINTS = [
+  /\bHTTP(?:\/\d(?:\.\d)?)?\s*(?:status(?:\s+code)?)?\s*[:=]?\s*(?:500|502|503|504)\b/i,
+  /\b(?:status|status\s+code|response\s+code|error\s+code)\s*[:=]?\s*(?:500|502|503|504)\b/i,
+  /\b(?:answered|returned|responded(?:\s+with)?|gave)\s+(?:HTTP\s+)?(?:status(?:\s+code)?\s+)?(?:500|502|503|504)\b/i,
+  /\b(?:500|502|503|504)\s+(?:internal server error|bad gateway|service unavailable|gateway timeout)\b/i,
+  /\b(?:internal server error|bad gateway|service unavailable|gateway timeout)\b/i,
+];
+
+/**
  * EOF/truncation errors are ambiguous: a manifest or JSON parse can fail with
  * "unexpected end of file" while the connection itself was fine. Treat them
  * as transport failures only when a nested cause is clearly a network error.
@@ -286,13 +301,27 @@ function errorMessage(error: unknown): string | null {
       : null;
 }
 
+function hasTransientHttpStatus(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const status = (error as { status?: unknown }).status;
+  return typeof status === "number" && status >= 500 && status <= 599;
+}
+
+function isTransientHttpMessage(message: string): boolean {
+  return TRANSIENT_HTTP_HINTS.some((pattern) => pattern.test(message));
+}
+
 /** Look through wrapped causes for an unambiguous network failure. */
 function hasClearNetworkCause(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 6 && current !== null && current !== undefined; depth += 1) {
-    if (isNetworkFailure(current)) return true;
+    if (isNetworkFailure(current) || hasTransientHttpStatus(current)) return true;
     const message = errorMessage(current);
-    if (message && NETWORK_HINTS.some((pattern) => pattern.test(message))) {
+    if (
+      message &&
+      (NETWORK_HINTS.some((pattern) => pattern.test(message)) ||
+        isTransientHttpMessage(message))
+    ) {
       return true;
     }
     if (current instanceof Error && "cause" in current) {
@@ -307,10 +336,13 @@ function hasClearNetworkCause(error: unknown): boolean {
 export function looksLikeNetworkError(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 6 && current !== null && current !== undefined; depth += 1) {
-    if (isNetworkFailure(current)) return true;
+    if (isNetworkFailure(current) || hasTransientHttpStatus(current)) return true;
     const message = errorMessage(current);
     if (message) {
-      if (NETWORK_HINTS.some((pattern) => pattern.test(message))) {
+      if (
+        NETWORK_HINTS.some((pattern) => pattern.test(message)) ||
+        isTransientHttpMessage(message)
+      ) {
         return true;
       }
       if (EOF_HINTS.some((pattern) => pattern.test(message))) {

@@ -789,6 +789,8 @@ export const cs: Record<TranslationKey, string> = {
   "updates.serverUnreachable": "Nepodařilo se spojit se serverem aktualizací.",
   "updates.noApkRelease": "Feed aktualizací nevrátil žádné vydání APK.",
   "updates.apkOlder": "Nejnovější APK je starší než toto sestavení.",
+  "updates.apkSameBuild": "Nejnovější APK je stejná verze, která je už nainstalovaná.",
+  "updates.repairCurrentVersion": "Přeinstalujte ppipac {version} a opravte tuto verzi.",
   "updates.jsDownloadFailed": "Aktualizaci JavaScriptu se nepodařilo stáhnout.",
   "updates.jsSubtitle": "ppipac · aktualizace JavaScriptu",
   "updates.downloading": "Stahování",

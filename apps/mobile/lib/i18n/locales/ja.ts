@@ -791,6 +791,8 @@ export const ja: Record<TranslationKey, string> = {
   "updates.serverUnreachable": "更新サーバーに接続できませんでした。",
   "updates.noApkRelease": "更新フィードから APK リリースが返されませんでした。",
   "updates.apkOlder": "最新の APK はこのビルドより古いです。",
+  "updates.apkSameBuild": "最新の APK はすでにインストールされているビルドです。",
+  "updates.repairCurrentVersion": "このビルドを修復するには ppipac {version} を再インストールしてください。",
   "updates.jsDownloadFailed": "JavaScript の更新をダウンロードできませんでした。",
   "updates.jsSubtitle": "ppipac · JavaScript 更新",
   "updates.downloading": "ダウンロード中",

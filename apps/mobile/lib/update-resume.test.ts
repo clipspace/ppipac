@@ -257,6 +257,35 @@ describe("recognising a connection failure", () => {
     expect(looksLikeNetworkError(wrapped)).toBe(true);
   });
 
+  it("accepts transient manifest/server gateway failures (5xx) as retryable", () => {
+    for (const message of [
+      "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected. → Caused by: The update server answered 502.",
+      "Failed to download remote update: HTTP 502",
+      "Unexpected status code 502",
+      "502 Bad Gateway",
+      "503 Service Unavailable",
+      "504 Gateway Timeout",
+      "The update server answered 500.",
+      "Status code 503",
+      "Internal Server Error",
+    ]) {
+      expect(looksLikeNetworkError(new Error(message))).toBe(true);
+      expect(looksLikeNetworkError(message)).toBe(true);
+    }
+    expect(looksLikeNetworkError({ status: 500, code: "internal" })).toBe(true);
+    expect(looksLikeNetworkError({ status: 502, code: "bad_gateway" })).toBe(true);
+    const wrapped = new Error(
+      "Call to function 'ExpoUpdates.fetchUpdateAsync' has been rejected.",
+      { cause: { status: 503 } },
+    );
+    expect(looksLikeNetworkError(wrapped)).toBe(true);
+    const wrappedMessage = new Error(
+      "Call to function 'ExpoUpdates.checkForUpdateAsync' has been rejected.",
+      { cause: new Error("java.io.IOException: 502 Bad Gateway") },
+    );
+    expect(looksLikeNetworkError(wrappedMessage)).toBe(true);
+  });
+
   it("treats EOF/truncation as fatal unless a nested cause is clearly network", () => {
     for (const message of [
       "unexpected end of file",
@@ -311,8 +340,7 @@ describe("recognising a connection failure", () => {
     }
   });
 
-  it("does not call a server answer, checksum or apply failure a network failure", () => {
-    expect(looksLikeNetworkError({ status: 500, code: "internal" })).toBe(false);
+  it("does not call a 4xx answer, checksum or apply failure a network failure", () => {
     expect(looksLikeNetworkError({ status: 404, code: "not_found" })).toBe(false);
     expect(looksLikeNetworkError(new Error("The update server answered 404."))).toBe(
       false,

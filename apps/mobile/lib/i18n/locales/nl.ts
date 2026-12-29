@@ -791,6 +791,8 @@ export const nl: Record<TranslationKey, string> = {
   "updates.serverUnreachable": "De updateserver is niet bereikbaar.",
   "updates.noApkRelease": "De update-feed gaf geen APK-release terug.",
   "updates.apkOlder": "De nieuwste APK is ouder dan deze build.",
+  "updates.apkSameBuild": "De nieuwste APK is de versie die al is geïnstalleerd.",
+  "updates.repairCurrentVersion": "Herinstalleer ppipac {version} om deze build te repareren.",
   "updates.jsDownloadFailed": "De JavaScript-update kon niet worden gedownload.",
   "updates.jsSubtitle": "ppipac · JavaScript-update",
   "updates.downloading": "Downloaden",

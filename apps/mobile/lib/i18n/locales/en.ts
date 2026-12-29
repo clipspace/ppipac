@@ -796,6 +796,8 @@ export const en = {
   "updates.serverUnreachable": "The update server could not be reached.",
   "updates.noApkRelease": "The update feed returned no APK release.",
   "updates.apkOlder": "The newest APK is older than this build.",
+  "updates.apkSameBuild": "The newest APK is the build already installed.",
+  "updates.repairCurrentVersion": "Reinstall ppipac {version} to repair this build.",
   "updates.jsDownloadFailed": "The JavaScript update could not be downloaded.",
   "updates.jsSubtitle": "ppipac · JavaScript update",
   "updates.downloading": "Downloading",

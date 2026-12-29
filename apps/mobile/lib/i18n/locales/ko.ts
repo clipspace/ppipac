@@ -734,6 +734,8 @@ export const ko: Record<TranslationKey, string> = {
   "updates.serverUnreachable": "업데이트 서버에 연결할 수 없습니다.",
   "updates.noApkRelease": "업데이트 피드에 APK 릴리스가 없습니다.",
   "updates.apkOlder": "최신 APK가 이 빌드보다 오래되었습니다.",
+  "updates.apkSameBuild": "최신 APK는 이미 설치된 버전입니다.",
+  "updates.repairCurrentVersion": "이 빌드를 복구하려면 ppipac {version}을(를) 다시 설치하세요.",
   "updates.jsDownloadFailed": "JavaScript 업데이트를 다운로드할 수 없습니다.",
   "updates.jsSubtitle": "ppipac · JavaScript 업데이트",
   "updates.downloading": "다운로드 중",

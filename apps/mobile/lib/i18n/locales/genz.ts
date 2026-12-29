@@ -723,6 +723,8 @@ export const genz: Record<TranslationKey, string> = {
   "updates.serverUnreachable": "Couldn't reach the update server. 📡",
   "updates.noApkRelease": "The update feed returned no APK release. 📭",
   "updates.apkOlder": "The newest APK is older than this build. 🤔",
+  "updates.apkSameBuild": "The newest APK is literally the build you already have.",
+  "updates.repairCurrentVersion": "Reinstall ppipac {version} to fix this build.",
   "updates.jsDownloadFailed": "The JavaScript update couldn't be downloaded. 💀",
   "updates.jsSubtitle": "ppipac · JavaScript update ✨",
   "updates.downloading": "Downloading… ⬇️",

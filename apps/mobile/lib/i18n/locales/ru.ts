@@ -804,6 +804,8 @@ export const ru: Record<TranslationKey, string> = {
   "updates.serverUnreachable": "Сервер обновлений недоступен.",
   "updates.noApkRelease": "Лента обновлений не вернула ни одного выпуска APK.",
   "updates.apkOlder": "Новейший APK старше этой сборки.",
+  "updates.apkSameBuild": "Последний APK — это уже установленная версия.",
+  "updates.repairCurrentVersion": "Переустановите ppipac {version}, чтобы восстановить эту версию.",
   "updates.jsDownloadFailed": "Не удалось скачать обновление JavaScript.",
   "updates.jsSubtitle": "ppipac · обновление JavaScript",
   "updates.downloading": "Загрузка",
