@@ -274,16 +274,25 @@ impl Database {
         Ok(())
     }
 
-    pub async fn set_drive_disconnecting(&self, user_id: Uuid) -> Result<(), AppError> {
-        sqlx::query(
-            "INSERT INTO drive_media_settings (user_id, disconnecting) VALUES (?, 1) \
-             ON CONFLICT(user_id) DO UPDATE SET disconnecting = 1, \
+    /// Does nothing and returns `false` while files are only on Drive, unless
+    /// the user gave them up with `discard_offloaded`.
+    pub async fn set_drive_disconnecting(
+        &self,
+        user_id: Uuid,
+        discard_offloaded: bool,
+    ) -> Result<bool, AppError> {
+        let changed = sqlx::query(
+            "INSERT INTO drive_media_settings (user_id, disconnecting) \
+             SELECT ?1, 1 WHERE ?2 OR NOT EXISTS \
+                (SELECT 1 FROM drive_offloaded WHERE user_id = ?1) \
+             ON CONFLICT(user_id) DO UPDATE SET disconnecting = 1, fetch_back = NULL, \
                 hold_reason = NULL, hold_until = NULL, hold_attempts = 0",
         )
         .bind(user_id.to_string())
+        .bind(discard_offloaded)
         .execute(self.pool())
         .await?;
-        Ok(())
+        Ok(changed.rows_affected() > 0)
     }
 
     pub async fn set_drive_media_folder(
@@ -849,6 +858,22 @@ impl Database {
     pub async fn condemn_drive_files(&self, user_id: Uuid, now: i64) -> Result<(), AppError> {
         let user = user_id.to_string();
         let mut tx = self.pool().begin().await?;
+        // The user gave up files that are only there. Until here they were
+        // protected, see `due_drive_deletions`.
+        sqlx::query("UPDATE drive_offloaded SET lost = 1, changed_at = ? WHERE user_id = ?")
+            .bind(now)
+            .bind(&user)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO drive_media_deletions \
+                (user_id, drive_file_id, created_at, origin) \
+             SELECT user_id, drive_file_id, ?, 'removal' FROM drive_offloaded WHERE user_id = ?",
+        )
+        .bind(now)
+        .bind(&user)
+        .execute(&mut *tx)
+        .await?;
         for source in ["drive_media", "drive_backups"] {
             let query = format!(
                 "INSERT OR IGNORE INTO drive_media_deletions \
@@ -870,6 +895,7 @@ impl Database {
         Ok(())
     }
 
+    /// Whatever put it on the list: the only copy of a file is never due.
     pub async fn due_drive_deletions(
         &self,
         user_id: Uuid,
@@ -877,8 +903,10 @@ impl Database {
         limit: i64,
     ) -> Result<Vec<(String, i64)>, AppError> {
         let rows = sqlx::query(
-            "SELECT drive_file_id, attempts FROM drive_media_deletions \
+            "SELECT drive_file_id, attempts FROM drive_media_deletions d \
              WHERE user_id = ? AND (next_retry_at IS NULL OR next_retry_at <= ?) \
+                AND NOT EXISTS (SELECT 1 FROM drive_offloaded o WHERE o.user_id = d.user_id \
+                    AND o.drive_file_id = d.drive_file_id AND o.lost = 0) \
              ORDER BY created_at, drive_file_id LIMIT ?",
         )
         .bind(user_id.to_string())
@@ -965,7 +993,8 @@ impl Database {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        self.delete_drive_account(user_id).await
+        self.delete_drive_account(user_id, true).await?;
+        Ok(())
     }
 
     /// Google took the access away before the deletion was finished. Nothing

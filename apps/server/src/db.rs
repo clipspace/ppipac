@@ -139,8 +139,28 @@ impl Database {
             .await?;
         self.ensure_drive_column("drive_media_deletions", "origin", "TEXT")
             .await?;
-        self.ensure_drive_column("drive_media_settings", "restored_at", "INTEGER")
-            .await?;
+        for (column, definition) in [
+            ("restored_at", "INTEGER"),
+            // Files only on Drive (backup/offload.rs). Off until the user
+            // turns it on.
+            ("keep_old_on_drive", "INTEGER NOT NULL DEFAULT 0"),
+            ("offload_changed_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("offload_stopped", "TEXT"),
+            ("fetch_back", "TEXT"),
+            ("fetch_total_files", "INTEGER NOT NULL DEFAULT 0"),
+            ("fetch_total_bytes", "INTEGER NOT NULL DEFAULT 0"),
+            ("fetch_reason", "TEXT"),
+            ("fetch_retry_at", "INTEGER"),
+        ] {
+            self.ensure_drive_column("drive_media_settings", column, definition)
+                .await?;
+        }
+        self.ensure_drive_column(
+            "drive_oauth_states",
+            "allow_other_account",
+            "INTEGER NOT NULL DEFAULT 0",
+        )
+        .await?;
         self.ensure_bridge_event_scope().await?;
         self.ensure_owner().await?;
         self.initialize_instance(public_url, max_users).await?;
@@ -2203,8 +2223,34 @@ impl Database {
     /// Forget the Drive link and leave the copies on Drive. What is known about
     /// uploaded media stays, so a later link can recognise the copies instead
     /// of uploading them again; the media choice and dismissed prompt stay too.
-    pub async fn delete_drive_account(&self, user_id: Uuid) -> Result<(), AppError> {
+    /// Does nothing and returns `false` while files are only on Drive, unless
+    /// `discard_offloaded`: then the record of them stays for a later link.
+    pub async fn delete_drive_account(
+        &self,
+        user_id: Uuid,
+        discard_offloaded: bool,
+    ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin().await?;
+        // The write comes first: from here on nobody else can add such files.
+        // Removing old files has to be chosen again for the next link.
+        sqlx::query(
+            "UPDATE drive_media_settings SET keep_old_on_drive = 0, offload_stopped = NULL, \
+                fetch_back = NULL, fetch_reason = NULL, fetch_retry_at = NULL WHERE user_id = ?",
+        )
+        .bind(user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        if !discard_offloaded {
+            let files: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM drive_offloaded WHERE user_id = ?")
+                    .bind(user_id.to_string())
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if files > 0 {
+                tx.rollback().await?;
+                return Ok(false);
+            }
+        }
         sqlx::query(
             "UPDATE drive_media_settings SET \
                 paused = 0, disconnecting = 0, media_folder_id = NULL, scan_needed = 1, \
@@ -2238,7 +2284,7 @@ impl Database {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
 
     pub async fn create_drive_oauth_state(
@@ -2255,8 +2301,8 @@ impl Database {
             .execute(&mut *tx)
             .await?;
         sqlx::query(
-            "INSERT OR REPLACE INTO drive_oauth_states (state_hash, user_id, return_to, expires_at) \
-             VALUES (?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO drive_oauth_states \
+                (state_hash, user_id, return_to, expires_at) VALUES (?, ?, ?, ?)",
         )
         .bind(state_hash)
         .bind(user_id.to_string())
@@ -2265,6 +2311,16 @@ impl Database {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// The user links whatever Google account they choose, see
+    /// `backup/offload.rs`.
+    pub async fn allow_other_drive_account(&self, state_hash: &[u8]) -> Result<(), AppError> {
+        sqlx::query("UPDATE drive_oauth_states SET allow_other_account = 1 WHERE state_hash = ?")
+            .bind(state_hash)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -2277,7 +2333,7 @@ impl Database {
     ) -> Result<Option<DriveOAuthStateRow>, AppError> {
         let row = sqlx::query(
             "DELETE FROM drive_oauth_states WHERE state_hash = ? \
-             RETURNING user_id, return_to, expires_at",
+             RETURNING user_id, return_to, allow_other_account, expires_at",
         )
         .bind(state_hash)
         .fetch_optional(&self.pool)
@@ -2293,7 +2349,11 @@ impl Database {
         }
         let user_id = Uuid::parse_str(&user_id)
             .map_err(|_| AppError::internal("invalid user id in oauth state"))?;
-        Ok(Some(DriveOAuthStateRow { user_id, return_to }))
+        Ok(Some(DriveOAuthStateRow {
+            user_id,
+            return_to,
+            allow_other_account: row.try_get::<i64, _>("allow_other_account")? != 0,
+        }))
     }
 }
 
@@ -2342,6 +2402,7 @@ pub struct DriveBackupRow {
 pub struct DriveOAuthStateRow {
     pub user_id: Uuid,
     pub return_to: String,
+    pub allow_other_account: bool,
 }
 
 fn drive_account_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<DriveAccountRow, AppError> {
@@ -2936,6 +2997,22 @@ const SERVER_SCHEMA: &[&str] = &[
         next_retry_at INTEGER,
         created_at INTEGER NOT NULL,
         PRIMARY KEY(user_id, drive_file_id)
+    )",
+    // Files whose only copy is on Drive. Written before the local file goes.
+    "CREATE TABLE IF NOT EXISTS drive_offloaded (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        media_id TEXT NOT NULL,
+        drive_file_id TEXT NOT NULL,
+        plain_size INTEGER NOT NULL,
+        cipher_size INTEGER NOT NULL,
+        local_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        md5 TEXT NOT NULL,
+        lost INTEGER NOT NULL DEFAULT 0,
+        want_back INTEGER NOT NULL DEFAULT 0,
+        tries INTEGER NOT NULL DEFAULT 0,
+        changed_at INTEGER NOT NULL,
+        PRIMARY KEY(user_id, media_id)
     )",
     // Restores from Google Drive (backup/restore.rs), at most one active per
     // user. The row of the last one stays for the status.

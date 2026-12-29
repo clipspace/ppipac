@@ -32,6 +32,7 @@ use sqlx::{Row, SqlitePool};
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
+use crate::backup::offload::{FetchError, Fetcher};
 use crate::contact_names::{is_non_person_jid, is_placeholder_name, valid_contact_name};
 use crate::crypto::{self, UserKey};
 use crate::error::AppError;
@@ -1098,6 +1099,8 @@ pub struct StorageManager {
     /// opening in parallel. Entries are never removed; the map is bounded by
     /// the number of users on the instance.
     opening: Mutex<HashMap<Uuid, Arc<Mutex<()>>>>,
+    /// Gets files that are kept only on the user's Google Drive.
+    remote: std::sync::OnceLock<Arc<Fetcher>>,
 }
 
 impl StorageManager {
@@ -1107,7 +1110,13 @@ impl StorageManager {
             data_dir,
             cache: RwLock::new(HashMap::new()),
             opening: Mutex::new(HashMap::new()),
+            remote: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Call once, before any storage is opened.
+    pub fn set_remote(&self, remote: Arc<Fetcher>) {
+        let _ = self.remote.set(remote);
     }
 
     /// The open lock for `user_id`, creating it on first use. The map lock is
@@ -1164,7 +1173,10 @@ impl StorageManager {
             }
             Err(error) => return Err(error),
         };
-        let storage = Arc::new(storage);
+        let storage = Arc::new(UserStorage {
+            remote: self.remote.get().cloned(),
+            ..storage
+        });
 
         let mut cache = self.cache.write().await;
         if let Some(existing) = cache.get(&user.id) {
@@ -1445,6 +1457,7 @@ pub struct UserStorage {
     pool: SqlitePool,
     media_dir: PathBuf,
     paths: UserPaths,
+    remote: Option<Arc<Fetcher>>,
     /// Per-message locks that serialize poll read-modify-write updates.
     /// Votes, bridge updates and replayed poll echoes all rewrite the same
     /// `messages.poll_json`; without a lock two concurrent readers can each
@@ -1552,6 +1565,7 @@ impl UserStorage {
             pool,
             media_dir: paths.media_dir(),
             paths,
+            remote: None,
             poll_locks: Mutex::new(HashMap::new()),
             chat_media_cache: std::sync::Mutex::new(ChatMediaCache {
                 generation: 0,
@@ -5804,13 +5818,32 @@ impl UserStorage {
         rows.iter().map(media_from_row).collect()
     }
 
+    /// The checked content of a file. This is the way for every reader, for the
+    /// file may be only on the user's Google Drive: then it is fetched from
+    /// there, or the error says why that is not possible right now.
     pub async fn read_media_bytes(&self, id: Uuid) -> Result<(Media, Vec<u8>), AppError> {
         let media = self
             .get_media(id)
             .await?
             .ok_or_else(|| AppError::not_found("media not found"))?;
         let path = self.media_path(id)?;
-        let stored = std::fs::read(&path)?;
+        let stored = match std::fs::read(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match self.fetch_media(id).await {
+                    // Brought back since the look above?
+                    Err(FetchError::Unknown) if path.exists() => std::fs::read(&path)?,
+                    Err(error) => return Err(error.into()),
+                    Ok(content) => {
+                        let expected = media.sha256.as_deref();
+                        if expected.is_some_and(|hash| hash != crypto::sha256_hex(&content)) {
+                            return Err(AppError::internal("media integrity check failed"));
+                        }
+                        return Ok((media, content.to_vec()));
+                    }
+                }
+            }
+            other => other?,
+        };
 
         let plaintext = match self.mode {
             StorageMode::Plain => stored,
@@ -5830,6 +5863,56 @@ impl UserStorage {
         }
 
         Ok((media, plaintext))
+    }
+
+    async fn fetch_media(&self, id: Uuid) -> Result<Arc<zeroize::Zeroizing<Vec<u8>>>, FetchError> {
+        let (Some(remote), Some(key)) = (&self.remote, &self.key) else {
+            return Err(FetchError::Unknown);
+        };
+        remote.fetch(self.user_id, &self.username, key, id).await
+    }
+
+    /// Does anything but an ordinary old message need this file here? Such
+    /// files are not left to Drive alone.
+    pub async fn media_in_use(&self, id: Uuid) -> Result<bool, AppError> {
+        let used: i64 = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE media_id = ?1 AND ( \
+                    starred != 0 OR pinned_at IS NOT NULL OR kind = 'sticker' \
+                    OR (direction = 'outgoing' AND status NOT IN ('sent', 'delivered', 'read')))) \
+                OR EXISTS (SELECT 1 FROM media WHERE id = ?1 AND kind = 'sticker') \
+                OR EXISTS (SELECT 1 FROM chats \
+                    WHERE instr(avatar_url, ?1) > 0 OR instr(draft, ?1) > 0) \
+                OR EXISTS (SELECT 1 FROM contacts WHERE instr(avatar_url, ?1) > 0) \
+                OR EXISTS (SELECT 1 FROM messages WHERE instr(sender_avatar, ?1) > 0)",
+        )
+        .bind(id.to_string())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(used != 0)
+    }
+
+    /// Make the preview while the content is still here.
+    pub(crate) async fn ensure_media_thumbnail(&self, id: Uuid, content: &[u8]) {
+        let exists = self
+            .paths
+            .media_thumbnail_file(&id.to_string())
+            .is_some_and(|path| path.exists());
+        if !exists {
+            self.restore_media_thumbnail(id, content).await;
+        }
+    }
+
+    /// Remove only the content; the previews stay. For a file that is safely
+    /// on Drive, see `backup/offload.rs`.
+    pub(crate) fn remove_local_media(&self, id: Uuid) -> std::io::Result<()> {
+        let path = self
+            .media_path(id)
+            .map_err(|_| std::io::Error::other("invalid media path"))?;
+        std::fs::remove_file(path)?;
+        // Does not matter for safety: a file that is back after a crash is
+        // simply noticed.
+        let _ = std::fs::File::open(&self.media_dir).and_then(|dir| dir.sync_all());
+        Ok(())
     }
 
     /// Read and check one media file without touching the database, for the
@@ -6221,6 +6304,9 @@ impl UserStorage {
             if let Some(variant) = self.paths.media_thumbnail_variant_file(&id_string, width) {
                 targets.push(variant);
             }
+        }
+        if let Some(remote) = &self.remote {
+            remote.forget(self.user_id, id);
         }
         for target in targets {
             match std::fs::remove_file(&target) {

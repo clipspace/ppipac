@@ -392,6 +392,15 @@ pub async fn list_archives(config: &Config, token: &str) -> Result<Vec<RemoteFil
     list_marked(config, token, PROP_KIND, ARCHIVE_KIND).await
 }
 
+/// Every copy of one file with one content.
+pub async fn find_copies(
+    config: &Config,
+    token: &str,
+    content_tag: &str,
+) -> Result<Vec<RemoteFile>, CallError> {
+    list_marked(config, token, PROP_CONTENT, content_tag).await
+}
+
 async fn list_marked(
     config: &Config,
     token: &str,

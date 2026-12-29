@@ -18,6 +18,7 @@ pub const DEFAULT_MAX_USERS: u32 = 0;
 /// Default speed limit for uploading media files to Google Drive: 1 MB/s for
 /// the whole server, so a home connection stays usable.
 pub const DEFAULT_DRIVE_MEDIA_BYTES_PER_SEC: u64 = 1_000_000;
+const DEFAULT_DRIVE_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 /// Slowest accepted limit. Anything lower could not finish one chunk before
 /// the request times out.
 pub const MIN_DRIVE_MEDIA_BYTES_PER_SEC: u64 = 16 * 1024;
@@ -119,6 +120,8 @@ pub struct Config {
     /// Upload speed limit for media files going to Google Drive, shared by all
     /// users (`DRIVE_MEDIA_BYTES_PER_SEC`). `0` removes the limit.
     pub drive_media_bytes_per_sec: u64,
+    /// Space for files fetched from Drive on demand, over all users.
+    pub drive_cache_max_bytes: u64,
 }
 
 impl Config {
@@ -236,6 +239,8 @@ impl Config {
                 "DRIVE_MEDIA_BYTES_PER_SEC must be 0 (unlimited) or at least {MIN_DRIVE_MEDIA_BYTES_PER_SEC}"
             );
         }
+        let drive_cache_max_bytes =
+            parse_env("DRIVE_CACHE_MAX_BYTES", DEFAULT_DRIVE_CACHE_MAX_BYTES)?;
         match (&ntfy_url, &ntfy_topic) {
             (Some(url), Some(topic)) => {
                 crate::notify::validate(url, topic).map_err(anyhow::Error::msg)?;
@@ -324,6 +329,7 @@ impl Config {
             backup_worker_enabled: true,
             backup_retry_base_ms: 500,
             drive_media_bytes_per_sec,
+            drive_cache_max_bytes,
         })
     }
 
@@ -432,6 +438,7 @@ impl Config {
             backup_worker_enabled: false,
             backup_retry_base_ms: 1,
             drive_media_bytes_per_sec: 0,
+            drive_cache_max_bytes: DEFAULT_DRIVE_CACHE_MAX_BYTES,
         }
     }
 }
@@ -489,6 +496,7 @@ impl fmt::Debug for Config {
             .field("backup_worker_enabled", &self.backup_worker_enabled)
             .field("backup_retry_base_ms", &self.backup_retry_base_ms)
             .field("drive_media_bytes_per_sec", &self.drive_media_bytes_per_sec)
+            .field("drive_cache_max_bytes", &self.drive_cache_max_bytes)
             .finish()
     }
 }

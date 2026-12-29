@@ -209,23 +209,26 @@ pub(super) async fn outline(
     Ok((status.state, status.reason))
 }
 
-/// The answer for a file whose row exists while its content does not.
-pub(crate) async fn missing_media(state: &AppState, user_id: Uuid, media_id: Uuid) -> AppError {
-    let expected = async {
-        let Some(restore) = state.db.latest_restore(user_id).await? else {
-            return Ok(false);
-        };
-        if !restore.active || restore.phase != Phase::Files {
-            return Ok(false);
-        }
-        let file = state.db.restore_file_state(restore.id, media_id).await?;
-        Ok::<_, AppError>(!restore.files_listed || file == Some(FileState::Pending))
+/// Say so when a file that is not here is still to come from a restore.
+pub(crate) async fn ensure_restored(
+    state: &AppState,
+    user_id: Uuid,
+    media_id: Uuid,
+) -> Result<(), AppError> {
+    let Some(restore) = state.db.active_restore(user_id).await? else {
+        return Ok(());
     };
-    match expected.await {
-        Ok(true) => AppError::not_found_code("media_restoring", "the file is still being restored"),
-        Ok(false) => AppError::not_found_code("media_missing", "the file is not available"),
-        Err(error) => error,
+    if restore.phase != Phase::Files {
+        return Ok(());
     }
+    let file = state.db.restore_file_state(restore.id, media_id).await?;
+    if !restore.files_listed || file == Some(FileState::Pending) {
+        return Err(AppError::not_found_code(
+            "media_restoring",
+            "the file is still being restored",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn ensure_not_restoring(state: &AppState, user_id: Uuid) -> Result<(), AppError> {

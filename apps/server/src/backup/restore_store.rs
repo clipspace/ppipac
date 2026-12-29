@@ -380,13 +380,16 @@ impl Database {
         for statement in [
             "DELETE FROM drive_media WHERE user_id = ?",
             "DELETE FROM drive_media_deletions WHERE user_id = ?",
+            "DELETE FROM drive_offloaded WHERE user_id = ?",
             "INSERT OR IGNORE INTO drive_media_settings (user_id) VALUES (?)",
         ] {
             sqlx::query(statement).bind(&user).execute(&mut *tx).await?;
         }
         sqlx::query(
             "UPDATE drive_media_settings SET owner_tag = ?, restored_at = ?, scan_needed = 1, \
-                last_scan_at = NULL, hold_reason = NULL, hold_until = NULL, hold_attempts = 0 \
+                last_scan_at = NULL, hold_reason = NULL, hold_until = NULL, hold_attempts = 0, \
+                offload_changed_at = offload_changed_at + 1, offload_stopped = NULL, \
+                fetch_back = NULL, fetch_reason = NULL, fetch_retry_at = NULL \
              WHERE user_id = ?",
         )
         .bind(&restore.owner_tag)

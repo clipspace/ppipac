@@ -906,3 +906,6 @@ async fn a_restore_needs_the_right_vault_and_google_account() {
     assert_eq!(new.restore(&person).await["state"], "done");
     assert_eq!(new.get_file(&person, file).await.1, b"file");
 }
+
+#[path = "offload_integration.rs"]
+mod offload;

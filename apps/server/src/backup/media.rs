@@ -72,6 +72,8 @@ pub struct MediaRuntime {
     worker: tokio::sync::Mutex<HashMap<Uuid, UserMemory>>,
     pub(super) wake: tokio::sync::Notify,
     limiter: Arc<RateLimiter>,
+    /// Users whose old files are being removed here right now.
+    removing: std::sync::Mutex<std::collections::HashSet<Uuid>>,
 }
 
 /// What may be forgotten on restart.
@@ -81,6 +83,7 @@ pub(super) struct UserMemory {
     compared_files: Option<[(u64, u128); 2]>,
     unused_since: HashMap<Uuid, i64>,
     folder_checked_at: Option<i64>,
+    looked_for_old: super::offload::Looked,
     pub(super) restore_listing: Option<super::restore_files::Listing>,
     /// What the user's clients were last told about an active restore.
     restore_outline: Option<(Uuid, &'static str, Option<String>)>,
@@ -99,6 +102,25 @@ impl MediaRuntime {
     /// Wait for the running pass and keep the worker out while the result lives.
     pub(super) async fn hold(&self) -> Held<'_> {
         Held(self.worker.lock().await)
+    }
+
+    pub(super) fn set_removing(&self, user_id: Uuid, removing: bool) {
+        let mut users = self
+            .removing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if removing {
+            users.insert(user_id);
+        } else {
+            users.remove(&user_id);
+        }
+    }
+
+    pub(super) fn is_removing(&self, user_id: Uuid) -> bool {
+        self.removing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&user_id)
     }
 }
 
@@ -270,7 +292,8 @@ impl Ctx<'_> {
     }
 
     pub(super) async fn token(&self, renew: bool) -> Result<String, CallError> {
-        Ok(super::access_token(self.state, self.account, renew).await?)
+        let state = self.state;
+        Ok(super::access_token(state, self.account, renew).await?)
     }
 
     /// Still linked to the same Google account?
@@ -315,6 +338,7 @@ pub async fn tick(state: &AppState, now: i64) -> Result<bool, AppError> {
         .collect();
     memory.retain(|id, _| accounts.iter().any(|account| account.user_id == *id));
     super::restore::sweep_previous(state, now).await?;
+    super::offload::evict_cache(&state.config, now);
     let mut more = false;
     for account in &accounts {
         let Some(user) = state.db.find_user_by_id(account.user_id).await? else {
@@ -400,6 +424,23 @@ async fn serve(ctx: &Ctx<'_>, memory: &mut UserMemory, others: bool) -> Result<b
         return Ok(busy);
     }
     compare(ctx, memory, &storage, &settings).await?;
+    if !offline {
+        let back = super::offload::bring_back(ctx, &storage, &keys).await?;
+        if back {
+            // A copy may have waited for this to be deleted.
+            memory.compared_at = None;
+            clear_transient_hold(ctx, &settings).await?;
+        }
+        busy |= back;
+        if !ctx.linked().await? {
+            // Bringing back was the last step before disconnecting.
+            return Ok(busy);
+        }
+    }
+    // Bringing back may have turned into "delete everything".
+    if db.drive_media_settings(ctx.id()).await?.disconnecting {
+        return Ok(true);
+    }
     if !settings.media_enabled || settings.paused || held {
         return Ok(busy);
     }
@@ -415,7 +456,6 @@ async fn serve(ctx: &Ctx<'_>, memory: &mut UserMemory, others: bool) -> Result<b
         clear_transient_hold(ctx, &settings).await?;
     }
     if let Some(row) = db.next_drive_media(ctx.id(), ctx.clock.now()).await? {
-        busy = true;
         db.count_drive_media_attempt(ctx.id(), row.media_id, 1)
             .await?;
         let upload = Upload {
@@ -441,7 +481,10 @@ async fn serve(ctx: &Ctx<'_>, memory: &mut UserMemory, others: bool) -> Result<b
             }
         }
         result?;
+        return Ok(true);
     }
+    let looked = &mut memory.looked_for_old;
+    busy |= super::offload::remove_old(ctx, looked, &storage, &keys).await?;
     Ok(busy)
 }
 
@@ -635,6 +678,7 @@ async fn compare(
         .into_iter()
         .map(|row| (row.media_id, row))
         .collect();
+    let offloaded = compare_offloaded(ctx, storage, &inventory).await?;
     let mut changes = Vec::new();
     for item in inventory.items.values() {
         let row = rows.get(&item.id);
@@ -648,7 +692,7 @@ async fn compare(
                     let reappeared = row.state == MediaState::Failed
                         && row.last_error_code.as_deref() == Some("missing_local")
                         && storage.media_file_exists(item.id);
-                    if is_replaced || reappeared {
+                    if (is_replaced && !offloaded.contains(&item.id)) || reappeared {
                         changes.push(queue(item));
                     }
                 }
@@ -656,7 +700,7 @@ async fn compare(
                 None => {}
             },
             MediaBackupVerdict::Never | MediaBackupVerdict::Deleted => {
-                if row.is_some() {
+                if row.is_some() && !offloaded.contains(&item.id) {
                     changes.push(MediaChange::Remove { media_id: item.id });
                 }
             }
@@ -679,7 +723,7 @@ async fn compare(
     for (id, row) in &rows {
         if deleted_but_listed(id) {
             let since = *memory.unused_since.entry(*id).or_insert(now);
-            if now.saturating_sub(since) >= UNUSED_GRACE {
+            if now.saturating_sub(since) >= UNUSED_GRACE && !offloaded.contains(id) {
                 changes.push(MediaChange::Remove { media_id: *id });
             }
         } else if !inventory.items.contains_key(id) {
@@ -695,6 +739,49 @@ async fn compare(
     memory.compared_at = Some(now);
     memory.compared_files = files;
     Ok(())
+}
+
+/// Bring the records of files that are only on Drive in line with what is here.
+/// Returns the files whose copy has to stay for now.
+async fn compare_offloaded(
+    ctx: &Ctx<'_>,
+    storage: &UserStorage,
+    inventory: &crate::storage::MediaBackupInventory,
+) -> Result<std::collections::HashSet<Uuid>, AppError> {
+    let db = &ctx.state.db;
+    let mut only_there = std::collections::HashSet::new();
+    for (id, file) in db.list_offloaded(ctx.id()).await? {
+        let verdict = inventory.items.get(&id).map(|item| item.verdict);
+        if storage.media_file_exists(id) {
+            // Interrupted before the file was removed, or put back by hand.
+            db.forget_offloaded(ctx.id(), id).await?;
+        } else if verdict.is_none() && inventory.deleted.contains(&id) {
+            // Deleted for good, so its copy goes as well.
+            let copy = [file.drive_file_id];
+            db.add_drive_deletions(ctx.id(), &copy, false, ctx.clock.now())
+                .await?;
+            db.forget_offloaded(ctx.id(), id).await?;
+        } else {
+            let unused = verdict == Some(MediaBackupVerdict::Unreferenced)
+                && inventory.deleted.contains(&id);
+            let must_leave_drive = unused
+                || matches!(
+                    verdict,
+                    Some(MediaBackupVerdict::Never | MediaBackupVerdict::Deleted)
+                );
+            if must_leave_drive && file.lost {
+                db.forget_offloaded(ctx.id(), id).await?;
+                continue;
+            }
+            if must_leave_drive && !file.want_back {
+                // The app keeps the content of deleted messages. Without this
+                // the user would lose it by deleting the message.
+                db.want_offloaded_back(ctx.id(), id).await?;
+            }
+            only_there.insert(id);
+        }
+    }
+    Ok(only_there)
 }
 
 fn queue(item: &crate::storage::MediaBackupItem) -> MediaChange {
@@ -741,6 +828,8 @@ async fn scan(
         .map(|row| (row.media_id, row))
         .collect();
     let inventory = storage.media_backup_inventory(None).await?;
+    let offloaded = db.list_offloaded(ctx.id()).await?;
+    let damaged = db.damaged_in_last_restore(ctx.id()).await?;
     if !ctx.linked().await? {
         return Err(Stop::Interrupted);
     }
@@ -748,7 +837,12 @@ async fn scan(
     let mut surplus = Vec::new();
     for item in inventory.items.values() {
         let copies = remote.remove(&keys.drive_name(item.id)).unwrap_or_default();
+        let only_there = offloaded.get(&item.id);
         match item.verdict {
+            MediaBackupVerdict::Never | MediaBackupVerdict::Deleted if only_there.is_some() => {
+                // Its content comes back first, see `compare_offloaded`.
+                continue;
+            }
             MediaBackupVerdict::Never | MediaBackupVerdict::Deleted => {
                 surplus.extend(copies.into_iter().map(|file| file.id));
                 continue;
@@ -780,10 +874,25 @@ async fn scan(
             .find(|file| row.drive_file_id.as_deref() == Some(file.id.as_str()) && is_current(file))
             .or_else(|| copies.iter().find(|file| is_current(file)));
         if let Some(file) = ours {
+            if let (Some(_), Some(md5)) = (only_there, &file.md5) {
+                db.repoint_offloaded(ctx.id(), item.id, &file.id, md5, started)
+                    .await?;
+            }
             if row.state != MediaState::Done || row.drive_file_id.as_deref() != Some(&file.id) {
                 let md5 = file.md5.as_deref().unwrap_or_default();
                 db.adopt_drive_media(ctx.id(), item.id, &file.id, expected_size, md5, started)
                     .await?;
+            }
+            if only_there.is_some() {
+                // With nothing here a second copy is welcome.
+                continue;
+            }
+            if !storage.media_file_exists(item.id) {
+                // For example after a restore that was cancelled.
+                if !damaged.contains(&item.id) {
+                    db.note_only_on_drive(ctx.id(), item.id, started).await?;
+                }
+                continue;
             }
             surplus.extend(
                 copies
@@ -791,6 +900,8 @@ async fn scan(
                     .filter(|other| other.id != file.id && is_current(other))
                     .map(|other| other.id.clone()),
             );
+        } else if let Some(only_there) = only_there {
+            look_for_offloaded(ctx, only_there).await?;
         } else if row.state == MediaState::Done {
             // A fresh upload may be missing from the listing for a moment.
             let fresh = row.uploaded_at.is_some_and(|at| at > started - HOUR);
@@ -824,6 +935,30 @@ async fn scan(
     db.add_drive_deletions(ctx.id(), &surplus, false, started)
         .await?;
     db.finish_drive_scan(ctx.id(), started).await?;
+    Ok(())
+}
+
+/// The only copy of a file is not among the listed ones.
+async fn look_for_offloaded(
+    ctx: &Ctx<'_>,
+    file: &super::offload_store::Offloaded,
+) -> Result<(), Stop> {
+    let db = &ctx.state.db;
+    let config = &ctx.state.config;
+    let copy = &file.drive_file_id;
+    let found = authed!(ctx, token => media_drive::get_file(config, &token, copy))?;
+    match found {
+        Some(found) if found.md5.as_ref() == Some(&file.md5) => {
+            if found.trashed {
+                // Google empties the bin after 30 days.
+                db.want_offloaded_back(ctx.id(), file.media_id).await?;
+            }
+        }
+        _ => {
+            db.mark_offloaded_lost(ctx.id(), file.media_id, ctx.clock.now())
+                .await?;
+        }
+    }
     Ok(())
 }
 

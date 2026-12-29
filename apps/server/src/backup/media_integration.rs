@@ -31,6 +31,12 @@ struct Fake {
     token_error: Option<&'static str>,
     /// Creation times other than the common one.
     created: HashMap<String, String>,
+    /// Files in the bin: found by id, but not listed.
+    trashed: std::collections::HashSet<String>,
+    /// A file whose reported checksum is not that of its content.
+    wrong_md5: Option<String>,
+    /// Another Google account than the common one.
+    email: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -78,13 +84,16 @@ impl Fake {
         let mut value = json!({
             "id": id,
             "name": file.metadata["name"],
-            "trashed": false,
+            "trashed": self.trashed.contains(id),
             "appProperties": file.metadata.get("appProperties").cloned().unwrap_or(json!({})),
             "createdTime": self.created.get(id).map_or("2026-01-01T00:00:00Z", String::as_str),
         });
         if !file.folder {
             value["size"] = json!(file.bytes.len().to_string());
             value["md5Checksum"] = json!(format!("{:x}", Md5::digest(&file.bytes)));
+            if self.wrong_md5.as_deref() == Some(id) {
+                value["md5Checksum"] = json!("0".repeat(32));
+            }
         }
         Some(value)
     }
@@ -121,7 +130,8 @@ async fn fake_drive(
         );
     }
     if path == "/userinfo" {
-        return json_response(StatusCode::OK, json!({"email": "alice@example.com"}));
+        let email = fake.email.unwrap_or("alice@example.com");
+        return json_response(StatusCode::OK, json!({"email": email}));
     }
     if let Some(id) = path.strip_prefix("/session/") {
         return fake_session(&mut fake, id, &headers, &body);
@@ -192,7 +202,7 @@ async fn fake_drive(
     let files: Vec<Value> = fake
         .files
         .iter()
-        .filter(|(_, file)| wanted(file))
+        .filter(|(id, file)| wanted(file) && !fake.trashed.contains(*id))
         .filter_map(|(id, _)| fake.describe(id))
         .collect();
     json_response(StatusCode::OK, json!({"files": files}))
