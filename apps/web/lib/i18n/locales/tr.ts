@@ -724,4 +724,14 @@ export const tr: Record<TranslationKey, string> = {
   "profile.invalid": "1 ile 40 arasında görünür karakter kullanın.",
   "profile.reserved": "Bu ad kullanılamıyor. Başka bir ad seçin.",
   "profile.failed": "Ad kaydedilemedi. Tekrar deneyin.",
+
+  "outbox.sendsOnline": "Sırada · çevrimiçi olunca gönderilir",
+  "outbox.sendsOnlineHint": "Bağlantı geri gelince otomatik gönderilir",
+  "outbox.willRetry": "Sırada · yeniden denenecek",
+  "outbox.willRetryHint": "Otomatik olarak yeniden dener",
+  "outbox.noConnection": "Bağlantı yok. Mesaj sırada; yeniden çevrimiçi olduğunda gönderilecek.",
+  "outbox.uploadRetry": "Yükleme tamamlanamadı. Mesaj sırada; otomatik olarak yeniden denenecek.",
+  "outbox.fileNotSaved": "Ek, çevrimdışı gönderim için kaydedilemedi. Gönderilene kadar bu sekmeyi açık tut.",
+  "outbox.fileMissing": "Ek artık bu tarayıcıda yok. Yeniden ekleyip gönder.",
+  "outbox.retryFromMessage": "Mesajın üzerinden yeniden deneyebilirsin.",
 };

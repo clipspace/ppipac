@@ -724,4 +724,14 @@ export const sk: Record<TranslationKey, string> = {
   "profile.invalid": "Použite 1 až 40 viditeľných znakov.",
   "profile.reserved": "Toto meno nie je dostupné. Zvoľte iné.",
   "profile.failed": "Meno sa nepodarilo uložiť. Skúste to znova.",
+
+  "outbox.sendsOnline": "Vo fronte · odošle sa po pripojení",
+  "outbox.sendsOnlineHint": "Odošle sa samo, keď sa obnoví pripojenie",
+  "outbox.willRetry": "Vo fronte · skúsi sa znova",
+  "outbox.willRetryHint": "Skúsi to znova samo",
+  "outbox.noConnection": "Bez pripojenia. Správa je vo fronte a odošle sa, keď budeš online.",
+  "outbox.uploadRetry": "Nahranie sa nepodarilo. Správa je vo fronte a skúsi sa znova sama.",
+  "outbox.fileNotSaved": "Prílohu sa nepodarilo uložiť na odoslanie offline. Nechaj túto kartu otvorenú, kým sa neodošle.",
+  "outbox.fileMissing": "Príloha už v tomto prehliadači nie je. Prilož ju znova a odošli.",
+  "outbox.retryFromMessage": "Môžeš to skúsiť znova priamo pri správe.",
 };

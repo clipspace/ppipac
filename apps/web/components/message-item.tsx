@@ -495,14 +495,14 @@ export function MessageItem({
               className="inline-flex items-center gap-1 text-moss"
               title={
                 waitReason === "connection"
-                  ? "Sends automatically when the connection returns"
-                  : "Tries again automatically"
+                  ? t("outbox.sendsOnlineHint")
+                  : t("outbox.willRetryHint")
               }
             >
               <ClockIcon className="h-3 w-3" />
               {waitReason === "connection"
-                ? "Queued · sends when online"
-                : "Queued · will retry"}
+                ? t("outbox.sendsOnline")
+                : t("outbox.willRetry")}
             </span>
           ) : (
             <span

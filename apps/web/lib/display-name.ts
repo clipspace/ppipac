@@ -26,6 +26,21 @@ export function displayNameErrorKey(code: string | null | undefined): Translatio
   return null;
 }
 
+/**
+ * Names that count as a mention of this person in one chat. The display name is
+ * known only on this instance, so elsewhere `@Ada` means some other Ada.
+ */
+export function mentionNames(
+  source: string,
+  displayName: string | null | undefined,
+  accountName: string | null,
+): string[] {
+  return [
+    ...(source === "local" && displayName ? [displayName] : []),
+    ...(accountName ? [accountName] : []),
+  ];
+}
+
 /** Take over the new name if the event is about the signed-in user. */
 export function applyUserUpdate(user: User, data: UserUpdatedEvent["data"]): User {
   if (user.id !== data.user_id) return user;

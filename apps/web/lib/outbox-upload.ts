@@ -66,6 +66,13 @@ export class UploadRegistry {
     };
   };
 
+  clear(): void {
+    this.uploads.clear();
+    if (this.percents.size === 0) return;
+    this.percents = EMPTY;
+    for (const listener of this.listeners) listener();
+  }
+
   /** Percent per client id of the uploads still in flight. */
   readonly progress = (): ReadonlyMap<string, number> => this.percents;
 
@@ -92,8 +99,31 @@ export function claimOutbox(owner: object): void {
   outboxOwner = owner;
 }
 
+/** Signed out: what is still running must not go on in the next session. */
+export function releaseOutbox(): void {
+  outboxOwner = null;
+  outboxUploads.clear();
+}
+
 export function ownsOutbox(owner: object): boolean {
   return outboxOwner === owner;
+}
+
+/**
+ * The file of an entry queued in another tab may still be on its way to disk
+ * when this tab picks the entry up.
+ */
+export async function waitForBlob(
+  load: () => Promise<Blob | null>,
+  sleep: (ms: number) => Promise<void> = (ms) =>
+    new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<Blob | null> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const blob = await load();
+    if (blob) return blob;
+    await sleep(250);
+  }
+  return load();
 }
 
 export interface OutboxUploadHost {
@@ -209,8 +239,11 @@ export function discardOutboxEntries(
 }
 
 /** What to say when an upload will be tried again later. */
-export function uploadRetryNotice(error: unknown, online: boolean): string {
+export function uploadRetryNotice(
+  error: unknown,
+  online: boolean,
+): "outbox.noConnection" | "outbox.uploadRetry" {
   return !online || isConnectionFailure(error)
-    ? "No connection. Message queued; it will send when you are back online."
-    : "The upload did not go through. Message queued; it will retry automatically.";
+    ? "outbox.noConnection"
+    : "outbox.uploadRetry";
 }

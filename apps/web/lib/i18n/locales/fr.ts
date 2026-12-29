@@ -735,4 +735,14 @@ export const fr: Record<TranslationKey, string> = {
   "profile.invalid": "Utilisez de 1 à 40 caractères visibles.",
   "profile.reserved": "Ce nom n'est pas disponible. Choisissez-en un autre.",
   "profile.failed": "Impossible d'enregistrer le nom. Réessayez.",
+
+  "outbox.sendsOnline": "En attente · envoi à la reconnexion",
+  "outbox.sendsOnlineHint": "Envoi automatique au retour de la connexion",
+  "outbox.willRetry": "En attente · nouvel essai prévu",
+  "outbox.willRetryHint": "Nouvel essai automatique",
+  "outbox.noConnection": "Pas de connexion. Le message est en attente et partira quand tu seras de nouveau en ligne.",
+  "outbox.uploadRetry": "L'envoi du fichier a échoué. Le message est en attente et sera réessayé automatiquement.",
+  "outbox.fileNotSaved": "La pièce jointe n'a pas pu être enregistrée pour l'envoi hors ligne. Garde cet onglet ouvert jusqu'à son envoi.",
+  "outbox.fileMissing": "La pièce jointe n'est plus disponible dans ce navigateur. Joins-la à nouveau et envoie.",
+  "outbox.retryFromMessage": "Tu peux réessayer depuis le message.",
 };

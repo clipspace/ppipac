@@ -730,4 +730,14 @@ export const es: Record<TranslationKey, string> = {
   "profile.invalid": "Usa de 1 a 40 caracteres visibles.",
   "profile.reserved": "Ese nombre no está disponible. Elige otro.",
   "profile.failed": "No se pudo guardar el nombre. Inténtalo de nuevo.",
+
+  "outbox.sendsOnline": "En cola · se envía al conectarte",
+  "outbox.sendsOnlineHint": "Se envía automáticamente cuando vuelva la conexión",
+  "outbox.willRetry": "En cola · se reintentará",
+  "outbox.willRetryHint": "Se reintenta automáticamente",
+  "outbox.noConnection": "Sin conexión. El mensaje está en cola y se enviará cuando vuelvas a estar en línea.",
+  "outbox.uploadRetry": "La subida no se completó. El mensaje está en cola y se reintentará automáticamente.",
+  "outbox.fileNotSaved": "No se pudo guardar el adjunto para enviarlo sin conexión. Mantén esta pestaña abierta hasta que se envíe.",
+  "outbox.fileMissing": "El adjunto ya no está disponible en este navegador. Adjúntalo de nuevo y envíalo.",
+  "outbox.retryFromMessage": "Puedes reintentarlo desde el mensaje.",
 };

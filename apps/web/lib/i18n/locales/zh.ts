@@ -638,4 +638,14 @@ export const zh: Record<TranslationKey, string> = {
   "profile.invalid": "请使用 1 到 40 个可见字符。",
   "profile.reserved": "该名称不可用，请换一个。",
   "profile.failed": "无法保存名称，请重试。",
+
+  "outbox.sendsOnline": "排队中 · 联网后发送",
+  "outbox.sendsOnlineHint": "恢复连接后自动发送",
+  "outbox.willRetry": "排队中 · 将重试",
+  "outbox.willRetryHint": "自动重试",
+  "outbox.noConnection": "没有网络连接。消息已排队，恢复联网后会发送。",
+  "outbox.uploadRetry": "上传未成功。消息已排队，将自动重试。",
+  "outbox.fileNotSaved": "无法保存附件以便离线发送。请保持此标签页打开，直到发送完成。",
+  "outbox.fileMissing": "此浏览器中已没有该附件。请重新添加后发送。",
+  "outbox.retryFromMessage": "你可以在消息处重试。",
 };

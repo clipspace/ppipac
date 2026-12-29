@@ -621,4 +621,14 @@ export const genz: Record<TranslationKey, string> = {
   "profile.invalid": "Keep it 1 to 40 visible characters.",
   "profile.reserved": "That name's off limits. Pick another.",
   "profile.failed": "Saving flopped. Run it back.",
+
+  "outbox.sendsOnline": "In line · sends when ur online",
+  "outbox.sendsOnlineHint": "Sends itself once the wifi's back",
+  "outbox.willRetry": "In line · gonna retry",
+  "outbox.willRetryHint": "Tries again on its own",
+  "outbox.noConnection": "No signal bestie. Message is in line and sends when ur back online.",
+  "outbox.uploadRetry": "Upload flopped. Message is in line and retries on its own.",
+  "outbox.fileNotSaved": "Couldn't stash the attachment for offline. Keep this tab open till it sends.",
+  "outbox.fileMissing": "Attachment's gone from this browser. Reattach and send.",
+  "outbox.retryFromMessage": "U can retry from the message.",
 };

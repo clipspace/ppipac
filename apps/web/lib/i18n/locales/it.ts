@@ -734,4 +734,14 @@ export const it: Record<TranslationKey, string> = {
   "profile.invalid": "Usa da 1 a 40 caratteri visibili.",
   "profile.reserved": "Questo nome non è disponibile. Scegline un altro.",
   "profile.failed": "Impossibile salvare il nome. Riprova.",
+
+  "outbox.sendsOnline": "In coda · si invia quando sei online",
+  "outbox.sendsOnlineHint": "Si invia da solo quando torna la connessione",
+  "outbox.willRetry": "In coda · nuovo tentativo in arrivo",
+  "outbox.willRetryHint": "Riprova automaticamente",
+  "outbox.noConnection": "Nessuna connessione. Il messaggio è in coda e partirà quando torni online.",
+  "outbox.uploadRetry": "Il caricamento non è riuscito. Il messaggio è in coda e verrà ritentato automaticamente.",
+  "outbox.fileNotSaved": "Impossibile salvare l'allegato per l'invio offline. Tieni aperta questa scheda finché non viene inviato.",
+  "outbox.fileMissing": "L'allegato non è più disponibile in questo browser. Allegalo di nuovo e invia.",
+  "outbox.retryFromMessage": "Puoi riprovare dal messaggio.",
 };

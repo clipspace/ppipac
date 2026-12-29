@@ -6,6 +6,7 @@ import {
   displayNameErrorKey,
   displayNameInput,
   displayNameTooLong,
+  mentionNames,
   messageSenderName,
   renameSender,
 } from "./display-name";
@@ -92,4 +93,10 @@ describe("sender label", () => {
     expect(messageSenderName(message({}), direct)).toBe("Ada");
     expect(messageSenderName(message({ direction: "outgoing" }), direct)).toBe("You");
   });
+});
+
+it("counts the display name as a mention only on this instance", () => {
+  expect(mentionNames("local", "Ada", null)).toEqual(["Ada"]);
+  expect(mentionNames("whatsapp", "Ada", "Ada L.")).toEqual(["Ada L."]);
+  expect(mentionNames("local", null, null)).toEqual([]);
 });

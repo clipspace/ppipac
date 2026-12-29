@@ -730,4 +730,14 @@ export const de: Record<TranslationKey, string> = {
   "profile.invalid": "Verwende 1 bis 40 sichtbare Zeichen.",
   "profile.reserved": "Dieser Name ist nicht verfügbar. Wähle einen anderen.",
   "profile.failed": "Der Name konnte nicht gespeichert werden. Versuche es erneut.",
+
+  "outbox.sendsOnline": "In Warteschlange · wird online gesendet",
+  "outbox.sendsOnlineHint": "Wird automatisch gesendet, sobald die Verbindung wieder da ist",
+  "outbox.willRetry": "In Warteschlange · neuer Versuch folgt",
+  "outbox.willRetryHint": "Versucht es automatisch erneut",
+  "outbox.noConnection": "Keine Verbindung. Die Nachricht wartet und wird gesendet, sobald du wieder online bist.",
+  "outbox.uploadRetry": "Der Upload hat nicht geklappt. Die Nachricht wartet und wird automatisch erneut versucht.",
+  "outbox.fileNotSaved": "Der Anhang konnte nicht für den Offline-Versand gespeichert werden. Lass diesen Tab offen, bis er gesendet ist.",
+  "outbox.fileMissing": "Der Anhang ist in diesem Browser nicht mehr verfügbar. Füge ihn neu an und sende ihn.",
+  "outbox.retryFromMessage": "Du kannst es direkt bei der Nachricht erneut versuchen.",
 };

@@ -724,4 +724,14 @@ export const nl: Record<TranslationKey, string> = {
   "profile.invalid": "Gebruik 1 tot 40 zichtbare tekens.",
   "profile.reserved": "Die naam is niet beschikbaar. Kies een andere.",
   "profile.failed": "De naam kon niet worden opgeslagen. Probeer het opnieuw.",
+
+  "outbox.sendsOnline": "In wachtrij · verstuurt zodra je online bent",
+  "outbox.sendsOnlineHint": "Wordt automatisch verstuurd als de verbinding terug is",
+  "outbox.willRetry": "In wachtrij · probeert opnieuw",
+  "outbox.willRetryHint": "Probeert het automatisch opnieuw",
+  "outbox.noConnection": "Geen verbinding. Het bericht staat in de wachtrij en wordt verstuurd zodra je weer online bent.",
+  "outbox.uploadRetry": "Het uploaden is niet gelukt. Het bericht staat in de wachtrij en wordt automatisch opnieuw geprobeerd.",
+  "outbox.fileNotSaved": "De bijlage kon niet worden opgeslagen voor offline versturen. Houd dit tabblad open tot hij verstuurd is.",
+  "outbox.fileMissing": "De bijlage is niet meer beschikbaar in deze browser. Voeg hem opnieuw toe en verstuur.",
+  "outbox.retryFromMessage": "Je kunt het opnieuw proberen bij het bericht.",
 };

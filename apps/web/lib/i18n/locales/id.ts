@@ -724,4 +724,14 @@ export const id: Record<TranslationKey, string> = {
   "profile.invalid": "Gunakan 1 sampai 40 karakter yang terlihat.",
   "profile.reserved": "Nama itu tidak tersedia. Pilih yang lain.",
   "profile.failed": "Nama tidak dapat disimpan. Coba lagi.",
+
+  "outbox.sendsOnline": "Dalam antrean · terkirim saat online",
+  "outbox.sendsOnlineHint": "Terkirim otomatis saat koneksi kembali",
+  "outbox.willRetry": "Dalam antrean · akan dicoba lagi",
+  "outbox.willRetryHint": "Mencoba lagi secara otomatis",
+  "outbox.noConnection": "Tidak ada koneksi. Pesan masuk antrean dan akan terkirim saat kamu online lagi.",
+  "outbox.uploadRetry": "Unggahan gagal. Pesan masuk antrean dan akan dicoba lagi secara otomatis.",
+  "outbox.fileNotSaved": "Lampiran tidak bisa disimpan untuk pengiriman offline. Biarkan tab ini terbuka sampai terkirim.",
+  "outbox.fileMissing": "Lampiran tidak lagi tersedia di browser ini. Lampirkan ulang lalu kirim.",
+  "outbox.retryFromMessage": "Kamu bisa mencoba lagi dari pesannya.",
 };

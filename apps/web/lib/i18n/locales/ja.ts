@@ -724,4 +724,14 @@ export const ja: Record<TranslationKey, string> = {
   "profile.invalid": "表示できる文字を1～40文字で入力してください。",
   "profile.reserved": "その名前は使用できません。別の名前を選んでください。",
   "profile.failed": "名前を保存できませんでした。もう一度お試しください。",
+
+  "outbox.sendsOnline": "待機中 · オンラインになると送信",
+  "outbox.sendsOnlineHint": "接続が戻ると自動的に送信されます",
+  "outbox.willRetry": "待機中 · 再試行します",
+  "outbox.willRetryHint": "自動的に再試行します",
+  "outbox.noConnection": "接続がありません。メッセージは待機中で、オンラインに戻ると送信されます。",
+  "outbox.uploadRetry": "アップロードできませんでした。メッセージは待機中で、自動的に再試行されます。",
+  "outbox.fileNotSaved": "オフライン送信用に添付ファイルを保存できませんでした。送信されるまでこのタブを開いたままにしてください。",
+  "outbox.fileMissing": "添付ファイルはこのブラウザーにもうありません。もう一度添付して送信してください。",
+  "outbox.retryFromMessage": "メッセージから再試行できます。",
 };

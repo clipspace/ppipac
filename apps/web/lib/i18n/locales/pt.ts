@@ -732,4 +732,14 @@ export const pt: Record<TranslationKey, string> = {
   "profile.invalid": "Use de 1 a 40 caracteres visíveis.",
   "profile.reserved": "Esse nome não está disponível. Escolha outro.",
   "profile.failed": "Não foi possível guardar o nome. Tente novamente.",
+
+  "outbox.sendsOnline": "Na fila · envia quando houver conexão",
+  "outbox.sendsOnlineHint": "Envia automaticamente quando a conexão voltar",
+  "outbox.willRetry": "Na fila · nova tentativa em breve",
+  "outbox.willRetryHint": "Tenta de novo automaticamente",
+  "outbox.noConnection": "Sem conexão. A mensagem está na fila e será enviada quando você voltar a ficar online.",
+  "outbox.uploadRetry": "O envio do arquivo falhou. A mensagem está na fila e será tentada de novo automaticamente.",
+  "outbox.fileNotSaved": "Não foi possível salvar o anexo para envio offline. Mantenha esta aba aberta até ele ser enviado.",
+  "outbox.fileMissing": "O anexo não está mais disponível neste navegador. Anexe de novo e envie.",
+  "outbox.retryFromMessage": "Você pode tentar de novo pela mensagem.",
 };

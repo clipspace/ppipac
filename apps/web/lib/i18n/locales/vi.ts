@@ -724,4 +724,14 @@ export const vi: Record<TranslationKey, string> = {
   "profile.invalid": "Dùng từ 1 đến 40 ký tự nhìn thấy được.",
   "profile.reserved": "Tên đó không khả dụng. Hãy chọn tên khác.",
   "profile.failed": "Không thể lưu tên. Hãy thử lại.",
+
+  "outbox.sendsOnline": "Đang chờ · gửi khi có mạng",
+  "outbox.sendsOnlineHint": "Tự động gửi khi có kết nối trở lại",
+  "outbox.willRetry": "Đang chờ · sẽ thử lại",
+  "outbox.willRetryHint": "Tự động thử lại",
+  "outbox.noConnection": "Không có kết nối. Tin nhắn đang chờ và sẽ được gửi khi bạn trực tuyến trở lại.",
+  "outbox.uploadRetry": "Tải lên không thành công. Tin nhắn đang chờ và sẽ tự động thử lại.",
+  "outbox.fileNotSaved": "Không thể lưu tệp đính kèm để gửi khi ngoại tuyến. Hãy giữ thẻ này mở cho đến khi gửi xong.",
+  "outbox.fileMissing": "Tệp đính kèm không còn trong trình duyệt này. Hãy đính kèm lại rồi gửi.",
+  "outbox.retryFromMessage": "Bạn có thể thử lại từ tin nhắn.",
 };

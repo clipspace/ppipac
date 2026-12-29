@@ -379,8 +379,8 @@ describe("what a waiting message says", () => {
     const [busy] = markOutboxRetry([photo()], "p1", "rate_limited");
     expect(outboxWaitReason(row(lost!), true)).toBe("connection");
     expect(outboxWaitReason(row(busy!), true)).toBe("retry");
-    expect(uploadRetryNotice(new ApiError(503, "unavailable", "x"), true)).not.toContain("online");
-    expect(uploadRetryNotice(new ApiError(0, "server_unreachable", "x"), true)).toContain("online");
+    expect(uploadRetryNotice(new ApiError(503, "unavailable", "x"), true)).toBe("outbox.uploadRetry");
+    expect(uploadRetryNotice(new ApiError(0, "server_unreachable", "x"), true)).toBe("outbox.noConnection");
   });
 
   it("does not count messages behind a running upload as stuck", () => {

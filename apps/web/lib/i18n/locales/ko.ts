@@ -638,4 +638,14 @@ export const ko: Record<TranslationKey, string> = {
   "profile.invalid": "보이는 문자 1~40자를 사용하세요.",
   "profile.reserved": "사용할 수 없는 이름입니다. 다른 이름을 선택하세요.",
   "profile.failed": "이름을 저장하지 못했습니다. 다시 시도하세요.",
+
+  "outbox.sendsOnline": "대기 중 · 온라인이 되면 전송",
+  "outbox.sendsOnlineHint": "연결이 돌아오면 자동으로 전송됩니다",
+  "outbox.willRetry": "대기 중 · 다시 시도 예정",
+  "outbox.willRetryHint": "자동으로 다시 시도합니다",
+  "outbox.noConnection": "연결이 없습니다. 메시지가 대기 중이며 다시 온라인이 되면 전송됩니다.",
+  "outbox.uploadRetry": "업로드하지 못했습니다. 메시지가 대기 중이며 자동으로 다시 시도합니다.",
+  "outbox.fileNotSaved": "오프라인 전송을 위해 첨부 파일을 저장하지 못했습니다. 전송될 때까지 이 탭을 열어 두세요.",
+  "outbox.fileMissing": "첨부 파일이 이 브라우저에 더 이상 없습니다. 다시 첨부해서 보내세요.",
+  "outbox.retryFromMessage": "메시지에서 다시 시도할 수 있습니다.",
 };

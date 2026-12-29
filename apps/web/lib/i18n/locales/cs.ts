@@ -749,4 +749,14 @@ export const cs: Record<TranslationKey, string> = {
   "profile.invalid": "Použijte 1 až 40 viditelných znaků.",
   "profile.reserved": "Toto jméno není dostupné. Zvolte jiné.",
   "profile.failed": "Jméno se nepodařilo uložit. Zkuste to znovu.",
+
+  "outbox.sendsOnline": "Ve frontě · odešle se po připojení",
+  "outbox.sendsOnlineHint": "Odešle se samo, jakmile se obnoví připojení",
+  "outbox.willRetry": "Ve frontě · zkusí se znovu",
+  "outbox.willRetryHint": "Zkusí to znovu samo",
+  "outbox.noConnection": "Bez připojení. Zpráva je ve frontě a odešle se, až budeš online.",
+  "outbox.uploadRetry": "Nahrání se nepovedlo. Zpráva je ve frontě a zkusí se znovu sama.",
+  "outbox.fileNotSaved": "Přílohu se nepodařilo uložit pro odeslání offline. Nech tuhle kartu otevřenou, dokud se neodešle.",
+  "outbox.fileMissing": "Příloha už v tomhle prohlížeči není. Přilož ji znovu a odešli.",
+  "outbox.retryFromMessage": "Můžeš to zkusit znovu přímo u zprávy.",
 };

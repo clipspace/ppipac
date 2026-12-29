@@ -757,6 +757,16 @@ export const en = {
   "profile.invalid": "Use 1 to 40 visible characters.",
   "profile.reserved": "That name is not available. Choose another one.",
   "profile.failed": "The name could not be saved. Try again.",
+
+  "outbox.sendsOnline": "Queued · sends when online",
+  "outbox.sendsOnlineHint": "Sends automatically when the connection returns",
+  "outbox.willRetry": "Queued · will retry",
+  "outbox.willRetryHint": "Tries again automatically",
+  "outbox.noConnection": "No connection. Message queued; it will send when you are back online.",
+  "outbox.uploadRetry": "The upload did not go through. Message queued; it will retry automatically.",
+  "outbox.fileNotSaved": "The attachment could not be saved for offline sending. Keep this tab open until it is sent.",
+  "outbox.fileMissing": "The attachment is no longer available in this browser. Reattach and send.",
+  "outbox.retryFromMessage": "You can retry from the message.",
 } as const;
 
 export type TranslationKey = keyof typeof en;

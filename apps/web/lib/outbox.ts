@@ -311,6 +311,85 @@ export function removeOutboxEntry(
   return entries.filter((entry) => !matches(entry, id));
 }
 
+/**
+ * Combine this tab's queue with the stored one. An entry known to only one side
+ * is kept unless it is in `removed`; of two versions the newer wins, and the
+ * stored one when they are equally old, so all tabs settle on the same list.
+ * `changed` names entries this tab has just written, which always win.
+ */
+export function mergeOutboxEntries(
+  mine: readonly OutboxEntry[],
+  stored: readonly OutboxEntry[],
+  removed: { has: (clientId: string) => boolean },
+  changed: ReadonlySet<string> = new Set(),
+): OutboxEntry[] {
+  const merged = new Map(stored.map((entry) => [entry.client_id, entry]));
+  for (const entry of mine) {
+    const other = merged.get(entry.client_id);
+    if (
+      !other ||
+      changed.has(entry.client_id) ||
+      entry.updated_at > other.updated_at
+    ) {
+      merged.set(entry.client_id, entry);
+    }
+  }
+  return [...merged.values()]
+    .filter((entry) => !removed.has(entry.client_id))
+    .sort((a, b) =>
+      a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0,
+    );
+}
+
+/**
+ * The stored queue as a workspace that just opened should see it. Whatever is
+ * being sent stays that way unless this tab is the sender: then the workspace
+ * that was doing it has just been replaced.
+ */
+export function openOutboxEntries(
+  stored: readonly OutboxEntry[],
+  thisTabSends: boolean,
+  nowMs = Date.now(),
+): OutboxEntry[] {
+  if (thisTabSends) return recoverOutboxEntries(stored, nowMs);
+  return stored.flatMap((entry) =>
+    entry.status === "sending" ? [entry] : recoverOutboxEntries([entry], nowMs),
+  );
+}
+
+/** Queue again what a tab that is gone was sending. Paused entries stay paused. */
+export function recoverSendingEntries(
+  entries: readonly OutboxEntry[],
+  nowMs = Date.now(),
+): OutboxEntry[] {
+  return entries.flatMap((entry) =>
+    entry.status === "sending" ? recoverOutboxEntries([entry], nowMs) : [entry],
+  );
+}
+
+/** Show on already visible rows what another tab did with their entries. */
+export function reflectOutboxEntry(messages: Message[], entry: OutboxEntry): Message[] {
+  const index = messages.findIndex(
+    (message) =>
+      message.status !== "sent" &&
+      (message.id === entry.temporary_id || message.client_id === entry.client_id),
+  );
+  const row = messages[index];
+  if (!row) return messages;
+  const { status, raw_metadata, media } = optimisticMessageFromEntry(
+    entry,
+    entry.sender_id,
+  );
+  const next = [...messages];
+  next[index] = {
+    ...row,
+    status,
+    raw_metadata: entry.status === "sending" ? null : raw_metadata,
+    media: media ?? row.media,
+  };
+  return next;
+}
+
 function carriesAttachment(entry: OutboxEntry): boolean {
   return entry.pending_file !== null || (entry.body.media_ids?.length ?? 0) > 0;
 }
