@@ -788,8 +788,9 @@ export const ZoomableImage = forwardRef<ZoomableImageHandle, ZoomableImageProps>
                 // Zooming in is the point: keep the photo's own pixels.
                 allowDownscaling={false}
                 transition={reduced ? 0 : FULL_FADE_MS}
-                // The same URL can hold a newer photo tomorrow.
-                cachePolicy="memory"
+                // The server may answer with the small photo while it cannot get
+                // the full one; opening it again has to ask again.
+                cachePolicy="none"
                 accessibilityIgnoresInvertColors
                 accessible={false}
               />
