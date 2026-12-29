@@ -142,6 +142,7 @@ async fn note_google_error(
     let (reason, wait) = match error {
         CallError::Revoked => {
             restore::forget_token(ctx).await;
+            restore::announce(ctx.state, ctx.id()).await;
             return Ok(());
         }
         CallError::Access | CallError::Unauthorized => ("access_revoked", 10 * MINUTE),
@@ -200,9 +201,9 @@ impl Fetch<'_> {
         let here = blocking(move || storage.read_media_for_backup(id, sha256.as_deref())).await?;
         let content = match here {
             Ok(content) => content,
-            Err(_) => match self.from_previous(file).await? {
+            Err(_) => match self.read_previous(file).await? {
                 Some(content) => content,
-                None => match self.from_drive(file).await? {
+                None => match self.read_drive(file).await? {
                     Ok(content) => content,
                     Err(state) => return Ok(state),
                 },
@@ -224,7 +225,7 @@ impl Fetch<'_> {
     }
 
     /// The replaced account had the same key: its file is as good as the copy.
-    async fn from_previous(&self, file: &RestoreFile) -> Result<Option<Content>, Stop> {
+    async fn read_previous(&self, file: &RestoreFile) -> Result<Option<Content>, Stop> {
         if !self.restore.same_key || !self.restore.keep_previous {
             return Ok(None);
         }
@@ -242,7 +243,7 @@ impl Fetch<'_> {
         .await
     }
 
-    async fn from_drive(&mut self, file: &RestoreFile) -> Result<Result<Content, FileState>, Stop> {
+    async fn read_drive(&mut self, file: &RestoreFile) -> Result<Result<Content, FileState>, Stop> {
         let copies = self.copies(file).await?;
         let mut state = FileState::Missing;
         for copy in copies {

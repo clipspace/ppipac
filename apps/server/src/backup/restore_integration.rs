@@ -830,3 +830,79 @@ async fn an_older_state_of_the_same_account_comes_back() {
     let gone = gone.read_media_for_backup(Uuid::new_v4(), None);
     assert!(matches!(gone, Err(MediaBackupReadError::Missing)));
 }
+
+#[tokio::test]
+async fn a_restore_needs_the_right_vault_and_google_account() {
+    let old = Media::new().await;
+    let alice = old.linked("alice").await;
+    let (file, _) = old.photo(&alice, b"file").await;
+    let backup = old.back_up(&alice).await;
+    let new = old.another().await;
+    let person = new.linked("alice").await;
+
+    // A vault for another key, or opened with another kind of secret.
+    let start = |vault: Value| {
+        let dek = crypto::b64_encode(alice.key.as_bytes());
+        let body = json!({"backup_id": backup, "dek_b64": dek, "vault": vault});
+        new.call(&person, Method::POST, "start", body)
+    };
+    let mut by_password = vault_with(&alice.key, "alice");
+    by_password["kdf"]["kek_source"] = json!("password");
+    for vault in [vault_with(&person.key, "alice"), by_password] {
+        let (status, body) = start(vault).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "vault_mismatch");
+    }
+    new.server.state.unlocks.lock(person.user.id);
+    let (status, _) = start(vault_with(&alice.key, "alice")).await;
+    assert_eq!(status, StatusCode::LOCKED);
+    let unlocks = &new.server.state.unlocks;
+    unlocks.unlock(person.user.id, person.key.clone());
+
+    // The PIN is changed while the archive is on its way.
+    let broken = Fault::Status(503, "backendError");
+    new.fake().faults = vec![("GET media", Fault::KeepOnly(usize::MAX)); 2];
+    new.fake().faults.extend([("GET media", broken); 16]);
+    let (status, body) = start(vault_with(&alice.key, "alice")).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let mut vault = vault_with(&person.key, "alice");
+    vault["wrapped_dek_b64"] = json!(crypto::b64_encode(&[4_u8; 72]));
+    let vault = json!({ "vault": vault });
+    let request = json_request(
+        Method::PUT,
+        "/api/v1/auth/vault",
+        &vault,
+        Some(&person.token),
+    );
+    let (status, body) = new.server.json(request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    new.fake().faults.clear();
+    let restore = new
+        .until(&person, |restore| restore["active"] == false)
+        .await;
+    assert_eq!(restore["reason"], "vault_changed", "{restore}");
+    assert_eq!(contents(&new, &person).await, json!([]), "still open");
+
+    // Another Google account is linked before the files are back.
+    new.replace(&person, &backup, &alice.key).await;
+    let person = with_key(&person, &alice.key);
+    let email = |email: &'static str| {
+        let pool = new.server.state.db.pool().clone();
+        async move {
+            sqlx::query("UPDATE drive_accounts SET google_email = ?")
+                .bind(email)
+                .execute(&pool)
+                .await
+                .expect("email");
+        }
+    };
+    email("other@example.com").await;
+    new.work().await;
+    let restore = new.restore(&person).await;
+    assert_eq!(restore["state"], "blocked", "{restore}");
+    assert_eq!(restore["reason"], "other_google_account");
+    email("alice@example.com").await;
+    new.work().await;
+    assert_eq!(new.restore(&person).await["state"], "done");
+    assert_eq!(new.get_file(&person, file).await.1, b"file");
+}

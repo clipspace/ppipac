@@ -20,6 +20,8 @@ pub mod media;
 mod media_crypto;
 mod media_drive;
 pub(crate) mod media_store;
+#[cfg(test)]
+mod migration_tests;
 pub(crate) mod restore;
 mod restore_files;
 pub(crate) mod restore_store;
@@ -511,6 +513,9 @@ async fn disconnect(
         state.backup.clear_token(user_id);
         state.backup.remove_watch(user_id);
         state.db.delete_drive_account(user_id).await?;
+        if state.db.active_restore(user_id).await?.is_some() {
+            restore::announce(&state, user_id).await;
+        }
     }
     Ok(Json(status_for(&state, user_id).await?))
 }
