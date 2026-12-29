@@ -1,5 +1,14 @@
 # ppipac project status
 
+2026-12-29 (code on `claude/clip-pal`, NOT deployed; mobile OTA only): "Send
+now" in the mobile queue banner works again when an older refused message sits
+in the same chat (the queue passes over it), and when a retry fails the banner
+names the chat and the reason instead of "sends when back online". Two commits
+are cherry-picked from `claude/feed-fixes`. Tests: mobile 215 files / 2854.
+**Not verified:** on a real phone. Web: the queue part is on
+`claude/feed-fixes`; the web banner does not name the reason yet. Desktop is
+untouched: it has "Send now" on each message, not in a banner.
+
 2026-12-29 (code on `claude/clip-pal`, NOT deployed; needs a server restart and
 a mobile OTA, no native change): messages for a locked vault survive a server
 restart (sealed queue, bridge events too), the notification says "unlock to
