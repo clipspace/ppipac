@@ -22,6 +22,7 @@
 //! are not taken from the archive: a session that runs on two servers breaks,
 //! and those linked here must stay linked.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -402,7 +403,9 @@ fn problem(header: &Result<ParsedHeader, ArchiveError>, username: &str) -> Optio
     }
 }
 
-/// Chats, messages and files; only the last two are worth a question.
+/// Chats, messages and files; only the last two are worth a question. Files
+/// count also when only the disk knows them: with a lost database they may be
+/// all that is left.
 #[derive(Debug, Clone, Copy, Default, Serialize)]
 struct Contents {
     chats: i64,
@@ -411,23 +414,83 @@ struct Contents {
 }
 
 impl Contents {
-    async fn of(pool: &SqlitePool) -> Result<Self, AppError> {
-        let (chats, messages, files) = sqlx::query_as(
-            "SELECT (SELECT COUNT(*) FROM chats), (SELECT COUNT(*) FROM messages), \
-                (SELECT COUNT(*) FROM media)",
-        )
-        .fetch_one(pool)
-        .await?;
+    async fn of(pool: &SqlitePool, media: &Path) -> Result<Self, AppError> {
+        let (chats, messages) =
+            sqlx::query_as("SELECT (SELECT COUNT(*) FROM chats), (SELECT COUNT(*) FROM messages)")
+                .fetch_one(pool)
+                .await?;
+        let mut files: HashSet<Uuid> = sqlx::query_scalar::<_, String>("SELECT id FROM media")
+            .fetch_all(pool)
+            .await?
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+        files.extend(files_on_disk(media)?);
         Ok(Self {
             chats,
             messages,
-            files,
+            files: i64::try_from(files.len()).unwrap_or(i64::MAX),
         })
     }
 
     const fn is_empty(self) -> bool {
         self.messages == 0 && self.files == 0
     }
+}
+
+/// Attachments in a media directory, without previews and temporary files.
+fn files_on_disk(media: &Path) -> std::io::Result<Vec<Uuid>> {
+    let entries = match fs::read_dir(media) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        if let Ok(id) = Uuid::parse_str(&entry?.file_name().to_string_lossy()) {
+            files.push(id);
+        }
+    }
+    Ok(files)
+}
+
+/// Is there anything that a restore would take away for good? Only what comes
+/// from elsewhere does not count: the vault, avatars, and an empty database.
+async fn is_worth_keeping(paths: &UserPaths, contents: Contents) -> Result<bool, AppError> {
+    if !contents.is_empty() || contents.chats > 0 {
+        return Ok(true);
+    }
+    if paths.messages_db().exists() {
+        let pool = single(&paths.messages_db()).await?;
+        let rows = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM contacts) OR EXISTS (SELECT 1 FROM rules)",
+        )
+        .fetch_one(&pool)
+        .await;
+        pool.close().await;
+        if rows? {
+            return Ok(true);
+        }
+    }
+    let known = [paths.messages_db(), paths.vault(), paths.avatar_dir()];
+    let mut dirs = vec![paths.root().to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let sidecar = ["messages.db-wal", "messages.db-shm"]
+                .iter()
+                .any(|name| entry.file_name() == *name);
+            if known.contains(&path) || sidecar {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                dirs.push(path);
+            } else {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn user_paths(state: &AppState, user: &User) -> Result<UserPaths, AppError> {
@@ -442,8 +505,9 @@ async fn list(
     let user = &session.user;
     let account = linked_account(&state, user).await?;
     let key = unlocked(&state, user.id)?;
-    let contents = Contents::of(state.storage_for(user).await?.pool()).await?;
-    let current_vault = storage::read_vault(&user_paths(&state, user)?)?;
+    let paths = user_paths(&state, user)?;
+    let contents = Contents::of(state.storage_for(user).await?.pool(), &paths.media_dir()).await?;
+    let current_vault = storage::read_vault(&paths)?;
     let own_tag = MediaKeys::new(&key, &user.username).owner_tag();
     let ctx = context(&state, &account, user);
 
@@ -582,11 +646,11 @@ async fn start(
     };
     debug_assert_eq!(parsed.header.username, user.username);
 
-    let contents = Contents::of(state.storage_for(user).await?.pool()).await?;
+    let contents = Contents::of(state.storage_for(user).await?.pool(), &paths.media_dir()).await?;
     if !contents.is_empty() && !input.replace_existing {
         return Err(AppError::conflict_code(
             "account_not_empty",
-            "this account has messages already; confirm to replace them",
+            "this account has messages or files already; confirm to replace them",
         )
         .with_details(json!(contents)));
     }
@@ -922,7 +986,7 @@ async fn stage(state: &AppState, job: &Job, archive: &Path) -> Result<UserPaths,
             tracing::warn!(%error, "an archived database cannot be opened");
             End::Failed("backup_damaged")
         })?;
-    let contents = Contents::of(opened.pool()).await?;
+    let contents = Contents::of(opened.pool(), &staged.media_dir()).await?;
     // Nothing that was waiting in the archive may be sent now, and previews
     // come back together with their files.
     for statement in [
@@ -1018,15 +1082,23 @@ async fn switch_closed(
     let Some(_closed) = state.storage.close_for(job.user.id, CLOSE_PATIENCE).await else {
         return Err(End::Failed("busy"));
     };
-    let mut keep_previous = false;
-    if paths.messages_db().exists() {
+    let contents = if paths.messages_db().exists() {
         let pool = single(&paths.messages_db()).await?;
-        let contents = Contents::of(&pool).await;
+        let contents = Contents::of(&pool, &paths.media_dir()).await;
         pool.close().await;
-        keep_previous = !contents?.is_empty();
-        if keep_previous && !job.restore.replace_existing {
-            return Err(End::Failed("account_not_empty"));
+        contents?
+    } else {
+        let files = files_on_disk(&paths.media_dir())?.len();
+        Contents {
+            files: i64::try_from(files).unwrap_or(i64::MAX),
+            ..Contents::default()
         }
+    };
+    if !contents.is_empty() && !job.restore.replace_existing {
+        return Err(End::Failed("account_not_empty"));
+    }
+    let keep_previous = is_worth_keeping(paths, contents).await?;
+    if paths.messages_db().exists() {
         take_over_phones(paths, staged).await?;
     }
     take_over_credentials(state, job, paths, staged, old_key).await?;

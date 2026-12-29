@@ -907,5 +907,94 @@ async fn a_restore_needs_the_right_vault_and_google_account() {
     assert_eq!(new.get_file(&person, file).await.1, b"file");
 }
 
+/// The database is empty, the files are not: a restore must not treat them as
+/// nothing just because the table has no rows for them.
+#[tokio::test]
+async fn an_empty_database_does_not_make_local_files_expendable() {
+    let old = Media::new().await;
+    let alice = old.linked("alice").await;
+    old.photo(&alice, b"from the backup").await;
+    let backup = old.back_up(&alice).await;
+
+    let new = old.another().await;
+    let person = new.linked("alice").await;
+    let storage = new.storage(&person).await;
+    let paths = UserPaths::new(new.server.data_dir(), "alice").expect("paths");
+    let local = Uuid::new_v4();
+    std::fs::write(
+        paths.media_file(&local.to_string()).expect("media path"),
+        b"only on disk",
+    )
+    .expect("write");
+    drop(storage);
+
+    let (_, body) = new.call(&person, Method::GET, "backups", Value::Null).await;
+    assert_eq!(body["account"]["empty"], false, "{body}");
+    assert_eq!(body["account"]["files"], 1, "{body}");
+    let (status, body) = new.start(&person, &backup, &alice.key, false).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "account_not_empty");
+    assert_eq!(body["error"]["details"]["files"], 1);
+
+    let restore = new.replace(&person, &backup, &alice.key).await;
+    assert_eq!(restore["phase"], "files", "{restore}");
+    new.work().await;
+    let restore = new.restore(&person).await;
+    assert_eq!(restore["state"], "done", "{restore}");
+    assert!(restore["previous_copy_until"].is_string());
+    let id = restore["id"].as_str().expect("id");
+    let kept = new
+        .server
+        .data_dir()
+        .join("restore")
+        .join(id)
+        .join("previous")
+        .join("media")
+        .join(local.to_string());
+    assert_eq!(std::fs::read(kept).expect("kept file"), b"only on disk");
+}
+
+/// The database is lost, the files are not, and some were never uploaded.
+#[tokio::test]
+async fn files_without_a_database_are_not_an_empty_account() {
+    let media = Media::new().await;
+    let person = media.linked("alice").await;
+    media
+        .photo_with(&person, b"uploaded", text("on Drive"))
+        .await;
+    media.back_up(&person).await;
+    media.post(&person, "media/pause", json!({})).await;
+    let (only_here, _) = media
+        .photo_with(&person, b"never uploaded", text("only here"))
+        .await;
+    let archive = media.back_up(&person).await;
+    media.roll_back(&person, None).await;
+    let (_, body) = media
+        .call(&person, Method::GET, "backups", Value::Null)
+        .await;
+    let account = &body["account"];
+    assert_eq!(account["empty"], false, "{account}");
+    assert_eq!(
+        (&account["messages"], &account["files"]),
+        (&json!(0), &json!(2))
+    );
+    let (status, body) = media.start(&person, &archive, &person.key, false).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "account_not_empty");
+    assert_eq!(body["error"]["details"]["files"], 2);
+
+    let restore = media.replace(&person, &archive, &person.key).await;
+    assert_eq!(restore["phase"], "files", "{restore}");
+    media.work().await;
+    let restore = media.restore(&person).await;
+    assert_eq!(restore["files"]["done"], 2, "{restore}");
+    assert!(restore["previous_copy_until"].is_string());
+    let (status, content) = media.get_file(&person, only_here).await;
+    assert_eq!(
+        (status, content),
+        (StatusCode::OK, b"never uploaded".to_vec())
+    );
+}
+
 #[path = "offload_integration.rs"]
 mod offload;
