@@ -17421,10 +17421,21 @@ async fn handle_bridge_message(
                 .map(str::to_owned)
         });
 
+    // The first copy may come from a bridge or a server that did not report it.
+    let mut announced = event.raw_metadata.clone();
+    event.message.note_ephemeral(&mut announced);
+    let is_transient = event.message.view_once
+        || announced
+            .as_ref()
+            .is_some_and(crate::models::metadata_is_disappearing);
+
     if let Some(mut existing) = storage
         .find_message_by_remote_id(chat.id, &event.message.remote_id)
         .await?
     {
+        if is_transient {
+            storage.exclude_message_from_cloud(existing.id).await?;
+        }
         if existing.client_id.is_none() {
             if let Some(client_id) = event_client_id.as_deref() {
                 storage.set_client_id(existing.id, client_id).await?;
@@ -17570,6 +17581,9 @@ async fn handle_bridge_message(
             .await?
         {
             if existing.direction == Direction::Outgoing {
+                if is_transient {
+                    storage.exclude_message_from_cloud(existing.id).await?;
+                }
                 let remote_changed = storage
                     .reconcile_echo_remote_id(existing.id, &event.message.remote_id)
                     .await?;

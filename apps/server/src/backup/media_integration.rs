@@ -1161,3 +1161,84 @@ async fn copies_of_vanishing_media_stay_out_of_the_backup() {
     media.assert_on_drive(&alice, &[(plain, b"plain")]);
     media.assert_on_drive(&bob, &[(received, b"plain")]);
 }
+
+#[tokio::test]
+async fn a_replay_that_reports_vanishing_content_removes_the_copy() {
+    let media = Media::new().await;
+    let person = media.linked("alice").await;
+    let known = |remote: &'static str| {
+        move |_: &mut NewMedia, message: &mut NewMessage| {
+            message.remote_id = Some(remote.to_owned());
+        }
+    };
+    media.photo_with(&person, b"live", known("live")).await;
+    media.photo_with(&person, b"batch", known("batch")).await;
+    media
+        .photo_with(&person, b"echo", |_, message| {
+            message.direction = Direction::Outgoing;
+            message.client_id = Some("echo-client".to_owned());
+        })
+        .await;
+    media
+        .photo_with(&person, b"raven", |_, message| {
+            message.raw_metadata = Some(json!({"item_type": "raven_media"}));
+        })
+        .await;
+    let (kept, _) = media.photo_with(&person, b"kept", known("kept")).await;
+    media.work().await;
+    assert_eq!(
+        media.fake().media().len(),
+        4,
+        "raven media never goes there"
+    );
+
+    let message = |remote: &str, extra: Value| {
+        let mut message = json!({
+            "remote_id": remote,
+            "sender_remote_id": "123@s.whatsapp.net",
+            "timestamp": "2026-12-02T18:00:00Z",
+            "direction": "incoming",
+            "kind": "image",
+            "historical": true,
+        });
+        for (key, value) in extra.as_object().expect("object") {
+            message[key] = value.clone();
+        }
+        json!({
+            "chat": {"remote_id": "123@s.whatsapp.net", "title": "Family", "kind": "direct"},
+            "message": message,
+        })
+    };
+    let echo = json!({"client_id": "echo-client", "direction": "outgoing", "view_once": true});
+    let events = [
+        ("message", message("live", json!({"ephemeral": true}))),
+        ("message", message("echo", echo)),
+        ("message", message("kept", json!({}))),
+        (
+            "history",
+            json!({"chats": [], "contacts": [], "messages": [
+                message("batch", json!({"expires_at": "2026-12-03T18:00:00Z"})),
+            ]}),
+        ),
+    ];
+    for (kind, data) in events {
+        let event = json!({
+            "type": kind,
+            "user_id": person.user.id,
+            "event_id": Uuid::new_v4(),
+            "timestamp": "2026-12-02T18:00:00Z",
+            "data": data,
+        });
+        let token = media.server.state.config.bridge_token.clone();
+        let request = json_request(
+            Method::POST,
+            "/internal/bridge/events",
+            &event,
+            Some(&token),
+        );
+        let (status, body) = media.server.json(request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    media.work_for_days(2).await;
+    media.assert_on_drive(&person, &[(kept, b"kept")]);
+}

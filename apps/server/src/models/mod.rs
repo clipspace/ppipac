@@ -80,6 +80,17 @@ pub fn metadata_is_disappearing(metadata: &Value) -> bool {
         Some(Value::String(text)) => !matches!(text.trim(), "" | "0" | "false"),
         Some(_) => true,
     };
+    // Instagram sends vanishing photos as raven_media and says how often they
+    // may be viewed. Only an explicit "permanent" makes one an ordinary photo.
+    let is = |key: &str, value: &str| {
+        metadata
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.trim().eq_ignore_ascii_case(value))
+    };
+    if is("item_type", "raven_media") && !is("view_mode", "permanent") {
+        return true;
+    }
     [
         NETWORK_EPHEMERAL_KEY,
         "ephemeral_seconds",

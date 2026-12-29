@@ -2530,6 +2530,17 @@ impl UserStorage {
             };
             if let Some(existing_id) = existing {
                 outcome.duplicates += 1;
+                let transient = new.view_once
+                    || new
+                        .raw_metadata
+                        .as_ref()
+                        .is_some_and(crate::models::metadata_is_disappearing);
+                if transient {
+                    sqlx::query("UPDATE messages SET no_cloud_backup = 1 WHERE id = ?")
+                        .bind(&existing_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
                 let existing_uuid = Uuid::parse_str(&existing_id).ok();
                 if let Some(existing_uuid) = existing_uuid {
                     let row =
@@ -5684,6 +5695,16 @@ impl UserStorage {
         Ok(())
     }
 
+    /// A replayed event says that a stored message is meant to vanish. Changes
+    /// nothing for the user, only what may go into a cloud backup.
+    pub async fn exclude_message_from_cloud(&self, id: Uuid) -> Result<(), AppError> {
+        sqlx::query("UPDATE messages SET no_cloud_backup = 1 WHERE id = ? AND no_cloud_backup = 0")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Copy one attachment for a new message row, resetting transient flags.
     /// Forwarding kept view-once media as an ordinary message must not carry
     /// the original media row's view-once/expiry state onto the new message.
@@ -5830,7 +5851,7 @@ impl UserStorage {
         let mut rows = sqlx::query(
             "SELECT md.id AS media_id, md.size_bytes, md.sha256, md.created_at, \
                 md.view_once AS media_view_once, md.ephemeral, md.expires_at, md.no_cloud_backup, \
-                m.id AS message_id, m.view_once, m.deleted_at, m.hidden_at, m.timestamp, \
+                m.id AS message_id, m.view_once, m.no_cloud_backup AS excluded, m.deleted_at, m.hidden_at, m.timestamp, \
                 m.raw_metadata, m.raw_metadata_enc \
              FROM media md LEFT JOIN messages m ON m.media_id = md.id \
              WHERE ?1 IS NULL OR md.id = ?1",
@@ -5868,7 +5889,7 @@ impl UserStorage {
             let Some(message_id) = row.try_get::<Option<String>, _>("message_id")? else {
                 continue;
             };
-            if row.try_get::<i64, _>("view_once")? != 0 {
+            if row.try_get::<i64, _>("view_once")? != 0 || row.try_get::<i64, _>("excluded")? != 0 {
                 item.verdict = MediaBackupVerdict::Never;
                 continue;
             }
@@ -11336,6 +11357,9 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         ("pinned_at", "INTEGER"),
         ("pinned_until", "INTEGER"),
         ("pinned_by", "TEXT"),
+        // Server-only: some event said that the content is meant to vanish,
+        // even if the row was first stored without that knowledge.
+        ("no_cloud_backup", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         ensure_column(pool, "messages", name, definition).await?;
     }
