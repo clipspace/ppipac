@@ -19,6 +19,11 @@ pub(crate) const RESET_UNFINISHED: &str = "UPDATE drive_media SET \
     uploaded_bytes = 0, attempts = 0, next_retry_at = NULL, updated_at = ? \
     WHERE user_id = ? AND state != 'done'";
 
+/// Drop the deletions that only "delete from Drive and disconnect" asked for.
+/// Binds: user id.
+pub(crate) const FORGET_REMOVAL: &str =
+    "DELETE FROM drive_media_deletions WHERE user_id = ? AND origin = 'removal'";
+
 const MEDIA_COLUMNS: &str = "media_id, state, drive_file_id, salt, session_enc, plain_size, \
     cipher_size, uploaded_bytes, sha256, md5, attempts, next_retry_at, sort_at, uploaded_at, \
     last_error_code";
@@ -819,16 +824,18 @@ impl Database {
         &self,
         user_id: Uuid,
         drive_file_ids: &[String],
+        for_removal: bool,
         now: i64,
     ) -> Result<(), AppError> {
         let mut tx = self.pool().begin().await?;
         for id in drive_file_ids {
             sqlx::query(
                 "INSERT OR IGNORE INTO drive_media_deletions \
-                    (user_id, drive_file_id, created_at) VALUES (?, ?, ?)",
+                    (user_id, drive_file_id, origin, created_at) VALUES (?, ?, ?, ?)",
             )
             .bind(user_id.to_string())
             .bind(id)
+            .bind(for_removal.then_some("removal"))
             .bind(now)
             .execute(&mut *tx)
             .await?;
@@ -845,8 +852,8 @@ impl Database {
         for source in ["drive_media", "drive_backups"] {
             let query = format!(
                 "INSERT OR IGNORE INTO drive_media_deletions \
-                    (user_id, drive_file_id, created_at) \
-                 SELECT user_id, drive_file_id, ? FROM {source} \
+                    (user_id, drive_file_id, created_at, origin) \
+                 SELECT user_id, drive_file_id, ?, 'removal' FROM {source} \
                  WHERE user_id = ? AND drive_file_id IS NOT NULL"
             );
             sqlx::query(&query)
@@ -962,8 +969,8 @@ impl Database {
     }
 
     /// Google took the access away before the deletion was finished. Nothing
-    /// more can be deleted, so stop and say so; the list of files stays for
-    /// another try after a reconnect.
+    /// more can be deleted, so stop and say so. A new link does not go on with
+    /// it by itself: the user has to ask again.
     pub async fn abort_drive_removal(&self, user_id: Uuid) -> Result<(), AppError> {
         let user = user_id.to_string();
         let mut tx = self.pool().begin().await?;

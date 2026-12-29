@@ -1242,3 +1242,51 @@ async fn a_replay_that_reports_vanishing_content_removes_the_copy() {
     media.work_for_days(2).await;
     media.assert_on_drive(&person, &[(kept, b"kept")]);
 }
+
+/* ------------------------------------------------------------------------- */
+/* Links that change                                                         */
+/* ------------------------------------------------------------------------- */
+
+#[tokio::test]
+async fn taking_back_delete_everything_keeps_the_files() {
+    let media = Media::new().await;
+    let person = media.linked("alice").await;
+    let (gone, message) = media.photo(&person, b"deleted here").await;
+    let (kept, _) = media.photo(&person, b"kept").await;
+    media.work().await;
+    media.post(&person, "run", json!({})).await;
+    media
+        .storage(&person)
+        .await
+        .mark_deleted(message, None)
+        .await
+        .expect("delete");
+    media.fake().faults = vec![("DELETE", Fault::Status(503, "backendError")); 6];
+    media.later(HOUR);
+    media.work().await;
+    media
+        .post(&person, "disconnect", json!({"remove_files": true}))
+        .await;
+    media.later(HOUR);
+    media.work().await;
+    assert_eq!(media.fake().media().len(), 2, "Google refused so far");
+
+    // The user changes their mind and links again later.
+    media.post(&person, "disconnect", json!({})).await;
+    media.fake().faults.clear();
+    let starts = media.fake().count("POST start");
+    drive_connect(&media.server, &person.token, None).await;
+    media.work_for_days(2).await;
+    media.assert_on_drive(&person, &[(kept, b"kept")]);
+    assert_eq!(
+        media.fake().count("POST start"),
+        starts,
+        "nothing is sent again"
+    );
+    assert!(media
+        .fake()
+        .files
+        .keys()
+        .any(|id| id.starts_with("archive-")));
+    assert_ne!(gone, kept);
+}

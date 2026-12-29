@@ -515,7 +515,7 @@ async fn remove_everything(ctx: &Ctx<'_>, settings: &MediaSettings) -> Result<bo
                 .filter(|id| !given_up.contains(id))
                 .collect();
         if !found.is_empty() {
-            db.add_drive_deletions(ctx.id(), &found, ctx.clock.now())
+            db.add_drive_deletions(ctx.id(), &found, true, ctx.clock.now())
                 .await?;
             return Ok(true);
         }
@@ -769,7 +769,8 @@ async fn scan(
     if unknown > 0 {
         tracing::info!(user_id = %ctx.id(), files = unknown, "unknown media copies on Drive");
     }
-    db.add_drive_deletions(ctx.id(), &surplus, started).await?;
+    db.add_drive_deletions(ctx.id(), &surplus, false, started)
+        .await?;
     db.finish_drive_scan(ctx.id(), started).await?;
     Ok(())
 }

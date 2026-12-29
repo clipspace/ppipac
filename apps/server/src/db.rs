@@ -135,7 +135,10 @@ impl Database {
             .await?;
         self.ensure_bridge_account_user_disconnected_column()
             .await?;
-        self.ensure_drive_backup_messages_column().await?;
+        self.ensure_drive_column("drive_backups", "messages", "INTEGER")
+            .await?;
+        self.ensure_drive_column("drive_media_deletions", "origin", "TEXT")
+            .await?;
         self.ensure_bridge_event_scope().await?;
         self.ensure_owner().await?;
         self.initialize_instance(public_url, max_users).await?;
@@ -183,20 +186,27 @@ impl Database {
         Ok(())
     }
 
-    /// Archives recorded by older servers have no message count.
-    async fn ensure_drive_backup_messages_column(&self) -> Result<(), sqlx::Error> {
-        let columns = sqlx::query("PRAGMA table_info(drive_backups)")
+    /// Add a column that tables of older servers do not have.
+    async fn ensure_drive_column(
+        &self,
+        table: &str,
+        column: &str,
+        definition: &str,
+    ) -> Result<(), sqlx::Error> {
+        let columns = sqlx::query(&format!("PRAGMA table_info({table})"))
             .fetch_all(&self.pool)
             .await?;
         if columns
             .iter()
-            .any(|row| row.get::<String, _>("name") == "messages")
+            .any(|row| row.get::<String, _>("name") == column)
         {
             return Ok(());
         }
-        sqlx::query("ALTER TABLE drive_backups ADD COLUMN messages INTEGER")
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+        ))
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -1951,6 +1961,11 @@ impl Database {
         .bind(now)
         .execute(&mut *tx)
         .await?;
+        // "Delete everything" ended with the link it was meant for.
+        sqlx::query(crate::backup::media_store::FORGET_REMOVAL)
+            .bind(&user)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
             "INSERT INTO drive_media_settings (user_id) VALUES (?) \
              ON CONFLICT(user_id) DO UPDATE SET \
@@ -2199,6 +2214,12 @@ impl Database {
         .await?;
         sqlx::query(crate::backup::media_store::RESET_UNFINISHED)
             .bind(now_ms())
+            .bind(user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        // Disconnecting without deleting takes back an unfinished "delete
+        // everything". Copies of files deleted here still have to go.
+        sqlx::query(crate::backup::media_store::FORGET_REMOVAL)
             .bind(user_id.to_string())
             .execute(&mut *tx)
             .await?;
