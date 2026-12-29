@@ -6,6 +6,9 @@ import {
   REEL_BOTTOM_INFO_RIGHT,
   REEL_BOTTOM_SCRIM_ALPHAS,
   REEL_CAPTION_COLLAPSED_LINES,
+  REEL_LOAD_MORE_AHEAD,
+  REEL_PRELOAD_AHEAD,
+  REEL_PRELOAD_BEHIND,
   REEL_RAIL_GAP,
   REEL_RAIL_RIGHT,
   REEL_RAIL_WIDTH,
@@ -14,6 +17,8 @@ import {
   reelBottomInfoWidth,
   reelIndexAtOffset,
   reelPageOffset,
+  reelPreloadRange,
+  shouldLoadMoreReels,
   shouldShowReelCaptionToggle,
 } from "./experimental-reels";
 
@@ -54,6 +59,49 @@ describe("reel paging geometry", () => {
     expect(reelIndexAtOffset(100, 0, 4)).toBe(0);
     expect(reelIndexAtOffset(100, 720, 0)).toBe(0);
     expect(reelIndexAtOffset(Number.NaN, 720, 4)).toBe(0);
+  });
+});
+
+describe("reel preload window and early paging", () => {
+  it("prepares up to five reels ahead and one behind, clamped to the list", () => {
+    expect(REEL_PRELOAD_AHEAD).toBe(5);
+    expect(REEL_PRELOAD_BEHIND).toBe(1);
+    expect(reelPreloadRange(0, 10)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(reelPreloadRange(3, 10)).toEqual([2, 3, 4, 5, 6, 7, 8]);
+    expect(reelPreloadRange(8, 10)).toEqual([7, 8, 9]);
+    expect(reelPreloadRange(9, 10)).toEqual([8, 9]);
+    expect(reelPreloadRange(0, 1)).toEqual([0]);
+    expect(reelPreloadRange(0, 0)).toEqual([]);
+    expect(reelPreloadRange(2, -3)).toEqual([]);
+    expect(reelPreloadRange(Number.NaN, 0)).toEqual([]);
+    expect(reelPreloadRange(Number.NaN, 3)).toEqual([0, 1, 2]);
+    expect(reelPreloadRange(Number.NaN, 10)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(reelPreloadRange(Number.POSITIVE_INFINITY, 10)).toEqual([
+      0, 1, 2, 3, 4, 5,
+    ]);
+    expect(reelPreloadRange(4, 10)).toHaveLength(
+      REEL_PRELOAD_AHEAD + REEL_PRELOAD_BEHIND + 1,
+    );
+    // Never more than the cap ahead even on an invalid index.
+    expect(reelPreloadRange(-10, 20)[0]).toBe(0);
+    expect(reelPreloadRange(99, 20).at(-1)).toBe(19);
+  });
+
+  it("requests the next page once five or fewer reels remain", () => {
+    expect(REEL_LOAD_MORE_AHEAD).toBe(5);
+    expect(shouldLoadMoreReels(0, 20, true, false)).toBe(false);
+    expect(shouldLoadMoreReels(13, 20, true, false)).toBe(false);
+    expect(shouldLoadMoreReels(14, 20, true, false)).toBe(true);
+    expect(shouldLoadMoreReels(19, 20, true, false)).toBe(true);
+    expect(shouldLoadMoreReels(0, 5, true, false)).toBe(true);
+    expect(shouldLoadMoreReels(0, 6, true, false)).toBe(true); // 5 remain
+    expect(shouldLoadMoreReels(0, 7, true, false)).toBe(false); // 6 remain
+    expect(shouldLoadMoreReels(14, 20, false, false)).toBe(false);
+    expect(shouldLoadMoreReels(14, 20, true, true)).toBe(false);
+    expect(shouldLoadMoreReels(0, 0, true, false)).toBe(false);
+    expect(shouldLoadMoreReels(0, Number.NaN, true, false)).toBe(false);
+    expect(shouldLoadMoreReels(Number.NaN, 5, true, false)).toBe(true);
+    expect(shouldLoadMoreReels(Number.NaN, 20, true, false)).toBe(false);
   });
 });
 

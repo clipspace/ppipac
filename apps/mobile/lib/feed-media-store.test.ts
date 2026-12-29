@@ -102,6 +102,7 @@ import {
   getCachedFeedMediaMime,
   pinFeedMedia,
   prefetchFeedPostMedia,
+  prefetchFeedPostsMedia,
   pruneFeedMediaCache,
   saveFeedPostMedia,
   setFeedMediaDownloadContext,
@@ -278,6 +279,125 @@ describe("feed media store policy gating and integrity", () => {
     );
     expect(await getCachedFeedMedia(url)).toBeNull();
     expect(mocks.files.has(oldFile)).toBe(false);
+  });
+});
+
+describe("feed media reels preload list priority and dedupe", () => {
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+  function controlledDownloads() {
+    const started: string[] = [];
+    const gates = new Map<
+      string,
+      ReturnType<typeof deferred<{ status: number; uri: string; mimeType: string }>>
+    >();
+    mocks.downloadAsync.mockImplementation(async (uri: string, target: string) => {
+      started.push(uri);
+      let gate = gates.get(uri);
+      if (!gate) {
+        gate = deferred<{ status: number; uri: string; mimeType: string }>();
+        gates.set(uri, gate);
+      }
+      await gate.promise;
+      mocks.files.set(target, 64);
+      return { status: 200, uri: target, mimeType: "image/jpeg" };
+    });
+    return { started, gates };
+  }
+
+  it("gates a reel preload list by policy and visible flag", async () => {
+    prefetchFeedPostsMedia(
+      [{ media: [media("m1", "https://cdn.example/ahead.jpg")] }],
+      { policy: "wifi", network: "cellular", visible: true },
+    );
+    prefetchFeedPostsMedia(
+      [{ media: [media("m2", "https://cdn.example/off.jpg")] }],
+      { policy: "off", network: "wifi", visible: true },
+    );
+    prefetchFeedPostsMedia(
+      [{ media: [media("m3", "https://cdn.example/hidden.jpg")] }],
+      { policy: "wifi", network: "wifi", visible: false },
+    );
+    await flush();
+    expect(mocks.downloadAsync).not.toHaveBeenCalled();
+
+    prefetchFeedPostsMedia(
+      [{ media: [media("m4", "https://cdn.example/ready.jpg")] }],
+      { policy: "wifi", network: "wifi", visible: true, priority: "active-first" },
+    );
+    await flush();
+    expect(mocks.downloadAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it("dedupes repeated media across the preload list", async () => {
+    prefetchFeedPostsMedia(
+      [
+        { media: [media("m1", "https://cdn.example/same.jpg")] },
+        { media: [media("m2", "https://cdn.example/same.jpg")] },
+      ],
+      { policy: "wifi", network: "wifi", visible: true, priority: "active-first" },
+    );
+    await flush();
+    expect(mocks.downloadAsync).toHaveBeenCalledTimes(1);
+    const cached = await getCachedFeedMedia("https://cdn.example/same.jpg");
+    expect(cached).toContain(DIR);
+  });
+
+  it("runs active-first media before queued reels and promotes queued active work", async () => {
+    const { started, gates } = controlledDownloads();
+    const ok = { status: 200, uri: "x", mimeType: "image/jpeg" };
+    const busyOne = ensureCachedFeedMedia("https://cdn.example/busy-1.jpg");
+    const busyTwo = ensureCachedFeedMedia("https://cdn.example/busy-2.jpg");
+    await flush();
+    expect(started).toEqual([
+      "https://cdn.example/busy-1.jpg",
+      "https://cdn.example/busy-2.jpg",
+    ]);
+
+    // Two slow transfers occupy the concurrency slots.
+    const next = ensureCachedFeedMedia("https://cdn.example/next.jpg");
+    await flush();
+    const active = ensureCachedFeedMedia("https://cdn.example/active.jpg");
+    await flush();
+    expect(started).toHaveLength(2);
+
+    // Active-first request promotes the queued active URL ahead of `next`
+    // without enqueueing a duplicate download.
+    prefetchFeedPostsMedia(
+      [{ media: [media("a", "https://cdn.example/active.jpg")] }],
+      { policy: "wifi", network: "wifi", visible: true, priority: "active-first" },
+    );
+    await flush();
+    gates.get("https://cdn.example/busy-1.jpg")!.resolve(ok);
+    await flush();
+    expect(started[2]).toBe("https://cdn.example/active.jpg");
+    expect(
+      started.filter((uri) => uri === "https://cdn.example/active.jpg"),
+    ).toHaveLength(1);
+
+    // A new active reel jumps the normal queue before an older queued reel.
+    prefetchFeedPostsMedia(
+      [{ media: [media("hot", "https://cdn.example/hot.jpg")] }],
+      { policy: "wifi", network: "wifi", visible: true, priority: "active-first" },
+    );
+    await flush();
+    gates.get("https://cdn.example/busy-2.jpg")!.resolve(ok);
+    await flush();
+    expect(started[3]).toBe("https://cdn.example/hot.jpg");
+
+    gates.get("https://cdn.example/active.jpg")!.resolve(ok);
+    gates.get("https://cdn.example/hot.jpg")!.resolve(ok);
+    await flush();
+    gates.get("https://cdn.example/next.jpg")!.resolve(ok);
+    await Promise.all([busyOne, busyTwo, next, active]);
+    await flush();
+    expect(started).toEqual([
+      "https://cdn.example/busy-1.jpg",
+      "https://cdn.example/busy-2.jpg",
+      "https://cdn.example/active.jpg",
+      "https://cdn.example/hot.jpg",
+      "https://cdn.example/next.jpg",
+    ]);
   });
 });
 

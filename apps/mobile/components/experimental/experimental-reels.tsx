@@ -89,6 +89,8 @@ import {
   REEL_VIEWABILITY_PERCENT,
   reelIndexAtOffset,
   reelPageOffset,
+  reelPreloadRange,
+  shouldLoadMoreReels,
   shouldShowReelCaptionToggle,
 } from "@/lib/experimental-reels";
 import type { FeedMode } from "@/lib/feed-mix";
@@ -108,6 +110,7 @@ import {
   getCachedFeedMedia,
   pinFeedMedia,
   prefetchFeedPostMedia,
+  prefetchFeedPostsMedia,
 } from "@/lib/feed-media-store";
 import {
   centerOfFlyingLikeRect,
@@ -1079,14 +1082,18 @@ function ReelPage({
   const railAvatar = useImageRetry(railAvatarUri);
 
   // Resolve cached copies before mounting the video/photo, so an offline reel
-  // starts on the local file and the URI never swaps mid-playback.
+  // starts on the local file and the URI never swaps mid-playback. Re-check
+  // when this page becomes active so a file prefetched while watching the
+  // previous reel is picked up instead of falling back to the remote URL.
   useEffect(() => {
     if (!media) {
       setResolved(null);
       return;
     }
     let cancelled = false;
-    setResolved(null);
+    setResolved((previous) =>
+      previous && previous.key === pageKey ? previous : null,
+    );
     void Promise.all([
       rawPoster
         ? getCachedFeedMedia(rawPoster, "photo").catch(() => null)
@@ -1099,12 +1106,18 @@ function ReelPage({
         if (!cancelled) setResolved({ key: pageKey, poster, video });
       })
       .catch(() => {
-        if (!cancelled) setResolved({ key: pageKey, poster: null, video: null });
+        if (!cancelled) {
+          setResolved((previous) =>
+            previous && previous.key === pageKey
+              ? previous
+              : { key: pageKey, poster: null, video: null },
+          );
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [media, pageKey, rawPoster, rawVideo]);
+  }, [isActive, media, pageKey, rawPoster, rawVideo]);
 
   // Prefetch and pin the posters/videos of the active reel and its neighbours
   // only; farther pages keep their players unmounted too.
@@ -2109,6 +2122,67 @@ export function ExperimentalReels({
     loading,
     loadingMore,
     onLoadMore,
+    refreshing,
+  ]);
+
+  // Keep the next five reels prepared: the active reel's media is promoted to
+  // the front of the bounded download queue, then the following reels in order
+  // (plus one behind), and the preload window stays pinned against LRU
+  // eviction. Player mounting stays limited to active ±1 for decoder/RAM safety.
+  useEffect(() => {
+    if (posts.length <= 0) return;
+    const active = clampReelIndex(activeIndex, posts.length);
+    const range = reelPreloadRange(active, posts.length);
+    const orderedIndices = [
+      ...range.filter((index) => index === active),
+      ...range.filter((index) => index > active),
+      ...range.filter((index) => index < active),
+    ];
+    const orderedPosts: FeedPost[] = [];
+    for (const index of orderedIndices) {
+      const post = posts[index];
+      if (post) orderedPosts.push(post);
+    }
+    if (orderedPosts.length === 0) return;
+    prefetchFeedPostsMedia(orderedPosts, {
+      policy: downloadPolicy,
+      network,
+      visible: true,
+      priority: "active-first",
+    });
+    const releases: Array<() => void> = [];
+    for (const post of orderedPosts) {
+      for (const entry of post.media) {
+        if (entry.url) releases.push(pinFeedMedia(entry.url, "photo"));
+        if (entry.videoUrl) releases.push(pinFeedMedia(entry.videoUrl, "video"));
+      }
+    }
+    return () => {
+      for (const release of releases) release();
+    };
+  }, [activeIndex, downloadPolicy, network, posts]);
+
+  // Fetch the next page before the last reels are reached so the five-ahead
+  // preparation window never runs dry. onEndReached stays as a fallback and
+  // caughtUp pauses automatic retries until the person asks to check again.
+  useEffect(() => {
+    const busy =
+      loading ||
+      refreshing ||
+      loadingMore ||
+      loadMoreError !== null ||
+      caughtUp;
+    if (!shouldLoadMoreReels(activeIndex, posts.length, hasMore, busy)) return;
+    onLoadMore();
+  }, [
+    activeIndex,
+    caughtUp,
+    hasMore,
+    loadMoreError,
+    loading,
+    loadingMore,
+    onLoadMore,
+    posts.length,
     refreshing,
   ]);
 

@@ -52,7 +52,14 @@ let persistChain: Promise<void> = Promise.resolve();
 const inFlightDownloads = new Map<string, Promise<string | null>>();
 const clearListeners = new Set<() => void>();
 const pinnedKeys = new Map<string, number>();
-const queue: Array<() => void> = [];
+type FeedMediaDownloadPriority = "high" | "normal";
+interface QueuedDownload {
+  key: string | null;
+  priority: FeedMediaDownloadPriority;
+  run: () => void;
+}
+const queue: QueuedDownload[] = [];
+const queuedByKey = new Map<string, QueuedDownload>();
 let activeDownloads = 0;
 let downloadCounter = 0;
 const activeTempPaths = new Set<string>();
@@ -170,7 +177,29 @@ function schedulePersist(): void {
   }, 300);
 }
 
-function enqueueDownload<T>(task: () => Promise<T>): Promise<T> {
+function queuePositionFor(priority: FeedMediaDownloadPriority): number {
+  if (priority !== "high") return queue.length;
+  const firstNormal = queue.findIndex((entry) => entry.priority !== "high");
+  return firstNormal === -1 ? queue.length : firstNormal;
+}
+
+function promoteQueuedDownload(
+  key: string,
+  priority: FeedMediaDownloadPriority,
+): void {
+  if (priority !== "high") return;
+  const entry = queuedByKey.get(key);
+  if (!entry || entry.priority === "high") return;
+  entry.priority = "high";
+  const index = queue.indexOf(entry);
+  if (index >= 0) queue.splice(index, 1);
+  queue.splice(queuePositionFor("high"), 0, entry);
+}
+
+function enqueueDownload<T>(
+  task: () => Promise<T>,
+  options: { key?: string; priority?: FeedMediaDownloadPriority } = {},
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const run = async () => {
       activeDownloads += 1;
@@ -183,9 +212,15 @@ function enqueueDownload<T>(task: () => Promise<T>): Promise<T> {
         pumpQueue();
       }
     };
-    queue.push(() => {
-      void run();
-    });
+    const entry: QueuedDownload = {
+      key: options.key ?? null,
+      priority: options.priority === "high" ? "high" : "normal",
+      run: () => {
+        void run();
+      },
+    };
+    queue.splice(queuePositionFor(entry.priority), 0, entry);
+    if (entry.key) queuedByKey.set(entry.key, entry);
     pumpQueue();
   });
 }
@@ -193,7 +228,11 @@ function enqueueDownload<T>(task: () => Promise<T>): Promise<T> {
 function pumpQueue(): void {
   while (activeDownloads < FEED_MEDIA_CACHE_CONCURRENCY && queue.length > 0) {
     const next = queue.shift();
-    if (next) next();
+    if (!next) continue;
+    if (next.key && queuedByKey.get(next.key) === next) {
+      queuedByKey.delete(next.key);
+    }
+    next.run();
   }
 }
 
@@ -318,20 +357,38 @@ function responseMimeType(result: {
 export async function ensureCachedFeedMedia(
   uri: string | null | undefined,
   kind: FeedMediaCacheKind = "photo",
-  options: { manual?: boolean } = {},
+  options: {
+    manual?: boolean;
+    priority?: FeedMediaDownloadPriority;
+  } = {},
 ): Promise<string | null> {
   const clean = typeof uri === "string" ? uri.trim() : "";
   if (!clean || !/^https?:\/\//i.test(clean) || Platform.OS === "web") {
     return null;
   }
   const isManual = options.manual === true;
+  const priority: FeedMediaDownloadPriority =
+    options.priority === "high" ? "high" : "normal";
+  const key = feedMediaCacheKey(clean, kind);
+  const existingPending = inFlightDownloads.get(key);
+  if (existingPending) {
+    if (!isManual) {
+      promoteQueuedDownload(key, priority);
+      return existingPending;
+    }
+    const pendingHit = await existingPending;
+    if (pendingHit) return pendingHit;
+  }
   const hit = await getCachedFeedMedia(clean, kind);
   if (hit) return hit;
-  const key = feedMediaCacheKey(clean, kind);
-  const pending = inFlightDownloads.get(key);
-  if (pending) {
-    if (!isManual) return pending;
-    const pendingHit = await pending;
+  // A concurrent request may have started while the cache index was loading.
+  const queuedPending = inFlightDownloads.get(key);
+  if (queuedPending) {
+    if (!isManual) {
+      promoteQueuedDownload(key, priority);
+      return queuedPending;
+    }
+    const pendingHit = await queuedPending;
     if (pendingHit) return pendingHit;
   }
   if (!isManual && !autoDownloadAllowedNow()) return null;
@@ -343,8 +400,9 @@ export async function ensureCachedFeedMedia(
     (requestPolicyGeneration === autoPolicyGeneration &&
       autoDownloadAllowedNow());
 
-  const task = enqueueDownload(async (): Promise<string | null> => {
-    if (requestGeneration !== mediaGeneration) return null;
+  const task = enqueueDownload(
+    async (): Promise<string | null> => {
+      if (requestGeneration !== mediaGeneration) return null;
     if (!isRequestAllowed()) return null;
     const existing = await getCachedFeedMedia(clean, kind);
     if (existing) return existing;
@@ -420,7 +478,9 @@ export async function ensureCachedFeedMedia(
       activeTempPaths.delete(tempTarget);
       if (finalTarget) activeTempPaths.delete(finalTarget);
     }
-  }).catch(() => null);
+  },
+    { key, priority },
+  ).catch(() => null);
   inFlightDownloads.set(key, task);
   void task
     .finally(() => {
@@ -552,47 +612,69 @@ export function subscribeFeedMediaCleared(listener: () => void): () => void {
 }
 
 /**
- * Prefetch the poster and video of a mounted/visible card when the download
+ * Prefetch the poster and video of mounted/visible cards when the download
  * policy and current connection allow it. Downloads run behind the bounded
- * queue, so scrolling and video playback are never blocked.
+ * queue, so scrolling and video playback are never blocked. With
+ * `priority: "active-first"` the first post's media is queued as high priority
+ * so the active reel never waits behind the prepared reels ahead of it.
  */
+export function prefetchFeedPostsMedia(
+  posts: readonly Pick<FeedPost, "media">[],
+  options: {
+    policy: FeedDownloadPolicy;
+    network: UpdateNetwork;
+    visible?: boolean;
+    priority?: "active-first" | "normal";
+  },
+): void {
+  setFeedMediaDownloadContext(options.policy, options.network);
+  requestPruneOnce();
+  const visible = options.visible !== false;
+  const activeFirst = options.priority === "active-first";
+  for (let postIndex = 0; postIndex < posts.length; postIndex += 1) {
+    const post = posts[postIndex];
+    if (!post) continue;
+    const priority = activeFirst && postIndex === 0 ? "high" : "normal";
+    for (const media of post.media) {
+      if (media.url) {
+        if (
+          shouldCacheFeedMedia({
+            policy: options.policy,
+            network: options.network,
+            kind: "photo",
+            visible,
+          })
+        ) {
+          void ensureCachedFeedMedia(media.url, "photo", { priority });
+        }
+      }
+      if (media.kind === "video" && media.videoUrl) {
+        if (
+          shouldCacheFeedMedia({
+            policy: options.policy,
+            network: options.network,
+            kind: "video",
+            visible,
+          })
+        ) {
+          void ensureCachedFeedMedia(media.videoUrl, "video", { priority });
+        }
+      }
+    }
+  }
+}
+
+/** Single-post shorthand for {@link prefetchFeedPostsMedia}. */
 export function prefetchFeedPostMedia(
   post: Pick<FeedPost, "media">,
   options: {
     policy: FeedDownloadPolicy;
     network: UpdateNetwork;
     visible?: boolean;
+    priority?: "active-first" | "normal";
   },
 ): void {
-  setFeedMediaDownloadContext(options.policy, options.network);
-  requestPruneOnce();
-  const visible = options.visible !== false;
-  for (const media of post.media) {
-    if (media.url) {
-      if (
-        shouldCacheFeedMedia({
-          policy: options.policy,
-          network: options.network,
-          kind: "photo",
-          visible,
-        })
-      ) {
-        void ensureCachedFeedMedia(media.url, "photo");
-      }
-    }
-    if (media.kind === "video" && media.videoUrl) {
-      if (
-        shouldCacheFeedMedia({
-          policy: options.policy,
-          network: options.network,
-          kind: "video",
-          visible,
-        })
-      ) {
-        void ensureCachedFeedMedia(media.videoUrl, "video");
-      }
-    }
-  }
+  prefetchFeedPostsMedia([post], options);
 }
 
 /**

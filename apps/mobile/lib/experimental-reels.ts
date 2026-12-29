@@ -8,6 +8,13 @@
 /** A reel becomes active when at least this much of it is on screen. */
 export const REEL_VIEWABILITY_PERCENT = 60;
 
+/** Reels prepared ahead of the active page (bounded decoder/cache work). */
+export const REEL_PRELOAD_AHEAD = 5;
+/** Reels kept prepared behind the active page. */
+export const REEL_PRELOAD_BEHIND = 1;
+/** Fetch the next page once this many reels or fewer remain ahead. */
+export const REEL_LOAD_MORE_AHEAD = 5;
+
 /** Collapsed caption line count before offering "See more". */
 export const REEL_CAPTION_COLLAPSED_LINES = 3;
 
@@ -75,6 +82,42 @@ export function reelPageOffset(
       ? Math.max(0, Math.floor(Number.isFinite(index) ? index : 0))
       : clampReelIndex(index, count);
   return safeIndex * pageHeight;
+}
+
+/**
+ * Indexes to keep prepared around the active reel: one behind and up to five
+ * ahead, clamped to the loaded list. Ascending and empty for an empty list.
+ */
+export function reelPreloadRange(activeIndex: number, count: number): number[] {
+  if (!Number.isFinite(count) || count <= 0) return [];
+  const total = Math.floor(count);
+  if (total <= 0) return [];
+  const active = clampReelIndex(activeIndex, total);
+  const start = Math.max(0, active - REEL_PRELOAD_BEHIND);
+  const end = Math.min(total - 1, active + REEL_PRELOAD_AHEAD);
+  const indices: number[] = [];
+  for (let index = start; index <= end; index += 1) indices.push(index);
+  return indices;
+}
+
+/**
+ * Whether the pager should request the next page now so the five-ahead
+ * preparation window stays filled. Busy/error/no-more/empty states never
+ * trigger a fetch.
+ */
+export function shouldLoadMoreReels(
+  activeIndex: number,
+  count: number,
+  hasMore: boolean,
+  busy: boolean,
+): boolean {
+  if (!hasMore || busy) return false;
+  if (!Number.isFinite(count) || count <= 0) return false;
+  const total = Math.floor(count);
+  if (total <= 0) return false;
+  const active = clampReelIndex(activeIndex, total);
+  const remaining = total - 1 - active;
+  return remaining <= REEL_LOAD_MORE_AHEAD;
 }
 
 /** Round a long scroll offset to the nearest reel index, clamped to the list. */
