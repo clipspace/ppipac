@@ -903,6 +903,7 @@ mod tests {
             thread_id: None,
             source: Source::Telegram,
             account_id: Some(Uuid::nil()),
+            reply: None,
         }
     }
 

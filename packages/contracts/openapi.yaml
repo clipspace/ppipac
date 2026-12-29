@@ -5895,6 +5895,58 @@ components:
           type: string
           format: date-time
 
+    MessageReplyMedia:
+      type: object
+      required: [kind]
+      properties:
+        kind:
+          $ref: "#/components/schemas/MediaKind"
+        mime_type:
+          type: [string, "null"]
+        width:
+          type: [integer, "null"]
+          minimum: 0
+        height:
+          type: [integer, "null"]
+          minimum: 0
+
+    MessageReplyPreview:
+      type: object
+      description: |
+        Hydrated preview of the message a reply points at. `id` is the local
+        target id when the quoted row is stored, or `null` when only a bridge
+        snapshot exists. Deleted/hidden targets expose only id/timestamp and
+        `deleted: true`; view-once targets expose a neutral label and no media.
+      required: [id, deleted]
+      properties:
+        id:
+          type: [string, "null"]
+          format: uuid
+        direction:
+          oneOf:
+            - $ref: "#/components/schemas/Direction"
+            - type: "null"
+        sender_id:
+          type: [string, "null"]
+        sender_name:
+          type: [string, "null"]
+        kind:
+          oneOf:
+            - $ref: "#/components/schemas/MessageKind"
+            - type: "null"
+        text:
+          type: [string, "null"]
+          description: Bounded snippet (max ~200 chars) or a neutral media/view-once label.
+        media:
+          oneOf:
+            - $ref: "#/components/schemas/MessageReplyMedia"
+            - type: "null"
+        deleted:
+          type: boolean
+        created_at:
+          type: [string, "null"]
+          format: date-time
+
     Message:
       type: object
       description: |
@@ -5978,6 +6030,14 @@ components:
         reply_to:
           type: [string, "null"]
           format: uuid
+        reply:
+          oneOf:
+            - $ref: "#/components/schemas/MessageReplyPreview"
+            - type: "null"
+          description: |
+            Hydrated preview of the replied-to message, or a bridge snapshot
+            fallback when the target row was never stored. Absent when the
+            message is not a reply or no preview can be resolved.
         reactions:
           type: array
           items:
@@ -6025,7 +6085,10 @@ components:
             `answered`, `ended`, `missed`, `declined`), `is_video`, `is_group`
             and optionally `caller_phone_number`; Instagram video-call log
             events use `started`/`ended`, while WhatsApp uses the terminal
-            `missed`/`declined`/`answered` states.
+            `missed`/`declined`/`answered` states. `quoted_snapshot` carries
+            the bridge's bounded quoted-message snapshot fallback and
+            `reply_to_remote_id` the target network id when no local target row
+            was stored yet.
 
     MentionRef:
       type: object

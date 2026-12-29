@@ -587,6 +587,7 @@ mod tests {
             thread_id: None,
             source: Source::Instagram,
             account_id: None,
+            reply: None,
         };
         let first = make(Uuid::new_v4());
         let second = make(Uuid::new_v4());

@@ -58,8 +58,10 @@ use crate::models::{
     ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact, DeliveryStatus, Direction,
     InstanceSettings, Media, MediaKind, MediaRef, Message, MessageKind, MessageRead, NewChat,
     NewContact, NewMedia, NewMessage, NewPoll, NotificationLevel, PinnedMessageSummary, Poll,
-    PollOption, PollTotal, PollVoter, Reminder, ScheduledMessage, ScheduledStatus, SearchChatHit,
-    Source, StorageMode, User, UserRole, Vault, WhatsAppConnectionState, WhatsAppStatus,
+    PollOption, PollTotal, PollVoter, QuotedMessageSnapshot, Reminder, ScheduledMessage,
+    ScheduledStatus, SearchChatHit, Source, StorageMode, User, UserRole, Vault,
+    WhatsAppConnectionState, WhatsAppStatus, QUOTED_SNAPSHOT_METADATA_KEY,
+    REPLY_TO_REMOTE_ID_METADATA_KEY,
 };
 use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, RuleRun};
 use crate::search::{SearchDocument, SearchFilters};
@@ -16306,6 +16308,84 @@ struct BridgeMessage {
     ephemeral: Option<Value>,
     #[serde(default)]
     expires_at: Option<Value>,
+    /// Bridge-provided snapshot of the quoted message, used as reply preview
+    /// fallback when the target row was never stored.
+    #[serde(default)]
+    quoted_snapshot: Option<BridgeQuotedSnapshot>,
+}
+
+/// Lenient bridge-side quoted snapshot: kinds arrive as strings so an unknown
+/// future kind cannot reject the whole message event.
+#[derive(Debug, Clone, Deserialize)]
+struct BridgeQuotedSnapshot {
+    #[serde(default)]
+    remote_id: Option<String>,
+    #[serde(default)]
+    sender_remote_id: Option<String>,
+    #[serde(default)]
+    sender_name: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    text_snippet: Option<String>,
+    #[serde(default)]
+    media_kind: Option<String>,
+    #[serde(default)]
+    media_mime_type: Option<String>,
+    #[serde(default)]
+    view_once: Option<bool>,
+    #[serde(default)]
+    deleted: Option<bool>,
+}
+
+impl BridgeQuotedSnapshot {
+    fn normalized(self) -> Option<QuotedMessageSnapshot> {
+        let clean = |value: Option<String>, max: usize| -> Option<String> {
+            let trimmed = value?.trim().to_owned();
+            if trimmed.is_empty() {
+                return None;
+            }
+            Some(trimmed.chars().take(max).collect())
+        };
+        let view_once = self.view_once == Some(true);
+        let deleted = self.deleted == Some(true);
+        let mut snapshot = QuotedMessageSnapshot {
+            remote_id: clean(self.remote_id, 256),
+            sender_remote_id: clean(self.sender_remote_id, 256),
+            sender_name: clean(self.sender_name, 200),
+            kind: self
+                .kind
+                .as_deref()
+                .and_then(|value| MessageKind::parse(value.trim())),
+            text_snippet: self
+                .text_snippet
+                .as_deref()
+                .and_then(crate::models::reply_text_snippet),
+            media_kind: self
+                .media_kind
+                .as_deref()
+                .and_then(|value| MediaKind::parse(value.trim())),
+            media_mime_type: clean(self.media_mime_type, 128),
+            view_once: self.view_once,
+            deleted: self.deleted,
+        };
+        if view_once || deleted {
+            // Never keep view-once/deleted content in the fallback snapshot.
+            snapshot.text_snippet = None;
+            snapshot.media_kind = None;
+            snapshot.media_mime_type = None;
+        }
+        if snapshot.remote_id.is_none()
+            && snapshot.sender_remote_id.is_none()
+            && snapshot.sender_name.is_none()
+            && snapshot.kind.is_none()
+            && snapshot.text_snippet.is_none()
+            && snapshot.media_kind.is_none()
+        {
+            return None;
+        }
+        Some(snapshot)
+    }
 }
 
 impl BridgeMessage {
@@ -16324,6 +16404,91 @@ impl BridgeMessage {
             map.insert(
                 crate::models::NETWORK_EPHEMERAL_KEY.to_owned(),
                 Value::Bool(true),
+            );
+        }
+    }
+
+    /// Persist the quoted-message snapshot and, when the target row was not
+    /// stored yet, its network id so a future reconcile can attach it. Any
+    /// snapshot already present in `raw_metadata` is sanitized/bounded too.
+    fn note_reply_metadata(&self, reply_to: Option<Uuid>, raw_metadata: &mut Option<Value>) {
+        let snapshot = self
+            .quoted_snapshot
+            .clone()
+            .and_then(BridgeQuotedSnapshot::normalized)
+            .or_else(|| {
+                let existing = raw_metadata
+                    .as_ref()?
+                    .get(QUOTED_SNAPSHOT_METADATA_KEY)?
+                    .clone();
+                let snapshot = serde_json::from_value::<QuotedMessageSnapshot>(existing).ok()?;
+                let clean = |value: Option<String>, max: usize| -> Option<String> {
+                    let trimmed = value?.trim().to_owned();
+                    if trimmed.is_empty() {
+                        return None;
+                    }
+                    Some(trimmed.chars().take(max).collect())
+                };
+                Some(QuotedMessageSnapshot {
+                    remote_id: clean(snapshot.remote_id, 256),
+                    sender_remote_id: clean(snapshot.sender_remote_id, 256),
+                    sender_name: clean(snapshot.sender_name, 200),
+                    kind: snapshot.kind,
+                    text_snippet: if snapshot.view_once == Some(true)
+                        || snapshot.deleted == Some(true)
+                    {
+                        None
+                    } else {
+                        snapshot
+                            .text_snippet
+                            .as_deref()
+                            .and_then(crate::models::reply_text_snippet)
+                    },
+                    media_kind: if snapshot.view_once == Some(true)
+                        || snapshot.deleted == Some(true)
+                    {
+                        None
+                    } else {
+                        snapshot.media_kind
+                    },
+                    media_mime_type: if snapshot.view_once == Some(true)
+                        || snapshot.deleted == Some(true)
+                    {
+                        None
+                    } else {
+                        clean(snapshot.media_mime_type, 128)
+                    },
+                    view_once: snapshot.view_once,
+                    deleted: snapshot.deleted,
+                })
+            });
+        let remote_id = (reply_to.is_none())
+            .then(|| {
+                self.reply_to_remote_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty() && value.chars().count() <= 256)
+                    .map(str::to_owned)
+            })
+            .flatten();
+        if snapshot.is_none() && remote_id.is_none() {
+            return;
+        }
+        let Some(map) = raw_metadata
+            .get_or_insert_with(|| json!({}))
+            .as_object_mut()
+        else {
+            return;
+        };
+        if let Some(snapshot) = snapshot {
+            if let Ok(value) = serde_json::to_value(snapshot) {
+                map.insert(QUOTED_SNAPSHOT_METADATA_KEY.to_owned(), value);
+            }
+        }
+        if let Some(remote_id) = remote_id {
+            map.insert(
+                REPLY_TO_REMOTE_ID_METADATA_KEY.to_owned(),
+                Value::String(remote_id),
             );
         }
     }
@@ -17524,6 +17689,9 @@ async fn handle_history_messages(
         .await?;
         let mut raw_metadata = event.raw_metadata;
         event.message.note_ephemeral(&mut raw_metadata);
+        event
+            .message
+            .note_reply_metadata(reply_to, &mut raw_metadata);
         if let Some(name) = sender_name.as_deref() {
             let object = raw_metadata.get_or_insert_with(|| json!({}));
             if let Some(map) = object.as_object_mut() {
@@ -17996,6 +18164,9 @@ async fn handle_bridge_message(
     // clients can show a human name in groups without a schema change.
     let mut raw_metadata = event.raw_metadata;
     event.message.note_ephemeral(&mut raw_metadata);
+    event
+        .message
+        .note_reply_metadata(reply_to, &mut raw_metadata);
     if let Some(name) = sender_name.as_deref() {
         let object = raw_metadata.get_or_insert_with(|| json!({}));
         if let Some(map) = object.as_object_mut() {
@@ -22569,6 +22740,40 @@ mod tests {
             })
             .await
             .expect("message")
+    }
+
+    async fn insert_test_message(
+        storage: &UserStorage,
+        chat_id: Uuid,
+        remote_id: &str,
+        text: Option<&str>,
+        timestamp: chrono::DateTime<chrono::Utc>,
+        apply: impl FnOnce(&mut NewMessage),
+    ) -> Message {
+        let mut new = NewMessage {
+            client_id: None,
+            id: None,
+            chat_id,
+            remote_id: Some(remote_id.to_owned()),
+            sender_id: Some("bob".to_owned()),
+            sender_name: Some("Bob".to_owned()),
+            sender_avatar: None,
+            direction: Direction::Incoming,
+            kind: MessageKind::Text,
+            text: text.map(str::to_owned),
+            media_id: None,
+            timestamp,
+            view_once: false,
+            reply_to: None,
+            status: DeliveryStatus::Delivered,
+            raw_metadata: None,
+            poll: None,
+            thread_id: None,
+            source: Source::Whatsapp,
+            account_id: None,
+        };
+        apply(&mut new);
+        storage.insert_message(new).await.expect("message")
     }
 
     async fn seed_group_chat(
@@ -28269,6 +28474,7 @@ mod tests {
             thread_id: None,
             source: Source::Whatsapp,
             account_id: None,
+            reply: None,
         };
         assert_eq!(
             message_preview(&message).as_deref(),
@@ -41063,6 +41269,506 @@ mod tests {
         assert_eq!(body["after"].as_array().expect("after").len(), 0);
         assert_eq!(body["has_more_before"], false);
         assert_eq!(body["has_more_after"], true);
+    }
+
+    #[tokio::test]
+    async fn message_list_and_context_hydrate_reply_previews_outside_the_page() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "reply-preview-page").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Replies", Source::Whatsapp).await;
+        let base = now();
+        let target = insert_test_message(
+            &storage,
+            chat.id,
+            "target-old",
+            Some("original target body"),
+            base,
+            |message| {
+                message.sender_id = Some("alice".to_owned());
+                message.sender_name = Some("Alice".to_owned());
+            },
+        )
+        .await;
+        let mut filler = Vec::new();
+        for index in 0..3 {
+            filler.push(
+                insert_test_message(
+                    &storage,
+                    chat.id,
+                    &format!("filler-{index}"),
+                    Some(&format!("filler {index}")),
+                    base + chrono::Duration::seconds(index + 1),
+                    |_| {},
+                )
+                .await,
+            );
+        }
+        let reply = insert_test_message(
+            &storage,
+            chat.id,
+            "reply-new",
+            Some("answer with quote"),
+            base + chrono::Duration::seconds(5),
+            |message| {
+                message.reply_to = Some(target.id);
+                message.direction = Direction::Outgoing;
+                message.status = DeliveryStatus::Sent;
+            },
+        )
+        .await;
+
+        // Page of two only contains the reply and one newer filler; the quoted
+        // target is outside the page and still hydrated.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages?limit=2", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let page = body["messages"].as_array().expect("messages");
+        assert_eq!(page.len(), 2, "{body}");
+        assert!(page
+            .iter()
+            .all(|entry| entry["id"] != target.id.to_string()));
+        let listed_reply = page
+            .iter()
+            .find(|entry| entry["id"] == reply.id.to_string())
+            .expect("reply in page");
+        assert_eq!(listed_reply["reply"]["id"], target.id.to_string());
+        assert_eq!(listed_reply["reply"]["text"], "original target body");
+        assert_eq!(listed_reply["reply"]["sender_name"], "Alice");
+        assert_eq!(listed_reply["reply"]["kind"], "text");
+        assert_eq!(listed_reply["reply"]["direction"], "incoming");
+        assert_eq!(listed_reply["reply"]["deleted"], false);
+        assert!(listed_reply["reply"]["created_at"].is_string());
+
+        // Full page: target inside the page hydrates the same preview.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages?limit=50", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let full_reply = body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|entry| entry["id"] == reply.id.to_string())
+            .expect("reply");
+        assert_eq!(full_reply["reply"]["id"], target.id.to_string());
+
+        // Context: target itself outside the context still resolves.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/messages/{}/context?before=0&after=0", reply.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["message"]["reply"]["id"], target.id.to_string());
+        assert_eq!(body["message"]["reply"]["text"], "original target body");
+
+        // Neighbour replies in `after` are hydrated too.
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/messages/{}/context?before=0&after=4", target.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let after = body["after"].as_array().expect("after");
+        let context_reply = after
+            .iter()
+            .find(|entry| entry["id"] == reply.id.to_string())
+            .expect("reply neighbour");
+        assert_eq!(context_reply["reply"]["id"], target.id.to_string());
+        assert_eq!(context_reply["reply"]["text"], "original target body");
+        let _ = filler;
+    }
+
+    #[tokio::test]
+    async fn reply_preview_redacts_deleted_view_once_and_rejects_cross_chat_targets() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "reply-preview-redact").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat_source(&storage, "Chat A", Source::Whatsapp).await;
+        let other_chat = seed_chat_source(&storage, "Chat B", Source::Whatsapp).await;
+        let base = now();
+        let deleted_target = insert_test_message(
+            &storage,
+            chat.id,
+            "target-deleted",
+            Some("deleted secret text"),
+            base,
+            |_| {},
+        )
+        .await;
+        storage
+            .mark_deleted(deleted_target.id, Some("deleted_for_everyone"))
+            .await
+            .expect("delete");
+        let view_once_target = insert_test_message(
+            &storage,
+            chat.id,
+            "target-view-once",
+            Some("view once secret caption"),
+            base + chrono::Duration::seconds(1),
+            |message| {
+                message.view_once = true;
+                message.kind = MessageKind::Image;
+            },
+        )
+        .await;
+        let other_target = insert_test_message(
+            &storage,
+            other_chat.id,
+            "target-other-chat",
+            Some("other chat leaked text"),
+            base,
+            |_| {},
+        )
+        .await;
+        let missing_id = Uuid::new_v4();
+        let reply_deleted = insert_test_message(
+            &storage,
+            chat.id,
+            "reply-deleted",
+            Some("reply-deleted"),
+            base + chrono::Duration::seconds(10),
+            |message| message.reply_to = Some(deleted_target.id),
+        )
+        .await;
+        let reply_view_once = insert_test_message(
+            &storage,
+            chat.id,
+            "reply-view-once",
+            Some("reply-view-once"),
+            base + chrono::Duration::seconds(11),
+            |message| message.reply_to = Some(view_once_target.id),
+        )
+        .await;
+        let reply_other_chat = insert_test_message(
+            &storage,
+            chat.id,
+            "reply-other-chat",
+            Some("reply-other-chat"),
+            base + chrono::Duration::seconds(12),
+            |message| message.reply_to = Some(other_target.id),
+        )
+        .await;
+        let reply_missing = insert_test_message(
+            &storage,
+            chat.id,
+            "reply-missing",
+            Some("reply-missing"),
+            base + chrono::Duration::seconds(13),
+            |message| message.reply_to = Some(missing_id),
+        )
+        .await;
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages?limit=50", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        let find = |id: Uuid| {
+            messages
+                .iter()
+                .find(|entry| entry["id"] == id.to_string())
+                .expect("message")
+        };
+
+        let deleted_preview = &find(reply_deleted.id)["reply"];
+        assert_eq!(deleted_preview["id"], deleted_target.id.to_string());
+        assert_eq!(deleted_preview["deleted"], true);
+        assert!(deleted_preview.get("text").is_none_or(Value::is_null));
+        assert!(deleted_preview.get("media").is_none_or(Value::is_null));
+        assert!(!deleted_preview.to_string().contains("deleted secret text"));
+
+        let once_preview = &find(reply_view_once.id)["reply"];
+        assert_eq!(once_preview["id"], view_once_target.id.to_string());
+        assert_eq!(once_preview["deleted"], false);
+        assert_eq!(once_preview["text"], "View-once photo");
+        assert!(once_preview.get("media").is_none_or(Value::is_null));
+        assert!(!once_preview
+            .to_string()
+            .contains("view once secret caption"));
+
+        let other_message = find(reply_other_chat.id);
+        assert!(other_message.get("reply").is_none_or(Value::is_null));
+        assert!(!other_message.to_string().contains("other chat leaked text"));
+        let missing_message = find(reply_missing.id);
+        assert!(missing_message.get("reply").is_none_or(Value::is_null));
+    }
+
+    #[tokio::test]
+    async fn bridge_quoted_snapshot_falls_back_and_stored_target_overrides() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "reply-snapshot-bridge").await;
+        let remote = "15550008888@s.whatsapp.net";
+        let message_event = |event_id: &str,
+                             remote_id: &str,
+                             text: &str,
+                             timestamp: &str,
+                             extra: Value,
+                             raw_metadata: Value| {
+            let mut message = json!({
+                "remote_id": remote_id,
+                "sender_remote_id": remote,
+                "sender_name": "Bob",
+                "timestamp": timestamp,
+                "direction": "incoming",
+                "kind": "text",
+                "text": text,
+            });
+            if let Some(extra) = extra.as_object() {
+                for (key, value) in extra {
+                    message[key] = value.clone();
+                }
+            }
+            bridge_event(
+                &server,
+                "message",
+                user.id,
+                event_id,
+                json!({
+                    "chat": {"remote_id": remote, "title": "Snapshots", "kind": "direct"},
+                    "message": message,
+                    "raw_metadata": raw_metadata,
+                }),
+            )
+        };
+
+        let (status, body) = server
+            .json(message_event(
+                "evt-snap-target",
+                "snap-target",
+                "stored target body",
+                "2026-12-02T18:00:01Z",
+                json!({}),
+                json!({}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(message_event(
+                "evt-snap-stored-reply",
+                "snap-stored-reply",
+                "reply-stored",
+                "2026-12-02T18:00:02Z",
+                json!({
+                    "reply_to_remote_id": "snap-target",
+                    "quoted_snapshot": {
+                        "remote_id": "snap-target",
+                        "sender_remote_id": remote,
+                        "sender_name": "Stale Snapshot Name",
+                        "kind": "text",
+                        "text_snippet": "stale snapshot body"
+                    }
+                }),
+                json!({"provider_blob": "drop me"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(message_event(
+                "evt-snap-view-once",
+                "snap-view-once-reply",
+                "reply-view-once",
+                "2026-12-02T18:00:03Z",
+                json!({
+                    "reply_to_remote_id": "snap-once",
+                    "quoted_snapshot": {
+                        "remote_id": "snap-once",
+                        "kind": "image",
+                        "text_snippet": "view once snapshot secret",
+                        "media_kind": "image",
+                        "media_mime_type": "image/jpeg",
+                        "view_once": true
+                    }
+                }),
+                json!({}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(message_event(
+                "evt-snap-fallback",
+                "snap-fallback-reply",
+                "reply-fallback",
+                "2026-12-02T18:00:04Z",
+                json!({
+                    "reply_to_remote_id": "snap-missing",
+                    "quoted_snapshot": {
+                        "remote_id": "snap-missing",
+                        "sender_remote_id": "ghost@s.whatsapp.net",
+                        "sender_name": "Ghost",
+                        "kind": "image",
+                        "text_snippet": "caption fallback",
+                        "media_kind": "image",
+                        "media_mime_type": "image/jpeg"
+                    }
+                }),
+                json!({"provider_blob": "drop me"}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages?compact=1&limit=50"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!body.to_string().contains("view once snapshot secret"));
+        let messages = body["messages"].as_array().expect("messages");
+        let by_text = |text: &str| {
+            messages
+                .iter()
+                .find(|entry| entry["text"] == text)
+                .expect("message")
+        };
+        let target_id = by_text("stored target body")["id"]
+            .as_str()
+            .expect("target id")
+            .to_owned();
+        let stored_reply = by_text("reply-stored");
+        assert_eq!(stored_reply["reply"]["id"], target_id);
+        assert_eq!(stored_reply["reply"]["text"], "stored target body");
+        assert_eq!(stored_reply["reply"]["sender_name"], "Bob");
+        assert_ne!(stored_reply["reply"]["text"], "stale snapshot body");
+        assert!(stored_reply["raw_metadata"].get("provider_blob").is_none());
+        assert!(stored_reply["raw_metadata"]["quoted_snapshot"].is_object());
+
+        let fallback = by_text("reply-fallback");
+        assert!(fallback["reply"]["id"].is_null());
+        assert_eq!(fallback["reply"]["text"], "caption fallback");
+        assert_eq!(fallback["reply"]["sender_name"], "Ghost");
+        assert_eq!(fallback["reply"]["kind"], "image");
+        assert_eq!(fallback["reply"]["media"]["kind"], "image");
+        assert_eq!(fallback["reply"]["media"]["mime_type"], "image/jpeg");
+        assert_eq!(fallback["reply"]["deleted"], false);
+        assert_eq!(
+            fallback["raw_metadata"]["reply_to_remote_id"],
+            "snap-missing"
+        );
+        assert!(fallback["raw_metadata"]["quoted_snapshot"].is_object());
+        assert!(fallback["raw_metadata"].get("provider_blob").is_none());
+
+        let view_once_reply = by_text("reply-view-once");
+        assert_eq!(view_once_reply["reply"]["text"], "View-once photo");
+        assert!(view_once_reply["reply"]["media"].is_null());
+        assert!(view_once_reply["raw_metadata"]["quoted_snapshot"]
+            .get("text_snippet")
+            .is_none());
+
+        // Compact sync and bootstrap carry the same hydrated reply preview.
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/sync?since=1970-01-01T00:00:00Z&compact=1",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let synced = body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|entry| entry["text"] == "reply-fallback")
+            .expect("synced fallback reply");
+        assert_eq!(synced["reply"]["text"], "caption fallback");
+        assert_eq!(synced["reply"]["id"], Value::Null);
+        assert!(synced["raw_metadata"]["quoted_snapshot"].is_object());
+
+        let (status, body) = server
+            .json(get_request("/api/v1/bootstrap?compact=1", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let last = &body["chats"][0]["last_message"];
+        assert_eq!(last["text"], "reply-fallback");
+        assert_eq!(last["reply"]["text"], "caption fallback");
+        assert_eq!(last["reply"]["id"], Value::Null);
+
+        // History batch ingest persists snapshots through the same helper.
+        let history_remote = "15550009999@s.whatsapp.net";
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "history",
+                user.id,
+                "evt-snap-history",
+                json!({
+                    "chats": [{
+                        "remote_id": history_remote,
+                        "title": "History Snap",
+                        "kind": "direct"
+                    }],
+                    "contacts": [],
+                    "messages": [{
+                        "chat": {
+                            "remote_id": history_remote,
+                            "title": "History Snap",
+                            "kind": "direct"
+                        },
+                        "message": {
+                            "remote_id": "hist-reply",
+                            "sender_remote_id": history_remote,
+                            "sender_name": "Hist",
+                            "timestamp": "2026-12-02T18:01:00Z",
+                            "direction": "incoming",
+                            "kind": "text",
+                            "text": "hist reply",
+                            "historical": true,
+                            "reply_to_remote_id": "hist-missing",
+                            "quoted_snapshot": {
+                                "remote_id": "hist-missing",
+                                "sender_name": "Hist Ghost",
+                                "kind": "text",
+                                "text_snippet": "history fallback"
+                            }
+                        }
+                    }]
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let hist_chat_id = body["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|entry| entry["title"] == "History Snap")
+            .expect("history chat")["id"]
+            .as_str()
+            .expect("history chat id")
+            .to_owned();
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{hist_chat_id}/messages?compact=1"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let hist_reply = body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|entry| entry["text"] == "hist reply")
+            .expect("history reply");
+        assert!(hist_reply["reply"]["id"].is_null());
+        assert_eq!(hist_reply["reply"]["text"], "history fallback");
+        assert_eq!(hist_reply["reply"]["sender_name"], "Hist Ghost");
     }
 
     #[tokio::test]

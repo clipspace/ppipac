@@ -37,12 +37,13 @@ use crate::crypto::{self, UserKey};
 use crate::error::AppError;
 use crate::mentions::{MentionRef, NameSource};
 use crate::models::{
-    from_ms, muted_at, now_ms, to_ms, Chat, ChatKind, ChatMediaCounts, ChatMediaFilter,
-    ChatMediaItem, ChatMediaItemKind, ChatMediaPage, ChatParticipant, ChatWithLastMessage, Contact,
-    DeliveryStatus, Direction, Media, MediaKind, MediaRef, Message, MessageContext, MessageKind,
-    MessagePage, MessageRead, NewChat, NewContact, NewMedia, NewMessage, NewSmsCommand,
-    NotificationLevel, Poll, PollVote, Reaction, SearchChatHit, SmsCommand, SmsCommandStatus,
-    SmsDevice, Source, StorageMode, User, Vault,
+    from_ms, muted_at, now_ms, reply_text_snippet, to_ms, view_once_reply_label, Chat, ChatKind,
+    ChatMediaCounts, ChatMediaFilter, ChatMediaItem, ChatMediaItemKind, ChatMediaPage,
+    ChatParticipant, ChatWithLastMessage, Contact, DeliveryStatus, Direction, Media, MediaKind,
+    MediaRef, Message, MessageContext, MessageKind, MessagePage, MessageRead, MessageReplyMedia,
+    MessageReplyPreview, NewChat, NewContact, NewMedia, NewMessage, NewSmsCommand,
+    NotificationLevel, Poll, PollVote, QuotedMessageSnapshot, Reaction, SearchChatHit, SmsCommand,
+    SmsCommandStatus, SmsDevice, Source, StorageMode, User, Vault, QUOTED_SNAPSHOT_METADATA_KEY,
 };
 use crate::rules::{
     MessageWithChat, Rule, RuleDraft, RulePatch, RuleRun, RuleRunInsert, MAX_RULES,
@@ -616,7 +617,7 @@ const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.client_id, m.sender_id, 
     m.updated_at, m.edited_at, \
     m.deleted_at, m.deleted_reason, m.revealed_at, m.starred, \
     m.pinned_at, m.pinned_until, m.pinned_by, m.view_once, m.viewed_at, \
-    m.reply_to, m.reactions, m.status, m.raw_metadata, m.raw_metadata_enc, m.poll_json, \
+    m.reply_to, m.hidden_at, m.reactions, m.status, m.raw_metadata, m.raw_metadata_enc, m.poll_json, \
     m.poll_enc, m.thread_id, m.source, m.account_id, m.created_at, m.media_id, \
     md.kind AS media_kind, md.mime_type AS media_mime_type, md.file_name AS media_file_name, \
     md.size_bytes AS media_size_bytes, md.width AS media_width, md.height AS media_height, \
@@ -1933,6 +1934,20 @@ impl UserStorage {
             let last_message = self.last_message(chat.id).await?;
             chats.push(ChatWithLastMessage { chat, last_message });
         }
+        // Hydrate all inbox last-message replies in one batch instead of one
+        // target query per chat.
+        let mut indices = Vec::new();
+        let mut last_messages = Vec::new();
+        for (index, entry) in chats.iter_mut().enumerate() {
+            if let Some(message) = entry.last_message.take() {
+                indices.push(index);
+                last_messages.push(message);
+            }
+        }
+        self.hydrate_reply_previews(&mut last_messages).await?;
+        for (index, message) in indices.into_iter().zip(last_messages) {
+            chats[index].last_message = Some(message);
+        }
         Ok(chats)
     }
 
@@ -2885,9 +2900,75 @@ impl UserStorage {
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await?;
-        row.as_ref()
+        let mut message = row
+            .as_ref()
             .map(|row| self.message_from_row(row))
-            .transpose()
+            .transpose()?;
+        if let Some(message) = message.as_mut() {
+            self.hydrate_reply_previews(std::slice::from_mut(message))
+                .await?;
+        }
+        Ok(message)
+    }
+
+    /// Fill `Message.reply` for a batch of messages with bounded SQL queries:
+    /// one query per `REPLY_TARGET_BATCH` distinct target ids, never one per
+    /// message. Targets are restricted to the referring message's own chat so
+    /// a corrupt cross-chat `reply_to` cannot leak another conversation.
+    /// Deleted/hidden targets become `{ id, deleted: true }`; view-once targets
+    /// only expose a neutral label; missing targets fall back to the bridge's
+    /// `raw_metadata.quoted_snapshot` (also redacted).
+    pub async fn hydrate_reply_previews(&self, messages: &mut [Message]) -> Result<(), AppError> {
+        self.hydrate_reply_previews_counted(messages)
+            .await
+            .map(|_| ())
+    }
+
+    /// Same as [`Self::hydrate_reply_previews`], returning the number of
+    /// batched target queries so tests can assert there is no N+1 query.
+    async fn hydrate_reply_previews_counted(
+        &self,
+        messages: &mut [Message],
+    ) -> Result<usize, AppError> {
+        const REPLY_TARGET_BATCH: usize = 100;
+        let mut target_queries = 0usize;
+        let mut target_ids: Vec<Uuid> = Vec::new();
+        let mut seen: HashSet<Uuid> = HashSet::new();
+        for message in messages.iter() {
+            if let Some(target_id) = message.reply_to {
+                if seen.insert(target_id) {
+                    target_ids.push(target_id);
+                }
+            }
+        }
+        let mut targets: HashMap<Uuid, (Message, bool)> = HashMap::new();
+        for chunk in target_ids.chunks(REPLY_TARGET_BATCH) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let query = format!("{MESSAGE_SELECT} WHERE m.id IN ({placeholders})");
+            let mut query = sqlx::query(&query);
+            for id in chunk {
+                query = query.bind(id.to_string());
+            }
+            target_queries += 1;
+            let rows = query.fetch_all(&self.pool).await?;
+            for row in &rows {
+                let hidden = row.try_get::<Option<i64>, _>("hidden_at")?.is_some();
+                let target = self.message_from_row(row)?;
+                targets.insert(target.id, (target, hidden));
+            }
+        }
+        for message in messages.iter_mut() {
+            let target = message.reply_to.and_then(|target_id| {
+                targets
+                    .get(&target_id)
+                    .filter(|(target, _)| target.chat_id == message.chat_id)
+            });
+            message.reply = match target {
+                Some((target, hidden)) => Some(reply_preview_from_target(target, *hidden)),
+                None => reply_preview_from_snapshot(message.raw_metadata.as_ref()),
+            };
+        }
+        Ok(target_queries)
     }
 
     pub async fn list_messages(
@@ -2962,6 +3043,7 @@ impl UserStorage {
         if has_more {
             messages.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         }
+        self.hydrate_reply_previews(&mut messages).await?;
         let next_cursor = if has_more {
             messages.last().map(|message| message.id)
         } else {
@@ -3320,6 +3402,7 @@ impl UserStorage {
             hide_deleted_content(&mut message);
             messages.push(message);
         }
+        self.hydrate_reply_previews(&mut messages).await?;
         Ok(messages)
     }
 
@@ -4691,6 +4774,7 @@ impl UserStorage {
             }
             messages.push(message);
         }
+        self.hydrate_reply_previews(&mut messages).await?;
         Ok(messages)
     }
 
@@ -5432,6 +5516,7 @@ impl UserStorage {
                 }
             }
         }
+        self.hydrate_reply_previews(&mut messages).await?;
         Ok(messages)
     }
 
@@ -5540,10 +5625,23 @@ impl UserStorage {
             after_messages.push(neighbour);
         }
 
+        let before_len = before_messages.len();
+        let after_len = after_messages.len();
+        let mut context_messages = Vec::with_capacity(1 + before_len + after_len);
+        context_messages.push(message);
+        context_messages.append(&mut before_messages);
+        context_messages.append(&mut after_messages);
+        self.hydrate_reply_previews(&mut context_messages).await?;
+        let mut context_iter = context_messages.into_iter();
+        let message = context_iter
+            .next()
+            .ok_or_else(|| AppError::internal("message context disappeared"))?;
+        let before: Vec<Message> = context_iter.by_ref().take(before_len).collect();
+        let after: Vec<Message> = context_iter.take(after_len).collect();
         Ok(MessageContext {
             message,
-            before: before_messages,
-            after: after_messages,
+            before,
+            after,
             has_more_before,
             has_more_after,
         })
@@ -5569,6 +5667,7 @@ impl UserStorage {
             }
             messages.push(message);
         }
+        self.hydrate_reply_previews(&mut messages).await?;
         Ok(messages)
     }
 
@@ -9099,6 +9198,7 @@ impl UserStorage {
             view_once: view_once != 0,
             viewed_at: viewed_at.map(from_ms),
             reply_to: reply_to?,
+            reply: None,
             reactions,
             status,
             reads,
@@ -11126,6 +11226,127 @@ fn hide_deleted_content(message: &mut Message) {
     }
 }
 
+/// Build one reply preview from a stored target row. Deleted/hidden targets
+/// expose only their id/timestamp; view-once targets expose a neutral label
+/// and no media metadata; ordinary targets get a bounded text snippet and
+/// media dimensions/MIME (never bytes).
+fn reply_preview_from_target(target: &Message, hidden: bool) -> MessageReplyPreview {
+    if target.deleted || hidden {
+        return MessageReplyPreview {
+            id: Some(target.id),
+            direction: None,
+            sender_id: None,
+            sender_name: None,
+            kind: None,
+            text: None,
+            media: None,
+            deleted: true,
+            created_at: Some(target.timestamp),
+        };
+    }
+    let text = if target.view_once {
+        Some(view_once_reply_label(Some(target.kind)).to_owned())
+    } else {
+        target.text.as_deref().and_then(reply_text_snippet)
+    };
+    let media = if target.view_once {
+        None
+    } else {
+        target.media.as_ref().map(|media| MessageReplyMedia {
+            kind: media.kind,
+            mime_type: Some(media.mime_type.clone()),
+            width: media.width,
+            height: media.height,
+        })
+    };
+    let sender_id = {
+        let sender = target.sender_id.trim();
+        (!sender.is_empty()).then(|| sender.to_owned())
+    };
+    MessageReplyPreview {
+        id: Some(target.id),
+        direction: Some(target.direction),
+        sender_id,
+        sender_name: target.sender_name.clone(),
+        kind: Some(target.kind),
+        text,
+        media,
+        deleted: false,
+        created_at: Some(target.timestamp),
+    }
+}
+
+/// Build a reply preview from `raw_metadata.quoted_snapshot`, used when the
+/// target row was never stored (older than imported history, or removed before
+/// this vault saw it). Applies the same redaction rules as stored targets.
+fn reply_preview_from_snapshot(raw_metadata: Option<&Value>) -> Option<MessageReplyPreview> {
+    let raw = raw_metadata?;
+    let snapshot_value = raw.get(QUOTED_SNAPSHOT_METADATA_KEY)?;
+    let snapshot: QuotedMessageSnapshot = serde_json::from_value(snapshot_value.clone()).ok()?;
+    let clean = |value: &Option<String>, max: usize| -> Option<String> {
+        let trimmed = value.as_deref()?.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        Some(trimmed.chars().take(max).collect())
+    };
+    let deleted = snapshot.deleted.unwrap_or(false);
+    let view_once = snapshot.view_once.unwrap_or(false);
+    let kind = snapshot.kind;
+    if deleted {
+        return Some(MessageReplyPreview {
+            id: None,
+            direction: None,
+            sender_id: None,
+            sender_name: None,
+            kind: None,
+            text: None,
+            media: None,
+            deleted: true,
+            created_at: None,
+        });
+    }
+    let text = if view_once {
+        Some(view_once_reply_label(kind).to_owned())
+    } else {
+        snapshot
+            .text_snippet
+            .as_deref()
+            .and_then(reply_text_snippet)
+    };
+    let media = if view_once {
+        None
+    } else {
+        snapshot.media_kind.map(|media_kind| MessageReplyMedia {
+            kind: media_kind,
+            mime_type: clean(&snapshot.media_mime_type, 128),
+            width: None,
+            height: None,
+        })
+    };
+    let sender_id = clean(&snapshot.sender_remote_id, 256);
+    let sender_name = clean(&snapshot.sender_name, 200);
+    if text.is_none()
+        && media.is_none()
+        && sender_id.is_none()
+        && sender_name.is_none()
+        && kind.is_none()
+    {
+        return None;
+    }
+    Some(MessageReplyPreview {
+        id: None,
+        direction: None,
+        sender_id,
+        sender_name,
+        kind,
+        text,
+        media,
+        deleted: false,
+        created_at: None,
+    })
+}
+
 /// Read the EXIF/container orientation of encoded image bytes without decoding
 /// pixels. Missing metadata or formats without orientation map to
 /// [`image::metadata::Orientation::NoTransforms`].
@@ -13041,6 +13262,86 @@ mod tests {
             .expect("view");
         assert!(viewed.view_once);
         assert!(viewed.viewed_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn reply_hydration_batches_target_queries_and_redacts() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "jid-reply", "Reply").await;
+        let mut targets = Vec::new();
+        for index in 0..3 {
+            let mut target = new_message(chat.id, &format!("target {index}"), 1_000 + index);
+            if index == 1 {
+                target.view_once = true;
+            }
+            let stored = storage.insert_message(target).await.expect("target");
+            if index == 2 {
+                storage
+                    .mark_deleted(stored.id, Some("deleted_for_everyone"))
+                    .await
+                    .expect("delete");
+            }
+            targets.push(stored.id);
+        }
+        let mut reply_ids = Vec::new();
+        for (index, target_id) in targets.iter().enumerate() {
+            for copy in 0..4 {
+                let timestamp = 10_000 + i64::try_from(index * 10 + copy).unwrap();
+                let mut reply = new_message(chat.id, "reply", timestamp);
+                reply.reply_to = Some(*target_id);
+                let stored = storage.insert_message(reply).await.expect("reply");
+                reply_ids.push(stored.id);
+            }
+        }
+        let listed = storage
+            .list_messages(chat.id, None, 100, false, None)
+            .await
+            .expect("list");
+        let mut replies: Vec<Message> = listed
+            .messages
+            .into_iter()
+            .filter(|message| reply_ids.contains(&message.id))
+            .collect();
+        assert_eq!(replies.len(), 12);
+        let queries = storage
+            .hydrate_reply_previews_counted(&mut replies)
+            .await
+            .expect("hydrate");
+        assert_eq!(
+            queries, 1,
+            "all distinct reply targets for a page must load in one batched query"
+        );
+        for reply in &replies {
+            let target_id = reply.reply_to.expect("reply target");
+            let preview = reply.reply.as_ref().expect("reply preview");
+            assert_eq!(preview.id, Some(target_id));
+            let index = targets
+                .iter()
+                .position(|id| *id == target_id)
+                .expect("target");
+            match index {
+                0 => {
+                    assert!(!preview.deleted);
+                    assert_eq!(preview.text.as_deref(), Some("target 0"));
+                    assert_eq!(preview.sender_name.as_deref(), Some("Alice"));
+                }
+                1 => {
+                    assert!(!preview.deleted);
+                    assert_eq!(preview.text.as_deref(), Some("View-once media"));
+                    assert!(preview.media.is_none());
+                    assert!(!preview
+                        .text
+                        .as_deref()
+                        .unwrap_or_default()
+                        .contains("target 1"));
+                }
+                _ => {
+                    assert!(preview.deleted);
+                    assert!(preview.text.is_none());
+                    assert!(preview.media.is_none());
+                }
+            }
+        }
     }
 
     #[tokio::test]

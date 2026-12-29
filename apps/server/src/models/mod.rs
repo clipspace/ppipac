@@ -45,6 +45,8 @@ pub const COMPACT_RAW_METADATA_KEYS: &[&str] = &[
     "caller_phone_number",
     "instagram_post_url",
     "instagram_shortcode",
+    "quoted_snapshot",
+    "reply_to_remote_id",
 ];
 
 /// Filter `raw_metadata` down to [`COMPACT_RAW_METADATA_KEYS`]. Returns
@@ -65,6 +67,104 @@ pub fn compact_raw_metadata(raw: &Value) -> Option<Value> {
     } else {
         Some(Value::Object(kept))
     }
+}
+
+/// Max characters kept in a hydrated reply preview or bridge snapshot.
+pub const REPLY_PREVIEW_TEXT_MAX_CHARS: usize = 200;
+
+/// Metadata key storing the bridge's quoted-message snapshot on a message row.
+pub const QUOTED_SNAPSHOT_METADATA_KEY: &str = "quoted_snapshot";
+/// Metadata key storing the target network id when the target row was not yet
+/// stored, kept for a future reconciliation pass.
+pub const REPLY_TO_REMOTE_ID_METADATA_KEY: &str = "reply_to_remote_id";
+
+/// Trim and bound a reply text snippet (first [`REPLY_PREVIEW_TEXT_MAX_CHARS`]
+/// characters, plus an ellipsis when truncated). Empty/whitespace-only text
+/// becomes `None`.
+#[must_use]
+pub fn reply_text_snippet(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut snippet: String = trimmed.chars().take(REPLY_PREVIEW_TEXT_MAX_CHARS).collect();
+    if trimmed.chars().count() > REPLY_PREVIEW_TEXT_MAX_CHARS {
+        snippet.push('…');
+    }
+    Some(snippet)
+}
+
+/// Neutral label for a view-once message, matching chat-list previews so a
+/// caption/media never leaks through a reply preview.
+#[must_use]
+pub fn view_once_reply_label(kind: Option<MessageKind>) -> &'static str {
+    match kind {
+        Some(MessageKind::Image) => "View-once photo",
+        Some(MessageKind::Video) => "View-once video",
+        Some(MessageKind::Audio | MessageKind::Voice) => "View-once audio",
+        _ => "View-once media",
+    }
+}
+
+/// Media metadata attached to a reply preview. Never carries bytes or a URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageReplyMedia {
+    pub kind: MediaKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+/// Hydrated preview of the message a reply points at. `id` is the local id of
+/// the stored target; it is `null` when only a bridge snapshot exists. Deleted
+/// and view-once targets are redacted before they leave the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageReplyPreview {
+    #[serde(default)]
+    pub id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Direction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<MessageKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<MessageReplyMedia>,
+    pub deleted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<DateTime<Utc>>,
+}
+
+/// Bridge-provided quoted-message snapshot, persisted in
+/// `raw_metadata.quoted_snapshot` and used as the fallback preview when the
+/// quoted target row was never stored on this server.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct QuotedMessageSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_remote_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<MessageKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_snippet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_kind: Option<MediaKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_mime_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_once: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<bool>,
 }
 
 /// Metadata key the server sets when a bridge reports a disappearing message.
@@ -764,6 +864,10 @@ pub struct Message {
     pub view_once: bool,
     pub viewed_at: Option<DateTime<Utc>>,
     pub reply_to: Option<Uuid>,
+    /// Hydrated preview of the replied-to message (or bridge snapshot
+    /// fallback). Computed on read; never stored as a column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<MessageReplyPreview>,
     pub reactions: Vec<Reaction>,
     pub status: DeliveryStatus,
     /// Readers of an outgoing group message. Empty for incoming messages,
@@ -2221,6 +2325,7 @@ mod tests {
             thread_id: None,
             source: Source::Whatsapp,
             account_id: None,
+            reply: None,
         };
         assert!(message.deleted);
     }

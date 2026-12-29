@@ -1307,6 +1307,8 @@ export const COMPACT_RAW_METADATA_KEYS = [
   "caller_phone_number",
   "instagram_post_url",
   "instagram_shortcode",
+  "quoted_snapshot",
+  "reply_to_remote_id",
 ] as const;
 
 /**
@@ -1364,6 +1366,53 @@ export interface MessageRawMetadata {
   is_group?: boolean;
   /** E.164 caller number when the bridge knows it (WhatsApp). */
   caller_phone_number?: string;
+  /**
+   * Bounded snapshot of the quoted message reported by the bridge, kept as a
+   * fallback preview when the quoted target row was never stored.
+   */
+  quoted_snapshot?: QuotedMessageSnapshot;
+  /** Network id of the quoted target when its local row was not stored yet. */
+  reply_to_remote_id?: string;
+}
+
+/** Bridge snapshot of a quoted message (no media bytes, bounded text). */
+export interface QuotedMessageSnapshot {
+  remote_id?: string;
+  sender_remote_id?: string;
+  sender_name?: string;
+  kind?: MessageKind;
+  text_snippet?: string;
+  media_kind?: MediaKind;
+  media_mime_type?: string;
+  view_once?: boolean;
+  deleted?: boolean;
+}
+
+/** Metadata-only media reference on a reply preview; never carries bytes. */
+export interface MessageReplyMedia {
+  kind: MediaKind;
+  mime_type?: string | null;
+  width?: number | null;
+  height?: number | null;
+}
+
+/**
+ * Hydrated preview of the message a reply points at. `id` is the local target
+ * id when stored, or `null` for a bridge-snapshot-only preview. Deleted targets
+ * carry only `id`/`created_at` and `deleted: true`; view-once targets expose
+ * only a neutral label and no media.
+ */
+export interface MessageReplyPreview {
+  id: string | null;
+  direction?: Direction | null;
+  sender_id?: string | null;
+  sender_name?: string | null;
+  kind?: MessageKind | null;
+  /** Bounded text snippet, omitted for deleted content. */
+  text?: string | null;
+  media?: MessageReplyMedia | null;
+  deleted: boolean;
+  created_at?: string | null;
 }
 
 export interface Message {
@@ -1400,6 +1449,13 @@ export interface Message {
   view_once: boolean;
   viewed_at: string | null;
   reply_to: string | null;
+  /**
+   * Hydrated preview of the replied-to message (or bridge snapshot fallback),
+   * hydrated server-side in bulk so replies to messages outside the loaded page
+   * still render. Absent when the message is not a reply or the preview cannot
+   * be resolved.
+   */
+  reply?: MessageReplyPreview | null;
   reactions: Reaction[];
   status: DeliveryStatus;
   /**
