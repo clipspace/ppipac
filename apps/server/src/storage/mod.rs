@@ -7315,6 +7315,81 @@ impl UserStorage {
         Ok(())
     }
 
+    /// Room ids of the instance-local chats in this vault.
+    pub async fn local_rooms(&self) -> Result<Vec<String>, AppError> {
+        Ok(sqlx::query_scalar(
+            "SELECT remote_id FROM chats \
+             WHERE account_id IS NULL AND remote_id LIKE 'ppipac:%'",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Bring stored copies of other people's names up to date in local rooms:
+    /// the title of a 1:1 room and the sender of every message.
+    ///
+    /// Only rows that differ are written, so running this on every unlock costs
+    /// nothing when no name changed. A title the owner typed is left alone.
+    /// Returns the chats that changed.
+    pub async fn sync_local_names(
+        &self,
+        owner: Uuid,
+        names: &HashMap<Uuid, String>,
+    ) -> Result<Vec<Uuid>, AppError> {
+        let now = now_ms();
+        let mut changed = Vec::new();
+        let mut tx = self.pool.begin().await?;
+        let rows = sqlx::query(
+            "SELECT id, remote_id FROM chats \
+             WHERE account_id IS NULL AND remote_id LIKE 'ppipac:%'",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for row in rows {
+            let chat_id: String = row.try_get("id")?;
+            let room: String = row.try_get("remote_id")?;
+            let people = crate::local::dm_participants(&room);
+            let mut touched = 0;
+            for (person, name) in names {
+                if people.is_some_and(|(a, b)| *person != a && *person != b) {
+                    continue;
+                }
+                if people.is_some() && *person != owner {
+                    touched += sqlx::query(
+                        "UPDATE chats SET title = ?, updated_at = ? \
+                         WHERE id = ? AND title_custom = 0 AND title <> ?",
+                    )
+                    .bind(name)
+                    .bind(now)
+                    .bind(&chat_id)
+                    .bind(name)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+                }
+                touched += sqlx::query(
+                    "UPDATE messages SET sender_name = ?, updated_at = ? \
+                     WHERE chat_id = ? AND sender_id = ? AND sender_name IS NOT ?",
+                )
+                .bind(name)
+                .bind(now)
+                .bind(&chat_id)
+                .bind(person.to_string())
+                .bind(name)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+            }
+            if touched > 0 {
+                changed.push(Uuid::parse_str(&chat_id).map_err(|error| {
+                    AppError::internal(format_args!("invalid chat id: {error}"))
+                })?);
+            }
+        }
+        tx.commit().await?;
+        Ok(changed)
+    }
+
     /// Mark a chat title as user-custom so contact/network repairs keep it.
     pub async fn set_chat_title_custom(&self, chat_id: Uuid) -> Result<(), AppError> {
         sqlx::query("UPDATE chats SET title_custom = 1 WHERE id = ?")
@@ -11865,6 +11940,7 @@ mod tests {
         User {
             id: Uuid::new_v4(),
             username: username.to_owned(),
+            display_name: None,
             storage_mode: mode,
             role: UserRole::User,
             created_at: now(),

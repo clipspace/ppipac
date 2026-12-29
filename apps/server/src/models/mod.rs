@@ -342,10 +342,22 @@ wire_enum!(ScheduledStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct User {
     pub id: Uuid,
+    /// Permanent login name; the data folder, vault and backups are keyed to it.
     pub username: String,
+    /// What people see instead of the username, when the user chose one.
+    #[serde(default)]
+    pub display_name: Option<String>,
     pub storage_mode: StorageMode,
     pub role: UserRole,
     pub created_at: DateTime<Utc>,
+}
+
+impl User {
+    /// The name other people read. Never use it to identify the account.
+    #[must_use]
+    pub fn shown_name(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.username)
+    }
 }
 
 /// Instance-wide settings stored in the singleton `instance` row.

@@ -781,7 +781,7 @@ pub async fn process_inbound(
                     chat_id: chat.id,
                     remote_id: Some(provider_id),
                     sender_id: Some(user.id.to_string()),
-                    sender_name: Some(user.username.clone()),
+                    sender_name: Some(user.shown_name().to_owned()),
                     sender_avatar: None,
                     direction,
                     kind: MessageKind::Text,

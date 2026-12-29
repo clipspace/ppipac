@@ -373,7 +373,7 @@ pub fn dm_participants(room: &str) -> Option<(Uuid, Uuid)> {
 ///
 /// The peer's copy is created lazily when the first message is delivered, so
 /// merely opening a conversation does not put an empty row in their inbox.
-/// `title` is what the caller's inbox shows: the peer's username for people,
+/// `title` is what the caller's inbox shows: the peer's shown name for people,
 /// and a friendlier name for the instance's own assistant account.
 pub async fn ensure_dm(
     state: &AppState,
@@ -395,6 +395,136 @@ pub async fn ensure_dm(
         .await
 }
 
+/// Serialises profile announcements, so two quick renames cannot leave a vault
+/// with the older name.
+static PROFILE_ANNOUNCEMENTS: Mutex<()> = Mutex::const_new(());
+
+/// The name each person goes by. The assistant is left out: its chats carry a
+/// fixed title that is not its username.
+fn shown_names(users: &[User]) -> HashMap<Uuid, String> {
+    users
+        .iter()
+        .filter(|user| !crate::assistant::is_reserved(&user.username))
+        .map(|user| (user.id, user.shown_name().to_owned()))
+        .collect()
+}
+
+/// Catch up with names that changed while this vault was locked.
+pub async fn refresh_names(state: &AppState, user: &User) {
+    let _guard = PROFILE_ANNOUNCEMENTS.lock().await;
+    let result = async {
+        let names = shown_names(&state.db.list_users().await?);
+        let storage = state.storage_for(user).await?;
+        apply_names(state, user, &storage, &names).await
+    }
+    .await;
+    if let Err(error) = result {
+        tracing::debug!(code = error.code(), "could not refresh local names");
+    }
+}
+
+/// Write `names` into one vault and tell its owner about the changed chats.
+async fn apply_names(
+    state: &AppState,
+    owner: &User,
+    storage: &Arc<UserStorage>,
+    names: &HashMap<Uuid, String>,
+) -> Result<(), AppError> {
+    let changed = storage.sync_local_names(owner.id, names).await?;
+    if changed.is_empty() {
+        return Ok(());
+    }
+    state.invalidate_local_directory(owner.id);
+    // Titles and sender names are part of every indexed document.
+    state.search.drop_user(owner.id).await;
+    state.search.prefetch(owner.id, Arc::clone(storage)).await;
+    for chat_id in changed {
+        if let Some(chat) = storage.get_chat(chat_id).await? {
+            crate::api::broadcast_chat_update(state, storage, owner.id, chat).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Spread a changed display name: update the copies in every open vault, then
+/// send `user.updated` to the user and to the people who share a room with
+/// them. A locked vault catches up in [`refresh_names`] when it opens.
+pub async fn announce_profile(state: &AppState, user_id: Uuid) -> Result<(), AppError> {
+    let _guard = PROFILE_ANNOUNCEMENTS.lock().await;
+    let users = state.db.list_users().await?;
+    let Some(user) = users.iter().find(|user| user.id == user_id) else {
+        return Ok(());
+    };
+    let names = shown_names(std::slice::from_ref(user));
+    let event = serde_json::json!({
+        "type": "user.updated",
+        "data": {
+            "user_id": user.id,
+            "username": user.username,
+            "display_name": user.display_name,
+        }
+    });
+
+    let own_rooms = rename_in_vault(state, user, &names).await;
+    state.ws.broadcast(user.id, event.clone());
+    for peer in &users {
+        if peer.id == user.id || crate::assistant::is_reserved(&peer.username) {
+            continue;
+        }
+        let peer_rooms = rename_in_vault(state, peer, &names).await;
+        if shares_room(
+            user.id,
+            peer.id,
+            own_rooms.as_deref(),
+            peer_rooms.as_deref(),
+        ) {
+            state.ws.broadcast(peer.id, event.clone());
+        }
+    }
+    Ok(())
+}
+
+/// Apply `names` to one vault and return its local rooms, or `None` when the
+/// vault cannot be read right now.
+async fn rename_in_vault(
+    state: &AppState,
+    owner: &User,
+    names: &HashMap<Uuid, String>,
+) -> Option<Vec<String>> {
+    let result = async {
+        let storage = state.storage_for(owner).await?;
+        let rooms = storage.local_rooms().await?;
+        apply_names(state, owner, &storage, names).await?;
+        Ok::<_, AppError>(rooms)
+    }
+    .await;
+    match result {
+        Ok(rooms) => Some(rooms),
+        Err(error) => {
+            tracing::debug!(code = error.code(), "could not rename in a vault");
+            None
+        }
+    }
+}
+
+/// Whether two accounts share a local room, judged by whichever vaults are
+/// readable. A 1:1 room exists as soon as one side has it; the lobby counts
+/// when every readable side has joined it.
+fn shares_room(
+    first: Uuid,
+    second: Uuid,
+    first_rooms: Option<&[String]>,
+    second_rooms: Option<&[String]>,
+) -> bool {
+    let known: Vec<&[String]> = [first_rooms, second_rooms].into_iter().flatten().collect();
+    let dm = dm_room(first, second);
+    known.iter().any(|rooms| rooms.contains(&dm))
+        || (!known.is_empty()
+            && known
+                .iter()
+                .all(|rooms| rooms.iter().any(|room| room == LOBBY_ROOM)))
+}
+
 /// Copy a just-sent local message to the other participants.
 pub async fn deliver_local_message(
     state: &AppState,
@@ -402,7 +532,7 @@ pub async fn deliver_local_message(
     chat: &Chat,
     message: &Message,
 ) -> Result<(), AppError> {
-    deliver_local_message_as(state, sender, &sender.username, chat, message).await
+    deliver_local_message_as(state, sender, sender.shown_name(), chat, message).await
 }
 
 /// Same fan-out with an explicit display name for the sender.

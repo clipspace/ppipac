@@ -248,6 +248,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/auth/unlock", post(unlock))
         .route("/auth/vault", put(replace_vault))
         .route("/auth/password", post(change_password))
+        .route("/auth/profile", patch(update_profile))
         .route("/auth/lock", post(lock))
         .route("/auth/logout", post(logout))
         .route("/auth/session", get(session))
@@ -830,7 +831,7 @@ async fn chat_participants_for(
         let mut participants = vec![
             ChatParticipant {
                 id: viewer.id.to_string(),
-                name: Some(viewer.username.clone()),
+                name: Some(viewer.shown_name().to_owned()),
                 phone_number: None,
                 admin: None,
             },
@@ -863,9 +864,9 @@ async fn chat_participants_for(
                 .direct_participant_identity(chat.id, &user.id.to_string(), chat.account_id)
                 .await?;
             let name = if user.id == viewer.id {
-                Some(user.username.clone())
+                Some(user.shown_name().to_owned())
             } else {
-                contact_name.or(Some(user.username))
+                contact_name.or_else(|| Some(user.shown_name().to_owned()))
             };
             participants.push(ChatParticipant {
                 id: user.id.to_string(),
@@ -896,7 +897,7 @@ async fn chat_participants_for(
     let mut participants = vec![
         ChatParticipant {
             id: viewer.id.to_string(),
-            name: Some(viewer.username.clone()),
+            name: Some(viewer.shown_name().to_owned()),
             phone_number: None,
             admin: None,
         },
@@ -1771,7 +1772,7 @@ async fn agent_notify(
         ));
     }
 
-    let chat = crate::local::ensure_dm(&state, &assistant, &target, &target.username).await?;
+    let chat = crate::local::ensure_dm(&state, &assistant, &target, target.shown_name()).await?;
     let storage = state.storage_for(&assistant).await?;
     let remote_id = idempotency_key.map(|key| format!("ppipac:agent:{key}"));
     if let Some(remote_id) = remote_id.as_deref() {
@@ -2723,6 +2724,7 @@ async fn is_mentioned_self(
     let mut identity = SelfMentionIdentity::default();
     identity.add_identifier(&user.username);
     identity.add_name(&user.username);
+    identity.add_name(user.shown_name());
     let (_, account, _) = chat_capabilities(state, user.id, chat).await?;
     let account_id = chat
         .account_id
@@ -2788,6 +2790,7 @@ fn fallback_mentions_self(user: &User, text: Option<&str>, is_direct: bool) -> b
     let mut identity = SelfMentionIdentity::default();
     identity.add_identifier(&user.username);
     identity.add_name(&user.username);
+    identity.add_name(user.shown_name());
     let lower = text.to_lowercase();
     contains_mention_all_lower(&lower)
         || identity
@@ -3499,6 +3502,44 @@ async fn change_password(
     Ok(Json(json!({ "ok": true, "signed_out": signed_out })))
 }
 
+#[derive(Debug, Deserialize)]
+struct UpdateProfileInput {
+    /// Required, so an empty body cannot clear the name by accident.
+    #[serde(deserialize_with = "stated_nullable_string")]
+    display_name: Option<String>,
+}
+
+fn stated_nullable_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)
+}
+
+#[derive(Debug, Serialize)]
+struct ProfileResponse {
+    user: User,
+}
+
+/// `PATCH /auth/profile`: choose or clear the name other people see.
+async fn update_profile(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Json(input): Json<UpdateProfileInput>,
+) -> Result<Json<ProfileResponse>, AppError> {
+    let user = state
+        .auth
+        .set_display_name(&session.user, input.display_name.as_deref())
+        .await?;
+    if user.display_name != session.user.display_name {
+        // The name is saved; a failed announcement must not report otherwise.
+        if let Err(error) = crate::local::announce_profile(&state, user.id).await {
+            tracing::warn!(code = error.code(), "could not announce a new display name");
+        }
+    }
+    Ok(Json(ProfileResponse { user }))
+}
+
 async fn lock(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
@@ -4140,7 +4181,7 @@ async fn open_direct_chat(
             "you cannot start a conversation with yourself",
         ));
     }
-    let chat = crate::local::ensure_dm(&state, &session.user, &peer, &peer.username).await?;
+    let chat = crate::local::ensure_dm(&state, &session.user, &peer, peer.shown_name()).await?;
     let storage = state.storage_for(&session.user).await?;
     if let Err(error) =
         crate::api::broadcast_chat_update(&state, &storage, session.user.id, chat.clone()).await
@@ -6564,7 +6605,7 @@ async fn send_message(
                 chat_id: chat.id,
                 remote_id: None,
                 sender_id: Some(session.user.id.to_string()),
-                sender_name: Some(session.user.username.clone()),
+                sender_name: Some(session.user.shown_name().to_owned()),
                 sender_avatar: None,
                 direction: Direction::Outgoing,
                 kind,
@@ -10414,7 +10455,7 @@ async fn create_chat_poll(
             chat_id: chat.id,
             remote_id: None,
             sender_id: Some(session.user.id.to_string()),
-            sender_name: Some(session.user.username.clone()),
+            sender_name: Some(session.user.shown_name().to_owned()),
             sender_avatar: None,
             direction: Direction::Outgoing,
             kind: MessageKind::Poll,
@@ -10648,7 +10689,7 @@ async fn vote_message(
             id,
             &input.option_ids,
             &session.user.id.to_string(),
-            Some(&session.user.username),
+            Some(session.user.shown_name()),
             native_vote_supported,
         )
         .await?;
@@ -11404,6 +11445,7 @@ async fn export_account(
         "user": {
             "id": session.user.id,
             "username": session.user.username,
+            "display_name": session.user.display_name,
             "role": session.user.role,
             "created_at": session.user.created_at,
         },
@@ -11974,7 +12016,7 @@ async fn forward_message(
             chat_id: target.id,
             remote_id: None,
             sender_id: Some(session.user.id.to_string()),
-            sender_name: Some(session.user.username.clone()),
+            sender_name: Some(session.user.shown_name().to_owned()),
             sender_avatar: None,
             direction: Direction::Outgoing,
             kind,
@@ -33884,6 +33926,403 @@ mod tests {
                 name: "Anna B".to_owned(),
             }
         ));
+    }
+
+    async fn set_display_name(
+        server: &TestServer,
+        token: &str,
+        name: &Value,
+    ) -> (StatusCode, Value) {
+        server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/auth/profile",
+                &json!({"display_name": name}),
+                Some(token),
+            ))
+            .await
+    }
+
+    async fn start_dm(server: &TestServer, token: &str, username: &str) -> String {
+        let (status, chat) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/chats/direct",
+                &json!({"username": username}),
+                Some(token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{chat}");
+        chat["id"].as_str().expect("chat id").to_owned()
+    }
+
+    async fn say(server: &TestServer, token: &str, chat: &str, text: &str) -> Value {
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{chat}/messages"),
+                &json!({"text": text}),
+                Some(token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        sent
+    }
+
+    async fn inbox_dm(server: &TestServer, token: &str) -> Value {
+        let (status, body) = server.json(get_request("/api/v1/chats", token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|chat| chat["kind"] == "direct")
+            .cloned()
+            .unwrap_or_else(|| panic!("no direct chat in {body}"))
+    }
+
+    async fn first_message(server: &TestServer, token: &str, chat: &str) -> Value {
+        let (status, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat}/messages"),
+                token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        page["messages"][0].clone()
+    }
+
+    /// Everything currently waiting on the hub, as `(recipient, event)`.
+    fn drain_hub(
+        receiver: &mut tokio::sync::broadcast::Receiver<crate::ws::ServerEvent>,
+        kind: &str,
+    ) -> Vec<(Uuid, Value)> {
+        let mut events = Vec::new();
+        while let Ok(event) = receiver.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("event json");
+            if payload["type"] == kind {
+                events.push((event.user_id, payload["data"].clone()));
+            }
+        }
+        events
+    }
+
+    #[tokio::test]
+    async fn display_name_is_validated_saved_and_cleared() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (token, user) = register_plain(&server, "alice").await;
+        let (_other, _) = register_plain(&server, "bob").await;
+
+        let (_, body) = server
+            .json(get_request("/api/v1/auth/session", &token))
+            .await;
+        assert_eq!(body["user"]["display_name"], Value::Null);
+        assert!(body["user"]
+            .as_object()
+            .expect("user")
+            .contains_key("display_name"));
+
+        let (status, body) = set_display_name(&server, &token, &json!("  Alice \n Malá ")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["user"]["display_name"], "Alice Malá");
+        assert_eq!(body["user"]["username"], "alice");
+        assert_eq!(body["user"]["id"], json!(user.id));
+
+        for (name, status, code) in [
+            (
+                json!("x".repeat(41)),
+                StatusCode::BAD_REQUEST,
+                "invalid_display_name",
+            ),
+            (
+                json!("a\u{202e}b"),
+                StatusCode::BAD_REQUEST,
+                "invalid_display_name",
+            ),
+            (
+                json!("\u{200b}"),
+                StatusCode::BAD_REQUEST,
+                "invalid_display_name",
+            ),
+            (
+                json!("Clip-Pál"),
+                StatusCode::CONFLICT,
+                "reserved_display_name",
+            ),
+            (json!("Bob"), StatusCode::CONFLICT, "reserved_display_name"),
+        ] {
+            let (actual, body) = set_display_name(&server, &token, &name).await;
+            assert_eq!(actual, status, "{name}: {body}");
+            assert_eq!(body["error"]["code"], code, "{name}: {body}");
+        }
+        // Forgetting the field is a mistake, not a request to clear.
+        let (status, _) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/auth/profile",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert!(status.is_client_error());
+        let (status, _) = server
+            .json(json_request(
+                Method::PATCH,
+                "/api/v1/auth/profile",
+                &json!({"display_name": "x"}),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Refused names changed nothing, and every user object carries it.
+        for path in ["/api/v1/auth/session", "/api/v1/bootstrap"] {
+            let (_, body) = server.json(get_request(path, &token)).await;
+            assert_eq!(body["user"]["display_name"], "Alice Malá", "{path}");
+        }
+        let (_, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/login",
+                &json!({"username": "alice", "password": "correct horse battery"}),
+                None,
+            ))
+            .await;
+        assert_eq!(body["user"]["display_name"], "Alice Malá", "{body}");
+
+        // Your own username is always yours to show.
+        let (status, _) = set_display_name(&server, &token, &json!("Alice")).await;
+        assert_eq!(status, StatusCode::OK);
+        for cleared in [json!("   "), Value::Null] {
+            set_display_name(&server, &token, &json!("Temporary")).await;
+            let (status, body) = set_display_name(&server, &token, &cleared).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["user"]["display_name"], Value::Null);
+        }
+    }
+
+    #[tokio::test]
+    async fn display_name_replaces_the_username_in_shared_chats() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice, alice_user) = register_plain(&server, "alice").await;
+        let (bob, _) = register_plain(&server, "bob").await;
+        let alice_chat = start_dm(&server, &alice, "bob").await;
+        say(&server, &alice, &alice_chat, "before").await;
+        let bob_chat = inbox_dm(&server, &bob).await;
+        assert_eq!(bob_chat["title"], "alice");
+        let bob_chat = bob_chat["id"].as_str().expect("id").to_owned();
+        // The index exists before the rename, so it has to be refreshed.
+        let (_, found) = server
+            .json(get_request("/api/v1/search?q=alice", &bob))
+            .await;
+        assert_eq!(found["messages"][0]["sender_name"], "alice", "{found}");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let cursor = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+        let (status, _) = set_display_name(&server, &alice, &json!("Ada Nová")).await;
+        assert_eq!(status, StatusCode::OK);
+
+        assert_eq!(inbox_dm(&server, &bob).await["title"], "Ada Nová");
+        let message = first_message(&server, &bob, &bob_chat).await;
+        assert_eq!(message["sender_name"], "Ada Nová");
+        assert_eq!(message["sender_id"], json!(alice_user.id));
+        // A client that was offline learns it from delta sync.
+        let (_, delta) = server
+            .json(get_request(&format!("/api/v1/sync?since={cursor}"), &bob))
+            .await;
+        assert_eq!(delta["chats"][0]["title"], "Ada Nová", "{delta}");
+        assert_eq!(delta["messages"][0]["sender_name"], "Ada Nová", "{delta}");
+        let own = first_message(&server, &alice, &alice_chat).await;
+        assert_eq!(own["sender_name"], "Ada Nová");
+        assert_eq!(inbox_dm(&server, &alice).await["title"], "bob");
+
+        for (token, chat) in [(&alice, &alice_chat), (&bob, &bob_chat)] {
+            let (_, body) = server
+                .json(get_request(
+                    &format!("/api/v1/chats/{chat}/participants"),
+                    token,
+                ))
+                .await;
+            let names: Vec<_> = body["participants"]
+                .as_array()
+                .expect("participants")
+                .iter()
+                .map(|entry| entry["name"].as_str().expect("name"))
+                .collect();
+            assert!(names.contains(&"Ada Nová"), "{body}");
+            assert!(!names.contains(&"alice"), "{body}");
+        }
+        let (_, found) = server.json(get_request("/api/v1/search?q=Ada", &bob)).await;
+        assert_eq!(found["messages"][0]["sender_name"], "Ada Nová", "{found}");
+        assert_eq!(found["chats"][0]["title"], "Ada Nová", "{found}");
+
+        // New messages use it at once, and a repeat delivery keeps the title.
+        say(&server, &alice, &alice_chat, "after").await;
+        assert_eq!(inbox_dm(&server, &bob).await["title"], "Ada Nová");
+
+        // The account is still addressed by its username.
+        assert_eq!(start_dm(&server, &bob, "alice").await, bob_chat);
+        assert_eq!(inbox_dm(&server, &bob).await["title"], "Ada Nová");
+
+        // Clearing brings the username back everywhere.
+        set_display_name(&server, &alice, &Value::Null).await;
+        assert_eq!(inbox_dm(&server, &bob).await["title"], "alice");
+        assert_eq!(
+            first_message(&server, &bob, &bob_chat).await["sender_name"],
+            "alice"
+        );
+
+        // A title the owner typed wins over any later name.
+        let (status, _) = server
+            .json(json_request(
+                Method::PATCH,
+                &format!("/api/v1/chats/{bob_chat}"),
+                &json!({"title": "Sis"}),
+                Some(&bob),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        set_display_name(&server, &alice, &json!("Ada")).await;
+        assert_eq!(inbox_dm(&server, &bob).await["title"], "Sis");
+    }
+
+    #[tokio::test]
+    async fn user_updated_reaches_only_people_who_share_a_chat() {
+        let server = TestServer::with_config(|config| config.max_users = 5).await;
+        let (alice, alice_user) = register_plain(&server, "alice").await;
+        let (_bob, bob_user) = register_plain(&server, "bob").await;
+        let (carol, _) = register_plain(&server, "carol").await;
+        crate::assistant::ensure_user(&server.state)
+            .await
+            .expect("assistant");
+        start_dm(&server, &alice, "bob").await;
+
+        let mut events = server.state.ws.subscribe();
+        set_display_name(&server, &alice, &json!("Ada")).await;
+        let data = json!({
+            "user_id": alice_user.id,
+            "username": "alice",
+            "display_name": "Ada",
+        });
+        assert_eq!(
+            drain_hub(&mut events, "user.updated"),
+            vec![(alice_user.id, data.clone()), (bob_user.id, data.clone())]
+        );
+
+        // Saving the same name again, or a refused one, is not news.
+        set_display_name(&server, &alice, &json!("Ada")).await;
+        set_display_name(&server, &alice, &json!("clip pal")).await;
+        assert!(drain_hub(&mut events, "user.updated").is_empty());
+
+        // Once both have the lobby they share a room, so carol hears about it.
+        for token in [&alice, &carol] {
+            server.json(get_request("/api/v1/chats", token)).await;
+        }
+        drain_hub(&mut events, "user.updated");
+        set_display_name(&server, &alice, &Value::Null).await;
+        let events = drain_hub(&mut events, "user.updated");
+        assert_eq!(events.len(), 3, "{events:?}");
+        assert!(events
+            .iter()
+            .all(|(_, data)| data["display_name"].is_null()));
+    }
+
+    #[tokio::test]
+    async fn a_locked_vault_learns_the_new_name_when_it_opens() {
+        let server = TestServer::with_config(|config| config.max_users = 3).await;
+        let (alice, _) = register_plain(&server, "alice").await;
+        let (bob, bob_user, key) = register_encrypted(&server, "bob").await;
+        let unlock = || {
+            json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": crypto::b64_encode(key.as_bytes())}),
+                Some(&bob),
+            )
+        };
+        assert_eq!(server.json(unlock()).await.0, StatusCode::OK);
+        let alice_chat = start_dm(&server, &alice, "bob").await;
+        say(&server, &alice, &alice_chat, "stored").await;
+        let bob_chat = inbox_dm(&server, &bob).await["id"]
+            .as_str()
+            .expect("id")
+            .to_owned();
+
+        server.state.unlocks.lock(bob_user.id);
+        // This copy is queued under the old name.
+        say(&server, &alice, &alice_chat, "queued").await;
+        let mut events = server.state.ws.subscribe();
+        set_display_name(&server, &alice, &json!("Ada")).await;
+        assert!(
+            drain_hub(&mut events, "user.updated")
+                .iter()
+                .any(|(user, _)| *user == bob_user.id),
+            "a locked peer still hears about it"
+        );
+
+        assert_eq!(server.json(unlock()).await.0, StatusCode::OK);
+        let mut names = Vec::new();
+        for _ in 0..100 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let (_, page) = server
+                .json(get_request(
+                    &format!("/api/v1/chats/{bob_chat}/messages"),
+                    &bob,
+                ))
+                .await;
+            names = page["messages"]
+                .as_array()
+                .expect("messages")
+                .iter()
+                .map(|message| message["sender_name"].as_str().unwrap_or("").to_owned())
+                .collect();
+            if names == ["Ada", "Ada"] {
+                break;
+            }
+        }
+        assert_eq!(names, ["Ada", "Ada"]);
+        assert_eq!(inbox_dm(&server, &bob).await["title"], "Ada");
+    }
+
+    #[tokio::test]
+    async fn notifications_name_the_sender_by_display_name() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&seen);
+        let app = Router::new().fallback(move |headers: HeaderMap, body: String| {
+            let sink = Arc::clone(&sink);
+            async move {
+                sink.lock()
+                    .expect("pushes")
+                    .push(format!("{headers:?} {body}"));
+                Json(json!({}))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        let server = TestServer::with_config(|config| {
+            config.max_users = 3;
+            config.ntfy_url = Some(format!("http://{address}"));
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (alice, _) = register_plain(&server, "alice").await;
+        register_plain(&server, "bob").await;
+        set_display_name(&server, &alice, &json!("Ada")).await;
+        let chat = start_dm(&server, &alice, "bob").await;
+        say(&server, &alice, &chat, "hello there").await;
+
+        for _ in 0..160 {
+            if !seen.lock().expect("pushes").is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let pushes = seen.lock().expect("pushes").join("\n");
+        assert!(pushes.contains("Ada"), "{pushes}");
+        assert!(!pushes.contains("alice"), "{pushes}");
     }
 
     #[tokio::test]

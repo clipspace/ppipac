@@ -623,6 +623,39 @@ impl AuthService {
         })
     }
 
+    /// Change how the account is shown to other people. The username, and so
+    /// everything stored under it, stays as it is.
+    pub async fn set_display_name(
+        &self,
+        user: &User,
+        display_name: Option<&str>,
+    ) -> Result<User, AppError> {
+        if !self.limiter.check(&format!("profile:{}", user.id)) {
+            return Err(AppError::too_many_requests(
+                "too many changes; try again in a minute",
+            ));
+        }
+        let display_name = crate::display_name::normalize(display_name)?;
+        // Registration takes the same lock, so no account can claim the name as
+        // its username between this check and the write.
+        let _guard = self.registration.lock().await;
+        if let Some(name) = display_name.as_deref() {
+            let taken = self.db.list_users().await?.iter().any(|other| {
+                other.id != user.id && crate::display_name::matches_username(name, &other.username)
+            });
+            if taken {
+                return Err(crate::display_name::reserved());
+            }
+        }
+        self.db
+            .set_display_name(user.id, display_name.as_deref())
+            .await?;
+        Ok(User {
+            display_name,
+            ..user.clone()
+        })
+    }
+
     async fn create_account(
         &self,
         input: RegisterInput,
