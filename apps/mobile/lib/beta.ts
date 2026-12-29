@@ -12,6 +12,10 @@ import type { Chat, ChatParticipant, Message, Reaction } from "@ppipac/contracts
 import { normalizeCaptchaChallenge } from "./captcha";
 import { translateCurrent, type TranslationKey } from "./i18n/locales";
 import { trimRawMetadata } from "./raw-metadata";
+import {
+  normalizeReplyPreview,
+  replyPreviewFromQuotedSnapshot,
+} from "./reply-quote";
 import { isNotificationLevel } from "./notification-level";
 import {
   ownReactionEmoji,
@@ -1241,6 +1245,11 @@ export function normalizeMessage(input: unknown): BetaMessage | null {
   return {
     ...message,
     raw_metadata,
+    // Prefer the server-hydrated preview; older servers/cached rows may only
+    // carry the bridge's quoted_snapshot in raw_metadata.
+    reply:
+      normalizeReplyPreview(record.reply) ??
+      replyPreviewFromQuotedSnapshot(raw_metadata),
     poll: record.poll ? normalizePoll(record.poll) : null,
     thread_id: stringOrNull(record.thread_id),
     source: record.source ? normalizeSource(record.source) : undefined,

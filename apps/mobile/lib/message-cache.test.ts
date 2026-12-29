@@ -1086,6 +1086,45 @@ describe("duplicate reconciliation", () => {
     expect(rows[0]!.raw_metadata?.send_error).toBeUndefined();
   });
 
+  it("preserves the hydrated reply preview across cache merge and duplicates", () => {
+    const preview = {
+      id: "target-1",
+      direction: "incoming" as const,
+      sender_id: "u2",
+      sender_name: "Ada",
+      kind: "text" as const,
+      text: "earlier",
+      media: null,
+      deleted: false,
+    };
+    const local = outgoing("local:1:2", {
+      client_id: "cid-reply",
+      reply_to: "target-1",
+      reply: preview,
+    });
+    const echo = outgoing("server-reply", {
+      client_id: "cid-reply",
+      status: "sent",
+      reply_to: "target-1",
+      reply: null,
+    });
+    const rows = dedupeMessages([local, echo]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.reply).toMatchObject(preview);
+
+    const merged = mergeMessages(
+      pages(outgoing("server-reply", { reply_to: "target-1", reply: preview })),
+      [
+        outgoing("server-reply", {
+          reply_to: "target-1",
+          reply: null,
+          text: "older echo",
+        }),
+      ],
+    );
+    expect(merged.pages[0]!.messages[0]!.reply).toMatchObject(preview);
+  });
+
   it("merges duplicate rows sharing remote_id but keeps distinct server messages", () => {
     const first = outgoing("server-1", {
       client_id: null,

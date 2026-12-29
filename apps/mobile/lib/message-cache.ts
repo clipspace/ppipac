@@ -389,6 +389,8 @@ function mergeSavedMessage(
     // already knew; never blank those while reconciling the same message.
     sender_name: incoming.sender_name ?? existing.sender_name ?? null,
     sender_avatar: incoming.sender_avatar ?? existing.sender_avatar ?? null,
+    // A compact/older echo without a hydrated preview must not erase one.
+    reply: incoming.reply ?? existing.reply ?? null,
     status: promoteReceiptStatus(existing.status, incoming.status),
     // A server echo that only drops/adds VS16 on a reaction keeps the glyph
     // already on screen, so the chip is not remounted by the echo.
@@ -565,6 +567,7 @@ function mergeDuplicateMessages(left: BetaMessage, right: BetaMessage): BetaMess
     text,
     media,
     reply_to: carried.reply_to ?? loser.reply_to ?? null,
+    reply: carried.reply ?? loser.reply ?? null,
     thread_id: carried.thread_id ?? loser.thread_id ?? null,
     mentions:
       carried.mentions && carried.mentions.length > 0

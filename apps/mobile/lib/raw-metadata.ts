@@ -40,6 +40,10 @@ export const RAW_METADATA_KEYS = [
   // shared Instagram post/reel (lib/instagram-reel-link.ts)
   "instagram_post_url",
   "instagram_shortcode",
+  // reply previews (lib/reply-quote.ts): bridge fallback when the quoted
+  // target row was never stored or the server predates hydrated previews
+  "quoted_snapshot",
+  "reply_to_remote_id",
 ] as const;
 
 const KEPT = new Set<string>(RAW_METADATA_KEYS);

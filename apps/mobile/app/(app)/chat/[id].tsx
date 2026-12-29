@@ -235,6 +235,20 @@ import {
 } from "@/lib/private-reply";
 import { usePreferences } from "@/lib/use-preferences";
 import { openWhatsAppCall, whatsappCallPhone } from "@/lib/whatsapp-call";
+import {
+  collectMissingReplyTargets,
+  ReplyContextResolver,
+} from "@/lib/reply-quote";
+
+/**
+ * Shared lazy reply-context lookup cache for the chat surface. Targets live in
+ * this side cache (never in the paged message list) and hydrate quotes whose
+ * target is older than the loaded page.
+ */
+const replyContextResolver = new ReplyContextResolver(async (messageId) => {
+  const context = await api.messageContext(messageId, 0, 0);
+  return context.message ?? null;
+});
 
 function optimisticMessage(
   chatId: string,
@@ -1087,6 +1101,26 @@ export default function ConversationScreen() {
   const replies = useMemo(() => messageMap(mergedMessages), [mergedMessages]);
   const repliesRef = useRef(replies);
   repliesRef.current = replies;
+  const [replyContextRevision, setReplyContextRevision] = useState(0);
+  useEffect(() => {
+    if (!chatId) return;
+    return replyContextResolver.subscribe((changedChatId) => {
+      if (changedChatId === chatId) {
+        setReplyContextRevision((value) => value + 1);
+      }
+    });
+  }, [chatId]);
+  const replyContextEntries = replyContextResolver.getChatEntries(chatId);
+  const replyContextEntriesRef = useRef(replyContextEntries);
+  replyContextEntriesRef.current = replyContextEntries;
+  const missingReplyTargets = useMemo(
+    () => collectMissingReplyTargets(mergedMessages, replies),
+    [mergedMessages, replies],
+  );
+  useEffect(() => {
+    if (!chatId || missingReplyTargets.length === 0) return;
+    replyContextResolver.request(chatId, missingReplyTargets);
+  }, [chatId, missingReplyTargets]);
   /**
    * Which genuinely new message ids should play the bubble entrance. The plan
    * lives at list level so FlashList recycling and scroll mounts never replay
@@ -3608,6 +3642,24 @@ export default function ConversationScreen() {
       const itemMessages = captionMessage
         ? [primary, captionMessage]
         : [primary];
+      const replyTargetId = primary.reply_to ?? primary.reply?.id ?? null;
+      const loadedReplyTarget = replyTargetId
+        ? (repliesRef.current.get(replyTargetId) ?? null)
+        : null;
+      const replyContextEntry =
+        replyTargetId && !loadedReplyTarget
+          ? replyContextEntriesRef.current.get(replyTargetId)
+          : undefined;
+      const replyTarget =
+        loadedReplyTarget ??
+        (replyContextEntry?.status === "ready"
+          ? replyContextEntry.target
+          : null);
+      const replyUnavailable = Boolean(
+        replyTargetId &&
+          !replyTarget &&
+          replyContextEntry?.status === "unavailable",
+      );
       return (
         <MessageRow
           message={message}
@@ -3652,11 +3704,8 @@ export default function ConversationScreen() {
               : false
           }
           onQuotePress={onQuotePress}
-          replyMessage={
-            primary.reply_to
-              ? (repliesRef.current.get(primary.reply_to) ?? null)
-              : null
-          }
+          replyMessage={replyTarget}
+          replyUnavailable={replyUnavailable}
           capabilities={capabilities}
           source={chat?.source ?? "local"}
           userId={auth.user?.id ?? ""}
@@ -3709,6 +3758,7 @@ export default function ConversationScreen() {
       pollBusyId,
       pollVotingAccount,
       quoteFlashId,
+      replyContextRevision,
       retry,
       retryingKeys,
       revealForRow,
@@ -4185,6 +4235,7 @@ export default function ConversationScreen() {
               inverted
               keyExtractor={itemKey}
               getItemType={itemType}
+              extraData={replyContextRevision}
               renderItem={renderItem}
               ListEmptyComponent={empty}
               ListFooterComponent={footer}

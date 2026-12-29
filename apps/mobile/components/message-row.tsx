@@ -133,8 +133,8 @@ import {
   linkify,
   messageSnippet,
 } from "@/lib/format";
-import { mentionSnippet } from "@/lib/mentions";
 import { isMessagePinned } from "@/lib/pinned-message";
+import { resolveReplyQuote } from "@/lib/reply-quote";
 import {
   isLocalSend,
   MESSAGE_ENTRANCE_MS,
@@ -194,6 +194,8 @@ interface MessageRowProps {
   readerNames?: ReadonlyMap<string, string>;
   readerPhones?: ReadonlyMap<string, string>;
   replyMessage: BetaMessage | null;
+  /** True only after lazy context lookup for the quoted target terminally failed. */
+  replyUnavailable?: boolean;
   capabilities: Capabilities;
   source: ChatSource;
   userId: string;
@@ -952,6 +954,7 @@ export const MessageRow = memo(function MessageRow({
   readerNames,
   readerPhones,
   replyMessage,
+  replyUnavailable = false,
   capabilities,
   source,
   userId,
@@ -996,6 +999,31 @@ export const MessageRow = memo(function MessageRow({
     names: participantNames,
     phones: participantPhones,
   };
+  /**
+   * Quoted-message preview: hydrated `Message.reply` / bridge snapshot first,
+   * then the loaded or lazily resolved target, then a subtle loading state.
+   */
+  const replyQuote = resolveReplyQuote({
+    message,
+    target: replyMessage,
+    targetUnavailable: replyUnavailable,
+    senderContext,
+    mentionNames,
+    selfIds,
+    userId,
+  });
+  const hasReplyQuote = replyQuote !== null;
+  const replyAuthor = replyQuote?.author ?? "";
+  const replySnippet = replyQuote?.snippet ?? "";
+  const quoteLayout = replyQuote
+    ? replyQuoteLayout({
+        author: replyAuthor,
+        snippet: replySnippet,
+        quotedHasMedia: replyQuote.quotedHasMedia,
+      })
+    : null;
+  const quoteJumpId =
+    message.reply_to ?? message.reply?.id ?? null;
   /** Linked caption half of a split media+caption send, when present. */
   const caption = captionMessage ?? null;
   const captionId = caption?.id ?? null;
@@ -1292,7 +1320,7 @@ export const MessageRow = memo(function MessageRow({
   const jumboEmoji = jumboTier !== null;
   // The background switch only controls the bubble paint; the emoji-only
   // parse already happened above, so the row does not re-parse the text.
-  const bareEmoji = jumboEmoji && !message.reply_to && emojiOnlyEnabled;
+  const bareEmoji = jumboEmoji && !hasReplyQuote && emojiOnlyEnabled;
   /**
    * Gen Z memes follow the Gen Z store preference (mode + single-emoji memes),
    * not the bubble-background switch. They also render inside the bubble for
@@ -1620,29 +1648,6 @@ export const MessageRow = memo(function MessageRow({
     );
   }
 
-  // In a group the quoted message is someone else, so the chat title would just
-  // repeat the group name (or a raw JID before the subject syncs). Use the
-  // quoted message's own sender label, the way WhatsApp labels a reply.
-  const replyAuthor = replyMessage
-    ? replyMessage.direction === "outgoing"
-      ? t("chat.you")
-      : senderLabel(replyMessage, senderContext)
-    : t("message.earlierMessage");
-  const replySnippet = message.reply_to
-    ? replyMessage
-      ? replyMessage.text
-        ? mentionSnippet(replyMessage.text, mentionNames)
-        : messageSnippet(replyMessage)
-      : t("message.replyOutsideHistory")
-    : "";
-  const quoteLayout = message.reply_to
-    ? replyQuoteLayout({
-        author: replyAuthor,
-        snippet: replySnippet,
-        quotedHasMedia: Boolean(replyMessage?.media),
-      })
-    : null;
-
   // A group names each sender; a 1:1 chat never repeats a name. A group title
   // is never an author, so a row the bridge could not attribute reads as an
   // unknown member instead of labelling every bubble with the group's name.
@@ -1733,7 +1738,7 @@ export const MessageRow = memo(function MessageRow({
     timeCanHugText,
     // A quote header changes the bubble width, so the reply's meta always
     // stays on its own footer row under the text.
-    hasQuote: Boolean(message.reply_to),
+    hasQuote: hasReplyQuote,
     timeJoinsLine: measure.timeJoinsLine,
     lastLine: measure.lastLine,
     textBoxWidth: measure.textBoxWidth,
@@ -1991,13 +1996,13 @@ export const MessageRow = memo(function MessageRow({
               bubblePulseStyle,
             ]}
           >
-          {message.reply_to ? (
+          {replyQuote ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("message.jumpToReplied")}
               accessibilityHint={t("message.jumpToRepliedHint")}
               onPress={() => {
-                if (message.reply_to) onQuotePress?.(message.reply_to);
+                if (quoteJumpId) onQuotePress?.(quoteJumpId);
               }}
               onLongPress={() => {
                 tapMedium();
@@ -2010,6 +2015,7 @@ export const MessageRow = memo(function MessageRow({
                 quoteLayout?.maxWidthPercent != null
                   ? { maxWidth: `${quoteLayout.maxWidthPercent}%` }
                   : null,
+                replyQuote.state === "loading" ? styles.replyQuoteLoading : null,
                 pressed ? styles.replyQuotePressed : null,
               ]}
             >
@@ -3019,6 +3025,7 @@ const styles = StyleSheet.create({
   replyQuoteIn: { backgroundColor: bubbleTokens.incomingQuoteColor },
   replyQuoteOut: { backgroundColor: bubbleTokens.outgoingQuoteColor },
   replyQuotePressed: { opacity: 0.6 },
+  replyQuoteLoading: { opacity: 0.65 },
   replyAuthor: { fontFamily: fonts.uiSemibold },
   deleted: { gap: 6, paddingVertical: 2 },
   reactionBand: {

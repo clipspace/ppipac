@@ -26,6 +26,12 @@ describe("trimRawMetadata", () => {
       caller_phone_number: "+15550001111",
       instagram_post_url: "https://www.instagram.com/p/AbCdEf/",
       instagram_shortcode: "AbCdEf",
+      quoted_snapshot: {
+        sender_name: "Ada",
+        text_snippet: "earlier",
+        kind: "text",
+      },
+      reply_to_remote_id: "wa-remote-1",
     };
     expect(trimRawMetadata(raw)).toEqual(raw);
     expect(Object.keys(trimRawMetadata(raw) ?? {}).sort()).toEqual(
