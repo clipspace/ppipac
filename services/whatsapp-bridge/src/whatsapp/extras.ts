@@ -10,8 +10,10 @@ import type {
   CallEventData,
   ChatEventData,
   ContactEventData,
+  ContactNameSource,
   GroupEventData,
   GroupParticipantData,
+  KnownContactNameState,
   ReactionEventData,
   ReceiptEventData,
   ReceiptReaderData,
@@ -48,6 +50,52 @@ function e164FromField(value: string | null | undefined): string | null {
   return toE164(trimmed);
 }
 
+export interface ResolvedContactName {
+  /** Best display name, or undefined when only opaque/placeholder data exists. */
+  name?: string;
+  name_source?: ContactNameSource;
+  saved_name?: string;
+  verified_name?: string;
+  notify_name?: string;
+}
+
+/**
+ * Resolve a contact's wire name fields without ever using `contact.username`
+ * as a display fallback.
+ *
+ * Priority is saved address-book name > verified/business name > push
+ * (`notify`) name. A previously known higher-priority source wins over an
+ * incoming lower one (a push update cannot erase a saved name); an incoming
+ * valid value of the same source updates that source (contact rename). Masked
+ * placeholders, raw ids and opaque username tokens are rejected on every slot.
+ */
+export function resolveContactName(
+  contact: Partial<Contact>,
+  known?: KnownContactNameState | null,
+): ResolvedContactName {
+  const saved =
+    validContactName(contact.name) ?? validContactName(known?.saved_name);
+  const verified =
+    validContactName(contact.verifiedName) ??
+    validContactName(known?.verified_name);
+  const notify =
+    validContactName(contact.notify) ?? validContactName(known?.notify_name);
+  const display =
+    saved !== undefined
+      ? { name: saved, name_source: "saved" as const }
+      : verified !== undefined
+        ? { name: verified, name_source: "verified" as const }
+        : notify !== undefined
+          ? { name: notify, name_source: "notify" as const }
+          : {};
+  return {
+    ...display,
+    ...(saved !== undefined ? { saved_name: saved } : {}),
+    ...(verified !== undefined ? { verified_name: verified } : {}),
+    ...(notify !== undefined ? { notify_name: notify } : {}),
+  };
+}
+
 /**
  * One Baileys contact as the wire event.
  *
@@ -60,6 +108,7 @@ function e164FromField(value: string | null | undefined): string | null {
 export function contactEvent(
   contact: Partial<Contact>,
   pnForLid?: string | null,
+  known?: KnownContactNameState | null,
 ): ContactEventData | null {
   if (typeof contact.id !== "string" || contact.id === "") return null;
   // The server keys contacts by remote id; a `:device` suffix would create a
@@ -77,14 +126,7 @@ export function contactEvent(
     return null;
   }
 
-  // Saved address-book name wins, then verified/business name, push
-  // (notify) name and username; a masked phone placeholder in any slot is
-  // skipped so a valid lower-priority name can take its place.
-  const name =
-    validContactName(contact.name) ??
-    validContactName(contact.verifiedName) ??
-    validContactName(contact.notify) ??
-    validContactName(contact.username);
+  const resolvedName = resolveContactName(contact, known);
   const rawPhone =
     typeof contact.phoneNumber === "string" && contact.phoneNumber.trim() !== ""
       ? contact.phoneNumber.trim()
@@ -111,7 +153,7 @@ export function contactEvent(
     return {
       remote_id: remoteId,
       ...(remoteId === lid ? {} : { lid_remote_id: lid }),
-      ...(name !== undefined ? { name } : {}),
+      ...resolvedName,
       ...(phone !== null ? { phone_number: phone } : {}),
       ...(contact.imgUrl !== undefined ? { avatar_url: contact.imgUrl } : {}),
       ...(typeof contact.status === "string" && contact.status !== ""
@@ -131,7 +173,7 @@ export function contactEvent(
   return {
     remote_id: id,
     ...(lidTwin === null ? {} : { lid_remote_id: lidTwin }),
-    ...(typeof name === "string" && name !== "" ? { name } : {}),
+    ...resolvedName,
     ...(phone !== null ? { phone_number: phone } : {}),
     ...(contact.imgUrl !== undefined ? { avatar_url: contact.imgUrl } : {}),
     ...(typeof contact.status === "string" && contact.status !== ""

@@ -442,15 +442,33 @@ export interface ChatEventData {
   ephemeral_seconds?: number | null;
 }
 
+export type ContactNameSource = "saved" | "verified" | "notify";
+
 export interface ContactEventData {
   remote_id: string;
   /** The LID form when `remote_id` was rewritten to a phone JID. */
   lid_remote_id?: string;
+  /** Best display name by source priority: saved > verified > push notify. */
   name?: string;
+  /** Where `name` came from; usernames are never used as display names. */
+  name_source?: ContactNameSource;
+  /** Address-book name, when WhatsApp supplied one. */
+  saved_name?: string;
+  /** Business/verified name, when WhatsApp supplied one. */
+  verified_name?: string;
+  /** Contact's own push name (`notify`), when WhatsApp supplied one. */
+  notify_name?: string;
   phone_number?: string;
   /** WhatsApp profile picture URL, when the sync payload carries one. */
   avatar_url?: string | null;
   status_text?: string;
+}
+
+/** Name facts the bridge remembers per contact so a push update cannot downgrade a saved name. */
+export interface KnownContactNameState {
+  saved_name?: string;
+  verified_name?: string;
+  notify_name?: string;
 }
 
 export interface MessageChatRef {

@@ -1193,6 +1193,28 @@ export function isNonPersonContactJid(id: string): boolean {
   );
 }
 
+/**
+ * True for an opaque machine handle (a username/contact id such as
+ * `d5ifzkzfxtjnzas5yrrzslrzs`) that must never be shown as a person's name.
+ * Human names with spaces, diacritics, capitals, symbols or short handles stay
+ * valid; only long single-token lowercase alphanumeric ids are rejected.
+ */
+export function looksLikeOpaqueContactToken(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === "" || /\s/u.test(trimmed)) return false;
+  if (!/^[a-z0-9._-]+$/u.test(trimmed)) return false;
+  const lower = trimmed;
+  const length = lower.length;
+  if (length < 12) return false;
+  const hasDigit = /\d/.test(lower);
+  const hasVowel = /[aeiouy]/.test(lower);
+  // A long token with digits (`d5ifzkz…`) or a very long vowelless/lowercase
+  // string is a username/id, not a saved name.
+  if (hasDigit) return true;
+  if (length >= 18 && !hasVowel) return true;
+  return length >= 24;
+}
+
 export function validContactName(
   value: string | null | undefined,
 ): string | undefined {
@@ -1201,6 +1223,7 @@ export function validContactName(
   if (trimmed === "" || trimmed.length > 200) return undefined;
   if (/[∙•*●▪…]/u.test(trimmed)) return undefined;
   const lower = trimmed.toLowerCase();
+  if (looksLikeOpaqueContactToken(trimmed)) return undefined;
   if (
     isNonPersonContactJid(lower) ||
     (lower.includes("@") &&
@@ -1286,13 +1309,14 @@ export function resolveMessageSender(input: MessageSenderInput): MessageSender {
   }
   const id = forms[0] ?? "";
   if (id === "") return { id: "", name: "" };
-  let name = validContactName(input.pushName) ?? "";
-  if (name === "") {
-    for (const form of forms) {
-      name = validContactName(input.nameFor?.(form)) ?? "";
-      if (name !== "") break;
-    }
+  // A saved/known contact name beats the sender's push name; only when no
+  // contact name is known does the payload's push name become the sender.
+  let name = "";
+  for (const form of forms) {
+    name = validContactName(input.nameFor?.(form)) ?? "";
+    if (name !== "") break;
   }
+  if (name === "") name = validContactName(input.pushName) ?? "";
   return { id, name };
 }
 

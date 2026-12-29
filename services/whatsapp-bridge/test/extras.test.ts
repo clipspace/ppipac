@@ -19,6 +19,8 @@ describe("contact events", () => {
       remote_id: "420735232768@s.whatsapp.net",
       lid_remote_id: "28183659290703@lid",
       name: "Daniel",
+      name_source: "saved",
+      saved_name: "Daniel",
       phone_number: "+420735232768",
     });
   });
@@ -28,6 +30,8 @@ describe("contact events", () => {
     expect(event).toEqual({
       remote_id: "28183659290703@lid",
       name: "Daniel",
+      name_source: "saved",
+      saved_name: "Daniel",
     });
     expect(event).not.toHaveProperty("phone_number");
 
@@ -40,6 +44,8 @@ describe("contact events", () => {
     expect(lidPhone).toEqual({
       remote_id: "28183659290703@lid",
       name: "Daniel",
+      name_source: "saved",
+      saved_name: "Daniel",
     });
     expect(lidPhone).not.toHaveProperty("phone_number");
   });
@@ -63,6 +69,8 @@ describe("contact events", () => {
     expect(event).toEqual({
       remote_id: "28183659290703@lid",
       name: "Daniel",
+      name_source: "saved",
+      saved_name: "Daniel",
     });
     expect(event).not.toHaveProperty("lid_remote_id");
     expect(event).not.toHaveProperty("phone_number");
@@ -117,6 +125,91 @@ describe("contact events", () => {
         name: "News",
       }),
     ).toBeNull();
+  });
+
+  it("keeps saved > verified > notify priority and never downgrades a known saved name", () => {
+    const saved = contactEvent({
+      id: "420735232768@s.whatsapp.net",
+      name: "Wookie <3",
+      verifiedName: "Business Name",
+      notify: "Damian Losos",
+    });
+    expect(saved).toMatchObject({
+      name: "Wookie <3",
+      name_source: "saved",
+      saved_name: "Wookie <3",
+      verified_name: "Business Name",
+      notify_name: "Damian Losos",
+    });
+
+    const verified = contactEvent({
+      id: "420735232768@s.whatsapp.net",
+      verifiedName: "Business Name",
+      notify: "Damian Losos",
+    });
+    expect(verified).toMatchObject({
+      name: "Business Name",
+      name_source: "verified",
+      verified_name: "Business Name",
+      notify_name: "Damian Losos",
+    });
+
+    // A later push-name update carries `known` state from the contact map and
+    // must not replace the saved address-book name.
+    const notifyUpdate = contactEvent(
+      {
+        id: "420735232768@s.whatsapp.net",
+        notify: "Damian Losos",
+      },
+      undefined,
+      { saved_name: "Wookie <3", notify_name: "Damian Losos" },
+    );
+    expect(notifyUpdate).toMatchObject({
+      name: "Wookie <3",
+      name_source: "saved",
+      saved_name: "Wookie <3",
+      notify_name: "Damian Losos",
+    });
+
+    // Even without remembered state, a notify-only event never erases the
+    // saved name inside a combined payload.
+    const savedThenPush = contactEvent(
+      {
+        id: "420735232768@s.whatsapp.net",
+        name: "Wookie <3",
+        notify: "Damian Losos",
+      },
+      undefined,
+      { saved_name: "Wookie <3" },
+    );
+    expect(savedThenPush?.name).toBe("Wookie <3");
+    expect(savedThenPush?.name_source).toBe("saved");
+  });
+
+  it("never falls back to an opaque username or opaque token as a display name", () => {
+    const usernameOnly = contactEvent({
+      id: "420722716449@s.whatsapp.net",
+      username: "d5ifzkzfxtjnzas5yrrzslrzs",
+      phoneNumber: "+420722716449",
+    });
+    expect(usernameOnly).not.toHaveProperty("name");
+    expect(usernameOnly).not.toHaveProperty("name_source");
+    expect(usernameOnly?.phone_number).toBe("+420722716449");
+
+    const humanUsername = contactEvent({
+      id: "420722716449@s.whatsapp.net",
+      username: "damian.losos",
+    });
+    expect(humanUsername).not.toHaveProperty("name");
+
+    const opaqueName = contactEvent({
+      id: "420722716449@s.whatsapp.net",
+      name: "d5ifzkzfxtjnzas5yrrzslrzs",
+      notify: "Damian Losos",
+    });
+    expect(opaqueName?.name).toBe("Damian Losos");
+    expect(opaqueName?.name_source).toBe("notify");
+    expect(opaqueName).not.toHaveProperty("saved_name");
   });
 
   it("carries the LID twin of a PN contact so the server can alias it", () => {

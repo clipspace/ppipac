@@ -86,6 +86,7 @@ import type {
   GroupParticipantsRequest,
   GroupSettingsRequest,
   GroupSubjectRequest,
+  KnownContactNameState,
   MediaRef,
   MessageEventData,
   MuteRequest,
@@ -215,6 +216,65 @@ const QR_TTL_MS = 60_000;
 const MESSAGE_CACHE_LIMIT = 2_000;
 const SEEN_PIN_EVENTS_LIMIT = 2_000;
 const DEFAULT_PIN_DURATION_SECONDS = 604800;
+
+/**
+ * App-state collections that carry the address book (`contactAction`). A
+ * decryption failure here leaves the bridge with push names only; recover by
+ * clearing that collection's sync version and asking for a fresh snapshot.
+ */
+const CONTACT_APP_STATE_COLLECTIONS: readonly string[] = ["critical_unblock_low"];
+const APP_STATE_RECOVERY_BASE_MS = 2_000;
+const APP_STATE_RECOVERY_MAX_MS = 60_000;
+const APP_STATE_RECOVERY_MAX_ATTEMPTS = 5;
+
+function contactNamePriority(source: string | undefined): number {
+  switch (source) {
+    case "saved":
+      return 4;
+    case "verified":
+      return 3;
+    case "notify":
+      return 2;
+    default:
+      return 0;
+  }
+}
+
+function appStateFailureReason(error: unknown): string {
+  if (error === null || error === undefined) return "";
+  if (typeof error === "string") return error;
+  if (typeof error === "object") {
+    const record = error as {
+      message?: unknown;
+      name?: unknown;
+      data?: { isMissingKey?: unknown };
+    };
+    if (record.data?.isMissingKey === true) return "missing app-state sync key";
+    const parts = [record.name, record.message]
+      .filter((part): part is string => typeof part === "string" && part !== "")
+      .join(": ");
+    return parts;
+  }
+  return String(error);
+}
+
+function shouldRecoverContactAppState(
+  collection: string,
+  reason: string,
+): boolean {
+  if (!CONTACT_APP_STATE_COLLECTIONS.includes(collection)) return false;
+  return /decrypt|AppStateProcessingError|LTHash|app.?state|sync key|missing/i.test(
+    reason,
+  );
+}
+
+/** Pure classifier used by the recovery tests. */
+export function isContactAppStateFailure(
+  collection: string,
+  reason: string,
+): boolean {
+  return shouldRecoverContactAppState(collection, reason);
+}
 
 /**
  * Poll creation message fields that can carry `hideParticipantName`.
@@ -393,6 +453,8 @@ export { BaileysWhatsAppAdapter as BaileysAdapter };
 interface DirectoryCacheEntry {
   remote_id: string;
   title: string;
+  /** Source priority of `title`; a lower-priority update cannot overwrite it. */
+  title_priority?: number;
   username?: string;
   phone?: string;
   avatar_url?: string;
@@ -465,6 +527,18 @@ function parseDirectRemoteId(raw: string): string | null {
 class BaileysSession implements WhatsAppSession {
   private readonly logger: LoggerLike;
   private readonly contactNames = new Map<string, string>();
+  private readonly contactNamePriorities = new Map<string, number>();
+  /** Known name sources per contact id/twin; saved names never downgrade. */
+  private readonly contactNameStates = new Map<
+    string,
+    KnownContactNameState
+  >();
+  private pendingAppStateRecovery = new Map<
+    string,
+    { reason: string; failedVersion?: number; attempts: number }
+  >();
+  private appStateRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  private appStateRecoveryBusy = false;
   private readonly chatTitles = new Map<string, string>();
   private readonly groupSubjects = new Map<string, string>();
   /**
@@ -614,7 +688,7 @@ class BaileysSession implements WhatsAppSession {
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
       ...(version === undefined ? {} : { version }),
-      logger: this.logger as unknown as SocketConfig["logger"],
+      logger: this.socketLogger() as unknown as SocketConfig["logger"],
       patchMessageBeforeSending: (message: proto.IMessage) =>
         this.patchOutgoingPoll(message),
       getMessage: async (key: WAMessageKey) => {
@@ -735,11 +809,245 @@ class BaileysSession implements WhatsAppSession {
     }
   }
 
+  /**
+   * Wrap the session logger for the Baileys socket so app-state sync failures
+   * (which Baileys only logs) can trigger a snapshot resync of the address
+   * book collection. `app-state-sync-key` records are never deleted; only the
+   * failed collection's sync version is cleared when recovery runs.
+   */
+  private socketLogger(): LoggerLike {
+    const make = (base: LoggerLike): LoggerLike => {
+      const forward = (
+        level: "debug" | "info" | "warn" | "error",
+        obj: Record<string, unknown>,
+        message?: string,
+      ) => {
+        this.observeAppStateLog(obj, message);
+        const fn = base[level];
+        if (typeof fn === "function") fn.call(base, obj, message);
+      };
+      const passthrough = (name: string) => {
+        const fn = (base as unknown as Record<string, unknown>)[name];
+        if (typeof fn === "function") {
+          return (...args: unknown[]) =>
+            (fn as (...args: unknown[]) => unknown).apply(base, args);
+        }
+        return () => {};
+      };
+      const wrapped = {
+        debug: (obj: Record<string, unknown>, message?: string) =>
+          forward("debug", obj, message),
+        info: (obj: Record<string, unknown>, message?: string) =>
+          forward("info", obj, message),
+        warn: (obj: Record<string, unknown>, message?: string) =>
+          forward("warn", obj, message),
+        error: (obj: Record<string, unknown>, message?: string) =>
+          forward("error", obj, message),
+        trace: passthrough("trace"),
+        fatal: passthrough("fatal"),
+        child: (bindings: Record<string, unknown>) =>
+          make(base.child === undefined ? base : base.child(bindings)),
+      };
+      return wrapped as unknown as LoggerLike;
+    };
+    return make(this.logger);
+  }
+
+  private observeAppStateLog(
+    obj: Record<string, unknown>,
+    message?: string,
+  ): void {
+    if (message !== "app-state page failed" || obj === null) return;
+    const collection = typeof obj.name === "string" ? obj.name : "";
+    if (collection === "") return;
+    const reason = appStateFailureReason(obj.err ?? obj.error ?? obj);
+    if (!shouldRecoverContactAppState(collection, reason)) return;
+    const failedVersion =
+      typeof obj.version === "number" && Number.isFinite(obj.version)
+        ? obj.version
+        : undefined;
+    const existing = this.pendingAppStateRecovery.get(collection);
+    if (existing === undefined) {
+      this.pendingAppStateRecovery.set(collection, {
+        reason,
+        ...(failedVersion === undefined ? {} : { failedVersion }),
+        attempts: 0,
+      });
+    } else {
+      existing.reason = reason;
+      if (failedVersion !== undefined) existing.failedVersion = failedVersion;
+    }
+    this.logger.warn(
+      { collection, reason, attempts: existing?.attempts ?? 0 },
+      "contact app-state sync failed; scheduling snapshot recovery",
+    );
+    this.scheduleAppStateRecovery();
+  }
+
+  private scheduleAppStateRecovery(
+    overrideDelayMs?: number,
+    replaceExisting = false,
+  ): void {
+    if (this.disposed || this.pendingAppStateRecovery.size === 0) return;
+    if (this.appStateRecoveryTimer !== null) {
+      if (!replaceExisting) return;
+      clearTimeout(this.appStateRecoveryTimer);
+      this.appStateRecoveryTimer = null;
+    }
+    if (overrideDelayMs === undefined && this.appStateRecoveryTimer !== null) {
+      return;
+    }
+    let maxAttempts = 0;
+    for (const info of this.pendingAppStateRecovery.values()) {
+      maxAttempts = Math.max(maxAttempts, info.attempts);
+    }
+    const delay =
+      overrideDelayMs ??
+      Math.min(
+        APP_STATE_RECOVERY_MAX_MS,
+        APP_STATE_RECOVERY_BASE_MS * 2 ** Math.min(maxAttempts, 6),
+      );
+    this.appStateRecoveryTimer = setTimeout(() => {
+      this.appStateRecoveryTimer = null;
+      void this.runAppStateRecovery().catch((error) => {
+        this.logger.warn(
+          { error: safeErrorMessage(error) },
+          "contact app-state recovery failed",
+        );
+      });
+    }, delay);
+    this.appStateRecoveryTimer.unref?.();
+  }
+
+  private appStateVersion(
+    collection: string,
+  ): number | undefined {
+    const bucket = this.keyStore?.snapshot()["app-state-sync-version"] as
+      | Record<string, unknown>
+      | undefined;
+    const state = bucket?.[collection] as { version?: unknown } | undefined;
+    return typeof state?.version === "number" && Number.isFinite(state.version)
+      ? state.version
+      : undefined;
+  }
+
+  private async runAppStateRecovery(): Promise<void> {
+    if (
+      this.appStateRecoveryBusy ||
+      this.disposed ||
+      this.authState === null ||
+      this.pendingAppStateRecovery.size === 0
+    ) {
+      return;
+    }
+    const sock = this.sock;
+    if (sock === null || this.statusValue.state !== "connected") {
+      // The pending collections retry when the next connection opens.
+      return;
+    }
+    this.appStateRecoveryBusy = true;
+    try {
+      for (const [collection, info] of [
+        ...this.pendingAppStateRecovery.entries(),
+      ]) {
+        const currentVersion = this.appStateVersion(collection);
+        if (
+          info.failedVersion !== undefined &&
+          currentVersion !== undefined &&
+          currentVersion > info.failedVersion
+        ) {
+          this.pendingAppStateRecovery.delete(collection);
+          this.logger.info(
+            { collection, version: currentVersion },
+            "contact app-state sync recovered without a version reset",
+          );
+          continue;
+        }
+        if (info.attempts >= APP_STATE_RECOVERY_MAX_ATTEMPTS) {
+          this.pendingAppStateRecovery.delete(collection);
+          this.logger.error(
+            { collection, reason: info.reason },
+            "contact app-state sync recovery exhausted for this connection; it will retry on the next connection (a fresh pairing may be required if the sync keys stay invalid)",
+          );
+          continue;
+        }
+        info.attempts += 1;
+        const resync = (
+          sock as unknown as {
+            resyncAppState?: (
+              collections: readonly string[],
+              initial: boolean,
+            ) => Promise<void>;
+          }
+        ).resyncAppState;
+        if (typeof resync !== "function") {
+          this.logger.warn(
+            { collection },
+            "Baileys socket does not expose resyncAppState; cannot recover contact app-state sync",
+          );
+          this.pendingAppStateRecovery.delete(collection);
+          continue;
+        }
+        try {
+          this.logger.warn(
+            {
+              collection,
+              attempt: info.attempts,
+              reason: info.reason,
+            },
+            "clearing contact app-state sync version and requesting a fresh snapshot",
+          );
+          // Clear through the cacheable key store so both the cache tombstone
+          // and the persisted blob drop the stale LTHash version. Keys stay.
+          await this.authState.keys.set({
+            "app-state-sync-version": { [collection]: null },
+          });
+          await resync.call(sock, [collection], false);
+          const afterVersion = this.appStateVersion(collection);
+          if (afterVersion !== undefined && afterVersion > 0) {
+            this.pendingAppStateRecovery.delete(collection);
+            this.logger.info(
+              { collection, version: afterVersion },
+              "contact app-state snapshot resync succeeded",
+            );
+          } else {
+            this.logger.warn(
+              {
+                collection,
+                attempt: info.attempts,
+                reason: info.reason,
+              },
+              "contact app-state resync still failing; retrying with backoff",
+            );
+          }
+        } catch (error) {
+          this.logger.warn(
+            {
+              collection,
+              attempt: info.attempts,
+              error: safeErrorMessage(error),
+            },
+            "contact app-state resync attempt failed; retrying with backoff",
+          );
+        }
+      }
+    } finally {
+      this.appStateRecoveryBusy = false;
+      if (this.pendingAppStateRecovery.size > 0) {
+        this.scheduleAppStateRecovery();
+      }
+    }
+  }
+
   async stop(): Promise<void> {
     this.manualStop = true;
     this.backfillAborted = true;
     this.stopPendingMediaRetry();
     this.clearPairingTimer();
+    if (this.appStateRecoveryTimer !== null) {
+      clearTimeout(this.appStateRecoveryTimer);
+      this.appStateRecoveryTimer = null;
+    }
     this.pairingPhone = null;
     this.pairingRequested = false;
     const sock = this.sock;
@@ -763,6 +1071,11 @@ class BaileysSession implements WhatsAppSession {
     this.manualStop = true;
     this.disposed = true;
     this.stopPendingMediaRetry();
+    this.pendingAppStateRecovery.clear();
+    if (this.appStateRecoveryTimer !== null) {
+      clearTimeout(this.appStateRecoveryTimer);
+      this.appStateRecoveryTimer = null;
+    }
     if (this.saveTimer !== null) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
@@ -1488,6 +1801,7 @@ class BaileysSession implements WhatsAppSession {
   private rememberDirectoryEntry(input: {
     remote_id: string;
     title?: string;
+    title_priority?: number;
     username?: string;
     phone?: string;
     avatar_url?: string;
@@ -1513,16 +1827,40 @@ class BaileysSession implements WhatsAppSession {
       typeof input.title === "string" && input.title.trim() !== ""
         ? input.title.trim()
         : undefined;
+    const incomingPriority = input.title_priority ?? 1;
     const existingTitleIsFallback =
       existing === undefined || isFallbackTitle(existing.title, key);
-    const nextTitle =
-      existing === undefined
-        ? incomingTitle ?? fallback
-        : incomingTitle === undefined
-          ? existing.title
-          : isFallbackTitle(incomingTitle, key) && !existingTitleIsFallback
-            ? existing.title
-            : incomingTitle;
+    let nextTitle: string;
+    let nextTitlePriority: number;
+    if (existing === undefined) {
+      nextTitle = incomingTitle ?? fallback;
+      nextTitlePriority =
+        incomingTitle === undefined || isFallbackTitle(nextTitle, key)
+          ? 0
+          : incomingPriority;
+    } else if (incomingTitle === undefined) {
+      nextTitle = existing.title;
+      nextTitlePriority = existing.title_priority ?? 0;
+    } else if (
+      isFallbackTitle(incomingTitle, key) &&
+      !existingTitleIsFallback
+    ) {
+      nextTitle = existing.title;
+      nextTitlePriority = existing.title_priority ?? 0;
+    } else if (
+      !isFallbackTitle(incomingTitle, key) &&
+      !existingTitleIsFallback &&
+      incomingPriority < (existing.title_priority ?? 0)
+    ) {
+      // A push/chat title never downgrades a saved or verified contact name.
+      nextTitle = existing.title;
+      nextTitlePriority = existing.title_priority ?? 0;
+    } else {
+      nextTitle = incomingTitle;
+      nextTitlePriority = isFallbackTitle(nextTitle, key)
+        ? 0
+        : incomingPriority;
+    }
     const phone =
       input.phone !== undefined && input.phone !== ""
         ? input.phone
@@ -1531,6 +1869,7 @@ class BaileysSession implements WhatsAppSession {
     const next: DirectoryCacheEntry = {
       remote_id: key,
       title: nextTitle,
+      title_priority: nextTitlePriority,
       ...(input.username !== undefined && input.username !== ""
         ? { username: input.username }
         : existing?.username === undefined
@@ -1560,12 +1899,17 @@ class BaileysSession implements WhatsAppSession {
         const oldIsFallback =
           isFallbackTitle(oldAliasEntry.title, key) ||
           isFallbackTitle(oldAliasEntry.title, aliasId);
+        const nextIsFallback = isFallbackTitle(next.title, key);
+        const oldPriority = oldAliasEntry.title_priority ?? 0;
+        const takeOldTitle =
+          (nextIsFallback && !oldIsFallback) ||
+          (!nextIsFallback &&
+            !oldIsFallback &&
+            oldPriority > nextTitlePriority);
         const merged: DirectoryCacheEntry = {
           ...next,
-          title:
-            isFallbackTitle(next.title, key) && !oldIsFallback
-              ? oldAliasEntry.title
-              : next.title,
+          title: takeOldTitle ? oldAliasEntry.title : next.title,
+          title_priority: takeOldTitle ? oldPriority : nextTitlePriority,
           ...(next.username === undefined && oldAliasEntry.username !== undefined
             ? { username: oldAliasEntry.username }
             : {}),
@@ -1799,7 +2143,7 @@ class BaileysSession implements WhatsAppSession {
       creds: parsed.creds,
       keys: makeCacheableSignalKeyStore(
         this.keyStore,
-        this.logger as unknown as SocketConfig["logger"],
+        this.socketLogger() as unknown as SocketConfig["logger"],
       ),
     };
     if (stored === null || repaired) this.scheduleSave();
@@ -2179,6 +2523,11 @@ class BaileysSession implements WhatsAppSession {
       void this.seedLidMappings().catch((error) =>
         this.logHandlerError("seedLidMappings", error),
       );
+      // A contact app-state failure from an earlier connection (or while the
+      // socket was down) retries now that the socket is open.
+      if (this.pendingAppStateRecovery.size > 0) {
+        this.scheduleAppStateRecovery(500, true);
+      }
       this.maybeStartInitialBackfill();
     }
 
@@ -3584,18 +3933,35 @@ class BaileysSession implements WhatsAppSession {
 
     const events: ContactEventData[] = [];
     for (const contact of contacts) {
-      const lid =
-        typeof contact.id === "string" && isLidJid(contact.id)
+      const rawId =
+        typeof contact.id === "string" && contact.id !== ""
           ? normalizeUserJid(contact.id)
+          : "";
+      const lid =
+        rawId !== "" && isLidJid(rawId)
+          ? rawId
           : null;
-      const data = contactEvent(
-        contact,
-        lid === null ? null : (pns.get(lid) ?? null),
-      );
+      const lidTwin =
+        typeof contact.lid === "string" && isLidJid(contact.lid)
+          ? normalizeUserJid(contact.lid)
+          : null;
+      const pnForLid = lid === null ? null : (pns.get(lid) ?? null);
+      const known = this.knownContactNameState([
+        rawId,
+        lidTwin ?? "",
+        pnForLid ?? "",
+      ]);
+      const data = contactEvent(contact, pnForLid, known);
       if (data === null) continue;
+      this.rememberContactNameState(
+        [rawId, data.remote_id, data.lid_remote_id ?? "", pnForLid ?? ""],
+        data,
+      );
+      const namePriority = contactNamePriority(data.name_source);
       this.rememberDirectoryEntry({
         remote_id: data.remote_id,
         ...(data.name === undefined ? {} : { title: data.name }),
+        ...(data.name === undefined ? {} : { title_priority: namePriority }),
         ...(typeof contact.username === "string" && contact.username !== ""
           ? { username: contact.username }
           : {}),
@@ -3614,16 +3980,75 @@ class BaileysSession implements WhatsAppSession {
         chatKindFromJid(data.remote_id) === "direct" &&
         data.name !== undefined
       ) {
-        this.contactNames.set(data.remote_id, data.name);
-        // Keep the LID spelling resolvable too: a message may still arrive
-        // under the LID before its mapping is known.
-        if (data.lid_remote_id !== undefined) {
-          this.contactNames.set(data.lid_remote_id, data.name);
+        const ids = [
+          data.remote_id,
+          data.lid_remote_id ?? "",
+          rawId,
+          lidTwin ?? "",
+        ];
+        for (const id of ids) {
+          if (id === "") continue;
+          this.setContactName(id, data.name, namePriority);
         }
       }
       events.push(data);
     }
     return events;
+  }
+
+  private knownContactNameState(
+    ids: readonly string[],
+  ): KnownContactNameState | undefined {
+    let state: KnownContactNameState | undefined;
+    for (const id of ids) {
+      if (id === "") continue;
+      const found = this.contactNameStates.get(id);
+      if (found === undefined) continue;
+      state ??= {};
+      if (state.saved_name === undefined && found.saved_name !== undefined) {
+        state.saved_name = found.saved_name;
+      }
+      if (
+        state.verified_name === undefined &&
+        found.verified_name !== undefined
+      ) {
+        state.verified_name = found.verified_name;
+      }
+      if (state.notify_name === undefined && found.notify_name !== undefined) {
+        state.notify_name = found.notify_name;
+      }
+    }
+    return state;
+  }
+
+  private rememberContactNameState(
+    ids: readonly string[],
+    data: ContactEventData,
+  ): void {
+    for (const id of ids) {
+      if (id === "") continue;
+      const existing = this.contactNameStates.get(id) ?? {};
+      const next: KnownContactNameState = {
+        ...existing,
+        ...(data.saved_name === undefined
+          ? {}
+          : { saved_name: data.saved_name }),
+        ...(data.verified_name === undefined
+          ? {}
+          : { verified_name: data.verified_name }),
+        ...(data.notify_name === undefined
+          ? {}
+          : { notify_name: data.notify_name }),
+      };
+      this.contactNameStates.set(id, next);
+    }
+  }
+
+  private setContactName(id: string, name: string, priority: number): void {
+    const existingPriority = this.contactNamePriorities.get(id) ?? -1;
+    if (priority < existingPriority) return;
+    this.contactNames.set(id, name);
+    this.contactNamePriorities.set(id, priority);
   }
 
   private async handleChats(chats: Array<Partial<Chat>>): Promise<void> {
