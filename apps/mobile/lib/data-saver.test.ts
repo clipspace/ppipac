@@ -6,7 +6,9 @@ import {
   CHAT_PHOTO_THUMB_WIDTH,
   chatPhotoThumbnailWidth,
   normalizeAutoDownload,
+  shouldAutoDownloadChatPhotoMedia,
   shouldAutoLoadAvatar,
+  shouldAutoLoadChatMedia,
   shouldAutoLoadLinkPreview,
   shouldAutoLoadMedia,
   shouldSaveIncomingToDevice,
@@ -189,6 +191,91 @@ describe("shouldUpgradeThumbnail", () => {
     expect(
       shouldUpgradeThumbnail({ currentWidth: 512, nextWidth: 0, loaded: false }),
     ).toBe(false);
+  });
+});
+
+describe("shouldAutoLoadChatMedia", () => {
+  it("loads visible chat media on wifi, cellular and unknown under the default policy", () => {
+    for (const network of [
+      "wifi",
+      "ethernet",
+      "cellular",
+      "vpn",
+      "bluetooth",
+      "other",
+      "unknown",
+    ] as const) {
+      expect(
+        shouldAutoLoadChatMedia("wifi", network, { visible: true }),
+        network,
+      ).toBe(true);
+      expect(
+        shouldAutoLoadChatMedia("always", network, { visible: true }),
+        network,
+      ).toBe(true);
+    }
+  });
+
+  it("keeps the explicit never policy and offline as opt-outs", () => {
+    for (const network of ["wifi", "cellular", "unknown"] as const) {
+      expect(
+        shouldAutoLoadChatMedia("never", network, { visible: true }),
+        network,
+      ).toBe(false);
+    }
+    expect(
+      shouldAutoLoadChatMedia("wifi", "offline", { visible: true }),
+    ).toBe(false);
+    expect(
+      shouldAutoLoadChatMedia("always", "offline", { visible: true }),
+    ).toBe(false);
+  });
+
+  it("waits for visibility and lets an explicit tap through", () => {
+    expect(
+      shouldAutoLoadChatMedia("wifi", "cellular", { visible: false }),
+    ).toBe(false);
+    expect(
+      shouldAutoLoadChatMedia("wifi", "cellular", {
+        visible: true,
+        manual: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAutoLoadChatMedia("never", "wifi", {
+        visible: true,
+        manual: true,
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("shouldAutoDownloadChatPhotoMedia", () => {
+  const base = {
+    policy: "wifi" as const,
+    network: "unknown" as const,
+    kind: "image",
+    viewOnce: false,
+    deleted: false,
+    visible: true,
+    alreadyDownloaded: false,
+  };
+
+  it("prefetches a visible ordinary photo on unknown/cellular/wifi", () => {
+    expect(shouldAutoDownloadChatPhotoMedia(base)).toBe(true);
+    expect(shouldAutoDownloadChatPhotoMedia({ ...base, network: "cellular" })).toBe(true);
+    expect(shouldAutoDownloadChatPhotoMedia({ ...base, network: "wifi" })).toBe(true);
+  });
+
+  it("skips view-once, deleted, non-image, hidden, cached and never-policy items", () => {
+    expect(shouldAutoDownloadChatPhotoMedia({ ...base, viewOnce: true })).toBe(false);
+    expect(shouldAutoDownloadChatPhotoMedia({ ...base, deleted: true })).toBe(false);
+    expect(shouldAutoDownloadChatPhotoMedia({ ...base, kind: "video" })).toBe(false);
+    expect(shouldAutoDownloadChatPhotoMedia({ ...base, kind: "sticker" })).toBe(false);
+    expect(shouldAutoDownloadChatPhotoMedia({ ...base, visible: false })).toBe(false);
+    expect(shouldAutoDownloadChatPhotoMedia({ ...base, alreadyDownloaded: true })).toBe(false);
+    expect(shouldAutoDownloadChatPhotoMedia({ ...base, policy: "never" })).toBe(false);
+    expect(shouldAutoDownloadChatPhotoMedia({ ...base, network: "offline" })).toBe(false);
   });
 });
 

@@ -52,7 +52,11 @@ import {
 } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { queryKeys } from "@/lib/query";
-import { useAutoDownloadAllowed } from "@/lib/use-auto-download";
+import {
+  useAutoDownloadPolicy,
+  useNetworkSnapshot,
+} from "@/lib/use-auto-download";
+import { shouldAutoLoadChatMedia } from "@/lib/data-saver";
 import { colors, fonts, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
@@ -166,7 +170,9 @@ function MediaThumb({
   reduced: boolean;
 }) {
   const [failed, setFailed] = useState(false);
-  const autoDownload = useAutoDownloadAllowed();
+  const policy = useAutoDownloadPolicy();
+  const network = useNetworkSnapshot();
+  const autoDownload = shouldAutoLoadChatMedia(policy, network);
   const canShowImage =
     !failed &&
     autoDownload &&

@@ -523,7 +523,11 @@ export function imageSource(
   };
 }
 
-/** Web cannot send headers from an <Image>; fetch an object URL instead. */
+/**
+ * Web cannot send headers from an <Image>; fetch an object URL instead.
+ * XHR reports `progress` events with Content-Length so the bubble can paint a
+ * real download bar; a fallback fetch keeps the old path if XHR is unavailable.
+ */
 export async function fetchMediaObjectUrl(
   mediaId: string,
   options: {
@@ -532,18 +536,57 @@ export async function fetchMediaObjectUrl(
     open?: boolean;
     width?: number;
   } = {},
+  onProgress?: (fraction: number) => void,
 ): Promise<string> {
-  const response = await fetch(api.mediaUri(mediaId, options), {
-    headers: api.mediaHeaders(),
-  });
-  if (!response.ok) {
-    throw new Error(
-      response.status === 410
+  const url = api.mediaUri(mediaId, options);
+  const headers = api.mediaHeaders();
+  const errorForStatus = (status: number) =>
+    new Error(
+      status === 410
         ? translateCurrent("err.viewOnceOpened")
         : translateCurrent("media.loadFailed"),
     );
+  if (typeof XMLHttpRequest !== "undefined") {
+    return new Promise<string>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("GET", url);
+      xhr.responseType = "blob";
+      for (const [name, value] of Object.entries(headers)) {
+        try {
+          xhr.setRequestHeader(name, value);
+        } catch {
+          // A forbidden header must not break the native-web fallback below.
+        }
+      }
+      xhr.addEventListener("progress", (event) => {
+        if (!event.lengthComputable || event.total <= 0) return;
+        onProgress?.(Math.min(1, event.loaded / event.total));
+      });
+      xhr.addEventListener("load", () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          if (!xhr.response) {
+            reject(errorForStatus(500));
+            return;
+          }
+          onProgress?.(1);
+          resolve(URL.createObjectURL(xhr.response as Blob));
+          return;
+        }
+        reject(errorForStatus(xhr.status));
+      });
+      xhr.addEventListener("error", () => reject(errorForStatus(0)));
+      xhr.addEventListener("abort", () =>
+        reject(new Error(translateCurrent("media.downloadInterrupted"))),
+      );
+      xhr.send();
+    });
+  }
+  const response = await fetch(url, { headers });
+  if (!response.ok) {
+    throw errorForStatus(response.status);
   }
   const blob = await response.blob();
+  onProgress?.(1);
   return URL.createObjectURL(blob);
 }
 
@@ -702,7 +745,11 @@ export async function downloadMedia(
 ): Promise<string> {
   if (Platform.OS === "web") {
     options.onProgress?.(0);
-    const uri = await fetchMediaObjectUrl(media.id, options);
+    const uri = await fetchMediaObjectUrl(
+      media.id,
+      { reveal: options.reveal, open: options.open },
+      (fraction) => options.onProgress?.(fraction),
+    );
     options.onProgress?.(1);
     return uri;
   }

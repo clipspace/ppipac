@@ -66,6 +66,53 @@ export function shouldAutoLoadMedia(
 }
 
 /**
+ * Incoming chat photos are the content of the message, not an optional extra:
+ * once a row is on screen they load on Wi-Fi, cellular and unknown networks
+ * (older native binaries without `expo-network` report `unknown`). The stored
+ * default policy is `wifi`, so keeping the old Wi-Fi-only gate here turned every
+ * photo on mobile data into an "Open" placeholder. The explicit `never` policy
+ * remains the user's opt-out, and offline still waits for a connection.
+ */
+export function shouldAutoLoadChatMedia(
+  policy: AutoDownloadPolicy,
+  network: UpdateNetwork,
+  options: { visible?: boolean; manual?: boolean } = {},
+): boolean {
+  if (options.manual === true) return true;
+  if (options.visible === false) return false;
+  if (policy === "never") return false;
+  return network !== "offline";
+}
+
+export interface ChatPhotoDownloadInput {
+  policy: AutoDownloadPolicy;
+  network: UpdateNetwork;
+  kind?: string | null;
+  viewOnce?: boolean;
+  deleted?: boolean;
+  visible?: boolean;
+  alreadyDownloaded?: boolean;
+  manual?: boolean;
+}
+
+/**
+ * Whether a visible ordinary chat photo should be fetched at full resolution
+ * in the background once its thumbnail preview is on screen. Only plain photos
+ * upgrade: view-once, deleted and non-image media keep their own flows.
+ */
+export function shouldAutoDownloadChatPhotoMedia(
+  input: ChatPhotoDownloadInput,
+): boolean {
+  if (input.alreadyDownloaded === true) return false;
+  if (input.viewOnce === true || input.deleted === true) return false;
+  if (input.kind !== "image") return false;
+  return shouldAutoLoadChatMedia(input.policy, input.network, {
+    visible: input.visible,
+    manual: input.manual,
+  });
+}
+
+/**
  * Sharp chat-bubble preview size. The server is expected to serve this as a
  * cached `?w=1280` JPEG generated from the original photo; the app falls back
  * to the default 512 px thumbnail when an older server rejects it.

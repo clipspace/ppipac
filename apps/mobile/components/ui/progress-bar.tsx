@@ -40,14 +40,17 @@ export function ProgressBar({
   const reduced = useReducedMotion();
   const clamped = Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0));
   const percent = Math.round(clamped * 100);
+  const indeterminate = live && clamped === 0;
   const target = clamped > 0 ? Math.max(2, percent) : 0;
   // The sheen travels in pixels; measuring the track keeps the drift smooth on
   // both the native and the web renderer, where percentage transforms differ.
   const [trackWidth, setTrackWidth] = useState(0);
   const sheenWidth = Math.max(24, trackWidth * 0.45);
+  const segmentWidth = Math.max(32, trackWidth * 0.34);
 
   const fill = useSharedValue(target);
   const drift = useSharedValue(0);
+  const slide = useSharedValue(0);
 
   useEffect(() => {
     fill.value = reduced
@@ -59,7 +62,20 @@ export function ProgressBar({
   }, [fill, reduced, target]);
 
   useEffect(() => {
-    if (!live || reduced || target === 0) {
+    if (!indeterminate || reduced) {
+      slide.value = 0;
+      return;
+    }
+    slide.value = 0;
+    slide.value = withRepeat(
+      withTiming(1, { duration: 1200, easing: Easing.inOut(Easing.ease) }),
+      -1,
+      false,
+    );
+  }, [indeterminate, reduced, slide]);
+
+  useEffect(() => {
+    if (!live || reduced || target === 0 || indeterminate) {
       drift.value = 0;
       return;
     }
@@ -69,7 +85,7 @@ export function ProgressBar({
       -1,
       false,
     );
-  }, [drift, live, reduced, target]);
+  }, [drift, indeterminate, live, reduced, target]);
 
   // `width` is a layout property and repaints the row on every frame, so the
   // fill is always full width and only its transform changes. A scaleX happens
@@ -90,6 +106,14 @@ export function ProgressBar({
       { translateX: -sheenWidth + drift.value * (trackWidth + sheenWidth) },
     ],
   }));
+  const indeterminateStyle = useAnimatedStyle(() => ({
+    transform: [
+      {
+        translateX:
+          slide.value * Math.max(0, trackWidth - segmentWidth),
+      },
+    ],
+  }));
 
   return (
     <View
@@ -102,17 +126,32 @@ export function ProgressBar({
         if (next > 0 && next !== trackWidth) setTrackWidth(next);
       }}
     >
-      <Animated.View
-        style={[
-          styles.fill,
-          { height, borderRadius: height / 2, backgroundColor: tone },
-          fillStyle,
-        ]}
-      >
+      {indeterminate ? (
         <Animated.View
-          style={[styles.sheen, { width: sheenWidth }, driftStyle]}
+          style={[
+            styles.fill,
+            {
+              height,
+              width: segmentWidth,
+              borderRadius: height / 2,
+              backgroundColor: tone,
+            },
+            indeterminateStyle,
+          ]}
         />
-      </Animated.View>
+      ) : (
+        <Animated.View
+          style={[
+            styles.fill,
+            { height, borderRadius: height / 2, backgroundColor: tone },
+            fillStyle,
+          ]}
+        >
+          <Animated.View
+            style={[styles.sheen, { width: sheenWidth }, driftStyle]}
+          />
+        </Animated.View>
+      )}
     </View>
   );
 }

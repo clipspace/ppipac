@@ -42,7 +42,6 @@ import {
   shouldPrepareAutoSave,
 } from "@/lib/auto-save";
 import {
-  useAutoDownloadAllowed,
   useAutoDownloadPolicy,
   useNetworkSnapshot,
   useSaveToDeviceEnabled,
@@ -50,9 +49,16 @@ import {
 import {
   CHAT_PHOTO_DATA_SAVER_WIDTH,
   chatPhotoThumbnailWidth,
+  shouldAutoDownloadChatPhotoMedia,
+  shouldAutoLoadChatMedia,
   shouldUpgradeThumbnail,
   thumbnailWidthFor,
 } from "@/lib/data-saver";
+import {
+  mapDownloadProgress,
+  progressEmissionKey,
+} from "@/lib/download-progress";
+import { enqueueChatPhotoDownload } from "@/lib/media-prefetch-queue";
 import { createExclusiveLock } from "@/lib/export-guard";
 import { useVideoInViewport } from "@/components/video-visibility";
 import {
@@ -164,6 +170,37 @@ function MediaLoading({ kind }: { kind: BetaMessage["kind"] }) {
   );
 }
 
+/**
+ * Slim progress strip over a media bubble while its full bytes land. A known
+ * `Content-Length` gives a determinate fill and percent; without a total the
+ * strip stays indeterminate so the bubble still shows the transfer is live.
+ */
+function MediaDownloadProgress({
+  fraction,
+  label,
+  style,
+}: {
+  fraction: number | null;
+  label: string;
+  style?: object;
+}) {
+  const view = mapDownloadProgress(fraction);
+  return (
+    <View style={[styles.mediaProgress, style]} pointerEvents="none">
+      <AppText variant="micro" color={colors.text} numberOfLines={1}>
+        {label}
+        {view.indeterminate ? "" : ` · ${view.percent}%`}
+      </AppText>
+      <ProgressBar
+        value={view.value}
+        height={3}
+        live={view.indeterminate}
+        label={label}
+      />
+    </View>
+  );
+}
+
 interface ViewerMediaSurfaceProps {
   item: ViewerMediaItem;
   /** This surface belongs to the message whose bubble was tapped. */
@@ -175,6 +212,8 @@ interface ViewerMediaSurfaceProps {
   initialRequest: { reveal: boolean; open: boolean } | null;
   initialVideoUri: string | null;
   initialPosterUri: string | null;
+  /** The bubble already auto-downloaded the full photo into the local cache. */
+  initialImageUri: string | null;
   chromeVisible: boolean;
   pinchZoomPref: boolean;
   controlsBottom: number;
@@ -212,6 +251,7 @@ function ViewerMediaSurface({
   initialRequest,
   initialVideoUri,
   initialPosterUri,
+  initialImageUri,
   chromeVisible,
   pinchZoomPref,
   controlsBottom,
@@ -260,11 +300,14 @@ function ViewerMediaSurface({
 
   const label = t(mediaKindKey(media.kind));
   const [error, setError] = useState<string | null>(null);
-  const [webUri, setWebUri] = useState<string | null>(null);
+  const [webUri, setWebUri] = useState<string | null>(() =>
+    !isVideo && isOriginal ? initialImageUri : null,
+  );
   const [videoUri, setVideoUri] = useState<string | null>(() =>
     isVideo && isOriginal ? initialVideoUri : null,
   );
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
+  const videoProgressKeyRef = useRef<string | null>(null);
   const onPhotoLoadRef = useRef(onPhotoLoad);
   onPhotoLoadRef.current = onPhotoLoad;
   /**
@@ -377,7 +420,14 @@ function ViewerMediaSurface({
   }, [isOriginal, initialVideoUri, videoUri]);
 
   useEffect(() => {
+    if (!isVideo && isOriginal && initialImageUri) {
+      setWebUri(initialImageUri);
+    }
+  }, [initialImageUri, isOriginal, isVideo]);
+
+  useEffect(() => {
     if (Platform.OS !== "web" || isVideo) return;
+    if (isOriginal && initialImageUri) return;
     let alive = true;
     let objectUrl: string | null = null;
     setError(null);
@@ -404,7 +454,15 @@ function ViewerMediaSurface({
       alive = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [isVideo, media.id, request.open, request.reveal, t]);
+  }, [
+    initialImageUri,
+    isOriginal,
+    isVideo,
+    media.id,
+    request.open,
+    request.reveal,
+    t,
+  ]);
 
   useEffect(() => {
     if (!isVideo || !isCurrent || !active || videoUri) return;
@@ -420,12 +478,18 @@ function ViewerMediaSurface({
     }
     let alive = true;
     const stillWanted = () => alive && !leavingRef.current;
+    videoProgressKeyRef.current = null;
     setVideoProgress(0);
     setError(null);
     void downloadMedia(media, {
       reveal: revealArchived,
       onProgress: (fraction) => {
-        if (stillWanted()) setVideoProgress(fraction);
+        if (!stillWanted()) return;
+        const key = progressEmissionKey(fraction);
+        if (key === videoProgressKeyRef.current) return;
+        videoProgressKeyRef.current = key;
+        const view = mapDownloadProgress(fraction);
+        setVideoProgress(view.indeterminate ? null : view.value);
       },
     })
       .then((uri) => {
@@ -534,6 +598,7 @@ function ViewerMediaSurface({
       );
     }
     if (!videoUri) {
+      const loadingProgress = mapDownloadProgress(videoProgress);
       return (
         <ViewerSwipeSurface
           active={active && isCurrent}
@@ -564,12 +629,20 @@ function ViewerMediaSurface({
           <View style={styles.viewerLoading} pointerEvents="none">
             <ActivityIndicator size="small" color={colors.text} />
             <AppText variant="micro" color={colors.text}>
-              {videoProgress && videoProgress > 0
+              {!loadingProgress.indeterminate
                 ? t("media.loadingVideoProgress", {
-                    progress: Math.round(videoProgress * 100),
+                    progress: loadingProgress.percent,
                   })
                 : t("media.loadingVideo")}
             </AppText>
+            <View style={styles.viewerProgressBar}>
+              <ProgressBar
+                value={loadingProgress.value}
+                height={3}
+                live={loadingProgress.indeterminate}
+                label={t("media.loadingTheVideo")}
+              />
+            </View>
           </View>
           {error ? (
             <View style={styles.viewerError} pointerEvents="none">
@@ -613,7 +686,9 @@ function ViewerMediaSurface({
       ? webUri
         ? { uri: webUri }
         : undefined
-      : imageSource(media.id, request);
+      : initialImageUri
+        ? { uri: initialImageUri }
+        : imageSource(media.id, request);
 
   return (
     <View style={styles.viewerSurface}>
@@ -718,7 +793,6 @@ const MediaViewBody = memo(function MediaViewBody({
   const { t } = useI18n();
   const media = message.media;
   const visible = useVideoInViewport(message.id);
-  const autoDownloadAllowed = useAutoDownloadAllowed();
   const autoDownloadPolicy = useAutoDownloadPolicy();
   const network = useNetworkSnapshot();
   const saveToDevice = useSaveToDeviceEnabled();
@@ -728,8 +802,13 @@ const MediaViewBody = memo(function MediaViewBody({
   const [largeThumbFailed, setLargeThumbFailed] = useState(false);
   useEffect(() => {
     setLargeThumbFailed(false);
+    setLocalImageFailed(false);
   }, [media?.id]);
-  const inlineAllowed = manualLoad || (autoDownloadAllowed && visible);
+  const previewAutoAllowed = shouldAutoLoadChatMedia(
+    autoDownloadPolicy,
+    network,
+  );
+  const inlineAllowed = manualLoad || (previewAutoAllowed && visible);
   const posterIsVideo = media?.kind === "video";
   const { width: screenWidth, scale: screenScale } = useWindowDimensions();
   const dialog = useDialog();
@@ -753,9 +832,34 @@ const MediaViewBody = memo(function MediaViewBody({
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
+  const bubbleProgressKeyRef = useRef<string | null>(null);
+  /** ProgressBar state for openFile/prepareAudio; ignored for stale/long waits. */
+  const applyBubbleProgress = useCallback((fraction: number) => {
+    const key = progressEmissionKey(fraction);
+    if (key === bubbleProgressKeyRef.current) return;
+    bubbleProgressKeyRef.current = key;
+    const view = mapDownloadProgress(fraction);
+    setDownloadProgress(view.indeterminate ? null : view.value);
+  }, []);
   /** Shown under the poster when the platform had to fall back to a share sheet. */
   const [videoHint, setVideoHint] = useState<string | null>(null);
   const [thumbUri, setThumbUri] = useState<string | null>(null);
+  /** The auto-downloaded full photo in the local cache (native file URI or web blob). */
+  const [fullImageUri, setFullImageUri] = useState<string | null>(null);
+  const [localImageFailed, setLocalImageFailed] = useState(false);
+  const [photoDownloading, setPhotoDownloading] = useState(false);
+  const [photoDownloadProgress, setPhotoDownloadProgress] = useState<number | null>(
+    null,
+  );
+  const photoProgressKeyRef = useRef<string | null>(null);
+  const fullImageUriRef = useRef<string | null>(null);
+  fullImageUriRef.current = fullImageUri;
+  const messageRef = useRef(message);
+  messageRef.current = message;
+  const mediaRef = useRef(media);
+  mediaRef.current = media;
+  const saveToDeviceRef = useRef(saveToDevice);
+  saveToDeviceRef.current = saveToDevice;
   /** The downloaded clip, once the full-screen viewer can play it. */
   const [videoUri, setVideoUri] = useState<string | null>(null);
   /** Whether the full-screen video is playing (paused clips keep chrome up). */
@@ -790,6 +894,10 @@ const MediaViewBody = memo(function MediaViewBody({
     return () => {
       mountedRef.current = false;
       releaseAllOneShot();
+      const uri = fullImageUriRef.current;
+      if (uri && Platform.OS === "web" && uri.startsWith("blob:")) {
+        URL.revokeObjectURL(uri);
+      }
     };
   }, [releaseAllOneShot]);
   // Closing the full-screen viewer drops any one-shot view-once temp bytes
@@ -1146,6 +1254,12 @@ const MediaViewBody = memo(function MediaViewBody({
    * ever true for the unopened message, before the server recorded the view.
    */
   const waitingToOpen = viewOnce && !alreadyViewed && !opened;
+  /** Plain incoming/outgoing photo we may preview and prefetch in the clear. */
+  const ordinaryPhoto =
+    media?.kind === "image" &&
+    previewState === "normal" &&
+    !viewOnce &&
+    !message.deleted;
 
   // Every open starts with the chrome on and the photo whole; the zoom itself
   // lives inside `ZoomableImage` and resets with the modal. A video starts
@@ -1255,18 +1369,33 @@ const MediaViewBody = memo(function MediaViewBody({
     thumbRequestWidth !== CHAT_PHOTO_DATA_SAVER_WIDTH
       ? thumbRequestWidth
       : undefined;
+  // Once the full photo lands in the local cache, prefer it over the
+  // thumbnail; it opens instantly and skips another network fetch.
+  const localImageSource = useMemo(
+    () =>
+      fullImageUri && ordinaryPhoto ? { uri: fullImageUri } : undefined,
+    [fullImageUri, ordinaryPhoto],
+  );
   // Stable source object: expo-image compares source identity, so rebuilding
   // `{ uri, headers }` on every re-render can restart or drop the load.
   const nativeThumbSource = useMemo(
     () =>
       media && thumbSource
-        ? imageSource(media.id, {
+        ? (localImageSource ??
+          imageSource(media.id, {
             thumbnail: thumbMode,
             reveal: revealArchived,
             ...(thumbWidthParam ? { width: thumbWidthParam } : {}),
-          })
+          }))
         : undefined,
-    [media, revealArchived, thumbMode, thumbSource, thumbWidthParam],
+    [
+      localImageSource,
+      media,
+      revealArchived,
+      thumbMode,
+      thumbSource,
+      thumbWidthParam,
+    ],
   );
   // Stickers get no JPEG thumbnail (that would flatten their transparency),
   // so the webp itself is the preview — but only for ordinary stickers, never
@@ -1354,6 +1483,79 @@ const MediaViewBody = memo(function MediaViewBody({
     thumbSource,
   ]);
 
+  // Background full-resolution photo prefetch: show the thumbnail immediately,
+  // stream the original into the cache with bounded concurrency, paint its
+  // progress on the bubble, and use the cached file for the viewer. View-once,
+  // deleted, non-image and explicit `never` policy items keep their own flows.
+  const fullPhotoWanted =
+    Boolean(media) &&
+    ordinaryPhoto &&
+    canPreview &&
+    !localImageFailed &&
+    fullImageUri === null &&
+    shouldAutoDownloadChatPhotoMedia({
+      policy: autoDownloadPolicy,
+      network,
+      kind: media?.kind,
+      viewOnce,
+      deleted: Boolean(message.deleted),
+      visible,
+      alreadyDownloaded: fullImageUri !== null,
+    });
+
+  useEffect(() => {
+    if (!fullPhotoWanted) return;
+    const targetMedia = mediaRef.current;
+    if (!targetMedia) return;
+    const controller = new AbortController();
+    let alive = true;
+    photoProgressKeyRef.current = null;
+    setPhotoDownloading(true);
+    setPhotoDownloadProgress(null);
+    void enqueueChatPhotoDownload(
+      () =>
+        downloadMedia(targetMedia, {
+          reveal: revealArchived,
+          onProgress: (fraction) => {
+            if (!alive) return;
+            const key = progressEmissionKey(fraction);
+            if (key === photoProgressKeyRef.current) return;
+            photoProgressKeyRef.current = key;
+            const view = mapDownloadProgress(fraction);
+            setPhotoDownloadProgress(view.indeterminate ? null : view.value);
+          },
+        }),
+      controller.signal,
+    )
+      .then((uri) => {
+        if (!alive) return;
+        setFullImageUri(uri);
+        setPhotoDownloading(false);
+        setPhotoDownloadProgress(null);
+        void saveIncomingMediaToDevice({
+          message: messageRef.current,
+          media: mediaRef.current ?? targetMedia,
+          uri,
+          enabled: saveToDeviceRef.current,
+        });
+      })
+      .catch(() => {
+        if (!alive) return;
+        setPhotoDownloading(false);
+        setPhotoDownloadProgress(null);
+      });
+    return () => {
+      alive = false;
+      controller.abort();
+    };
+  }, [
+    fullPhotoWanted,
+    imageRetry,
+    localImageFailed,
+    media?.id,
+    revealArchived,
+  ]);
+
   if (!media) return null;
   const label = t(mediaKindKey(media.kind));
 
@@ -1397,6 +1599,9 @@ const MediaViewBody = memo(function MediaViewBody({
   const saveAllowed = canSave(exportInput);
   const shareAllowed = canShare(exportInput);
 
+  /** Asset widths and the media download progress view used by the bubble chrome. */
+  const downloadProgressView = mapDownloadProgress(downloadProgress);
+
   /** Loading and error paint the bubble, never a raised grey box. */
   const bubbleFill =
     message.direction === "outgoing"
@@ -1429,6 +1634,7 @@ const MediaViewBody = memo(function MediaViewBody({
       setDownloading(true);
       setError(null);
       setVideoHint(null);
+      bubbleProgressKeyRef.current = null;
       setDownloadProgress(0);
       releaseAllOneShot();
       let oneShotUri: string | null = null;
@@ -1436,7 +1642,7 @@ const MediaViewBody = memo(function MediaViewBody({
         const request = requestForOpen();
         const uri = await downloadMedia(media!, {
           ...request,
-          onProgress: setDownloadProgress,
+          onProgress: applyBubbleProgress,
         });
         if (!mountedRef.current) {
           if (request.open) void discardMediaDownload(uri);
@@ -1574,11 +1780,12 @@ const MediaViewBody = memo(function MediaViewBody({
     if (downloading) return null;
     setDownloading(true);
     setError(null);
+    bubbleProgressKeyRef.current = null;
     setDownloadProgress(0);
     try {
       return await downloadMedia(media!, {
         reveal: revealArchived,
-        onProgress: setDownloadProgress,
+        onProgress: applyBubbleProgress,
       });
     } catch (cause) {
       setError(
@@ -1820,12 +2027,11 @@ const MediaViewBody = memo(function MediaViewBody({
             style={({ pressed }) => [pressed ? { opacity: 0.9 } : null]}
           >
             <Image
-              key={`${media.id}:${thumbMode ? "thumb" : "full"}:${imageRetry}:${thumbWidthParam ?? 0}`}
+              key={`${media.id}:${localImageSource ? "local" : thumbMode ? "thumb" : "full"}:${imageRetry}:${thumbWidthParam ?? 0}`}
               source={
                 Platform.OS === "web"
-                  ? thumbUri
-                    ? { uri: thumbUri }
-                    : undefined
+                  ? (localImageSource ??
+                    (thumbUri ? { uri: thumbUri } : undefined))
                   : nativeThumbSource
               }
               style={[
@@ -1835,14 +2041,22 @@ const MediaViewBody = memo(function MediaViewBody({
               ]}
               contentFit={isSticker ? "contain" : "cover"}
               transition={120}
-              recyclingKey={`${media.id}:${thumbMode ? "thumb" : "full"}:${thumbWidthParam ?? 0}`}
+              recyclingKey={`${media.id}:${localImageSource ? "local" : thumbMode ? "thumb" : "full"}:${thumbWidthParam ?? 0}`}
               cachePolicy={viewOnce || imageRetry > 0 ? "memory" : "memory-disk"}
               priority={visible ? "normal" : "low"}
               onLoadStart={() =>
-                setImageState(thumbMode ? "loading" : "loading-full")
+                setImageState(thumbMode && !localImageSource ? "loading" : "loading-full")
               }
               onLoad={() => setImageState("loaded")}
               onError={() => {
+                if (localImageSource) {
+                  // The cached file could not decode (rare); fall back to the
+                  // server thumbnail rather than leaving a broken bubble.
+                  setLocalImageFailed(true);
+                  setFullImageUri(null);
+                  setImageState("loading");
+                  return;
+                }
                 if (thumbMode && thumbWidthParam) {
                   // Responsive width unavailable (old server or missing
                   // variant): retry once with the standard 512 px thumbnail.
@@ -1860,22 +2074,32 @@ const MediaViewBody = memo(function MediaViewBody({
               }}
               accessibilityIgnoresInvertColors
             />
-            {imageState !== "loaded" ? <MediaLoading kind={media.kind} /> : null}
+            {imageState !== "loaded" && !localImageSource ? (
+              <MediaLoading kind={media.kind} />
+            ) : null}
+            {photoDownloading && !posterIsVideo ? (
+              <MediaDownloadProgress
+                fraction={photoDownloadProgress}
+                label={t("media.downloadingKind", {
+                  kind: label.toLowerCase(),
+                })}
+              />
+            ) : null}
             {posterIsVideo && downloading ? (
               <View style={styles.videoProgress} pointerEvents="none">
                 <ActivityIndicator size="small" color={colors.text} />
                 <AppText variant="micro" color={colors.text}>
-                  {downloadProgress && downloadProgress > 0
+                  {!downloadProgressView.indeterminate
                     ? t("media.loadingVideoProgress", {
-                        progress: Math.round(downloadProgress * 100),
+                        progress: downloadProgressView.percent,
                       })
                     : t("media.loadingVideo")}
                 </AppText>
                 <View style={styles.videoProgressBar}>
                   <ProgressBar
-                    value={downloadProgress ?? 0}
+                    value={downloadProgressView.value}
                     height={3}
-                    live={downloadProgress === 0}
+                    live={downloadProgressView.indeterminate}
                     label={t("media.loadingTheVideo")}
                   />
                 </View>
@@ -1960,9 +2184,9 @@ const MediaViewBody = memo(function MediaViewBody({
           {downloading ? (
             <View style={styles.fileProgress}>
               <ProgressBar
-                value={downloadProgress ?? 0}
+                value={downloadProgressView.value}
                 height={3}
-                live={downloadProgress === 0}
+                live={downloadProgressView.indeterminate}
                 label={t("media.downloadingAttachment")}
               />
             </View>
@@ -2043,6 +2267,9 @@ const MediaViewBody = memo(function MediaViewBody({
                                 slide.key === ownKey && Platform.OS === "web"
                                   ? thumbUri
                                   : null
+                              }
+                              initialImageUri={
+                                slide.key === ownKey ? fullImageUri : null
                               }
                               chromeVisible={chromeVisible}
                               pinchZoomPref={device.pinchZoom}
@@ -2295,6 +2522,20 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0,0,0,0.48)",
   },
   videoProgressBar: { width: "76%", maxWidth: 180 },
+  // Slim live download bar pinned to the bottom of a photo bubble.
+  mediaProgress: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingTop: 18,
+    paddingBottom: 9,
+    gap: 5,
+    backgroundColor: "rgba(0,0,0,0.38)",
+  },
+  viewerProgressBar: { width: 160, maxWidth: "60%" },
   durationPill: {
     position: "absolute",
     right: 8,
