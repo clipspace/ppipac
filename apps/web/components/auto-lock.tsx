@@ -34,8 +34,13 @@ export function AutoLock() {
   const lastActivity = useRef(Date.now());
   const locking = useRef(false);
 
+  const held = useRef(restorePending);
+  held.current = restorePending;
+
   const lockNow = useCallback(() => {
-    if (locking.current) return;
+    // Locking before the messages are here would end a restore. The next check
+    // after it locks a tab that nobody has touched meanwhile.
+    if (locking.current || held.current) return;
     locking.current = true;
     // `lock()` always zeroizes the local key, even if the server call fails.
     void lock().finally(() => {
@@ -44,8 +49,7 @@ export function AutoLock() {
   }, [lock]);
 
   useEffect(() => {
-    // Locking before the messages are here would end a restore.
-    if (status !== "unlocked" || restorePending) return;
+    if (status !== "unlocked") return;
     lastActivity.current = Date.now();
 
     const mark = () => {
@@ -83,7 +87,7 @@ export function AutoLock() {
       document.removeEventListener("visibilitychange", onVisibility);
       if (timer !== null) window.clearInterval(timer);
     };
-  }, [status, restorePending, minutes, lockNow]);
+  }, [status, minutes, lockNow]);
 
   return null;
 }
