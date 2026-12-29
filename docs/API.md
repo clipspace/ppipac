@@ -424,6 +424,9 @@ linked), preferences, scheduled messages and reminders. When the backup has
 another key, scheduled messages and reminders of the replaced account are
 removed with it.
 
+Archives made before a restore are not pruned for 30 days after it, whatever
+`retention_keep` says.
+
 **Limitation:** with the `drive.file` permission an app sees only files created
 by the same Google OAuth client. A new server must use the same Google project
 credentials (`GOOGLE_CLIENT_ID`) as the old one, otherwise the list is empty.

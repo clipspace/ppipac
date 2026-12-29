@@ -234,6 +234,52 @@ Limits to know about:
 - `server.db` and `messages.db` store size and SHA-256 of attachments in the
   clear. Whoever can read them can tell that a user has a file they know.
 
+### Restoring from Google Drive
+
+Users do this themselves in the app; `docs/API.md` describes the steps.
+
+1. On the new server set the same `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`
+   (or another client of the same Google Cloud project) as on the old one and
+   add the new redirect URI in the Google console. `BACKUP_TOKEN_KEY` may
+   differ.
+2. Create an account with **the same username**, encrypted. Everything in a
+   backup is bound to that name.
+3. Link the Google account that has the backup, choose an archive, and enter
+   the password or PIN that was in use when it was made.
+4. Messages come first and all at once; files follow in the background, newest
+   first, also across restarts. They wait while the vault is locked.
+5. Link WhatsApp and the other networks again. Their sign-ins are in the
+   archive but are not used: a session that runs on two servers breaks. Networks
+   that are already linked on this server stay linked.
+
+Not restored: sign-ins, preferences, scheduled messages, reminders, avatars, and
+view-once and disappearing content. Chats of networks other than WhatsApp belong
+to the account that was linked then; after linking again on a new server they
+continue in a new chat next to the old one.
+
+Room needed on the disk during a restore: the archive, the unpacked database
+and, when an account with messages is replaced, that account as well. Everything
+is under `DATA/restore/`, readable only by the server, and is removed after
+success, failure, cancelling, and at the next start.
+
+When a user replaces an account that has messages, the old data stays in
+`DATA/restore/<id>/previous/` for 7 days after the end. To put it back:
+
+1. Stop the server.
+2. Move `DATA/users/<username>` away and `DATA/restore/<id>/previous` to
+   `DATA/users/<username>`.
+3. In `server.db`: `UPDATE drive_media_settings SET scan_needed = 1 WHERE
+   user_id = '<user id>';`
+4. Start the server. The password or PIN from before the restore opens the
+   vault. When it wraps with the account password and that was changed since,
+   the password of that time is needed.
+
+`DATA/restore/<id>/server-rows.json` has the scheduled messages and reminders
+that were removed because the key changed (still encrypted with the old key).
+
+While a restore runs, the backup of that account rests. Archives made before a
+restore are not pruned for 30 days after it.
+
 ## 6. Updates
 
 - Server/web/desktop: build from the `beta` branch, run the full test matrix,
