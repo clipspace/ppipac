@@ -51804,6 +51804,23 @@ mod tests {
                 "parent_id": parent,
             })
         }
+        fn null_gif_comment(id: &str, parent: Option<&str>) -> Value {
+            let mut value = comment(id, parent);
+            value["gif_url"] = Value::Null;
+            value
+        }
+        fn gif_comment(id: &str, parent: Option<&str>) -> Value {
+            json!({
+                "id": id,
+                "author": {"pk": "7", "username": "bob", "full_name": "Bob", "avatar_url": null},
+                "text": "",
+                "gif_url": "https://cdn.fbsbx.com/gif-comment.gif?sig=abc",
+                "created_at": 1_700_000_000,
+                "like_count": null,
+                "reply_count": 2,
+                "parent_id": parent,
+            })
+        }
         let captured: Calls = Arc::default();
         let bridge = Router::new()
             .route(
@@ -51817,7 +51834,11 @@ mod tests {
                         reply(
                             query["media_id"].as_str().unwrap_or_default(),
                             json!({
-                                "items": [comment("17", None)],
+                                "items": [
+                                    comment("17", None),
+                                    gif_comment("18", None),
+                                    null_gif_comment("16", None),
+                                ],
                                 "next_cursor": "min:{\"a\":\"b&c\"}",
                                 "comment_count": null,
                             }),
@@ -51832,7 +51853,7 @@ mod tests {
                             .push(("post".to_owned(), body.clone()));
                         reply(
                             body["media_id"].as_str().unwrap_or_default(),
-                            json!({"comment": comment("99", Some("17"))}),
+                            json!({"comment": gif_comment("99", Some("17"))}),
                         )
                     },
                 ),
@@ -51847,7 +51868,7 @@ mod tests {
                             .push(("replies".to_owned(), query.clone()));
                         reply(
                             query["media_id"].as_str().unwrap_or_default(),
-                            json!({"items": [comment("21", Some("17"))], "next_cursor": null}),
+                            json!({"items": [gif_comment("21", Some("17"))], "next_cursor": null}),
                         )
                     },
                 ),
@@ -52003,7 +52024,11 @@ mod tests {
         assert_eq!(
             body,
             json!({
-                "items": [comment("17", None)],
+                "items": [
+                    comment("17", None),
+                    gif_comment("18", None),
+                    comment("16", None),
+                ],
                 "next_cursor": "min:{\"a\":\"b&c\"}",
                 "comment_count": null,
             })
@@ -52020,7 +52045,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
             body,
-            json!({"items": [comment("21", Some("17"))], "next_cursor": null})
+            json!({"items": [gif_comment("21", Some("17"))], "next_cursor": null})
         );
         let (status, body) = server
             .json(request(
@@ -52036,7 +52061,7 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(body, json!({"comment": comment("99", Some("17"))}));
+        assert_eq!(body, json!({"comment": gif_comment("99", Some("17"))}));
         let (status, body) = server
             .json(request(
                 account.id,

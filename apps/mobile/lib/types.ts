@@ -677,6 +677,8 @@ export interface InstagramComment {
   id: string;
   author: InstagramAuthor;
   text: string;
+  /** GIF attached to the comment, proxied URL; absent for text-only comments. */
+  gif_url?: string | null;
   /** Epoch seconds, or null when Instagram did not send a usable time. */
   created_at: number | null;
   like_count: number | null;

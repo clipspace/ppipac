@@ -8,10 +8,13 @@ import {
   commentReplyParentId,
   commentsLoadErrorKey,
   commentSubmitText,
+  commentVisual,
   draftForReplyTarget,
   EMPTY_COMMENT_THREAD,
+  INSTAGRAM_COMMENT_GIF_URL_MAX_LENGTH,
   INSTAGRAM_COMMENT_MAX_LENGTH,
   isConfirmedComment,
+  normalizeCommentGifUrl,
   normalizeInstagramComment,
   normalizeInstagramCommentsPage,
   withPostedComments,
@@ -65,6 +68,57 @@ describe("comment payloads", () => {
 
   it("survives a payload that is not an object", () => {
     expect(normalizeInstagramCommentsPage(null).items).toEqual([]);
+  });
+
+  it("keeps an https GIF URL on a comment whose text is empty", () => {
+    const gif = "https://cdn.fbsbx.com/v/t59/gif.gif?sig=abc";
+    const comment = normalizeInstagramComment(
+      raw("1", { text: "", gif_url: `  ${gif}  ` }),
+    );
+    expect(comment?.text).toBe("");
+    expect(comment?.gif_url).toBe(gif);
+    expect(normalizeInstagramComment(raw("2"))?.gif_url).toBeNull();
+  });
+
+  it("rejects non-https, malformed and oversized GIF URLs", () => {
+    for (const gif_url of [
+      "http://cdn.fbsbx.com/gif.gif",
+      "javascript:alert(1)",
+      "data:image/gif;base64,AAAA",
+      "not a url",
+      "",
+      5,
+      null,
+      `https://cdn.example/${"x".repeat(INSTAGRAM_COMMENT_GIF_URL_MAX_LENGTH)}`,
+    ]) {
+      expect(normalizeCommentGifUrl(gif_url), String(gif_url)).toBeNull();
+      expect(
+        normalizeInstagramComment(raw("1", { gif_url }))?.gif_url,
+      ).toBeNull();
+    }
+  });
+
+  it("picks text, GIF or both for rendering", () => {
+    const gif = "https://cdn.fbsbx.com/gif.gif";
+    expect(
+      commentVisual({ text: "", gif_url: gif }),
+    ).toEqual({ text: null, gifUrl: gif });
+    expect(commentVisual({ text: "  ", gif_url: gif })).toEqual({
+      text: null,
+      gifUrl: gif,
+    });
+    expect(commentVisual({ text: "look", gif_url: gif })).toEqual({
+      text: "look",
+      gifUrl: gif,
+    });
+    expect(commentVisual({ text: "plain", gif_url: null })).toEqual({
+      text: "plain",
+      gifUrl: null,
+    });
+    expect(commentVisual({ text: "", gif_url: "http://unsafe.example/g.gif" })).toEqual({
+      text: "",
+      gifUrl: null,
+    });
   });
 });
 

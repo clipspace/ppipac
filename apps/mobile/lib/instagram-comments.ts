@@ -12,6 +12,8 @@ import type { InstagramComment, InstagramCommentsPage } from "./types";
 export const INSTAGRAM_COMMENT_MAX_LENGTH = 2200;
 /** Show the remaining-length counter once this little room is left. */
 export const INSTAGRAM_COMMENT_COUNTER_FROM = 200;
+/** Longest GIF URL the comments sheet will hand to expo-image. */
+export const INSTAGRAM_COMMENT_GIF_URL_MAX_LENGTH = 4096;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -31,6 +33,43 @@ function count(value: unknown): number | null {
     : null;
 }
 
+/** Accept only trimmed absolute https GIF URLs; anything else stays unrendered. */
+export function normalizeCommentGifUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (
+    trimmed === "" ||
+    trimmed.length > INSTAGRAM_COMMENT_GIF_URL_MAX_LENGTH
+  ) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" && parsed.hostname !== "" ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface CommentVisual {
+  /** Text to render, or null when the comment is GIF-only. */
+  text: string | null;
+  /** Validated GIF URL to render, or null when there is none. */
+  gifUrl: string | null;
+}
+
+/** What a comment body renders: text, GIF, or both; blank text alone is kept. */
+export function commentVisual(
+  comment: Pick<InstagramComment, "text" | "gif_url">,
+): CommentVisual {
+  const gifUrl = normalizeCommentGifUrl(comment.gif_url);
+  const text = comment.text;
+  return {
+    text: gifUrl !== null && text.trim() === "" ? null : text,
+    gifUrl,
+  };
+}
+
 export function normalizeInstagramComment(
   value: unknown,
 ): InstagramComment | null {
@@ -43,6 +82,7 @@ export function normalizeInstagramComment(
     id,
     author: normalizeInstagramAuthor(record.author),
     text: typeof record.text === "string" ? record.text : "",
+    gif_url: normalizeCommentGifUrl(record.gif_url),
     created_at:
       typeof created === "number" && Number.isFinite(created) && created > 0
         ? created

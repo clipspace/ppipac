@@ -639,6 +639,8 @@ export interface InstagramComment {
   id: string;
   author: InstagramBrowseAuthor;
   text: string;
+  /** GIF attached to the comment; null when it carries only text. */
+  gif_url: string | null;
   /** Unix timestamp in seconds. */
   created_at: number;
   like_count: number | null;

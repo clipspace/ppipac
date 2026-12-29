@@ -416,6 +416,9 @@ pub struct InstagramComment {
     pub id: String,
     pub author: InstagramAuthor,
     pub text: String,
+    /// GIF attached to the comment, proxied URL; absent for text-only comments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gif_url: Option<String>,
     /// Unix timestamp in seconds.
     pub created_at: i64,
     pub like_count: Option<u64>,

@@ -18,6 +18,7 @@ import {
   View,
   type TextInputInstance,
 } from "react-native";
+import { Image } from "expo-image";
 
 import { InitialsAvatar } from "@/components/initials-avatar";
 import { AppText } from "@/components/ui/app-text";
@@ -41,6 +42,7 @@ import {
   commentReplyParentId,
   commentsLoadErrorKey,
   commentSubmitText,
+  commentVisual,
   draftForReplyTarget,
   EMPTY_COMMENT_THREAD,
   INSTAGRAM_COMMENT_COUNTER_FROM,
@@ -395,6 +397,7 @@ export function CommentsSheet({
       likes !== null ? t("experimental.comments.likes", { count: likes }) : "",
     ].filter((part) => part !== "");
     const name = comment.author.username || comment.author.full_name || "?";
+    const visual = commentVisual(comment);
     return (
       <View style={styles.comment}>
         <InitialsAvatar
@@ -406,13 +409,23 @@ export function CommentsSheet({
           retry
         />
         <View style={styles.commentCopy}>
-          <View accessible style={styles.commentText}>
+          <View accessible={visual.gifUrl === null} style={styles.commentText}>
             <AppText variant="label" numberOfLines={1}>
               {name}
             </AppText>
-            <AppText variant="body" selectable>
-              {comment.text}
-            </AppText>
+            {visual.text !== null ? (
+              <AppText variant="body" selectable>
+                {visual.text}
+              </AppText>
+            ) : null}
+            {visual.gifUrl !== null ? (
+              <CommentGif
+                uri={visual.gifUrl}
+                size={isReply ? 140 : 200}
+                label={`${name}: GIF`}
+                retryLabel={t("experimental.retry")}
+              />
+            ) : null}
             {meta.length > 0 ? (
               <AppText variant="micro" color={colors.muted}>
                 {meta.join(" · ")}
@@ -659,6 +672,78 @@ export function CommentsSheet({
   );
 }
 
+/**
+ * Bounded GIF preview for a media comment. Loading shows a spinner over an
+ * empty frame; a failed (or expired signed URL) load becomes a retry button.
+ */
+function CommentGif({
+  uri,
+  size,
+  label,
+  retryLabel,
+}: {
+  uri: string;
+  size: number;
+  label: string;
+  retryLabel: string;
+}) {
+  const [attempt, setAttempt] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setAttempt(0);
+    setLoaded(false);
+    setFailed(false);
+  }, [uri]);
+  const retry = () => {
+    setLoaded(false);
+    setFailed(false);
+    setAttempt((current) => current + 1);
+  };
+  return (
+    <View style={[styles.gifFrame, { width: size, height: size }]}>
+      {failed ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${retryLabel} ${label}`}
+          onPress={retry}
+          style={styles.gifPlaceholder}
+        >
+          <Icon name="image" size={24} color={colors.muted} />
+          <Icon name="retry" size={16} color={colors.muted} />
+        </Pressable>
+      ) : (
+        <>
+          <View
+            accessible
+            accessibilityRole="image"
+            accessibilityLabel={label}
+            style={StyleSheet.absoluteFill}
+          >
+            <Image
+              key={`${uri}#${attempt}`}
+              source={{ uri }}
+              style={StyleSheet.absoluteFill}
+              contentFit="contain"
+              transition={120}
+              cachePolicy="memory-disk"
+              onLoad={() => setLoaded(true)}
+              onError={() => setFailed(true)}
+              accessibilityIgnoresInvertColors
+              accessible={false}
+            />
+          </View>
+          {!loaded ? (
+            <View style={styles.gifPlaceholder} pointerEvents="none">
+              <ActivityIndicator size="small" color={colors.muted} />
+            </View>
+          ) : null}
+        </>
+      )}
+    </View>
+  );
+}
+
 /** Small text action below a comment with a full-size touch target. */
 function LinkButton({
   label,
@@ -704,6 +789,23 @@ const styles = StyleSheet.create({
   comment: { flexDirection: "row", gap: space.sm },
   commentCopy: { flex: 1, minWidth: 0 },
   commentText: { gap: 2 },
+  gifFrame: {
+    marginTop: space.xs,
+    alignSelf: "flex-start",
+    borderRadius: radius.control,
+    overflow: "hidden",
+    backgroundColor: colors.raised,
+  },
+  gifPlaceholder: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.xs,
+  },
   replies: { marginLeft: 42, gap: space.sm },
   repliesSpinner: { alignSelf: "flex-start" },
   replyActions: { flexDirection: "row", flexWrap: "wrap", columnGap: space.lg },

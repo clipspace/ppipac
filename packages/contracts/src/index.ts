@@ -2114,6 +2114,8 @@ export interface InstagramComment {
   id: string;
   author: InstagramAuthor;
   text: string;
+  /** GIF attached to the comment, proxied URL; omitted for text-only comments. */
+  gif_url?: string | null;
   /** Unix timestamp in seconds. */
   created_at: number;
   like_count: number | null;

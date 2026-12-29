@@ -20,8 +20,76 @@ import type { InstagramClient } from "./client.js";
 type Json = Record<string, unknown>;
 
 export const MAX_COMMENT_CURSOR_LENGTH = 4_096;
+/** Longest media URL accepted from Instagram's comment payloads. */
+export const MAX_COMMENT_GIF_URL_LENGTH = 4_096;
 
 const CURSOR_PATTERN = /^(min|max):([\s\S]+)$/;
+
+const GIF_VARIANT_KEYS = [
+  "fixed_height",
+  "fixed_height_small",
+  "fixed_height_downsampled",
+  "fixed_width",
+  "fixed_width_small",
+  "downsized",
+  "downsized_medium",
+  "original",
+] as const;
+
+/** Only absolute https URLs leave the bridge unchanged. */
+function httpsMediaUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed === "" || trimmed.length > MAX_COMMENT_GIF_URL_LENGTH) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || parsed.hostname === "") return null;
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
+function gifVariantUrl(value: unknown): string | null {
+  const direct = httpsMediaUrl(value);
+  if (direct !== null) return direct;
+  const record = asRecord(value);
+  if (record === null) return null;
+  const ownUrl = httpsMediaUrl(record["url"]);
+  if (ownUrl !== null) return ownUrl;
+  const keys = [
+    ...GIF_VARIANT_KEYS.filter((key) => key in record),
+    ...Object.keys(record).filter(
+      (key) =>
+        !(GIF_VARIANT_KEYS as readonly string[]).includes(key) &&
+        /^(fixed_(height|width)|downsized|original)/i.test(key),
+    ),
+  ];
+  for (const key of keys) {
+    const variant = record[key];
+    const url =
+      httpsMediaUrl(variant) ?? httpsMediaUrl(asRecord(variant)?.["url"]);
+    if (url !== null) return url;
+  }
+  return null;
+}
+
+/**
+ * GIF comments carry `giphy_media_info` instead of text. Prefer Instagram's
+ * proxied copy (signed cdn.fbsbx.com URL), then the static variant map; ignore
+ * malformed or non-https values instead of rendering an unsafe source.
+ */
+export function extractInstagramGifUrl(value: unknown): string | null {
+  const info = asRecord(value);
+  if (info === null) return null;
+  return (
+    gifVariantUrl(info["first_party_cdn_proxied_images"]) ??
+    gifVariantUrl(info["images"]) ??
+    gifVariantUrl(info)
+  );
+}
 
 type CursorDirection = "min" | "max";
 
@@ -98,6 +166,7 @@ export function normalizeInstagramComment(
     id,
     author,
     text: typeof comment["text"] === "string" ? comment["text"] : "",
+    gif_url: extractInstagramGifUrl(comment["giphy_media_info"]),
     created_at: takenAtSeconds(comment["created_at_utc"] ?? comment["created_at"]),
     like_count: asCount(comment["comment_like_count"]),
     reply_count: asCount(comment["child_comment_count"]) ?? 0,
@@ -206,6 +275,7 @@ export async function postInstagramComment(
     id: comment?.id ?? `unconfirmed-${randomUUID()}`,
     author: comment?.author ?? self,
     text: comment?.text || text,
+    gif_url: comment?.gif_url ?? null,
     created_at: comment?.created_at || Math.floor(Date.now() / 1_000),
     like_count: comment?.like_count ?? 0,
     reply_count: comment?.reply_count ?? 0,

@@ -177,6 +177,7 @@ describe("reading Instagram comments", () => {
           id: "17900000000000001",
           author,
           text: "text 17900000000000001",
+          gif_url: null,
           created_at: 1_700_000_000,
           like_count: 5,
           reply_count: 2,
@@ -186,6 +187,7 @@ describe("reading Instagram comments", () => {
           id: "17900000000000002",
           author,
           text: "text 17900000000000002",
+          gif_url: null,
           created_at: 1_700_000_000,
           like_count: null,
           reply_count: 0,
@@ -208,6 +210,116 @@ describe("reading Instagram comments", () => {
     });
     expect(sent[1]?.qs).toEqual({ can_support_threading: "true", min_id: minId });
     expect(second.json().next_cursor).toBeNull();
+  });
+
+  it("extracts proxied GIF urls from giphy_media_info, falling back to static", async () => {
+    const proxied = "https://cdn.fbsbx.com/v/t59.2708-21/gif-proxied.gif?sig=abc";
+    const staticUrl = "https://static.cdninstagram.com/rsrc.php/gif-static.gif";
+    handler = () => ({
+      status: "ok",
+      comments: [
+        rawComment("gif-1", {
+          text: "",
+          giphy_media_info: {
+            id: "media-1",
+            first_party_cdn_proxied_images: {
+              fixed_height: { url: proxied, width: 200, height: 180 },
+            },
+            images: {
+              fixed_height: { url: staticUrl, width: 200, height: 180 },
+            },
+          },
+        }),
+        rawComment("gif-2", {
+          text: "",
+          giphy_media_info: {
+            images: { fixed_height: { url: staticUrl } },
+          },
+        }),
+        rawComment("text-only"),
+      ],
+    });
+    const response = await get(COMMENTS, { media_id: "1001" });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().items).toMatchObject([
+      { id: "gif-1", text: "", gif_url: proxied },
+      { id: "gif-2", text: "", gif_url: staticUrl },
+      { id: "text-only", text: "text text-only", gif_url: null },
+    ]);
+  });
+
+  it("ignores malformed or unsafe GIF URLs without failing the comment", async () => {
+    handler = () => ({
+      status: "ok",
+      comments: [
+        rawComment("unsafe-1", {
+          text: "",
+          giphy_media_info: {
+            first_party_cdn_proxied_images: {
+              fixed_height: { url: "http://cdn.fbsbx.com/insecure.gif" },
+            },
+            images: { fixed_height: { url: "javascript:alert(1)" } },
+          },
+        }),
+        rawComment("unsafe-2", {
+          text: "",
+          giphy_media_info: {
+            images: { fixed_height: { url: "not a url" } },
+          },
+        }),
+        rawComment("malformed", {
+          text: "",
+          giphy_media_info: "garbage",
+        }),
+        rawComment("empty", {
+          text: "",
+          giphy_media_info: { first_party_cdn_proxied_images: { fixed_height: {} } },
+        }),
+      ],
+    });
+    const response = await get(COMMENTS, { media_id: "1001" });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().items.map((item: Json) => [item["id"], item["gif_url"]])).toEqual([
+      ["unsafe-1", null],
+      ["unsafe-2", null],
+      ["malformed", null],
+      ["empty", null],
+    ]);
+  });
+
+  it("prefers a valid proxied URL over a static one and accepts variant fallbacks", async () => {
+    const proxied = "https://cdn.fbsbx.com/gif-fixed-width.gif";
+    const staticUrl = "https://static.cdninstagram.com/gif-static.gif";
+    handler = () => ({
+      status: "ok",
+      comments: [
+        rawComment("prefers-proxied", {
+          text: "",
+          giphy_media_info: {
+            first_party_cdn_proxied_images: {
+              fixed_height: { url: "http://unsafe.example/a.gif" },
+              fixed_width: { url: proxied },
+            },
+            images: { fixed_height: { url: staticUrl } },
+          },
+        }),
+        rawComment("falls-back-when-proxied-unsafe", {
+          text: "",
+          giphy_media_info: {
+            first_party_cdn_proxied_images: {
+              fixed_height: { url: "javascript:alert(1)" },
+            },
+            images: { fixed_height: { url: `  ${staticUrl}  ` } },
+          },
+        }),
+      ],
+    });
+    const response = await get(COMMENTS, { media_id: "1001" });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().items.map((item: Json) => item["gif_url"])).toEqual([
+      proxied,
+      staticUrl,
+    ]);
   });
 
   it("follows max_id and reports an unknown count as null", async () => {
@@ -287,6 +399,7 @@ describe("posting an Instagram comment", () => {
     expect(response.json().comment).toMatchObject({
       id: "99",
       text: "nice",
+      gif_url: null,
       parent_id: "17",
       reply_count: 0,
       author: { pk: "42", username: "me" },

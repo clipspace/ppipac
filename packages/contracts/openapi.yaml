@@ -6701,6 +6701,9 @@ components:
           $ref: "#/components/schemas/InstagramAuthor"
         text:
           type: string
+        gif_url:
+          type: [string, "null"]
+          description: GIF attached to the comment, proxied URL; omitted for text-only comments.
         created_at:
           type: integer
           description: Unix timestamp in seconds.
