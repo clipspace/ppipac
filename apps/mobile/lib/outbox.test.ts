@@ -326,6 +326,9 @@ describe("enqueue and ordering", () => {
     const failed = entry("photo", { chat_id: "c1", status: "failed" });
     expect(outboxHoldsChat([failed], "c1")).toBe(false);
     expect(outboxHoldsChat([], "c1")).toBe(false);
+    // What is queued behind the failed one is still on its way, though.
+    const behind = entry("next", { chat_id: "c1", created_at: 200 });
+    expect(outboxHoldsChat([failed, behind], "c1")).toBe(true);
   });
 
   it("skips backed-off entries while preserving per-chat FIFO", () => {
@@ -352,6 +355,19 @@ describe("enqueue and ordering", () => {
     ).toBe(5_000);
     expect(nextOutboxWakeAt([entries[1]!], 1_000)).toBe(1_000);
     expect(nextOutboxWakeAt([entry("x", { status: "failed" })], 1_000)).toBeNull();
+  });
+
+  it("lets the runner pass over a permanently failed entry", () => {
+    const entries = [
+      entry("refused", { status: "failed", created_at: 100 }),
+      entry("next", { created_at: 200 }),
+    ];
+    const skip = { skipFailed: true };
+    expect(selectNextOutboxEntry(entries, 1_000, skip)?.id).toBe("next");
+    expect(nextOutboxWakeAt(entries, 1_000, skip)).toBe(1_000);
+    // Only failed ones: a paused head still keeps its chat in order.
+    const paused = [entry("p", { status: "paused_locked" }), entries[1]!];
+    expect(selectNextOutboxEntry(paused, 1_000, skip)).toBeNull();
   });
 
   it("does not select paused, failed, sending or sent entries", () => {
