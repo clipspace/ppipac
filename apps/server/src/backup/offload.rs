@@ -484,11 +484,6 @@ pub(super) fn evict_cache(config: &Config, now: i64) {
     );
 }
 
-/// Everything fetched for this account, for example after its key changed.
-pub(super) fn clear_cache(config: &Config, user_id: Uuid) {
-    let _ = fs::remove_dir_all(Cache::of(config, user_id).dir);
-}
-
 /* ------------------------------------------------------------------------- */
 /* Removing old files here                                                   */
 /* ------------------------------------------------------------------------- */
