@@ -1290,3 +1290,45 @@ async fn taking_back_delete_everything_keeps_the_files() {
         .any(|id| id.starts_with("archive-")));
     assert_ne!(gone, kept);
 }
+
+#[tokio::test]
+async fn a_late_token_of_the_old_link_is_not_used_for_the_new_one() {
+    let media = Media::new().await;
+    let person = media.linked("alice").await;
+    let state = &media.server.state;
+    let account = || async {
+        let account = state.db.get_drive_account(person.user.id).await;
+        account.expect("db").expect("linked")
+    };
+    let old = account().await;
+    media.later(5);
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    drive_connect(&media.server, &person.token, None).await;
+    let new = account().await;
+    assert_ne!(old.connected_at, new.connected_at);
+    // The refresh for the old link answers only now.
+    cache_access_token(state, person.user.id, old.connected_at, "stale", 3600);
+    let token = access_token(state, &new, false).await.expect("token");
+    assert_eq!(token, "access");
+}
+
+#[tokio::test]
+async fn the_archive_list_shows_only_the_own_ones() {
+    let media = Media::new().await;
+    let alice = media.linked("alice").await;
+    let bob = media.linked("bob").await;
+    media.post(&alice, "run", json!({})).await;
+    media.post(&bob, "run", json!({})).await;
+    media.post(&bob, "run", json!({})).await;
+    for (person, expected) in [(&alice, 1), (&bob, 2)] {
+        for locked in [false, true] {
+            if locked {
+                media.server.state.unlocks.lock(person.user.id);
+            }
+            let request = get_request("/api/v1/backup/drive/backups", &person.token);
+            let (status, body) = media.server.json(request).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["backups"].as_array().expect("list").len(), expected);
+        }
+    }
+}

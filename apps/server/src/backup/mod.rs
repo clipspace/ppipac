@@ -81,6 +81,10 @@ struct WatchState {
 #[derive(Debug, Clone)]
 struct CachedToken {
     access_token: String,
+    /// `connected_at` of the link the token belongs to. A refresh that was
+    /// under way while the user linked another Google account must not put
+    /// its token in place of the new one.
+    link: i64,
     expires_at_ms: i64,
 }
 
@@ -117,15 +121,16 @@ impl BackupRuntime {
             .clone()
     }
 
-    fn cached_token(&self, user_id: Uuid) -> Option<CachedToken> {
+    fn cached_token(&self, user_id: Uuid, link: i64) -> Option<CachedToken> {
         self.tokens
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&user_id)
+            .filter(|token| token.link == link)
             .cloned()
     }
 
-    fn store_token(&self, user_id: Uuid, access_token: String, expires_at_ms: i64) {
+    fn store_token(&self, user_id: Uuid, link: i64, access_token: String, expires_at_ms: i64) {
         self.tokens
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -133,6 +138,7 @@ impl BackupRuntime {
                 user_id,
                 CachedToken {
                     access_token,
+                    link,
                     expires_at_ms,
                 },
             );
@@ -435,6 +441,7 @@ async fn callback(
         }
     };
     let encrypted = drive::encrypt_refresh_token(&state.config, user.id, refresh_token)?;
+    let connected_at = now_ms();
     state
         .db
         .upsert_drive_account(
@@ -442,10 +449,17 @@ async fn callback(
             google_email.as_deref(),
             &encrypted,
             folder_id.as_deref(),
-            now_ms(),
+            connected_at,
         )
         .await?;
-    cache_access_token(&state, user.id, &token.access_token, token.expires_in()).await;
+    let expires_in = token.expires_in();
+    cache_access_token(
+        &state,
+        user.id,
+        connected_at,
+        &token.access_token,
+        expires_in,
+    );
     state.backup.wake_worker();
     redirect_response(&state.config, &row.return_to, "connected", None)
 }
@@ -700,8 +714,25 @@ async fn list_backups(
         .iter()
         .map(|row| (row.drive_file_id.as_str(), row))
         .collect();
+    // Other ppipac accounts may keep their archives in the same Google account.
+    let own_tag = match state.unlocks.peek_key(session.user.id) {
+        Some(key) => Some(media_crypto::MediaKeys::new(&key, &session.user.username).owner_tag()),
+        None => {
+            let settings = state.db.drive_media_settings(session.user.id).await?;
+            settings.owner_tag
+        }
+    };
+    let is_own = |file: &drive::DriveFileMeta| {
+        let mark = |name: &str| file.app_properties.get(name);
+        local_by_id.contains_key(file.id.as_str())
+            || match mark(media_drive::PROP_OWNER) {
+                Some(owner) => own_tag.as_ref() == Some(owner),
+                // From before the owner mark; those carry the username.
+                None => mark("ppipac_user") == Some(&session.user.username),
+            }
+    };
     let mut backups = Vec::with_capacity(files.len());
-    for file in files {
+    for file in files.into_iter().filter(is_own) {
         let local_row = local_by_id.get(file.id.as_str()).copied();
         let created_at = file
             .created_time
@@ -1149,13 +1180,19 @@ async fn run_backup_job(
     Ok(())
 }
 
-async fn cache_access_token(state: &AppState, user_id: Uuid, access_token: &str, expires_in: u64) {
+fn cache_access_token(
+    state: &AppState,
+    user_id: Uuid,
+    link: i64,
+    access_token: &str,
+    expires_in: u64,
+) {
     let ttl = expires_in.saturating_sub(ACCESS_TOKEN_SKEW_SECS).max(1);
     let expires_at =
         now_ms().saturating_add(i64::try_from(ttl.saturating_mul(1000)).unwrap_or(i64::MAX));
     state
         .backup
-        .store_token(user_id, access_token.to_owned(), expires_at);
+        .store_token(user_id, link, access_token.to_owned(), expires_at);
 }
 
 async fn access_token(
@@ -1165,7 +1202,10 @@ async fn access_token(
 ) -> Result<String, drive::DriveError> {
     let now = now_ms();
     if !force_refresh {
-        if let Some(cached) = state.backup.cached_token(account.user_id) {
+        if let Some(cached) = state
+            .backup
+            .cached_token(account.user_id, account.connected_at)
+        {
             if cached.expires_at_ms > now {
                 return Ok(cached.access_token);
             }
@@ -1177,10 +1217,10 @@ async fn access_token(
     cache_access_token(
         state,
         account.user_id,
+        account.connected_at,
         &response.access_token,
         response.expires_in(),
-    )
-    .await;
+    );
     Ok(response.access_token)
 }
 
