@@ -95,6 +95,7 @@ import {
   type DriveSettingsUpdate,
   type DriveStatus,
 } from "./drive-media";
+import { mediaErrorKey } from "./drive-offload";
 import {
   parseRestoreBackups,
   parseRestoreStatus,
@@ -546,6 +547,11 @@ export function describeError(error: unknown): string {
     }
     const loginMessage = loginErrorText(error.code, error.status, error.message);
     if (loginMessage) return loginMessage;
+    // "media_*" says exactly what is wrong with a file; the status does not.
+    const mediaKey = error.code.startsWith("media_")
+      ? mediaErrorKey(error.code)
+      : null;
+    if (mediaKey) return translateCurrent(mediaKey);
     switch (error.code) {
       case "unsupported_capability":
         return translateCurrent("err.unsupportedCapability");
