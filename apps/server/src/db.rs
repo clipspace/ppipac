@@ -135,6 +135,7 @@ impl Database {
             .await?;
         self.ensure_bridge_account_user_disconnected_column()
             .await?;
+        self.ensure_drive_backup_messages_column().await?;
         self.ensure_bridge_event_scope().await?;
         self.ensure_owner().await?;
         self.initialize_instance(public_url, max_users).await?;
@@ -179,6 +180,23 @@ impl Database {
                 .execute(&self.pool)
                 .await?;
         }
+        Ok(())
+    }
+
+    /// Archives recorded by older servers have no message count.
+    async fn ensure_drive_backup_messages_column(&self) -> Result<(), sqlx::Error> {
+        let columns = sqlx::query("PRAGMA table_info(drive_backups)")
+            .fetch_all(&self.pool)
+            .await?;
+        if columns
+            .iter()
+            .any(|row| row.get::<String, _>("name") == "messages")
+        {
+            return Ok(());
+        }
+        sqlx::query("ALTER TABLE drive_backups ADD COLUMN messages INTEGER")
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -2053,6 +2071,7 @@ impl Database {
         name: &str,
         size: i64,
         sha256: &str,
+        messages: Option<i64>,
         now: i64,
     ) -> Result<(), AppError> {
         let mut tx = self.pool.begin().await?;
@@ -2067,8 +2086,8 @@ impl Database {
         .await?;
         sqlx::query(
             "INSERT INTO drive_backups \
-                (id, user_id, drive_file_id, name, size, sha256, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (id, user_id, drive_file_id, name, size, sha256, messages, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(Uuid::new_v4().to_string())
         .bind(user_id.to_string())
@@ -2076,6 +2095,7 @@ impl Database {
         .bind(name)
         .bind(size)
         .bind(sha256)
+        .bind(messages)
         .bind(now)
         .execute(&mut *tx)
         .await?;
@@ -2101,7 +2121,7 @@ impl Database {
         user_id: Uuid,
     ) -> Result<Vec<DriveBackupRow>, AppError> {
         let rows = sqlx::query(
-            "SELECT id, user_id, drive_file_id, name, size, sha256, created_at \
+            "SELECT id, user_id, drive_file_id, name, size, sha256, messages, created_at \
              FROM drive_backups WHERE user_id = ? ORDER BY created_at DESC, rowid DESC",
         )
         .bind(user_id.to_string())
@@ -2290,6 +2310,8 @@ pub struct DriveBackupRow {
     pub name: String,
     pub size: i64,
     pub sha256: String,
+    /// Messages in the archive; unknown for archives of older servers.
+    pub messages: Option<i64>,
     pub created_at: i64,
 }
 
@@ -2331,6 +2353,7 @@ fn drive_backup_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<DriveBackupRow
         name: row.try_get("name")?,
         size: row.try_get("size")?,
         sha256: row.try_get("sha256")?,
+        messages: row.try_get("messages")?,
         created_at: row.try_get("created_at")?,
     })
 }

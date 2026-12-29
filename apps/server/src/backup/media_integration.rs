@@ -1042,3 +1042,47 @@ async fn a_copy_completed_after_its_deletion_is_found_and_removed() {
     media.work_for_days(8).await;
     media.assert_on_drive(&person, &[]);
 }
+
+#[tokio::test]
+async fn archives_from_before_a_database_loss_are_never_evicted() {
+    let media = Media::new().await;
+    let person = media.linked("alice").await;
+    for index in 0..9_u8 {
+        media.photo(&person, &[index]).await;
+    }
+    let uri = "/api/v1/backup/drive/settings";
+    let request = patch_json(uri, &json!({"retention_keep": 1}), &person.token);
+    assert_eq!(media.server.json(request).await.0, StatusCode::OK);
+    media.post(&person, "run", json!({})).await;
+    let archives = |media: &Media| -> Vec<String> {
+        let fake = media.fake();
+        let ids = fake.files.iter();
+        ids.filter(|(_, file)| file.metadata["appProperties"]["ppipac_kind"] == "vault-backup")
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+    let good = archives(&media);
+    assert_eq!(good.len(), 1);
+
+    media.roll_back(&person, None).await;
+    media.photo(&person, b"bridges go on").await;
+    for _ in 0..5 {
+        media.post(&person, "run", json!({})).await;
+    }
+    assert_eq!(archives(&media).len(), 6, "nothing goes on the first day");
+
+    // Days later the poor archives make room for each other, not the good one.
+    sqlx::query("UPDATE drive_backups SET created_at = created_at - 864000000")
+        .execute(media.server.state.db.pool())
+        .await
+        .expect("age");
+    sqlx::query("UPDATE settings SET value = '1' WHERE key = 'db_created_at'")
+        .execute(media.storage(&person).await.pool())
+        .await
+        .expect("age");
+    for _ in 0..3 {
+        media.post(&person, "run", json!({})).await;
+    }
+    let left = archives(&media);
+    assert!(left.contains(&good[0]) && left.len() <= 3, "{left:?}");
+}

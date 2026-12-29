@@ -136,6 +136,17 @@ pub struct TempArchive {
     pub size: u64,
     pub sha256: String,
     pub header: ArchiveHeader,
+    /// What the archived database looked like, for the retention rules.
+    pub contents: SnapshotContents,
+}
+
+/// Facts about the archived `messages.db`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnapshotContents {
+    /// `None` when the database could not be counted.
+    pub messages: Option<i64>,
+    /// When the database file was created, if it knows.
+    pub created_at: Option<i64>,
 }
 
 impl Drop for TempArchive {
@@ -212,7 +223,7 @@ pub async fn build_archive_file(
     };
 
     let snapshot_path = job_dir.join("messages.db");
-    snapshot_messages_db(&paths, &snapshot_path).await?;
+    let contents = snapshot_messages_db(&paths, &snapshot_path).await?;
 
     let archive_path = job_dir.join("vault-backup.ppbak");
     let vault_bytes = serde_json::to_vec(&serde_json::json!({
@@ -310,13 +321,18 @@ pub async fn build_archive_file(
         size,
         sha256,
         header,
+        contents,
     })
 }
 
-async fn snapshot_messages_db(paths: &UserPaths, snapshot_path: &Path) -> Result<(), AppError> {
+async fn snapshot_messages_db(
+    paths: &UserPaths,
+    snapshot_path: &Path,
+) -> Result<SnapshotContents, AppError> {
     // Never create a missing per-user messages.db as a backup side effect;
     // an in-memory empty database gives a valid empty snapshot instead.
-    let options = if paths.messages_db().exists() {
+    let exists = paths.messages_db().exists();
+    let options = if exists {
         SqliteConnectOptions::new()
             .filename(paths.messages_db())
             .busy_timeout(Duration::from_secs(5))
@@ -338,7 +354,34 @@ async fn snapshot_messages_db(paths: &UserPaths, snapshot_path: &Path) -> Result
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(snapshot_path, fs::Permissions::from_mode(0o600))?;
     }
-    Ok(())
+    if !exists {
+        // A database that is not there is as new as it gets.
+        return Ok(SnapshotContents {
+            messages: Some(0),
+            created_at: Some(crate::models::now_ms()),
+        });
+    }
+    let options = SqliteConnectOptions::new().filename(snapshot_path);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    // Both are only hints: a database without these tables is still archived.
+    let messages = sqlx::query_scalar("SELECT COUNT(*) FROM messages")
+        .fetch_one(&pool)
+        .await
+        .ok();
+    let created_at: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(storage::DB_CREATED_AT)
+        .fetch_optional(&pool)
+        .await
+        .ok()
+        .flatten();
+    pool.close().await;
+    Ok(SnapshotContents {
+        messages,
+        created_at: created_at.and_then(|at| at.parse().ok()),
+    })
 }
 
 fn hash_file(path: &Path) -> std::io::Result<(u64, String)> {

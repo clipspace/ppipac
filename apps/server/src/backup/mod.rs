@@ -20,6 +20,7 @@ pub mod media;
 mod media_crypto;
 mod media_drive;
 pub(crate) mod media_store;
+mod retention;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -46,7 +47,7 @@ use uuid::Uuid;
 use crate::api::AuthUser;
 use crate::config::Config;
 use crate::crypto;
-use crate::db::DriveAccountRow;
+use crate::db::{DriveAccountRow, DriveBackupRow};
 use crate::error::AppError;
 use crate::models::{from_ms, now, now_ms, StorageMode, User};
 use crate::state::AppState;
@@ -1109,6 +1110,7 @@ async fn run_backup_job(
             &stored_name,
             size,
             &archive.sha256,
+            archive.contents.messages,
             now,
         )
         .await?;
@@ -1138,7 +1140,7 @@ async fn run_backup_job(
         &folder_id,
         &uploaded.id,
         &owner_tag,
-        account.retention_keep,
+        &archive,
     )
     .await
     {
@@ -1309,7 +1311,7 @@ async fn apply_retention(
     folder_id: &str,
     uploaded_id: &str,
     owner_tag: &str,
-    keep: i64,
+    archive: &archive::TempArchive,
 ) -> Result<(), drive::DriveError> {
     // Several ppipac accounts may share one Google account and folder; only
     // archives of this one may be counted and deleted.
@@ -1319,19 +1321,49 @@ async fn apply_retention(
             .get(media_drive::PROP_OWNER)
             .is_some_and(|owner| owner == owner_tag)
     });
-    files.sort_by(|left, right| right.created_time.cmp(&left.created_time));
-    let mut keep = usize::try_from(keep.clamp(1, MAX_RETENTION_KEEP)).unwrap_or(10);
-    if !files.iter().any(|file| file.id == uploaded_id) {
-        keep = keep.saturating_sub(1);
-    }
-    for (index, file) in files.into_iter().enumerate() {
-        if index < keep || file.id == uploaded_id {
-            continue;
-        }
-        delete_authed(state, account, &file.id).await?;
+    // Without the records it is not known which archives are worth more.
+    let records: HashMap<String, DriveBackupRow> = state
+        .db
+        .list_drive_backup_records(account.user_id)
+        .await
+        .map_err(|_| drive::DriveError::DeleteFailed)?
+        .into_iter()
+        .map(|row| (row.drive_file_id.clone(), row))
+        .collect();
+    let old: Vec<retention::Archive> = files
+        .iter()
+        .filter(|file| file.id != uploaded_id)
+        .map(|file| {
+            let record = records.get(&file.id);
+            let created_time = file
+                .created_time
+                .as_deref()
+                .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
+                .map(|time| time.timestamp_millis());
+            let includes_media = file
+                .app_properties
+                .get("includes_media")
+                .is_some_and(|value| value == "true");
+            retention::Archive {
+                id: &file.id,
+                created_at: created_time,
+                recorded_at: record.map(|row| row.created_at),
+                messages: record.and_then(|row| row.messages),
+                // Archives with files inside say nothing about the messages.
+                size: file.size.filter(|_| !includes_media),
+            }
+        })
+        .collect();
+    let newest = retention::Newest {
+        messages: archive.contents.messages,
+        db_created_at: archive.contents.created_at,
+        size: archive.size,
+    };
+    for id in retention::to_delete(&old, newest, account.retention_keep, now_ms()) {
+        delete_authed(state, account, id).await?;
         if let Err(error) = state
             .db
-            .delete_drive_backup_record(account.user_id, &file.id)
+            .delete_drive_backup_record(account.user_id, id)
             .await
         {
             tracing::debug!(error = %error, "could not delete local backup record");

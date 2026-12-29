@@ -581,6 +581,10 @@ const MESSAGES_SCHEMA: &[&str] = &[
     )",
 ];
 
+/// Key in `settings`: when this database file was created (milliseconds).
+/// Missing in databases from before the key existed.
+pub const DB_CREATED_AT: &str = "db_created_at";
+
 /// Triggers, so that every way of deleting (also through a foreign key) leaves
 /// its evidence in the same transaction. Created after the column migrations.
 const MESSAGES_TRIGGERS: &[&str] = &[
@@ -11201,6 +11205,7 @@ fn legacy_placeholder_label(text: &str) -> Option<&'static str> {
 }
 
 async fn open_messages_pool(path: &Path) -> Result<SqlitePool, AppError> {
+    let is_new = !path.exists();
     #[cfg(test)]
     test_hooks::note_open(path);
     let options = SqliteConnectOptions::new()
@@ -11217,6 +11222,14 @@ async fn open_messages_pool(path: &Path) -> Result<SqlitePool, AppError> {
         sqlx::query(statement).execute(&pool).await?;
     }
     migrate_messages_schema(&pool).await?;
+    if is_new {
+        // Archives older than this may be all that is left of a lost database.
+        sqlx::query("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)")
+            .bind(DB_CREATED_AT)
+            .bind(now_ms().to_string())
+            .execute(&pool)
+            .await?;
+    }
     for statement in MESSAGES_INDEXES.iter().chain(MESSAGES_TRIGGERS) {
         sqlx::query(statement).execute(&pool).await?;
     }
