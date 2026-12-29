@@ -2200,6 +2200,7 @@ export const zh: Record<TranslationKey, string> = {
   "discord.hideHeader": "隐藏标题栏",
   "discord.signInTitle": "登录 Discord",
   "discord.hint": "在 ppipac 的浏览器中登录 Discord。你的密码、hCaptcha 和任何验证都会留在 Discord 页面上；ppipac 只会在你登录后读取会话令牌。如果失败，请手动使用密码或令牌。",
+  "discord.passkeyHint": "此浏览器不支持通行密钥和安全密钥。如果 Discord 要求使用，请点按“Verify with something else”，改用身份验证器验证码、短信验证码或备用代码。",
   "discord.loading": "正在加载 Discord…",
   "discord.detecting": "正在等待 Discord 登录完成…",
   "discord.detectedTitle": "已检测到 Discord 会话",

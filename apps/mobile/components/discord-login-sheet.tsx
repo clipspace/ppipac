@@ -28,10 +28,10 @@ import {
   DISCORD_CAPTURE_TIMEOUT_MS,
   DISCORD_LOGIN_RECOVERY_INITIAL,
   DISCORD_LOGIN_URL,
-  DISCORD_MOBILE_USER_AGENT,
   buildDiscordWebSession,
   classifyDiscordNavigation,
   clearDiscordBrowserData,
+  discordCleanupSettled,
   discordFreshSessionScript,
   discordIssueLine,
   discordOriginWhitelist,
@@ -118,8 +118,11 @@ export interface DiscordConnectOutcome {
   error?: string | null;
 }
 
+/** The latest cleanup; the login page waits for it (see discordCleanupSettled). */
+let cleanup: Promise<void> = Promise.resolve();
+
 function clearBrowserData(web: WebViewHandle | null = null) {
-  void clearDiscordBrowserData({
+  cleanup = clearDiscordBrowserData({
     cookieManager: CookieManager,
     injectScript: (script) => {
       try {
@@ -204,6 +207,9 @@ export function DiscordLoginSheet({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [reading, setReading] = useState(false);
+  const [browserReady, setBrowserReady] = useState(false);
+  /** Only the newest open/reload may mount the browser. */
+  const prepareRef = useRef(0);
   const [timedOut, setTimedOut] = useState(false);
   const [captured, setCaptured] = useState<DiscordWebSession | null>(null);
   const [readiness, setReadiness] =
@@ -241,6 +247,17 @@ export function DiscordLoginSheet({
     }
   }
 
+  /** Mount the login page once the previous session is really gone. */
+  function prepareBrowser() {
+    const run = (prepareRef.current += 1);
+    setBrowserReady(false);
+    void discordCleanupSettled(cleanup).then(() => {
+      if (mountedRef.current && run === prepareRef.current) {
+        setBrowserReady(true);
+      }
+    });
+  }
+
   function resetCaptureState() {
     probeRef.current = null;
     setCaptured(null);
@@ -276,7 +293,10 @@ export function DiscordLoginSheet({
     setReading(false);
     resetCaptureState();
     updateRecovery(discordRecoveryReset);
+    prepareBrowser();
     return () => {
+      prepareRef.current += 1;
+      setBrowserReady(false);
       clearBrowserData(webRef.current);
     };
     // Only a visible/open transition resets the sheet.
@@ -392,6 +412,7 @@ export function DiscordLoginSheet({
     setReading(false);
     setPhase("signingIn");
     updateRecovery(discordRecoveryReloadStarted);
+    prepareBrowser();
   }
 
   function cancel() {
@@ -521,6 +542,9 @@ export function DiscordLoginSheet({
                 <AppText variant="micro" style={styles.hint}>
                   {t("discord.hint")}
                 </AppText>
+                <AppText variant="micro" style={styles.hint}>
+                  {t("discord.passkeyHint")}
+                </AppText>
                 {!Browser ? (
                   <Notice tone="warn">{t("discord.unavailable")}</Notice>
                 ) : recovery.stopped ? (
@@ -574,128 +598,131 @@ export function DiscordLoginSheet({
             </View>
           ) : (
             <View key="discord-browser-wrap" style={styles.webWrap}>
-              <Browser
-                key={`discord-browser-${generation}`}
-                ref={webRef}
-                style={styles.web}
-                source={{ uri: startUrl }}
-                userAgent={DISCORD_MOBILE_USER_AGENT}
-                injectedJavaScript={probeScript}
-                injectedJavaScriptForMainFrameOnly
-                injectedJavaScriptBeforeContentLoaded={freshSessionScript}
-                injectedJavaScriptBeforeContentLoadedForMainFrameOnly
-                originWhitelist={ORIGIN_WHITELIST}
-                onShouldStartLoadWithRequest={(request) => {
-                  try {
-                    const decision = classifyDiscordNavigation(
-                      request?.url ?? "",
-                      { isTopFrame: request?.isTopFrame !== false },
-                    );
-                    if (decision.kind === "allow") return true;
-                    if (decision.kind === "external") {
-                      void Linking.openURL(decision.url).catch((cause) => {
-                        noteIssue("external-link", cause);
-                      });
+              {browserReady ? (
+                <Browser
+                  key={`discord-browser-${generation}`}
+                  ref={webRef}
+                  style={styles.web}
+                  source={{ uri: startUrl }}
+                  // No custom user agent: claiming another browser contradicts
+                  // everything else Discord sees and can fail its verification.
+                  injectedJavaScript={probeScript}
+                  injectedJavaScriptForMainFrameOnly
+                  injectedJavaScriptBeforeContentLoaded={freshSessionScript}
+                  injectedJavaScriptBeforeContentLoadedForMainFrameOnly
+                  originWhitelist={ORIGIN_WHITELIST}
+                  onShouldStartLoadWithRequest={(request) => {
+                    try {
+                      const decision = classifyDiscordNavigation(
+                        request?.url ?? "",
+                        { isTopFrame: request?.isTopFrame !== false },
+                      );
+                      if (decision.kind === "allow") return true;
+                      if (decision.kind === "external") {
+                        void Linking.openURL(decision.url).catch((cause) => {
+                          noteIssue("external-link", cause);
+                        });
+                      }
+                      return false;
+                    } catch (cause) {
+                      noteIssue("navigation", cause);
+                      return false;
                     }
-                    return false;
-                  } catch (cause) {
-                    noteIssue("navigation", cause);
-                    return false;
-                  }
-                }}
-                onLoadStart={() => {
-                  try {
-                    if (generation !== recoveryRef.current.generation) return;
-                    updateRecovery(discordRecoveryLoadStarted);
-                    if (phaseRef.current === "detected") return;
-                    setLoading(true);
-                    probeRef.current = null;
-                    setCaptured(null);
-                    setReadiness(EMPTY_READINESS);
-                  } catch (cause) {
-                    noteIssue("load-start", cause);
-                  }
-                }}
-                onLoadEnd={(event) => {
-                  try {
-                    if (generation !== recoveryRef.current.generation) return;
-                    setLoading(false);
-                    currentUrlRef.current =
-                      event?.nativeEvent?.url || currentUrlRef.current;
-                    if (discordPageUrl(currentUrlRef.current)) {
-                      injectScript("page-probe", probeScript);
+                  }}
+                  onLoadStart={() => {
+                    try {
+                      if (generation !== recoveryRef.current.generation) return;
+                      updateRecovery(discordRecoveryLoadStarted);
+                      if (phaseRef.current === "detected") return;
+                      setLoading(true);
+                      probeRef.current = null;
+                      setCaptured(null);
+                      setReadiness(EMPTY_READINESS);
+                    } catch (cause) {
+                      noteIssue("load-start", cause);
                     }
-                    checkSession();
-                  } catch (cause) {
-                    noteIssue("load-end", cause);
-                  }
-                }}
-                onNavigationStateChange={(state) => {
-                  try {
-                    if (generation !== recoveryRef.current.generation) return;
-                    if (typeof state?.url === "string" && state.url) {
-                      currentUrlRef.current = state.url;
+                  }}
+                  onLoadEnd={(event) => {
+                    try {
+                      if (generation !== recoveryRef.current.generation) return;
+                      setLoading(false);
+                      currentUrlRef.current =
+                        event?.nativeEvent?.url || currentUrlRef.current;
+                      if (discordPageUrl(currentUrlRef.current)) {
+                        injectScript("page-probe", probeScript);
+                      }
+                      checkSession();
+                    } catch (cause) {
+                      noteIssue("load-end", cause);
                     }
-                    if (discordPageUrl(currentUrlRef.current)) {
-                      injectScript("nav-probe", probeScript);
+                  }}
+                  onNavigationStateChange={(state) => {
+                    try {
+                      if (generation !== recoveryRef.current.generation) return;
+                      if (typeof state?.url === "string" && state.url) {
+                        currentUrlRef.current = state.url;
+                      }
+                      if (discordPageUrl(currentUrlRef.current)) {
+                        injectScript("nav-probe", probeScript);
+                      }
+                      checkSession();
+                    } catch (cause) {
+                      noteIssue("navigation-state", cause);
                     }
-                    checkSession();
-                  } catch (cause) {
-                    noteIssue("navigation-state", cause);
-                  }
-                }}
-                onMessage={(event) => {
-                  if (generation !== recoveryRef.current.generation) return;
-                  handleMessage(event);
-                }}
-                onRenderProcessGone={(event) => {
-                  handleBrowserStopped(generation, {
-                    name: "WebView",
-                    message: event?.nativeEvent?.didCrash
-                      ? "renderer crashed"
-                      : "renderer killed",
-                  });
-                }}
-                onContentProcessDidTerminate={() => {
-                  handleBrowserStopped(generation, {
-                    name: "WebView",
-                    message: "content process terminated",
-                  });
-                }}
-                onError={() => {
-                  try {
+                  }}
+                  onMessage={(event) => {
                     if (generation !== recoveryRef.current.generation) return;
-                    setLoading(false);
-                    setError(t("discord.pageLoadFailed"));
-                  } catch (cause) {
-                    noteIssue("load-error", cause);
-                  }
-                }}
-                onHttpError={() => {
-                  try {
-                    if (generation !== recoveryRef.current.generation) return;
-                    setLoading(false);
-                  } catch (cause) {
-                    noteIssue("http-error", cause);
-                  }
-                }}
-                javaScriptEnabled
-                domStorageEnabled
-                // hCaptcha runs in a third-party frame and needs its cookies;
-                // cache stays enabled so its assets load reliably.
-                cacheEnabled
-                thirdPartyCookiesEnabled
-                // No cookies are shared with the app's other WebViews; the
-                // Discord sign-in browser is cleared on close. Deliberately
-                // not incognito: that wipes the global cookie jar on Android
-                // and makes hCaptcha/verification flaky.
-                sharedCookiesEnabled={false}
-                saveFormDataDisabled
-                setSupportMultipleWindows={false}
-                javaScriptCanOpenWindowsAutomatically={false}
-                allowFileAccess={false}
-                mixedContentMode="never"
-              />
+                    handleMessage(event);
+                  }}
+                  onRenderProcessGone={(event) => {
+                    handleBrowserStopped(generation, {
+                      name: "WebView",
+                      message: event?.nativeEvent?.didCrash
+                        ? "renderer crashed"
+                        : "renderer killed",
+                    });
+                  }}
+                  onContentProcessDidTerminate={() => {
+                    handleBrowserStopped(generation, {
+                      name: "WebView",
+                      message: "content process terminated",
+                    });
+                  }}
+                  onError={() => {
+                    try {
+                      if (generation !== recoveryRef.current.generation) return;
+                      setLoading(false);
+                      setError(t("discord.pageLoadFailed"));
+                    } catch (cause) {
+                      noteIssue("load-error", cause);
+                    }
+                  }}
+                  onHttpError={() => {
+                    try {
+                      if (generation !== recoveryRef.current.generation) return;
+                      setLoading(false);
+                    } catch (cause) {
+                      noteIssue("http-error", cause);
+                    }
+                  }}
+                  javaScriptEnabled
+                  domStorageEnabled
+                  // hCaptcha runs in a third-party frame and needs its cookies;
+                  // cache stays enabled so its assets load reliably.
+                  cacheEnabled
+                  thirdPartyCookiesEnabled
+                  // No cookies are shared with the app's other WebViews; the
+                  // Discord sign-in browser is cleared on close. Deliberately
+                  // not incognito: that wipes the global cookie jar on Android
+                  // and makes hCaptcha/verification flaky.
+                  sharedCookiesEnabled={false}
+                  saveFormDataDisabled
+                  setSupportMultipleWindows={false}
+                  javaScriptCanOpenWindowsAutomatically={false}
+                  allowFileAccess={false}
+                  mixedContentMode="never"
+                />
+              ) : null}
               {loading ? (
                 <View style={styles.spinner} pointerEvents="none">
                   <ActivityIndicator color={colors.moss} />

@@ -2269,6 +2269,7 @@ export const de: Record<TranslationKey, string> = {
   "discord.hideHeader": "Kopfzeile ausblenden",
   "discord.signInTitle": "Bei Discord anmelden",
   "discord.hint": "Melde dich in ppipacs Browser bei Discord an. Dein Passwort, hCaptcha und eventuelle Überprüfungen bleiben auf der Seite von Discord; ppipac liest das Sitzungstoken erst, nachdem du angemeldet bist. Wenn das nicht funktioniert, verwende manuell dein Passwort oder einen Token.",
+  "discord.passkeyHint": "Passkeys und Sicherheitsschlüssel funktionieren in diesem Browser nicht. Wenn Discord danach fragt, tippe auf „Verify with something else“ und nutze einen Authenticator-, SMS- oder Backup-Code.",
   "discord.loading": "Discord wird geladen…",
   "discord.detecting": "Warte, bis die Discord-Anmeldung abgeschlossen ist…",
   "discord.detectedTitle": "Discord-Sitzung erkannt",

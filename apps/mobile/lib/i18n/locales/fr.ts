@@ -2275,6 +2275,7 @@ export const fr: Record<TranslationKey, string> = {
   "discord.hideHeader": "Masquer l'en-tête",
   "discord.signInTitle": "Se connecter à Discord",
   "discord.hint": "Connectez-vous à Discord dans le navigateur de ppipac. Votre mot de passe, hCaptcha et toute vérification restent sur la page de Discord ; ppipac lit uniquement le jeton de session une fois que vous êtes connecté. Si cela échoue, utilisez votre mot de passe ou un jeton manuellement.",
+  "discord.passkeyHint": "Les clés d'accès et de sécurité ne fonctionnent pas dans ce navigateur. Si Discord en demande une, touchez « Verify with something else » et utilisez un code d'authentification, un SMS ou un code de secours.",
   "discord.loading": "Chargement de Discord…",
   "discord.detecting": "En attente de la fin de la connexion à Discord…",
   "discord.detectedTitle": "Session Discord détectée",

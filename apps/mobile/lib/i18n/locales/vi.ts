@@ -2257,6 +2257,7 @@ export const vi: Record<TranslationKey, string> = {
   "discord.hideHeader": "Ẩn thanh tiêu đề",
   "discord.signInTitle": "Đăng nhập vào Discord",
   "discord.hint": "Đăng nhập vào Discord trong trình duyệt của ppipac. Mật khẩu, hCaptcha và mọi bước xác minh đều ở trên trang Discord; ppipac chỉ đọc token phiên sau khi bạn đăng nhập. Nếu cách đó không được, hãy dùng mật khẩu hoặc token thủ công.",
+  "discord.passkeyHint": "Passkey và khóa bảo mật không hoạt động trong trình duyệt này. Nếu Discord yêu cầu, hãy chạm “Verify with something else” rồi dùng mã từ ứng dụng xác thực, SMS hoặc mã dự phòng.",
   "discord.loading": "Đang tải Discord…",
   "discord.detecting": "Đang chờ hoàn tất đăng nhập Discord…",
   "discord.detectedTitle": "Đã phát hiện phiên Discord",

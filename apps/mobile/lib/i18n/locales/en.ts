@@ -2262,6 +2262,7 @@ export const en = {
   "discord.hideHeader": "Hide header",
   "discord.signInTitle": "Sign in to Discord",
   "discord.hint": "Sign in to Discord in ppipac's browser. Your password, hCaptcha and any verification stay on Discord's page; ppipac only reads the session token after you're signed in. If that fails, use your password or a token manually.",
+  "discord.passkeyHint": "Passkeys and security keys don't work in this browser. If Discord asks for one, tap “Verify with something else” and use an authenticator code, an SMS code or a backup code.",
   "discord.loading": "Loading Discord…",
   "discord.detecting": "Waiting for Discord sign-in to finish…",
   "discord.detectedTitle": "Discord session detected",

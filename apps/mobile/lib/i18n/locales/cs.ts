@@ -2255,6 +2255,7 @@ export const cs: Record<TranslationKey, string> = {
   "discord.hideHeader": "Skrýt záhlaví",
   "discord.signInTitle": "Přihlásit se do Discordu",
   "discord.hint": "Přihlaste se do Discordu v prohlížeči ppipac. Heslo, hCaptcha i případné ověření zůstávají na stránce Discordu; ppipac po přihlášení přečte jen token relace. Když to nefunguje, použijte ručně heslo nebo token.",
+  "discord.passkeyHint": "Passkey ani bezpečnostní klíč v tomhle prohlížeči nefungují. Když si o ně Discord řekne, klepněte na „Verify with something else“ a použijte kód z ověřovací aplikace, SMS nebo záložní kód.",
   "discord.loading": "Načítám Discord…",
   "discord.detecting": "Čekám na dokončení přihlášení do Discordu…",
   "discord.detectedTitle": "Relace Discordu nalezena",

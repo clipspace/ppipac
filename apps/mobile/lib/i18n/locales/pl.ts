@@ -2271,6 +2271,7 @@ export const pl: Record<TranslationKey, string> = {
   "discord.hideHeader": "Ukryj nagłówek",
   "discord.signInTitle": "Zaloguj się do Discorda",
   "discord.hint": "Zaloguj się do Discorda w przeglądarce ppipac. Twoje hasło, hCaptcha i wszelka weryfikacja pozostają na stronie Discorda; ppipac odczytuje token sesji dopiero po zalogowaniu. Jeśli to się nie uda, użyj ręcznie hasła lub tokenu.",
+  "discord.passkeyHint": "Klucze dostępu i klucze bezpieczeństwa nie działają w tej przeglądarce. Gdy Discord o nie poprosi, stuknij „Verify with something else” i użyj kodu z aplikacji, SMS-a lub kodu zapasowego.",
   "discord.loading": "Ładowanie Discorda…",
   "discord.detecting": "Oczekiwanie na zakończenie logowania do Discorda…",
   "discord.detectedTitle": "Wykryto sesję Discorda",

@@ -1,5 +1,17 @@
 # ppipac project status
 
+2026-12-29 (code on `claude/clip-pal`, NOT deployed; needs a server restart and
+a mobile OTA, no native change): messages for a locked vault survive a server
+restart (sealed queue, bridge events too), the notification says "unlock to
+read" and a tap opens the right chat after the unlock, ppipac-to-ppipac
+messages now count as unread. Discord browser sign-in no longer claims to be
+Safari on iPhone, waits for the old cookies to be gone and explains that
+passkeys do not work there.
+**Not verified:** the notification tap on a real phone, Discord with a real
+account. Every account must unlock once after the deploy before its queue is
+restart-proof. Web and desktop have no push tap to route, so only the server
+part (unread, first chat list after unlock) reaches them.
+
 2026-12-28 21:50 CET: Google Drive part A (media files uploaded one by one) and
 Instagram feed fixes 1-6 (comments sheet, seen reels, swipe gestures, sound,
 avatar retry) are live: server/bridges 18:55 CET at `127e9c88`, mobile as OTA

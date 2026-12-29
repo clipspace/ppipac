@@ -2200,6 +2200,7 @@ export const ko: Record<TranslationKey, string> = {
   "discord.hideHeader": "헤더 숨기기",
   "discord.signInTitle": "Discord 로그인",
   "discord.hint": "ppipac의 브라우저에서 Discord에 로그인하세요. 비밀번호, hCaptcha 및 모든 인증은 Discord 페이지에 남으며, ppipac은 로그인 후 세션 토큰만 읽습니다. 실패하면 비밀번호나 토큰을 직접 사용하세요.",
+  "discord.passkeyHint": "이 브라우저에서는 패스키와 보안 키를 사용할 수 없습니다. Discord가 요청하면 “Verify with something else”를 누르고 인증 앱 코드, SMS 또는 백업 코드를 사용하세요.",
   "discord.loading": "Discord 불러오는 중…",
   "discord.detecting": "Discord 로그인이 완료되기를 기다리는 중…",
   "discord.detectedTitle": "Discord 세션 감지됨",
