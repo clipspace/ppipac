@@ -2720,6 +2720,7 @@ export const uk: Record<TranslationKey, string> = {
   "settings.backupDrive.restore.ready": "Ваші повідомлення знову на місці.",
   "settings.backupDrive.restore.mediaRestoring": "Цей файл ще відновлюється.",
   "settings.backupDrive.restore.mediaMissing": "Цей файл недоступний.",
+  "settings.backupDrive.restore.quickUnlock": "Швидкий PIN і розблокування відбитком на цьому телефоні тепер вимкнено. Увімкніть їх знову в налаштуваннях облікового запису.",
   "settings.backupDrive.browserHint": "Завершіть вхід у Google Drive у браузері, а потім поверніться сюди. Ми автоматично перевіримо з’єднання.",
   "settings.backupDrive.retentionDecrease": "Зменшити кількість резервних копій для зберігання",
   "settings.backupDrive.retentionIncrease": "Збільшити кількість резервних копій для зберігання",

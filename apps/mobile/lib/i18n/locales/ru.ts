@@ -2719,6 +2719,7 @@ export const ru: Record<TranslationKey, string> = {
   "settings.backupDrive.restore.ready": "Ваши сообщения снова на месте.",
   "settings.backupDrive.restore.mediaRestoring": "Этот файл ещё восстанавливается.",
   "settings.backupDrive.restore.mediaMissing": "Этот файл недоступен.",
+  "settings.backupDrive.restore.quickUnlock": "Быстрый PIN и разблокировка по отпечатку на этом телефоне теперь выключены. Включите их снова в настройках учётной записи.",
   "settings.backupDrive.browserHint": "Завершите вход в Google Drive в браузере, а затем вернитесь сюда. Мы автоматически проверим подключение.",
   "settings.backupDrive.retentionDecrease": "Уменьшить количество резервных копий для хранения",
   "settings.backupDrive.retentionIncrease": "Увеличить количество резервных копий для хранения",

@@ -21,6 +21,11 @@ import {
   DriveMediaPanel,
   type DriveMediaAction,
 } from "@/components/settings/drive-media-panel";
+import {
+  DriveRestoreSection,
+  type RestoreOffer,
+} from "@/components/settings/drive-restore-section";
+import { takeRestoreWanted } from "@/components/drive-restore-provider";
 import { AppText } from "@/components/ui/app-text";
 import { Button } from "@/components/ui/button";
 import { useDialog } from "@/components/ui/dialog";
@@ -180,6 +185,13 @@ function AccountDriveBackupSection() {
   const [backups, setBackups] = useState<DriveBackupFile[]>([]);
   const [listErrorKey, setListErrorKey] = useState<TranslationKey | null>(null);
 
+  const [offer, setOffer] = useState<RestoreOffer>(null);
+  const clearOffer = useCallback(() => setOffer(null), []);
+  const userId = auth.user?.id;
+  useEffect(() => {
+    if (takeRestoreWanted(userId)) setOffer("wanted");
+  }, [userId]);
+
   const [snack, setSnack] = useState<Snack | null>(null);
 
   const tRef = useRef(t);
@@ -242,6 +254,7 @@ function AccountDriveBackupSection() {
         if (next.connected && authPendingRef.current) {
           setPending(false);
           setSettling(true);
+          setOffer((previous) => previous ?? "connected");
           announceConnected();
         }
       } catch (cause) {
@@ -410,6 +423,7 @@ function AccountDriveBackupSection() {
       connectedAnnouncedRef.current = true;
       // The first files are queued moments after connecting.
       setSettling(true);
+      setOffer((previous) => previous ?? "connected");
     }
     showSnack(tRef.current(toast.key), toast.tone);
     setPending(false);
@@ -1203,6 +1217,18 @@ function AccountDriveBackupSection() {
             ) : null}
           </View>
         </View>
+      ) : null}
+
+      {!isPlain && loadState === "ready" && status?.configured &&
+      !status.disconnecting ? (
+        <DriveRestoreSection
+          connected={status.connected}
+          locked={locked}
+          connectBusy={connectBusy}
+          offer={offer}
+          onOfferDone={clearOffer}
+          onReconnect={() => void handleConnect()}
+        />
       ) : null}
 
       <View style={styles.privacyCard}>

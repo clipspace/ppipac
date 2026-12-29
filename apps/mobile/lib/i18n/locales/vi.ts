@@ -2706,6 +2706,7 @@ export const vi: Record<TranslationKey, string> = {
   "settings.backupDrive.restore.ready": "Tin nhắn của bạn đã trở lại.",
   "settings.backupDrive.restore.mediaRestoring": "Tệp này vẫn đang được khôi phục.",
   "settings.backupDrive.restore.mediaMissing": "Tệp này không khả dụng.",
+  "settings.backupDrive.restore.quickUnlock": "PIN nhanh và mở khóa bằng vân tay hiện đã tắt trên điện thoại này. Hãy bật lại trong phần cài đặt tài khoản.",
   "settings.backupDrive.browserHint": "Hoàn tất đăng nhập Google Drive trong trình duyệt, rồi quay lại đây. Chúng tôi sẽ tự động kiểm tra kết nối.",
   "settings.backupDrive.retentionDecrease": "Giảm số bản sao lưu cần giữ",
   "settings.backupDrive.retentionIncrease": "Tăng số bản sao lưu cần giữ",

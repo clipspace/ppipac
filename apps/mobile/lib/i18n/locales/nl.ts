@@ -2706,6 +2706,7 @@ export const nl: Record<TranslationKey, string> = {
   "settings.backupDrive.restore.ready": "Je berichten zijn terug.",
   "settings.backupDrive.restore.mediaRestoring": "Dit bestand wordt nog hersteld.",
   "settings.backupDrive.restore.mediaMissing": "Dit bestand is niet beschikbaar.",
+  "settings.backupDrive.restore.quickUnlock": "De snelle PIN en ontgrendelen met vingerafdruk staan nu uit op deze telefoon. Zet ze weer aan in de accountinstellingen.",
   "settings.backupDrive.browserHint": "Voltooi het aanmelden bij Google Drive in je browser en kom dan hier terug. We controleren de verbinding automatisch.",
   "settings.backupDrive.retentionDecrease": "Aantal te bewaren back-ups verlagen",
   "settings.backupDrive.retentionIncrease": "Aantal te bewaren back-ups verhogen",

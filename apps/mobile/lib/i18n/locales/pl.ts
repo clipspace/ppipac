@@ -2720,6 +2720,7 @@ export const pl: Record<TranslationKey, string> = {
   "settings.backupDrive.restore.ready": "Twoje wiadomości wróciły.",
   "settings.backupDrive.restore.mediaRestoring": "Ten plik jest jeszcze przywracany.",
   "settings.backupDrive.restore.mediaMissing": "Ten plik jest niedostępny.",
+  "settings.backupDrive.restore.quickUnlock": "Szybki PIN i odblokowanie odciskiem palca są teraz wyłączone na tym telefonie. Włącz je ponownie w ustawieniach konta.",
   "settings.backupDrive.browserHint": "Dokończ logowanie do Google Drive w przeglądarce, a następnie wróć tutaj. Połączenie sprawdzimy automatycznie.",
   "settings.backupDrive.retentionDecrease": "Zmniejsz liczbę przechowywanych kopii zapasowych",
   "settings.backupDrive.retentionIncrease": "Zwiększ liczbę przechowywanych kopii zapasowych",

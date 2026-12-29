@@ -114,6 +114,7 @@ export const SECTION_ROW_KEYS: Record<
     "settings.backupDrive.autoTitle",
     "settings.backupDrive.mediaTitle",
     "settings.backupDrive.retentionTitle",
+    "settings.backupDrive.restore.title",
   ],
   feedback: [
     { label: "Send feedback" },

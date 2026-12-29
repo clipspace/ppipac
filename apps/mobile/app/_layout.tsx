@@ -24,6 +24,7 @@ import { AuthProvider } from "@/lib/auth";
 import { I18nProvider } from "@/lib/i18n";
 import { AutoLock, RestoreOnResume } from "@/components/auto-lock";
 import { OutboxBridge } from "@/components/outbox-bridge";
+import { DriveRestoreProvider } from "@/components/drive-restore-provider";
 import { AppErrorBoundary } from "@/components/error-boundary";
 import { DialogProvider } from "@/components/ui/dialog";
 import { PushBridge } from "@/components/push-bridge";
@@ -207,51 +208,53 @@ export default function RootLayout() {
                   // window bare until fonts and cache settle.
                   <BootFallback message={boot.fallback ?? BOOT_FALLBACK_TEXT} />
                 ) : (
-                  <RealtimeProvider>
-                    <DialogProvider>
-                      <ShareIntentRoot>
-                        <StatusBar style={scheme === "light" ? "dark" : "light"} />
-                        <View
-                          style={{ flex: 1, backgroundColor: colors.paper }}
-                          onStartShouldSetResponderCapture={() => {
-                            // Any touch keeps the idle lock from firing; returning
-                            // false leaves the touch for the child that owns it.
-                            markActivity();
-                            return false;
-                          }}
-                        >
-                          <Stack
-                            screenOptions={{
-                              headerShown: false,
-                              contentStyle: { backgroundColor: colors.paper },
-                              animation: "fade",
-                              animationDuration: 180,
+                  <DriveRestoreProvider>
+                    <RealtimeProvider>
+                      <DialogProvider>
+                        <ShareIntentRoot>
+                          <StatusBar style={scheme === "light" ? "dark" : "light"} />
+                          <View
+                            style={{ flex: 1, backgroundColor: colors.paper }}
+                            onStartShouldSetResponderCapture={() => {
+                              // Any touch keeps the idle lock from firing; returning
+                              // false leaves the touch for the child that owns it.
+                              markActivity();
+                              return false;
                             }}
                           >
-                            <Stack.Screen name="index" />
-                            <Stack.Screen
-                              name="setup"
-                              options={{ animation: "slide_from_right" }}
-                            />
-                            <Stack.Screen name="(auth)" />
-                            <Stack.Screen name="(app)" />
-                            <Stack.Screen
-                              name="share"
-                              options={{
-                                animation: "slide_from_bottom",
-                                gestureEnabled: false,
+                            <Stack
+                              screenOptions={{
+                                headerShown: false,
+                                contentStyle: { backgroundColor: colors.paper },
+                                animation: "fade",
+                                animationDuration: 180,
                               }}
-                            />
-                          </Stack>
-                        </View>
-                        <AutoLock />
-                        <RestoreOnResume />
-                        <OutboxBridge />
-                        <UpdateGate />
-                        <PushBridge />
-                      </ShareIntentRoot>
-                    </DialogProvider>
-                  </RealtimeProvider>
+                            >
+                              <Stack.Screen name="index" />
+                              <Stack.Screen
+                                name="setup"
+                                options={{ animation: "slide_from_right" }}
+                              />
+                              <Stack.Screen name="(auth)" />
+                              <Stack.Screen name="(app)" />
+                              <Stack.Screen
+                                name="share"
+                                options={{
+                                  animation: "slide_from_bottom",
+                                  gestureEnabled: false,
+                                }}
+                              />
+                            </Stack>
+                          </View>
+                          <AutoLock />
+                          <RestoreOnResume />
+                          <OutboxBridge />
+                          <UpdateGate />
+                          <PushBridge />
+                        </ShareIntentRoot>
+                      </DialogProvider>
+                    </RealtimeProvider>
+                  </DriveRestoreProvider>
                 )}
               </AuthProvider>
             </I18nProvider>

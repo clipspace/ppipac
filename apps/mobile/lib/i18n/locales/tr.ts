@@ -2706,6 +2706,7 @@ export const tr: Record<TranslationKey, string> = {
   "settings.backupDrive.restore.ready": "Mesajlarınız geri geldi.",
   "settings.backupDrive.restore.mediaRestoring": "Bu dosya hâlâ geri yükleniyor.",
   "settings.backupDrive.restore.mediaMissing": "Bu dosya kullanılamıyor.",
+  "settings.backupDrive.restore.quickUnlock": "Hızlı PIN ve parmak iziyle kilit açma bu telefonda artık kapalı. Hesap ayarlarından yeniden açabilirsiniz.",
   "settings.backupDrive.browserHint": "Google Drive oturum açmayı tarayıcınızda tamamlayıp buraya dönün. Bağlantıyı otomatik olarak kontrol edeceğiz.",
   "settings.backupDrive.retentionDecrease": "Saklanacak yedek sayısını azalt",
   "settings.backupDrive.retentionIncrease": "Saklanacak yedek sayısını artır",

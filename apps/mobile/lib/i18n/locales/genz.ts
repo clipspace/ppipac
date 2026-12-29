@@ -2638,6 +2638,7 @@ export const genz: Record<TranslationKey, string> = {
   "settings.backupDrive.restore.ready": "Your messages are back 🎉",
   "settings.backupDrive.restore.mediaRestoring": "This file is still on its way back ⏳",
   "settings.backupDrive.restore.mediaMissing": "This file isn't available 🫥",
+  "settings.backupDrive.restore.quickUnlock": "Quick PIN and fingerprint unlock got switched off on this phone 🔒 Turn them back on in your account settings.",
   "settings.backupDrive.browserHint": "Finish signing in to Google Drive in your browser, then come back here. We'll check the connection automatically, no cap. 🔍",
   "settings.backupDrive.retentionDecrease": "Decrease backups to keep ➖",
   "settings.backupDrive.retentionIncrease": "Increase backups to keep ➕",

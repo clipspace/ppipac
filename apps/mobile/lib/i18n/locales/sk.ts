@@ -2706,6 +2706,7 @@ export const sk: Record<TranslationKey, string> = {
   "settings.backupDrive.restore.ready": "Vaše správy sú späť.",
   "settings.backupDrive.restore.mediaRestoring": "Tento súbor sa ešte obnovuje.",
   "settings.backupDrive.restore.mediaMissing": "Tento súbor nie je dostupný.",
+  "settings.backupDrive.restore.quickUnlock": "Rýchly PIN a odomykanie odtlačkom sú teraz na tomto telefóne vypnuté. Znova ich zapnete v nastaveniach účtu.",
   "settings.backupDrive.browserHint": "Dokončite prihlásenie do Google Drive v prehliadači a potom sa sem vráťte. Pripojenie skontrolujeme automaticky.",
   "settings.backupDrive.retentionDecrease": "Znížiť počet záloh na uchovanie",
   "settings.backupDrive.retentionIncrease": "Zvýšiť počet záloh na uchovanie",

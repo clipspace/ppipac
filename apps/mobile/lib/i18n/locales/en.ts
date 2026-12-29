@@ -2712,6 +2712,7 @@ export const en = {
   "settings.backupDrive.restore.ready": "Your messages are back.",
   "settings.backupDrive.restore.mediaRestoring": "This file is still being restored.",
   "settings.backupDrive.restore.mediaMissing": "This file isn't available.",
+  "settings.backupDrive.restore.quickUnlock": "The quick PIN and fingerprint unlock on this phone are off now. Turn them on again in your account settings.",
   "settings.backupDrive.browserHint": "Complete sign-in in Google Drive in your browser, then return here. We'll check the connection automatically.",
   "settings.backupDrive.retentionDecrease": "Decrease backups to keep",
   "settings.backupDrive.retentionIncrease": "Increase backups to keep",

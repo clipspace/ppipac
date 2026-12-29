@@ -2706,6 +2706,7 @@ export const id: Record<TranslationKey, string> = {
   "settings.backupDrive.restore.ready": "Pesan Anda sudah kembali.",
   "settings.backupDrive.restore.mediaRestoring": "File ini masih dipulihkan.",
   "settings.backupDrive.restore.mediaMissing": "File ini tidak tersedia.",
+  "settings.backupDrive.restore.quickUnlock": "PIN cepat dan buka kunci sidik jari sekarang nonaktif di ponsel ini. Aktifkan lagi di pengaturan akun.",
   "settings.backupDrive.browserHint": "Selesaikan masuk ke Google Drive di browser-mu, lalu kembali ke sini. Kami akan memeriksa koneksinya secara otomatis.",
   "settings.backupDrive.retentionDecrease": "Kurangi jumlah cadangan yang disimpan",
   "settings.backupDrive.retentionIncrease": "Tambah jumlah cadangan yang disimpan",

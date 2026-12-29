@@ -2723,6 +2723,7 @@ export const it: Record<TranslationKey, string> = {
   "settings.backupDrive.restore.ready": "I tuoi messaggi sono tornati.",
   "settings.backupDrive.restore.mediaRestoring": "Questo file è ancora in fase di ripristino.",
   "settings.backupDrive.restore.mediaMissing": "Questo file non è disponibile.",
+  "settings.backupDrive.restore.quickUnlock": "Il PIN rapido e lo sblocco con impronta ora sono disattivati su questo telefono. Riattivali nelle impostazioni dell'account.",
   "settings.backupDrive.browserHint": "Completa l'accesso a Google Drive nel browser, poi torna qui. Controlleremo automaticamente la connessione.",
   "settings.backupDrive.retentionDecrease": "Riduci i backup da conservare",
   "settings.backupDrive.retentionIncrease": "Aumenta i backup da conservare",

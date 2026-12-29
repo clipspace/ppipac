@@ -2649,6 +2649,7 @@ export const ko: Record<TranslationKey, string> = {
   "settings.backupDrive.restore.ready": "메시지가 돌아왔습니다.",
   "settings.backupDrive.restore.mediaRestoring": "이 파일은 아직 복원 중입니다.",
   "settings.backupDrive.restore.mediaMissing": "이 파일은 사용할 수 없습니다.",
+  "settings.backupDrive.restore.quickUnlock": "이 휴대폰의 빠른 PIN과 지문 잠금 해제가 꺼졌습니다. 계정 설정에서 다시 켜세요.",
   "settings.backupDrive.browserHint": "브라우저에서 Google Drive 로그인을 완료한 뒤 여기로 돌아오세요. 연결 상태를 자동으로 확인합니다.",
   "settings.backupDrive.retentionDecrease": "유지할 백업 수 줄이기",
   "settings.backupDrive.retentionIncrease": "유지할 백업 수 늘리기",

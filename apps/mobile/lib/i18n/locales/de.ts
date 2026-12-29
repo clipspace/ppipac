@@ -2718,6 +2718,7 @@ export const de: Record<TranslationKey, string> = {
   "settings.backupDrive.restore.ready": "Deine Nachrichten sind wieder da.",
   "settings.backupDrive.restore.mediaRestoring": "Diese Datei wird noch wiederhergestellt.",
   "settings.backupDrive.restore.mediaMissing": "Diese Datei ist nicht verfügbar.",
+  "settings.backupDrive.restore.quickUnlock": "Schnell-PIN und Entsperren per Fingerabdruck sind auf diesem Telefon jetzt aus. Schalte sie in den Kontoeinstellungen wieder ein.",
   "settings.backupDrive.browserHint": "Schließe die Anmeldung bei Google Drive in deinem Browser ab und kehre dann hierher zurück. Wir prüfen die Verbindung automatisch.",
   "settings.backupDrive.retentionDecrease": "Anzahl der zu behaltenden Sicherungen verringern",
   "settings.backupDrive.retentionIncrease": "Anzahl der zu behaltenden Sicherungen erhöhen",

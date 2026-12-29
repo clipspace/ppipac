@@ -2649,6 +2649,7 @@ export const zh: Record<TranslationKey, string> = {
   "settings.backupDrive.restore.ready": "您的消息回来了。",
   "settings.backupDrive.restore.mediaRestoring": "此文件仍在恢复中。",
   "settings.backupDrive.restore.mediaMissing": "此文件不可用。",
+  "settings.backupDrive.restore.quickUnlock": "此手机上的快速 PIN 和指纹解锁现已关闭。请在账户设置中重新开启。",
   "settings.backupDrive.browserHint": "请在浏览器中完成 Google Drive 登录，然后返回此处。我们会自动检查连接。",
   "settings.backupDrive.retentionDecrease": "减少保留的备份数量",
   "settings.backupDrive.retentionIncrease": "增加保留的备份数量",

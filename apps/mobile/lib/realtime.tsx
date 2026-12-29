@@ -138,7 +138,8 @@ export function useTyping(chatId: string): boolean {
 const SEEN_LIMIT = 1_000;
 
 export function RealtimeProvider({ children }: { children: ReactNode }) {
-  const { status, sessionToken, serverUrl, lockFromServer, user } = useAuth();
+  const { status, sessionToken, serverUrl, lockFromServer, user, dataEpoch } =
+    useAuth();
   const enabled = status === "unlocked" && Boolean(sessionToken) && Boolean(serverUrl);
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
@@ -934,7 +935,8 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [enabled, serverUrl, sessionToken, setWhatsapp]);
+    // `dataEpoch`: a restore replaced the account's data, load it all again.
+  }, [dataEpoch, enabled, serverUrl, sessionToken, setWhatsapp]);
 
   /* ---------------------------------------------------------- socket life */
 

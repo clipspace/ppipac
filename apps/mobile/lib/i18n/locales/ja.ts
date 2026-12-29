@@ -2706,6 +2706,7 @@ export const ja: Record<TranslationKey, string> = {
   "settings.backupDrive.restore.ready": "メッセージが戻りました。",
   "settings.backupDrive.restore.mediaRestoring": "このファイルはまだ復元中です。",
   "settings.backupDrive.restore.mediaMissing": "このファイルは利用できません。",
+  "settings.backupDrive.restore.quickUnlock": "このスマートフォンのクイック PIN と指紋でのロック解除はオフになりました。アカウント設定でもう一度オンにしてください。",
   "settings.backupDrive.browserHint": "ブラウザで Google Drive へのログインを完了してから、ここに戻ってください。接続は自動的に確認されます。",
   "settings.backupDrive.retentionDecrease": "保持するバックアップ数を減らす",
   "settings.backupDrive.retentionIncrease": "保持するバックアップ数を増やす",
