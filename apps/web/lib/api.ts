@@ -155,12 +155,14 @@ export class ApiError extends Error {
   readonly code: string;
   readonly kind: ApiErrorKind;
   readonly requestId: string | null;
+  readonly details: Record<string, unknown> | null;
 
   constructor(
     status: number,
     code: string,
     message: string,
     requestId: string | null = null,
+    details: Record<string, unknown> | null = null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -168,6 +170,7 @@ export class ApiError extends Error {
     this.code = code;
     this.kind = STATUS_KIND[status] ?? "unknown";
     this.requestId = requestId;
+    this.details = details;
   }
 
   /** A short line suitable for inline UI copy. */
@@ -279,20 +282,31 @@ interface RequestOptions {
 
 async function parseError(
   response: Response,
-): Promise<{ code: string; message: string }> {
+): Promise<{
+  code: string;
+  message: string;
+  details: Record<string, unknown> | null;
+}> {
   try {
     const data: unknown = await response.json();
     if (data && typeof data === "object" && "error" in data) {
-      const envelope = data as ErrorEnvelope;
+      const envelope = data as {
+        error?: ErrorEnvelope["error"] & { details?: Record<string, unknown> };
+      };
       return {
         code: envelope.error?.code ?? "unknown",
         message: envelope.error?.message ?? response.statusText,
+        details: envelope.error?.details ?? null,
       };
     }
   } catch {
     // Fall through to the status text.
   }
-  return { code: `http_${response.status}`, message: response.statusText };
+  return {
+    code: `http_${response.status}`,
+    message: response.statusText,
+    details: null,
+  };
 }
 
 function invalidResponse(): ApiError {
@@ -348,9 +362,9 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   }
 
   if (!response.ok) {
-    const { code, message } = await parseError(response);
+    const { code, message, details } = await parseError(response);
     if (!quiet) notifyStatus(response.status);
-    throw new ApiError(response.status, code, message);
+    throw new ApiError(response.status, code, message, null, details);
   }
 
   if (response.status === 204) return undefined as T;
@@ -1323,9 +1337,9 @@ export const api = {
       }
 
       if (!response.ok) {
-        const { code, message } = await parseError(response);
+        const { code, message, details } = await parseError(response);
         notifyStatus(response.status);
-        throw new ApiError(response.status, code, message);
+        throw new ApiError(response.status, code, message, null, details);
       }
 
       return response.blob();
@@ -1409,9 +1423,9 @@ export const api = {
     }
 
     if (!response.ok) {
-      const { code, message } = await parseError(response);
+      const { code, message, details } = await parseError(response);
       notifyStatus(response.status);
-      throw new ApiError(response.status, code, message);
+      throw new ApiError(response.status, code, message, null, details);
     }
 
     return response.blob();
@@ -1425,20 +1439,64 @@ export const api = {
     return driveStatus(await request<DriveStatus>("/backup/drive/status", { signal }));
   },
 
-  driveBackupConnect(returnTo?: string): Promise<DriveConnectResponse> {
-    const body: DriveConnectRequest = returnTo ? { return_to: returnTo } : {};
+  /**
+   * `allowOther` links a Google account without the files that are only on
+   * Drive; they count as lost until the first account is back.
+   */
+  driveBackupConnect(
+    returnTo?: string,
+    allowOther = false,
+  ): Promise<DriveConnectResponse> {
+    const body: DriveConnectRequest & { allow_other_account?: boolean } = {
+      ...(returnTo ? { return_to: returnTo } : {}),
+      ...(allowOther ? { allow_other_account: true } : {}),
+    };
     return request<DriveConnectResponse>("/backup/drive/connect", {
       method: "POST",
       body,
     });
   },
 
-  /** `removeFiles` also deletes the copies on Drive, in the background. */
-  async driveBackupDisconnect(removeFiles = false): Promise<DriveStatus> {
+  /**
+   * `removeFiles` also deletes the copies on Drive, in the background.
+   * `discardOffloaded` gives up files that are only there.
+   */
+  async driveBackupDisconnect(
+    removeFiles = false,
+    discardOffloaded = false,
+  ): Promise<DriveStatus> {
     return driveStatus(
       await request<DriveStatus>("/backup/drive/disconnect", {
         method: "POST",
-        body: { remove_files: removeFiles },
+        body: {
+          remove_files: removeFiles,
+          ...(discardOffloaded ? { discard_offloaded: true } : {}),
+        },
+      }),
+    );
+  },
+
+  /** Bring all files that are only on Drive back to the server. */
+  async driveFetchBack(
+    options: { disconnect?: boolean; removeFiles?: boolean } = {},
+  ): Promise<DriveStatus> {
+    return driveStatus(
+      await request<DriveStatus>("/backup/drive/offload/fetch-back", {
+        method: "POST",
+        body: {
+          disconnect: options.disconnect === true,
+          remove_files: options.removeFiles === true,
+        },
+      }),
+    );
+  },
+
+  async driveOffloadAction(
+    action: "resume" | "fetch-back/cancel",
+  ): Promise<DriveStatus> {
+    return driveStatus(
+      await request<DriveStatus>(`/backup/drive/offload/${action}`, {
+        method: "POST",
       }),
     );
   },
