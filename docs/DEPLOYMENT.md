@@ -180,7 +180,9 @@ per server:
    (`openssl rand -base64 32`; encrypts the Google tokens in the database) into
    `deploy/.env`. Losing `BACKUP_TOKEN_KEY` only means linking again.
 4. Optional: `DRIVE_MEDIA_BYTES_PER_SEC` limits the upload of files for the
-   whole server (default `1000000`, `0` for no limit).
+   whole server (default `1000000`, `0` for no limit). `DRIVE_CACHE_MAX_BYTES`
+   limits the space for files opened from Drive, see "Files only on Google
+   Drive" (default `536870912`, `0` keeps none).
 
 **Keep the OAuth client.** With the scope `drive.file` Google shows an app only
 the files that the same OAuth project created. A new server can restore the
@@ -279,6 +281,50 @@ that were removed because the key changed (still encrypted with the old key).
 
 While a restore runs, the backup of that account rests. Archives made before a
 restore are not pruned for 30 days after it.
+
+### Files only on Google Drive
+
+A user can let the server drop attachments whose newest message is over 30 days
+old and keep them only on their Drive. **Off by default; nobody but the user
+turns it on.** From then on Drive is not a backup of these files but their only
+place: when the user loses the Google account or deletes `ppipac-backups`, they
+are gone. The app says so when a file is missing.
+
+A file leaves the server only when all of this holds, checked right before:
+
+- Drive has the copy, not in the bin, with the size and MD5 of what was sent;
+- the local file still has the SHA-256 from the database;
+- up to three random files of the round were downloaded, decrypted and compared.
+  One bad copy stops everything until the user says to go on, and is logged;
+- there is a message archive of the last 7 days, newer than the upload;
+- nothing needs the file: no starred, pinned, unsent or scheduled message, no
+  draft, sticker or avatar;
+- Drive is connected, the vault unlocked, the backup not paused, and there is
+  no restore, disconnecting or bringing back.
+
+View-once and disappearing content is never on Drive, so it is never dropped.
+Previews stay on the server. The table `drive_offloaded` in `server.db` says
+which files are only on Drive; a row is written before the file goes and removed
+after it is back and was read again. The copies in it are never deleted by any
+cleaning up. When the content of a deleted message is kept, it is brought back
+before its copy is deleted.
+
+Opened files stay encrypted in `DATA/media-cache/` for a day after their last
+use, all users together up to `DRIVE_CACHE_MAX_BYTES`. The directory may be
+deleted at any time and need not be backed up. A file is held in memory as a
+whole while it is fetched, at most three at once.
+
+Bringing files back needs room for all of them plus 256 MiB; it waits when the
+disk fills up. **Before moving to another server or dropping the Google project,
+let users bring their files back**, or set up the same OAuth client there.
+
+If `server.db` is lost or older than the files, the next look at Drive (at the
+latest after a week, at once with `scan_needed = 1`) finds the copies of files
+that are missing on the server and makes them readable again.
+
+An older server version does not know the table. Bring all files back before
+going back to one: otherwise they cannot be opened there, and that version
+uploads again or deletes copies without regard to them.
 
 ## 6. Updates
 

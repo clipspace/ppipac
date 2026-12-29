@@ -204,7 +204,8 @@ Avatars, caches, WAL/SHM and `*.bak-*` files are excluded. Manual restore steps
 `GOOGLE_REDIRECT_URI` (default `{PUBLIC_URL}/api/v1/backup/drive/callback`),
 `BACKUP_TOKEN_KEY` (base64 32-byte key encrypting refresh tokens at rest; `openssl
 rand -base64 32`), `DRIVE_MEDIA_BYTES_PER_SEC` (file upload speed for the whole
-server, default `1000000`, `0` for no limit). Live instance: redirect
+server, default `1000000`, `0` for no limit), `DRIVE_CACHE_MAX_BYTES` (space for
+files opened from Drive, default `536870912`). Live instance: redirect
 `https://ppipac.solta.tech/api/v1/backup/drive/callback`, scopes
 `openid email drive.file`.
 
@@ -495,6 +496,9 @@ Drive. Then offer:
 2. disconnect anyway: `{"remove_files": …, "discard_offloaded": true}`. Without
    `remove_files` the files cannot be opened until **the same** Google account
    is linked again; with it they are **lost for good**. Say so clearly.
+
+Disconnecting turns `keep_old_only_on_drive` off; after linking again the user
+has to choose it anew.
 
 **Another Google account.** While files are only on Drive, linking an account
 that does not have them is refused: the redirect has
