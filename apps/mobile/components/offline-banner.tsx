@@ -5,7 +5,10 @@ import { offlineBanner } from "@/lib/offline";
 import { useI18n } from "@/lib/i18n";
 import { outboxRetrying } from "@/lib/outbox";
 import { retryOutboxNow } from "@/lib/outbox-runtime";
+import { queryClient, queryKeys } from "@/lib/query";
+import { outboxWaitReason } from "@/lib/send-error";
 import { colors } from "@/lib/theme";
+import type { ChatRow } from "@/lib/types";
 import { useOffline } from "@/lib/use-offline";
 import { useOutbox } from "@/lib/use-outbox";
 import { AppText } from "./ui/app-text";
@@ -53,6 +56,15 @@ export function OfflineBanner({ style }: { style?: StyleProp<ViewStyle> }) {
           })
         : null;
 
+  // Online, the queue waits for a source, not for the connection: say which
+  // chat is stuck and why, so "Send now" never fails without a word.
+  const reason = !offline && queued > 0 ? outboxWaitReason(entries) : null;
+  const reasonChat = reason
+    ? queryClient
+        .getQueryData<ChatRow[]>(queryKeys.chats)
+        ?.find((row) => row.chat.id === reason.chatId)?.chat.title
+    : null;
+
   return (
     <View style={style}>
       <Notice
@@ -87,6 +99,17 @@ export function OfflineBanner({ style }: { style?: StyleProp<ViewStyle> }) {
           </View>
         ) : offline ? (
           offlineBanner(lastContactAt)
+        ) : reason ? (
+          <View style={{ gap: 2 }}>
+            <AppText variant="meta" color={colors.ink}>
+              {queueLabel}
+            </AppText>
+            <AppText variant="meta" color={colors.moss}>
+              {reasonChat
+                ? `${reasonChat}: ${t(reason.detailKey)}`
+                : t(reason.detailKey)}
+            </AppText>
+          </View>
         ) : (
           queueLabel ?? ""
         )}

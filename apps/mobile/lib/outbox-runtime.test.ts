@@ -43,8 +43,11 @@ import {
   cancelOutboxMessage,
   enqueueOutboxMessage,
   getOutboxEntryByClientId,
+  getOutboxSnapshot,
+  retryOutboxNow,
   setOutboxAuthState,
 } from "./outbox-runtime";
+import { outboxWaitReason } from "./send-error";
 
 const send = (id: string) =>
   enqueueOutboxMessage({
@@ -97,5 +100,42 @@ describe("cancelling an outbox message", () => {
     expect(getOutboxEntryByClientId("refused")).toBeNull();
     await send("later");
     await vi.waitFor(() => expect(sent()).toEqual(["refused", "next", "later"]));
+  });
+});
+
+describe("Send now", () => {
+  afterEach(async () => {
+    await setOutboxAuthState("signed_out", null);
+    mocks.sendMessage.mockReset();
+    mocks.data.clear();
+  });
+
+  it("tries right away, says why it failed again and then delivers", async () => {
+    await setOutboxAuthState("unlocked", "u1");
+    mocks.sendMessage.mockImplementation(async (_chat, body) => ({
+      id: "server-1",
+      ...body,
+      status: "failed",
+      raw_metadata: { send_error: { code: "not_connected", message: "x" } },
+    }));
+    await send("stuck");
+    await vi.waitFor(() =>
+      expect(getOutboxEntryByClientId("stuck")?.attempts).toBe(1),
+    );
+    await retryOutboxNow();
+    expect(sent()).toEqual(["stuck", "stuck"]);
+    expect(outboxWaitReason(getOutboxSnapshot().entries)).toEqual({
+      chatId: "c1",
+      detailKey: "message.sendError.session",
+    });
+
+    mocks.sendMessage.mockImplementation(async (_chat, body) => ({
+      id: "server-1",
+      ...body,
+      status: "sent",
+    }));
+    await retryOutboxNow();
+    expect(getOutboxSnapshot().entries).toEqual([]);
+    expect(outboxWaitReason(getOutboxSnapshot().entries)).toBeNull();
   });
 });

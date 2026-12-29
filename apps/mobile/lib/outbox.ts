@@ -93,6 +93,8 @@ export interface OutboxEntry {
   attempts: number;
   status: OutboxStatus;
   last_error?: string;
+  /** Machine code of `last_error`; the UI words the reason from it. */
+  last_error_code?: string;
   /** Epoch ms before which this entry must not be retried. */
   next_attempt_at?: number;
   /** Local optimistic cache row id (`local:...`) inserted by the screen. */
@@ -751,7 +753,7 @@ export function markOutboxSent(
   return patchEntry(entries, id, (entry) =>
     entry.status === "sent"
       ? entry
-      : { ...entry, status: "sent", last_error: undefined },
+      : { ...entry, status: "sent", last_error: undefined, last_error_code: undefined },
   );
 }
 
@@ -768,6 +770,7 @@ export function markOutboxRetryable(
       status: "queued",
       attempts,
       last_error: outboxErrorText(error),
+      last_error_code: outboxErrorCode(error),
       next_attempt_at: nextAttemptAt(now, attempts),
     };
   });
@@ -782,6 +785,7 @@ export function markOutboxFailed(
     ...entry,
     status: "failed",
     last_error: outboxErrorText(error),
+    last_error_code: outboxErrorCode(error),
     next_attempt_at: undefined,
   }));
 }
@@ -795,7 +799,12 @@ export function markOutboxPaused(
     ...entry,
     status: "paused_locked",
     attempts: entry.attempts + 1,
-    ...(error !== undefined ? { last_error: outboxErrorText(error) } : {}),
+    ...(error !== undefined
+      ? {
+          last_error: outboxErrorText(error),
+          last_error_code: outboxErrorCode(error),
+        }
+      : {}),
     next_attempt_at: undefined,
   }));
 }
@@ -853,6 +862,7 @@ export function requeueFailedOutboxEntry(
       status: "queued",
       attempts: 0,
       last_error: undefined,
+      last_error_code: undefined,
       next_attempt_at: undefined,
     };
   });
