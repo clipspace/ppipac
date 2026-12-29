@@ -610,6 +610,10 @@ export async function cancelOutboxMessage(
   if (!user || !entry) return false;
   await outboxStore.removeEntry(user, entry.id, { deleteMedia: true });
   refreshSnapshot();
+  // Messages behind it may only have been waiting for this one's retry.
+  if (unlocked && runnerUserId === user) {
+    void runner.kick().catch(() => undefined);
+  }
   return true;
 }
 

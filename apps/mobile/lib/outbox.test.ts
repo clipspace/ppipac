@@ -343,6 +343,19 @@ describe("enqueue and ordering", () => {
     expect(nextOutboxWakeAt([entry("x", { status: "failed" })], 1_000)).toBeNull();
   });
 
+  it("lets the runner pass over a permanently failed entry", () => {
+    const entries = [
+      entry("refused", { status: "failed", created_at: 100 }),
+      entry("next", { created_at: 200 }),
+    ];
+    const skip = { skipFailed: true };
+    expect(selectNextOutboxEntry(entries, 1_000, skip)?.id).toBe("next");
+    expect(nextOutboxWakeAt(entries, 1_000, skip)).toBe(1_000);
+    // Only failed ones: a paused head still keeps its chat in order.
+    const paused = [entry("p", { status: "paused_locked" }), entries[1]!];
+    expect(selectNextOutboxEntry(paused, 1_000, skip)).toBeNull();
+  });
+
   it("does not select paused, failed, sending or sent entries", () => {
     const entries = [
       entry("a", { chat_id: "c1", status: "paused_locked" }),

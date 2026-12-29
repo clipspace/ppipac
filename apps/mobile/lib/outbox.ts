@@ -513,17 +513,21 @@ export function orderOutboxEntries(entries: readonly OutboxEntry[]): OutboxEntry
  * entry for a chat is waiting out its retry backoff, newer entries for the same
  * chat wait behind it, while other chats keep moving. `ignoreBackoff` is for
  * explicit triggers (connectivity returned, app foreground, manual retry).
+ *
+ * `skipFailed` is what the runner uses: a permanently failed entry waits for
+ * the person, possibly forever, so the rest of its chat goes on without it.
  */
 export function selectNextOutboxEntry(
   entries: readonly OutboxEntry[],
   now: number = Date.now(),
-  options: { ignoreBackoff?: boolean } = {},
+  options: { ignoreBackoff?: boolean; skipFailed?: boolean } = {},
 ): OutboxEntry | null {
   const seenChats = new Set<string>();
   for (const entry of orderOutboxEntries(entries)) {
     if (entry.status === "sent") continue;
-    // Strict per-chat FIFO: the oldest non-sent entry of a chat is its head,
-    // even when paused/failed/sending/retrying; nothing newer in that chat may
+    if (options.skipFailed && entry.status === "failed") continue;
+    // Strict per-chat FIFO: the oldest remaining entry of a chat is its head,
+    // even when paused/sending/retrying; nothing newer in that chat may
     // overtake it. Other chats still proceed independently.
     if (seenChats.has(entry.chat_id)) continue;
     seenChats.add(entry.chat_id);
@@ -548,14 +552,16 @@ export function selectNextOutboxEntry(
 export function nextOutboxWakeAt(
   entries: readonly OutboxEntry[],
   now: number = Date.now(),
+  options: { skipFailed?: boolean } = {},
 ): number | null {
   const seenChats = new Set<string>();
   let earliest: number | null = null;
   for (const entry of orderOutboxEntries(entries)) {
     if (entry.status === "sent") continue;
+    if (options.skipFailed && entry.status === "failed") continue;
     if (seenChats.has(entry.chat_id)) continue;
     seenChats.add(entry.chat_id);
-    // A failed/paused/sending head blocks its chat until the user acts or the
+    // A paused/sending head blocks its chat until the user acts or the
     // current attempt settles; it never schedules a retry timer for later rows.
     if (entry.status !== "queued") continue;
     const at = entry.next_attempt_at;
