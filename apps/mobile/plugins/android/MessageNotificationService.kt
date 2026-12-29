@@ -42,7 +42,11 @@ import androidx.core.graphics.PathParser
 import androidx.core.graphics.drawable.IconCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import dev.ppipac.mobile.notifications.NotificationLogic
+import dev.ppipac.mobile.notifications.NotificationStore
+import dev.ppipac.mobile.notifications.PendingPushMessage
 import dev.ppipac.mobile.notifications.ReplyConfirmation
+import dev.ppipac.mobile.notifications.ThreadLine
 import dev.ppipac.mobile.sms.SmsSync
 import expo.modules.notifications.notifications.model.NotificationAction
 import expo.modules.notifications.notifications.model.NotificationRequest
@@ -163,25 +167,8 @@ private const val EXTRA_REPLY_TOKEN = "reply_token"
 /** Carried in the notification data so the JS response can resolve its reply. */
 private const val REPLY_TOKEN_DATA_KEY = "ppipac_reply_token"
 
-/** One message line kept per conversation. */
-private data class ThreadLine(
-  val at: Long,
-  val sender: String,
-  val senderId: String,
-  val avatar: String,
-  val text: String,
-)
-
 /** A cached notification preview: the FileProvider URI and its backing file. */
 private data class NotificationPreview(val uri: Uri, val file: File)
-
-/** A conversation's recent messages, newest last. */
-private data class Thread(
-  val title: String,
-  val lines: List<ThreadLine>,
-  val isGroup: Boolean,
-  val unread: Int,
-)
 
 /**
  * Everything needed to rebuild one banner when a slower avatar or attachment
@@ -292,10 +279,6 @@ class MessageNotificationService : FirebaseMessagingService() {
       return
     }
 
-    // While the app is on screen the in-app notice already announced this
-    // message; a second banner over the conversation would just be noise.
-    if (isAppForeground(this)) return
-
     val senderName = data["sender_name"]?.trim().orEmpty()
     val senderId = data["sender_id"]?.trim().orEmpty()
     val kind = data["kind"]?.trim()?.lowercase().orEmpty()
@@ -314,6 +297,39 @@ class MessageNotificationService : FirebaseMessagingService() {
     val pictureUrl = data["picture"]?.trim()?.ifEmpty { null }
     val source = data["source"]?.trim()?.lowercase().orEmpty()
     val unread = data["unread"]?.toIntOrNull()?.takeIf { it > 0 }
+    val dataMessageId = data["message_id"]?.trim().orEmpty()
+    val conversationTitle = title.ifEmpty { senderName.ifEmpty { "ppipac" } }
+
+    // Keep the push payload even while the app is foregrounded: JS consumes
+    // it to seed a chat cache after a killed-app cold start (idempotent via
+    // message_id). Muted chats are dropped above.
+    if (chatId != null) {
+      NotificationStore.recordPendingPush(
+        this,
+        PendingPushMessage(
+          chatId = chatId,
+          messageId = dataMessageId.ifEmpty { message.messageId.orEmpty() },
+          text = text,
+          senderName = senderName,
+          senderId = senderId,
+          kind = kind,
+          timestamp = timestamp,
+          source = source,
+          picture = pictureUrl.orEmpty(),
+          avatar = chatAvatar.orEmpty(),
+          senderAvatar = senderAvatar.orEmpty(),
+          title = conversationTitle,
+          isGroup = isGroup,
+          unread = unread ?: 0,
+          body = body,
+          receivedAt = System.currentTimeMillis(),
+        ),
+      )
+    }
+
+    // While the app is on screen the in-app notice already announced this
+    // message; a second banner over the conversation would just be noise.
+    if (isAppForeground(this)) return
 
     // Allocate this banner's unique token and reply token before building its
     // action PendingIntents: the reply's ownership is captured here, never
@@ -324,11 +340,10 @@ class MessageNotificationService : FirebaseMessagingService() {
       if (chatId != null) withReplyToken(message, replyToken) else message,
       chatId,
     )
-    val conversationTitle = title.ifEmpty { senderName.ifEmpty { "ppipac" } }
     val rowName = senderRowName(senderName, conversationTitle)
     val rowAvatar = senderRowAvatar(isGroup, senderAvatar, chatAvatar)
     if (chatId != null) {
-      appendThreadLine(
+      NotificationStore.appendIncoming(
         this,
         chatId,
         conversationTitle,
@@ -339,6 +354,7 @@ class MessageNotificationService : FirebaseMessagingService() {
         timestamp,
         isGroup,
         unread,
+        messageId = dataMessageId,
       )
     }
 
@@ -368,14 +384,15 @@ class MessageNotificationService : FirebaseMessagingService() {
     if (!renderBanner(this, state, expo, initial = true)) return
     updateSummary(this, expo, chatId)
   }
+}
 
-  /**
-   * Build and post a banner from [state]. Avatars/pictures already cached in
-   * memory or on disk are used immediately; anything missing is scheduled on
-   * the worker instead of blocking onMessageReceived. When an image lands the
-   * same `(tag, id)` slot is re-posted silently with the real photo.
-   */
-  private fun renderBanner(
+/**
+ * Build and post a banner from [state]. Avatars/pictures already cached in
+ * memory or on disk are used immediately; anything missing is scheduled on
+ * the worker instead of blocking onMessageReceived. When an image lands the
+ * same `(tag, id)` slot is re-posted silently with the real photo.
+ */
+private fun renderBanner(
     context: Context,
     state: BannerState,
     expo: ExpoNotification?,
@@ -413,12 +430,15 @@ class MessageNotificationService : FirebaseMessagingService() {
       null
     }
     val previewUri = preview?.uri
+    val latestLine = thread?.lines?.lastOrNull()
+    val displayText = latestLine?.let { NotificationLogic.lineDisplayText(it) } ?: state.text
+    val displayAt = latestLine?.at ?: state.timestamp
 
     val builder = NotificationCompat.Builder(context, ensureChannel(context))
       .setSmallIcon(context.applicationInfo.icon)
       .setContentTitle(conversationTitle)
-      .setContentText(state.text)
-      .setWhen(state.timestamp)
+      .setContentText(displayText)
+      .setWhen(displayAt)
       .setShowWhen(true)
       .setAutoCancel(true)
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
@@ -461,20 +481,28 @@ class MessageNotificationService : FirebaseMessagingService() {
         .setGroupConversation(true)
       if (thread.unread > 0) builder.setNumber(thread.unread)
       for ((index, line) in thread.lines.withIndex()) {
-        val person = Person.Builder()
-          .setName(line.sender)
-          .setKey(line.senderId.ifEmpty { line.sender })
-          .apply {
-            val rowUrl = senderRowAvatar(thread.isGroup, line.avatar, state.chatAvatar)
-            val icon = if (rowUrl.isEmpty()) null else cachedAvatar(context, rowUrl)
-            if (icon == null && rowUrl.isNotEmpty()) missingRowUrls.add(rowUrl)
-            if (icon != null) setIcon(IconCompat.createWithBitmap(circleBitmap(icon)))
-          }
-          .build()
-        val row = NotificationCompat.MessagingStyle.Message(line.text, line.at, person)
+        val person = if (line.isOutgoing) {
+          Person.Builder().setName("You").setKey("me").build()
+        } else {
+          Person.Builder()
+            .setName(line.sender)
+            .setKey(line.senderId.ifEmpty { line.sender })
+            .apply {
+              val rowUrl = senderRowAvatar(thread.isGroup, line.avatar, state.chatAvatar)
+              val icon = if (rowUrl.isEmpty()) null else cachedAvatar(context, rowUrl)
+              if (icon == null && rowUrl.isNotEmpty()) missingRowUrls.add(rowUrl)
+              if (icon != null) setIcon(IconCompat.createWithBitmap(circleBitmap(icon)))
+            }
+            .build()
+        }
+        val row = NotificationCompat.MessagingStyle.Message(
+          NotificationLogic.lineDisplayText(line),
+          line.at,
+          person,
+        )
         // Only the newest message gets the preview: one image per
         // notification, never a gallery of older attachments.
-        if (index == thread.lines.lastIndex && previewUri != null) {
+        if (index == thread.lines.lastIndex && previewUri != null && !line.isOutgoing) {
           row.setData(PREVIEW_MIME, previewUri)
         }
         style.addMessage(row)
@@ -505,7 +533,7 @@ class MessageNotificationService : FirebaseMessagingService() {
           .setBigContentTitle(conversationTitle),
       )
     } else {
-      builder.setStyle(NotificationCompat.BigTextStyle().bigText(state.text))
+      builder.setStyle(NotificationCompat.BigTextStyle().bigText(displayText))
     }
 
     val effectiveExpo = expo ?: decodeExpoNotification(state.expoBase64)
@@ -701,8 +729,6 @@ class MessageNotificationService : FirebaseMessagingService() {
     },
     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
   )
-
-}
 
 /* ------------------------------------------------------- async image loader */
 
@@ -936,10 +962,11 @@ private fun readBounded(stream: java.io.InputStream, limit: Int): ByteArray? {
 /** The fallback line for BigPictureStyle: sender prefix only when it differs. */
 private fun summaryLine(conversationTitle: String, line: ThreadLine): String {
   val name = senderRowName(line.sender, conversationTitle)
+  val text = NotificationLogic.lineDisplayText(line)
   return if (name.equals(conversationTitle, ignoreCase = true)) {
-    line.text
+    text
   } else {
-    "$name: ${line.text}"
+    "$name: $text"
   }
 }
 
@@ -1442,8 +1469,38 @@ private fun groupGlyph(): Bitmap {
  * JS handler never runs. The action is then forwarded to expo's response
  * listener so `push-bridge` can send, draft, mark read or mute.
  */
+/**
+ * Re-render a conversation's banner in place from the persisted thread + the
+ * saved banner state. Used after an inline reply starts/finishes and when JS
+ * appends an own sent message. Never resurrects a dismissed banner.
+ */
+private fun refreshConversationNotification(context: Context, chatId: String): Boolean {
+  val state = readBannerState(context, chatId) ?: return false
+  if (!isBannerActive(context, state)) return false
+  synchronized(STORE_LOCK) {
+    return renderBanner(context, state, expo = null, initial = false)
+  }
+}
+
 class NotificationActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
+    val intentAction = intent.action
+    if (intentAction == NotificationStore.ACTION_REFRESH_CHAT) {
+      val chatId = intent.getStringExtra(EXTRA_CHAT_ID) ?: return
+      refreshConversationNotification(context, chatId)
+      return
+    }
+    if (intentAction == NotificationStore.ACTION_CLEAR_CHAT) {
+      val chatId = intent.getStringExtra(EXTRA_CHAT_ID) ?: return
+      val manager = NotificationManagerCompat.from(context)
+      ReplyConfirmation.invalidateBanner(context, chatId)
+      manager.cancel(chatId, CHILD_ID)
+      NotificationStore.removePendingForChat(context, chatId)
+      removeThread(context, chatId)
+      updateSummary(context)
+      return
+    }
+
     val actionId = intent.getStringExtra(EXTRA_ACTION_ID)
     val tag = intent.getStringExtra(EXTRA_TAG)
     val id = intent.getIntExtra(EXTRA_ID, CHILD_ID)
@@ -1468,14 +1525,17 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
     val muted = actionId == ACTION_MUTE
     val isReply = actionId == ACTION_REPLY
+    val isMarkRead = actionId == ACTION_MARK_READ
+    val cancelGroup = intent.getBooleanExtra(EXTRA_CANCEL_GROUP, false)
 
-    if (intent.getBooleanExtra(EXTRA_CANCEL_GROUP, false)) {
+    if (cancelGroup) {
       // "Mark all as read" is about the whole stack, not just the summary.
       manager.activeNotifications
         .filter { it.notification.group == GROUP_KEY }
         .forEach { manager.cancel(it.tag, it.id) }
       clearThreads(context)
-    } else if (tag != null) {
+      NotificationStore.clearPending(context)
+    } else if (!isReply && tag != null) {
       if (chatId != null && bannerToken > 0L) {
         ReplyConfirmation.cancelBannerIfCurrent(context, chatId, bannerToken) {
           manager.cancel(tag, id)
@@ -1484,18 +1544,28 @@ class NotificationActionReceiver : BroadcastReceiver() {
         manager.cancel(tag, id)
       }
     }
-    if (chatId != null) removeThread(context, chatId)
+    // A reply keeps both its banner slot and the conversation thread: the
+    // thread gets an outgoing pending row and the full MessagingStyle banner
+    // is rebuilt in place. Every other action (read/dismiss/mute) clears the
+    // chat's history normally.
+    if (chatId != null && !isReply) removeThread(context, chatId)
+    if (chatId != null && (muted || isMarkRead)) {
+      NotificationStore.removePendingForChat(context, chatId)
+    }
 
     // The user dealt with this banner; give the reply back to the app.
     val notification = unmarshalNotification(intent.getByteArrayExtra(EXTRA_NOTIFICATION_BYTES))
     // Muting drops the conversation's history; never re-remember that muted
     // chat's notification payload as the summary's action target.
-    updateSummary(context, if (muted) null else notification, chatId)
+    if (!isReply) {
+      updateSummary(context, if (muted) null else notification, chatId)
+    }
 
     // A PendingIntent cached by an older APK can carry a stale tag/id; cancel
     // the conversation's own slot again before forwarding so the reply
-    // spinner always ends. Never cancel a newer banner generation.
-    if (chatId != null) {
+    // spinner always ends. Never cancel a newer banner generation, and never
+    // cancel the banner of an inline reply (it is rebuilt in place).
+    if (chatId != null && !isReply) {
       ReplyConfirmation.cancelBannerIfCurrent(context, chatId, bannerToken) {
         manager.cancel(chatId, CHILD_ID)
       }
@@ -1505,23 +1575,76 @@ class NotificationActionReceiver : BroadcastReceiver() {
       ?.getCharSequence(USER_TEXT_KEY)
       ?.toString()
     if (isReply) {
-      // Android keeps a directly-replied notification alive (extended lifetime
-      // by direct reply) until the app posts an update with the same tag/id;
-      // cancel() alone is ignored and SystemUI's spinner spins forever. Post a
-      // neutral, self-expiring update so the spinner stops now; the real
-      // "sent" confirmation arrives from JS only after the send succeeds.
-      if (notification != null) {
-        val slotTag = chatId ?: tag
-        if (slotTag != null) {
-          val remaining = chatId == null || readThreads(context).isNotEmpty()
-          ReplyConfirmation.beginReply(
+      val slotTag = chatId ?: tag
+      val replyText = text?.trim().orEmpty()
+      if (notification != null && slotTag != null) {
+        val title = notification.notificationRequest.content.title
+          ?.trim()
+          .orEmpty()
+          .ifEmpty { "ppipac" }
+        val existing = chatId?.let { NotificationStore.readThreads(context)[it] }
+        if (chatId != null && replyText.isNotEmpty() && replyToken.isNotEmpty()) {
+          val incomingMessageId = existing?.lines
+            ?.lastOrNull { !it.isOutgoing }
+            ?.messageId
+            .orEmpty()
+          val notificationId = notification.notificationRequest.identifier ?: slotTag
+          val notificationDate = notification.originDate?.time ?: 0L
+          // Same deterministic client_id JS derives in inlineReplyClientId:
+          // the row added now and the API send later are the same message.
+          val clientId = NotificationLogic.inlineReplyClientId(
+            notificationId = notificationId,
+            notificationDate = notificationDate.toString(),
+            messageId = incomingMessageId,
+            action = actionId ?: ACTION_REPLY,
+            chatId = chatId,
+            text = replyText,
+          )
+          val accepted = ReplyConfirmation.beginReply(
             context,
             slotTag,
             replyToken,
             bannerToken,
-            notification.notificationRequest.content.title?.trim().orEmpty(),
-            remaining,
+            title,
+            existing != null,
+            clientId,
           )
+          if (accepted) {
+            NotificationStore.appendOutgoingPending(
+              context,
+              chatId,
+              existing?.title ?: title,
+              replyText,
+              clientId,
+              replyToken,
+              System.currentTimeMillis(),
+            )
+            val refreshed = refreshConversationNotification(context, chatId)
+            updateSummary(context, notification, chatId)
+            if (!refreshed) {
+              ReplyConfirmation.postStalePlaceholder(
+                context,
+                slotTag,
+                title,
+                NotificationStore.readThreads(context).isNotEmpty(),
+                bannerToken,
+              )
+            }
+          }
+        } else if (replyToken.isEmpty()) {
+          // A cached PendingIntent from an older APK has no reply token: just
+          // end the spinner with the old neutral self-expiring placeholder.
+          ReplyConfirmation.postStalePlaceholder(
+            context,
+            slotTag,
+            title,
+            NotificationStore.readThreads(context).isNotEmpty(),
+            bannerToken,
+          )
+        } else if (chatId != null) {
+          // Empty reply (or summary button): still end the spinner by
+          // re-posting the current full conversation notification.
+          refreshConversationNotification(context, chatId)
         }
       } else if (chatId != null && !text.isNullOrBlank()) {
         // A PendingIntent cached by an older APK can outlive its notification
@@ -1532,7 +1655,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
           context,
           chatId,
           "ppipac",
-          readThreads(context).isNotEmpty(),
+          NotificationStore.readThreads(context).isNotEmpty(),
           bannerToken,
         )
         ReplyConfirmation.saveStaleReply(context, chatId, text)
@@ -1592,53 +1715,15 @@ private fun ensureChannel(context: Context): String {
 /* ------------------------------------------------------------ conversations */
 
 /**
- * Add one message to a chat's history, keeping the newest [MAX_HISTORY]. The
- * history lives in shared preferences so it survives the service being
- * recreated between two messages.
- */
-private fun appendThreadLine(
-  context: Context,
-  chatId: String,
-  title: String,
-  sender: String,
-  senderId: String,
-  avatar: String,
-  text: String,
-  at: Long,
-  isGroup: Boolean,
-  unread: Int?,
-): Thread {
-  synchronized(STORE_LOCK) {
-    val existing = readThreads(context)[chatId]
-    // Every message row keeps its sender's photo: the expanded notification
-    // shows one face per message for 1:1 chats and groups alike, like Beeper.
-    val previous = existing?.lines ?: emptyList()
-    val lines = (previous + ThreadLine(at, sender, senderId, avatar, text))
-      .takeLast(MAX_HISTORY)
-    val count = unread?.takeIf { it > 0 }
-      ?: ((existing?.unread ?: previous.size) + 1)
-    val thread = Thread(title, lines, isGroup, count)
-    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    val editor = prefs.edit()
-    editor.putString(THREAD_PREFIX + chatId, encodeThread(thread))
-    editor.remove(LEGACY_LINE_PREFIX + chatId)
-    pruneThreads(prefs, editor, THREAD_PREFIX + chatId)
-    editor.apply()
-    return thread
-  }
-}
-
-/**
  * Drop everything stored for one conversation: its thread history, any
  * legacy line entry, and the summary payload if it was remembered for this
- * chat. Called for every banner action, swipe-away, and mute.
+ * chat. Called for read/dismiss, swipe-away, and mute.
  */
 private fun removeThread(context: Context, chatId: String) {
+  NotificationStore.clearThread(context, chatId)
   synchronized(STORE_LOCK) {
     val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     val editor = prefs.edit()
-      .remove(THREAD_PREFIX + chatId)
-      .remove(LEGACY_LINE_PREFIX + chatId)
       .remove(BANNER_STATE_PREFIX + chatId)
     val summaryChat = prefs.getString(SUMMARY_CHAT_KEY, null)
     if (summaryChat == null || summaryChat == chatId) {
@@ -1649,15 +1734,12 @@ private fun removeThread(context: Context, chatId: String) {
 }
 
 private fun clearThreads(context: Context) {
+  NotificationStore.clearThreads(context)
   synchronized(STORE_LOCK) {
     val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     val editor = prefs.edit()
     for (key in prefs.all.keys) {
-      if (
-        key.startsWith(THREAD_PREFIX) ||
-        key.startsWith(LEGACY_LINE_PREFIX) ||
-        key.startsWith(BANNER_STATE_PREFIX)
-      ) {
+      if (key.startsWith(BANNER_STATE_PREFIX)) {
         editor.remove(key)
       }
     }
@@ -1667,89 +1749,7 @@ private fun clearThreads(context: Context) {
 }
 
 /** Every live conversation, oldest first. Expired lines are skipped. */
-private fun readThreads(context: Context): LinkedHashMap<String, Thread> {
-  val now = System.currentTimeMillis()
-  val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-  val threads = LinkedHashMap<String, Thread>()
-  for ((key, value) in prefs.all) {
-    if (!key.startsWith(THREAD_PREFIX)) continue
-    try {
-      val objectValue = JSONObject(value as String)
-      val array = objectValue.optJSONArray("lines") ?: continue
-      val isGroup = objectValue.optBoolean("is_group", false)
-      val lines = ArrayList<ThreadLine>()
-      for (index in 0 until array.length()) {
-        val line = array.optJSONObject(index) ?: continue
-        val at = line.optLong("at")
-        if (now - at > LINE_TTL_MS) continue
-        val senderId = line.optString("sender_id")
-        val avatar = line.optString("avatar")
-        // Lines written before per-sender icons existed cannot be attributed
-        // to a sender; dropping them beats one face on every row.
-        if (!isGroup && senderId.isEmpty() && avatar.isEmpty()) continue
-        lines.add(
-          ThreadLine(
-            at,
-            line.optString("sender"),
-            senderId,
-            avatar,
-            line.optString("text"),
-          ),
-        )
-      }
-      if (lines.isEmpty()) continue
-      val unread = objectValue.optInt("unread", 0).takeIf { it > 0 } ?: lines.size
-      threads[key.removePrefix(THREAD_PREFIX)] =
-        Thread(objectValue.optString("title"), lines, isGroup, unread)
-    } catch (error: Exception) {
-      Log.w(TAG, "dropping a broken notification thread", error)
-    }
-  }
-  return threads
-}
-
-private fun encodeThread(thread: Thread): String {
-  val array = JSONArray()
-  for (line in thread.lines) {
-    array.put(
-      JSONObject()
-        .put("at", line.at)
-        .put("sender", line.sender)
-        .put("sender_id", line.senderId)
-        .put("avatar", line.avatar)
-        .put("text", line.text),
-    )
-  }
-  return JSONObject()
-    .put("title", thread.title)
-    .put("is_group", thread.isGroup)
-    .put("unread", thread.unread)
-    .put("lines", array)
-    .toString()
-}
-
-/** Drop conversations whose newest line is older than [LINE_TTL_MS]. */
-private fun pruneThreads(
-  prefs: SharedPreferences,
-  editor: SharedPreferences.Editor,
-  keepKey: String,
-) {
-  val now = System.currentTimeMillis()
-  for ((key, value) in prefs.all) {
-    if (!key.startsWith(THREAD_PREFIX) || key == keepKey) continue
-    val newest = try {
-      val array = JSONObject(value as String).optJSONArray("lines")
-      if (array == null || array.length() == 0) {
-        0L
-      } else {
-        array.optJSONObject(array.length() - 1)?.optLong("at") ?: 0L
-      }
-    } catch (error: Exception) {
-      0L
-    }
-    if (now - newest > LINE_TTL_MS) editor.remove(key)
-  }
-}
+private fun readThreads(context: Context) = NotificationStore.readThreads(context)
 
 private fun encodeBannerState(state: BannerState): String = JSONObject()
   .put("at", state.timestamp)
@@ -1879,13 +1879,14 @@ private fun updateSummary(
 
   val inbox = NotificationCompat.InboxStyle().setBigContentTitle("ppipac")
   threads.take(MAX_SUMMARY_LINES).forEach { thread ->
-    inbox.addLine("${thread.title}: ${thread.lines.last().text}")
+    inbox.addLine("${thread.title}: ${NotificationLogic.lineDisplayText(thread.lines.last())}")
   }
 
+  val latestText = NotificationLogic.lineDisplayText(threads.first().lines.last())
   val builder = NotificationCompat.Builder(context, ensureChannel(context))
     .setSmallIcon(context.applicationInfo.icon)
     .setContentTitle("ppipac")
-    .setContentText(threads.first().lines.last().text)
+    .setContentText(latestText)
     .setStyle(inbox)
     .setWhen(threads.first().lines.last().at)
     .setShowWhen(true)

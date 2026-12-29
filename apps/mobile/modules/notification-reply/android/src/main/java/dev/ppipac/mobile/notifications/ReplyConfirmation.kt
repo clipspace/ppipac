@@ -27,7 +27,7 @@ private const val SLOT_GEN_PREFIX = "reply.slot."
 private const val PLACEHOLDER_SLOT_PREFIX = "reply.placeholder."
 private const val PLACEHOLDER_OWNER_PREFIX = "reply.placeholder.owner."
 private const val STALE_REPLIES_KEY = "reply.stale"
-private const val LINE_TTL_MS = 2 * 60 * 60 * 1000L
+private const val REPLY_LINE_TTL_MS = 2 * 60 * 60 * 1000L
 private const val CONFIRM_TIMEOUT_MS = 1000L
 private const val PLACEHOLDER_TIMEOUT_MS = 1200L
 private const val MAX_STALE_REPLIES = 50
@@ -51,7 +51,7 @@ private const val MAX_STALE_REPLIES = 50
 object ReplyConfirmation {
   private val LOCK = Any()
 
-  private data class PendingReply(val banner: Long, val slot: Long)
+  private data class PendingReply(val banner: Long, val slot: Long, val clientId: String)
 
   private data class StaleReply(val id: String, val chatId: String, val text: String)
 
@@ -138,9 +138,11 @@ object ReplyConfirmation {
   }
 
   /**
-   * Remember the reply token and the banner generation this reply answers,
-   * then replace the replied banner with a neutral placeholder so SystemUI
-   * ends the spinner. A newer banner owns the slot -> no-op.
+   * Remember the reply token, the banner generation this reply answers and
+   * the deterministic client id, and mark this reply as the owner of the
+   * conversation slot. The receiver itself rebuilds the full conversation
+   * notification (history + outgoing pending row) in place, so SystemUI's
+   * spinner ends on that update and the thread never vanishes.
    */
   fun beginReply(
     context: Context,
@@ -149,44 +151,23 @@ object ReplyConfirmation {
     bannerToken: Long,
     title: String,
     grouped: Boolean,
+    clientId: String = "",
   ): Boolean {
     synchronized(LOCK) {
       val prefs = prefs(context)
       val currentBanner = prefs.getLong(BANNER_GEN_PREFIX + chatId, 0L)
-      if (bannerToken > 0L && bannerToken != currentBanner) return false
-      val effectiveBanner = if (bannerToken > 0L) bannerToken else currentBanner
+      val effectiveBanner = if (currentBanner > 0L) currentBanner else bannerToken
       val token = replyToken.trim()
-      if (token.isEmpty()) {
-        // A cached PendingIntent from an older APK has no reply token: still
-        // end the spinner with a self-expiring placeholder, but register no
-        // pending state so finishReply always no-ops for it.
-        postLocked(
-          context = context,
-          prefs = prefs,
-          chatId = chatId,
-          title = title.trim().ifEmpty { "ppipac" },
-          text = "Sending…",
-          grouped = grouped,
-          timeoutMs = PLACEHOLDER_TIMEOUT_MS,
-          placeholderOwner = null,
-        )
-        return true
-      }
-      val slot = postLocked(
-        context = context,
-        prefs = prefs,
-        chatId = chatId,
-        title = title.trim().ifEmpty { "ppipac" },
-        text = "Sending…",
-        grouped = grouped,
-        timeoutMs = PLACEHOLDER_TIMEOUT_MS,
-        placeholderOwner = token,
-      )
+      if (token.isEmpty()) return false
+      val slot = maxOf(prefs.getLong(SLOT_GEN_PREFIX + chatId, 0L), 1L)
       val pending = JSONObject()
         .put("banner", effectiveBanner)
         .put("slot", slot)
+        .put("client_id", clientId.trim())
       prefs.edit()
         .putString(pendingKey(chatId, token), pending.toString())
+        .putLong(PLACEHOLDER_SLOT_PREFIX + chatId, slot)
+        .putString(PLACEHOLDER_OWNER_PREFIX + chatId, token)
         .apply()
       return true
     }
@@ -195,11 +176,11 @@ object ReplyConfirmation {
   /**
    * Resolve the reply once JS knows the outcome.
    *
-   * Keyed by `(chatId, replyToken)`: a missing or wrong token is a no-op, so a
-   * delayed finish from an earlier reply can never consume a later reply's
-   * state. Returns true only when a "sent" confirmation was posted. When a
-   * newer banner arrived in the meantime, both success and failure leave that
-   * banner untouched; failure also removes only this reply's placeholder.
+   * Updates the outgoing row in the persisted thread (sent, or failed kept
+   * visible) and asks the app receiver to rebuild the full conversation
+   * notification in place instead of posting a 1s text-only confirmation.
+   * A newer banner generation still gets its row status updated, but a delayed
+   * finish can never clear a newer reply's ownership marker.
    */
   fun finishReply(
     context: Context,
@@ -217,46 +198,26 @@ object ReplyConfirmation {
       val raw = prefs.getString(pendingKey, null) ?: return false
       prefs.edit().remove(pendingKey).apply()
       val pending = parsePending(raw) ?: return false
-      val currentBanner = prefs.getLong(BANNER_GEN_PREFIX + chatId, 0L)
-      if (pending.banner != currentBanner) {
-        // A new message banner owns the slot now; never overwrite or cancel it.
-        return false
-      }
-      val markerSlot = prefs.getLong(PLACEHOLDER_SLOT_PREFIX + chatId, 0L)
       val markerOwner = prefs.getString(PLACEHOLDER_OWNER_PREFIX + chatId, null)
-      val ownsPlaceholder =
-        markerSlot != 0L && markerSlot == pending.slot && markerOwner == token
-      if (!sent) {
-        if (ownsPlaceholder) {
-          clearPlaceholderLocked(prefs, chatId, markerSlot, token)
-          try {
-            NotificationManagerCompat.from(context).cancel(chatId, CHILD_ID)
-          } catch (error: SecurityException) {
-            Log.w(TAG, "could not clear the reply placeholder", error)
-          }
-        }
-        return false
+      if (markerOwner == token) {
+        prefs.edit()
+          .remove(PLACEHOLDER_SLOT_PREFIX + chatId)
+          .remove(PLACEHOLDER_OWNER_PREFIX + chatId)
+          .apply()
       }
-      if (markerSlot != 0L && markerOwner != null && markerOwner != token) {
-        // Another reply's placeholder is newer and still owns the slot.
-        return false
-      }
-      prefs.edit()
-        .remove(PLACEHOLDER_SLOT_PREFIX + chatId)
-        .remove(PLACEHOLDER_OWNER_PREFIX + chatId)
-        .apply()
-      val label = text?.trim().orEmpty().ifEmpty { "Message sent" }
-      postLocked(
-        context = context,
-        prefs = prefs,
-        chatId = chatId,
-        title = title?.trim().orEmpty().ifEmpty { "ppipac" },
-        text = label,
-        grouped = hasLiveConversations(prefs, System.currentTimeMillis()),
-        timeoutMs = CONFIRM_TIMEOUT_MS,
-        placeholderOwner = null,
+      val status = if (sent) STATUS_SENT else STATUS_FAILED
+      NotificationStore.markOutgoingResult(
+        context,
+        chatId,
+        status,
+        replyToken = token,
+        clientId = pending.clientId,
       )
-      return true
+      // Rebuild the live banner with the full thread + updated status. The
+      // receiver checks that the notification is still in the shade, so a
+      // banner dismissed meanwhile is not resurrected.
+      NotificationStore.requestChatRefresh(context, chatId)
+      return sent
     }
   }
 
@@ -354,7 +315,11 @@ object ReplyConfirmation {
 
   private fun parsePending(raw: String): PendingReply? = try {
     val obj = JSONObject(raw)
-    if (!obj.has("banner")) null else PendingReply(obj.optLong("banner"), obj.optLong("slot", 0L))
+    if (!obj.has("banner")) null else PendingReply(
+      obj.optLong("banner"),
+      obj.optLong("slot", 0L),
+      obj.optString("client_id"),
+    )
   } catch (error: Exception) {
     null
   }
@@ -395,7 +360,7 @@ object ReplyConfirmation {
         for (index in 0 until array.length()) {
           val line = array.optJSONObject(index) ?: continue
           val at = line.optLong("at")
-          if (now - at > LINE_TTL_MS) continue
+          if (now - at > REPLY_LINE_TTL_MS) continue
           val senderId = line.optString("sender_id")
           val avatar = line.optString("avatar")
           // Same rule as readThreads: legacy un-attributed 1:1 rows are dropped.

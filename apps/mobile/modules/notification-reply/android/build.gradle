@@ -16,3 +16,8 @@ android {
     versionName "1.0.0"
   }
 }
+
+dependencies {
+  // Plain JVM tests for the pure thread/pending-push bookkeeping.
+  testImplementation "junit:junit:4.13.2"
+}
