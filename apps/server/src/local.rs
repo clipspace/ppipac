@@ -161,9 +161,10 @@ pub struct PendingBridgeMessage {
     pub data: serde_json::Value,
     pub source: Source,
     pub account_id: Option<Uuid>,
-    /// Event timestamp in milliseconds, used only to keep the queue ordered:
-    /// the queue drops the oldest context, so an event older than everything
-    /// waiting is refused instead of evicting a fresher one.
+    /// When the bridge received the event, in milliseconds. It keeps the queue
+    /// ordered: the queue drops the oldest context, so an event older than
+    /// everything waiting is refused instead of evicting a fresher one. The
+    /// replay also judges a message's age against it.
     pub timestamp_ms: i64,
 }
 
