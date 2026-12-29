@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { EncryptedVault } from "@ppipac/contracts";
 
 import { createVault, openBackupKey, unlockVault } from "./crypto";
 import { prepareRestoreKey } from "./restore-key";
+
+// Wrapping again uses the real cost, which takes seconds on a busy machine.
+vi.setConfig({ testTimeout: 60_000 });
 
 const CHEAP = { m_cost: 64, t_cost: 1, p_cost: 1 };
 
