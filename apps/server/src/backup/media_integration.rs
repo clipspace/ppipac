@@ -29,6 +29,8 @@ struct Fake {
     /// Answers to give instead of the real one, by request kind.
     faults: Vec<(&'static str, Fault)>,
     token_error: Option<&'static str>,
+    /// Creation times other than the common one.
+    created: HashMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -78,7 +80,7 @@ impl Fake {
             "name": file.metadata["name"],
             "trashed": false,
             "appProperties": file.metadata.get("appProperties").cloned().unwrap_or(json!({})),
-            "createdTime": "2026-01-01T00:00:00Z",
+            "createdTime": self.created.get(id).map_or("2026-01-01T00:00:00Z", String::as_str),
         });
         if !file.folder {
             value["size"] = json!(file.bytes.len().to_string());
@@ -144,6 +146,9 @@ async fn fake_drive(
                 None => google_error(404, "notFound"),
             };
         }
+        if query.get("alt").map(String::as_str) == Some("media") {
+            return fake_download(&mut fake, id, &headers);
+        }
         return match fake.describe(id) {
             Some(file) => json_response(StatusCode::OK, file),
             None => google_error(404, "notFound"),
@@ -191,6 +196,34 @@ async fn fake_drive(
         .filter_map(|(id, _)| fake.describe(id))
         .collect();
     json_response(StatusCode::OK, json!({"files": files}))
+}
+
+fn fake_download(fake: &mut Fake, id: &str, headers: &HeaderMap) -> Response {
+    let fault = fake.fault("GET media");
+    if let Some(Fault::Status(status, reason)) = fault {
+        return google_error(status, reason);
+    }
+    let Some(file) = fake.files.get(id) else {
+        return google_error(404, "notFound");
+    };
+    let range = headers["range"].to_str().expect("range");
+    let (from, to) = range["bytes=".len()..].split_once('-').expect("range");
+    let from: usize = from.parse().expect("from");
+    let to = to.parse::<usize>().expect("to").min(file.bytes.len() - 1);
+    if from > to {
+        return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+    }
+    let mut part = file.bytes[from..=to].to_vec();
+    if let Some(Fault::KeepOnly(keep)) = fault {
+        part.truncate(keep);
+    }
+    let range = format!("bytes {from}-{to}/{}", file.bytes.len());
+    (
+        StatusCode::PARTIAL_CONTENT,
+        [("content-range", range)],
+        part,
+    )
+        .into_response()
 }
 
 fn fake_start(
@@ -301,6 +334,7 @@ fn fake_session(fake: &mut Fake, id: &str, headers: &HeaderMap, body: &Bytes) ->
 struct Media {
     server: TestServer,
     fake: SharedFake,
+    mock: MockHandle,
     now: std::cell::Cell<i64>,
 }
 
@@ -336,6 +370,7 @@ impl Media {
         Self {
             server: google_server(&mock).await,
             fake,
+            mock,
             now: std::cell::Cell::new(now_ms()),
         }
     }
@@ -1412,3 +1447,6 @@ async fn the_archive_leaves_out_what_is_meant_to_vanish() {
     assert_eq!(once.text.as_deref(), Some("once"));
     assert!(once.viewed_at.is_none());
 }
+
+#[path = "restore_integration.rs"]
+mod restore;

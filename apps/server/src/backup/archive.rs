@@ -29,6 +29,8 @@
 //!
 //! ## Restore (manual)
 //!
+//! Users restore in the app (see `restore.rs`); this is for emergencies.
+//!
 //! 1. Download the archive from the user's Google Drive.
 //! 2. Stop the server and ensure the user row still exists with the same
 //!    username and encrypted storage mode.
@@ -41,10 +43,10 @@
 //!     "verifier_b64": base64(HMAC-SHA256(DEK, "ppipac:v1:verifier:" || username))}`.
 //! 5. Start the server and unlock the vault with the PIN.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -655,66 +657,267 @@ impl<W: Write> Write for ChunkEncryptWriter<W> {
     }
 }
 
-/// Decrypt an archive produced by [`build_archive_file`] (tests and restore).
+/// The readable part in front of the encrypted records.
+#[derive(Debug, Clone)]
+pub struct ParsedHeader {
+    pub header: ArchiveHeader,
+    /// Binds the records to this very header.
+    hash: String,
+    /// Where the first record starts.
+    pub body_at: usize,
+}
+
+/// As long as the readable part can get.
+pub const MAX_HEAD_LEN: usize = ARCHIVE_MAGIC.len() + 4 + MAX_HEADER_LEN;
+
+/// Read the header from the first bytes of an archive.
+pub fn parse_header(bytes: &[u8]) -> Result<ParsedHeader, ArchiveError> {
+    let start = ARCHIVE_MAGIC.len() + 4;
+    if bytes.len() < start || &bytes[..ARCHIVE_MAGIC.len()] != ARCHIVE_MAGIC {
+        return Err(ArchiveError::Malformed);
+    }
+    let header_len = u32::from_be_bytes(
+        bytes[ARCHIVE_MAGIC.len()..start]
+            .try_into()
+            .map_err(|_| ArchiveError::Malformed)?,
+    ) as usize;
+    if header_len == 0 || header_len > MAX_HEADER_LEN || start + header_len > bytes.len() {
+        return Err(ArchiveError::Malformed);
+    }
+    let body_at = start + header_len;
+    let header_json = &bytes[start..body_at];
+    let value: serde_json::Value =
+        serde_json::from_slice(header_json).map_err(|_| ArchiveError::Malformed)?;
+    // A newer header may not even have the fields of this version.
+    let version = value.get("version").and_then(serde_json::Value::as_u64);
+    if version.is_some_and(|version| version != u64::from(ARCHIVE_VERSION)) {
+        return Err(ArchiveError::Unsupported);
+    }
+    let header: ArchiveHeader =
+        serde_json::from_value(value).map_err(|_| ArchiveError::Malformed)?;
+    if header.cipher != CIPHER_NAME {
+        return Err(ArchiveError::Unsupported);
+    }
+    if !(1024..=4 * 1024 * 1024).contains(&header.chunk_size) || header.kdf.is_none() {
+        return Err(ArchiveError::Malformed);
+    }
+    Ok(ParsedHeader {
+        header,
+        hash: crypto::sha256_hex(header_json),
+        body_at,
+    })
+}
+
+impl ParsedHeader {
+    /// Length of every encrypted record but the last, which may be shorter.
+    pub fn record_len(&self) -> usize {
+        self.header.chunk_size + crypto::NONCE_LEN + crypto::TAG_LEN
+    }
+
+    pub fn open_record(
+        &self,
+        key: &UserKey,
+        index: u64,
+        record: &[u8],
+    ) -> Result<Vec<u8>, ArchiveError> {
+        let aad = format!(
+            "ppipac:v1:{}:backup:v{ARCHIVE_VERSION}:{}:{index}",
+            self.header.username, self.hash
+        );
+        crypto::open(key.as_bytes(), record, aad.as_bytes())
+            .map(|opened| opened.to_vec())
+            .map_err(|_| ArchiveError::Decrypt)
+    }
+}
+
+/// Streaming counterpart of [`ChunkEncryptWriter`].
+struct ChunkDecryptReader<'a, R: Read> {
+    inner: R,
+    head: &'a ParsedHeader,
+    key: &'a UserKey,
+    index: u64,
+    opened: Vec<u8>,
+    at: usize,
+}
+
+impl<R: Read> Read for ChunkDecryptReader<'_, R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if self.at == self.opened.len() {
+            let limit = self.head.record_len();
+            let mut record = Vec::with_capacity(limit);
+            self.inner
+                .by_ref()
+                .take(limit as u64)
+                .read_to_end(&mut record)?;
+            if record.is_empty() {
+                return Ok(0);
+            }
+            self.opened = self
+                .head
+                .open_record(self.key, self.index, &record)
+                .map_err(std::io::Error::other)?;
+            self.at = 0;
+            self.index += 1;
+        }
+        let len = out.len().min(self.opened.len() - self.at);
+        out[..len].copy_from_slice(&self.opened[self.at..self.at + len]);
+        self.at += len;
+        Ok(len)
+    }
+}
+
+/// More than any real database shrinks; the room on top is for empty pages.
+const MAX_RATIO: u64 = 200;
+const RATIO_FREE: u64 = 64 * 1024 * 1024;
+const MAX_UNPACKED: u64 = 16 * 1024 * 1024 * 1024;
+
+/// Unpack the message database, and the files that old archives had inside,
+/// into the user directory `target`. Nothing in the archive is trusted before
+/// it was authenticated, names are only compared and never used as a path, and
+/// what comes out is limited. Credentials are left out on purpose. Blocking.
+///
+/// [`ArchiveError::Io`] means that writing failed; whatever is wrong with the
+/// archive is any other error, and then `target` is worthless.
+pub fn unpack_archive(
+    archive: &Path,
+    key: &UserKey,
+    username: &str,
+    target: &UserPaths,
+) -> Result<(), ArchiveError> {
+    let mut file = File::open(archive)?;
+    let size = file.metadata()?.len();
+    let mut start = Vec::new();
+    Read::by_ref(&mut file)
+        .take(MAX_HEAD_LEN as u64)
+        .read_to_end(&mut start)?;
+    let head = parse_header(&start)?;
+    if head.header.username != username {
+        return Err(ArchiveError::WrongUser);
+    }
+    file.seek(SeekFrom::Start(head.body_at as u64))?;
+    let records = ChunkDecryptReader {
+        inner: file,
+        head: &head,
+        key,
+        index: 0,
+        opened: Vec::new(),
+        at: 0,
+    };
+    let unzipped = flate2::bufread::GzDecoder::new(BufReader::new(records));
+    let limit = size
+        .saturating_mul(MAX_RATIO)
+        .saturating_add(RATIO_FREE)
+        .min(MAX_UNPACKED);
+    let mut entries = unzipped.take(limit);
+
+    let mut seen = HashSet::new();
+    while let Some((name, size)) = next_entry(&mut entries)? {
+        if seen.len() >= MAX_ARCHIVE_ENTRIES || size > MAX_ARCHIVE_ENTRY {
+            return Err(ArchiveError::Malformed);
+        }
+        let place = if name == "messages.db" {
+            Some(target.messages_db())
+        } else {
+            // Files are stored as they lie on the disk: encrypted one by one.
+            name.strip_prefix("media/")
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .and_then(|id| target.media_file(&id.to_string()))
+        };
+        if !seen.insert(name) {
+            return Err(ArchiveError::Malformed);
+        }
+        let mut content = entries.by_ref().take(size);
+        let copied = match place {
+            Some(path) => copy_entry(&mut content, &mut private_file(&path)?)?,
+            None => copy_entry(&mut content, &mut std::io::sink())?,
+        };
+        if copied != size {
+            return Err(ArchiveError::Malformed);
+        }
+    }
+    // The end of the gzip stream (with its checksum) was reached, and nothing
+    // may follow it: a shortened archive has no end.
+    let mut rest = entries.into_inner().into_inner();
+    let mut byte = [0_u8; 1];
+    if !seen.contains("messages.db") || !matches!(rest.read(&mut byte), Ok(0)) {
+        return Err(ArchiveError::Malformed);
+    }
+    Ok(())
+}
+
+fn private_file(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// Name and size of the next entry, `None` at the proper end.
+fn next_entry(entries: &mut impl Read) -> Result<Option<(String, u64)>, ArchiveError> {
+    let mut first = [0_u8; 1];
+    if entries
+        .read(&mut first)
+        .map_err(|_| ArchiveError::Malformed)?
+        == 0
+    {
+        return Ok(None);
+    }
+    let mut fill = |len: usize| {
+        let mut bytes = vec![0_u8; len];
+        match entries.read_exact(&mut bytes) {
+            Ok(()) => Ok(bytes),
+            Err(_) => Err(ArchiveError::Malformed),
+        }
+    };
+    let rest = fill(3)?;
+    let name_len = u32::from_be_bytes([first[0], rest[0], rest[1], rest[2]]) as usize;
+    if name_len == 0 || name_len > 512 {
+        return Err(ArchiveError::Malformed);
+    }
+    let name = String::from_utf8(fill(name_len)?).map_err(|_| ArchiveError::Malformed)?;
+    validate_entry_name(&name)?;
+    let size: [u8; 8] = fill(8)?.try_into().map_err(|_| ArchiveError::Malformed)?;
+    Ok(Some((name, u64::from_be_bytes(size))))
+}
+
+/// Like [`std::io::copy`], but tells a bad archive from a full disk.
+fn copy_entry(from: &mut impl Read, to: &mut impl Write) -> Result<u64, ArchiveError> {
+    let mut buffer = vec![0_u8; 128 * 1024];
+    let mut copied = 0;
+    loop {
+        let len = from
+            .read(&mut buffer)
+            .map_err(|_| ArchiveError::Malformed)?;
+        if len == 0 {
+            to.flush()?;
+            return Ok(copied);
+        }
+        to.write_all(&buffer[..len])?;
+        copied += len as u64;
+    }
+}
+
+/// Decrypt an archive produced by [`build_archive_file`] in memory (tests).
 pub fn decrypt_archive_bytes(
     bytes: &[u8],
     key: &UserKey,
     expected_username: &str,
 ) -> Result<RestoredArchive, ArchiveError> {
-    if bytes.len() < ARCHIVE_MAGIC.len() + 4 {
-        return Err(ArchiveError::Malformed);
-    }
-    if &bytes[..ARCHIVE_MAGIC.len()] != ARCHIVE_MAGIC {
-        return Err(ArchiveError::Malformed);
-    }
-    let mut cursor = ARCHIVE_MAGIC.len();
-    let header_len = u32::from_be_bytes(
-        bytes[cursor..cursor + 4]
-            .try_into()
-            .map_err(|_| ArchiveError::Malformed)?,
-    ) as usize;
-    cursor += 4;
-    if header_len == 0 || header_len > MAX_HEADER_LEN || cursor + header_len > bytes.len() {
-        return Err(ArchiveError::Malformed);
-    }
-    let header_json = &bytes[cursor..cursor + header_len];
-    let header: ArchiveHeader =
-        serde_json::from_slice(header_json).map_err(|_| ArchiveError::Malformed)?;
-    let header_hash = crypto::sha256_hex(header_json);
-    cursor += header_len;
-    if header.version != ARCHIVE_VERSION {
-        return Err(ArchiveError::Unsupported);
-    }
-    if header.cipher != CIPHER_NAME {
-        return Err(ArchiveError::Unsupported);
-    }
-    if header.username != expected_username {
+    let head = parse_header(bytes)?;
+    if head.header.username != expected_username {
         return Err(ArchiveError::WrongUser);
     }
-    if !(1024..=4 * 1024 * 1024).contains(&header.chunk_size) || header.kdf.is_none() {
-        return Err(ArchiveError::Malformed);
-    }
-    let body = &bytes[cursor..];
+    let body = &bytes[head.body_at..];
     if body.is_empty() {
         return Err(ArchiveError::Malformed);
     }
-
-    let record_size = header.chunk_size + crypto::NONCE_LEN + crypto::TAG_LEN;
     let mut compressed = Vec::new();
-    let mut offset = 0_usize;
-    let mut index = 0_u64;
-    while offset < body.len() {
-        let remaining = body.len() - offset;
-        let record_len = remaining.min(record_size);
-        let record = &body[offset..offset + record_len];
-        offset += record_len;
-        let aad = format!(
-            "ppipac:v1:{expected_username}:backup:v{ARCHIVE_VERSION}:{header_hash}:{index}"
-        );
-        let opened = crypto::open(key.as_bytes(), record, aad.as_bytes())
-            .map_err(|_| ArchiveError::Decrypt)?;
-        compressed.extend_from_slice(&opened);
-        index += 1;
+    for (index, record) in body.chunks(head.record_len()).enumerate() {
+        compressed.extend_from_slice(&head.open_record(key, index as u64, record)?);
     }
 
     let mut decoder = GzDecoder::new(compressed.as_slice());
@@ -724,7 +927,10 @@ pub fn decrypt_archive_bytes(
         .map_err(|_| ArchiveError::Malformed)?;
 
     let entries = parse_entries(&container)?;
-    Ok(RestoredArchive { header, entries })
+    Ok(RestoredArchive {
+        header: head.header,
+        entries,
+    })
 }
 
 fn parse_entries(container: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, ArchiveError> {
@@ -773,6 +979,100 @@ fn parse_entries(container: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, ArchiveE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An archive of these entries as anybody with the key could make it.
+    fn archive_of(key: &UserKey, entries: &[(&str, u64, &[u8])]) -> Vec<u8> {
+        let header = serde_json::json!({
+            "version": 1, "username": "alice", "created_at": "2026-01-01T00:00:00Z",
+            "cipher": CIPHER_NAME, "chunk_size": 1024, "kdf": {}, "wrapped_dek_b64": "",
+        });
+        let header = serde_json::to_vec(&header).expect("header");
+        let mut out = ARCHIVE_MAGIC.to_vec();
+        out.extend_from_slice(&u32::try_from(header.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(&header);
+        let aad = format!("ppipac:v1:alice:backup:v1:{}", crypto::sha256_hex(&header));
+        let writer = ChunkEncryptWriter::new(out, key.clone(), aad, 1024);
+        let mut gz = GzEncoder::new(writer, Compression::best());
+        for (name, size, content) in entries {
+            write_entry_header(&mut gz, name, *size).expect("entry");
+            gz.write_all(content).expect("content");
+        }
+        gz.finish().expect("gzip").finish().expect("finish")
+    }
+
+    #[test]
+    fn unpacking_trusts_nothing() {
+        let key = UserKey::new([5_u8; crypto::KEY_LEN]);
+        let id = Uuid::new_v4().to_string();
+        let unpack = |bytes: &[u8]| {
+            let dir = tempfile::tempdir().expect("dir");
+            let target = UserPaths::new(dir.path(), "alice").expect("paths");
+            target.ensure().expect("dirs");
+            let archive = dir.path().join("archive");
+            fs::write(&archive, bytes).expect("write");
+            let result = unpack_archive(&archive, &key, "alice", &target);
+            (result, target, dir)
+        };
+        let media = format!("media/{id}");
+        let thumbnail = format!("media/{id}.thumb");
+        let good = archive_of(
+            &key,
+            &[
+                ("vault.json", 2, b"{}"),
+                ("messages.db", 3, b"abc"),
+                ("whatsapp/creds.enc", 5, b"creds"),
+                (&media, 4, b"file"),
+                (&thumbnail, 1, b"t"),
+                ("something/new", 1, b"x"),
+            ],
+        );
+        let (result, target, _dir) = unpack(&good);
+        result.expect("good archive");
+        assert_eq!(fs::read(target.messages_db()).unwrap(), b"abc");
+        assert_eq!(fs::read(target.media_dir().join(&id)).unwrap(), b"file");
+        assert_eq!(fs::read_dir(target.media_dir()).unwrap().count(), 1);
+        assert!(!target.whatsapp_creds().exists() && !target.vault().exists());
+
+        let db: (&str, u64, &[u8]) = ("messages.db", 3, b"abc");
+        let bad: Vec<(&str, Vec<u8>)> = vec![
+            ("no database", archive_of(&key, &[("vault.json", 2, b"{}")])),
+            ("twice", archive_of(&key, &[db, db])),
+            (
+                "way out",
+                archive_of(&key, &[db, ("media/../../x", 1, b"x")]),
+            ),
+            ("absolute", archive_of(&key, &[db, ("/etc/x", 1, b"x")])),
+            (
+                "too short",
+                archive_of(&key, &[("messages.db", 30, b"abc")]),
+            ),
+            (
+                "huge",
+                archive_of(&key, &[("messages.db", u64::MAX, b"abc")]),
+            ),
+            (
+                "half an entry",
+                archive_of(&key, &[db, ("media", 0, b"\0\0")]),
+            ),
+            ("empty", archive_of(&key, &[])),
+        ];
+        for (what, bytes) in bad {
+            assert!(
+                matches!(unpack(&bytes).0, Err(ArchiveError::Malformed)),
+                "{what}"
+            );
+        }
+        for len in 0..good.len() {
+            assert!(unpack(&good[..len]).0.is_err(), "shortened to {len}");
+        }
+        let mut longer = good.clone();
+        longer.push(0);
+        assert!(unpack(&longer).0.is_err(), "something behind the end");
+        // 120 MiB of zeros shrink to about 120 kB, far beyond the allowed ratio.
+        let zeros = vec![0_u8; 120 * 1024 * 1024];
+        let bomb = archive_of(&key, &[("messages.db", zeros.len() as u64, &zeros)]);
+        assert!(unpack(&bomb).0.is_err(), "bomb");
+    }
 
     #[test]
     fn chunk_writer_and_parser_roundtrip() {

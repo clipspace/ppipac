@@ -15326,6 +15326,9 @@ async fn download_media(
         }
     }
 
+    if !storage.media_file_exists(id) {
+        return Err(crate::backup::restore::missing_media(&state, session.user.id, id).await);
+    }
     let (media, bytes) = storage.read_media_bytes(id).await?;
 
     // Validate the requested byte range before spending a view-once open:

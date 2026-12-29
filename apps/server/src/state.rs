@@ -251,6 +251,7 @@ impl AppState {
         crate::backup::cleanup_stale_temp(&config.data_dir);
 
         let db = Arc::new(Database::connect(&config).await?);
+        crate::backup::restore::recover(&db, &config.data_dir).await?;
         let instance = Arc::new(RwLock::new(db.get_instance().await?));
 
         let (unlock_events, _) = broadcast::channel(256);

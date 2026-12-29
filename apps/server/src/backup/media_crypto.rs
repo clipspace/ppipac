@@ -91,6 +91,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Per-user keys for the media backup, derived from the vault key.
+#[derive(Clone)]
 pub struct MediaKeys {
     username: String,
     encrypt: Zeroizing<[u8; KEY_LEN]>,

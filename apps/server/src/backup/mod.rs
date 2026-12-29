@@ -20,6 +20,9 @@ pub mod media;
 mod media_crypto;
 mod media_drive;
 pub(crate) mod media_store;
+pub(crate) mod restore;
+mod restore_files;
+pub(crate) mod restore_store;
 mod retention;
 
 use std::collections::HashMap;
@@ -59,6 +62,8 @@ pub const AUTO_RETRY_MS: i64 = 60_000;
 pub const OAUTH_STATE_TTL_MS: i64 = 10 * 60_000;
 const WORKER_INTERVAL: Duration = Duration::from_secs(5);
 const ACCESS_TOKEN_SKEW_SECS: u64 = 60;
+/// Archives from before a restore are not pruned for this long after it.
+const KEEP_AFTER_RESTORE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 pub const DEFAULT_RETENTION_KEEP: i64 = 10;
 pub const MAX_RETENTION_KEEP: i64 = 100;
 
@@ -184,6 +189,8 @@ pub struct DriveBackupStatus {
     pub prompt_dismissed: bool,
     /// Files are being deleted from Drive; the link ends when that is done.
     pub disconnecting: bool,
+    /// A restore from Drive is active; the backup rests meanwhile.
+    pub restoring: bool,
     pub media: media::MediaStatus,
 }
 
@@ -243,6 +250,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/backup/drive/media/retry", post(retry_media))
         .route("/backup/drive/media/errors", get(media_errors))
         .route("/backup/drive/prompt/dismiss", post(dismiss_prompt))
+        .merge(restore::router())
 }
 
 fn ensure_encrypted(user: &User) -> Result<(), AppError> {
@@ -276,6 +284,7 @@ async fn status_for(state: &AppState, user_id: Uuid) -> Result<DriveBackupStatus
     let media_enabled = account.is_some() && settings.media_enabled;
     let prompt_dismissed = settings.prompt_dismissed;
     let disconnecting = settings.disconnecting;
+    let restoring = state.db.active_restore(user_id).await?.is_some();
     let media = media::status(state, user_id, account.as_ref(), &settings).await?;
     Ok(match account {
         Some(account) => DriveBackupStatus {
@@ -295,6 +304,7 @@ async fn status_for(state: &AppState, user_id: Uuid) -> Result<DriveBackupStatus
             dirty: account.dirty_since.is_some(),
             prompt_dismissed,
             disconnecting,
+            restoring,
             media,
         },
         None => DriveBackupStatus {
@@ -314,6 +324,7 @@ async fn status_for(state: &AppState, user_id: Uuid) -> Result<DriveBackupStatus
             dirty: false,
             prompt_dismissed,
             disconnecting,
+            restoring,
             media,
         },
     })
@@ -493,6 +504,7 @@ async fn disconnect(
         .await?
         .is_some_and(|account| account.token_present());
     if input.remove_files && linked {
+        restore::ensure_not_restoring(&state, user_id).await?;
         state.db.set_drive_disconnecting(user_id).await?;
         state.backup.wake_worker();
     } else {
@@ -667,6 +679,7 @@ async fn run_backup(
     ensure_not_disconnecting(&state, session.user.id).await?;
     let lock = state.backup.user_lock(session.user.id);
     let _guard = lock.lock().await;
+    restore::ensure_not_restoring(&state, session.user.id).await?;
     let Some(key) = state.unlocks.peek_key(session.user.id) else {
         return Err(AppError::locked("vault is locked; unlock to back up"));
     };
@@ -997,6 +1010,9 @@ pub async fn tick(state: &AppState, now_ms: i64) -> Result<(), AppError> {
         let Ok(_guard) = lock.try_lock() else {
             continue;
         };
+        if state.db.active_restore(account.user_id).await?.is_some() {
+            continue;
+        }
         if let Err(error) = run_backup_job(state, &user, key).await {
             tracing::debug!(code = error.code(), "auto Google Drive backup failed");
         }
@@ -1367,6 +1383,23 @@ async fn apply_retention(
         .into_iter()
         .map(|row| (row.drive_file_id.clone(), row))
         .collect();
+    let failed = |_| drive::DriveError::DeleteFailed;
+    if state
+        .db
+        .active_restore(account.user_id)
+        .await
+        .map_err(failed)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    // Whoever restored the wrong backup must be able to do it again.
+    let restored_at = state
+        .db
+        .drive_restored_at(account.user_id)
+        .await
+        .map_err(failed)?
+        .filter(|at| now_ms().saturating_sub(*at) < KEEP_AFTER_RESTORE_MS);
     let old: Vec<retention::Archive> = files
         .iter()
         .filter(|file| file.id != uploaded_id)
@@ -1396,7 +1429,18 @@ async fn apply_retention(
         db_created_at: archive.contents.created_at,
         size: archive.size,
     };
+    let from_before_the_restore = |id: &str| {
+        restored_at.is_some_and(|restored_at| {
+            old.iter()
+                .find(|archive| archive.id == id)
+                .and_then(|archive| archive.created_at)
+                .is_none_or(|created_at| created_at <= restored_at)
+        })
+    };
     for id in retention::to_delete(&old, newest, account.retention_keep, now_ms()) {
+        if from_before_the_restore(id) {
+            continue;
+        }
         delete_authed(state, account, id).await?;
         if let Err(error) = state
             .db

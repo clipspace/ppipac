@@ -39,7 +39,7 @@ const WORKER_INTERVAL: Duration = Duration::from_secs(5);
 /// Bytes per request; a multiple of 256 KiB as Drive requires.
 pub(super) const PART_BYTES: u64 = 4 * 1024 * 1024;
 /// With several users waiting, a large file makes room after this much.
-const SLICE_BYTES: u64 = 32 * 1024 * 1024;
+pub(super) const SLICE_BYTES: u64 = 32 * 1024 * 1024;
 const MEDIA_FOLDER_NAME: &str = "media";
 const MAX_ATTEMPTS: i64 = 3;
 const DELETIONS_PER_PASS: i64 = 50;
@@ -76,11 +76,30 @@ pub struct MediaRuntime {
 
 /// What may be forgotten on restart.
 #[derive(Default)]
-struct UserMemory {
+pub(super) struct UserMemory {
     compared_at: Option<i64>,
     compared_files: Option<[(u64, u128); 2]>,
     unused_since: HashMap<Uuid, i64>,
     folder_checked_at: Option<i64>,
+    pub(super) restore_listing: Option<super::restore_files::Listing>,
+    /// What the user's clients were last told about an active restore.
+    restore_outline: Option<(Uuid, &'static str, Option<String>)>,
+}
+
+/// The worker, kept from starting anything.
+pub(super) struct Held<'a>(tokio::sync::MutexGuard<'a, HashMap<Uuid, UserMemory>>);
+
+impl Held<'_> {
+    pub(super) fn forget(&mut self, user_id: Uuid) {
+        self.0.remove(&user_id);
+    }
+}
+
+impl MediaRuntime {
+    /// Wait for the running pass and keep the worker out while the result lives.
+    pub(super) async fn hold(&self) -> Held<'_> {
+        Held(self.worker.lock().await)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -187,20 +206,20 @@ pub fn spawn(state: &AppState) {
 
 /// Time as the caller of [`tick`] sees it, moving on during a long pass.
 #[derive(Clone, Copy)]
-struct Clock {
-    base: i64,
-    started: Instant,
+pub(super) struct Clock {
+    pub(super) base: i64,
+    pub(super) started: Instant,
 }
 
 impl Clock {
-    fn now(self) -> i64 {
+    pub(super) fn now(self) -> i64 {
         let passed = i64::try_from(self.started.elapsed().as_millis()).unwrap_or(0);
         self.base.saturating_add(passed)
     }
 }
 
 /// Why the work for a user ends early.
-enum Stop {
+pub(super) enum Stop {
     /// Google or the network is in the way of everything.
     Google(CallError),
     /// Paused, switched off, disconnected, or the vault was locked.
@@ -220,11 +239,11 @@ impl From<CallError> for Stop {
     }
 }
 
-struct Ctx<'a> {
-    state: &'a AppState,
-    account: &'a DriveAccountRow,
-    user: &'a User,
-    clock: Clock,
+pub(super) struct Ctx<'a> {
+    pub(super) state: &'a AppState,
+    pub(super) account: &'a DriveAccountRow,
+    pub(super) user: &'a User,
+    pub(super) clock: Clock,
 }
 
 /// Run a Drive call with an access token; a refused token is renewed once.
@@ -243,18 +262,19 @@ macro_rules! authed {
         }
     }};
 }
+pub(super) use authed;
 
 impl Ctx<'_> {
-    fn id(&self) -> Uuid {
+    pub(super) fn id(&self) -> Uuid {
         self.user.id
     }
 
-    async fn token(&self, renew: bool) -> Result<String, CallError> {
+    pub(super) async fn token(&self, renew: bool) -> Result<String, CallError> {
         Ok(super::access_token(self.state, self.account, renew).await?)
     }
 
     /// Still linked to the same Google account?
-    async fn linked(&self) -> Result<bool, AppError> {
+    pub(super) async fn linked(&self) -> Result<bool, AppError> {
         let account = self.state.db.get_drive_account(self.id()).await?;
         Ok(account.is_some_and(|account| {
             account.token_present() && account.connected_at == self.account.connected_at
@@ -264,7 +284,10 @@ impl Ctx<'_> {
     /// The user may pause, lock or disconnect in the middle of a file.
     async fn may_upload(&self) -> Result<(), Stop> {
         let settings = self.state.db.drive_media_settings(self.id()).await?;
-        let wanted = settings.media_enabled && !settings.paused && !settings.disconnecting;
+        let wanted = settings.media_enabled
+            && !settings.paused
+            && !settings.disconnecting
+            && self.state.db.active_restore(self.id()).await?.is_none();
         if wanted && self.linked().await? && self.state.unlocks.peek_key(self.id()).is_some() {
             Ok(())
         } else {
@@ -291,6 +314,7 @@ pub async fn tick(state: &AppState, now: i64) -> Result<bool, AppError> {
         .filter(DriveAccountRow::token_present)
         .collect();
     memory.retain(|id, _| accounts.iter().any(|account| account.user_id == *id));
+    super::restore::sweep_previous(state, now).await?;
     let mut more = false;
     for account in &accounts {
         let Some(user) = state.db.find_user_by_id(account.user_id).await? else {
@@ -306,6 +330,17 @@ pub async fn tick(state: &AppState, now: i64) -> Result<bool, AppError> {
             clock,
         };
         let memory = memory.entry(user.id).or_default();
+        // The backup rests while the account is being restored.
+        if let Some(restore) = state.db.active_restore(user.id).await? {
+            match super::restore_files::serve(&ctx, memory, &restore).await {
+                Ok(busy) => more |= busy,
+                Err(error) => {
+                    tracing::warn!(user_id = %user.id, code = error.code(), "restoring files failed");
+                }
+            }
+            announce_restore(&ctx, memory).await?;
+            continue;
+        }
         match serve(&ctx, memory, accounts.len() > 1).await {
             Ok(busy) => more |= busy,
             Err(Stop::Interrupted) => {}
@@ -317,6 +352,23 @@ pub async fn tick(state: &AppState, now: i64) -> Result<bool, AppError> {
         }
     }
     Ok(more)
+}
+
+/// Tell the user's clients when their restore begins or ends to wait.
+async fn announce_restore(ctx: &Ctx<'_>, memory: &mut UserMemory) -> Result<(), AppError> {
+    let outline = match ctx.state.db.active_restore(ctx.id()).await? {
+        Some(restore) => {
+            let id = restore.id;
+            let (state, reason) = super::restore::outline(ctx.state, restore).await?;
+            Some((id, state, reason))
+        }
+        None => None,
+    };
+    if outline.is_some() && outline != memory.restore_outline {
+        super::restore::announce(ctx.state, ctx.id()).await;
+    }
+    memory.restore_outline = outline;
+    Ok(())
 }
 
 async fn serve(ctx: &Ctx<'_>, memory: &mut UserMemory, others: bool) -> Result<bool, Stop> {
@@ -402,7 +454,7 @@ async fn clear_transient_hold(ctx: &Ctx<'_>, settings: &MediaSettings) -> Result
 
 /// Wait time after the `n`th failure in a row (from 0), doubling up to `max`,
 /// with some jitter so several servers do not return in step.
-fn backoff(first: i64, max: i64, n: i64) -> i64 {
+pub(super) fn backoff(first: i64, max: i64, n: i64) -> i64 {
     let factor = 1_i64 << n.clamp(0, 20);
     let wait = first.saturating_mul(factor).min(max);
     wait + rand::thread_rng().gen_range(0..=wait / 4)
@@ -654,7 +706,7 @@ fn queue(item: &crate::storage::MediaBackupItem) -> MediaChange {
     }
 }
 
-fn sha256_bytes(hex: &str) -> Option<[u8; 32]> {
+pub(super) fn sha256_bytes(hex: &str) -> Option<[u8; 32]> {
     let mut bytes = [0_u8; 32];
     if hex.len() != 64 || !hex.is_ascii() {
         return None;

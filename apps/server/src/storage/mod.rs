@@ -1199,6 +1199,31 @@ impl StorageManager {
     pub async fn clear(&self) {
         self.cache.write().await.clear();
     }
+
+    /// Close a user's database and keep it closed while the returned guard
+    /// lives, so that its files can be replaced. Waits for running requests;
+    /// `None` when some do not finish within `patience`.
+    pub(crate) async fn close_for(
+        &self,
+        user_id: Uuid,
+        patience: std::time::Duration,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let guard = self.open_lock(user_id).await.lock_owned().await;
+        let Some(storage) = self.cache.write().await.remove(&user_id) else {
+            return Some(guard);
+        };
+        let deadline = tokio::time::Instant::now() + patience;
+        while Arc::strong_count(&storage) > 1 {
+            if tokio::time::Instant::now() >= deadline {
+                // Still the right handle for everybody.
+                self.cache.write().await.insert(user_id, storage);
+                return None;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        storage.pool.close().await;
+        Some(guard)
+    }
 }
 
 /// Test-only hooks for the open race.
@@ -6140,6 +6165,29 @@ impl UserStorage {
             return Err(AppError::not_found("media not found"));
         }
         Ok(())
+    }
+
+    /// Put back the content of a file whose row is there already.
+    pub(crate) fn restore_media_file(&self, id: Uuid, content: &[u8]) -> std::io::Result<()> {
+        let path = self
+            .media_path(id)
+            .map_err(|_| std::io::Error::other("invalid media path"))?;
+        let stored = match (&self.mode, &self.key) {
+            (StorageMode::Encrypted, Some(key)) => {
+                crypto::encrypt_file(key, &self.aad("media", id), content)
+            }
+            (StorageMode::Encrypted, None) => return Err(std::io::Error::other("storage locked")),
+            (StorageMode::Plain, _) => content.to_vec(),
+        };
+        create_dir_private(&self.media_dir)?;
+        atomic_write_private(&path, &stored)
+    }
+
+    /// The preview of a restored file; without one the file itself is shown.
+    pub(crate) async fn restore_media_thumbnail(&self, id: Uuid, content: &[u8]) {
+        if let Ok(Some(media)) = self.get_media(id).await {
+            self.store_thumbnail(id, &media.mime_type, content).await;
+        }
     }
 
     /// True while the encrypted media file is present on disk.

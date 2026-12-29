@@ -7,7 +7,7 @@
 //!
 //! This is encryption at rest, not end-to-end encryption. See docs/SECURITY.md.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -87,6 +87,8 @@ struct UnlockedKey {
 /// Process-wide set of unlocked users. Never persisted.
 pub struct UnlockRegistry {
     entries: RwLock<HashMap<Uuid, UnlockedKey>>,
+    /// Vaults taken away for a moment by [`Self::suspend`].
+    suspended: std::sync::Mutex<HashSet<Uuid>>,
     idle_timeout: Duration,
     events: broadcast::Sender<UnlockEvent>,
 }
@@ -113,6 +115,7 @@ impl UnlockRegistry {
     pub fn new(idle_timeout: Duration, events: broadcast::Sender<UnlockEvent>) -> Self {
         Self {
             entries: RwLock::new(HashMap::new()),
+            suspended: std::sync::Mutex::default(),
             idle_timeout,
             events,
         }
@@ -163,12 +166,47 @@ impl UnlockRegistry {
             .map(|entry| entry.idle_timeout)
     }
 
+    fn suspended(&self) -> std::sync::MutexGuard<'_, HashSet<Uuid>> {
+        self.suspended
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Take the key away while the account's data is replaced, without
+    /// telling anybody: the vault is not locked, it is back in a moment. Every
+    /// call needs a [`Self::resume`]. `None` when the vault is locked.
+    pub fn suspend(&self, user_id: Uuid) -> Option<UserKey> {
+        self.peek_key(user_id)?;
+        // Marked first, so that a lock from now on is noticed.
+        self.suspended().insert(user_id);
+        let entry = self.write().remove(&user_id);
+        if entry.is_none() {
+            self.suspended().remove(&user_id);
+        }
+        entry.map(|entry| entry.dek)
+    }
+
+    /// End a [`Self::suspend`] with the key that is right now. Does nothing
+    /// but forget the old one when the user locked the vault meanwhile.
+    /// Returns whether the vault is open.
+    pub fn resume(&self, user_id: Uuid, dek: UserKey, idle_timeout: Option<Duration>) -> bool {
+        if !self.suspended().remove(&user_id) {
+            self.lock(user_id);
+            return false;
+        }
+        self.unlock(user_id, dek);
+        self.set_idle_timeout(user_id, idle_timeout);
+        true
+    }
+
     pub fn lock(&self, user_id: Uuid) {
+        self.suspended().remove(&user_id);
         self.write().remove(&user_id);
         let _ = self.events.send(UnlockEvent::Locked(user_id));
     }
 
     pub fn lock_all(&self) {
+        self.suspended().clear();
         let ids: Vec<Uuid> = {
             let mut entries = self.write();
             let ids = entries.keys().copied().collect();
@@ -849,6 +887,12 @@ impl AuthService {
         }
     }
 
+    /// While this guard is held no vault is written: no password change, no
+    /// re-wrap, no registration.
+    pub(crate) async fn hold_vaults(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.registration.lock().await
+    }
+
     /// Check that `vault` wraps the same key from the same kind of secret as the
     /// stored one. Returns the vault's paths, the checked vault and the stored one.
     fn check_rewrap(
@@ -1121,7 +1165,7 @@ fn registration_closed() -> AppError {
     )
 }
 
-fn validate_vault(mode: StorageMode, vault: Option<Vault>) -> Result<Vault, AppError> {
+pub(crate) fn validate_vault(mode: StorageMode, vault: Option<Vault>) -> Result<Vault, AppError> {
     match mode {
         StorageMode::Plain => match vault {
             None | Some(Vault::Plain { version: 1 }) => Ok(Vault::plain()),

@@ -139,6 +139,8 @@ impl Database {
             .await?;
         self.ensure_drive_column("drive_media_deletions", "origin", "TEXT")
             .await?;
+        self.ensure_drive_column("drive_media_settings", "restored_at", "INTEGER")
+            .await?;
         self.ensure_bridge_event_scope().await?;
         self.ensure_owner().await?;
         self.initialize_instance(public_url, max_users).await?;
@@ -2935,6 +2937,52 @@ const SERVER_SCHEMA: &[&str] = &[
         created_at INTEGER NOT NULL,
         PRIMARY KEY(user_id, drive_file_id)
     )",
+    // Restores from Google Drive (backup/restore.rs), at most one active per
+    // user. The row of the last one stays for the status.
+    "CREATE TABLE IF NOT EXISTS drive_restores (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        active INTEGER NOT NULL DEFAULT 1,
+        state TEXT NOT NULL DEFAULT 'running',
+        phase TEXT NOT NULL DEFAULT 'downloading',
+        reason TEXT,
+        retry_at INTEGER,
+        hold_attempts INTEGER NOT NULL DEFAULT 0,
+        backup_id TEXT NOT NULL,
+        backup_created_at INTEGER,
+        replace_existing INTEGER NOT NULL,
+        keep_previous INTEGER NOT NULL DEFAULT 0,
+        session_hash BLOB NOT NULL,
+        same_key INTEGER NOT NULL,
+        owner_tag TEXT NOT NULL,
+        google_email TEXT,
+        done_bytes INTEGER NOT NULL DEFAULT 0,
+        total_bytes INTEGER NOT NULL DEFAULT 0,
+        chats INTEGER NOT NULL DEFAULT 0,
+        messages INTEGER NOT NULL DEFAULT 0,
+        files_listed INTEGER NOT NULL DEFAULT 0,
+        never_backed_up INTEGER NOT NULL DEFAULT 0,
+        started_at INTEGER NOT NULL,
+        messages_restored_at INTEGER,
+        finished_at INTEGER,
+        previous_until INTEGER
+    )",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_drive_restores_active \
+        ON drive_restores(user_id) WHERE active = 1",
+    "CREATE INDEX IF NOT EXISTS idx_drive_restores_user \
+        ON drive_restores(user_id, started_at DESC)",
+    "CREATE TABLE IF NOT EXISTS drive_restore_media (
+        restore_id TEXT NOT NULL REFERENCES drive_restores(id) ON DELETE CASCADE,
+        media_id TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'pending',
+        size INTEGER NOT NULL,
+        sha256 TEXT,
+        sort_at INTEGER NOT NULL,
+        tries INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(restore_id, media_id)
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_drive_restore_media_queue \
+        ON drive_restore_media(restore_id, state, tries, sort_at DESC)",
 ];
 
 #[cfg(test)]
