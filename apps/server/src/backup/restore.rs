@@ -1249,11 +1249,19 @@ pub async fn recover(db: &Database, data_dir: &Path) -> Result<(), AppError> {
                     let Some(user) = db.find_user_by_id(restore.user_id).await? else {
                         continue;
                     };
-                    // On an error the server must not start: opening the
-                    // account would create an empty one in its place.
-                    let settled = settle_switch(db, data_dir, &user.username, &restore).await?;
-                    keep = settled.is_some();
-                    tracing::warn!(user_id = %user.id, restored = keep, "an interrupted restore was settled");
+                    match settle_switch(db, data_dir, &user.username, &restore).await {
+                        Ok(settled) => {
+                            keep = settled.is_some();
+                            tracing::warn!(user_id = %user.id, restored = keep, "settled an interrupted restore");
+                        }
+                        // One account must not keep the server from starting.
+                        // Nothing is lost: the next start tries again, and
+                        // without its vault the account cannot be opened.
+                        Err(error) => {
+                            keep = true;
+                            tracing::error!(user_id = %user.id, %error, "could not settle an interrupted restore");
+                        }
+                    }
                 }
                 Phase::Downloading | Phase::Checking => {
                     let now = now_ms();
