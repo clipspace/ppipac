@@ -76,6 +76,7 @@ import { subscribeSmsReceived } from "./sms-native";
 import { parseUserUpdated, type ProfileUser } from "./profile-name";
 import { applyUserUpdated } from "./profile-name-cache";
 import { bootstrapAll, syncDelta, updateChat } from "./sync";
+import { noteServerMessagesForOutbox } from "./outbox-server-hook";
 import type {
   AccountStatus,
   BetaChat,
@@ -286,6 +287,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           const raw = (data as { message?: unknown } | null)?.message;
           const message = normalizeMessage(raw);
           if (!message?.id) return;
+          noteServerMessagesForOutbox([message]);
           const key = `new:${message.id}`;
           if (seenRef.current.has(key)) return;
           invalidateChatMedia(message.chat_id);
@@ -387,6 +389,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             (data as { message?: unknown } | null)?.message,
           );
           if (!message?.id) return;
+          noteServerMessagesForOutbox([message]);
           const cache = readMessagePages(
             queryClient.getQueryData(queryKeys.messages(message.chat_id)),
           );

@@ -16,7 +16,8 @@ import {
   upsertChatRow,
   withoutDeletedChats,
 } from "./message-cache";
-import { invalidateChatMedia, queryClient, queryKeys } from "./query";
+import { queryClient, queryKeys, invalidateChatMedia } from "./query";
+import { noteServerMessagesForOutbox } from "./outbox-server-hook";
 import { readSyncCursor, writeSyncCursor } from "./settings";
 import { SYNC_MAX_PAGES, SYNC_MESSAGE_BUDGET } from "./sync-params";
 import type { BetaChat, BetaMessage, BootstrapPayload, ChatRow, SyncPayload } from "./types";
@@ -79,12 +80,17 @@ function dropDeletedChats(deletedIds: string[] | undefined): void {
 
 function mergeDeltaMessages(payload: SyncPayload): void {
   const byChat = new Map<string, BetaMessage[]>();
+  const allIncoming: BetaMessage[] = [];
   for (const incoming of payload.messages ?? []) {
     const message = normalizeMessage(incoming);
     if (!message) continue;
+    allIncoming.push(message);
     const bucket = byChat.get(message.chat_id) ?? [];
     bucket.push(message);
     byChat.set(message.chat_id, bucket);
+  }
+  if (allIncoming.length > 0) {
+    noteServerMessagesForOutbox(allIncoming);
   }
   for (const [chatId, messages] of byChat) {
     // Only patch chats the user has already opened. Delta sync must not
@@ -140,6 +146,12 @@ async function runBootstrap(generation: number): Promise<BootstrapPayload | null
     // Only the derived chat rows are stored; the envelope used to be cached
     // under `bootstrap` as well, duplicating the whole inbox on disk.
     queryClient.setQueryData(queryKeys.chats, chats);
+    const lastMessages = chats
+      .map((row) => row.last_message)
+      .filter((message): message is BetaMessage => Boolean(message));
+    if (lastMessages.length > 0) {
+      noteServerMessagesForOutbox(lastMessages);
+    }
     setContacts(payload.contacts);
     setWhatsapp(payload.whatsapp);
     setAccounts(payload.accounts);

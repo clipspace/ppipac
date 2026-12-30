@@ -19,6 +19,7 @@ import {
 const networkError = { status: 0, code: "network_error" };
 const timeoutError = { status: 0, code: "timeout" };
 const unauthorized = { status: 401, code: "unauthorized" };
+const badRequest = { status: 400, code: "bad_request" };
 const serverError = { status: 503, code: "unavailable" };
 
 function snapshot(
@@ -41,9 +42,18 @@ describe("classifying a failed request", () => {
     expect(isNetworkFailure(unauthorized)).toBe(false);
   });
 
-  it("treats 5xx as a server answer too", () => {
-    expect(classifyFailure(serverError)).toBe("server");
-    expect(isNetworkFailure(serverError)).toBe(false);
+  it("treats a 5xx server outage as offline/transient, not a usable answer", () => {
+    expect(classifyFailure(serverError)).toBe("network");
+    expect(isNetworkFailure(serverError)).toBe(true);
+    expect(classifyFailure({ status: 502 })).toBe("network");
+    expect(classifyFailure({ status: 500 })).toBe("network");
+    expect(classifyFailure({ status: 504 })).toBe("network");
+    expect(classifyFailure({ status: 0, code: "http_503" })).toBe("network");
+  });
+
+  it("keeps a 4xx request rejection as a server answer", () => {
+    expect(classifyFailure(badRequest)).toBe("server");
+    expect(isNetworkFailure(badRequest)).toBe(false);
   });
 
   it("does not turn local failures or aborts into offline", () => {
@@ -100,10 +110,22 @@ describe("connectivity state", () => {
     expect(next.state).toBe("online");
   });
 
+  it("flips offline on a 5xx server outage so sends queue and retry", () => {
+    const next = applyOutcome(snapshot("online", 1_000), {
+      kind: "failure",
+      at: 5_000,
+      error: serverError,
+    });
+    expect(next).toEqual({ state: "offline", lastContactAt: 1_000 });
+  });
+
   it("keeps an offline state offline after a server error", () => {
     const current = snapshot("offline", 1_000);
     expect(
       applyOutcome(current, { kind: "failure", at: 5_000, error: serverError }),
+    ).toEqual(current);
+    expect(
+      applyOutcome(current, { kind: "failure", at: 5_000, error: badRequest }),
     ).toBe(current);
   });
 
@@ -135,9 +157,12 @@ describe("what happens to a vault key after the server unlock attempt", () => {
   });
 
   it("zeroizes on any other non-transport failure", () => {
-    expect(decideUnlockKey(serverError)).toBe("zeroize");
+    expect(decideUnlockKey(badRequest)).toBe("zeroize");
     expect(decideUnlockKey({ status: 0, code: "not_configured" })).toBe("zeroize");
     expect(decideUnlockKey(new Error("A local bug"))).toBe("zeroize");
+    // A 5xx means the server could not answer, so the key is kept for later
+    // confirmation rather than thrown away as a rejection.
+    expect(decideUnlockKey(serverError)).toBe("keep");
   });
 });
 

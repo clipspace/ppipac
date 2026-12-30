@@ -32,6 +32,11 @@ import {
   type OutboxEnqueueResult,
 } from "./outbox";
 import {
+  autoRequeueCandidate,
+  manualRetryCandidate,
+  type OutboxFailedRequeue,
+} from "./outbox-requeue";
+import {
   prepareOutboxMediaInputs,
   uploadOutboxMedia,
 } from "./outbox-upload";
@@ -58,11 +63,14 @@ import { releaseSentDraft, stagedDrafts } from "./staged-draft-store";
 import { forgetUploads, takeHandedUpload } from "./upload-handoff";
 import { appendSentNotificationForMessage } from "./notification-thread";
 import {
+  isMessageTombstoned,
+  messageClientId,
   patchMessageInPlace,
   readMessagePages,
   type MessagePages,
 } from "./message-cache";
 import { queryClient, queryKeys, invalidateChatMedia } from "./query";
+import { setOutboxServerMessageHandler } from "./outbox-server-hook";
 import { subscribeUpdateNetwork } from "./update-network-state";
 import type { AuthStatus } from "./auth-route";
 import type {
@@ -403,6 +411,7 @@ async function applyAuthState(
     unlocked = true;
     refreshSnapshot();
     await runner.resume().catch(() => undefined);
+    void sweepCachedMessagesForOutbox().catch(() => undefined);
     return;
   }
   // booting / restore_failed: hold the queue paused until unlocked.
@@ -443,6 +452,7 @@ export function onOutboxForeground(): void {
       .catch(() => undefined);
     return;
   }
+  void sweepCachedMessagesForOutbox().catch(() => undefined);
   void trigger();
 }
 
@@ -554,6 +564,174 @@ export async function enqueueOutboxMessage(
     void runner.kick({ ignoreBackoff: false }).catch(() => undefined);
   }
   return result;
+}
+
+function patchCachedFailedRowToPending(
+  message: BetaMessage,
+  clientId: string,
+): void {
+  updateMessages(message.chat_id, (data) =>
+    patchMessageInPlace(
+      data,
+      { id: message.id, client_id: clientId },
+      { status: "pending", raw_metadata: null },
+      ["failed"],
+    ),
+  );
+}
+
+function outboxUser(): string | null {
+  return runnerUserId ?? authUserId;
+}
+
+async function enqueueFailedCandidate(
+  message: BetaMessage,
+  candidate: OutboxFailedRequeue,
+  allowExistingRetry: boolean,
+): Promise<boolean> {
+  const user = outboxUser();
+  if (!user) return false;
+  const clientId = (candidate.body.client_id ?? "").trim();
+  if (!clientId) return false;
+  const existing = getOutboxEntryByClientId(clientId);
+  if (existing) {
+    if (
+      allowExistingRetry &&
+      (existing.status === "failed" || existing.status === "paused_locked")
+    ) {
+      return retryOutboxMessage(clientId);
+    }
+    if (existing.status !== "failed" && existing.status !== "sent") {
+      patchCachedFailedRowToPending(message, clientId);
+    }
+    return false;
+  }
+  try {
+    const result = await enqueueOutboxMessage({
+      userId: user,
+      chatId: candidate.chatId,
+      body: candidate.body,
+      optimisticId: candidate.optimisticId,
+    });
+    if (
+      result.entry &&
+      result.entry.status !== "failed" &&
+      result.entry.status !== "sent"
+    ) {
+      patchCachedFailedRowToPending(message, clientId);
+    }
+    return Boolean(result.entry && !result.duplicate);
+  } catch {
+    // Storage failure leaves the failed bubble in place; a later refresh/sync
+    // or manual retry will try again.
+  }
+  return false;
+}
+
+/**
+ * Wire/sync/realtime/cache refresh: a server failed row whose error is
+ * retryable (including the server's `unconfirmed` expiry) goes back into the
+ * outbox under the same `client_id`. The server then reconciles/reclaims the
+ * existing row instead of creating a duplicate.
+ */
+export async function autoRequeueFailedMessage(
+  message: BetaMessage,
+): Promise<boolean> {
+  if (!outboxUser()) return false;
+  if (isMessageTombstoned(message)) return false;
+  const candidate = autoRequeueCandidate(message);
+  if (!candidate) return false;
+  return enqueueFailedCandidate(message, candidate, false);
+}
+
+/** Manual Try again on a saved failed server row: enqueue, never raw POST. */
+export async function retryFailedMessageInOutbox(
+  message: BetaMessage,
+): Promise<boolean> {
+  if (!outboxUser()) return false;
+  const candidate = manualRetryCandidate(message);
+  if (!candidate) return false;
+  return enqueueFailedCandidate(message, candidate, true);
+}
+
+/**
+ * A canonical server row (WS echo, sync, cache refresh) reached sent/delivered/
+ * read with the outbox entry still waiting: drop the entry and reconcile the
+ * cache exactly like a successful HTTP result, without a second wire request.
+ */
+export async function reconcileOutboxMessage(
+  message: BetaMessage,
+): Promise<boolean> {
+  const clientId = messageClientId(message);
+  if (!clientId) return false;
+  if (
+    message.status !== "sent" &&
+    message.status !== "delivered" &&
+    message.status !== "read"
+  ) {
+    return false;
+  }
+  const user = outboxUser();
+  if (!user) return false;
+  const entry = getOutboxEntryByClientId(clientId);
+  if (!entry) return false;
+  try {
+    await outboxStore.removeEntry(user, entry.id, { deleteMedia: true });
+  } catch {
+    return false;
+  }
+  refreshSnapshot();
+  handleResult({ kind: "sent", entry, message });
+  return true;
+}
+
+/** One server row from wire/sync/cache: reconcile sent or auto-requeue failed. */
+export async function processOutboxServerMessage(
+  message: BetaMessage,
+): Promise<void> {
+  if (message.status === "failed") {
+    await autoRequeueFailedMessage(message);
+    return;
+  }
+  await reconcileOutboxMessage(message);
+}
+
+export async function processOutboxServerMessages(
+  messages: readonly BetaMessage[],
+): Promise<void> {
+  for (const message of messages) {
+    await processOutboxServerMessage(message);
+  }
+}
+
+// Wire, sync and cache-refresh paths report canonical server rows through this
+// dependency-free hook so they never import Expo/React Native modules.
+setOutboxServerMessageHandler((messages) =>
+  processOutboxServerMessages(messages),
+);
+
+/**
+ * Scan the hydrated/refreshed message cache for retryable failed outgoing rows
+ * (and canonical sent rows) so rows that failed while the app was closed are
+ * queued automatically on boot/unlock/foreground.
+ */
+export async function sweepCachedMessagesForOutbox(): Promise<void> {
+  const cache = (
+    queryClient as unknown as {
+      getQueryCache?: () => {
+        findAll: (filters: { queryKey: readonly unknown[] }) => ReadonlyArray<{
+          state?: { data?: unknown };
+        }>;
+      };
+    }
+  ).getQueryCache?.();
+  if (!cache) return;
+  for (const query of cache.findAll({ queryKey: ["messages"] })) {
+    const data = readMessagePages(query.state?.data);
+    if (!data) continue;
+    const messages = data.pages.flatMap((page) => page.messages);
+    await processOutboxServerMessages(messages);
+  }
 }
 
 /** Current user's outbox entry for an optimistic/server message client id. */

@@ -55,6 +55,7 @@ import {
   getOutboxEntryByClientId,
   getOutboxSnapshot,
   outboxClientIds,
+  processOutboxServerMessage,
   retryOutboxNow,
   setOutboxAuthState,
 } from "./outbox-runtime";
@@ -196,5 +197,116 @@ describe("Send now", () => {
     await retryOutboxNow();
     expect(getOutboxSnapshot().entries).toEqual([]);
     expect(outboxWaitReason(getOutboxSnapshot().entries)).toBeNull();
+  });
+});
+
+describe("outbox server-row reconciliation and queue-first sends", () => {
+  afterEach(async () => {
+    await setOutboxAuthState("signed_out", null);
+    mocks.sendMessage.mockReset();
+    mocks.appendNotification.mockReset();
+    mocks.data.clear();
+    mocks.drafts.clear();
+  });
+
+  const serverRow = (
+    overrides: Record<string, unknown> = {},
+  ): Record<string, unknown> => ({
+    id: "server-failed-1",
+    chat_id: "c1",
+    client_id: "unc-1",
+    sender_id: "u1",
+    direction: "outgoing",
+    kind: "text",
+    text: "hello",
+    media: null,
+    timestamp: "2026-12-30T10:00:00.000Z",
+    edited_at: null,
+    deleted: false,
+    deleted_at: null,
+    deleted_reason: null,
+    view_once: false,
+    viewed_at: null,
+    reply_to: null,
+    reactions: [],
+    status: "failed",
+    raw_metadata: {
+      send_error: { code: "unconfirmed", message: "provider detail", at: "x" },
+    },
+    ...overrides,
+  });
+
+  it("auto-enqueues an unconfirmed server failed row under the same client_id", async () => {
+    await setOutboxAuthState("unlocked", "u1");
+    mocks.sendMessage.mockImplementation(async (_chat, body) => ({
+      id: "server-sent-1",
+      status: "sent",
+      ...body,
+    }));
+    await processOutboxServerMessage(serverRow() as never);
+    await vi.waitFor(() =>
+      expect(mocks.sendMessage).toHaveBeenCalledWith(
+        "c1",
+        expect.objectContaining({ client_id: "unc-1", text: "hello" }),
+      ),
+    );
+    await vi.waitFor(() => expect(getOutboxEntryByClientId("unc-1")).toBeNull());
+  });
+
+  it("reconciles an outbox entry when a canonical sent row arrives over WS/sync", async () => {
+    await setOutboxAuthState("unlocked", "u1");
+    mocks.sendMessage.mockImplementation(async (_chat, body) => ({
+      id: "server-pending-1",
+      status: "pending",
+      ...body,
+    }));
+    await send("ws-reconcile");
+    await vi.waitFor(() =>
+      expect(getOutboxEntryByClientId("ws-reconcile")?.attempts).toBe(1),
+    );
+    await processOutboxServerMessage(
+      serverRow({
+        id: "server-sent-2",
+        client_id: "ws-reconcile",
+        text: "ws-reconcile",
+        status: "sent",
+        raw_metadata: null,
+      }) as never,
+    );
+    expect(getOutboxEntryByClientId("ws-reconcile")).toBeNull();
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("enqueues subsequent messages while a prior network send is still pending", async () => {
+    await setOutboxAuthState("unlocked", "u1");
+    mocks.sendMessage.mockImplementation(async (_chat, body) => ({
+      id: `server-${body.client_id}`,
+      status: "sent",
+      ...body,
+    }));
+    let release!: (value: unknown) => void;
+    mocks.sendMessage.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    // Both local enqueues resolve promptly even though the first network send
+    // is still hanging; the composer/UI is never blocked on the network.
+    await Promise.all([send("first-pending"), send("second-while-pending")]);
+    expect(getOutboxEntryByClientId("second-while-pending")?.status).toBe(
+      "queued",
+    );
+    await vi.waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledTimes(1));
+    release({
+      id: "server-first-pending",
+      status: "sent",
+      client_id: "first-pending",
+      chat_id: "c1",
+    });
+    await vi.waitFor(() =>
+      expect(getOutboxEntryByClientId("second-while-pending")).toBeNull(),
+    );
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(2);
   });
 });

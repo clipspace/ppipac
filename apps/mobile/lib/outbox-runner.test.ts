@@ -1038,4 +1038,126 @@ describe("outbox runner", () => {
     expect(h.store.getEntries("u1")).toEqual([]);
     expect(h.results.filter((event) => event.kind === "sent")).toHaveLength(1);
   });
+
+  it("treats a pending 201 row with no remote_id as uncertain, retries and reconciles", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await addText(h, { id: "pending1", client_id: "cid-pending1" });
+    const pendingRow = savedMessage(
+      { client_id: "cid-pending1", text: "hello" },
+      { status: "pending", remote_id: null },
+    );
+    const sentRow = savedMessage(
+      { client_id: "cid-pending1", text: "hello" },
+      { status: "sent", remote_id: "wa-remote-1" },
+    );
+    h.api.sendMessage
+      .mockResolvedValueOnce(pendingRow)
+      .mockResolvedValueOnce(sentRow);
+    await h.runner.flush();
+    const [queued] = h.store.getEntries("u1");
+    expect(queued).toMatchObject({
+      status: "queued",
+      attempts: 1,
+      last_error_code: "pending",
+      next_attempt_at: h.now() + 2_000,
+    });
+    expect(h.timerDelay()).toBe(2_000);
+    expect(h.results.some((event) => event.kind === "sent")).toBe(false);
+    const retrying = h.results.find((event) => event.kind === "retrying");
+    expect(retrying?.kind === "retrying" && retrying.serverMessage?.id).toBe(
+      pendingRow.id,
+    );
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+
+    h.advance(2_000);
+    await h.runner.flush();
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(2);
+    const firstBody = h.api.sendMessage.mock.calls[0]?.[1] as BetaMessageCreate;
+    const secondBody = h.api.sendMessage.mock.calls[1]?.[1] as BetaMessageCreate;
+    expect(firstBody.client_id).toBe("cid-pending1");
+    expect(secondBody.client_id).toBe("cid-pending1");
+    expect(h.store.getEntries("u1")).toEqual([]);
+    expect(h.timerDelay()).toBeNull();
+    expect(h.results.filter((event) => event.kind === "sent")).toHaveLength(1);
+  });
+
+  it("keeps retrying a 201 failed unconfirmed row with the same client_id", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await addText(h, { id: "unc1", client_id: "cid-unc1" });
+    const unconfirmed = savedMessage(
+      { client_id: "cid-unc1", text: "hello" },
+      {
+        status: "failed",
+        raw_metadata: {
+          send_error: {
+            code: "unconfirmed",
+            message: "no send response from the bridge",
+            at: "x",
+          },
+        },
+      },
+    );
+    h.api.sendMessage
+      .mockResolvedValueOnce(unconfirmed)
+      .mockResolvedValueOnce(savedMessage({ client_id: "cid-unc1", text: "hello" }));
+    await h.runner.flush();
+    const [queued] = h.store.getEntries("u1");
+    expect(queued?.status).toBe("queued");
+    expect(queued?.attempts).toBe(1);
+    expect(queued?.last_error_code).toBe("unconfirmed");
+    expect(h.results.some((event) => event.kind === "failed")).toBe(false);
+    h.advance(2_000);
+    await h.runner.flush();
+    expect(h.api.sendMessage.mock.calls.map((call) => call[1].client_id)).toEqual([
+      "cid-unc1",
+      "cid-unc1",
+    ]);
+    expect(h.store.getEntries("u1")).toEqual([]);
+  });
+
+  it("persists an uncertain pending entry across an app restart", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await addText(h, { id: "persist1", client_id: "cid-persist1" });
+    h.api.sendMessage.mockResolvedValueOnce(
+      savedMessage(
+        { client_id: "cid-persist1", text: "hello" },
+        { status: "pending", remote_id: null },
+      ),
+    );
+    await h.runner.flush();
+    expect(h.store.getEntry("u1", "persist1")?.status).toBe("queued");
+    h.runner.stop();
+
+    const store2 = createOutboxStore({
+      kv: h.kv,
+      fs: h.fs,
+      outboxDir: OUTBOX_DIR,
+      now: () => 1_002_000,
+      logError: () => {},
+    });
+    const sends: BetaMessageCreate[] = [];
+    const runner2 = createOutboxRunner({
+      store: store2,
+      getUser: () => "u1",
+      isUnlocked: () => true,
+      sendMessage: async (_chatId, body) => {
+        sends.push(body);
+        return savedMessage(body);
+      },
+      now: () => 1_002_000,
+      schedule: () => ({ cancel() {} }),
+    });
+    await runner2.start("u1");
+    expect(store2.getEntry("u1", "persist1")).toMatchObject({
+      status: "queued",
+      attempts: 1,
+      last_error_code: "pending",
+    });
+    await runner2.flush();
+    expect(sends.map((body) => body.client_id)).toEqual(["cid-persist1"]);
+    expect(store2.getEntries("u1")).toEqual([]);
+  });
 });

@@ -32,6 +32,7 @@ import {
   updateOutboxMedia,
   findOutboxEntryByClientId,
   findOutboxEntryById,
+  isOutboxUncertainPending,
   type OutboxEntry,
   type OutboxMedia,
 } from "./outbox";
@@ -424,6 +425,35 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
       // Permanent source rejection (unsupported format, too large, bad
       // request, reconnect needed): keep the entry failed and visible.
       return failPermanent(userId, latest, retryError);
+    }
+
+    // A 201 `pending` row without a confirmed delivery (the server claimed the
+    // optimistic row before the bridge answered, and the HTTP response may have
+    // arrived after a timeout/retry) is uncertain, not sent. Keep the entry
+    // queued with backoff; every retry carries the same client_id so the server
+    // can reconcile the existing row or reclaim/resend it, and the bubble keeps
+    // showing the quiet clock/retrying state instead of dropping the entry.
+    if (isOutboxUncertainPending(saved)) {
+      const pendingError = new Error(
+        "Waiting for delivery confirmation.",
+      ) as Error & { code: string };
+      pendingError.code = "pending";
+      const stamp = now();
+      await store.mutate(userId, (current) =>
+        markOutboxRetryable(current, entryId, pendingError, stamp),
+      );
+      const updated = store.getEntry(userId, entryId);
+      if (updated) {
+        emit({
+          kind: "retrying",
+          entry: updated,
+          error: pendingError,
+          nextAttemptAt: updated.next_attempt_at ?? stamp,
+          serverMessage: saved,
+        });
+      }
+      scheduleWake(userId);
+      return "return";
     }
 
     await store.removeEntry(userId, entryId, { deleteMedia: true });

@@ -189,7 +189,7 @@ import {
   decodeOutboxLocalMediaMarker,
   encodeOutboxLocalMediaMarker,
   isOutboxLocalMediaMarker,
-  isOutboxRetryableFailure,
+  type OutboxEntry,
   type OutboxMediaInput,
 } from "@/lib/outbox";
 import { requiresJpegImageUpload } from "@/lib/media";
@@ -198,10 +198,12 @@ import {
   cancelOutboxMessage,
   enqueueOutboxMessage,
   getOutboxEntryByClientId,
-  outboxBlocksDirectSend,
+  processOutboxServerMessages,
   retryOutboxMessage,
   subscribeOutboxResult,
 } from "@/lib/outbox-runtime";
+import { useOutbox } from "@/lib/use-outbox";
+import { messageSendState } from "@/lib/message-send-state";
 import { rollbackPollVote } from "@/lib/poll-error";
 import { useRealtime, useTyping, removeCachedMessage } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
@@ -443,6 +445,15 @@ export default function ConversationScreen() {
   const { accounts } = useAccounts();
   const { sources } = useSources();
   const { t } = useI18n();
+  const { entries: outboxEntries } = useOutbox();
+  const outboxByClientId = useMemo(() => {
+    const map = new Map<string, OutboxEntry>();
+    for (const entry of outboxEntries) {
+      const key = entry.client_id.trim();
+      if (key) map.set(key, entry);
+    }
+    return map;
+  }, [outboxEntries]);
   const { draft, setDraft } = useDraft(chatId);
   const preferences = usePreferences();
   const confirmReveal = preferences["archive.confirm_reveal"] !== false;
@@ -453,8 +464,9 @@ export default function ConversationScreen() {
     reactionMachineRef.current = new ReactionToggleMachine();
   }
   /**
-   * Serialize network sends so a photo batch keeps its picked order even
-   * though the composer unlocks immediately for the next message.
+   * Serialize local outbox handoffs so a photo batch keeps its picked order
+   * even though the composer unlocks immediately for the next message. The
+   * network send/retry itself runs in the async outbox runner.
    */
   const sendQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   /** Synchronous per-message retry latch (rapid double-taps start one send). */
@@ -1005,6 +1017,17 @@ export default function ConversationScreen() {
   // stable when a message arrives and `MessageRow`'s memo survives.
   const mergedMessagesRef = useRef(mergedMessages);
   mergedMessagesRef.current = mergedMessages;
+
+  // Cache refresh boundary: any failed outgoing row with a retryable server
+  // error (e.g. unconfirmed expiry after an outage) goes back into the outbox
+  // under its original client_id, and canonical sent rows release entries.
+  useEffect(() => {
+    const outgoing = mergedMessages.filter(
+      (message) => message.direction === "outgoing",
+    );
+    if (outgoing.length === 0) return;
+    void processOutboxServerMessages(outgoing).catch(() => undefined);
+  }, [mergedMessages]);
 
   // A direct WhatsApp chat gets a call action only when the peer's number can
   // honestly be resolved; groups, channels and other sources never do.
@@ -1883,6 +1906,70 @@ export default function ConversationScreen() {
             ? current.map((message) => (matches(message) ? saved : message))
             : current,
         );
+        // A linked caption retry is queued under the media row's client id; the
+        // server returns the refreshed media row. Resolve the caption row by id
+        // so it does not stay pending after the media send succeeded.
+        const captionId = event.entry.optimistic_id;
+        if (captionId) {
+          const data = readMessagePages(
+            queryClient.getQueryData(queryKeys.messages(chatId)),
+          );
+          const row = data?.pages
+            .flatMap((page) => page.messages)
+            .find((message) => message.id === captionId);
+          if (
+            row &&
+            (isLinkedCaptionMessage(row) || isReservedClientId(row.client_id))
+          ) {
+            const finishCaption = (caption: BetaMessage) => {
+              const current = readMessagePages(
+                queryClient.getQueryData(queryKeys.messages(chatId)),
+              );
+              if (current) {
+                queryClient.setQueryData(
+                  queryKeys.messages(chatId),
+                  replaceOptimistic(current, captionId, caption),
+                );
+              }
+              setJumpMessages((existing) =>
+                existing.some((entry) => entry.id === captionId)
+                  ? existing.map((entry) =>
+                      entry.id === captionId ? caption : entry,
+                    )
+                  : existing,
+              );
+              rememberChatMessage(caption);
+            };
+            void api
+              .messageContext(captionId)
+              .then((context) => finishCaption(context.message))
+              .catch(() => {
+                const current = readMessagePages(
+                  queryClient.getQueryData(queryKeys.messages(chatId)),
+                );
+                if (current) {
+                  queryClient.setQueryData(
+                    queryKeys.messages(chatId),
+                    patchMessageInPlace(
+                      current,
+                      { id: captionId, client_id: row.client_id },
+                      { status: "sent" },
+                    ),
+                  );
+                }
+                setJumpMessages((existing) =>
+                  existing.some((entry) => entry.id === captionId)
+                    ? existing.map((entry) =>
+                        entry.id === captionId
+                          ? { ...entry, status: "sent" }
+                          : entry,
+                      )
+                    : existing,
+                );
+                refreshNewestPage();
+              });
+          }
+        }
       } else if (event.kind === "retrying" && event.serverMessage) {
         const saved = event.serverMessage;
         setThreadList((current) =>
@@ -1922,7 +2009,7 @@ export default function ConversationScreen() {
         }
       }
     });
-  }, [chatId, t]);
+  }, [chatId, rememberChatMessage, refreshNewestPage, t]);
 
   const outboxMediaFor = useCallback(
     (
@@ -2116,80 +2203,26 @@ export default function ConversationScreen() {
         setError(describeError(cause));
       };
 
-      // Offline (or a photo picked while offline): persist the message and its
-      // media copies in the outbox before the composer's send cycle settles.
-      // The runner uploads/sends it now when online, or automatically when the
-      // connection returns.
-      if (offline || localMedia || queue) {
-        const request = sendQueueRef.current
-          .catch(() => undefined)
-          .then(async () => {
-            try {
-              return await enqueueSendToOutbox(
-                outgoing,
-                temp,
-                mediaHint,
-                localMedia,
-              );
-            } catch (cause) {
-              markFailed(cause);
-              // Composer keeps the draft/staged media until the outbox entry
-              // is persisted; a rejected promise tells it to keep it.
-              throw cause;
-            }
-          });
-        sendQueueRef.current = request;
-        return request;
-      }
-
-      // The optimistic bubble is already in the cache and the composer has
-      // unlocked, so the request can run behind a short per-chat queue to keep
-      // a photo batch in pick order. Retries reuse the same client_id, making
-      // the server request idempotent.
-      const deliverNow = async () => {
-        const saved = await api.sendMessage(chatId, outgoing);
-        const data = readMessagePages(
-          queryClient.getQueryData(queryKeys.messages(chatId)),
-        );
-        if (data) {
-          queryClient.setQueryData(
-            queryKeys.messages(chatId),
-            replaceOptimistic(data, temp.id, saved),
-          );
-        }
-        rememberChatMessage(saved);
-        appendSentNotificationForMessage(saved, { chatId, clientId });
-        invalidateChatMedia(chatId);
-        return saved;
-      };
+      // Queue-first: every send (online or offline, text or media) is persisted
+      // in the outbox before the composer clears its draft. The optimistic
+      // bubble is already on screen; the runner sends it immediately when
+      // online and retries with the same client_id on network/server outages.
       const request = sendQueueRef.current
         .catch(() => undefined)
         .then(async () => {
-          // Checked in turn, after an attachment sent just before was queued:
-          // a text must not arrive ahead of the photo it follows.
-          if (outboxBlocksDirectSend(chatId)) {
-            return enqueueSendToOutbox(outgoing, temp, mediaHint, localMedia);
+          try {
+            return await enqueueSendToOutbox(
+              outgoing,
+              temp,
+              mediaHint,
+              localMedia,
+            );
+          } catch (cause) {
+            markFailed(cause);
+            // Composer keeps the draft/staged media until the outbox entry
+            // is persisted; a rejected promise tells it to keep it.
+            throw cause;
           }
-          return deliverNow();
-        })
-        .catch(async (cause: unknown) => {
-          // A dead network or transient bridge/5xx failure is queued seamlessly
-          // instead of turning the bubble red: WhatsApp-like auto-send retries
-          // with the same client_id/uploaded media ids.
-          if (isOutboxRetryableFailure(cause)) {
-            try {
-              return await enqueueSendToOutbox(
-                outgoing,
-                temp,
-                mediaHint,
-                localMedia,
-              );
-            } catch (enqueueCause) {
-              markFailed(enqueueCause);
-              return undefined;
-            }
-          }
-          markFailed(cause);
         });
       sendQueueRef.current = request;
       return request;
@@ -2202,7 +2235,6 @@ export default function ConversationScreen() {
       enqueueSendToOutbox,
       focusExistingMessage,
       holdTailPin,
-      offline,
       rememberChatMessage,
       showQuoteNotice,
       stopTailPin,
@@ -2294,17 +2326,6 @@ export default function ConversationScreen() {
         }
         focusExistingMessage(latest);
         showQuoteNotice(t("message.retryUnavailable"));
-        return;
-      }
-      if (
-        offline &&
-        !getOutboxEntryByClientId(latest.client_id) &&
-        !isOutboxLocalMediaMarker(latest.pending_media_id)
-      ) {
-        // Keep the failed bubble as it is; the text is still there to retry
-        // once the connection is back. Outbox-owned entries and local-media
-        // bubbles can be requeued offline and send when the connection returns.
-        setError(offlineCopy("send-message"));
         return;
       }
       setError(null);
@@ -2628,98 +2649,25 @@ export default function ConversationScreen() {
                 } as BetaMessageCreate);
 
             try {
-              const saved = await api.sendMessage(chatId, body);
-              invalidateChatMedia(chatId);
-              const notificationMessage =
-                captionTarget &&
-                typeof latest.text === "string" &&
-                latest.text.trim().length > 0
-                  ? { ...saved, text: latest.text, kind: latest.kind }
-                  : saved;
-              appendSentNotificationForMessage(notificationMessage, {
+              const userId = auth.user?.id;
+              if (!userId) throw new Error(t("err.noSessionToken"));
+              const result = await enqueueOutboxMessage({
+                userId,
                 chatId,
-                clientId:
-                  (captionTarget ? captionTarget.clientId : null) ??
-                  saved.client_id ??
-                  clientId,
+                body,
+                optimisticId: latest.id,
+                convertImagesToJpeg: requiresJpegImageUpload(
+                  chat?.source,
+                  capabilities,
+                ),
               });
-              if (captionTarget) {
-                // The server answers with the refreshed media row, not the
-                // caption. Fetch the caption by id so a no-op resume (already
-                // sent) cannot leave it stuck on the optimistic pending state.
-                const captionId = latest.id;
-                try {
-                  const context = await api.messageContext(captionId);
-                  const current = readMessagePages(
-                    queryClient.getQueryData(queryKeys.messages(chatId)),
-                  );
-                  if (current) {
-                    queryClient.setQueryData(
-                      queryKeys.messages(chatId),
-                      replaceOptimistic(current, captionId, context.message),
-                    );
-                  }
-                  setJumpMessages((existing) =>
-                    existing.some((entry) => entry.id === captionId)
-                      ? existing.map((entry) =>
-                          entry.id === captionId ? context.message : entry,
-                        )
-                      : existing,
-                  );
-                  rememberChatMessage(context.message);
-                } catch {
-                  const current = readMessagePages(
-                    queryClient.getQueryData(queryKeys.messages(chatId)),
-                  );
-                  if (current) {
-                    queryClient.setQueryData(
-                      queryKeys.messages(chatId),
-                      patchMessageInPlace(
-                        current,
-                        { id: captionId, client_id: latest.client_id },
-                        { status: "sent" },
-                      ),
-                    );
-                  }
-                  setJumpMessages((existing) =>
-                    existing.some((entry) => entry.id === captionId)
-                      ? existing.map((entry) =>
-                          entry.id === captionId
-                            ? { ...entry, status: "sent" }
-                            : entry,
-                        )
-                      : existing,
-                  );
-                  refreshNewestPage();
-                }
-                return;
+              if (
+                result.duplicate === "message" &&
+                result.duplicateMessage
+              ) {
+                focusExistingMessage(result.duplicateMessage);
+                showQuoteNotice(t("message.sendAlreadyPending"));
               }
-              const current = readMessagePages(
-                queryClient.getQueryData(queryKeys.messages(chatId)),
-              );
-              if (current) {
-                // Reconcile the original row in place and remove any duplicate
-                // rows sharing its client_id/remote_id via insertMessage.
-                queryClient.setQueryData(
-                  queryKeys.messages(chatId),
-                  replaceOptimistic(current, latest.id, saved),
-                );
-              }
-              setJumpMessages((existing) =>
-                existing.some(
-                  (entry) =>
-                    entry.id === latest.id ||
-                    messageClientId(entry) === clientId,
-                )
-                  ? existing.map((entry) =>
-                      entry.id === latest.id ||
-                      messageClientId(entry) === clientId
-                        ? saved
-                        : entry,
-                    )
-                  : existing,
-              );
-              rememberChatMessage(saved);
             } catch (cause: unknown) {
               const current = readMessagePages(
                 queryClient.getQueryData(queryKeys.messages(chatId)),
@@ -3252,60 +3200,20 @@ export default function ConversationScreen() {
         });
       };
 
-      if (offline) {
-        const request = sendQueueRef.current
-          .catch(() => undefined)
-          .then(async () => {
-            try {
-              return await enqueueThreadReply();
-            } catch (cause) {
-              markThreadFailed(cause);
-              return undefined;
-            } finally {
-              setThreadSending(false);
-            }
-          });
-        sendQueueRef.current = request;
-        return;
-      }
+      // Queue-first like the main composer: persist locally, show the
+      // optimistic reply immediately, and let the outbox runner send/retry.
       const request = sendQueueRef.current
         .catch(() => undefined)
-        .then(() => api.sendMessage(chatId, body))
-        .then((saved) => {
-          const data = readMessagePages(
-            queryClient.getQueryData(queryKeys.messages(chatId)),
-          );
-          if (data) {
-            queryClient.setQueryData(
-              queryKeys.messages(chatId),
-              replaceOptimistic(data, temp.id, saved),
-            );
+        .then(async () => {
+          try {
+            return await enqueueThreadReply();
+          } catch (cause) {
+            markThreadFailed(cause);
+            return undefined;
+          } finally {
+            setThreadSending(false);
           }
-          setThreadList((current) =>
-            current.map((message) =>
-              message.id === temp.id ||
-              (message.client_id && message.client_id === saved.client_id)
-                ? saved
-                : message,
-            ),
-          );
-          rememberChatMessage(saved);
-          appendSentNotificationForMessage(saved, { chatId, clientId });
-          invalidateChatMedia(chatId);
-        })
-        .catch(async (cause: unknown) => {
-          if (isOutboxRetryableFailure(cause)) {
-            try {
-              await enqueueThreadReply();
-              return;
-            } catch (enqueueCause) {
-              markThreadFailed(enqueueCause);
-              return;
-            }
-          }
-          markThreadFailed(cause);
-        })
-        .finally(() => setThreadSending(false));
+        });
       sendQueueRef.current = request;
     },
     [
@@ -3313,8 +3221,6 @@ export default function ConversationScreen() {
       capabilities,
       chat,
       chatId,
-      offline,
-      rememberChatMessage,
       t,
       threadRoot,
     ],
@@ -3683,6 +3589,26 @@ export default function ConversationScreen() {
           !replyTarget &&
           replyContextEntry?.status === "unavailable",
       );
+      const primaryEntry = primary.client_id
+        ? outboxByClientId.get(primary.client_id.trim())
+        : undefined;
+      const primarySendState = messageSendState(
+        primary,
+        primaryEntry,
+        retryingKeys.has(retryLatchKey(primary)) ||
+          retryingKeys.has(primary.id),
+      );
+      const captionEntry = captionMessage?.client_id
+        ? outboxByClientId.get(captionMessage.client_id.trim())
+        : undefined;
+      const captionSendState = captionMessage
+        ? messageSendState(
+            captionMessage,
+            captionEntry,
+            retryingKeys.has(retryLatchKey(captionMessage)) ||
+              retryingKeys.has(captionMessage.id),
+          )
+        : { queued: false, retrying: false };
       return (
         <MessageRow
           message={message}
@@ -3716,16 +3642,10 @@ export default function ConversationScreen() {
               : item.kind === "message" &&
                 retryableCaptionIdsRef.current.has(primary.id)
           }
-          retrying={
-            retryingKeys.has(retryLatchKey(primary)) ||
-            retryingKeys.has(primary.id)
-          }
-          captionRetrying={
-            captionMessage
-              ? retryingKeys.has(retryLatchKey(captionMessage)) ||
-                retryingKeys.has(captionMessage.id)
-              : false
-          }
+          queued={primarySendState.queued}
+          retrying={primarySendState.retrying}
+          captionQueued={captionSendState.queued}
+          captionRetrying={captionSendState.retrying}
           onQuotePress={onQuotePress}
           replyMessage={replyTarget}
           replyUnavailable={replyUnavailable}
@@ -3773,6 +3693,7 @@ export default function ConversationScreen() {
       onQuotePress,
       openReactions,
       openThread,
+      outboxByClientId,
       participantNames,
       participantPhoneLabels,
       readerLookup.names,

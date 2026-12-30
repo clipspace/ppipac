@@ -161,9 +161,13 @@ const RETRYABLE_CODES = new Set([
   "bridge_timeout",
   "not_connected",
   "unconfirmed",
+  "pending",
   "connection_error",
   "econnreset",
   "econnaborted",
+  "econnrefused",
+  "aborted",
+  "abort",
   "internal_error",
   "internal",
   "server_error",
@@ -255,7 +259,15 @@ export function classifyOutboxFailure(error: unknown): OutboxFailureClass {
     if (httpStatus >= 400) return "permanent";
   }
   if (status === 0) {
-    if (code === "network_error" || code === "timeout") return "retryable";
+    if (
+      code === "network_error" ||
+      code === "timeout" ||
+      code === "aborted" ||
+      code === "abort" ||
+      code === "econnrefused"
+    ) {
+      return "retryable";
+    }
     return "permanent";
   }
   if (status === null) return "permanent";
@@ -472,7 +484,19 @@ export interface ServerSendError {
   message: string;
 }
 
-/** Read the server's `raw_metadata.send_error` from a 201 returned row. */
+/**
+ * A 201 row still `pending` at the server is not a delivery confirmation yet:
+ * the optimizer/placeholder row was claimed before the bridge answered. Keep
+ * the outbox entry so a retry with the same `client_id` reconciles or reclaims
+ * it instead of dropping the entry while the bubble is still unconfirmed.
+ */
+export function isOutboxUncertainPending(
+  message: Pick<BetaMessage, "status">,
+): boolean {
+  return message.status === "pending";
+}
+
+/** Parse `raw_metadata.send_error` from a 201 returned row. */
 export function parseServerSendError(
   message: Pick<BetaMessage, "raw_metadata">,
 ): ServerSendError | null {

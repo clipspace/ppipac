@@ -20,6 +20,7 @@ export type SendErrorDetailKey =
   | "message.sendError.session"
   | "message.sendError.network"
   | "message.sendError.unconfirmed"
+  | "message.sendError.pending"
   | "message.sendError.generic"
   | "offline.outboxMediaMissing";
 
@@ -92,6 +93,7 @@ function classifySendError(
   rawMessage: string | null,
 ): SendErrorDetailKey {
   const message = rawMessage ?? "";
+  if (code === "pending") return "message.sendError.pending";
   if (code === "unconfirmed") return "message.sendError.unconfirmed";
   if (code === "outbox_media_missing") return "offline.outboxMediaMissing";
   if (code && RATE_LIMIT_CODES.has(code)) return "message.sendError.rateLimited";

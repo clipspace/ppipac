@@ -27,10 +27,12 @@ export interface ConnectivitySnapshot {
 }
 
 /**
- * - `network`: no route, DNS, timeout, refused connection. The phone (or the
- *   server's network) is unreachable.
- * - `server`: the server answered, but with an error (4xx/5xx). The connection
- *   works; saying "no internet" here would be a lie.
+ * - `network`: no route, DNS, timeout, refused connection, or the ppipac server
+ *   / upstream bridge itself is down (502/503/504/5xx). These all mean "try
+ *   again later automatically"; treating 5xx as an online server answer used to
+ *   leave the app thinking it was online during a server outage.
+ * - `server`: the server answered and rejected the request (4xx). The
+ *   connection works; saying "no internet" here would be a lie.
  * - `unknown`: neither, e.g. a local bug or an explicit abort.
  */
 export type FailureKind = "network" | "server" | "unknown";
@@ -40,13 +42,17 @@ export type FailureKind = "network" | "server" | "unknown";
  * applies to an error that crossed a module boundary or was rebuilt by a test.
  *
  * `status === 0` is not enough to mean "offline": `ApiError(0, …)` is also how a
- * missing server configuration and a user abort are reported. Only the two
- * transport codes may claim the network is gone.
+ * missing server configuration and a user abort are reported. Only transport
+ * codes (and upstream 5xx answers) may claim the network is gone.
  */
 export function classifyFailure(error: unknown): FailureKind {
   if (!error || typeof error !== "object") return "unknown";
   const { status, code } = error as { status?: unknown; code?: unknown };
+  if (typeof code === "string" && /^http_5\d\d$/i.test(code.trim())) {
+    return "network";
+  }
   if (typeof status !== "number") return "unknown";
+  if (status >= 500) return "network";
   if (status >= 100) return "server";
   if (status !== 0) return "unknown";
   return code === "network_error" || code === "timeout" ? "network" : "unknown";
@@ -74,8 +80,9 @@ export function decideUnlockKey(error?: unknown): UnlockKeyDecision {
 
 /**
  * A request either proves contact (something came back, even an error) or
- * failed. Only a network-class failure flips the app offline; a 401 or a 500
- * leaves the state alone, because it says nothing about the connection.
+ * failed. A transport failure or a 5xx/server-down answer flips the app
+ * offline so sends queue and retry; a 401/4xx leaves the state alone, because
+ * the server is reachable and the problem is the request.
  */
 export type ConnectivityChange =
   | { kind: "contact"; at: number }

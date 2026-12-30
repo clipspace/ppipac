@@ -225,8 +225,12 @@ interface MessageRowProps {
   captionRetryable?: boolean;
   /** A retry request for this bubble is in flight; show pending and disable. */
   retrying?: boolean;
+  /** The bubble is persisted in the outbox and waiting for its turn/network. */
+  queued?: boolean;
   /** A retry request for the linked caption is in flight. */
   captionRetrying?: boolean;
+  /** The linked caption is queued in the outbox. */
+  captionQueued?: boolean;
   /** Tapping the ticks or the "Seen by" line opens the reader list. */
   onOpenSeenBy?: (message: BetaMessage) => void;
   /** Long-pressing a reaction chip opens who reacted with that emoji. */
@@ -968,7 +972,9 @@ export const MessageRow = memo(function MessageRow({
   accountBacked = false,
   captionRetryable = false,
   retrying = false,
+  queued = false,
   captionRetrying = false,
+  captionQueued = false,
   onCancelSending,
   onReply,
   onQuotePress,
@@ -1360,7 +1366,9 @@ export const MessageRow = memo(function MessageRow({
     message.status === "failed" ||
     captionFailed ||
     retrying ||
-    captionRetrying;
+    queued ||
+    captionRetrying ||
+    captionQueued;
   const reserveChipBand =
     message.reactions.length > 0 && (!hasMedia || timeInside);
   /** The bubble's bottom padding before any reaction band is reserved. */
@@ -1702,7 +1710,11 @@ export const MessageRow = memo(function MessageRow({
         : t("message.messageDeleted")),
     message.edited_at || caption?.edited_at ? t("message.edited") : "",
     isMessagePinned(message) ? t("chat.pinnedIndicator") : "",
-    deliveryLabel(message.status),
+    retrying
+      ? t("message.retrying")
+      : queued
+        ? t("message.queued")
+        : deliveryLabel(message.status),
     captionFailed ? t("message.notSent") : "",
     seenByLine ?? "",
   ]
@@ -1828,6 +1840,13 @@ export const MessageRow = memo(function MessageRow({
           <TextButton disabled onPress={() => {}} color={metaInk}>
             {t("message.retrying")}
           </TextButton>
+        </>
+      ) : queued ? (
+        <>
+          <Icon name="clock" size={11} color={metaInk} />
+          <AppText variant="micro" color={metaInk}>
+            {t("message.queued")}
+          </AppText>
         </>
       ) : message.status === "failed" ? (
         <>
@@ -2149,6 +2168,13 @@ export const MessageRow = memo(function MessageRow({
                   <Icon name="clock" size={11} color={metaInk} />
                   <AppText variant="micro" color={metaInk}>
                     {t("message.retrying")}
+                  </AppText>
+                </View>
+              ) : captionQueued ? (
+                <View style={styles.captionState}>
+                  <Icon name="clock" size={11} color={metaInk} />
+                  <AppText variant="micro" color={metaInk}>
+                    {t("message.queued")}
                   </AppText>
                 </View>
               ) : captionPending ? (

@@ -25,6 +25,7 @@ import {
   decodeOutboxLocalMediaMarker,
   encodeOutboxLocalMediaMarker,
   isOutboxLocalMediaMarker,
+  isOutboxUncertainPending,
   outboxSendBody,
   outboxSendErrorMetadata,
   parseServerSendError,
@@ -62,6 +63,9 @@ describe("failure classification", () => {
     for (const error of [
       { status: 0, code: "network_error" },
       { status: 0, code: "timeout" },
+      { status: 0, code: "aborted" },
+      { status: 0, code: "abort" },
+      { status: 0, code: "econnrefused" },
       { status: 500, code: "internal_error" },
       { status: 502, code: "bridge_unavailable" },
       { status: 503, code: "unavailable" },
@@ -108,7 +112,6 @@ describe("failure classification", () => {
       { code: "bridge_config" },
       { code: "http_400" },
       { status: 0, code: "not_configured" },
-      { status: 0, code: "aborted" },
       new Error("local bug"),
       null,
       "boom",
@@ -660,6 +663,13 @@ describe("local media markers", () => {
 });
 
 describe("server 201 failed rows", () => {
+  it("marks only a pending 201 row as uncertain, never a sent/delivered row", () => {
+    expect(isOutboxUncertainPending({ status: "pending" })).toBe(true);
+    expect(isOutboxUncertainPending({ status: "sent" })).toBe(false);
+    expect(isOutboxUncertainPending({ status: "delivered" })).toBe(false);
+    expect(isOutboxUncertainPending({ status: "failed" })).toBe(false);
+  });
+
   it("parses raw_metadata.send_error into a stable code and message", () => {
     expect(
       parseServerSendError({

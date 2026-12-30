@@ -50,6 +50,10 @@ import { openGalleryPicker } from "@/lib/media-picker-route";
 import { composerAction } from "@/lib/composer-action";
 import { replyReducer } from "@/lib/composer-reply";
 import {
+  summarizeDraftHandoff,
+  type DraftHandoffResult,
+} from "@/lib/composer-submit";
+import {
   buildMentionIndex,
   composerOwner,
   draftSeed,
@@ -1488,14 +1492,16 @@ export const Composer = memo(function Composer({
 
   function submit() {
     if (!canSubmitNow()) return;
-    const queued = offline || stagedReadyNow().some((item) => !item.media);
     const submission = submitDraft();
-    if (draftKey && queued) stagedDrafts.trackSubmission(draftKey, submission);
+    // Every send is persisted through the outbox now, so a chat reopen while
+    // the local handoff is still saving waits for that handoff to settle.
+    if (draftKey) stagedDrafts.trackSubmission(draftKey, submission);
   }
 
   async function submitDraft() {
-    // Sending queues in the outbox when offline; editing still needs a server
-    // round-trip and keeps the draft so nothing typed is lost.
+    // Sending always goes through the persistent outbox (online or offline);
+    // editing still needs a server round-trip and keeps the draft so nothing
+    // typed is lost.
     if (offline && editing) {
       setError(offlineCopy("edit-message"));
       return;
@@ -1540,12 +1546,10 @@ export const Composer = memo(function Composer({
         ...body,
         client_id: ids[index] ?? createClientId(),
       }));
-      // Offline/queued sends (and any draft holding a file that is not on the
-      // server yet, uploading or waiting) keep the draft and staged media until
-      // the chat screen confirms the outbox entry + media copies are persisted.
-      // Only then is the draft cleared; a failed copy leaves it with an error.
-      const durableQueue =
-        offline || readyItems.some((item) => item.media === null);
+      // Every draft is persisted in the outbox before it leaves the composer:
+      // the bubble appears immediately, while the network send and any retry
+      // happen asynchronously in the runner. The composer only waits for this
+      // local handoff (entry + media copies), never for a network response.
       const releaseReplyIfSpent = () => {
         /*
          * The reply is spent the moment its message exists (the optimistic
@@ -1572,24 +1576,20 @@ export const Composer = memo(function Composer({
         releaseReplyIfSpent();
         kickSendAnimation();
       };
-      if (!durableQueue) {
-        finishSubmit();
-      } else {
-        for (const key of sentKeys) handedOverRef.current.add(key);
-        const sending = { text: sentText, clientId: bodies[0]!.client_id };
-        sendingRef.current = sending;
-        if (readyItems.length === 0) textSendRef.current = sending;
-        updateStaged((current) =>
-          current.map((item) => {
-            const at = sentKeys.indexOf(item.key);
-            return at === -1 ? item : { ...item, clientId: ids[at] };
-          }),
-        );
-        // Stored before the outbox gets anything: if the app is closed in
-        // between, the ids tell what was queued already.
-        await saveStaged();
-      }
-      const requests: Promise<unknown>[] = [];
+      for (const key of sentKeys) handedOverRef.current.add(key);
+      const sending = { text: sentText, clientId: bodies[0]!.client_id };
+      sendingRef.current = sending;
+      if (readyItems.length === 0) textSendRef.current = sending;
+      updateStaged((current) =>
+        current.map((item) => {
+          const at = sentKeys.indexOf(item.key);
+          return at === -1 ? item : { ...item, clientId: ids[at] };
+        }),
+      );
+      // Stored before the outbox gets anything: if the app is closed in
+      // between, the ids tell what was queued already.
+      await saveStaged();
+      const results: DraftHandoffResult[] = [];
       for (let index = 0; index < bodies.length; index += 1) {
         const body = bodies[index]!;
         const item = readyItems[index];
@@ -1619,40 +1619,31 @@ export const Composer = memo(function Composer({
         // The outbox waits for the transfer that is already running.
         if (file) handOffUpload(body.client_id, file.uri);
         else if (item?.file) forgetUpload(item.file.uri);
-        // Hand each body off synchronously, in pick order; the chat screen
-        // serialises the network requests. The composer stays busy (button
-        // disabled, spinner visible) until every body has settled.
+        // Hand each body off in pick order. The chat screen inserts the
+        // optimistic bubble synchronously and resolves after persisting the
+        // local outbox entry; its network send/retry stays in the runner.
         try {
-          requests.push(Promise.resolve(onSend(body, mediaHint, localMedia, durableQueue)));
+          await onSend(body, mediaHint, localMedia, true);
+          results.push({ ok: true });
         } catch (cause) {
-          requests.push(Promise.reject(cause));
+          results.push({ ok: false, reason: cause });
         }
       }
-      const results = await Promise.allSettled(requests);
-      if (durableQueue) {
-        sendingRef.current = null;
-        const failure = results.find(
-          (result): result is PromiseRejectedResult =>
-            result.status === "rejected",
-        );
-        if (failure) {
-          // What the outbox took is on its way; only the rest stays here.
-          const saved = (_key: string, at: number) =>
-            results[at]?.status === "fulfilled";
-          const firstSaved = results[0]?.status === "fulfilled";
-          const kept = sentKeys.filter((key, at) => !saved(key, at));
-          clearDraft(firstSaved ? sentText : null, sentKeys.filter(saved));
-          if (firstSaved) releaseReplyIfSpent();
-          for (const key of kept) handedOverRef.current.delete(key);
-          void queueUploads(kept, true);
-          const message =
-            failure.reason instanceof Error && failure.reason.message
-              ? failure.reason.message
-              : t("composer.attachFailed");
-          setError(message);
-        } else {
-          finishSubmit();
-        }
+      sendingRef.current = null;
+      const summary = summarizeDraftHandoff(results, sentKeys, sentText);
+      if (summary.allSaved) {
+        finishSubmit();
+      } else {
+        // What the outbox took is on its way; only the rest stays here.
+        clearDraft(summary.clearText, summary.clearedKeys);
+        if (summary.firstSaved) releaseReplyIfSpent();
+        for (const key of summary.keptKeys) handedOverRef.current.delete(key);
+        void queueUploads(summary.keptKeys, true);
+        const message =
+          summary.error instanceof Error && summary.error.message
+            ? summary.error.message
+            : t("composer.attachFailed");
+        setError(message);
       }
     } finally {
       inFlightRef.current = false;
