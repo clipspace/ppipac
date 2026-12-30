@@ -11,12 +11,17 @@ import {
 } from "react";
 import type { WhatsAppStatus } from "@ppipac/contracts";
 
-import { isStaleWhatsAppStatus } from "@/lib/whatsapp-status";
+import {
+  isStaleWhatsAppStatus,
+  isWhatsAppReconnecting,
+  type WhatsAppPairingCode,
+} from "@/lib/whatsapp-status";
 
 import { useAuth } from "@/components/providers";
 import { useToast } from "@/components/ui/toast";
 import {
   buildWebSocketUrl,
+  isPairingCodeEvent,
   parseRealtimeEvent,
   reconnectDelay,
   type RealtimeConnection,
@@ -32,10 +37,20 @@ interface RealtimeContextValue {
   connection: RealtimeConnection;
   ready: boolean;
   readyCount: number;
+  /** Browser connectivity (`navigator.onLine`); optimistic before hydration. */
+  online: boolean;
+  /** Socket is down and backing off. */
+  reconnecting: boolean;
+  /** Vault lock state — outbox/paused copy needs this. */
+  locked: boolean;
   bridgeStatus: WhatsAppStatus | null;
+  /** WhatsApp bridge is briefly reconnecting (stale statuses already ignored). */
+  bridgeReconnecting: boolean;
   qr: PairingQr | null;
+  pairingCode: WhatsAppPairingCode | null;
   setBridgeStatus: (status: WhatsAppStatus | null) => void;
   clearQr: () => void;
+  clearPairingCode: () => void;
   subscribe: (handler: (event: RealtimeEvent) => void) => () => void;
   retryNow: () => void;
 }
@@ -52,16 +67,19 @@ const PING_INTERVAL_MS = 20_000;
 const ACTIVITY_TIMEOUT_MS = 55_000;
 
 export function RealtimeProvider({ children }: { children: React.ReactNode }) {
-  const { token, status, serverLocked, serverUnlocked, userUpdated } = useAuth();
+  const { token, status, locked, serverLocked, serverUnlocked, userUpdated } =
+    useAuth();
   const { pushToast } = useToast();
   const enabled = status === "unlocked";
 
   const [connection, setConnection] = useState<RealtimeConnection>("idle");
   const [ready, setReady] = useState(false);
   const [readyCount, setReadyCount] = useState(0);
+  const [online, setOnline] = useState(true);
   const [bridgeStatus, setBridgeStatusState] = useState<WhatsAppStatus | null>(null);
   const bridgeStatusRef = useRef<WhatsAppStatus | null>(null);
   const [qr, setQr] = useState<PairingQr | null>(null);
+  const [pairingCode, setPairingCode] = useState<WhatsAppPairingCode | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
 
   const handlersRef = useRef(new Set<(event: RealtimeEvent) => void>());
@@ -86,12 +104,26 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
     setBridgeStatusState(status);
   }, []);
   const clearQr = useCallback(() => setQr(null), []);
+  const clearPairingCode = useCallback(() => setPairingCode(null), []);
   const retryNow = useCallback(() => setRetryNonce((value) => value + 1), []);
+
+  useEffect(() => {
+    const update = () =>
+      setOnline(typeof navigator === "undefined" ? true : navigator.onLine);
+    update();
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
 
   useEffect(() => {
     if (!token || !enabled) {
       setConnection("idle");
       setReady(false);
+      setPairingCode(null);
       return;
     }
 
@@ -132,6 +164,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
         attempt = 0;
         setReadyCount((value) => value + 1);
       } else if (event.type === "vault.locked") {
+        setPairingCode(null);
         serverLocked();
       } else if (event.type === "vault.unlocked") {
         serverUnlocked();
@@ -144,8 +177,31 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
         if (next.state === "connected" || next.state === "disconnected") {
           setQr(null);
         }
+        if (
+          next.state === "connected" ||
+          next.state === "disconnected" ||
+          next.state === "error"
+        ) {
+          setPairingCode(null);
+        }
       } else if (event.type === "whatsapp.qr") {
         setQr({ qr: event.data.qr, expires_at: event.data.expires_at });
+      } else if (isPairingCodeEvent(event)) {
+        const data = event.data;
+        const code = typeof data?.code === "string" ? data.code.trim() : "";
+        if (
+          code &&
+          typeof data?.phone_number === "string" &&
+          data.phone_number &&
+          typeof data?.expires_at === "string" &&
+          data.expires_at
+        ) {
+          setPairingCode({
+            code,
+            phone_number: data.phone_number,
+            expires_at: data.expires_at,
+          });
+        }
       } else if (event.type === "error") {
         if (event.data.message && event.data.message !== lastErrorRef.current) {
           lastErrorRef.current = event.data.message;
@@ -247,19 +303,43 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
     setBridgeStatus,
   ]);
 
+  const reconnecting = connection === "reconnecting";
+  const bridgeReconnecting = isWhatsAppReconnecting(bridgeStatus);
   const value = useMemo<RealtimeContextValue>(
     () => ({
       connection,
       ready,
       readyCount,
+      online,
+      reconnecting,
+      locked,
       bridgeStatus,
+      bridgeReconnecting,
       qr,
+      pairingCode,
       setBridgeStatus,
       clearQr,
+      clearPairingCode,
       subscribe,
       retryNow,
     }),
-    [connection, ready, readyCount, bridgeStatus, qr, clearQr, subscribe, retryNow],
+    [
+      connection,
+      ready,
+      readyCount,
+      online,
+      reconnecting,
+      locked,
+      bridgeStatus,
+      bridgeReconnecting,
+      qr,
+      pairingCode,
+      setBridgeStatus,
+      clearQr,
+      clearPairingCode,
+      subscribe,
+      retryNow,
+    ],
   );
 
   return (

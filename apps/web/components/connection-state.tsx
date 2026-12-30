@@ -23,7 +23,7 @@ export function ConnectionGlyph({ status }: { status: AccountStatus }) {
   return (
     <svg
       viewBox="0 0 12 12"
-      className={`h-3 w-3 ${
+      className={`h-3 w-3 shrink-0 ${
         node === "error" ? "text-danger" : "text-current"
       }`}
       aria-hidden="true"
@@ -78,12 +78,18 @@ export function ConnectionState({
   mock?: boolean;
   className?: string;
 }) {
+  const tone =
+    status === "error"
+      ? "border-danger-border bg-danger-bg text-danger"
+      : "border-rule bg-paper-sunk text-moss";
   return (
-    <span className={`inline-flex items-center gap-1.5 text-2xs text-moss ${className}`}>
+    <span
+      className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-micro leading-[15.4px] ${tone} ${className}`}
+    >
       <ConnectionGlyph status={status} />
-      <span>{accountStatusLabel(status)}</span>
+      <span className="truncate">{accountStatusLabel(status)}</span>
       {mock ? (
-        <span className="border border-signal px-1 text-2xs text-signal">
+        <span className="inline-flex shrink-0 items-center rounded-full border border-signal px-1.5 text-micro leading-[15px] text-signal">
           Mock
         </span>
       ) : null}
