@@ -18,6 +18,8 @@ import {
   nextOutboxWakeAt,
   orderOutboxEntries,
   outboxHoldsChat,
+  outboxAttention,
+  outboxNextAttentionAt,
   outboxRetrying,
   outboxCounts,
   outboxErrorCode,
@@ -575,11 +577,48 @@ describe("quota and counters", () => {
     expect(quota.entry).toBeNull();
   });
 
-  it("stays quiet online while messages are simply uploading", () => {
+  it("stays quiet online while messages are simply uploading or fresh", () => {
     const uploading = entry("a", { status: "uploading" });
-    expect(outboxRetrying([uploading, entry("b")])).toBe(0);
-    expect(outboxRetrying([entry("a", { attempts: 1 }), entry("b")])).toBe(2);
-    expect(outboxRetrying([entry("a", { status: "failed", attempts: 2 })])).toBe(0);
+    expect(outboxRetrying([uploading, entry("b")], 1_000)).toBe(0);
+    expect(
+      outboxRetrying([entry("a", { attempts: 1, created_at: 900 }), entry("b")], 1_000),
+    ).toBe(0);
+    expect(outboxRetrying([entry("a", { status: "failed", attempts: 2 })], 1_000)).toBe(1);
+  });
+
+  it("surfaces only stalled or failed sends for the online banner", () => {
+    const now = 50_000;
+    const fresh = entry("fresh", {
+      status: "queued",
+      created_at: now - 1_000,
+    });
+    const stalled = entry("stalled", {
+      status: "queued",
+      created_at: now - 20_000,
+    });
+    const failed = entry("failed", { status: "failed", created_at: now });
+    expect(outboxAttention([fresh, entry("up", { status: "uploading", created_at: now - 60_000 })], now)).toEqual({
+      pending: 2,
+      stalled: 0,
+      failed: 0,
+      total: 0,
+    });
+    expect(outboxAttention([fresh, stalled, failed], now)).toEqual({
+      pending: 2,
+      stalled: 1,
+      failed: 1,
+      total: 2,
+    });
+    // A backoff after a recent attempt resets the stall clock.
+    const retrying = entry("retrying", {
+      status: "queued",
+      created_at: now - 60_000,
+      attempts: 1,
+      next_attempt_at: now + 2_000,
+    });
+    expect(outboxAttention([retrying], now).stalled).toBe(0);
+    expect(outboxNextAttentionAt([fresh], now)).toBe(fresh.created_at + 12_000);
+    expect(outboxNextAttentionAt([stalled], now)).toBeNull();
   });
 
   it("derives pending/paused/failed counts for the banner", () => {
@@ -663,8 +702,33 @@ describe("local media markers", () => {
 });
 
 describe("server 201 failed rows", () => {
-  it("marks only a pending 201 row as uncertain, never a sent/delivered row", () => {
+  it("treats pending WITH a remote_id as accepted, only empty/missing/uncertain as pending", () => {
     expect(isOutboxUncertainPending({ status: "pending" })).toBe(true);
+    expect(isOutboxUncertainPending({ status: "pending", remote_id: null })).toBe(
+      true,
+    );
+    expect(isOutboxUncertainPending({ status: "pending", remote_id: "  " })).toBe(
+      true,
+    );
+    expect(
+      isOutboxUncertainPending({ status: "pending", remote_id: "wa-remote-1" }),
+    ).toBe(false);
+    expect(
+      isOutboxUncertainPending({
+        status: "pending",
+        remote_id: "wa-remote-1",
+        raw_metadata: { dispatch_uncertain: true },
+      }),
+    ).toBe(true);
+    expect(
+      isOutboxUncertainPending({
+        status: "pending",
+        remote_id: "wa-remote-1",
+        raw_metadata: {
+          send_error: { dispatch_uncertain: true },
+        } as unknown as BetaMessage["raw_metadata"],
+      }),
+    ).toBe(true);
     expect(isOutboxUncertainPending({ status: "sent" })).toBe(false);
     expect(isOutboxUncertainPending({ status: "delivered" })).toBe(false);
     expect(isOutboxUncertainPending({ status: "failed" })).toBe(false);

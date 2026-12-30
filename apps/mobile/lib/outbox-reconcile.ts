@@ -14,7 +14,10 @@ import {
   replaceOptimistic,
   type MessagePages,
 } from "./message-cache";
-import type { OutboxEntry } from "./outbox";
+import {
+  isOutboxUncertainPending,
+  type OutboxEntry,
+} from "./outbox";
 import type { BetaMessage, ChatRow } from "./types";
 
 export interface OutboxFailureReconcile {
@@ -23,8 +26,13 @@ export interface OutboxFailureReconcile {
 }
 
 function savedWithClientId(entry: OutboxEntry, saved: BetaMessage): BetaMessage {
+  // A 201 pending row that already carries a bridge/remote id is accepted:
+  // show the sent tick now; a later delivered/read receipt still promotes it.
+  const acceptedPending =
+    saved.status === "pending" && !isOutboxUncertainPending(saved);
   return {
     ...saved,
+    ...(acceptedPending ? { status: "sent" as const } : {}),
     client_id: saved.client_id ?? entry.client_id,
   };
 }

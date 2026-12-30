@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseSendError, sendErrorDetail } from "./send-error";
+import { outboxWaitReason, parseSendError, sendErrorDetail } from "./send-error";
 import { outboxSendErrorMetadata } from "./outbox";
 import type { BetaMessage } from "./types";
 
@@ -168,5 +168,32 @@ describe("outbox failure detail mapping", () => {
     });
     expect(detail).toBe("The connection to this source is down.");
     expect(detail).not.toContain("secret-token");
+  });
+
+  it("never surfaces the verbose pending-acceptance reason in the queue banner", () => {
+    const pending = {
+      id: "e1",
+      client_id: "cid-e1",
+      user_id: "u1",
+      chat_id: "c1",
+      body: { client_id: "cid-e1", text: "hi" },
+      media: [],
+      created_at: 100,
+      attempts: 1,
+      status: "queued" as const,
+      last_error: "pending",
+      last_error_code: "pending",
+      next_attempt_at: 2_100,
+    };
+    expect(outboxWaitReason([pending])).toBeNull();
+    expect(
+      outboxWaitReason([
+        {
+          ...pending,
+          last_error: "bridge unreachable",
+          last_error_code: "network_error",
+        },
+      ]),
+    ).toEqual({ chatId: "c1", detailKey: "message.sendError.network" });
   });
 });

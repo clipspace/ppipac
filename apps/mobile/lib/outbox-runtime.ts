@@ -23,6 +23,7 @@ import {
   applyOutboxSentToPages,
 } from "./outbox-reconcile";
 import {
+  isOutboxUncertainPending,
   outboxCounts,
   outboxHoldsChat,
   outboxMediaBytes,
@@ -312,6 +313,13 @@ export function subscribeOutboxSnapshot(listener: () => void): () => void {
 
 let started = false;
 
+/** Explicit trigger (connectivity, foreground, enqueue, server return): flush
+ * now without waiting out a stale outage backoff. */
+function kickOutbox(): void {
+  if (!unlocked || !runnerUserId) return;
+  void runner.kick({ ignoreBackoff: true }).catch(() => undefined);
+}
+
 function ensureStarted(): void {
   if (started) return;
   started = true;
@@ -323,7 +331,7 @@ function ensureStarted(): void {
   });
   subscribeConnectivity(() => {
     if (getConnectivity().state === "online") {
-      void runner.kick({ ignoreBackoff: true }).catch(() => undefined);
+      kickOutbox();
     }
   });
   try {
@@ -464,6 +472,14 @@ export async function retryOutboxNow(): Promise<void> {
     await runner.resume().catch(() => undefined);
     return;
   }
+  // "Send now" covers stalled queued entries and explicitly retries failed
+  // ones (the worker skips failed rows on its own so they never loop).
+  const failed = outboxStore
+    .getEntries(runnerUserId)
+    .filter((entry) => entry.status === "failed");
+  for (const entry of failed) {
+    await runner.retryEntry(entry.id).catch(() => false);
+  }
   await runner.kick({ ignoreBackoff: true }).catch(() => undefined);
 }
 
@@ -561,7 +577,9 @@ export async function enqueueOutboxMessage(
     unlocked &&
     runnerUserId === user
   ) {
-    void runner.kick({ ignoreBackoff: false }).catch(() => undefined);
+    // New messages flush immediately, even past a stale outage backoff on a
+    // blocked chat head.
+    void runner.kick({ ignoreBackoff: true }).catch(() => undefined);
   }
   return result;
 }
@@ -664,11 +682,13 @@ export async function reconcileOutboxMessage(
 ): Promise<boolean> {
   const clientId = messageClientId(message);
   if (!clientId) return false;
-  if (
-    message.status !== "sent" &&
-    message.status !== "delivered" &&
-    message.status !== "read"
-  ) {
+  const terminal =
+    message.status === "sent" ||
+    message.status === "delivered" ||
+    message.status === "read";
+  const acceptedPending =
+    message.status === "pending" && !isOutboxUncertainPending(message);
+  if (!terminal && !acceptedPending) {
     return false;
   }
   const user = outboxUser();
@@ -681,7 +701,11 @@ export async function reconcileOutboxMessage(
     return false;
   }
   refreshSnapshot();
-  handleResult({ kind: "sent", entry, message });
+  handleResult({
+    kind: "sent",
+    entry,
+    message: acceptedPending ? { ...message, status: "sent" } : message,
+  });
   return true;
 }
 
@@ -691,9 +715,13 @@ export async function processOutboxServerMessage(
 ): Promise<void> {
   if (message.status === "failed") {
     await autoRequeueFailedMessage(message);
+    kickOutbox();
     return;
   }
   await reconcileOutboxMessage(message);
+  // Server contact across WS/sync is a reconnect signal too: drop any stale
+  // backoff wait on the rest of the queue.
+  kickOutbox();
 }
 
 export async function processOutboxServerMessages(
@@ -824,7 +852,7 @@ export async function cancelOutboxMessage(
   refreshSnapshot();
   // Messages behind it may only have been waiting for this one's retry.
   if (unlocked && runnerUserId === user) {
-    void runner.kick().catch(() => undefined);
+    void runner.kick({ ignoreBackoff: true }).catch(() => undefined);
   }
   return true;
 }

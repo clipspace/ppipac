@@ -341,8 +341,15 @@ describe("bubble geometry", () => {
       padY: 6,
       padBottom: 6,
     });
-    // The imitations declare the box this app already drew for them (11/8/10);
-    // their sampled 14/9 and 14/8 are a separate, measured repaint.
+    // The default YORD look is compact (9/6/8); ppipac keeps its box and the
+    // imitations declare the box this app already drew for them (11/8/10).
+    expect(appearanceById("yord").bubble).toMatchObject({
+      bubbleRadius: 16,
+      tailRadius: 0,
+      padX: 9,
+      padY: 6,
+      padBottom: 8,
+    });
     for (const id of ["beeper", "instagram"] as const) {
       expect(appearanceById(id).bubble, id).toMatchObject({
         bubbleRadius: 18,

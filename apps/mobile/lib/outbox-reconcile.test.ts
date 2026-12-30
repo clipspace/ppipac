@@ -84,6 +84,17 @@ describe("outbox cache reconciliation", () => {
     expect(twice.pages[0]?.messages[0]?.id).toBe("server-uuid");
   });
 
+  it("promotes an accepted pending 201 row with a remote_id to sent", () => {
+    const saved = server({ status: "pending", remote_id: "wa-remote-5" });
+    const after = applyOutboxSentToPages(pages(optimistic()), entry(), saved);
+    expect(after.pages[0]?.messages).toHaveLength(1);
+    expect(after.pages[0]?.messages[0]).toMatchObject({
+      id: "server-uuid",
+      status: "sent",
+      remote_id: "wa-remote-5",
+    });
+  });
+
   it("carries client_id onto a saved row that omitted it", () => {
     const saved = server({ client_id: undefined });
     const after = applyOutboxSentToPages(pages(optimistic()), entry(), saved);

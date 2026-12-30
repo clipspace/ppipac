@@ -276,10 +276,23 @@ describe("appearance preview tokens", () => {
       bottom: ppipac.bubblePadBottom,
       radius: ppipac.bubbleRadius,
       maxWidth: ppipac.bubbleMaxWidthPct,
-    }).toEqual({ x: 11, top: 8, bottom: 10, radius: 16, maxWidth: 82 });
+    }).toEqual({ x: 11, top: 8, bottom: 10, radius: 16, maxWidth: 79 });
 
-    // WhatsApp's 20 pt line box is tighter than ppipac's 22 pt, in preview too.
-    expect(whatsapp.bubbleLineHeight).toBeLessThan(ppipac.bubbleLineHeight);
+    // The compact default bubble uses WhatsApp's 20 pt line box; YORD's
+    // default padding is tighter too while ppipac keeps its own 11/8/10.
+    expect(whatsapp.bubbleLineHeight).toBe(ppipac.bubbleLineHeight);
+    const yord = appearancePreviewTokens(
+      "yord",
+      "dark",
+      paletteById("graphite"),
+    );
+    expect({
+      x: yord.bubblePadX,
+      top: yord.bubblePadTop,
+      bottom: yord.bubblePadBottom,
+      radius: yord.bubbleRadius,
+      maxWidth: yord.bubbleMaxWidthPct,
+    }).toEqual({ x: 9, top: 6, bottom: 8, radius: 16, maxWidth: 79 });
   });
 
   it("keeps the composer and mode differences it really has", () => {

@@ -427,16 +427,13 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
       return failPermanent(userId, latest, retryError);
     }
 
-    // A 201 `pending` row without a confirmed delivery (the server claimed the
-    // optimistic row before the bridge answered, and the HTTP response may have
-    // arrived after a timeout/retry) is uncertain, not sent. Keep the entry
-    // queued with backoff; every retry carries the same client_id so the server
-    // can reconcile the existing row or reclaim/resend it, and the bubble keeps
-    // showing the quiet clock/retrying state instead of dropping the entry.
+    // A 201 `pending` row without a remote id (or explicitly flagged
+    // `dispatch_uncertain`) is uncertain, not sent: the server claimed the
+    // optimistic row before the bridge confirmed it. Keep the entry queued
+    // with backoff; every retry carries the same client_id so the server can
+    // reconcile the existing row or reclaim/resend it.
     if (isOutboxUncertainPending(saved)) {
-      const pendingError = new Error(
-        "Waiting for delivery confirmation.",
-      ) as Error & { code: string };
+      const pendingError = new Error("pending") as Error & { code: string };
       pendingError.code = "pending";
       const stamp = now();
       await store.mutate(userId, (current) =>
@@ -456,8 +453,13 @@ export function createOutboxRunner(deps: OutboxRunnerDeps): OutboxRunner {
       return "return";
     }
 
+    // Accepted: a 201 pending row that carries a remote/bridge id already left
+    // the app (the server will promote its tick later), so treat it as sent
+    // right away instead of holding the outbox open for a delivery receipt.
+    const accepted: BetaMessage =
+      saved.status === "pending" ? { ...saved, status: "sent" } : saved;
     await store.removeEntry(userId, entryId, { deleteMedia: true });
-    emit({ kind: "sent", entry: latest, message: saved });
+    emit({ kind: "sent", entry: latest, message: accepted });
     return "continue";
   }
 

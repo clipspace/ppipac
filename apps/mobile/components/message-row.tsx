@@ -1710,11 +1710,7 @@ export const MessageRow = memo(function MessageRow({
         : t("message.messageDeleted")),
     message.edited_at || caption?.edited_at ? t("message.edited") : "",
     isMessagePinned(message) ? t("chat.pinnedIndicator") : "",
-    retrying
-      ? t("message.retrying")
-      : queued
-        ? t("message.queued")
-        : deliveryLabel(message.status),
+    deliveryLabel(message.status),
     captionFailed ? t("message.notSent") : "",
     seenByLine ?? "",
   ]
@@ -1834,20 +1830,8 @@ export const MessageRow = memo(function MessageRow({
           {t("message.archived")}
         </AppText>
       ) : null}
-      {retrying ? (
-        <>
-          <Icon name="clock" size={11} color={metaInk} />
-          <TextButton disabled onPress={() => {}} color={metaInk}>
-            {t("message.retrying")}
-          </TextButton>
-        </>
-      ) : queued ? (
-        <>
-          <Icon name="clock" size={11} color={metaInk} />
-          <AppText variant="micro" color={metaInk}>
-            {t("message.queued")}
-          </AppText>
-        </>
+      {retrying || queued ? (
+        <Icon name="clock" size={11} color={metaInk} />
       ) : message.status === "failed" ? (
         <>
           <View style={styles.failedDot} />
@@ -2163,26 +2147,9 @@ export const MessageRow = memo(function MessageRow({
                   )}
                 </AppText>
               </Pressable>
-              {captionRetrying ? (
+              {captionRetrying || captionQueued || captionPending ? (
                 <View style={styles.captionState}>
                   <Icon name="clock" size={11} color={metaInk} />
-                  <AppText variant="micro" color={metaInk}>
-                    {t("message.retrying")}
-                  </AppText>
-                </View>
-              ) : captionQueued ? (
-                <View style={styles.captionState}>
-                  <Icon name="clock" size={11} color={metaInk} />
-                  <AppText variant="micro" color={metaInk}>
-                    {t("message.queued")}
-                  </AppText>
-                </View>
-              ) : captionPending ? (
-                <View style={styles.captionState}>
-                  <Icon name="clock" size={11} color={metaInk} />
-                  <AppText variant="micro" color={metaInk}>
-                    {t("format.sending")}
-                  </AppText>
                 </View>
               ) : null}
               {captionFailed && !captionRetrying ? (

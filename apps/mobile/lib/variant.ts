@@ -54,11 +54,11 @@ export type SeparatorStyle = "rules" | "chip" | "text";
 export interface Variant {
   /* Bubble */
   "bubble.radius": number;
-  /** Share of the row width a bubble may take; 82 is ppipac's `maxWidth: "82%"`. */
+  /** Share of the row width a bubble may take; 79 is WhatsApp's measured width. */
   "bubble.maxWidthPct": number;
   "bubble.padding": BubblePadding;
   "bubble.tail": BubbleTail;
-  /** Line box of the bubble body; ppipac 22, measured WhatsApp 20. */
+  /** Line box of the bubble body; compact 20 pt toward WhatsApp's measured 20. */
   "bubble.lineHeight": number;
   /* Time and receipts */
   "meta.inline": boolean;
@@ -106,10 +106,10 @@ export interface Variant {
 /** ppipac's own shape; every mode is a partial on top. */
 export const VARIANT_DEFAULTS: Variant = {
   "bubble.radius": 16,
-  "bubble.maxWidthPct": 82,
-  "bubble.padding": { x: 11, top: 8, bottom: 10 },
+  "bubble.maxWidthPct": 79,
+  "bubble.padding": { x: 9, top: 6, bottom: 8 },
   "bubble.tail": "corner",
-  "bubble.lineHeight": 22,
+  "bubble.lineHeight": 20,
   "meta.inline": true,
   "meta.gutter": META_GAP,
   "meta.tickColor": "accent",

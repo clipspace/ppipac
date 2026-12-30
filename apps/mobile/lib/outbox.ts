@@ -485,15 +485,39 @@ export interface ServerSendError {
 }
 
 /**
- * A 201 row still `pending` at the server is not a delivery confirmation yet:
- * the optimizer/placeholder row was claimed before the bridge answered. Keep
- * the outbox entry so a retry with the same `client_id` reconciles or reclaims
- * it instead of dropping the entry while the bubble is still unconfirmed.
+ * A 201 row still `pending` at the server is accepted once it carries a bridge
+ * / remote id: the message left the app and the server has a concrete remote
+ * receipt to promote later. Only a pending row with no remote id (or an
+ * explicit `dispatch_uncertain` flag) is uncertain and worth keeping queued so
+ * a retry with the same `client_id` reconciles or reclaims it instead of
+ * dropping the entry while the bubble is still unconfirmed.
  */
 export function isOutboxUncertainPending(
-  message: Pick<BetaMessage, "status">,
+  message: Pick<BetaMessage, "status" | "remote_id"> &
+    Partial<Pick<BetaMessage, "raw_metadata">>,
 ): boolean {
-  return message.status === "pending";
+  if (message.status !== "pending") return false;
+  if (hasDispatchUncertain(message.raw_metadata)) return true;
+  return !hasRemoteId(message.remote_id);
+}
+
+function hasRemoteId(remoteId: string | null | undefined): boolean {
+  return typeof remoteId === "string" && remoteId.trim().length > 0;
+}
+
+function hasDispatchUncertain(rawMetadata: unknown): boolean {
+  if (!rawMetadata || typeof rawMetadata !== "object" || Array.isArray(rawMetadata)) {
+    return false;
+  }
+  const record = rawMetadata as Record<string, unknown>;
+  if (record.dispatch_uncertain === true) return true;
+  const sendError = record.send_error;
+  return Boolean(
+    sendError &&
+      typeof sendError === "object" &&
+      !Array.isArray(sendError) &&
+      (sendError as Record<string, unknown>).dispatch_uncertain === true,
+  );
 }
 
 /** Parse `raw_metadata.send_error` from a 201 returned row. */
@@ -779,7 +803,9 @@ export function markOutboxUploading(
   id: string,
 ): OutboxEntry[] {
   return patchEntry(entries, id, (entry) =>
-    entry.status === "uploading" ? entry : { ...entry, status: "uploading" },
+    entry.status === "uploading"
+      ? entry
+      : { ...entry, status: "uploading", next_attempt_at: undefined },
   );
 }
 
@@ -788,7 +814,9 @@ export function markOutboxSending(
   id: string,
 ): OutboxEntry[] {
   return patchEntry(entries, id, (entry) =>
-    entry.status === "sending" ? entry : { ...entry, status: "sending" },
+    entry.status === "sending"
+      ? entry
+      : { ...entry, status: "sending", next_attempt_at: undefined },
   );
 }
 
@@ -799,7 +827,14 @@ export function markOutboxSent(
   return patchEntry(entries, id, (entry) =>
     entry.status === "sent"
       ? entry
-      : { ...entry, status: "sent", last_error: undefined, last_error_code: undefined },
+      : {
+          ...entry,
+          status: "sent",
+          attempts: 0,
+          last_error: undefined,
+          last_error_code: undefined,
+          next_attempt_at: undefined,
+        },
   );
 }
 
@@ -1034,18 +1069,103 @@ export function outboxCounts(
 }
 
 /**
- * How many messages to mention while the server is reachable: none as long as
- * everything is simply on its way (the bubble shows an upload), and all that
- * wait once one of them had to be tried again.
+ * How long an in-flight send can wait without progress before the online
+ * banner mentions it. Normal sends land in a second or two; 12 s leaves room
+ * for an upload/network hiccup without flashing a queue line.
  */
-export function outboxRetrying(entries: readonly OutboxEntry[]): number {
-  const pending = entries.filter(
-    (entry) =>
-      entry.status === "queued" ||
-      entry.status === "uploading" ||
-      entry.status === "sending",
-  );
-  return pending.some((entry) => entry.attempts > 0) ? pending.length : 0;
+export const OUTBOX_STALLED_AFTER_MS = 12_000;
+
+/** Approximate time of the last attempt/progress for a waiting entry. */
+function outboxLastProgressAt(entry: OutboxEntry): number {
+  if (entry.attempts > 0 && entry.next_attempt_at !== undefined) {
+    return Math.max(
+      entry.created_at,
+      entry.next_attempt_at - retryDelayMs(entry.attempts),
+    );
+  }
+  return entry.created_at;
+}
+
+export interface OutboxAttention {
+  /** Active entries still queued/uploading/sending. */
+  pending: number;
+  /** Active entries waiting past the stall threshold without progress. */
+  stalled: number;
+  /** Permanently failed entries waiting for the person. */
+  failed: number;
+  /** stalled + failed: what the online banner surfaces. */
+  total: number;
+}
+
+/**
+ * What the top banner should mention while online. A send merely on its way
+ * (fresh queued/uploading/sending) is quiet; only a stalled send or a refused
+ * one needs a line. Offline and vault-locked entries are handled separately by
+ * the banner from `outboxCounts`.
+ */
+export function outboxAttention(
+  entries: readonly OutboxEntry[],
+  now: number = Date.now(),
+  stalledAfterMs: number = OUTBOX_STALLED_AFTER_MS,
+): OutboxAttention {
+  let pending = 0;
+  let stalled = 0;
+  let failed = 0;
+  for (const entry of entries) {
+    if (entry.status === "failed") {
+      failed += 1;
+      continue;
+    }
+    if (
+      entry.status !== "queued" &&
+      entry.status !== "uploading" &&
+      entry.status !== "sending"
+    ) {
+      continue;
+    }
+    pending += 1;
+    // An upload/send in flight is active progress; only a queued entry waiting
+    // now for a retry past the threshold reads as stalled.
+    if (
+      entry.status === "queued" &&
+      now - outboxLastProgressAt(entry) >= stalledAfterMs
+    ) {
+      stalled += 1;
+    }
+  }
+  return { pending, stalled, failed, total: stalled + failed };
+}
+
+/**
+ * Epoch ms of the next queued entry crossing the stall threshold, or null
+ * when nothing is waiting fresh enough to need a later banner re-render.
+ */
+export function outboxNextAttentionAt(
+  entries: readonly OutboxEntry[],
+  now: number = Date.now(),
+  stalledAfterMs: number = OUTBOX_STALLED_AFTER_MS,
+): number | null {
+  let next: number | null = null;
+  for (const entry of entries) {
+    if (entry.status !== "queued") continue;
+    const at = outboxLastProgressAt(entry) + stalledAfterMs;
+    if (at <= now) continue;
+    if (next === null || at < next) next = at;
+  }
+  return next;
+}
+
+/**
+ * How many messages the online banner should mention. Kept as a convenience
+ * around `outboxAttention`: normal fresh sends return 0; stalled sends and
+ * failed entries count once they need attention.
+ */
+export function outboxRetrying(
+  entries: readonly OutboxEntry[],
+  now: number = Date.now(),
+  stalledAfterMs: number = OUTBOX_STALLED_AFTER_MS,
+): number {
+  return outboxAttention(entries, now, stalledAfterMs).total;
 }
 
 /** Build the send body from an entry once uploads have produced media ids. */

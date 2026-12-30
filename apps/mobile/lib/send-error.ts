@@ -170,6 +170,9 @@ export function outboxWaitReason(
     (item) =>
       item.attempts > 0 &&
       item.last_error !== undefined &&
+      // A pending-acceptance probe is normal in-flight retry accounting; it
+      // must never surface "Waiting for delivery confirmation." in the UI.
+      item.last_error_code !== "pending" &&
       (item.status === "queued" ||
         item.status === "uploading" ||
         item.status === "sending"),

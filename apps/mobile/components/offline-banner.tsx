@@ -1,9 +1,13 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 
 import { offlineBanner } from "@/lib/offline";
 import { useI18n } from "@/lib/i18n";
-import { outboxRetrying } from "@/lib/outbox";
+import {
+  outboxAttention,
+  outboxNextAttentionAt,
+  type OutboxEntry,
+} from "@/lib/outbox";
 import { retryOutboxNow } from "@/lib/outbox-runtime";
 import { queryClient, queryKeys } from "@/lib/query";
 import { outboxWaitReason } from "@/lib/send-error";
@@ -25,10 +29,34 @@ export function OfflineBanner({ style }: { style?: StyleProp<ViewStyle> }) {
   const { offline, lastContactAt, retry } = useOffline();
   const { counts, entries } = useOutbox();
   const [checking, setChecking] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
 
-  const queued = offline ? counts.pending : outboxRetrying(entries);
+  // A normal online send is quiet. Once an entry has been waiting past the
+  // stall threshold, re-render once so the banner can appear without polling.
+  useEffect(() => {
+    if (offline) return;
+    const nowMs = Date.now();
+    // Only a queued entry can turn into a stall later; an in-flight upload or
+    // send is progress and stays quiet.
+    const hasActive = entries.some(
+      (entry: OutboxEntry) =>
+        entry.status === "queued" ||
+        entry.status === "uploading" ||
+        entry.status === "sending",
+    );
+    if (!hasActive) return;
+    const next = outboxNextAttentionAt(entries, nowMs);
+    if (next === null) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, next - nowMs) + 25);
+    return () => clearTimeout(timer);
+  }, [offline, entries]);
+
+  const attention = outboxAttention(entries, now);
+  const queued = offline ? counts.pending : attention.stalled;
+  const failed = offline ? 0 : attention.failed;
   const locked = counts.paused;
-  const waiting = queued + locked;
+  const waiting = queued + locked + failed;
+  const attentionCount = offline ? queued : attention.total;
 
   const check = useCallback(() => {
     setChecking(true);
@@ -39,16 +67,16 @@ export function OfflineBanner({ style }: { style?: StyleProp<ViewStyle> }) {
   if (!offline && waiting === 0) return null;
 
   const queueLabel =
-    queued > 0
+    attentionCount > 0
       ? t(
           offline
-            ? queued === 1
+            ? attentionCount === 1
               ? "offline.outboxQueuedOne"
               : "offline.outboxQueuedOther"
-            : queued === 1
+            : attentionCount === 1
               ? "offline.outboxRetryingOne"
               : "offline.outboxRetryingOther",
-          { count: queued },
+          { count: attentionCount },
         )
       : locked > 0
         ? t(locked === 1 ? "offline.outboxLockedOne" : "offline.outboxLockedOther", {
@@ -56,8 +84,8 @@ export function OfflineBanner({ style }: { style?: StyleProp<ViewStyle> }) {
           })
         : null;
 
-  // Online, the queue waits for a source, not for the connection: say which
-  // chat is stuck and why, so "Send now" never fails without a word.
+  // Online, only a stalled queue names the reason; pending/acceptance chatter
+  // stays out of the banner so a normal send never reads as a problem.
   const reason = !offline && queued > 0 ? outboxWaitReason(entries) : null;
   const reasonChat = reason
     ? queryClient

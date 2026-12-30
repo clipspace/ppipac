@@ -36,7 +36,9 @@ import {
 } from "./variant-style";
 
 /** The bubble geometry a mode declares, as the resolver receives it. */
-function geometry(id: "ppipac" | "beeper" | "instagram" | "whatsapp") {
+function geometry(
+  id: "ppipac" | "beeper" | "instagram" | "whatsapp" | "yord",
+) {
   const { bubble } = appearanceById(id);
   return bubble;
 }
@@ -92,8 +94,12 @@ describe("variant coverage", () => {
 });
 
 describe("ppipac defaults are its own shape", () => {
-  it("resolves ppipac to the defaults", () => {
-    expect(variantFor("ppipac", geometry("ppipac"))).toEqual(VARIANT_DEFAULTS);
+  it("resolves ppipac to the defaults with its own bubble token padding", () => {
+    const defaults = {
+      ...VARIANT_DEFAULTS,
+      "bubble.padding": { x: 11, top: 8, bottom: 10 },
+    };
+    expect(variantFor("ppipac", geometry("ppipac"))).toEqual(defaults);
   });
 
   it("keeps the inbox row on its 72 pt pitch", () => {
@@ -115,20 +121,35 @@ describe("ppipac defaults are its own shape", () => {
     expect(frame.timeLineHeight).toBeCloseTo(15.4, 5);
   });
 
-  it("keeps the bubble on its measured box", () => {
+  it("keeps the compact default bubble box", () => {
     const frame = bubbleFrame(geometry("ppipac"), variantFor("ppipac", geometry("ppipac")));
     expect(frame).toEqual({
       paddingHorizontal: 11,
       paddingTop: 8,
       paddingBottom: 10,
       borderRadius: 16,
-      maxWidthPercent: 82,
-      lineHeight: 22,
+      maxWidthPercent: 79,
+      lineHeight: 20,
+    });
+  });
+
+  it("compacts the default YORD bubble toward WhatsApp", () => {
+    const frame = bubbleFrame(geometry("yord"), variantFor("yord", geometry("yord")));
+    expect(frame).toEqual({
+      paddingHorizontal: 9,
+      paddingTop: 6,
+      paddingBottom: 8,
+      borderRadius: 16,
+      maxWidthPercent: 79,
+      lineHeight: 20,
     });
   });
 
   it("falls back to the defaults for an unknown mode", () => {
-    expect(variantFor("nope", geometry("ppipac"))).toEqual(VARIANT_DEFAULTS);
+    expect(variantFor("nope", geometry("ppipac"))).toEqual({
+      ...VARIANT_DEFAULTS,
+      "bubble.padding": { x: 11, top: 8, bottom: 10 },
+    });
   });
 });
 
@@ -196,9 +217,10 @@ describe("whatsapp changes shape, not just paint", () => {
   it("leaves Beeper on the defaults and gives Instagram its 72/56 density", () => {
     expect(variantFor("beeper", geometry("beeper"))).toEqual({
       ...VARIANT_DEFAULTS,
-      // Its 18 pt corner always came from the bubble token; everything else
-      // about Beeper is the default.
+      // Its 18 pt corner always came from the bubble token; the token padding
+      // (11/8/10) still wins over the compact defaults.
       "bubble.radius": 18,
+      "bubble.padding": { x: 11, top: 8, bottom: 10 },
     });
     const instagram = variantFor("instagram", geometry("instagram"));
     expect(instagram).toMatchObject({

@@ -198,6 +198,38 @@ describe("Send now", () => {
     expect(getOutboxSnapshot().entries).toEqual([]);
     expect(outboxWaitReason(getOutboxSnapshot().entries)).toBeNull();
   });
+
+  it("retries a permanently failed entry when Send now is tapped", async () => {
+    await setOutboxAuthState("unlocked", "u1");
+    mocks.sendMessage.mockRejectedValueOnce({ status: 413, code: "file_too_large" });
+    await send("refused");
+    await vi.waitFor(() =>
+      expect(getOutboxEntryByClientId("refused")?.status).toBe("failed"),
+    );
+    expect(sent()).toEqual(["refused"]);
+    mocks.sendMessage.mockImplementation(async (_chat, body) => ({
+      id: "server-refused",
+      ...body,
+      status: "sent",
+    }));
+    await retryOutboxNow();
+    await vi.waitFor(() => expect(getOutboxSnapshot().entries).toEqual([]));
+    expect(sent()).toEqual(["refused", "refused"]);
+  });
+
+  it("accepts a pending HTTP row with a remote_id as sent without keeping the queue open", async () => {
+    await setOutboxAuthState("unlocked", "u1");
+    mocks.sendMessage.mockImplementation(async (_chat, body) => ({
+      id: "server-pending-ok",
+      status: "pending",
+      remote_id: "wa-remote-ok",
+      ...body,
+    }));
+    await send("accepted-pending");
+    await vi.waitFor(() => expect(getOutboxSnapshot().entries).toEqual([]));
+    expect(getOutboxEntryByClientId("accepted-pending")).toBeNull();
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("outbox server-row reconciliation and queue-first sends", () => {
@@ -274,6 +306,34 @@ describe("outbox server-row reconciliation and queue-first sends", () => {
       }) as never,
     );
     expect(getOutboxEntryByClientId("ws-reconcile")).toBeNull();
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("reconciles a canonical pending row with a remote_id as accepted", async () => {
+    await setOutboxAuthState("unlocked", "u1");
+    mocks.sendMessage.mockImplementation(async (_chat, body) => ({
+      id: `server-${body.client_id}`,
+      status: "pending",
+      remote_id: null,
+      ...body,
+    }));
+    await send("ws-pending-accepted");
+    await vi.waitFor(() =>
+      expect(
+        getOutboxEntryByClientId("ws-pending-accepted")?.attempts,
+      ).toBe(1),
+    );
+    await processOutboxServerMessage(
+      serverRow({
+        id: "server-pending-2",
+        client_id: "ws-pending-accepted",
+        text: "ws-pending-accepted",
+        status: "pending",
+        remote_id: "wa-remote-9",
+        raw_metadata: null,
+      }) as never,
+    );
+    expect(getOutboxEntryByClientId("ws-pending-accepted")).toBeNull();
     expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
   });
 

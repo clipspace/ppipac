@@ -1039,6 +1039,72 @@ describe("outbox runner", () => {
     expect(h.results.filter((event) => event.kind === "sent")).toHaveLength(1);
   });
 
+  it("treats a 201 pending row WITH a remote_id as accepted and sends immediately", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await addText(h, { id: "accepted1", client_id: "cid-accepted1" });
+    const pendingRow = savedMessage(
+      { client_id: "cid-accepted1", text: "hello" },
+      { status: "pending", remote_id: "wa-remote-1" },
+    );
+    h.api.sendMessage.mockResolvedValueOnce(pendingRow);
+    await h.runner.flush();
+    expect(h.api.sendMessage).toHaveBeenCalledTimes(1);
+    expect(h.store.getEntries("u1")).toEqual([]);
+    expect(h.timerDelay()).toBeNull();
+    expect(h.results.some((event) => event.kind === "retrying")).toBe(false);
+    const sent = h.results.find((event) => event.kind === "sent");
+    expect(sent?.kind).toBe("sent");
+    if (sent?.kind === "sent") {
+      expect(sent.message.status).toBe("sent");
+      expect(sent.message.remote_id).toBe("wa-remote-1");
+    }
+  });
+
+  it("handles a 201 delivered/sent row without retrying or duplicating", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await addText(h, { id: "delivered1", client_id: "cid-delivered1" });
+    const delivered = savedMessage(
+      { client_id: "cid-delivered1", text: "hello" },
+      { status: "delivered", remote_id: "wa-remote-2" },
+    );
+    h.api.sendMessage.mockResolvedValueOnce(delivered);
+    await h.runner.flush();
+    expect(h.store.getEntries("u1")).toEqual([]);
+    expect(h.timerDelay()).toBeNull();
+    expect(h.results.some((event) => event.kind === "retrying")).toBe(false);
+    const sent = h.results.find((event) => event.kind === "sent");
+    expect(sent?.kind).toBe("sent");
+    if (sent?.kind === "sent") {
+      expect(sent.message.status).toBe("delivered");
+    }
+  });
+
+  it("treats a 201 pending row flagged dispatch_uncertain as uncertain even with a remote_id", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await addText(h, { id: "uncertain1", client_id: "cid-uncertain1" });
+    h.api.sendMessage.mockResolvedValueOnce(
+      savedMessage(
+        { client_id: "cid-uncertain1", text: "hello" },
+        {
+          status: "pending",
+          remote_id: "wa-remote-3",
+          raw_metadata: { dispatch_uncertain: true },
+        },
+      ),
+    );
+    await h.runner.flush();
+    expect(h.store.getEntry("u1", "uncertain1")).toMatchObject({
+      status: "queued",
+      attempts: 1,
+      last_error_code: "pending",
+    });
+    expect(h.timerDelay()).toBe(2_000);
+    expect(h.results.some((event) => event.kind === "sent")).toBe(false);
+  });
+
   it("treats a pending 201 row with no remote_id as uncertain, retries and reconciles", async () => {
     const h = setup();
     await h.runner.start("u1");
@@ -1115,6 +1181,33 @@ describe("outbox runner", () => {
       "cid-unc1",
     ]);
     expect(h.store.getEntries("u1")).toEqual([]);
+  });
+
+  it("kick({ignoreBackoff:true}) flushes past a stale 60 s backoff and success clears the timer", async () => {
+    const h = setup();
+    await h.runner.start("u1");
+    await addText(h, { id: "slow", client_id: "cid-slow" });
+    h.api.sendMessage.mockRejectedValue({ status: 0, code: "network_error" });
+    await h.runner.flush();
+    for (let attempt = 2; attempt <= 4; attempt += 1) {
+      h.advance(h.timerDelay() ?? 0);
+      h.runTimer();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    const backedOff = h.store.getEntry("u1", "slow")!;
+    expect(backedOff.attempts).toBe(4);
+    expect(backedOff.next_attempt_at).toBe(h.now() + 60_000);
+    expect(h.timerDelay()).toBe(60_000);
+    const callsBefore = h.api.sendMessage.mock.calls.length;
+
+    h.api.sendMessage.mockResolvedValueOnce(
+      savedMessage({ client_id: "cid-slow", text: "hello" }),
+    );
+    // No time advance: the explicit trigger ignores the stale 60 s wait.
+    await h.runner.kick({ ignoreBackoff: true });
+    expect(h.api.sendMessage.mock.calls.length).toBe(callsBefore + 1);
+    expect(h.store.getEntries("u1")).toEqual([]);
+    expect(h.timerDelay()).toBeNull();
   });
 
   it("persists an uncertain pending entry across an app restart", async () => {

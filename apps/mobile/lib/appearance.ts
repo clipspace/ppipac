@@ -164,9 +164,9 @@ const APPEARANCE_SPECS: AppearanceModeSpec[] = [
     bubble: {
       bubbleRadius: 16,
       tailRadius: 0,
-      padX: 11,
-      padY: 8,
-      padBottom: 10,
+      padX: 9,
+      padY: 6,
+      padBottom: 8,
       incomingColor: "#100f11",
       outgoingColor: "#ec2555",
       incomingText: "#ffffff",
