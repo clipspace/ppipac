@@ -47,6 +47,17 @@ mobile accounts `OfflineBanner`, `directory` prop, reaction/seen-by details).
 
 ---
 
+## Verification
+
+An independent read-only spot-check verified the offline, poll, chat capability,
+Gen Z, WhatsApp pairing, settings, accounts-banner and web-only claims against
+the code; its corrections (API.md pairing lines, contact-directory line,
+settings section count, toast wording, mobile filter wording, duplicate
+notification-sound preference row, advertised `private_reply` capability) are
+incorporated above. Visual/CSS parity remains in `docs/WEB-DESIGN-AUDIT.md`.
+
+---
+
 ## 2. Route / screen map
 
 | Mobile screen | Mobile ref | Web equivalent | State |
