@@ -1,27 +1,39 @@
 import Link from "next/link";
 
+import {
+  LandingAccentMark,
+  LandingShell,
+} from "@/components/landing-shell";
+import { ChevronLeftIcon } from "@/components/ui/icons";
+
 export default function NotFound() {
   return (
-    <main id="main" tabIndex={-1} className="grid min-h-dvh place-items-center px-6 py-12">
-      <div className="w-full max-w-md">
-        <p className="text-3xl leading-none font-semibold tracking-[-0.04em] text-ink">
-          ppipac
-        </p>
-        <hr className="my-6 border-rule" />
-        <h1 className="text-xl font-semibold tracking-tight text-ink">
-          This page is not on the desk
+    <LandingShell>
+      <div className="w-full max-w-[380px]">
+        <LandingAccentMark />
+        <h1 className="mt-2.5 font-display text-[23px] leading-8 font-bold tracking-[-0.025em] text-ink sm:text-title sm:leading-[1.15]">
+          We couldn&apos;t find that page
         </h1>
-        <p className="mt-2 text-sm leading-6 text-moss">
+        <p className="mt-3 max-w-[330px] text-[15px] leading-[21.75px] text-moss">
           The address may be mistyped, or the conversation may have moved. Your
-          messages are still on the server.
+          messages are still safe on the server.
         </p>
-        <Link
-          href="/app"
-          className="mt-5 inline-flex min-h-11 items-center rounded-control border border-edge px-3.5 text-sm font-medium text-ink hover:bg-paper-sunk"
-        >
-          Back to conversations
-        </Link>
+        <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap">
+          <Link
+            href="/app"
+            className="yord-button yord-button-signal yord-button-md w-full active:scale-[0.97] sm:w-auto"
+          >
+            <ChevronLeftIcon className="h-[17px] w-[17px]" />
+            Back to conversations
+          </Link>
+          <Link
+            href="/"
+            className="yord-button yord-button-outline yord-button-md w-full active:scale-[0.97] sm:w-auto"
+          >
+            Go home
+          </Link>
+        </div>
       </div>
-    </main>
+    </LandingShell>
   );
 }

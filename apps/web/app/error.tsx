@@ -2,37 +2,48 @@
 
 import Link from "next/link";
 
-export default function ErrorPage({ reset }: { error: Error; reset: () => void }) {
+import {
+  LandingAccentMark,
+  LandingShell,
+} from "@/components/landing-shell";
+import { ChevronLeftIcon, RetryIcon } from "@/components/ui/icons";
+
+export default function ErrorPage({
+  reset,
+}: {
+  error: Error & { digest?: string };
+  reset: () => void;
+}) {
   return (
-    <main id="main" tabIndex={-1} className="grid min-h-dvh place-items-center px-6 py-12">
-      <div className="w-full max-w-md">
-        <p className="text-3xl leading-none font-semibold tracking-[-0.04em] text-ink">
-          ppipac
-        </p>
-        <hr className="my-6 border-rule" />
-        <h1 className="text-xl font-semibold tracking-tight text-ink">
-          The desk hit a problem
+    <LandingShell>
+      <div className="w-full max-w-[380px]">
+        <LandingAccentMark />
+        <h1 className="mt-2.5 font-display text-[23px] leading-8 font-bold tracking-[-0.025em] text-ink sm:text-title sm:leading-[1.15]">
+          Something went wrong
         </h1>
-        <p className="mt-2 text-sm leading-6 text-moss">
-          The page could not finish loading. Try again; if it keeps happening,
-          check the ppipac server logs.
+        <p className="mt-3 max-w-[330px] text-[15px] leading-[21.75px] text-moss">
+          This page could not finish loading. Try again; if it keeps happening,
+          check the ppipac server logs. Your conversations are still safe on the
+          server.
         </p>
-        <div className="mt-5 flex flex-wrap gap-2">
+        <div className="mt-6 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap">
           <button
             type="button"
             onClick={reset}
-            className="inline-flex min-h-11 items-center rounded-control border border-ink bg-ink px-3.5 text-sm font-medium text-paper hover:border-signal hover:bg-signal"
+            className="yord-button yord-button-signal yord-button-md w-full active:scale-[0.97] sm:w-auto"
           >
+            <RetryIcon className="h-[17px] w-[17px]" />
             Try again
           </button>
           <Link
             href="/app"
-            className="inline-flex min-h-11 items-center rounded-control border border-edge px-3.5 text-sm font-medium text-ink hover:bg-paper-sunk"
+            className="yord-button yord-button-outline yord-button-md w-full active:scale-[0.97] sm:w-auto"
           >
+            <ChevronLeftIcon className="h-[17px] w-[17px]" />
             Back to conversations
           </Link>
         </div>
       </div>
-    </main>
+    </LandingShell>
   );
 }
