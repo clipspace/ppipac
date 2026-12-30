@@ -4,13 +4,13 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { AppearancePreview } from "@/components/appearance-preview";
 import { useAppearance } from "@/components/appearance-provider";
 import {
   APPEARANCE_PRESETS,
   SCHEME_PREFERENCES,
   appearanceOwnsBackground,
   appearanceOverridesPalette,
-  effectiveAppearancePreview,
   type AppearanceMode,
   type SchemePreference,
 } from "@/lib/appearance";
@@ -35,7 +35,6 @@ import {
 } from "@/lib/appearance-picker-state";
 import { schemePalette } from "@/lib/palette-color";
 import {
-  paletteById,
   USER_PALETTES,
   type Palette,
   type PaletteSelection,
@@ -76,6 +75,10 @@ const ROLE_HINT_KEYS: Record<CustomRole, TranslationKey> = {
   accent: "appearance.customRole.accentHint",
 };
 
+const FIELD_LABEL_CLASS =
+  "text-2xs font-semibold tracking-[0.14em] text-moss uppercase";
+
+/** Four stacked bands: ground, surface, ink, accent. No text. */
 function PaletteSwatch({ palette }: { palette: Palette }) {
   const bands: Array<{ color: string; grow: number }> = [
     { color: palette.colors.ground, grow: 5 },
@@ -86,7 +89,7 @@ function PaletteSwatch({ palette }: { palette: Palette }) {
   return (
     <span
       aria-hidden="true"
-      className="flex h-11 w-full flex-col overflow-hidden rounded-control border border-rule"
+      className="flex h-full w-full flex-col overflow-hidden"
       style={{ backgroundColor: palette.colors.ground }}
     >
       {bands.map((band, index) => (
@@ -96,6 +99,40 @@ function PaletteSwatch({ palette }: { palette: Palette }) {
         />
       ))}
     </span>
+  );
+}
+
+function PlusBadge() {
+  return (
+    <span
+      aria-hidden="true"
+      className="grid h-[22px] w-[22px] place-items-center rounded-full border border-ink bg-paper"
+    >
+      <span className="relative block h-[10px] w-[10px]">
+        <span className="absolute top-1/2 left-0 h-[1.5px] w-full -translate-y-1/2 bg-ink" />
+        <span className="absolute top-0 left-1/2 h-full w-[1.5px] -translate-x-1/2 bg-ink" />
+      </span>
+    </span>
+  );
+}
+
+function ImageGlyph() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="18"
+      height="18"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <rect x="2.5" y="3.5" width="15" height="13" rx="2" />
+      <circle cx="7" cy="8" r="1.2" />
+      <path d="m3.5 14 4-4 3 3 2-2 4 4" />
+    </svg>
   );
 }
 
@@ -109,10 +146,10 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 /**
- * Full appearance settings: mode gallery (YORD default), System / Light / Dark,
- * the ppipac palette row (5 stock + custom), wallpaper, avatar shape and the
- * emoji-only bubble toggle. No logo, icon or wordmark from another app is used:
- * every mode is a named colour study with its own note.
+ * Appearance settings in the mobile YORD order: palette strip first, then the
+ * System / Light / Dark pill, the live look gallery, and the compact rows for
+ * wallpaper, avatar shape and emoji-only bubbles. Every label/note still comes
+ * from the shared i18n keys.
  */
 export function AppearancePicker() {
   const {
@@ -131,7 +168,6 @@ export function AppearancePicker() {
     setEmojiOnlyBackground,
   } = useAppearance();
   const { t } = useI18n();
-  const selected = APPEARANCE_PRESETS.find((preset) => preset.id === mode);
   const paletteDisabled = appearanceOverridesPalette(mode);
   const ownsBackground = appearanceOwnsBackground(mode);
 
@@ -189,124 +225,16 @@ export function AppearancePicker() {
   }
 
   return (
-    <div className="mt-4 space-y-6">
+    <div className="mt-4 space-y-5">
       {settingsError ? (
         <p className="text-xs text-danger" role="alert">
           {settingsError}
         </p>
       ) : null}
-      <div>
-        <div
-          role="radiogroup"
-          aria-label={t("appearance.modeLabel")}
-          className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5"
-        >
-          {APPEARANCE_PRESETS.map((preset) => {
-            const active = preset.id === mode;
-            const preview = effectiveAppearancePreview(
-              preset.id,
-              scheme,
-              preset.id === "ppipac" ? paletteSelection : null,
-              customPalette,
-            );
-            return (
-              <button
-                key={preset.id}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                onClick={() => applySetting(setMode(preset.id as AppearanceMode))}
-                className={`rounded-card border p-2.5 text-left transition-colors ${
-                  active
-                    ? "border-signal bg-paper-raised"
-                    : "border-rule bg-paper hover:border-edge"
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className="flex h-11 flex-col justify-center gap-1"
-                >
-                  <span
-                    className="h-3.5 w-3/5 rounded-[8px]"
-                    style={{
-                      background: preview.incoming.background,
-                      border: `1px solid ${preview.incoming.foreground}22`,
-                    }}
-                  />
-                  <span
-                    className="ml-auto h-3.5 w-1/2 rounded-[8px]"
-                    style={{ background: preview.outgoing.background }}
-                  />
-                </span>
-                <span className="mt-2 flex items-center justify-between gap-1">
-                  <span className="truncate text-xs font-medium text-ink">
-                    {preset.label}
-                  </span>
-                  <span
-                    aria-hidden="true"
-                    className={`h-2 w-2 shrink-0 rounded-full ${
-                      active ? "bg-signal" : "border border-edge"
-                    }`}
-                  />
-                </span>
-              </button>
-            );
-          })}
-        </div>
-        {selected ? (
-          <p className="mt-3 text-xs leading-5 text-ink">
-            {t(selected.noteKey as TranslationKey)}
-          </p>
-        ) : null}
-      </div>
 
-      <div className="flex flex-wrap items-center gap-3">
-        <span
-          id="appearance-scheme-label"
-          className="text-2xs font-semibold tracking-[0.14em] text-moss uppercase"
-        >
-          {t("appearance.schemeLabel")}
-        </span>
-        <div
-          role="group"
-          aria-labelledby="appearance-scheme-label"
-          className="inline-flex overflow-hidden rounded-control border border-rule"
-        >
-          {SCHEME_PREFERENCES.map((option) => (
-            <button
-              key={option}
-              type="button"
-              aria-pressed={schemePreference === option}
-              onClick={() => applySetting(setSchemePreference(option))}
-              className={`min-h-8 px-3 text-xs font-medium ${
-                schemePreference === option
-                  ? "bg-ink text-paper"
-                  : "bg-paper text-moss hover:text-ink"
-              }`}
-            >
-              {t(SCHEME_LABEL_KEYS[option])}
-            </button>
-          ))}
-        </div>
-        {schemePreference === "system" ? (
-          <span className="text-2xs text-moss">
-            {t("appearance.schemeFollows", {
-              scheme: t(
-                scheme === "light"
-                  ? "appearance.schemeLight"
-                  : "appearance.schemeDark",
-              ),
-            })}
-          </span>
-        ) : null}
-      </div>
-
-      <div>
+      <section className="space-y-2">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <span
-            id="appearance-palette-label"
-            className="text-2xs font-semibold tracking-[0.14em] text-moss uppercase"
-          >
+          <span id="appearance-palette-label" className={FIELD_LABEL_CLASS}>
             {t("appearance.paletteLabel")}
           </span>
           {paletteSelection !== null && !paletteDisabled ? (
@@ -322,21 +250,24 @@ export function AppearancePicker() {
         <div
           role="group"
           aria-labelledby="appearance-palette-label"
-          className="mt-2 flex flex-wrap gap-2"
+          className="flex items-start gap-2 overflow-x-auto py-0.5"
         >
           {USER_PALETTES.map((palette) => {
             const active = paletteSelection === palette.id;
             const shown = schemePalette(palette, scheme);
+            const name = t(
+              PALETTE_NAME_KEYS[palette.id] ?? "appearance.paletteLabel",
+            );
             return (
               <button
                 key={palette.id}
                 type="button"
                 disabled={paletteDisabled}
                 aria-pressed={active}
-                aria-label={t(PALETTE_NAME_KEYS[palette.id] ?? "appearance.paletteLabel")}
-                title={t(PALETTE_NAME_KEYS[palette.id] ?? "appearance.paletteLabel")}
+                aria-label={name}
+                title={name}
                 onClick={() => choosePalette(palette.id as PaletteSelection)}
-                className={`w-12 rounded-control border-2 p-0.5 transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                className={`h-[60px] w-[60px] shrink-0 overflow-hidden rounded-card border-2 p-0 transition-colors disabled:cursor-not-allowed disabled:opacity-30 ${
                   active ? "border-ink" : "border-rule hover:border-edge"
                 }`}
               >
@@ -359,22 +290,32 @@ export function AppearancePicker() {
               setPaletteError(null);
               setCustomOpen(true);
             }}
-            className={`w-12 rounded-control border-2 border-dashed p-0.5 transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+            className={`relative h-[60px] w-[60px] shrink-0 overflow-hidden rounded-card border-2 border-dashed p-0 transition-colors disabled:cursor-not-allowed disabled:opacity-30 ${
               paletteSelection === "custom"
                 ? "border-ink"
                 : "border-rule hover:border-edge"
             }`}
           >
-            {customPalette && customPreview ? (
-              <PaletteSwatch palette={schemePalette(customPreview, scheme)} />
+            {paletteSelection === "custom" && customPalette && customPreview ? (
+              <>
+                <PaletteSwatch palette={schemePalette(customPreview, scheme)} />
+                <span className="pointer-events-none absolute inset-0 grid place-items-center">
+                  <PlusBadge />
+                </span>
+              </>
             ) : (
-              <span className="grid h-11 w-full place-items-center rounded-control bg-paper-sunk text-xs text-moss">
-                +
+              <span className="grid h-full w-full place-items-center bg-paper-raised">
+                <PlusBadge />
               </span>
             )}
           </button>
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-2xs leading-4 text-moss">
+            {paletteDisabled
+              ? t("appearance.paletteOwnColours")
+              : t("appearance.paletteHint")}
+          </p>
           <button
             type="button"
             disabled={paletteDisabled}
@@ -384,7 +325,7 @@ export function AppearancePicker() {
               setPaletteError(null);
               setCustomOpen(true);
             }}
-            className="min-h-7 rounded-control border border-rule bg-paper px-2 text-2xs font-medium text-moss hover:border-edge hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
+            className="min-h-7 shrink-0 rounded-control border border-rule bg-paper px-2 text-2xs font-medium text-moss hover:border-edge hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
           >
             {t(
               customPalette
@@ -393,30 +334,25 @@ export function AppearancePicker() {
             )}
           </button>
         </div>
-        <p className="mt-1.5 text-xs leading-5 text-moss">
-          {paletteDisabled
-            ? t("appearance.paletteOwnColours")
-            : t("appearance.paletteHint")}
-        </p>
         {paletteError ? (
-          <p className="mt-1.5 text-xs text-danger" role="alert">
+          <p className="text-xs text-danger" role="alert">
             {paletteError}
           </p>
         ) : null}
 
         {customOpen && !paletteDisabled ? (
-          <div className="mt-3 rounded-card border border-rule bg-paper-sunk p-3">
+          <div className="rounded-card border border-rule bg-paper-sunk p-3">
             <p className="text-xs font-semibold text-ink">
               {t("appearance.customPaletteTitle")}
             </p>
-            <p className="mt-1 text-xs leading-5 text-moss">
+            <p className="mt-1 text-2xs leading-4 text-moss">
               {t("appearance.customPaletteBody")}
             </p>
             <div className="mt-3">
-              <span className="text-2xs font-semibold tracking-[0.14em] text-moss uppercase">
+              <span className={FIELD_LABEL_CLASS}>
                 {t("appearance.customPaletteBase")}
               </span>
-              <div className="mt-1.5 flex flex-wrap gap-2">
+              <div className="mt-1.5 flex gap-2 overflow-x-auto pb-1">
                 {USER_PALETTES.map((palette) => {
                   const active = customDraft.base === palette.id;
                   const name = t(
@@ -427,11 +363,11 @@ export function AppearancePicker() {
                       key={palette.id}
                       type="button"
                       aria-pressed={active}
-                      aria-label={t("appearance.customPaletteStartFrom", { name })}
-                      onClick={() =>
-                        setCustomDraft(customChoiceFrom(palette))
-                      }
-                      className={`flex items-center gap-1.5 rounded-control border px-2 py-1 text-2xs ${
+                      aria-label={t("appearance.customPaletteStartFrom", {
+                        name,
+                      })}
+                      onClick={() => setCustomDraft(customChoiceFrom(palette))}
+                      className={`flex shrink-0 flex-col items-center gap-1 rounded-card border p-1.5 transition-colors ${
                         active
                           ? "border-ink bg-paper text-ink"
                           : "border-rule bg-paper text-moss hover:text-ink"
@@ -439,10 +375,19 @@ export function AppearancePicker() {
                     >
                       <span
                         aria-hidden="true"
-                        className="h-4 w-4 rounded-[4px] border border-rule"
+                        className="flex h-[30px] w-[30px] flex-col overflow-hidden rounded-[6px]"
                         style={{ backgroundColor: palette.colors.ground }}
-                      />
-                      {name}
+                      >
+                        <span
+                          className="flex-1"
+                          style={{ backgroundColor: palette.colors.surface }}
+                        />
+                        <span
+                          className="h-1.5"
+                          style={{ backgroundColor: palette.colors.accent }}
+                        />
+                      </span>
+                      <span className="text-2xs">{name}</span>
                     </button>
                   );
                 })}
@@ -451,32 +396,34 @@ export function AppearancePicker() {
 
             <div
               aria-hidden="true"
-              className="mt-3 flex h-14 items-center justify-between rounded-control px-3"
+              className="mt-3 flex h-[92px] flex-col justify-between rounded-card p-2.5"
               style={{ backgroundColor: customDerived.colors.ground }}
             >
-              <span
-                className="rounded-control px-2 py-1 text-xs font-semibold"
-                style={{
-                  backgroundColor: customDerived.colors.surface,
-                  color: customDerived.colors.text,
-                }}
+              <div
+                className="flex items-center justify-between rounded-[6px] px-2.5 py-[7px]"
+                style={{ backgroundColor: customDerived.colors.surface }}
               >
-                Aa
-              </span>
-              <span className="flex items-center gap-1.5">
                 <span
-                  className="h-3 w-10 rounded-full"
-                  style={{ backgroundColor: customDerived.colors.bubbleIn }}
-                />
+                  className="text-base leading-5 font-semibold"
+                  style={{ color: customDerived.colors.text }}
+                >
+                  Aa
+                </span>
                 <span
-                  className="h-3 w-10 rounded-full"
-                  style={{ backgroundColor: customDerived.colors.bubbleOut }}
-                />
-                <span
-                  className="h-3 w-3 rounded-full"
+                  className="h-2 w-[26px] rounded"
                   style={{ backgroundColor: customDerived.colors.accent }}
                 />
-              </span>
+              </div>
+              <div className="flex gap-1.5">
+                <span
+                  className="h-4 w-[74px] rounded-lg"
+                  style={{ backgroundColor: customDerived.colors.raised }}
+                />
+                <span
+                  className="ml-auto h-4 w-[74px] rounded-lg"
+                  style={{ backgroundColor: customDerived.colors.bubbleOut }}
+                />
+              </div>
             </div>
 
             <div className="mt-3 grid gap-2 sm:grid-cols-2">
@@ -487,7 +434,7 @@ export function AppearancePicker() {
                 return (
                   <div
                     key={role}
-                    className="flex items-center gap-2 rounded-control border border-rule bg-paper px-2.5 py-2"
+                    className="flex items-center gap-2 rounded-control border border-rule bg-paper px-2 py-1.5"
                   >
                     <input
                       id={inputId}
@@ -503,17 +450,17 @@ export function AppearancePicker() {
                           },
                         }))
                       }
-                      className="h-7 w-7 shrink-0 cursor-pointer rounded-[4px] border border-rule bg-transparent p-0"
+                      className="h-[30px] w-[30px] shrink-0 cursor-pointer rounded-[6px] border border-rule bg-transparent p-0"
                     />
                     <label htmlFor={inputId} className="min-w-0 flex-1">
                       <span className="block text-xs font-medium text-ink">
                         {roleLabel}
                       </span>
-                      <span className="block truncate text-2xs text-moss">
+                      <span className="block truncate text-2xs leading-4 text-moss">
                         {t(ROLE_HINT_KEYS[role])}
                       </span>
                     </label>
-                    <span className="font-mono text-2xs text-moss">
+                    <span className="shrink-0 font-mono text-2xs text-moss">
                       {value.toUpperCase()}
                     </span>
                   </div>
@@ -521,7 +468,7 @@ export function AppearancePicker() {
               })}
             </div>
 
-            <div className="mt-3 flex flex-wrap gap-2">
+            <div className="mt-3 flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -551,23 +498,130 @@ export function AppearancePicker() {
             </div>
           </div>
         ) : null}
-      </div>
+      </section>
 
-      <div>
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <span
-            id="appearance-wallpaper-label"
-            className="text-2xs font-semibold tracking-[0.14em] text-moss uppercase"
-          >
-            {t("appearance.wallpaperLabel")}
-          </span>
-          <span className="text-2xs text-moss">
-            {ownsBackground
-              ? t("appearance.wallpaperOwnBackground")
-              : t("appearance.wallpaperHint")}
-          </span>
+      <section className="space-y-2">
+        <span id="appearance-scheme-label" className={FIELD_LABEL_CLASS}>
+          {t("appearance.schemeLabel")}
+        </span>
+        <div
+          role="radiogroup"
+          aria-labelledby="appearance-scheme-label"
+          className="inline-flex w-full max-w-sm rounded-full bg-paper-raised p-0.5"
+        >
+          {SCHEME_PREFERENCES.map((option) => {
+            const active = schemePreference === option;
+            return (
+              <button
+                key={option}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => applySetting(setSchemePreference(option))}
+                className={`min-h-8 flex-1 rounded-full px-3 text-xs font-medium transition-colors ${
+                  active
+                    ? "bg-signal text-paper"
+                    : "text-ink hover:bg-paper-sunk"
+                }`}
+              >
+                {t(SCHEME_LABEL_KEYS[option])}
+              </button>
+            );
+          })}
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
+        {schemePreference === "system" ? (
+          <p className="text-2xs leading-4 text-moss">
+            {t("appearance.schemeFollows", {
+              scheme: t(
+                scheme === "light"
+                  ? "appearance.schemeLight"
+                  : "appearance.schemeDark",
+              ),
+            })}
+          </p>
+        ) : null}
+      </section>
+
+      <section className="space-y-2">
+        <span id="appearance-mode-label" className={FIELD_LABEL_CLASS}>
+          {t("appearance.modeLabel")}
+        </span>
+        <div
+          role="radiogroup"
+          aria-labelledby="appearance-mode-label"
+          className="grid grid-cols-2 gap-2.5"
+        >
+          {APPEARANCE_PRESETS.map((preset) => {
+            const active = preset.id === mode;
+            const note = t(preset.noteKey as TranslationKey);
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                aria-label={`${preset.label}. ${note}`}
+                onClick={() =>
+                  applySetting(setMode(preset.id as AppearanceMode))
+                }
+                className={`flex min-w-0 flex-col gap-2 rounded-card border-2 p-2.5 text-left transition-colors ${
+                  active
+                    ? "border-ink"
+                    : "border-rule hover:border-edge"
+                }`}
+              >
+                <span className="block min-w-0">
+                  <span className="block truncate text-xs font-semibold text-ink">
+                    {preset.label}
+                  </span>
+                  <span className="mt-0.5 block text-2xs leading-4 text-moss">
+                    {note}
+                  </span>
+                </span>
+                <AppearancePreview
+                  mode={preset.id}
+                  scheme={scheme}
+                  paletteSelection={
+                    preset.id === "ppipac" ? paletteSelection : null
+                  }
+                  customPalette={customPalette}
+                />
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="rounded-card border border-rule bg-paper-sunk p-3">
+        <div className="flex items-center gap-3">
+          <span
+            aria-hidden="true"
+            className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-card border border-rule bg-paper-raised text-moss"
+            style={
+              extras.wallpaper
+                ? {
+                    backgroundImage: `url("${extras.wallpaper}")`,
+                    backgroundSize: "cover",
+                    backgroundPosition: "center",
+                  }
+                : undefined
+            }
+          >
+            {extras.wallpaper ? null : <ImageGlyph />}
+          </span>
+          <div className="min-w-0 flex-1">
+            <p
+              id="appearance-wallpaper-label"
+              className="text-xs font-medium text-ink"
+            >
+              {t("appearance.wallpaperLabel")}
+            </p>
+            <p className="mt-0.5 text-2xs leading-4 text-moss">
+              {ownsBackground
+                ? t("appearance.wallpaperOwnBackground")
+                : t("appearance.wallpaperHint")}
+            </p>
+          </div>
           <input
             ref={fileInputRef}
             type="file"
@@ -585,67 +639,68 @@ export function AppearancePicker() {
             type="button"
             disabled={ownsBackground}
             onClick={() => fileInputRef.current?.click()}
-            className="min-h-8 rounded-control border border-rule bg-paper px-3 text-xs font-medium text-ink hover:border-edge disabled:cursor-not-allowed disabled:opacity-40"
+            className="min-h-8 shrink-0 rounded-control border border-edge bg-paper px-3 text-xs font-medium text-ink hover:border-signal disabled:cursor-not-allowed disabled:opacity-40"
           >
             {extras.wallpaper
               ? t("appearance.wallpaperChange")
               : t("appearance.wallpaperChoose")}
           </button>
-          {extras.wallpaper ? (
-            <button
-              type="button"
-              disabled={ownsBackground}
-              onClick={() => {
-                setWallpaperError(null);
-                if (!setWallpaper(null)) {
-                  setWallpaperError(t("appearance.storageSaveFailed"));
-                }
-              }}
-              className="min-h-8 rounded-control border border-rule bg-paper px-3 text-xs font-medium text-moss hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              {t("appearance.wallpaperRemove")}
-            </button>
-          ) : null}
         </div>
+        {extras.wallpaper ? (
+          <button
+            type="button"
+            disabled={ownsBackground}
+            onClick={() => {
+              setWallpaperError(null);
+              if (!setWallpaper(null)) {
+                setWallpaperError(t("appearance.storageSaveFailed"));
+              }
+            }}
+            className="mt-2 text-2xs font-medium text-moss underline decoration-rule underline-offset-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {t("appearance.wallpaperRemove")}
+          </button>
+        ) : null}
         {wallpaperError ? (
           <p className="mt-1.5 text-xs text-danger">{wallpaperError}</p>
         ) : null}
-      </div>
+      </section>
 
-      <div className="flex flex-wrap items-center gap-3">
-        <span
-          id="appearance-avatar-label"
-          className="text-2xs font-semibold tracking-[0.14em] text-moss uppercase"
-        >
+      <section className="space-y-2">
+        <span id="appearance-avatar-label" className={FIELD_LABEL_CLASS}>
           {t("appearance.avatarShape")}
         </span>
         <div
-          role="group"
+          role="radiogroup"
           aria-labelledby="appearance-avatar-label"
-          className="inline-flex overflow-hidden rounded-control border border-rule"
+          className="inline-flex w-full max-w-xs rounded-full bg-paper-raised p-0.5"
         >
-          {AVATAR_SHAPES.map((shape) => (
-            <button
-              key={shape}
-              type="button"
-              aria-pressed={extras.avatarShape === shape}
-              onClick={() => applySetting(setAvatarShape(shape))}
-              className={`min-h-8 px-3 text-xs font-medium ${
-                extras.avatarShape === shape
-                  ? "bg-ink text-paper"
-                  : "bg-paper text-moss hover:text-ink"
-              }`}
-            >
-              {t(AVATAR_LABEL_KEYS[shape])}
-            </button>
-          ))}
+          {AVATAR_SHAPES.map((shape) => {
+            const active = extras.avatarShape === shape;
+            return (
+              <button
+                key={shape}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                onClick={() => applySetting(setAvatarShape(shape))}
+                className={`min-h-8 flex-1 rounded-full px-3 text-xs font-medium transition-colors ${
+                  active
+                    ? "bg-signal text-paper"
+                    : "text-ink hover:bg-paper-sunk"
+                }`}
+              >
+                {t(AVATAR_LABEL_KEYS[shape])}
+              </button>
+            );
+          })}
         </div>
-        <span className="text-2xs text-moss">
+        <p className="text-2xs leading-4 text-moss">
           {t("appearance.avatarShapeHint")}
-        </span>
-      </div>
+        </p>
+      </section>
 
-      <div className="flex items-center justify-between gap-4">
+      <section className="flex items-center justify-between gap-4 rounded-card border border-rule bg-paper-sunk p-3">
         <div className="min-w-0">
           <p id="appearance-emoji-label" className="text-xs font-medium text-ink">
             {t("appearance.emojiOnlyBackground")}
@@ -677,9 +732,9 @@ export function AppearancePicker() {
             }`}
           />
         </button>
-      </div>
+      </section>
 
-      <p className="max-w-[65ch] text-xs leading-5 text-moss">
+      <p className="max-w-[65ch] text-2xs leading-4 text-moss">
         {t("appearance.disclaimer")}
       </p>
     </div>

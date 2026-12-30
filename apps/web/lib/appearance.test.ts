@@ -10,11 +10,13 @@ import {
   APPEARANCE_CSS_VARS,
   APPEARANCE_MODES,
   APPEARANCE_PRESETS,
+  APPEARANCE_PREVIEW_GEOMETRY,
   APPEARANCE_SCHEMES,
   APPEARANCE_SCHEME_STORAGE_KEY,
   APPEARANCE_STORAGE_KEY,
   LEGACY_APPEARANCE_SCHEME_STORAGE_KEY,
   LEGACY_APPEARANCE_STORAGE_KEY,
+  MOBILE_MODE_PALETTE_IDS,
   SCHEME_PREFERENCES,
   YORD_APP_FONTS,
   YORD_DARK,
@@ -23,11 +25,14 @@ import {
   appearanceBootScript,
   appearanceCssVariables,
   appearanceExtraAttributes,
+  appearanceMobilePaletteId,
   appearanceOwnsBackground,
   appearanceOverridesPalette,
   appearancePreview,
+  appearancePreviewGeometry,
   appearanceThemeColor,
   appearanceTokens,
+  contrastInkOn,
   DEFAULT_APPEARANCE,
   DEFAULT_SCHEME,
   DEFAULT_SCHEME_PREFERENCE,
@@ -284,6 +289,7 @@ describe("appearance fallback", () => {
     expect(resolveAppearance("ig")).toBe("instagram");
     expect(resolveAppearance("instagram-dm")).toBe("instagram");
     expect(resolveAppearance("YORD")).toBe("yord");
+    expect(resolveAppearance("default")).toBe("yord");
   });
 
   it("defaults the scheme preference to system and resolves it", () => {
@@ -352,6 +358,10 @@ describe("stored appearance migration", () => {
       writeV2: true,
     });
     expect(migrateStoredAppearance(null, "YORD")).toEqual({
+      mode: "yord",
+      writeV2: true,
+    });
+    expect(migrateStoredAppearance(null, "default")).toEqual({
       mode: "yord",
       writeV2: true,
     });
@@ -448,6 +458,11 @@ describe("stored appearance migration", () => {
     ).toBe("instagram");
     expect(
       runBootScript({ [APPEARANCE_STORAGE_KEY]: " YORD " }).attrs[
+        "data-appearance"
+      ],
+    ).toBe("yord");
+    expect(
+      runBootScript({ [APPEARANCE_STORAGE_KEY]: " default " }).attrs[
         "data-appearance"
       ],
     ).toBe("yord");
@@ -779,8 +794,73 @@ describe("palettes and extras", () => {
     expect(parsePaletteSelection("house")).toBeNull();
     expect(parsePaletteSelection("custom")).toBe("custom");
     expect(parsePaletteSelection(null)).toBeNull();
+    expect(parsePaletteSelection("whatsapp-night")).toBeNull();
+    expect(parsePaletteSelection("yord-light")).toBeNull();
     expect(PALETTE_STORAGE_KEY).toContain(".v1");
     expect(CUSTOM_PALETTE_STORAGE_KEY).toContain(".v1");
+  });
+
+  it("maps each look to its mobile YORD palette id and keeps the ppipac choice", () => {
+    expect(MOBILE_MODE_PALETTE_IDS).toEqual({
+      yord: { dark: "yord", light: "yord-light" },
+      ppipac: { dark: "graphite", light: "graphite" },
+      whatsapp: { dark: "whatsapp-night", light: "whatsapp-day" },
+      beeper: { dark: "beeper", light: "beeper" },
+      instagram: { dark: "instagram-night", light: "instagram-day" },
+    });
+    for (const mode of APPEARANCE_MODES) {
+      for (const scheme of APPEARANCE_SCHEMES) {
+        expect(appearanceMobilePaletteId(mode, scheme)).toBe(
+          MOBILE_MODE_PALETTE_IDS[mode][scheme],
+        );
+      }
+    }
+    expect(appearanceMobilePaletteId("ppipac", "dark")).toBe("graphite");
+    expect(appearanceMobilePaletteId("ppipac", "light", "moss")).toBe("moss");
+    expect(appearanceMobilePaletteId("ppipac", "dark", "custom")).toBe(
+      "custom",
+    );
+    expect(appearanceMobilePaletteId("yord", "light", "moss")).toBe(
+      "yord-light",
+    );
+
+    expect(APPEARANCE_PREVIEW_GEOMETRY).toEqual({
+      yord: {
+        bubbleRadius: 16,
+        tailRadius: 0,
+        bubbleMaxWidthPct: 79,
+        composerRadius: 22,
+      },
+      ppipac: {
+        bubbleRadius: 16,
+        tailRadius: 4,
+        bubbleMaxWidthPct: 79,
+        composerRadius: 22,
+      },
+      whatsapp: {
+        bubbleRadius: 10,
+        tailRadius: 0,
+        bubbleMaxWidthPct: 79,
+        composerRadius: 24,
+      },
+      beeper: {
+        bubbleRadius: 18,
+        tailRadius: 0,
+        bubbleMaxWidthPct: 79,
+        composerRadius: 22,
+      },
+      instagram: {
+        bubbleRadius: 18,
+        tailRadius: 0,
+        bubbleMaxWidthPct: 79,
+        composerRadius: 22,
+      },
+    });
+    expect(appearancePreviewGeometry("yord").bubbleRadius).toBe(16);
+    expect(appearancePreviewGeometry("whatsapp").composerRadius).toBe(24);
+    expect(contrastInkOn("#ec2555")).toBe("#000000");
+    expect(contrastInkOn("#d4174a")).toBe("#FFFFFF");
+    expect(contrastInkOn("#000000")).toBe("#FFFFFF");
   });
 
   it("derives light and dark palette variants and paints ppipac only", () => {
