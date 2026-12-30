@@ -1,6 +1,6 @@
 import type { MediaKind, MediaRef, Message } from "@ppipac/contracts";
 
-import type { BetaMessage, BetaMessageCreate } from "@/lib/beta";
+import { isDispatchUncertain, type BetaMessage, type BetaMessageCreate } from "@/lib/beta";
 import {
   isLinkedCaptionMessage,
   isLinkedMediaMessage,
@@ -790,6 +790,7 @@ const TRANSIENT_CODES = new Set([
   "bridge_timeout",
   "not_connected",
   "unconfirmed",
+  "pending",
   "connection_error",
   "econnreset",
   "econnaborted",
@@ -837,6 +838,9 @@ export function classifySendFailure(
     status === 423 ||
     code === "locked" ||
     code === "http_423" ||
+    code === "session_locked" ||
+    code === "vault_locked" ||
+    code === "token_expired" ||
     kind === "locked"
   ) {
     return "locked";
@@ -852,7 +856,7 @@ export function classifySendFailure(
   if (TRANSIENT_CODES.has(code)) return "transient";
   if (PERMANENT_CODES.has(code)) return "permanent";
   if (status !== undefined) {
-    if (status === 408 || status === 429) return "transient";
+    if (status === 408 || status === 425 || status === 429) return "transient";
     if (status >= 500) return "transient";
     if (status >= 400) return "permanent";
   }
@@ -989,11 +993,12 @@ export function serverMessageRemoteId(
 
 /**
  * True only when the server row is settled or was dispatched: sent/delivered/
- * read, or pending with a bridge remote id. A pending row without a remote id
- * is uncertain and must stay in the outbox for idempotent retry.
+ * read, or pending with a bridge remote id and no explicit
+ * `dispatch_uncertain` flag. Uncertain pending rows must stay in the outbox for
+ * idempotent retry.
  */
 export function isServerMessageConfirmed(
-  message: Pick<Message, "status" | "raw_metadata"> & {
+  message: Pick<Message, "status" | "raw_metadata" | "dispatch_uncertain"> & {
     remote_id?: string | null;
   },
 ): boolean {
@@ -1005,35 +1010,44 @@ export function isServerMessageConfirmed(
     return true;
   }
   return (
-    message.status === "pending" && serverMessageRemoteId(message) !== null
+    message.status === "pending" &&
+    serverMessageRemoteId(message) !== null &&
+    !isDispatchUncertain(message)
   );
 }
 
 export function isUncertainServerPending(
-  message: Pick<Message, "status" | "raw_metadata"> & {
+  message: Pick<Message, "status" | "raw_metadata" | "dispatch_uncertain"> & {
     remote_id?: string | null;
   },
 ): boolean {
-  return (
-    message.status === "pending" && serverMessageRemoteId(message) === null
-  );
+  if (message.status !== "pending") return false;
+  if (isDispatchUncertain(message)) return true;
+  return serverMessageRemoteId(message) === null;
 }
 
 /**
- * A pending row that carries a bridge remote id was accepted by the bridge:
- * present it as sent, not as still queued. Failed/sent/delivered rows keep
- * their own status.
+ * A pending row that carries a bridge remote id (and is not explicitly
+ * `dispatch_uncertain`) was accepted by the bridge: present it as sent, not as
+ * still queued. Failed/sent/delivered rows keep their own status.
  */
 export function acceptedServerRow<
-  T extends { status: string; raw_metadata?: Message["raw_metadata"] } & {
+  T extends {
+    status: string;
+    raw_metadata?: Message["raw_metadata"];
+    dispatch_uncertain?: boolean;
+  } & {
     remote_id?: string | null;
   },
 >(message: T): T {
   if (message.status !== "pending") return message;
   if (
-    serverMessageRemoteId(
-      message as Pick<Message, "raw_metadata"> & { remote_id?: string | null },
-    ) === null
+    isUncertainServerPending(
+      message as Pick<
+        Message,
+        "status" | "raw_metadata" | "dispatch_uncertain"
+      > & { remote_id?: string | null },
+    )
   ) {
     return message;
   }
@@ -1253,8 +1267,10 @@ export function stalledOutboxCount(
   nowMs = Date.now(),
 ): number {
   return waitingOutboxEntries(entries).filter((entry) => {
-    const created = Date.parse(entry.created_at);
-    return Number.isFinite(created) && nowMs - created >= OUTBOX_STALLED_MS;
+    // `updated_at` moves on every transition/attempt, matching the optimistic
+    // row's `outbox.at` so a fresh retry gets a full calm window.
+    const updated = Date.parse(entry.updated_at);
+    return Number.isFinite(updated) && nowMs - updated >= OUTBOX_STALLED_MS;
   }).length;
 }
 
@@ -1338,6 +1354,9 @@ export function outboxWaitReason(
   if (!online) return "connection";
   if (!isOutboxMessageStalled(message, nowMs)) return null;
   const code = outboxMessageMetadata(message.raw_metadata)?.error;
+  // A pending-acceptance probe is normal in-flight retry accounting; it must
+  // never surface the verbose queue copy.
+  if (code === "pending") return null;
   if (!code) return "retry";
   return isConnectionFailure({ code }) ? "connection" : "retry";
 }

@@ -814,3 +814,115 @@ describe("confirmed outbox ids with 201 failed rows", () => {
     expect(findOutboxEntry([rekeyed], "local:1")).toBeNull();
   });
 });
+
+describe("parity regression coverage", () => {
+  it("classifies pending, 425 and session-lock failures like mobile", () => {
+    expect(classifySendFailure({ code: "pending" })).toBe("transient");
+    expect(classifySendFailure({ status: 425 })).toBe("transient");
+    expect(classifySendFailure({ code: "session_locked" })).toBe("locked");
+    expect(classifySendFailure({ code: "vault_locked" })).toBe("locked");
+    expect(classifySendFailure({ code: "token_expired" })).toBe("locked");
+    expect(classifySendFailure({ status: 403, code: "forbidden" })).toBe(
+      "permanent",
+    );
+  });
+
+  it("keeps a dispatch_uncertain pending row queued even with a remote id", () => {
+    for (const message of [
+      {
+        status: "pending" as const,
+        raw_metadata: null,
+        remote_id: "wa-remote-1",
+        dispatch_uncertain: true,
+      },
+      {
+        status: "pending" as const,
+        raw_metadata: { dispatch_uncertain: true } as unknown as Message["raw_metadata"],
+        remote_id: "wa-remote-1",
+      },
+      {
+        status: "pending" as const,
+        raw_metadata: {
+          send_error: {
+            code: "unconfirmed",
+            message: "x",
+            at: "t",
+            dispatch_uncertain: true,
+          },
+        } as unknown as Message["raw_metadata"],
+        remote_id: "wa-remote-1",
+      },
+    ]) {
+      expect(isUncertainServerPending(message)).toBe(true);
+      expect(isServerMessageConfirmed(message)).toBe(false);
+      expect(decideServerSendResponse(message, 1)).toMatchObject({
+        action: "uncertain",
+      });
+      expect(acceptedServerRow(message).status).toBe("pending");
+    }
+
+    const queued = entry({ client_id: "c-uncertain", temporary_id: "local:u1" });
+    const row = optimisticMessageFromEntry(queued, "user-1") as Message;
+    const uncertainServer = {
+      ...row,
+      id: "server-uncertain",
+      status: "pending" as const,
+      remote_id: "wa-remote-1",
+      dispatch_uncertain: true,
+    };
+    expect(confirmedOutboxIds([uncertainServer], [queued])).toEqual([]);
+
+    const acceptedServer = {
+      ...uncertainServer,
+      dispatch_uncertain: false,
+      raw_metadata: null,
+    };
+    expect(isServerMessageConfirmed(acceptedServer)).toBe(true);
+    expect(confirmedOutboxIds([acceptedServer], [queued])).toEqual(["c-uncertain"]);
+  });
+
+  it("never surfaces a pending probe as verbose wait copy", () => {
+    const queued = entry();
+    const row = optimisticMessageFromEntry(queued, "user-1") as Message;
+    const pending = markOptimisticQueued(
+      [row],
+      row.id,
+      "pending",
+      Date.parse("2026-12-27T10:00:02.000Z"),
+    )[0]!;
+    expect(outboxWaitReason(pending, true, Date.parse("2026-12-27T10:00:14.000Z")))
+      .toBeNull();
+    expect(outboxWaitReason(pending, false, Date.parse("2026-12-27T10:00:14.000Z")))
+      .toBe("connection");
+  });
+
+  it("resets the stalled clock when an entry makes a retry transition", () => {
+    const created = entry();
+    const t0 = Date.parse(created.created_at);
+    const retried = markOutboxRetry([created], "client-1", "network_error", t0 + 2_000);
+    expect(stalledOutboxCount(retried, t0 + 12_000)).toBe(0);
+    expect(stalledOutboxCount(retried, t0 + 14_000)).toBe(1);
+    const row = optimisticMessageFromEntry(retried[0]!, "user-1") as Message;
+    expect(isOutboxMessageStalled(row, t0 + 12_000)).toBe(false);
+    expect(isOutboxMessageStalled(row, t0 + 14_000)).toBe(true);
+  });
+
+  it("leaves non-queued or already-cleared entries alone when clearing backoff", () => {
+    const failed = markOutboxFailed([entry()], "client-1", "http_400", 2_000);
+    expect(clearOutboxBackoff(failed, 3_000)).toBe(failed);
+    const sending = markOutboxSending([entry()], "client-1", 2_000);
+    expect(clearOutboxBackoff(sending, 3_000)).toBe(sending);
+    const fresh = [entry({ next_attempt_at: null })];
+    expect(clearOutboxBackoff(fresh, 3_000)).toBe(fresh);
+    const paused = markOutboxPaused([entry()], "client-1", "locked", 2_000);
+    expect(clearOutboxBackoff(paused, 3_000)).toBe(paused);
+    const retried = markOutboxRetry([entry()], "client-1", "network_error", 2_000);
+    const cleared = clearOutboxBackoff(retried, 3_000);
+    expect(cleared).not.toBe(retried);
+    expect(cleared[0]).toMatchObject({
+      next_attempt_at: null,
+      last_error: "network_error",
+    });
+    expect(nextOutboxEntry(cleared, 3_000)?.client_id).toBe("client-1");
+  });
+});

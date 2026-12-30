@@ -26,6 +26,7 @@ import {
   uploadOutboxFile,
   UploadRegistry,
   uploadRetryNotice,
+  waitForBlob,
   type OutboxUploadHost,
 } from "./outbox-upload";
 
@@ -393,5 +394,101 @@ describe("what a waiting message says", () => {
     const entries = start([photo(), text("later")], "p1");
     expect(waitingOutboxCount(entries)).toBe(0);
     expect(waitingOutboxCount([...entries, text("other", "chat-b")])).toBe(1);
+  });
+});
+
+describe("upload failure edge cases", () => {
+  it("pauses an upload on a locked session and keeps the file", async () => {
+    const { state, host } = workspace(start([photo()], "p1"), async () => {
+      throw new ApiError(423, "locked", "vault locked");
+    });
+    const outcome = await uploadOutboxFile(host, "p1", new UploadRegistry());
+    expect(outcome).toMatchObject({ result: "pause", code: "locked" });
+    expect(state.entries[0]).toMatchObject({
+      status: "queued",
+      paused: true,
+      last_error: "locked",
+      pending_file: { name: "a.png" },
+    });
+    expect(nextOutboxEntry(state.entries, Date.now() + 60_000)).toBeNull();
+  });
+
+  it("backs off a transient upload failure without losing the entry", async () => {
+    const { state, host } = workspace(start([photo()], "p1"), async () => {
+      throw new ApiError(503, "http_503", "busy");
+    });
+    const before = Date.now();
+    const outcome = await uploadOutboxFile(host, "p1", new UploadRegistry());
+    expect(outcome).toMatchObject({ result: "retry", code: "http_503" });
+    const entry = state.entries[0]!;
+    expect(entry.status).toBe("queued");
+    expect(entry.paused).toBe(false);
+    expect(entry.attempts).toBe(1);
+    expect(entry.pending_file?.name).toBe("a.png");
+    const next = entry.next_attempt_at ? Date.parse(entry.next_attempt_at) : NaN;
+    expect(next).toBeGreaterThanOrEqual(before + 500);
+    expect(nextOutboxEntry(state.entries, before)).toBeNull();
+  });
+
+  it("drops the result when the entry was discarded while its upload failed", async () => {
+    const failing = deferred<MediaRef>();
+    const { state, host } = workspace(start([photo()], "p1"), () => failing.promise);
+    const done = uploadOutboxFile(host, "p1", new UploadRegistry());
+    state.entries = removeOutboxEntry(state.entries, "p1");
+    failing.reject(new ApiError(503, "http_503", "busy"));
+    expect((await done).result).toBe("dropped");
+    expect(state.entries).toEqual([]);
+  });
+
+  it("can start the same upload again after a failure", async () => {
+    let attempts = 0;
+    const { state, host } = workspace(start([photo()], "p1"), async () => {
+      attempts += 1;
+      if (attempts === 1) throw new ApiError(0, "server_unreachable", "offline");
+      return media;
+    });
+    const registry = new UploadRegistry();
+    expect((await uploadOutboxFile(host, "p1", registry)).result).toBe("retry");
+    state.entries = start(retryOutboxEntry(state.entries, "p1", 2_000), "p1");
+    expect((await uploadOutboxFile(host, "p1", registry)).result).toBe("uploaded");
+    expect(attempts).toBe(2);
+    expect(state.entries[0]?.body.media_ids).toEqual(["media-1"]);
+    expect(registry.progress().size).toBe(0);
+  });
+
+  it("a missing file fails only that attachment and lets the chat continue", async () => {
+    const entries = start([photo("p1"), text("later")], "p1");
+    const { state, host } = workspace(entries, async () => media);
+    host.loadBlob = async () => null;
+    expect((await uploadOutboxFile(host, "p1", new UploadRegistry())).result).toBe("missing");
+    expect(state.entries[0]).toMatchObject({
+      status: "failed",
+      last_error: "media_missing",
+    });
+    expect(nextOutboxEntry(state.entries, 1_500)?.client_id).toBe("later");
+  });
+
+  it("waits for a blob another tab is still writing", async () => {
+    let calls = 0;
+    const blob = new Blob(["abc"]);
+    const loaded = await waitForBlob(
+      async () => {
+        calls += 1;
+        return calls >= 3 ? blob : null;
+      },
+      async () => {},
+    );
+    expect(loaded).toBe(blob);
+    expect(calls).toBe(3);
+    expect(await waitForBlob(async () => null, async () => {})).toBeNull();
+  });
+
+  it("classifies retry notices without leaking auth as offline", () => {
+    expect(uploadRetryNotice(new ApiError(401, "unauthorized", "x"), true)).toBe(
+      "outbox.uploadRetry",
+    );
+    expect(uploadRetryNotice(new ApiError(503, "http_503", "x"), false)).toBe(
+      "outbox.noConnection",
+    );
   });
 });
