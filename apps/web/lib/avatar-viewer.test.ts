@@ -1,6 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { avatarFileName, fullAvatarPath, loadViewerPhoto } from "./avatar-viewer";
+import {
+  AVATAR_ZOOM_MAX,
+  AVATAR_ZOOM_MIN,
+  avatarFileName,
+  clampAvatarPan,
+  clampAvatarZoom,
+  fullAvatarPath,
+  loadViewerPhoto,
+  nextAvatarZoom,
+} from "./avatar-viewer";
 import { chatAvatarPath, senderAvatarPath } from "./avatars";
 
 describe("full-size avatar path", () => {
@@ -73,5 +82,32 @@ describe("viewer photo", () => {
       loadViewerPhoto("/p", fetchBlob, controller.signal),
     ).rejects.toThrow("aborted");
     expect(fetchBlob).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("viewer zoom", () => {
+  it("keeps zoom inside the supported range", () => {
+    expect(clampAvatarZoom(0.2)).toBe(AVATAR_ZOOM_MIN);
+    expect(clampAvatarZoom(9)).toBe(AVATAR_ZOOM_MAX);
+    expect(clampAvatarZoom(Number.NaN)).toBe(AVATAR_ZOOM_MIN);
+    expect(nextAvatarZoom(1, 0.5)).toBe(1.5);
+    expect(nextAvatarZoom(3.5, 1)).toBe(4);
+    expect(nextAvatarZoom(1, -1)).toBe(1);
+  });
+
+  it("pans only inside the zoomed photo and never at rest", () => {
+    expect(clampAvatarPan({ x: 40, y: -20 }, 1, 400, 400)).toEqual({
+      x: 0,
+      y: 0,
+    });
+    expect(clampAvatarPan({ x: 40, y: -20 }, 2, 400, 400)).toEqual({
+      x: 40,
+      y: -20,
+    });
+    expect(clampAvatarPan({ x: 900, y: -900 }, 2, 400, 400)).toEqual({
+      x: 200,
+      y: -200,
+    });
+    expect(clampAvatarPan({ x: 10, y: 10 }, 2, 0, 0)).toEqual({ x: 0, y: 0 });
   });
 });

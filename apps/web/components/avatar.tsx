@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { AvatarViewer } from "@/components/avatar-viewer";
 import { api } from "@/lib/api";
@@ -59,6 +59,12 @@ function observeVisibility(
   };
 }
 
+const RING_CLASS: Record<NonNullable<AvatarProps["ring"]>, string> = {
+  none: "",
+  signal: "ring-2 ring-signal ring-offset-2 ring-offset-paper",
+  success: "ring-2 ring-success ring-offset-2 ring-offset-paper",
+};
+
 interface AvatarProps {
   name: string;
   size?: number;
@@ -81,8 +87,16 @@ interface AvatarProps {
    * avatar would announce it twice.
    */
   label?: string;
-  /** Open the photo in full quality on click. Not for use inside a button. */
+  /** Open the photo in full-screen lightbox on click. Not for use inside a button. */
   viewable?: boolean;
+  /** Mobile-style online dot at the corner of the avatar. */
+  online?: boolean;
+  /** Accessible text for the presence dot; defaults to "Online" when online. */
+  presenceLabel?: string;
+  /** Status ring around the photo: signal for attention, success for online. */
+  ring?: "none" | "signal" | "success";
+  /** Corner badge, e.g. the small source monogram on inbox rows. */
+  badge?: ReactNode;
   className?: string;
 }
 
@@ -104,6 +118,10 @@ export function Avatar({
   tone = "default",
   label,
   viewable = false,
+  online = false,
+  presenceLabel,
+  ring = "none",
+  badge,
   className = "",
 }: AvatarProps) {
   const { t } = useI18n();
@@ -236,11 +254,13 @@ export function Avatar({
   const directImageReady = showDirectImage && directLoadedKey === cacheKey;
   const showImage = authImage !== null || directImageReady;
   const canOpen = viewable && authPath !== null && authImage !== null;
-  const decorative = !label && !canOpen && viewing === null;
+  const accessiblePresence = presenceLabel ?? (online ? "Online" : undefined);
+  const decorative =
+    !label && !canOpen && viewing === null && !accessiblePresence;
   const toneClass =
     tone === "unread"
-      ? "border-ink bg-ink text-paper"
-      : "border-rule bg-paper-sunk text-moss";
+      ? "border-transparent bg-ink text-paper"
+      : "border-transparent bg-wash text-ink";
 
   function failImage() {
     if (!cacheKey) return;
@@ -249,59 +269,85 @@ export function Avatar({
     setFailed(true);
   }
 
+  const dotSize = Math.max(8, Math.round(size * 0.3));
+
   return (
     <span
       ref={containerRef}
       aria-hidden={decorative ? true : undefined}
       role={label && !showImage ? "img" : undefined}
       aria-label={label && !showImage ? label : undefined}
-      className={`avatar relative inline-grid shrink-0 place-items-center overflow-hidden rounded-full border font-semibold uppercase ${toneClass} ${className}`}
-      style={{
-        width: size,
-        height: size,
-        fontSize: Math.max(10, Math.round(size * 0.36)),
-        lineHeight: 1,
-      }}
+      data-tone={tone}
+      className={`avatar-root relative inline-flex shrink-0 ${className}`}
+      style={{ width: size, height: size }}
     >
-      {showImage ? null : <span aria-hidden="true">{initials(name)}</span>}
+      <span
+        className={`avatar relative inline-grid h-full w-full place-items-center overflow-hidden rounded-full border font-semibold uppercase ${toneClass} ${RING_CLASS[ring]}`}
+        style={{
+          fontSize: Math.max(10, Math.round(size * 0.36)),
+          lineHeight: 1,
+        }}
+      >
+        {showImage ? null : <span aria-hidden="true">{initials(name)}</span>}
 
-      {authImage ? (
-        <img
-          src={authImage}
-          alt={label ?? ""}
-          loading={eager ? "eager" : "lazy"}
-          decoding="async"
-          draggable={false}
-          onError={failImage}
-          className="absolute inset-0 h-full w-full object-cover"
-        />
+        {authImage ? (
+          <img
+            src={authImage}
+            alt={label ?? ""}
+            loading={eager ? "eager" : "lazy"}
+            decoding="async"
+            draggable={false}
+            onError={failImage}
+            className="absolute inset-0 h-full w-full object-cover"
+          />
+        ) : null}
+
+        {showDirectImage ? (
+          <img
+            src={avatarRetryUrl(directSrc, attempt)}
+            alt={directImageReady ? (label ?? "") : ""}
+            loading={eager ? "eager" : "lazy"}
+            decoding="async"
+            draggable={false}
+            onLoad={() => {
+              if (cacheKey) setDirectLoadedKey(cacheKey);
+            }}
+            onError={failImage}
+            className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-150 ${
+              directImageReady ? "opacity-100" : "opacity-0"
+            }`}
+          />
+        ) : null}
+
+        {canOpen ? (
+          <button
+            type="button"
+            onClick={() => setViewing({ path: authPath, url: authImage })}
+            aria-label={t("avatar.open", { name: cleanName })}
+            aria-haspopup="dialog"
+            className="absolute inset-0 cursor-zoom-in rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+          />
+        ) : null}
+      </span>
+
+      {accessiblePresence ? (
+        <span className="sr-only">{accessiblePresence}</span>
       ) : null}
 
-      {showDirectImage ? (
-        <img
-          src={avatarRetryUrl(directSrc, attempt)}
-          alt={directImageReady ? (label ?? "") : ""}
-          loading={eager ? "eager" : "lazy"}
-          decoding="async"
-          draggable={false}
-          onLoad={() => {
-            if (cacheKey) setDirectLoadedKey(cacheKey);
-          }}
-          onError={failImage}
-          className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-150 ${
-            directImageReady ? "opacity-100" : "opacity-0"
+      {online ? (
+        <span
+          aria-hidden="true"
+          className={`absolute bottom-0 grid place-items-center rounded-full border-2 border-paper bg-success ${
+            badge ? "left-0" : "right-0"
           }`}
+          style={{ width: dotSize, height: dotSize }}
         />
       ) : null}
 
-      {canOpen ? (
-        <button
-          type="button"
-          onClick={() => setViewing({ path: authPath, url: authImage })}
-          aria-label={t("avatar.open", { name: cleanName })}
-          aria-haspopup="dialog"
-          className="absolute inset-0 cursor-zoom-in rounded-full"
-        />
+      {badge ? (
+        <span className="pointer-events-none absolute -right-0.5 -bottom-0.5 inline-flex">
+          {badge}
+        </span>
       ) : null}
 
       {viewing ? (
