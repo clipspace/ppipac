@@ -99,13 +99,13 @@ export function DriveRestoreSection({
   }
 
   return (
-    <div className="rounded-card border border-rule bg-paper-raised p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
+    <div className="yord-card">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1.5">
           <p className="text-sm font-medium text-ink">
             {t("settings.backupDrive.restore.title")}
           </p>
-          <p className="mt-0.5 max-w-[52ch] text-xs leading-5 text-moss">
+          <p className="max-w-[52ch] text-sm leading-5 text-moss">
             {t(
               locked && !active
                 ? "settings.backupDrive.restore.unlockFirst"
@@ -118,6 +118,7 @@ export function DriveRestoreSection({
             variant="secondary"
             onClick={() => setOpen(true)}
             disabled={locked}
+            className="max-sm:w-full"
           >
             {t("settings.backupDrive.restore.choose")}
           </Button>
@@ -187,9 +188,9 @@ export function DriveRestoreProgress({
   ].filter((line): line is string => line !== null);
 
   return (
-    <div className="mt-4 space-y-3 border-t border-rule pt-3">
+    <div className="mt-4 space-y-3 border-t border-rule pt-4">
       {restore.backup_created_at ? (
-        <p className="text-xs leading-5 text-moss">
+        <p className="text-sm leading-5 text-moss">
           {formatBackupDate(restore.backup_created_at, locale)}
         </p>
       ) : null}
@@ -213,7 +214,7 @@ export function DriveRestoreProgress({
       ) : null}
 
       {messagesDone ? (
-        <p className="text-xs leading-5 text-moss tabular-nums">
+        <p className="text-sm leading-5 text-moss tabular-nums">
           {t("settings.backupDrive.restore.messagesDone", {
             count: formatDriveCount(restore.messages, locale),
           })}
@@ -222,7 +223,7 @@ export function DriveRestoreProgress({
 
       {progress && (restore.active || messagesDone) ? (
         <div>
-          <p className="text-sm leading-6 text-ink tabular-nums">{progress}</p>
+          <p className="text-base leading-6 text-ink tabular-nums">{progress}</p>
           <div
             role="progressbar"
             aria-label={t(
@@ -234,10 +235,10 @@ export function DriveRestoreProgress({
             aria-valuemax={100}
             aria-valuenow={percent ?? 0}
             aria-valuetext={progress}
-            className="mt-1.5 h-1 w-full bg-rule"
+            className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-rule"
           >
             <div
-              className="h-full bg-ink transition-[width] motion-reduce:transition-none"
+              className="h-full rounded-full bg-signal transition-[width] motion-reduce:transition-none"
               style={{ width: `${percent ?? 0}%` }}
             />
           </div>
@@ -245,10 +246,13 @@ export function DriveRestoreProgress({
       ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p
+        <div
           role="status"
-          className={`flex min-w-0 items-start gap-2 text-xs leading-5 ${
-            message.tone === "warn" ? "text-ink" : "text-moss"
+          aria-live="polite"
+          className={`yord-notice flex min-w-0 flex-1 items-start gap-2 ${
+            message.tone === "warn"
+              ? "yord-notice-warn"
+              : "yord-notice-plain"
           }`}
         >
           {message.tone === "warn" ? (
@@ -274,14 +278,15 @@ export function DriveRestoreProgress({
               .filter(Boolean)
               .join(" ")}
           </span>
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
+        </div>
+        <div className="flex flex-wrap items-center gap-2 max-sm:w-full">
           {message.action === "reconnect" ? (
             <Button
               variant="primary"
               size="sm"
               onClick={onReconnect}
               disabled={connectBusy}
+              className="max-sm:flex-1"
             >
               {t(
                 connectBusy
@@ -295,6 +300,7 @@ export function DriveRestoreProgress({
               size="sm"
               onClick={onRetry}
               disabled={busy}
+              className="max-sm:flex-1"
             >
               <RetryIcon className="h-4 w-4" />
               {t(
@@ -305,7 +311,13 @@ export function DriveRestoreProgress({
             </Button>
           ) : null}
           {canStopRestore(restore) ? (
-            <Button variant="quiet" size="sm" onClick={onStop} disabled={busy}>
+            <Button
+              variant="quiet"
+              size="sm"
+              onClick={onStop}
+              disabled={busy}
+              className="max-sm:flex-1"
+            >
               {t("settings.backupDrive.restore.stop")}
             </Button>
           ) : null}
@@ -313,7 +325,7 @@ export function DriveRestoreProgress({
       </div>
 
       {details.length > 0 ? (
-        <ul className="space-y-1 text-xs leading-5 text-moss">
+        <ul className="space-y-1 text-sm leading-5 text-moss">
           {details.map((line) => (
             <li key={line}>{line}</li>
           ))}

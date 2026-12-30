@@ -61,7 +61,12 @@ export function DriveRestoreDialog({
   };
 
   const cancel = (
-    <Button variant="quiet" onClick={onClose} disabled={busy}>
+    <Button
+      variant="secondary"
+      onClick={onClose}
+      disabled={busy}
+      className="max-sm:flex-1"
+    >
       {t("common.cancel")}
     </Button>
   );
@@ -70,6 +75,7 @@ export function DriveRestoreDialog({
     <Modal
       open={open}
       onClose={busy ? () => undefined : onClose}
+      dismissible={!busy}
       width="md"
       title={t(
         step === "confirm"
@@ -86,6 +92,7 @@ export function DriveRestoreDialog({
               variant="primary"
               disabled={flow.loading || !selected}
               onClick={() => flow.goTo("secret")}
+              className="max-sm:flex-1"
             >
               {t("settings.backupDrive.restore.continue")}
             </Button>
@@ -97,6 +104,7 @@ export function DriveRestoreDialog({
               variant="danger"
               disabled={busy}
               onClick={() => void flow.confirmReplace()}
+              className="max-sm:flex-1"
             >
               {t("settings.backupDrive.restore.confirm.action")}
             </Button>
@@ -109,6 +117,7 @@ export function DriveRestoreDialog({
               form={formId}
               variant="primary"
               disabled={busy || !secret}
+              className="max-sm:flex-1"
             >
               {t(
                 busy
@@ -126,7 +135,7 @@ export function DriveRestoreDialog({
         <div className="space-y-3">
           {error ? (
             <div role="alert" className="space-y-2">
-              <p className="text-sm leading-6 text-danger">{t(error)}</p>
+              <p className="yord-notice yord-notice-danger">{t(error)}</p>
               {list ? null : (
                 <Button
                   variant="secondary"
@@ -144,8 +153,8 @@ export function DriveRestoreDialog({
               <span className="sr-only">
                 {t("settings.backupDrive.loadingBackups")}
               </span>
-              <div className="skeleton h-12 w-full" />
-              <div className="skeleton h-12 w-full" />
+              <div className="skeleton h-14 w-full rounded-control" />
+              <div className="skeleton h-14 w-full rounded-control" />
             </div>
           ) : list ? (
             <RestoreBackupChoice
@@ -156,13 +165,13 @@ export function DriveRestoreDialog({
           ) : null}
         </div>
       ) : step === "confirm" && list ? (
-        <div className="space-y-3 text-sm leading-6 text-ink">
+        <div className="space-y-3 text-base leading-6 text-ink">
           <p>{t("settings.backupDrive.restore.confirm.body", { date })}</p>
-          <p className="flex items-start gap-2 border-l-2 border-danger pl-3 font-medium">
-            <AlertIcon className="mt-0.5 h-5 w-5 shrink-0 text-danger" />
+          <p className="yord-notice yord-notice-danger flex items-start gap-2 font-medium">
+            <AlertIcon className="mt-0.5 h-5 w-5 shrink-0" />
             <span>{restoreCountsText(list.account, locale, t)}</span>
           </p>
-          <p className="text-xs leading-5 text-moss">
+          <p className="text-sm leading-5 text-moss">
             {t("settings.backupDrive.restore.confirm.devices")}
           </p>
         </div>
@@ -175,7 +184,7 @@ export function DriveRestoreDialog({
           }}
           className="space-y-4"
         >
-          <p className="text-sm leading-6 text-ink">
+          <p className="text-base leading-6 text-ink">
             {asksCurrent
               ? t("settings.backupDrive.restore.secret.currentHint")
               : `${date} · ${formatDriveSize(selected?.size ?? 0, locale)}`}
@@ -209,7 +218,7 @@ export function DriveRestoreDialog({
               className={inputClass}
             />
           </Field>
-          <div className="space-y-1 text-xs leading-5 text-moss">
+          <div className="space-y-1.5 text-sm leading-5 text-moss">
             <p>
               {t(
                 currentKind === "password"
@@ -259,7 +268,7 @@ export function RestoreBackupChoice({
         <p className="text-sm font-medium text-ink">
           {t("settings.backupDrive.restore.empty")}
         </p>
-        <p className="text-xs leading-5 text-moss">
+        <p className="text-sm leading-5 text-moss">
           {t("settings.backupDrive.restore.emptyHint")}
         </p>
       </div>
@@ -276,9 +285,13 @@ export function RestoreBackupChoice({
         return (
           <label
             key={entry.id}
-            className={`flex items-start gap-3 rounded-control border px-3 py-2.5 ${
-              chosen ? "border-ink" : "border-rule"
-            } ${usable ? "cursor-pointer" : "cursor-not-allowed bg-paper-sunk"}`}
+            className={`flex min-h-14 items-start gap-3 rounded-control border px-3 py-3 transition-colors ${
+              chosen
+                ? "border-ink bg-paper-sunk"
+                : "border-rule hover:border-edge"
+            } ${
+              usable ? "cursor-pointer" : "cursor-not-allowed bg-paper-sunk"
+            }`}
           >
             <input
               type="radio"
@@ -286,9 +299,19 @@ export function RestoreBackupChoice({
               checked={chosen}
               disabled={!usable}
               onChange={() => onSelect(entry)}
-              className="mt-1 accent-current"
+              className="peer sr-only"
             />
-            <span className="min-w-0">
+            <span
+              aria-hidden="true"
+              className={`mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border-2 peer-focus-visible:ring-2 peer-focus-visible:ring-signal peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-paper ${
+                chosen ? "border-ink" : "border-edge"
+              }`}
+            >
+              {chosen ? (
+                <span className="h-2.5 w-2.5 rounded-full bg-ink" />
+              ) : null}
+            </span>
+            <span className="min-w-0 flex-1">
               <span
                 className={`block text-sm font-medium ${
                   usable ? "text-ink" : "text-moss"
@@ -296,7 +319,7 @@ export function RestoreBackupChoice({
               >
                 {formatBackupDate(entry.created_at, locale) ?? "—"}
               </span>
-              <span className="block text-xs leading-5 text-moss">
+              <span className="block text-sm leading-5 text-moss">
                 {[
                   formatDriveSize(entry.size, locale),
                   entry.made_by_current_vault
@@ -307,7 +330,7 @@ export function RestoreBackupChoice({
                   .join(" · ")}
               </span>
               {entry.problem ? (
-                <span className="mt-1 flex items-start gap-1.5 text-xs leading-5 text-danger">
+                <span className="mt-1 flex items-start gap-1.5 text-sm leading-5 text-danger">
                   <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>
                     {t(backupProblemKey(entry.problem), {
