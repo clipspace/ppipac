@@ -19,6 +19,11 @@ pub(crate) const RESET_UNFINISHED: &str = "UPDATE drive_media SET \
     uploaded_bytes = 0, attempts = 0, next_retry_at = NULL, updated_at = ? \
     WHERE user_id = ? AND state != 'done'";
 
+/// Drop the deletions that only "delete from Drive and disconnect" asked for.
+/// Binds: user id.
+pub(crate) const FORGET_REMOVAL: &str =
+    "DELETE FROM drive_media_deletions WHERE user_id = ? AND origin = 'removal'";
+
 const MEDIA_COLUMNS: &str = "media_id, state, drive_file_id, salt, session_enc, plain_size, \
     cipher_size, uploaded_bytes, sha256, md5, attempts, next_retry_at, sort_at, uploaded_at, \
     last_error_code";
@@ -67,7 +72,6 @@ pub struct MediaSettings {
     pub hold: Option<Hold>,
     pub hold_until: Option<i64>,
     pub hold_attempts: i64,
-    pub mass_delete_since: Option<i64>,
     pub last_uploaded_at: Option<i64>,
 }
 
@@ -85,7 +89,6 @@ impl Default for MediaSettings {
             hold: None,
             hold_until: None,
             hold_attempts: 0,
-            mass_delete_since: None,
             last_uploaded_at: None,
         }
     }
@@ -161,6 +164,9 @@ pub enum MediaChange {
     },
     /// The file must not be on Drive (any more).
     Remove { media_id: Uuid },
+    /// The file vanished without a trace before it was backed up. Whatever may
+    /// be on Drive stays there.
+    Forget { media_id: Uuid },
 }
 
 fn uuid_column(row: &SqliteRow, name: &str) -> Result<Uuid, AppError> {
@@ -218,7 +224,7 @@ impl Database {
         let row = sqlx::query(
             "SELECT prompt_dismissed, media_enabled, paused, disconnecting, media_folder_id, \
                 owner_tag, scan_needed, last_scan_at, hold_reason, hold_until, hold_attempts, \
-                mass_delete_since, last_uploaded_at \
+                last_uploaded_at \
              FROM drive_media_settings WHERE user_id = ?",
         )
         .bind(user_id.to_string())
@@ -240,7 +246,6 @@ impl Database {
             hold: hold.as_deref().and_then(Hold::parse),
             hold_until: row.try_get("hold_until")?,
             hold_attempts: row.try_get("hold_attempts")?,
-            mass_delete_since: row.try_get("mass_delete_since")?,
             last_uploaded_at: row.try_get("last_uploaded_at")?,
         })
     }
@@ -269,16 +274,25 @@ impl Database {
         Ok(())
     }
 
-    pub async fn set_drive_disconnecting(&self, user_id: Uuid) -> Result<(), AppError> {
-        sqlx::query(
-            "INSERT INTO drive_media_settings (user_id, disconnecting) VALUES (?, 1) \
-             ON CONFLICT(user_id) DO UPDATE SET disconnecting = 1, \
+    /// Does nothing and returns `false` while files are only on Drive, unless
+    /// the user gave them up with `discard_offloaded`.
+    pub async fn set_drive_disconnecting(
+        &self,
+        user_id: Uuid,
+        discard_offloaded: bool,
+    ) -> Result<bool, AppError> {
+        let changed = sqlx::query(
+            "INSERT INTO drive_media_settings (user_id, disconnecting) \
+             SELECT ?1, 1 WHERE ?2 OR NOT EXISTS \
+                (SELECT 1 FROM drive_offloaded WHERE user_id = ?1) \
+             ON CONFLICT(user_id) DO UPDATE SET disconnecting = 1, fetch_back = NULL, \
                 hold_reason = NULL, hold_until = NULL, hold_attempts = 0",
         )
         .bind(user_id.to_string())
+        .bind(discard_offloaded)
         .execute(self.pool())
         .await?;
-        Ok(())
+        Ok(changed.rows_affected() > 0)
     }
 
     pub async fn set_drive_media_folder(
@@ -342,19 +356,6 @@ impl Database {
         .bind(user_id.to_string())
         .execute(self.pool())
         .await?;
-        Ok(())
-    }
-
-    pub async fn set_drive_mass_delete_since(
-        &self,
-        user_id: Uuid,
-        since: Option<i64>,
-    ) -> Result<(), AppError> {
-        sqlx::query("UPDATE drive_media_settings SET mass_delete_since = ? WHERE user_id = ?")
-            .bind(since)
-            .bind(user_id.to_string())
-            .execute(self.pool())
-            .await?;
         Ok(())
     }
 
@@ -500,6 +501,16 @@ impl Database {
                     .bind(sha256.as_deref())
                     .bind(sort_at)
                     .bind(now)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                MediaChange::Forget { media_id } => {
+                    sqlx::query(
+                        "DELETE FROM drive_media \
+                         WHERE user_id = ? AND media_id = ? AND state != 'done'",
+                    )
+                    .bind(&user)
+                    .bind(media_id.to_string())
                     .execute(&mut *tx)
                     .await?;
                 }
@@ -822,16 +833,18 @@ impl Database {
         &self,
         user_id: Uuid,
         drive_file_ids: &[String],
+        for_removal: bool,
         now: i64,
     ) -> Result<(), AppError> {
         let mut tx = self.pool().begin().await?;
         for id in drive_file_ids {
             sqlx::query(
                 "INSERT OR IGNORE INTO drive_media_deletions \
-                    (user_id, drive_file_id, created_at) VALUES (?, ?, ?)",
+                    (user_id, drive_file_id, origin, created_at) VALUES (?, ?, ?, ?)",
             )
             .bind(user_id.to_string())
             .bind(id)
+            .bind(for_removal.then_some("removal"))
             .bind(now)
             .execute(&mut *tx)
             .await?;
@@ -845,11 +858,27 @@ impl Database {
     pub async fn condemn_drive_files(&self, user_id: Uuid, now: i64) -> Result<(), AppError> {
         let user = user_id.to_string();
         let mut tx = self.pool().begin().await?;
+        // The user gave up files that are only there. Until here they were
+        // protected, see `due_drive_deletions`.
+        sqlx::query("UPDATE drive_offloaded SET lost = 1, changed_at = ? WHERE user_id = ?")
+            .bind(now)
+            .bind(&user)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO drive_media_deletions \
+                (user_id, drive_file_id, created_at, origin) \
+             SELECT user_id, drive_file_id, ?, 'removal' FROM drive_offloaded WHERE user_id = ?",
+        )
+        .bind(now)
+        .bind(&user)
+        .execute(&mut *tx)
+        .await?;
         for source in ["drive_media", "drive_backups"] {
             let query = format!(
                 "INSERT OR IGNORE INTO drive_media_deletions \
-                    (user_id, drive_file_id, created_at) \
-                 SELECT user_id, drive_file_id, ? FROM {source} \
+                    (user_id, drive_file_id, created_at, origin) \
+                 SELECT user_id, drive_file_id, ?, 'removal' FROM {source} \
                  WHERE user_id = ? AND drive_file_id IS NOT NULL"
             );
             sqlx::query(&query)
@@ -866,6 +895,7 @@ impl Database {
         Ok(())
     }
 
+    /// Whatever put it on the list: the only copy of a file is never due.
     pub async fn due_drive_deletions(
         &self,
         user_id: Uuid,
@@ -873,8 +903,10 @@ impl Database {
         limit: i64,
     ) -> Result<Vec<(String, i64)>, AppError> {
         let rows = sqlx::query(
-            "SELECT drive_file_id, attempts FROM drive_media_deletions \
+            "SELECT drive_file_id, attempts FROM drive_media_deletions d \
              WHERE user_id = ? AND (next_retry_at IS NULL OR next_retry_at <= ?) \
+                AND NOT EXISTS (SELECT 1 FROM drive_offloaded o WHERE o.user_id = d.user_id \
+                    AND o.drive_file_id = d.drive_file_id AND o.lost = 0) \
              ORDER BY created_at, drive_file_id LIMIT ?",
         )
         .bind(user_id.to_string())
@@ -961,12 +993,13 @@ impl Database {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        self.delete_drive_account(user_id).await
+        self.delete_drive_account(user_id, true).await?;
+        Ok(())
     }
 
     /// Google took the access away before the deletion was finished. Nothing
-    /// more can be deleted, so stop and say so; the list of files stays for
-    /// another try after a reconnect.
+    /// more can be deleted, so stop and say so. A new link does not go on with
+    /// it by itself: the user has to ask again.
     pub async fn abort_drive_removal(&self, user_id: Uuid) -> Result<(), AppError> {
         let user = user_id.to_string();
         let mut tx = self.pool().begin().await?;

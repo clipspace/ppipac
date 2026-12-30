@@ -11619,6 +11619,7 @@ async fn export_account(
     let chats = storage.list_chats_with_last_message().await?;
     let mut exported = Vec::with_capacity(chats.len());
     let mut media_items = Vec::new();
+    let mut media_errors = Vec::new();
     let mut seen_media = std::collections::HashSet::new();
 
     for entry in chats {
@@ -11646,11 +11647,14 @@ async fn export_account(
                         "sha256": meta.sha256,
                         "bytes_base64": BASE64.encode(&bytes),
                     })),
-                    Err(error) => tracing::debug!(
-                        code = error.code(),
-                        media = %media.id,
-                        "could not include media in an account export"
-                    ),
+                    Err(error) => {
+                        tracing::debug!(
+                            code = error.code(),
+                            media = %media.id,
+                            "could not include media in an account export"
+                        );
+                        media_errors.push(json!({"id": media.id, "code": error.code()}));
+                    }
                 }
             }
         }
@@ -11674,6 +11678,7 @@ async fn export_account(
         "include_media": include_media,
         "chats": exported,
         "media": media_items,
+        "media_errors": media_errors,
     });
 
     let safe_name: String = session
@@ -15808,6 +15813,9 @@ async fn download_media(
         }
     }
 
+    if !storage.media_file_exists(id) {
+        crate::backup::restore::ensure_restored(&state, session.user.id, id).await?;
+    }
     let (media, bytes) = storage.read_media_bytes(id).await?;
 
     // Validate the requested byte range before spending a view-once open:
@@ -18147,10 +18155,21 @@ async fn handle_bridge_message(
                 .map(str::to_owned)
         });
 
+    // The first copy may come from a bridge or a server that did not report it.
+    let mut announced = event.raw_metadata.clone();
+    event.message.note_ephemeral(&mut announced);
+    let is_transient = event.message.view_once
+        || announced
+            .as_ref()
+            .is_some_and(crate::models::metadata_is_disappearing);
+
     if let Some(mut existing) = storage
         .find_message_by_remote_id(chat.id, &event.message.remote_id)
         .await?
     {
+        if is_transient {
+            storage.exclude_message_from_cloud(existing.id).await?;
+        }
         if existing.client_id.is_none() {
             if let Some(client_id) = event_client_id.as_deref() {
                 storage.set_client_id(existing.id, client_id).await?;
@@ -18296,6 +18315,9 @@ async fn handle_bridge_message(
             .await?
         {
             if existing.direction == Direction::Outgoing {
+                if is_transient {
+                    storage.exclude_message_from_cloud(existing.id).await?;
+                }
                 let remote_changed = storage
                     .reconcile_echo_remote_id(existing.id, &event.message.remote_id)
                     .await?;

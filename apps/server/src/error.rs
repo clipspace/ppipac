@@ -23,6 +23,8 @@ pub struct AppError {
     /// The underlying cause was a transient SQLite lock/busy error, so a
     /// caller retrying the whole transaction can succeed.
     busy: bool,
+    /// Machine-readable facts a client needs to go on (never secrets).
+    details: Option<Box<serde_json::Value>>,
 }
 
 impl AppError {
@@ -33,7 +35,21 @@ impl AppError {
             message: message.into(),
             retry_after_ms: None,
             busy: false,
+            details: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_details(mut self, details: serde_json::Value) -> Self {
+        self.details = Some(Box::new(details));
+        self
+    }
+
+    /// Tell the client (also with `Retry-After`) when another try makes sense.
+    #[must_use]
+    pub fn with_retry_after(mut self, wait: std::time::Duration) -> Self {
+        self.retry_after_ms = Some(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX));
+        self
     }
 
     #[must_use]
@@ -77,6 +93,13 @@ impl AppError {
         Self::new(StatusCode::NOT_FOUND, "not_found", message)
     }
 
+    /// A 404 with a domain-specific stable code (for example
+    /// `media_restoring`).
+    #[must_use]
+    pub fn not_found_code(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, code, message)
+    }
+
     #[must_use]
     pub fn conflict(message: impl Into<String>) -> Self {
         Self::new(StatusCode::CONFLICT, "conflict", message)
@@ -102,6 +125,7 @@ impl AppError {
             message: "the search index is building; retry shortly".to_owned(),
             retry_after_ms: Some(retry_after_ms),
             busy: false,
+            details: None,
         }
     }
 
@@ -289,6 +313,8 @@ pub struct ApiErrorDetail {
     /// Present on `409 index_building` so clients know when to retry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<Box<serde_json::Value>>,
 }
 
 impl IntoResponse for AppError {
@@ -299,6 +325,7 @@ impl IntoResponse for AppError {
                 code: self.code,
                 message: self.message,
                 retry_after_ms: self.retry_after_ms,
+                details: self.details,
             },
         };
         let mut response = (self.status, Json(body)).into_response();

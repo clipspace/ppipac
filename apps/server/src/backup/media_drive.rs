@@ -24,14 +24,17 @@ use crate::config::Config;
 use crate::crypto;
 
 pub const MEDIA_KIND: &str = "media";
+pub const ARCHIVE_KIND: &str = "vault-backup";
 pub const PROP_KIND: &str = "ppipac_kind";
 pub const PROP_OWNER: &str = "ppipac_owner";
 const PROP_CONTENT: &str = "ppipac_content";
 const PROP_VERSION: &str = "ppipac_format";
 const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
-const FILE_FIELDS: &str = "id,name,size,md5Checksum,trashed,appProperties";
+const FILE_FIELDS: &str = "id,name,size,md5Checksum,trashed,createdTime,appProperties";
 const LIST_PAGE: &str = "1000";
 const MAX_LIST_PAGES: usize = 1000;
+/// Reserved up front for one downloaded part.
+const PART_CAPACITY: usize = 4 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,12 +73,21 @@ pub struct RemoteFile {
     pub size: Option<i64>,
     pub md5: Option<String>,
     pub trashed: bool,
+    pub created_at: Option<i64>,
     pub properties: HashMap<String, String>,
 }
 
 impl RemoteFile {
     pub fn content_tag(&self) -> Option<&str> {
         self.properties.get(PROP_CONTENT).map(String::as_str)
+    }
+
+    pub fn owner_tag(&self) -> Option<&str> {
+        self.properties.get(PROP_OWNER).map(String::as_str)
+    }
+
+    pub fn is_archive(&self) -> bool {
+        self.properties.get(PROP_KIND).map(String::as_str) == Some(ARCHIVE_KIND)
     }
 
     pub fn is_media(&self) -> bool {
@@ -240,6 +252,9 @@ fn parse_file(value: &Value) -> Option<RemoteFile> {
         }),
         md5: text(value, "md5Checksum"),
         trashed: value.get("trashed").and_then(Value::as_bool) == Some(true),
+        created_at: text(value, "createdTime")
+            .and_then(|time| chrono::DateTime::parse_from_rfc3339(&time).ok())
+            .map(|time| time.timestamp_millis()),
         properties: value
             .get("appProperties")
             .and_then(Value::as_object)
@@ -287,6 +302,62 @@ pub async fn get_file(
     }
 }
 
+/// Read `len` bytes of a file from `from` on; fewer only at its end.
+pub async fn download(
+    config: &Config,
+    token: &str,
+    id: &str,
+    from: u64,
+    len: usize,
+) -> Result<Vec<u8>, CallError> {
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let url = api_url(config, &["files", id])?;
+    let range = format!("bytes={from}-{}", from + len as u64 - 1);
+    let mut response = send_twice(config, || {
+        http_client()
+            .get(url.clone())
+            .query(&[("alt", "media")])
+            .header(RANGE, range.clone())
+            .header(AUTHORIZATION, bearer(token))
+    })
+    .await?;
+    match response.status() {
+        StatusCode::PARTIAL_CONTENT => {
+            let start = response
+                .headers()
+                .get(CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| {
+                    value
+                        .strip_prefix("bytes ")?
+                        .split('-')
+                        .next()?
+                        .parse()
+                        .ok()
+                });
+            if start != Some(from) {
+                return Err(CallError::Unavailable);
+            }
+        }
+        // The whole file, whatever was asked for.
+        StatusCode::OK if from == 0 => {}
+        StatusCode::OK => return Err(CallError::Unavailable),
+        StatusCode::RANGE_NOT_SATISFIABLE => return Ok(Vec::new()),
+        _ => return Err(classify(response).await),
+    }
+    let mut bytes = Vec::with_capacity(len.min(PART_CAPACITY));
+    while let Some(piece) = response.chunk().await.map_err(|_| CallError::Unavailable)? {
+        let room = len - bytes.len();
+        bytes.extend_from_slice(&piece[..piece.len().min(room)]);
+        if bytes.len() == len {
+            break;
+        }
+    }
+    Ok(bytes)
+}
+
 /// Delete for good. A file that is not there counts as deleted.
 pub async fn delete_file(config: &Config, token: &str, id: &str) -> Result<(), CallError> {
     let url = api_url(config, &["files", id])?;
@@ -313,10 +384,32 @@ pub async fn list_owned(
     token: &str,
     owner_tag: &str,
 ) -> Result<Vec<RemoteFile>, CallError> {
+    list_marked(config, token, PROP_OWNER, owner_tag).await
+}
+
+/// The archives of every ppipac account that uses this Google account.
+pub async fn list_archives(config: &Config, token: &str) -> Result<Vec<RemoteFile>, CallError> {
+    list_marked(config, token, PROP_KIND, ARCHIVE_KIND).await
+}
+
+/// Every copy of one file with one content.
+pub async fn find_copies(
+    config: &Config,
+    token: &str,
+    content_tag: &str,
+) -> Result<Vec<RemoteFile>, CallError> {
+    list_marked(config, token, PROP_CONTENT, content_tag).await
+}
+
+async fn list_marked(
+    config: &Config,
+    token: &str,
+    property: &str,
+    wanted: &str,
+) -> Result<Vec<RemoteFile>, CallError> {
     let url = api_url(config, &["files"])?;
-    let query = format!(
-        "trashed=false and appProperties has {{ key='{PROP_OWNER}' and value='{owner_tag}' }}"
-    );
+    let query =
+        format!("trashed=false and appProperties has {{ key='{property}' and value='{wanted}' }}");
     let fields = format!("nextPageToken,incompleteSearch,files({FILE_FIELDS})");
     let mut files = Vec::new();
     let mut page: Option<String> = None;
@@ -347,7 +440,7 @@ pub async fn list_owned(
             .ok_or(CallError::Unavailable)?;
         files.extend(listed.iter().filter_map(parse_file).filter(|file| {
             // Never trust the search alone with files that may get deleted.
-            file.properties.get(PROP_OWNER).map(String::as_str) == Some(owner_tag)
+            file.properties.get(property).map(String::as_str) == Some(wanted)
         }));
         page = text(&value, "nextPageToken");
         if page.is_none() {

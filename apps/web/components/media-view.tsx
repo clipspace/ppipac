@@ -12,8 +12,10 @@ import {
   PauseIcon,
   PlayIcon,
 } from "@/components/ui/icons";
-import { ApiError, api } from "@/lib/api";
+import { ApiError, api, apiErrorCode } from "@/lib/api";
+import { SLOW_FILE_MS, mediaErrorKey } from "@/lib/drive-offload";
 import { formatBytes, formatDuration } from "@/lib/format";
+import { useI18n } from "@/lib/i18n/provider";
 
 type MediaStatus = "idle" | "loading" | "ready" | "gone" | "locked" | "error";
 
@@ -31,7 +33,51 @@ function isLocked(error: unknown): boolean {
   return error instanceof ApiError && error.kind === "locked";
 }
 
+/** A file that cannot be had right now: why, and another try. */
+export function MediaProblem({
+  text,
+  preview = null,
+  busy,
+  onRetry,
+}: {
+  text: string;
+  preview?: { url: string; alt: string } | null;
+  busy: boolean;
+  onRetry: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div
+      role="status"
+      className="space-y-2 border border-rule bg-paper px-3 py-3 text-xs leading-5 text-moss"
+    >
+      {preview ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={preview.url}
+          alt={preview.alt}
+          className="block max-h-60 w-auto max-w-full object-contain"
+        />
+      ) : null}
+      <p>{text}</p>
+      <Button variant="secondary" size="sm" onClick={onRetry} disabled={busy}>
+        {t("common.tryAgain")}
+      </Button>
+    </div>
+  );
+}
+
+function SlowFileNote() {
+  const { t } = useI18n();
+  return (
+    <p role="status" className="px-3 text-center text-2xs leading-5 text-moss">
+      {t("settings.backupDrive.offload.file.slow")}
+    </p>
+  );
+}
+
 export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
+  const { t } = useI18n();
   const media = message.media;
   const isViewOnce = message.view_once;
   const archivedCopy = message.deleted && Boolean(media);
@@ -42,7 +88,52 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
   const [opened, setOpened] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const [confirmReveal, setConfirmReveal] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [slow, setSlow] = useState(false);
   const objectUrlRef = useRef<string | null>(null);
+  /** Repeats what failed: a load, the one opening, revealing or a download. */
+  const retryRef = useRef<(() => void) | null>(null);
+
+  // A file that is only on Google Drive takes a while the first time.
+  const waiting = status === "loading" || busy;
+  useEffect(() => {
+    setSlow(false);
+    if (!waiting) return;
+    const timer = window.setTimeout(() => setSlow(true), SLOW_FILE_MS);
+    return () => window.clearTimeout(timer);
+  }, [waiting]);
+
+  // The preview always stays on the server. It fills the wait for a file that
+  // comes from Drive, and the place of one that does not come at all.
+  const previewId =
+    media?.thumbnail_available &&
+    !isViewOnce &&
+    media.kind !== "document" &&
+    media.kind !== "audio" &&
+    (slow || status === "error")
+      ? media.id
+      : null;
+  const [preview, setPreview] = useState<string | null>(null);
+  useEffect(() => {
+    if (!previewId) return;
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    api
+      .mediaBlob(previewId, { thumbnail: true, reveal: archivedCopy || revealed })
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setPreview(objectUrl);
+      })
+      .catch(() => {
+        // The text says what is wrong with or without a preview.
+      });
+    return () => {
+      cancelled = true;
+      setPreview(null);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [archivedCopy, previewId, revealed]);
 
   useEffect(() => {
     return () => {
@@ -58,7 +149,8 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
     setStatus("ready");
   }
 
-  function handleFailure(cause: unknown) {
+  function handleFailure(cause: unknown, retry: () => void) {
+    retryRef.current = retry;
     if (isGone(cause)) {
       setStatus("gone");
       return;
@@ -68,6 +160,11 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
       return;
     }
     setStatus("error");
+    const known = mediaErrorKey(apiErrorCode(cause));
+    if (known) {
+      setError(t(known));
+      return;
+    }
     setError(cause instanceof Error ? cause.message : "Media could not be loaded.");
   }
 
@@ -86,13 +183,15 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
         setBlob(blob);
       })
       .catch((cause: unknown) => {
-        if (!cancelled) handleFailure(cause);
+        if (!cancelled) {
+          handleFailure(cause, () => setAttempt((value) => value + 1));
+        }
       });
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [media?.id, isViewOnce, archivedCopy]);
+  }, [media?.id, isViewOnce, archivedCopy, attempt]);
 
   async function openOnce() {
     if (!media || busy) return;
@@ -108,7 +207,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
       await api.markViewed(message.id);
       onUpdated({ ...message, viewed_at: new Date().toISOString() });
     } catch (cause) {
-      handleFailure(cause);
+      handleFailure(cause, () => void openOnce());
     } finally {
       setBusy(false);
     }
@@ -128,7 +227,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
       setBlob(blob);
       setOpened(true);
     } catch (cause) {
-      handleFailure(cause);
+      handleFailure(cause, () => void reveal());
     } finally {
       setBusy(false);
     }
@@ -138,6 +237,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
     if (!media || busy) return;
     setBusy(true);
     setError(null);
+    setStatus("idle");
     try {
       const blob = await api.mediaBlob(media.id, { reveal: isViewOnce });
       const objectUrl = URL.createObjectURL(blob);
@@ -152,7 +252,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
         setBlob(blob);
       }
     } catch (cause) {
-      handleFailure(cause);
+      handleFailure(cause, () => void downloadDocument());
     } finally {
       setBusy(false);
     }
@@ -209,9 +309,11 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
 
   if (status === "locked") {
     return (
-      <div className="border border-rule bg-paper px-3 py-3 text-xs text-moss">
-        Vault locked. Unlock to view this media.
-      </div>
+      <MediaProblem
+        text={t("settings.backupDrive.offload.file.locked")}
+        busy={busy}
+        onRetry={() => retryRef.current?.()}
+      />
     );
   }
 
@@ -273,7 +375,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
   ) {
     return (
       <div
-        className="skeleton w-full border border-rule"
+        className="skeleton relative grid w-full place-items-center overflow-hidden border border-rule"
         style={{
           aspectRatio:
             media.width && media.height
@@ -282,15 +384,33 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
           maxHeight: "28rem",
         }}
         aria-label={`Loading ${media.kind}`}
-      />
+        aria-busy="true"
+      >
+        {preview ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={preview}
+            alt={description}
+            className="absolute inset-0 h-full w-full object-contain opacity-60"
+          />
+        ) : null}
+        {slow ? (
+          <div className="relative bg-paper py-1">
+            <SlowFileNote />
+          </div>
+        ) : null}
+      </div>
     );
   }
 
   if (status === "error") {
     return (
-      <div className="border border-rule bg-paper px-3 py-3 text-xs text-moss">
-        {error ?? "This media could not be loaded."}
-      </div>
+      <MediaProblem
+        text={error ?? "This media could not be loaded."}
+        preview={preview ? { url: preview, alt: description } : null}
+        busy={busy}
+        onRetry={() => retryRef.current?.()}
+      />
     );
   }
 
@@ -308,6 +428,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
             {formatBytes(media.size_bytes)}
             {dimensions ? ` · ${dimensions}` : ""}
           </p>
+          {busy && slow ? <SlowFileNote /> : null}
         </div>
         {url ? (
           <a

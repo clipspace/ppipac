@@ -20,6 +20,14 @@ pub mod media;
 mod media_crypto;
 mod media_drive;
 pub(crate) mod media_store;
+#[cfg(test)]
+mod migration_tests;
+pub(crate) mod offload;
+pub(crate) mod offload_store;
+pub(crate) mod restore;
+mod restore_files;
+pub(crate) mod restore_store;
+mod retention;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -46,7 +54,7 @@ use uuid::Uuid;
 use crate::api::AuthUser;
 use crate::config::Config;
 use crate::crypto;
-use crate::db::DriveAccountRow;
+use crate::db::{DriveAccountRow, DriveBackupRow};
 use crate::error::AppError;
 use crate::models::{from_ms, now, now_ms, StorageMode, User};
 use crate::state::AppState;
@@ -58,6 +66,8 @@ pub const AUTO_RETRY_MS: i64 = 60_000;
 pub const OAUTH_STATE_TTL_MS: i64 = 10 * 60_000;
 const WORKER_INTERVAL: Duration = Duration::from_secs(5);
 const ACCESS_TOKEN_SKEW_SECS: u64 = 60;
+/// Archives from before a restore are not pruned for this long after it.
+const KEEP_AFTER_RESTORE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 pub const DEFAULT_RETENTION_KEEP: i64 = 10;
 pub const MAX_RETENTION_KEEP: i64 = 100;
 
@@ -80,6 +90,10 @@ struct WatchState {
 #[derive(Debug, Clone)]
 struct CachedToken {
     access_token: String,
+    /// `connected_at` of the link the token belongs to. A refresh that was
+    /// under way while the user linked another Google account must not put
+    /// its token in place of the new one.
+    link: i64,
     expires_at_ms: i64,
 }
 
@@ -116,15 +130,16 @@ impl BackupRuntime {
             .clone()
     }
 
-    fn cached_token(&self, user_id: Uuid) -> Option<CachedToken> {
+    fn cached_token(&self, user_id: Uuid, link: i64) -> Option<CachedToken> {
         self.tokens
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&user_id)
+            .filter(|token| token.link == link)
             .cloned()
     }
 
-    fn store_token(&self, user_id: Uuid, access_token: String, expires_at_ms: i64) {
+    fn store_token(&self, user_id: Uuid, link: i64, access_token: String, expires_at_ms: i64) {
         self.tokens
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -132,6 +147,7 @@ impl BackupRuntime {
                 user_id,
                 CachedToken {
                     access_token,
+                    link,
                     expires_at_ms,
                 },
             );
@@ -177,13 +193,20 @@ pub struct DriveBackupStatus {
     pub prompt_dismissed: bool,
     /// Files are being deleted from Drive; the link ends when that is done.
     pub disconnecting: bool,
+    /// A restore from Drive is active; the backup rests meanwhile.
+    pub restoring: bool,
     pub media: media::MediaStatus,
+    /// Old files that are kept only on Drive.
+    pub offload: offload::OffloadStatus,
 }
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
 pub struct ConnectRequest {
     pub return_to: Option<String>,
+    /// Link even an account that does not have the files which are only on
+    /// Drive.
+    pub allow_other_account: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -213,6 +236,7 @@ pub struct DriveSettingsPatch {
     pub include_media: Option<bool>,
     pub media_enabled: Option<bool>,
     pub retention_keep: Option<i64>,
+    pub keep_old_only_on_drive: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -236,6 +260,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/backup/drive/media/retry", post(retry_media))
         .route("/backup/drive/media/errors", get(media_errors))
         .route("/backup/drive/prompt/dismiss", post(dismiss_prompt))
+        .merge(restore::router())
+        .merge(offload::router())
 }
 
 fn ensure_encrypted(user: &User) -> Result<(), AppError> {
@@ -269,7 +295,9 @@ async fn status_for(state: &AppState, user_id: Uuid) -> Result<DriveBackupStatus
     let media_enabled = account.is_some() && settings.media_enabled;
     let prompt_dismissed = settings.prompt_dismissed;
     let disconnecting = settings.disconnecting;
+    let restoring = state.db.active_restore(user_id).await?.is_some();
     let media = media::status(state, user_id, account.as_ref(), &settings).await?;
+    let offload = offload::status(state, user_id, account.as_ref(), &settings, restoring).await?;
     Ok(match account {
         Some(account) => DriveBackupStatus {
             configured,
@@ -288,7 +316,9 @@ async fn status_for(state: &AppState, user_id: Uuid) -> Result<DriveBackupStatus
             dirty: account.dirty_since.is_some(),
             prompt_dismissed,
             disconnecting,
+            restoring,
             media,
+            offload,
         },
         None => DriveBackupStatus {
             configured,
@@ -307,7 +337,9 @@ async fn status_for(state: &AppState, user_id: Uuid) -> Result<DriveBackupStatus
             dirty: false,
             prompt_dismissed,
             disconnecting,
+            restoring,
             media,
+            offload,
         },
     })
 }
@@ -345,6 +377,9 @@ async fn connect(
             now,
         )
         .await?;
+    if input.allow_other_account {
+        state.db.allow_other_drive_account(&state_hash).await?;
+    }
     let auth_url = drive::build_auth_url(&state.config, &state_token)?;
     Ok(Json(ConnectResponse { auth_url }))
 }
@@ -422,6 +457,32 @@ async fn callback(
         .await
         .ok()
         .flatten();
+    if !row.allow_other_account {
+        let access = &token.access_token;
+        match offload::is_same_drive(&state, user.id, access, google_email.as_deref()).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return redirect_response(
+                    &state.config,
+                    &row.return_to,
+                    "error",
+                    Some("other_google_account"),
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    code = error.code(),
+                    "could not look for files on Google Drive"
+                );
+                return redirect_response(
+                    &state.config,
+                    &row.return_to,
+                    "error",
+                    Some("oauth_failed"),
+                );
+            }
+        }
+    }
     let folder_id = match drive::ensure_folder(&state.config, &token.access_token, None).await {
         Ok(folder_id) => Some(folder_id),
         Err(error) => {
@@ -434,6 +495,7 @@ async fn callback(
         }
     };
     let encrypted = drive::encrypt_refresh_token(&state.config, user.id, refresh_token)?;
+    let connected_at = now_ms();
     state
         .db
         .upsert_drive_account(
@@ -441,10 +503,17 @@ async fn callback(
             google_email.as_deref(),
             &encrypted,
             folder_id.as_deref(),
-            now_ms(),
+            connected_at,
         )
         .await?;
-    cache_access_token(&state, user.id, &token.access_token, token.expires_in()).await;
+    let expires_in = token.expires_in();
+    cache_access_token(
+        &state,
+        user.id,
+        connected_at,
+        &token.access_token,
+        expires_in,
+    );
     state.backup.wake_worker();
     redirect_response(&state.config, &row.return_to, "connected", None)
 }
@@ -453,6 +522,8 @@ async fn callback(
 #[serde(default)]
 struct DisconnectRequest {
     remove_files: bool,
+    /// The user knows that files are only on Drive and disconnects anyway.
+    discard_offloaded: bool,
 }
 
 /// End the Drive link. Copies stay on Drive unless `remove_files` is set; then
@@ -478,14 +549,38 @@ async fn disconnect(
         .await?
         .is_some_and(|account| account.token_present());
     if input.remove_files && linked {
-        state.db.set_drive_disconnecting(user_id).await?;
+        restore::ensure_not_restoring(&state, user_id).await?;
+        let discard = input.discard_offloaded;
+        if !state.db.set_drive_disconnecting(user_id, discard).await? {
+            return Err(offload::only_on_drive(&state, user_id).await?);
+        }
         state.backup.wake_worker();
     } else {
-        state.backup.clear_token(user_id);
-        state.backup.remove_watch(user_id);
-        state.db.delete_drive_account(user_id).await?;
+        if !unlink(&state, user_id, input.discard_offloaded).await? {
+            return Err(offload::only_on_drive(&state, user_id).await?);
+        }
+        if state.db.active_restore(user_id).await?.is_some() {
+            restore::announce(&state, user_id).await;
+        }
     }
     Ok(Json(status_for(&state, user_id).await?))
+}
+
+/// `false`: files are only on Drive and the user did not give them up.
+async fn unlink(
+    state: &AppState,
+    user_id: Uuid,
+    discard_offloaded: bool,
+) -> Result<bool, AppError> {
+    let unlinked = state
+        .db
+        .delete_drive_account(user_id, discard_offloaded)
+        .await?;
+    if unlinked {
+        state.backup.clear_token(user_id);
+        state.backup.remove_watch(user_id);
+    }
+    Ok(unlinked)
 }
 
 async fn ensure_not_disconnecting(state: &AppState, user_id: Uuid) -> Result<(), AppError> {
@@ -617,6 +712,9 @@ async fn patch_settings(
             "reconnect Google Drive first",
         ));
     }
+    if let Some(keep_old) = input.keep_old_only_on_drive {
+        offload::choose(&state, session.user.id, keep_old).await?;
+    }
     state
         .db
         .set_drive_settings(
@@ -652,6 +750,7 @@ async fn run_backup(
     ensure_not_disconnecting(&state, session.user.id).await?;
     let lock = state.backup.user_lock(session.user.id);
     let _guard = lock.lock().await;
+    restore::ensure_not_restoring(&state, session.user.id).await?;
     let Some(key) = state.unlocks.peek_key(session.user.id) else {
         return Err(AppError::locked("vault is locked; unlock to back up"));
     };
@@ -699,8 +798,25 @@ async fn list_backups(
         .iter()
         .map(|row| (row.drive_file_id.as_str(), row))
         .collect();
+    // Other ppipac accounts may keep their archives in the same Google account.
+    let own_tag = match state.unlocks.peek_key(session.user.id) {
+        Some(key) => Some(media_crypto::MediaKeys::new(&key, &session.user.username).owner_tag()),
+        None => {
+            let settings = state.db.drive_media_settings(session.user.id).await?;
+            settings.owner_tag
+        }
+    };
+    let is_own = |file: &drive::DriveFileMeta| {
+        let mark = |name: &str| file.app_properties.get(name);
+        local_by_id.contains_key(file.id.as_str())
+            || match mark(media_drive::PROP_OWNER) {
+                Some(owner) => own_tag.as_ref() == Some(owner),
+                // From before the owner mark; those carry the username.
+                None => mark("ppipac_user") == Some(&session.user.username),
+            }
+    };
     let mut backups = Vec::with_capacity(files.len());
-    for file in files {
+    for file in files.into_iter().filter(is_own) {
         let local_row = local_by_id.get(file.id.as_str()).copied();
         let created_at = file
             .created_time
@@ -965,6 +1081,9 @@ pub async fn tick(state: &AppState, now_ms: i64) -> Result<(), AppError> {
         let Ok(_guard) = lock.try_lock() else {
             continue;
         };
+        if state.db.active_restore(account.user_id).await?.is_some() {
+            continue;
+        }
         if let Err(error) = run_backup_job(state, &user, key).await {
             tracing::debug!(code = error.code(), "auto Google Drive backup failed");
         }
@@ -1063,11 +1182,8 @@ async fn run_backup_job(
     };
     let owner_tag = media_crypto::MediaKeys::new(&key, &user.username).owner_tag();
     state.db.set_drive_owner_tag(user.id, &owner_tag).await?;
-    let archive_name = format!(
-        "ppipac-vault-{}-{}.ppbak",
-        user.username,
-        Utc::now().format("%Y%m%dT%H%M%SZ")
-    );
+    // Google sees the name; it says nothing about whose archive it is.
+    let archive_name = format!("ppipac-{}.ppbak", Uuid::new_v4().simple());
 
     let folder_id = match ensure_folder_authed(state, &account).await {
         Ok(folder_id) => {
@@ -1109,6 +1225,7 @@ async fn run_backup_job(
             &stored_name,
             size,
             &archive.sha256,
+            archive.contents.messages,
             now,
         )
         .await?;
@@ -1138,7 +1255,7 @@ async fn run_backup_job(
         &folder_id,
         &uploaded.id,
         &owner_tag,
-        account.retention_keep,
+        &archive,
     )
     .await
     {
@@ -1147,13 +1264,27 @@ async fn run_backup_job(
     Ok(())
 }
 
-async fn cache_access_token(state: &AppState, user_id: Uuid, access_token: &str, expires_in: u64) {
+fn cache_access_token(
+    state: &AppState,
+    user_id: Uuid,
+    link: i64,
+    access_token: &str,
+    expires_in: u64,
+) {
+    keep_token(&state.backup, user_id, link, access_token, expires_in);
+}
+
+fn keep_token(
+    backup: &BackupRuntime,
+    user_id: Uuid,
+    link: i64,
+    access_token: &str,
+    expires_in: u64,
+) {
     let ttl = expires_in.saturating_sub(ACCESS_TOKEN_SKEW_SECS).max(1);
     let expires_at =
         now_ms().saturating_add(i64::try_from(ttl.saturating_mul(1000)).unwrap_or(i64::MAX));
-    state
-        .backup
-        .store_token(user_id, access_token.to_owned(), expires_at);
+    backup.store_token(user_id, link, access_token.to_owned(), expires_at);
 }
 
 async fn access_token(
@@ -1161,24 +1292,34 @@ async fn access_token(
     account: &DriveAccountRow,
     force_refresh: bool,
 ) -> Result<String, drive::DriveError> {
+    current_token(&state.config, &state.backup, account, force_refresh).await
+}
+
+/// Also for those who have no [`AppState`].
+async fn current_token(
+    config: &Config,
+    backup: &BackupRuntime,
+    account: &DriveAccountRow,
+    force_refresh: bool,
+) -> Result<String, drive::DriveError> {
     let now = now_ms();
     if !force_refresh {
-        if let Some(cached) = state.backup.cached_token(account.user_id) {
+        if let Some(cached) = backup.cached_token(account.user_id, account.connected_at) {
             if cached.expires_at_ms > now {
                 return Ok(cached.access_token);
             }
         }
     }
     let refresh_token =
-        drive::decrypt_refresh_token(&state.config, account.user_id, &account.refresh_token_enc)?;
-    let response = drive::refresh_access_token(&state.config, &refresh_token).await?;
-    cache_access_token(
-        state,
+        drive::decrypt_refresh_token(config, account.user_id, &account.refresh_token_enc)?;
+    let response = drive::refresh_access_token(config, &refresh_token).await?;
+    keep_token(
+        backup,
         account.user_id,
+        account.connected_at,
         &response.access_token,
         response.expires_in(),
-    )
-    .await;
+    );
     Ok(response.access_token)
 }
 
@@ -1309,7 +1450,7 @@ async fn apply_retention(
     folder_id: &str,
     uploaded_id: &str,
     owner_tag: &str,
-    keep: i64,
+    archive: &archive::TempArchive,
 ) -> Result<(), drive::DriveError> {
     // Several ppipac accounts may share one Google account and folder; only
     // archives of this one may be counted and deleted.
@@ -1319,19 +1460,77 @@ async fn apply_retention(
             .get(media_drive::PROP_OWNER)
             .is_some_and(|owner| owner == owner_tag)
     });
-    files.sort_by(|left, right| right.created_time.cmp(&left.created_time));
-    let mut keep = usize::try_from(keep.clamp(1, MAX_RETENTION_KEEP)).unwrap_or(10);
-    if !files.iter().any(|file| file.id == uploaded_id) {
-        keep = keep.saturating_sub(1);
+    // Without the records it is not known which archives are worth more.
+    let records: HashMap<String, DriveBackupRow> = state
+        .db
+        .list_drive_backup_records(account.user_id)
+        .await
+        .map_err(|_| drive::DriveError::DeleteFailed)?
+        .into_iter()
+        .map(|row| (row.drive_file_id.clone(), row))
+        .collect();
+    let failed = |_| drive::DriveError::DeleteFailed;
+    if state
+        .db
+        .active_restore(account.user_id)
+        .await
+        .map_err(failed)?
+        .is_some()
+    {
+        return Ok(());
     }
-    for (index, file) in files.into_iter().enumerate() {
-        if index < keep || file.id == uploaded_id {
+    // Whoever restored the wrong backup must be able to do it again.
+    let restored_at = state
+        .db
+        .drive_restored_at(account.user_id)
+        .await
+        .map_err(failed)?
+        .filter(|at| now_ms().saturating_sub(*at) < KEEP_AFTER_RESTORE_MS);
+    let old: Vec<retention::Archive> = files
+        .iter()
+        .filter(|file| file.id != uploaded_id)
+        .map(|file| {
+            let record = records.get(&file.id);
+            let created_time = file
+                .created_time
+                .as_deref()
+                .and_then(|time| DateTime::parse_from_rfc3339(time).ok())
+                .map(|time| time.timestamp_millis());
+            let includes_media = file
+                .app_properties
+                .get("includes_media")
+                .is_some_and(|value| value == "true");
+            retention::Archive {
+                id: &file.id,
+                created_at: created_time,
+                recorded_at: record.map(|row| row.created_at),
+                messages: record.and_then(|row| row.messages),
+                // Archives with files inside say nothing about the messages.
+                size: file.size.filter(|_| !includes_media),
+            }
+        })
+        .collect();
+    let newest = retention::Newest {
+        messages: archive.contents.messages,
+        db_created_at: archive.contents.created_at,
+        size: archive.size,
+    };
+    let from_before_the_restore = |id: &str| {
+        restored_at.is_some_and(|restored_at| {
+            old.iter()
+                .find(|archive| archive.id == id)
+                .and_then(|archive| archive.created_at)
+                .is_none_or(|created_at| created_at <= restored_at)
+        })
+    };
+    for id in retention::to_delete(&old, newest, account.retention_keep, now_ms()) {
+        if from_before_the_restore(id) {
             continue;
         }
-        delete_authed(state, account, &file.id).await?;
+        delete_authed(state, account, id).await?;
         if let Err(error) = state
             .db
-            .delete_drive_backup_record(account.user_id, &file.id)
+            .delete_drive_backup_record(account.user_id, id)
             .await
         {
             tracing::debug!(error = %error, "could not delete local backup record");

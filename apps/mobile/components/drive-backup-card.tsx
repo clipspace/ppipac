@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Linking, StyleSheet, View } from "react-native";
-import { useFocusEffect } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 
+import {
+  markRestoreWanted,
+  useDriveRestore,
+} from "@/components/drive-restore-provider";
 import { AppText } from "@/components/ui/app-text";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
@@ -9,13 +13,15 @@ import { Reveal } from "@/components/ui/reveal";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { driveErrorKeyFor, isSafeDriveAuthUrl } from "@/lib/drive-backup";
-import { shouldShowDriveCard } from "@/lib/drive-media";
+import { shouldShowDriveCard, type DriveStatus } from "@/lib/drive-media";
+import { shouldShowRestoreCard } from "@/lib/drive-restore";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { kv } from "@/lib/kv";
 import { colors, radius } from "@/lib/theme";
 
 /** Accounts that answered "Not now" since the app started. */
 const dismissed = new Set<string>();
+const restoreDismissed = new Set<string>();
 
 /**
  * Remembers that the card was showing, so the next start can draw it together
@@ -32,11 +38,18 @@ function saveHint(userId: string, show: boolean): void {
 }
 
 /**
- * Invitation in the chat list for an account that never connected Drive.
+ * Invitation in the chat list for an account that never connected Drive, or on
+ * an `empty` account to get a backup back.
  * `hidden` keeps it mounted during a search or filter, so it does not ask the
  * server again afterwards.
  */
-export function DriveBackupCard({ hidden = false }: { hidden?: boolean }) {
+export function DriveBackupCard({
+  hidden = false,
+  empty = false,
+}: {
+  hidden?: boolean;
+  empty?: boolean;
+}) {
   const { user, storageMode } = useAuth();
   const userId = user?.id;
   if (!userId || !storageMode || storageMode === "plain") return null;
@@ -46,6 +59,7 @@ export function DriveBackupCard({ hidden = false }: { hidden?: boolean }) {
       userId={userId}
       storageMode={storageMode}
       hidden={hidden}
+      empty={empty}
     />
   );
 }
@@ -54,28 +68,41 @@ function AccountDriveCard({
   userId,
   storageMode,
   hidden,
+  empty,
 }: {
   userId: string;
   storageMode: string;
   hidden: boolean;
+  empty: boolean;
 }) {
   const { t } = useI18n();
+  const router = useRouter();
+  const { supported, restore } = useDriveRestore();
+  const [driveStatus, setDriveStatus] = useState<DriveStatus | null>(null);
+  const [, redraw] = useState(0);
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<TranslationKey | null>(null);
   const answeredRef = useRef(false);
   const visibleRef = useRef(false);
-  visibleRef.current = visible;
+  const offersRestore = shouldShowRestoreCard(driveStatus, {
+    empty,
+    supported,
+    active: restore?.active === true,
+    dismissedThisSession: restoreDismissed.has(userId),
+  });
+  visibleRef.current = visible || offersRestore;
   const requestRef = useRef<AbortController | null>(null);
 
   const check = useCallback(async () => {
-    if (requestRef.current || dismissed.has(userId)) return;
+    if (requestRef.current) return;
     const controller = new AbortController();
     requestRef.current = controller;
     try {
       const status = await api.driveBackupStatus(controller.signal);
       if (controller.signal.aborted) return;
       answeredRef.current = true;
+      setDriveStatus(status);
       const show = shouldShowDriveCard(status, {
         storageMode,
         dismissedThisSession: dismissed.has(userId),
@@ -118,6 +145,16 @@ function AccountDriveCard({
   );
 
   async function connect() {
+    if (offersRestore) {
+      markRestoreWanted(userId);
+      if (driveStatus?.connected) {
+        router.push({
+          pathname: "/(app)/settings/[section]",
+          params: { section: "backup" },
+        });
+        return;
+      }
+    }
     setBusy(true);
     setError(null);
     try {
@@ -136,6 +173,11 @@ function AccountDriveCard({
   }
 
   function dismiss() {
+    if (offersRestore) {
+      restoreDismissed.add(userId);
+      redraw((value) => value + 1);
+      return;
+    }
     dismissed.add(userId);
     requestRef.current?.abort();
     setVisible(false);
@@ -145,17 +187,31 @@ function AccountDriveCard({
     });
   }
 
-  if (!visible || hidden) return null;
+  if ((!visible && !offersRestore) || hidden) return null;
   return (
     <Reveal style={styles.card}>
-      <AppText variant="label">{t("settings.backupDrive.card.title")}</AppText>
+      <AppText variant="label">
+        {t(
+          offersRestore
+            ? "settings.backupDrive.restore.card.title"
+            : "settings.backupDrive.card.title",
+        )}
+      </AppText>
       <AppText variant="meta" color={colors.moss}>
-        {t("settings.backupDrive.card.body")}
+        {t(
+          offersRestore
+            ? "settings.backupDrive.restore.card.body"
+            : "settings.backupDrive.card.body",
+        )}
       </AppText>
       {error ? <Notice tone="danger">{t(error)}</Notice> : null}
       <View style={styles.actions}>
         <Button size="sm" onPress={() => void connect()} loading={busy}>
-          {t("settings.backupDrive.card.connect")}
+          {t(
+            offersRestore
+              ? "settings.backupDrive.restore.title"
+              : "settings.backupDrive.card.connect",
+          )}
         </Button>
         <Button variant="quiet" size="sm" onPress={dismiss} disabled={busy}>
           {t("settings.backupDrive.card.notNow")}

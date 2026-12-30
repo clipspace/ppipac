@@ -137,6 +137,32 @@ impl Database {
             .await?;
         self.ensure_bridge_account_user_disconnected_column()
             .await?;
+        self.ensure_drive_column("drive_backups", "messages", "INTEGER")
+            .await?;
+        self.ensure_drive_column("drive_media_deletions", "origin", "TEXT")
+            .await?;
+        for (column, definition) in [
+            ("restored_at", "INTEGER"),
+            // Files only on Drive (backup/offload.rs). Off until the user
+            // turns it on.
+            ("keep_old_on_drive", "INTEGER NOT NULL DEFAULT 0"),
+            ("offload_changed_at", "INTEGER NOT NULL DEFAULT 0"),
+            ("offload_stopped", "TEXT"),
+            ("fetch_back", "TEXT"),
+            ("fetch_total_files", "INTEGER NOT NULL DEFAULT 0"),
+            ("fetch_total_bytes", "INTEGER NOT NULL DEFAULT 0"),
+            ("fetch_reason", "TEXT"),
+            ("fetch_retry_at", "INTEGER"),
+        ] {
+            self.ensure_drive_column("drive_media_settings", column, definition)
+                .await?;
+        }
+        self.ensure_drive_column(
+            "drive_oauth_states",
+            "allow_other_account",
+            "INTEGER NOT NULL DEFAULT 0",
+        )
+        .await?;
         self.ensure_bridge_event_scope().await?;
         self.ensure_owner().await?;
         self.initialize_instance(public_url, max_users).await?;
@@ -196,6 +222,30 @@ impl Database {
                 .execute(&self.pool)
                 .await?;
         }
+        Ok(())
+    }
+
+    /// Add a column that tables of older servers do not have.
+    async fn ensure_drive_column(
+        &self,
+        table: &str,
+        column: &str,
+        definition: &str,
+    ) -> Result<(), sqlx::Error> {
+        let columns = sqlx::query(&format!("PRAGMA table_info({table})"))
+            .fetch_all(&self.pool)
+            .await?;
+        if columns
+            .iter()
+            .any(|row| row.get::<String, _>("name") == column)
+        {
+            return Ok(());
+        }
+        sqlx::query(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+        ))
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -2120,6 +2170,11 @@ impl Database {
         .bind(now)
         .execute(&mut *tx)
         .await?;
+        // "Delete everything" ended with the link it was meant for.
+        sqlx::query(crate::backup::media_store::FORGET_REMOVAL)
+            .bind(&user)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
             "INSERT INTO drive_media_settings (user_id) VALUES (?) \
              ON CONFLICT(user_id) DO UPDATE SET \
@@ -2240,6 +2295,7 @@ impl Database {
         name: &str,
         size: i64,
         sha256: &str,
+        messages: Option<i64>,
         now: i64,
     ) -> Result<(), AppError> {
         let mut tx = self.pool.begin().await?;
@@ -2254,8 +2310,8 @@ impl Database {
         .await?;
         sqlx::query(
             "INSERT INTO drive_backups \
-                (id, user_id, drive_file_id, name, size, sha256, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (id, user_id, drive_file_id, name, size, sha256, messages, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(Uuid::new_v4().to_string())
         .bind(user_id.to_string())
@@ -2263,6 +2319,7 @@ impl Database {
         .bind(name)
         .bind(size)
         .bind(sha256)
+        .bind(messages)
         .bind(now)
         .execute(&mut *tx)
         .await?;
@@ -2288,7 +2345,7 @@ impl Database {
         user_id: Uuid,
     ) -> Result<Vec<DriveBackupRow>, AppError> {
         let rows = sqlx::query(
-            "SELECT id, user_id, drive_file_id, name, size, sha256, created_at \
+            "SELECT id, user_id, drive_file_id, name, size, sha256, messages, created_at \
              FROM drive_backups WHERE user_id = ? ORDER BY created_at DESC, rowid DESC",
         )
         .bind(user_id.to_string())
@@ -2353,8 +2410,34 @@ impl Database {
     /// Forget the Drive link and leave the copies on Drive. What is known about
     /// uploaded media stays, so a later link can recognise the copies instead
     /// of uploading them again; the media choice and dismissed prompt stay too.
-    pub async fn delete_drive_account(&self, user_id: Uuid) -> Result<(), AppError> {
+    /// Does nothing and returns `false` while files are only on Drive, unless
+    /// `discard_offloaded`: then the record of them stays for a later link.
+    pub async fn delete_drive_account(
+        &self,
+        user_id: Uuid,
+        discard_offloaded: bool,
+    ) -> Result<bool, AppError> {
         let mut tx = self.pool.begin().await?;
+        // The write comes first: from here on nobody else can add such files.
+        // Removing old files has to be chosen again for the next link.
+        sqlx::query(
+            "UPDATE drive_media_settings SET keep_old_on_drive = 0, offload_stopped = NULL, \
+                fetch_back = NULL, fetch_reason = NULL, fetch_retry_at = NULL WHERE user_id = ?",
+        )
+        .bind(user_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        if !discard_offloaded {
+            let files: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM drive_offloaded WHERE user_id = ?")
+                    .bind(user_id.to_string())
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if files > 0 {
+                tx.rollback().await?;
+                return Ok(false);
+            }
+        }
         sqlx::query(
             "UPDATE drive_media_settings SET \
                 paused = 0, disconnecting = 0, media_folder_id = NULL, scan_needed = 1, \
@@ -2366,6 +2449,12 @@ impl Database {
         .await?;
         sqlx::query(crate::backup::media_store::RESET_UNFINISHED)
             .bind(now_ms())
+            .bind(user_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        // Disconnecting without deleting takes back an unfinished "delete
+        // everything". Copies of files deleted here still have to go.
+        sqlx::query(crate::backup::media_store::FORGET_REMOVAL)
             .bind(user_id.to_string())
             .execute(&mut *tx)
             .await?;
@@ -2382,7 +2471,7 @@ impl Database {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
 
     pub async fn create_drive_oauth_state(
@@ -2399,8 +2488,8 @@ impl Database {
             .execute(&mut *tx)
             .await?;
         sqlx::query(
-            "INSERT OR REPLACE INTO drive_oauth_states (state_hash, user_id, return_to, expires_at) \
-             VALUES (?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO drive_oauth_states \
+                (state_hash, user_id, return_to, expires_at) VALUES (?, ?, ?, ?)",
         )
         .bind(state_hash)
         .bind(user_id.to_string())
@@ -2409,6 +2498,16 @@ impl Database {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// The user links whatever Google account they choose, see
+    /// `backup/offload.rs`.
+    pub async fn allow_other_drive_account(&self, state_hash: &[u8]) -> Result<(), AppError> {
+        sqlx::query("UPDATE drive_oauth_states SET allow_other_account = 1 WHERE state_hash = ?")
+            .bind(state_hash)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -2421,7 +2520,7 @@ impl Database {
     ) -> Result<Option<DriveOAuthStateRow>, AppError> {
         let row = sqlx::query(
             "DELETE FROM drive_oauth_states WHERE state_hash = ? \
-             RETURNING user_id, return_to, expires_at",
+             RETURNING user_id, return_to, allow_other_account, expires_at",
         )
         .bind(state_hash)
         .fetch_optional(&self.pool)
@@ -2437,7 +2536,11 @@ impl Database {
         }
         let user_id = Uuid::parse_str(&user_id)
             .map_err(|_| AppError::internal("invalid user id in oauth state"))?;
-        Ok(Some(DriveOAuthStateRow { user_id, return_to }))
+        Ok(Some(DriveOAuthStateRow {
+            user_id,
+            return_to,
+            allow_other_account: row.try_get::<i64, _>("allow_other_account")? != 0,
+        }))
     }
 }
 
@@ -2477,6 +2580,8 @@ pub struct DriveBackupRow {
     pub name: String,
     pub size: i64,
     pub sha256: String,
+    /// Messages in the archive; unknown for archives of older servers.
+    pub messages: Option<i64>,
     pub created_at: i64,
 }
 
@@ -2484,6 +2589,7 @@ pub struct DriveBackupRow {
 pub struct DriveOAuthStateRow {
     pub user_id: Uuid,
     pub return_to: String,
+    pub allow_other_account: bool,
 }
 
 fn drive_account_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<DriveAccountRow, AppError> {
@@ -2518,6 +2624,7 @@ fn drive_backup_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<DriveBackupRow
         name: row.try_get("name")?,
         size: row.try_get("size")?,
         sha256: row.try_get("sha256")?,
+        messages: row.try_get("messages")?,
         created_at: row.try_get("created_at")?,
     })
 }
@@ -3102,6 +3209,68 @@ const SERVER_SCHEMA: &[&str] = &[
         created_at INTEGER NOT NULL,
         PRIMARY KEY(user_id, drive_file_id)
     )",
+    // Files whose only copy is on Drive. Written before the local file goes.
+    "CREATE TABLE IF NOT EXISTS drive_offloaded (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        media_id TEXT NOT NULL,
+        drive_file_id TEXT NOT NULL,
+        plain_size INTEGER NOT NULL,
+        cipher_size INTEGER NOT NULL,
+        local_bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        md5 TEXT NOT NULL,
+        lost INTEGER NOT NULL DEFAULT 0,
+        want_back INTEGER NOT NULL DEFAULT 0,
+        tries INTEGER NOT NULL DEFAULT 0,
+        changed_at INTEGER NOT NULL,
+        PRIMARY KEY(user_id, media_id)
+    )",
+    // Restores from Google Drive (backup/restore.rs), at most one active per
+    // user. The row of the last one stays for the status.
+    "CREATE TABLE IF NOT EXISTS drive_restores (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        active INTEGER NOT NULL DEFAULT 1,
+        state TEXT NOT NULL DEFAULT 'running',
+        phase TEXT NOT NULL DEFAULT 'downloading',
+        reason TEXT,
+        retry_at INTEGER,
+        hold_attempts INTEGER NOT NULL DEFAULT 0,
+        backup_id TEXT NOT NULL,
+        backup_created_at INTEGER,
+        replace_existing INTEGER NOT NULL,
+        keep_previous INTEGER NOT NULL DEFAULT 0,
+        session_hash BLOB NOT NULL,
+        same_key INTEGER NOT NULL,
+        owner_tag TEXT NOT NULL,
+        google_email TEXT,
+        done_bytes INTEGER NOT NULL DEFAULT 0,
+        total_bytes INTEGER NOT NULL DEFAULT 0,
+        chats INTEGER NOT NULL DEFAULT 0,
+        messages INTEGER NOT NULL DEFAULT 0,
+        files_listed INTEGER NOT NULL DEFAULT 0,
+        never_backed_up INTEGER NOT NULL DEFAULT 0,
+        started_at INTEGER NOT NULL,
+        messages_restored_at INTEGER,
+        finished_at INTEGER,
+        previous_until INTEGER
+    )",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_drive_restores_active \
+        ON drive_restores(user_id) WHERE active = 1",
+    "CREATE INDEX IF NOT EXISTS idx_drive_restores_user \
+        ON drive_restores(user_id, started_at DESC)",
+    "CREATE TABLE IF NOT EXISTS drive_restore_media (
+        restore_id TEXT NOT NULL REFERENCES drive_restores(id) ON DELETE CASCADE,
+        media_id TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'pending',
+        size INTEGER NOT NULL,
+        sha256 TEXT,
+        sort_at INTEGER NOT NULL,
+        tries INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(restore_id, media_id)
+    )",
+    "CREATE INDEX IF NOT EXISTS idx_drive_restore_media_queue \
+        ON drive_restore_media(restore_id, state, tries, sort_at DESC)",
 ];
 
 #[cfg(test)]

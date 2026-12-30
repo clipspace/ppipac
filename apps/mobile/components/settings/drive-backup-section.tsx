@@ -21,6 +21,15 @@ import {
   DriveMediaPanel,
   type DriveMediaAction,
 } from "@/components/settings/drive-media-panel";
+import {
+  DriveOffloadSection,
+  DriveUnlinkedFiles,
+} from "@/components/settings/drive-offload-section";
+import {
+  DriveRestoreSection,
+  type RestoreOffer,
+} from "@/components/settings/drive-restore-section";
+import { takeRestoreWanted } from "@/components/drive-restore-provider";
 import { AppText } from "@/components/ui/app-text";
 import { Button } from "@/components/ui/button";
 import { useDialog } from "@/components/ui/dialog";
@@ -61,6 +70,12 @@ import {
   type DriveSettingsUpdate,
   type DriveStatus,
 } from "@/lib/drive-media";
+import {
+  filesAndSize,
+  offloadErrorText,
+  onlyOnDrive,
+  type OnlyOnDrive,
+} from "@/lib/drive-offload";
 import { formatFullTimestamp } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { colors } from "@/lib/theme";
@@ -70,7 +85,12 @@ const RUN_POLL_INTERVAL_MS = 3_000;
 const RUN_POLL_DEADLINE_MS = 60_000;
 
 type LoadState = "loading" | "ready" | "error";
-type SettingsBusy = "auto_enabled" | "media_enabled" | "retention" | null;
+type SettingsBusy =
+  | "auto_enabled"
+  | "media_enabled"
+  | "offload"
+  | "retention"
+  | null;
 type ListState = "idle" | "loading" | "ready" | "error";
 
 interface Snack {
@@ -161,6 +181,9 @@ function AccountDriveBackupSection() {
   const [authPending, setAuthPending] = useState(false);
   const [disconnectBusy, setDisconnectBusy] = useState(false);
   const [mediaBusy, setMediaBusy] = useState(false);
+  const [offloadBusy, setOffloadBusy] = useState(false);
+  /** Google was asked with another account than the one holding the files. */
+  const [otherAccount, setOtherAccount] = useState(false);
   const [settling, setSettling] = useState(false);
   const [appActive, setAppActive] = useState(
     () => AppState.currentState !== "background",
@@ -179,6 +202,13 @@ function AccountDriveBackupSection() {
   const [listState, setListState] = useState<ListState>("idle");
   const [backups, setBackups] = useState<DriveBackupFile[]>([]);
   const [listErrorKey, setListErrorKey] = useState<TranslationKey | null>(null);
+
+  const [offer, setOffer] = useState<RestoreOffer>(null);
+  const clearOffer = useCallback(() => setOffer(null), []);
+  const userId = auth.user?.id;
+  useEffect(() => {
+    if (takeRestoreWanted(userId)) setOffer("wanted");
+  }, [userId]);
 
   const [snack, setSnack] = useState<Snack | null>(null);
 
@@ -241,7 +271,9 @@ function AccountDriveBackupSection() {
         setLoadState("ready");
         if (next.connected && authPendingRef.current) {
           setPending(false);
+          setOtherAccount(false);
           setSettling(true);
+          setOffer((previous) => previous ?? "connected");
           announceConnected();
         }
       } catch (cause) {
@@ -406,10 +438,12 @@ function AccountDriveBackupSection() {
     if (consumedCallbackRef.current === callbackKey) return;
     consumedCallbackRef.current = callbackKey;
     const toast = driveCallbackToast(callback);
+    setOtherAccount(callback.reason === "other_google_account");
     if (callback.result === "connected") {
       connectedAnnouncedRef.current = true;
       // The first files are queued moments after connecting.
       setSettling(true);
+      setOffer((previous) => previous ?? "connected");
     }
     showSnack(tRef.current(toast.key), toast.tone);
     setPending(false);
@@ -418,11 +452,14 @@ function AccountDriveBackupSection() {
     router.setParams({ drive: undefined, reason: undefined });
   }, [callbackKey, refreshStatus, router, setPending, showSnack]);
 
-  async function handleConnect() {
+  async function handleConnect(allowOther = false) {
     if (connectBusy) return;
     setConnectBusy(true);
     try {
-      const { auth_url } = await api.driveBackupConnect(DRIVE_DETAIL_RETURN);
+      const { auth_url } = await api.driveBackupConnect(
+        DRIVE_DETAIL_RETURN,
+        allowOther,
+      );
       if (!isSafeDriveAuthUrl(auth_url)) {
         showSnack(tRef.current("settings.backupDrive.connectFailed"), "error");
         return;
@@ -556,7 +593,7 @@ function AccountDriveBackupSection() {
       const next = await api.driveBackupUpdateSettings(patch);
       if (!aliveRef.current) return;
       if (gate.finishAction(action)) setStatus(next);
-      if (patch.media_enabled) setSettling(true);
+      if (patch.media_enabled || patch.keep_old_only_on_drive) setSettling(true);
       if (kind === "retention") {
         setRetentionDirty(false);
         showSnack(tRef.current("settings.backupDrive.saved"), "success");
@@ -570,7 +607,11 @@ function AccountDriveBackupSection() {
         setLoadErrorKey(null);
         setLoadState("ready");
       }
-      showSnack(tRef.current(driveErrorKeyFor(cause)), "error");
+      showSnack(
+        offloadErrorText(cause, locale, tRef.current) ??
+          tRef.current(driveErrorKeyFor(cause)),
+        "error",
+      );
     } finally {
       if (aliveRef.current) setSettingsBusy(null);
     }
@@ -593,6 +634,97 @@ function AccountDriveBackupSection() {
     } finally {
       if (aliveRef.current) setMediaBusy(false);
     }
+  }
+
+  /** Bringing files back, stopping that, or going on after a failed test. */
+  async function runOffload(send: () => Promise<DriveStatus>) {
+    if (offloadBusy) return;
+    const gate = gateRef.current;
+    const action = gate.startAction();
+    setOffloadBusy(true);
+    try {
+      const next = await send();
+      if (!aliveRef.current) return;
+      if (gate.finishAction(action)) setStatus(next);
+      setSettling(true);
+    } catch (cause) {
+      gate.finishAction(action);
+      if (!aliveRef.current) return;
+      // Another device was faster; the fresh status says so by itself.
+      if (!isApiError(cause) || cause.code !== "nothing_to_fetch") {
+        showSnack(
+          offloadErrorText(cause, locale, tRef.current) ??
+            tRef.current(driveErrorKeyFor(cause)),
+          "error",
+        );
+      }
+      refreshStatus();
+    } finally {
+      if (aliveRef.current) setOffloadBusy(false);
+    }
+  }
+
+  /** The last step before files are gone for good; closing it changes nothing. */
+  function confirmGiveUp(only: OnlyOnDrive, removeFiles: boolean) {
+    dialog.show({
+      title: t("settings.backupDrive.offload.disconnect.confirmTitle"),
+      message: t(
+        only.lost
+          ? "settings.backupDrive.offload.lost"
+          : removeFiles
+            ? "settings.backupDrive.offload.disconnect.removeText"
+            : "settings.backupDrive.offload.disconnect.keepText",
+        filesAndSize(only.files, only.bytes, locale),
+      ),
+      actions: [
+        {
+          label: t(
+            removeFiles
+              ? "settings.backupDrive.offload.disconnect.confirmRemove"
+              : "settings.backupDrive.offload.disconnect.confirmKeep",
+          ),
+          destructive: true,
+          onPress: () => void handleDisconnect(removeFiles, true),
+        },
+        { label: t("common.cancel"), cancel: true },
+      ],
+    });
+  }
+
+  /**
+   * The server refused to disconnect, because files are only on Drive.
+   * Bringing them back is the main way; giving them up takes a second step.
+   */
+  function askAboutOnlyOnDrive(only: OnlyOnDrive, removeFiles: boolean) {
+    if (only.lost) {
+      confirmGiveUp(only, removeFiles);
+      return;
+    }
+    dialog.show({
+      title: t("settings.backupDrive.offload.disconnect.title"),
+      message: [
+        t(
+          "settings.backupDrive.offload.disconnect.body",
+          filesAndSize(only.files, only.bytes, locale),
+        ),
+        t("settings.backupDrive.offload.disconnect.backHint"),
+      ].join("\n\n"),
+      actions: [
+        {
+          label: t("settings.backupDrive.offload.disconnect.back"),
+          onPress: () =>
+            void runOffload(() =>
+              api.driveFetchBack({ disconnect: true, removeFiles }),
+            ),
+        },
+        {
+          label: t("settings.backupDrive.offload.disconnect.without"),
+          destructive: true,
+          onPress: () => confirmGiveUp(only, removeFiles),
+        },
+        { label: t("common.cancel"), cancel: true },
+      ],
+    });
   }
 
   function submitRetention() {
@@ -643,13 +775,13 @@ function AccountDriveBackupSection() {
     });
   }
 
-  async function handleDisconnect(removeFiles: boolean) {
+  async function handleDisconnect(removeFiles: boolean, discard = false) {
     if (disconnectBusy) return;
     const gate = gateRef.current;
     const action = gate.startAction();
     setDisconnectBusy(true);
     try {
-      const next = await api.driveBackupDisconnect(removeFiles);
+      const next = await api.driveBackupDisconnect(removeFiles, discard);
       if (!aliveRef.current) return;
       if (gate.finishAction(action)) setStatus(next);
       setPlainBlocked(false);
@@ -665,6 +797,11 @@ function AccountDriveBackupSection() {
     } catch (cause) {
       gate.finishAction(action);
       if (!aliveRef.current) return;
+      const only = onlyOnDrive(cause, status?.offload);
+      if (only) {
+        askAboutOnlyOnDrive(only, removeFiles);
+        return;
+      }
       if (isPlainModeError(cause)) {
         setPlainBlocked(true);
         setStatus(null);
@@ -729,6 +866,34 @@ function AccountDriveBackupSection() {
             {snack.message}
           </AppText>
         </View>
+      ) : null}
+
+      {otherAccount && status?.configured ? (
+        <Notice tone="warn">
+          <View style={styles.pendingBody}>
+            <AppText variant="meta" color={colors.ink}>
+              {t("settings.backupDrive.offload.otherAccount")}
+            </AppText>
+            <View style={styles.rowStart}>
+              <Button
+                variant="solid"
+                size="sm"
+                onPress={() => void handleConnect()}
+                disabled={connectBusy}
+              >
+                {t("settings.backupDrive.connect")}
+              </Button>
+              <Button
+                variant="quiet"
+                size="sm"
+                onPress={() => void handleConnect(true)}
+                disabled={connectBusy}
+              >
+                {t("settings.backupDrive.offload.otherAccountAction")}
+              </Button>
+            </View>
+          </View>
+        </Notice>
       ) : null}
 
       {isPlain ? (
@@ -856,6 +1021,10 @@ function AccountDriveBackupSection() {
                   : driveErrorKey(status.last_error_code),
               )}
             </Notice>
+          ) : null}
+
+          {status.offload ? (
+            <DriveUnlinkedFiles offload={status.offload} />
           ) : null}
         </View>
       ) : status ? (
@@ -1030,6 +1199,44 @@ function AccountDriveBackupSection() {
                 onReconnect={() => void handleConnect()}
               />
             ) : null}
+            {status.offload ? (
+              <>
+                <Rule />
+                <DriveOffloadSection
+                  offload={status.offload}
+                  disabled={offline || offloadBusy}
+                  connectBusy={connectBusy}
+                  onToggle={(on) =>
+                    void patchSettings(
+                      { keep_old_only_on_drive: on },
+                      "offload",
+                    )
+                  }
+                  onFetchBack={() =>
+                    void runOffload(() => api.driveFetchBack())
+                  }
+                  onStop={() =>
+                    void runOffload(() =>
+                      api.driveOffloadAction("fetch-back/cancel"),
+                    )
+                  }
+                  onResume={() =>
+                    void runOffload(() => api.driveOffloadAction("resume"))
+                  }
+                  onReconnect={() => void handleConnect()}
+                  onGiveUp={() =>
+                    confirmGiveUp(
+                      {
+                        files: status.offload?.lost_files ?? 0,
+                        bytes: status.offload?.lost_bytes ?? 0,
+                        lost: true,
+                      },
+                      status.offload?.fetch_back?.remove_files === true,
+                    )
+                  }
+                />
+              </>
+            ) : null}
             <Rule />
             <View style={styles.retention}>
               <View style={styles.retentionControls}>
@@ -1203,6 +1410,18 @@ function AccountDriveBackupSection() {
             ) : null}
           </View>
         </View>
+      ) : null}
+
+      {!isPlain && loadState === "ready" && status?.configured &&
+      !status.disconnecting ? (
+        <DriveRestoreSection
+          connected={status.connected}
+          locked={locked}
+          connectBusy={connectBusy}
+          offer={offer}
+          onOfferDone={clearOffer}
+          onReconnect={() => void handleConnect()}
+        />
       ) : null}
 
       <View style={styles.privacyCard}>

@@ -64,6 +64,7 @@ import { useVideoInViewport } from "@/components/video-visibility";
 import {
   discardMediaDownload,
   downloadMedia,
+  explainMediaFailure,
   fetchMediaObjectUrl,
   imageSource,
   playMediaFile,
@@ -90,7 +91,11 @@ import {
   formatDuration,
   formatFullTimestamp,
 } from "@/lib/format";
-import { useI18n, type TranslationKey } from "@/lib/i18n";
+import {
+  translateCurrent,
+  useI18n,
+  type TranslationKey,
+} from "@/lib/i18n";
 import { fitMediaBox, mediaBoxWidth } from "@/lib/bubble-meta";
 import { videoFitRatio } from "@/lib/video-playback";
 import { bubbleTokens, colors, fonts, variant } from "@/lib/theme";
@@ -107,6 +112,7 @@ import { ZoomableImage } from "./ui/zoomable-image";
 import { ViewerSwipeSurface } from "./ui/viewer-swipe-surface";
 import { FullscreenVideo, inlineVideoAvailable } from "./video-player";
 import { InstagramPostViewer } from "./instagram-post-viewer";
+import { PhotoWait, SlowFileNote } from "./media-wait";
 import { VoiceNote } from "./voice-note";
 import { instagramPostUrlFromMetadata } from "@/lib/instagram-reel-link";
 
@@ -303,6 +309,16 @@ function ViewerMediaSurface({
   const [webUri, setWebUri] = useState<string | null>(() =>
     !isVideo && isOriginal ? initialImageUri : null,
   );
+  const [photoLoaded, setPhotoLoaded] = useState(false);
+  /** Bumped by "try again": reloads the photo or restarts the download. */
+  const [attempt, setAttempt] = useState(0);
+  const attemptRef = useRef(attempt);
+  attemptRef.current = attempt;
+  const retry = useCallback(() => {
+    setError(null);
+    setPhotoLoaded(false);
+    setAttempt((count) => count + 1);
+  }, []);
   const [videoUri, setVideoUri] = useState<string | null>(() =>
     isVideo && isOriginal ? initialVideoUri : null,
   );
@@ -455,6 +471,7 @@ function ViewerMediaSurface({
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [
+    attempt,
     initialImageUri,
     isOriginal,
     isVideo,
@@ -535,6 +552,7 @@ function ViewerMediaSurface({
     };
   }, [
     active,
+    attempt,
     gestureActiveSV,
     isCurrent,
     isVideo,
@@ -582,6 +600,24 @@ function ViewerMediaSurface({
         : null
       : imageSource(media.id, { thumbnail: true, reveal: revealArchived });
 
+  const problem = error ? (
+    // Only the button takes touches, so the swipe still works around it.
+    <View style={styles.viewerError} pointerEvents="box-none">
+      <View pointerEvents="none">
+        <AppText
+          variant="micro"
+          color={colors.text}
+          style={styles.viewerErrorText}
+        >
+          {error}
+        </AppText>
+      </View>
+      <TextButton onPress={retry} color={colors.text}>
+        {t("common.tryAgain")}
+      </TextButton>
+    </View>
+  ) : null;
+
   if (isVideo) {
     if (!isCurrent) {
       return (
@@ -626,31 +662,30 @@ function ViewerMediaSurface({
               accessibilityIgnoresInvertColors
             />
           ) : null}
-          <View style={styles.viewerLoading} pointerEvents="none">
-            <ActivityIndicator size="small" color={colors.text} />
-            <AppText variant="micro" color={colors.text}>
-              {!loadingProgress.indeterminate
-                ? t("media.loadingVideoProgress", {
-                    progress: loadingProgress.percent,
-                  })
-                : t("media.loadingVideo")}
-            </AppText>
-            <View style={styles.viewerProgressBar}>
-              <ProgressBar
-                value={loadingProgress.value}
-                height={3}
-                live={loadingProgress.indeterminate}
-                label={t("media.loadingTheVideo")}
-              />
-            </View>
-          </View>
-          {error ? (
-            <View style={styles.viewerError} pointerEvents="none">
+          {error ? null : (
+            <View style={styles.viewerLoading} pointerEvents="none">
+              <ActivityIndicator size="small" color={colors.text} />
               <AppText variant="micro" color={colors.text}>
-                {error}
+                {!loadingProgress.indeterminate
+                  ? t("media.loadingVideoProgress", {
+                      progress: loadingProgress.percent,
+                    })
+                  : t("media.loadingVideo")}
               </AppText>
+              <View style={styles.viewerProgressBar}>
+                <ProgressBar
+                  value={loadingProgress.value}
+                  height={3}
+                  live={loadingProgress.indeterminate}
+                  label={t("media.loadingTheVideo")}
+                />
+              </View>
+              {loadingProgress.indeterminate ? (
+                <SlowFileNote key={attempt} color={colors.text} />
+              ) : null}
             </View>
-          ) : null}
+          )}
+          {problem}
         </ViewerSwipeSurface>
       );
     }
@@ -692,7 +727,20 @@ function ViewerMediaSurface({
 
   return (
     <View style={styles.viewerSurface}>
+      {/* The preview is always on the server, also when the photo is not. */}
+      {!photoLoaded && poster ? (
+        <View style={styles.viewerLoading} pointerEvents="none">
+          <Image
+            source={poster}
+            style={styles.viewerPoster}
+            contentFit="contain"
+            accessible={false}
+            accessibilityIgnoresInvertColors
+          />
+        </View>
+      ) : null}
       <ZoomableImage
+        key={attempt}
         source={source}
         imageSize={
           media.width && media.height
@@ -714,14 +762,27 @@ function ViewerMediaSurface({
         cachePolicy={viewOnce ? "memory" : "memory-disk"}
         pointers={isCurrent ? pointers : undefined}
         onPinchEnd={isCurrent ? onPinchEnd : undefined}
-        onLoad={isOriginal ? () => onPhotoLoadRef.current?.() : undefined}
-        onError={() =>
+        onLoad={() => {
+          setPhotoLoaded(true);
+          setError(null);
+          if (isOriginal) onPhotoLoadRef.current?.();
+        }}
+        onError={() => {
           setError(
             viewOnce
               ? t("media.viewOnceOpenFailed")
               : t("media.loadFailed"),
-          )
-        }
+          );
+          if (Platform.OS === "web") return;
+          // expo-image does not say why; ask the server for the reason.
+          const failed = attempt;
+          void explainMediaFailure(media.id, { reveal: request.reveal }).then(
+            (reason) => {
+              if (!reason || attemptRef.current !== failed) return;
+              setError((current) => (current ? reason : current));
+            },
+          );
+        }}
         onTap={isCurrent ? onToggleChrome : undefined}
         onZoomedTap={isCurrent ? onToggleChrome : undefined}
         onZoomChange={isCurrent ? onZoomChange : undefined}
@@ -734,13 +795,12 @@ function ViewerMediaSurface({
         swipeHasNext={swipeHasNext}
         onSwipe={isCurrent ? onSwipe : undefined}
       />
-      {error ? (
-        <View style={styles.viewerError} pointerEvents="none">
-          <AppText variant="micro" color={colors.text}>
-            {error}
-          </AppText>
+      {photoLoaded || error ? null : (
+        <View style={styles.viewerLoading} pointerEvents="none">
+          <PhotoWait key={attempt} />
         </View>
-      ) : null}
+      )}
+      {problem}
     </View>
   );
 }
@@ -869,6 +929,11 @@ const MediaViewBody = memo(function MediaViewBody({
     "loading" | "loading-full" | "loaded" | "error"
   >("loading");
   const [imageRetry, setImageRetry] = useState(0);
+  /** Why the preview or sticker failed, once the server said so. */
+  const [imageReason, setImageReason] = useState<string | null>(null);
+  /** What "try again" under the bubble repeats; null hides the button. */
+  const [retryAction, setRetryAction] = useState<"file" | "audio" | null>(null);
+  const [audioRetry, setAudioRetry] = useState(0);
   const reduced = useReducedMotion();
   const [viewerMounted, setViewerMounted] = useState(false);
   const viewer = useSharedValue(0);
@@ -999,6 +1064,10 @@ const MediaViewBody = memo(function MediaViewBody({
   } | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportDenied, setExportDenied] = useState(false);
+  /** The save or share that failed, for its "try again". */
+  const [exportFailed, setExportFailed] = useState<"save" | "share" | null>(
+    null,
+  );
   const [notice, setNotice] = useState<string | null>(null);
   const exportLockRef = useRef<ReturnType<typeof createExclusiveLock> | null>(
     null,
@@ -1436,8 +1505,13 @@ const MediaViewBody = memo(function MediaViewBody({
         setThumbUri(uri);
         setImageState("loaded");
         return;
-      } catch {
+      } catch (cause) {
         if (!active) return;
+        // The card already says that it failed; only a real reason adds to it.
+        const reason = cause instanceof Error ? cause.message : null;
+        setImageReason(
+          reason === translateCurrent("media.loadFailed") ? null : reason,
+        );
       }
       if (thumbWidthParam) {
         // An older server answers 400 for an unknown width; keep the bubble
@@ -1556,6 +1630,23 @@ const MediaViewBody = memo(function MediaViewBody({
     revealArchived,
   ]);
 
+  // A native image only reports that it failed; ask the server for the reason.
+  const failedMediaId =
+    Platform.OS !== "web" && imageState === "error" ? media?.id : undefined;
+  useEffect(() => {
+    if (!failedMediaId) return;
+    let current = true;
+    void explainMediaFailure(failedMediaId, {
+      thumbnail: thumbMode,
+      reveal: revealArchived,
+    }).then((reason) => {
+      if (current) setImageReason(reason);
+    });
+    return () => {
+      current = false;
+    };
+  }, [failedMediaId, revealArchived, thumbMode]);
+
   if (!media) return null;
   const label = t(mediaKindKey(media.kind));
 
@@ -1633,6 +1724,7 @@ const MediaViewBody = memo(function MediaViewBody({
     const proceed = async () => {
       setDownloading(true);
       setError(null);
+      setRetryAction(null);
       setVideoHint(null);
       bubbleProgressKeyRef.current = null;
       setDownloadProgress(0);
@@ -1697,6 +1789,7 @@ const MediaViewBody = memo(function MediaViewBody({
           setError(t("media.alreadyViewed"));
         } else {
           setError(reason);
+          setRetryAction("file");
         }
       } finally {
         setDownloading(false);
@@ -1744,6 +1837,7 @@ const MediaViewBody = memo(function MediaViewBody({
     uri: string,
   ) {
     setError(null);
+    setRetryAction(null);
     setVideoHint(null);
     try {
       const target = await playMediaFile(uri, {
@@ -1764,6 +1858,7 @@ const MediaViewBody = memo(function MediaViewBody({
 
   function retryImage() {
     setError(null);
+    setImageReason(null);
     setManualLoad(true);
     const escalate = thumbFailed && mayFallBackToFull;
     if (escalate) setPreferFull(true);
@@ -1781,6 +1876,7 @@ const MediaViewBody = memo(function MediaViewBody({
     setDownloading(true);
     setError(null);
     bubbleProgressKeyRef.current = null;
+    setRetryAction(null);
     setDownloadProgress(0);
     try {
       return await downloadMedia(media!, {
@@ -1793,6 +1889,7 @@ const MediaViewBody = memo(function MediaViewBody({
           ? cause.message
           : t("media.voiceLoadFailed"),
       );
+      setRetryAction("audio");
       return null;
     } finally {
       setDownloading(false);
@@ -1837,6 +1934,7 @@ const MediaViewBody = memo(function MediaViewBody({
     const kind = activeKindLower;
     setExportError(null);
     setExportDenied(false);
+    setExportFailed(null);
     setNotice(null);
     setExporting({ action, progress: 0 });
     try {
@@ -1876,6 +1974,7 @@ const MediaViewBody = memo(function MediaViewBody({
             ? t("media.saveKindFailed", { kind })
             : t("media.shareKindFailed", { kind }),
       );
+      setExportFailed(action);
     } finally {
       setExporting(null);
       lock.release();
@@ -1976,6 +2075,9 @@ const MediaViewBody = memo(function MediaViewBody({
                 <AppText variant="body" color={colors.text} numberOfLines={1}>
                   {t("media.stickerLoadFailed")}
                 </AppText>
+                {imageReason ? (
+                  <AppText variant="micro">{imageReason}</AppText>
+                ) : null}
                 <AppText variant="micro">{t("media.tapToRetry")}</AppText>
               </View>
             </Pressable>
@@ -1998,6 +2100,9 @@ const MediaViewBody = memo(function MediaViewBody({
                 <AppText variant="body" color={colors.text} numberOfLines={1}>
                   {t("media.kindLoadFailed", { label })}
                 </AppText>
+                {imageReason ? (
+                  <AppText variant="micro">{imageReason}</AppText>
+                ) : null}
                 <AppText variant="micro">{t("media.tapToRetry")}</AppText>
               </View>
             </Pressable>
@@ -2136,6 +2241,7 @@ const MediaViewBody = memo(function MediaViewBody({
           // view-once clip keeps the existing open flow: playing it inline
           // would spend the one view behind the confirmation.
           onPrepare={message.view_once ? undefined : prepareAudio}
+          retrySignal={audioRetry}
         />
       ) : (
         <Pressable
@@ -2194,10 +2300,23 @@ const MediaViewBody = memo(function MediaViewBody({
         </Pressable>
       )}
 
+      {downloading && !downloadProgress ? <SlowFileNote /> : null}
+
       {error ? (
         <AppText variant="micro" color={colors.danger}>
           {error}
         </AppText>
+      ) : null}
+      {error && retryAction ? (
+        <TextButton
+          onPress={() => {
+            if (retryAction === "audio") setAudioRetry((count) => count + 1);
+            else void openFile();
+          }}
+          color={colors.text}
+        >
+          {t("common.tryAgain")}
+        </TextButton>
       ) : null}
 
       {posterIsVideo && videoHint ? (
@@ -2355,6 +2474,14 @@ const MediaViewBody = memo(function MediaViewBody({
                       {t("media.picker.openSettings")}
                     </TextButton>
                   ) : null}
+                  {exportError && exportFailed ? (
+                    <TextButton
+                      onPress={() => void exportPhoto(exportFailed)}
+                      color={colors.text}
+                    >
+                      {t("common.tryAgain")}
+                    </TextButton>
+                  ) : null}
 
                   {exporting ? (
                     <View style={styles.exportProgress}>
@@ -2373,6 +2500,9 @@ const MediaViewBody = memo(function MediaViewBody({
                           kind: activeKindLower,
                         })}
                       />
+                      {exporting.progress === 0 ? (
+                        <SlowFileNote color={colors.text} />
+                      ) : null}
                     </View>
                   ) : null}
 
@@ -2681,7 +2811,9 @@ const styles = StyleSheet.create({
     right: 24,
     bottom: 120,
     alignItems: "center",
+    gap: 4,
   },
+  viewerErrorText: { textAlign: "center" },
   actionBar: {
     position: "absolute",
     left: 0,

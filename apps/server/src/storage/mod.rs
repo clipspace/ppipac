@@ -32,6 +32,7 @@ use sqlx::{Row, SqlitePool};
 use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
+use crate::backup::offload::{FetchError, Fetcher};
 use crate::contact_names::{
     is_non_person_jid, is_placeholder_name, looks_like_opaque_contact_token, valid_contact_name,
     valid_sender_phone_label,
@@ -589,6 +590,40 @@ const MESSAGES_SCHEMA: &[&str] = &[
         acked_at INTEGER,
         updated_at INTEGER NOT NULL
     )",
+    // Files whose row or message was deleted on purpose. The Drive backup
+    // removes a copy only when it finds its id here (or a deleted message): a
+    // file that merely vanished, because the database was lost or replaced by
+    // an older one, leaves no trace and keeps its copy.
+    "CREATE TABLE IF NOT EXISTS media_deletions (
+        media_id TEXT PRIMARY KEY,
+        deleted_at INTEGER NOT NULL
+    )",
+];
+
+/// Key in `settings`: when this database file was created (milliseconds).
+/// Missing in databases from before the key existed.
+pub const DB_CREATED_AT: &str = "db_created_at";
+
+/// Column of `messages` and `media`: keep the row's content out of backups.
+pub(crate) const NO_CLOUD_BACKUP: &str = "no_cloud_backup";
+
+/// Triggers, so that every way of deleting (also through a foreign key) leaves
+/// its evidence in the same transaction. Created after the column migrations.
+const MESSAGES_TRIGGERS: &[&str] = &[
+    "CREATE TRIGGER IF NOT EXISTS trg_media_deleted AFTER DELETE ON media BEGIN \
+        INSERT OR REPLACE INTO media_deletions (media_id, deleted_at) \
+        VALUES (OLD.id, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); \
+     END",
+    "CREATE TRIGGER IF NOT EXISTS trg_message_media_deleted AFTER DELETE ON messages \
+     WHEN OLD.media_id IS NOT NULL BEGIN \
+        INSERT OR REPLACE INTO media_deletions (media_id, deleted_at) \
+        VALUES (OLD.media_id, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); \
+     END",
+    "CREATE TRIGGER IF NOT EXISTS trg_message_media_replaced AFTER UPDATE OF media_id ON messages \
+     WHEN OLD.media_id IS NOT NULL AND OLD.media_id IS NOT NEW.media_id BEGIN \
+        INSERT OR REPLACE INTO media_deletions (media_id, deleted_at) \
+        VALUES (OLD.media_id, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)); \
+     END",
 ];
 
 /// Indexes are created after [`migrate_messages_schema`] because older
@@ -1097,6 +1132,8 @@ pub struct StorageManager {
     /// opening in parallel. Entries are never removed; the map is bounded by
     /// the number of users on the instance.
     opening: Mutex<HashMap<Uuid, Arc<Mutex<()>>>>,
+    /// Gets files that are kept only on the user's Google Drive.
+    remote: std::sync::OnceLock<Arc<Fetcher>>,
 }
 
 impl StorageManager {
@@ -1106,7 +1143,13 @@ impl StorageManager {
             data_dir,
             cache: RwLock::new(HashMap::new()),
             opening: Mutex::new(HashMap::new()),
+            remote: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Call once, before any storage is opened.
+    pub fn set_remote(&self, remote: Arc<Fetcher>) {
+        let _ = self.remote.set(remote);
     }
 
     /// The open lock for `user_id`, creating it on first use. The map lock is
@@ -1163,7 +1206,10 @@ impl StorageManager {
             }
             Err(error) => return Err(error),
         };
-        let storage = Arc::new(storage);
+        let storage = Arc::new(UserStorage {
+            remote: self.remote.get().cloned(),
+            ..storage
+        });
 
         let mut cache = self.cache.write().await;
         if let Some(existing) = cache.get(&user.id) {
@@ -1197,6 +1243,31 @@ impl StorageManager {
 
     pub async fn clear(&self) {
         self.cache.write().await.clear();
+    }
+
+    /// Close a user's database and keep it closed while the returned guard
+    /// lives, so that its files can be replaced. Waits for running requests;
+    /// `None` when some do not finish within `patience`.
+    pub(crate) async fn close_for(
+        &self,
+        user_id: Uuid,
+        patience: std::time::Duration,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let guard = self.open_lock(user_id).await.lock_owned().await;
+        let Some(storage) = self.cache.write().await.remove(&user_id) else {
+            return Some(guard);
+        };
+        let deadline = tokio::time::Instant::now() + patience;
+        while Arc::strong_count(&storage) > 1 {
+            if tokio::time::Instant::now() >= deadline {
+                // Still the right handle for everybody.
+                self.cache.write().await.insert(user_id, storage);
+                return None;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        storage.pool.close().await;
+        Some(guard)
     }
 }
 
@@ -1333,8 +1404,9 @@ pub struct MediaBackupItem {
 #[derive(Debug, Default)]
 pub struct MediaBackupInventory {
     pub items: HashMap<Uuid, MediaBackupItem>,
-    /// Number of chats; zero together with no media means an empty database.
-    pub chats: i64,
+    /// Files that were deleted on purpose, or whose message was. An id may also
+    /// be in `items`: then something else still uses the file.
+    pub deleted: HashSet<Uuid>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1636,6 +1708,7 @@ pub struct UserStorage {
     pool: SqlitePool,
     media_dir: PathBuf,
     paths: UserPaths,
+    remote: Option<Arc<Fetcher>>,
     /// Per-message locks that serialize poll read-modify-write updates.
     /// Votes, bridge updates and replayed poll echoes all rewrite the same
     /// `messages.poll_json`; without a lock two concurrent readers can each
@@ -1747,6 +1820,7 @@ impl UserStorage {
             pool,
             media_dir: paths.media_dir(),
             paths,
+            remote: None,
             poll_locks: Mutex::new(HashMap::new()),
             chat_media_cache: std::sync::Mutex::new(ChatMediaCache {
                 generation: 0,
@@ -2767,6 +2841,17 @@ impl UserStorage {
             };
             if let Some(existing_id) = existing {
                 outcome.duplicates += 1;
+                let transient = new.view_once
+                    || new
+                        .raw_metadata
+                        .as_ref()
+                        .is_some_and(crate::models::metadata_is_disappearing);
+                if transient {
+                    sqlx::query("UPDATE messages SET no_cloud_backup = 1 WHERE id = ?")
+                        .bind(&existing_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
                 let existing_uuid = Uuid::parse_str(&existing_id).ok();
                 if let Some(existing_uuid) = existing_uuid {
                     let row =
@@ -5983,35 +6068,74 @@ impl UserStorage {
             .ok_or_else(|| AppError::internal("media disappeared after insert"))
     }
 
+    /// Was the file view-once, expiring or in a disappearing message, or is it
+    /// a copy of such a file? Unreadable metadata counts as yes.
+    pub async fn media_is_transient(&self, id: Uuid) -> Result<bool, AppError> {
+        let inventory = self.media_backup_inventory(Some(id)).await?;
+        Ok(inventory.items.get(&id).is_some_and(|item| {
+            matches!(
+                item.verdict,
+                MediaBackupVerdict::Never | MediaBackupVerdict::Unknown
+            )
+        }))
+    }
+
+    /// Keep a file out of cloud backups for good. Call it before a message
+    /// uses the file: until then it is not backed up anyway.
+    pub async fn exclude_media_from_cloud(&self, id: Uuid) -> Result<(), AppError> {
+        sqlx::query("UPDATE media SET no_cloud_backup = 1 WHERE id = ?")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// A replayed event says that a stored message is meant to vanish. Changes
+    /// nothing for the user, only what may go into a cloud backup.
+    pub async fn exclude_message_from_cloud(&self, id: Uuid) -> Result<(), AppError> {
+        sqlx::query("UPDATE messages SET no_cloud_backup = 1 WHERE id = ? AND no_cloud_backup = 0")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Copy one attachment for a new message row, resetting transient flags.
     /// Forwarding kept view-once media as an ordinary message must not carry
     /// the original media row's view-once/expiry state onto the new message.
+    /// Only the exclusion from cloud backups is inherited.
     pub async fn copy_media_reset_transient(
         &self,
         media: &MediaRef,
         view_once: bool,
     ) -> Result<Media, AppError> {
         let (_, bytes) = self.read_media_bytes(media.id).await?;
-        self.insert_media(
-            NewMedia {
-                id: None,
-                kind: media.kind,
-                mime_type: media.mime_type.clone(),
-                file_name: media.file_name.clone(),
-                width: media.width,
-                height: media.height,
-                duration_ms: media.duration_ms,
-                view_once,
-                ephemeral: false,
-                expires_at: None,
-                voice_note: media.voice_note,
-                waveform: media.waveform.clone(),
-                transcription: media.transcription.clone(),
-                transcription_status: media.transcription_status.clone(),
-            },
-            &bytes,
-        )
-        .await
+        let transient = self.media_is_transient(media.id).await?;
+        let copy = self
+            .insert_media(
+                NewMedia {
+                    id: None,
+                    kind: media.kind,
+                    mime_type: media.mime_type.clone(),
+                    file_name: media.file_name.clone(),
+                    width: media.width,
+                    height: media.height,
+                    duration_ms: media.duration_ms,
+                    view_once,
+                    ephemeral: false,
+                    expires_at: None,
+                    voice_note: media.voice_note,
+                    waveform: media.waveform.clone(),
+                    transcription: media.transcription.clone(),
+                    transcription_status: media.transcription_status.clone(),
+                },
+                &bytes,
+            )
+            .await?;
+        if transient {
+            self.exclude_media_from_cloud(copy.id).await?;
+        }
+        Ok(copy)
     }
 
     pub async fn get_media(&self, id: Uuid) -> Result<Option<Media>, AppError> {
@@ -6047,13 +6171,32 @@ impl UserStorage {
         rows.iter().map(media_from_row).collect()
     }
 
+    /// The checked content of a file. This is the way for every reader, for the
+    /// file may be only on the user's Google Drive: then it is fetched from
+    /// there, or the error says why that is not possible right now.
     pub async fn read_media_bytes(&self, id: Uuid) -> Result<(Media, Vec<u8>), AppError> {
         let media = self
             .get_media(id)
             .await?
             .ok_or_else(|| AppError::not_found("media not found"))?;
         let path = self.media_path(id)?;
-        let stored = std::fs::read(&path)?;
+        let stored = match std::fs::read(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match self.fetch_media(id).await {
+                    // Brought back since the look above?
+                    Err(FetchError::Unknown) if path.exists() => std::fs::read(&path)?,
+                    Err(error) => return Err(error.into()),
+                    Ok(content) => {
+                        let expected = media.sha256.as_deref();
+                        if expected.is_some_and(|hash| hash != crypto::sha256_hex(&content)) {
+                            return Err(AppError::internal("media integrity check failed"));
+                        }
+                        return Ok((media, content.to_vec()));
+                    }
+                }
+            }
+            other => other?,
+        };
 
         let plaintext = match self.mode {
             StorageMode::Plain => stored,
@@ -6073,6 +6216,56 @@ impl UserStorage {
         }
 
         Ok((media, plaintext))
+    }
+
+    async fn fetch_media(&self, id: Uuid) -> Result<Arc<zeroize::Zeroizing<Vec<u8>>>, FetchError> {
+        let (Some(remote), Some(key)) = (&self.remote, &self.key) else {
+            return Err(FetchError::Unknown);
+        };
+        remote.fetch(self.user_id, &self.username, key, id).await
+    }
+
+    /// Does anything but an ordinary old message need this file here? Such
+    /// files are not left to Drive alone.
+    pub async fn media_in_use(&self, id: Uuid) -> Result<bool, AppError> {
+        let used: i64 = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM messages WHERE media_id = ?1 AND ( \
+                    starred != 0 OR pinned_at IS NOT NULL OR kind = 'sticker' \
+                    OR (direction = 'outgoing' AND status NOT IN ('sent', 'delivered', 'read')))) \
+                OR EXISTS (SELECT 1 FROM media WHERE id = ?1 AND kind = 'sticker') \
+                OR EXISTS (SELECT 1 FROM chats \
+                    WHERE instr(avatar_url, ?1) > 0 OR instr(draft, ?1) > 0) \
+                OR EXISTS (SELECT 1 FROM contacts WHERE instr(avatar_url, ?1) > 0) \
+                OR EXISTS (SELECT 1 FROM messages WHERE instr(sender_avatar, ?1) > 0)",
+        )
+        .bind(id.to_string())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(used != 0)
+    }
+
+    /// Make the preview while the content is still here.
+    pub(crate) async fn ensure_media_thumbnail(&self, id: Uuid, content: &[u8]) {
+        let exists = self
+            .paths
+            .media_thumbnail_file(&id.to_string())
+            .is_some_and(|path| path.exists());
+        if !exists {
+            self.restore_media_thumbnail(id, content).await;
+        }
+    }
+
+    /// Remove only the content; the previews stay. For a file that is safely
+    /// on Drive, see `backup/offload.rs`.
+    pub(crate) fn remove_local_media(&self, id: Uuid) -> std::io::Result<()> {
+        let path = self
+            .media_path(id)
+            .map_err(|_| std::io::Error::other("invalid media path"))?;
+        std::fs::remove_file(path)?;
+        // Does not matter for safety: a file that is back after a crash is
+        // simply noticed.
+        let _ = std::fs::File::open(&self.media_dir).and_then(|dir| dir.sync_all());
+        Ok(())
     }
 
     /// Read and check one media file without touching the database, for the
@@ -6121,8 +6314,8 @@ impl UserStorage {
         // One statement, so files and messages come from the same moment.
         let mut rows = sqlx::query(
             "SELECT md.id AS media_id, md.size_bytes, md.sha256, md.created_at, \
-                md.view_once AS media_view_once, md.ephemeral, md.expires_at, \
-                m.id AS message_id, m.view_once, m.deleted_at, m.hidden_at, m.timestamp, \
+                md.view_once AS media_view_once, md.ephemeral, md.expires_at, md.no_cloud_backup, \
+                m.id AS message_id, m.view_once, m.no_cloud_backup AS excluded, m.deleted_at, m.hidden_at, m.timestamp, \
                 m.raw_metadata, m.raw_metadata_enc \
              FROM media md LEFT JOIN messages m ON m.media_id = md.id \
              WHERE ?1 IS NULL OR md.id = ?1",
@@ -6139,6 +6332,7 @@ impl UserStorage {
                 std::collections::hash_map::Entry::Vacant(entry) => {
                     let transient = row.try_get::<i64, _>("media_view_once")? != 0
                         || row.try_get::<i64, _>("ephemeral")? != 0
+                        || row.try_get::<i64, _>("no_cloud_backup")? != 0
                         || row.try_get::<Option<i64>, _>("expires_at")?.is_some();
                     entry.insert(MediaBackupItem {
                         id,
@@ -6159,7 +6353,7 @@ impl UserStorage {
             let Some(message_id) = row.try_get::<Option<String>, _>("message_id")? else {
                 continue;
             };
-            if row.try_get::<i64, _>("view_once")? != 0 {
+            if row.try_get::<i64, _>("view_once")? != 0 || row.try_get::<i64, _>("excluded")? != 0 {
                 item.verdict = MediaBackupVerdict::Never;
                 continue;
             }
@@ -6192,14 +6386,17 @@ impl UserStorage {
             }
         }
         drop(rows);
-        let chats: i64 = if only.is_some() {
-            0
-        } else {
-            sqlx::query_scalar("SELECT COUNT(*) FROM chats")
-                .fetch_one(&self.pool)
-                .await?
-        };
-        Ok(MediaBackupInventory { items, chats })
+        let deleted: Vec<String> = sqlx::query_scalar(
+            "SELECT media_id FROM media_deletions WHERE ?1 IS NULL OR media_id = ?1",
+        )
+        .bind(only.as_deref())
+        .fetch_all(&self.pool)
+        .await?;
+        let deleted = deleted
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect();
+        Ok(MediaBackupInventory { items, deleted })
     }
 
     /// Bridges report disappearing messages through the message metadata; the
@@ -6406,6 +6603,29 @@ impl UserStorage {
         Ok(())
     }
 
+    /// Put back the content of a file whose row is there already.
+    pub(crate) fn restore_media_file(&self, id: Uuid, content: &[u8]) -> std::io::Result<()> {
+        let path = self
+            .media_path(id)
+            .map_err(|_| std::io::Error::other("invalid media path"))?;
+        let stored = match (&self.mode, &self.key) {
+            (StorageMode::Encrypted, Some(key)) => {
+                crypto::encrypt_file(key, &self.aad("media", id), content)
+            }
+            (StorageMode::Encrypted, None) => return Err(std::io::Error::other("storage locked")),
+            (StorageMode::Plain, _) => content.to_vec(),
+        };
+        create_dir_private(&self.media_dir)?;
+        atomic_write_private(&path, &stored)
+    }
+
+    /// The preview of a restored file; without one the file itself is shown.
+    pub(crate) async fn restore_media_thumbnail(&self, id: Uuid, content: &[u8]) {
+        if let Ok(Some(media)) = self.get_media(id).await {
+            self.store_thumbnail(id, &media.mime_type, content).await;
+        }
+    }
+
     /// True while the encrypted media file is present on disk.
     #[must_use]
     pub fn media_file_exists(&self, id: Uuid) -> bool {
@@ -6437,6 +6657,9 @@ impl UserStorage {
             if let Some(variant) = self.paths.media_thumbnail_variant_file(&id_string, width) {
                 targets.push(variant);
             }
+        }
+        if let Some(remote) = &self.remote {
+            remote.forget(self.user_id, id);
         }
         for target in targets {
             match std::fs::remove_file(&target) {
@@ -12345,6 +12568,7 @@ fn legacy_placeholder_label(text: &str) -> Option<&'static str> {
 }
 
 async fn open_messages_pool(path: &Path) -> Result<SqlitePool, AppError> {
+    let is_new = !path.exists();
     #[cfg(test)]
     test_hooks::note_open(path);
     let options = SqliteConnectOptions::new()
@@ -12361,7 +12585,15 @@ async fn open_messages_pool(path: &Path) -> Result<SqlitePool, AppError> {
         sqlx::query(statement).execute(&pool).await?;
     }
     migrate_messages_schema(&pool).await?;
-    for statement in MESSAGES_INDEXES {
+    if is_new {
+        // Archives older than this may be all that is left of a lost database.
+        sqlx::query("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)")
+            .bind(DB_CREATED_AT)
+            .bind(now_ms().to_string())
+            .execute(&pool)
+            .await?;
+    }
+    for statement in MESSAGES_INDEXES.iter().chain(MESSAGES_TRIGGERS) {
         sqlx::query(statement).execute(&pool).await?;
     }
     harden_sqlite_permissions(path);
@@ -12437,6 +12669,9 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         ("pinned_at", "INTEGER"),
         ("pinned_until", "INTEGER"),
         ("pinned_by", "TEXT"),
+        // Server-only: some event said that the content is meant to vanish,
+        // even if the row was first stored without that knowledge.
+        ("no_cloud_backup", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         ensure_column(pool, "messages", name, definition).await?;
     }
@@ -12471,6 +12706,9 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         ("waveform", "TEXT"),
         ("transcription", "TEXT"),
         ("transcription_status", "TEXT"),
+        // Server-only: a copy of content that was meant to vanish. It is an
+        // ordinary file here, but must not reach a cloud backup.
+        ("no_cloud_backup", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         ensure_column(pool, "media", name, definition).await?;
     }
@@ -12554,7 +12792,7 @@ async fn migrate_chats_uniqueness(pool: &SqlitePool) -> Result<(), AppError> {
     Ok(())
 }
 
-async fn ensure_column(
+pub(crate) async fn ensure_column(
     pool: &SqlitePool,
     table: &str,
     name: &str,

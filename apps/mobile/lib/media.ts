@@ -15,6 +15,7 @@ import {
   galleryPermissionRequired,
   saveFileToGallery,
 } from "./auto-save";
+import { mediaErrorKeyFromBody } from "./drive-offload";
 import { createShareMutex } from "./export-guard";
 import { api } from "./api";
 import { translateCurrent } from "./i18n/locales";
@@ -524,6 +525,46 @@ export function imageSource(
 }
 
 /**
+ * Why the server did not hand out a file, when it is something the person can
+ * understand: the file is only on Google Drive and Google does not answer, a
+ * restore has not brought it back yet, the archive is locked…
+ */
+function refusedMediaCopy(status: number, body: string): string | null {
+  if (status === 410) return translateCurrent("err.viewOnceOpened");
+  const key =
+    mediaErrorKeyFromBody(body) ??
+    (status === 423 ? "settings.backupDrive.offload.file.locked" : null);
+  return key ? translateCurrent(key) : null;
+}
+
+/**
+ * The reason a native `<Image>` failed. It only reports that it failed, so the
+ * same file is asked for once more, one byte of it. Never with `open=1`: that
+ * would spend a view-once view. Null when the server gives no known reason.
+ */
+export async function explainMediaFailure(
+  mediaId: string,
+  options: { thumbnail?: boolean; reveal?: boolean } = {},
+): Promise<string | null> {
+  try {
+    const response = await fetch(
+      api.mediaUri(mediaId, {
+        thumbnail: options.thumbnail === true,
+        reveal: options.reveal === true,
+      }),
+      { headers: { ...api.mediaHeaders(), Range: "bytes=0-0" } },
+    );
+    if (response.ok) return null;
+    return refusedMediaCopy(
+      response.status,
+      await response.text().catch(() => ""),
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Web cannot send headers from an <Image>; fetch an object URL instead.
  * XHR reports `progress` events with Content-Length so the bubble can paint a
  * real download bar; a fallback fetch keeps the old path if XHR is unavailable.
@@ -540,11 +581,9 @@ export async function fetchMediaObjectUrl(
 ): Promise<string> {
   const url = api.mediaUri(mediaId, options);
   const headers = api.mediaHeaders();
-  const errorForStatus = (status: number) =>
+  const errorForStatus = (status: number, body = "") =>
     new Error(
-      status === 410
-        ? translateCurrent("err.viewOnceOpened")
-        : translateCurrent("media.loadFailed"),
+      refusedMediaCopy(status, body) ?? translateCurrent("media.loadFailed"),
     );
   if (typeof XMLHttpRequest !== "undefined") {
     return new Promise<string>((resolve, reject) => {
@@ -572,6 +611,14 @@ export async function fetchMediaObjectUrl(
           resolve(URL.createObjectURL(xhr.response as Blob));
           return;
         }
+        const response = xhr.response;
+        if (response instanceof Blob) {
+          void response
+            .text()
+            .catch(() => "")
+            .then((body) => reject(errorForStatus(xhr.status, body)));
+          return;
+        }
         reject(errorForStatus(xhr.status));
       });
       xhr.addEventListener("error", () => reject(errorForStatus(0)));
@@ -583,7 +630,11 @@ export async function fetchMediaObjectUrl(
   }
   const response = await fetch(url, { headers });
   if (!response.ok) {
-    throw errorForStatus(response.status);
+    const reason = refusedMediaCopy(
+      response.status,
+      await response.text().catch(() => ""),
+    );
+    throw new Error(reason ?? translateCurrent("media.loadFailed"));
   }
   const blob = await response.blob();
   onProgress?.(1);
@@ -842,10 +893,14 @@ export async function downloadMedia(
         throw new Error(translateCurrent("media.downloadInterrupted"));
       }
       if (result.status !== 200) {
-        throw new Error(
+        // The error body landed in the target file; it is deleted below.
+        const body =
           result.status === 410
-            ? translateCurrent("err.viewOnceOpened")
-            : translateCurrent("media.downloadFailed"),
+            ? ""
+            : await FileSystem.readAsStringAsync(result.uri).catch(() => "");
+        throw new Error(
+          refusedMediaCopy(result.status, body) ??
+            translateCurrent("media.downloadFailed"),
         );
       }
       if (epoch !== mediaCacheEpoch) {

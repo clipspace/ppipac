@@ -16,6 +16,7 @@ export const DRIVE_CALLBACK_REASONS = [
   "missing_code",
   "oauth_failed",
   "no_refresh_token",
+  "other_google_account",
 ] as const;
 
 export type DriveCallbackReason =
@@ -90,6 +91,8 @@ export function driveCallbackToast(outcome: DriveCallbackOutcome): {
         key: "settings.backupDrive.callback.no_refresh_token",
         tone: "error",
       };
+    case "other_google_account":
+      return { key: "settings.backupDrive.offload.otherAccount", tone: "error" };
     default:
       return { key: "settings.backupDrive.callback.error", tone: "error" };
   }
@@ -109,6 +112,7 @@ const DRIVE_ERROR_KEYS: Record<string, TranslationKey> = {
   drive_auth_failed: "settings.backupDrive.error.reconnect",
   locked: "settings.backupDrive.error.locked",
   vault_locked: "settings.backupDrive.error.locked",
+  restore_in_progress: "settings.backupDrive.restore.error.running",
   drive_not_connected: "settings.backupDrive.error.notConnected",
   drive_unavailable: "settings.backupDrive.error.unavailable",
   drive_rate_limited: "settings.backupDrive.error.rateLimited",

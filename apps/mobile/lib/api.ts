@@ -96,6 +96,13 @@ import {
   type DriveSettingsUpdate,
   type DriveStatus,
 } from "./drive-media";
+import { mediaErrorKey } from "./drive-offload";
+import {
+  parseRestoreBackups,
+  parseRestoreStatus,
+  type RestoreBackupList,
+  type RestoreStatus,
+} from "./drive-restore";
 import {
   normalizeDirectorySearchResponse,
   normalizeDirectStartResponse,
@@ -185,6 +192,11 @@ export function getSessionGeneration(): number {
 export function setApiToken(next: string | null): void {
   if (next !== token) sessionGeneration += 1;
   token = next;
+}
+
+/** Orphan requests still running, although the session stays the same. */
+export function startNewSessionGeneration(): void {
+  sessionGeneration += 1;
 }
 
 export function getApiToken(): string | null {
@@ -335,6 +347,14 @@ function driveStatusOrThrow(raw: unknown): DriveStatus {
     );
   }
   return status;
+}
+
+function restoreStatusOrThrow(raw: unknown): RestoreStatus | null {
+  const restore = parseRestoreStatus(raw);
+  if (restore === undefined) {
+    throw new ApiError(500, "invalid_response", "Restore response was invalid");
+  }
+  return restore;
 }
 
 /** Watch authenticated failures for session expiry and auto-lock. */
@@ -533,6 +553,11 @@ export function describeError(error: unknown): string {
     }
     const loginMessage = loginErrorText(error.code, error.status, error.message);
     if (loginMessage) return loginMessage;
+    // "media_*" says exactly what is wrong with a file; the status does not.
+    const mediaKey = error.code.startsWith("media_")
+      ? mediaErrorKey(error.code)
+      : null;
+    if (mediaKey) return translateCurrent(mediaKey);
     switch (error.code) {
       case "unsupported_capability":
         return translateCurrent("err.unsupportedCapability");
@@ -2126,12 +2151,18 @@ export const api = {
       return driveStatusOrThrow(raw);
     }),
 
+  /**
+   * `allowOther` links a Google account without the files that are only on
+   * Drive; they count as lost until the first account is back.
+   */
   driveBackupConnect: async (
     returnTo?: string,
+    allowOther = false,
   ): Promise<DriveConnectResponse> => {
-    const body: DriveConnectRequest = returnTo
-      ? { return_to: returnTo }
-      : {};
+    const body: DriveConnectRequest & { allow_other_account?: boolean } = {
+      ...(returnTo ? { return_to: returnTo } : {}),
+      ...(allowOther ? { allow_other_account: true } : {}),
+    };
     const raw = await guarded(() =>
       requireClient().post<DriveConnectResponse>(
         `${API}/backup/drive/connect`,
@@ -2153,15 +2184,51 @@ export const api = {
     return raw;
   },
 
-  /** `removeFiles` also deletes the copies on Drive, in the background. */
-  driveBackupDisconnect: (removeFiles = false): Promise<DriveStatus> =>
+  /**
+   * `removeFiles` also deletes the copies on Drive, in the background.
+   * `discardOffloaded` gives up files that are only there.
+   */
+  driveBackupDisconnect: (
+    removeFiles = false,
+    discardOffloaded = false,
+  ): Promise<DriveStatus> =>
     guarded(async () => {
       const raw = await requireClient().post<unknown>(
         `${API}/backup/drive/disconnect`,
-        { remove_files: removeFiles },
+        {
+          remove_files: removeFiles,
+          ...(discardOffloaded ? { discard_offloaded: true } : {}),
+        },
       );
       return driveStatusOrThrow(raw);
     }),
+
+  /** Bring all files that are only on Drive back to the server. */
+  driveFetchBack: (
+    options: { disconnect?: boolean; removeFiles?: boolean } = {},
+  ): Promise<DriveStatus> =>
+    guarded(async () =>
+      driveStatusOrThrow(
+        await requireClient().post<unknown>(
+          `${API}/backup/drive/offload/fetch-back`,
+          {
+            disconnect: options.disconnect === true,
+            remove_files: options.removeFiles === true,
+          },
+        ),
+      ),
+    ),
+
+  driveOffloadAction: (
+    action: "resume" | "fetch-back/cancel",
+  ): Promise<DriveStatus> =>
+    guarded(async () =>
+      driveStatusOrThrow(
+        await requireClient().post<unknown>(
+          `${API}/backup/drive/offload/${action}`,
+        ),
+      ),
+    ),
 
   driveBackupRun: (): Promise<DriveStatus> =>
     guarded(async () => {
@@ -2229,6 +2296,60 @@ export const api = {
       );
       return driveStatusOrThrow(raw);
     }),
+
+  driveRestoreBackups: (signal?: AbortSignal): Promise<RestoreBackupList> =>
+    guarded(async () => {
+      const list = parseRestoreBackups(
+        await requireClient().get<unknown>(
+          `${API}/backup/drive/restore/backups`,
+          signal ? { signal } : {},
+        ),
+      );
+      if (!list) {
+        throw new ApiError(
+          500,
+          "invalid_response",
+          "Backup list response was invalid",
+        );
+      }
+      return list;
+    }),
+
+  /** Null when nothing was ever restored. Works with a locked vault. */
+  driveRestoreStatus: (): Promise<RestoreStatus | null> =>
+    guarded(async () =>
+      restoreStatusOrThrow(
+        await requireClient().get<unknown>(
+          `${API}/backup/drive/restore/status`,
+        ),
+      ),
+    ),
+
+  driveRestoreStart: (body: {
+    backup_id: string;
+    dek_b64: string;
+    vault: EncryptedVault;
+    replace_existing: boolean;
+  }): Promise<RestoreStatus | null> =>
+    guarded(async () =>
+      restoreStatusOrThrow(
+        await requireClient().post<unknown>(
+          `${API}/backup/drive/restore/start`,
+          body,
+        ),
+      ),
+    ),
+
+  driveRestoreAction: (
+    action: "cancel" | "retry",
+  ): Promise<RestoreStatus | null> =>
+    guarded(async () =>
+      restoreStatusOrThrow(
+        await requireClient().post<unknown>(
+          `${API}/backup/drive/restore/${action}`,
+        ),
+      ),
+    ),
 
   /* ----------------------------------------------------------- bootstrap/sync */
 

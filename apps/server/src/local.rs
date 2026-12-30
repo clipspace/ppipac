@@ -977,7 +977,7 @@ pub async fn deliver_local_message_as(
 
 /// Read a message's media from its sender's vault as plaintext bytes plus the
 /// metadata needed to recreate an independent row in a recipient's vault.
-async fn read_sender_media(
+pub(crate) async fn read_sender_media(
     state: &AppState,
     sender: &User,
     media_id: Uuid,
@@ -1004,6 +1004,8 @@ async fn read_sender_media(
             return None;
         }
     };
+    // Unknown counts as transient: the copy then only misses the backup.
+    let transient = storage.media_is_transient(media_id).await.unwrap_or(true);
     Some(PendingMedia {
         kind: media.kind,
         mime_type: media.mime_type,
@@ -1013,9 +1015,11 @@ async fn read_sender_media(
         duration_ms: media.duration_ms,
         // Local copies are always normal, persistent attachments: the sender's
         // view-once/ephemeral flags and expiry must not leak into the
-        // recipient's row (local rooms do not support view-once).
+        // recipient's row (local rooms do not support view-once). `ephemeral`
+        // only tells `copy_media_into_storage` to keep the copy out of the
+        // recipient's cloud backup.
         view_once: false,
-        ephemeral: false,
+        ephemeral: transient,
         expires_at: None,
         voice_note: media.voice_note,
         waveform: media.waveform,
@@ -1027,7 +1031,7 @@ async fn read_sender_media(
 
 /// Re-store one pending attachment in a recipient's vault, returning the new
 /// media id or logging why the copy failed so the caller can fall back to text.
-async fn copy_media_into_storage(
+pub(crate) async fn copy_media_into_storage(
     storage: &UserStorage,
     user: &User,
     media: &PendingMedia,
@@ -1051,7 +1055,14 @@ async fn copy_media_into_storage(
     };
     let bytes: &[u8] = &media.bytes;
     match storage.insert_media(new_media, bytes).await {
-        Ok(copied) => Some(copied.id),
+        Ok(copied) => {
+            let transient = media.view_once || media.ephemeral || media.expires_at.is_some();
+            if transient && storage.exclude_media_from_cloud(copied.id).await.is_err() {
+                let _ = storage.delete_unreferenced_media(copied.id).await;
+                return None;
+            }
+            Some(copied.id)
+        }
         Err(error) => {
             tracing::debug!(
                 code = error.code(),

@@ -331,6 +331,14 @@ function ensureStarted(): void {
   }
 }
 
+/** Drop what waits for chats that a restore has just replaced. */
+export async function forgetOutbox(userId: string): Promise<void> {
+  await outboxStore.clearUser(userId);
+  // Loaded again right away: the queue goes on for the restored chats.
+  await outboxStore.loadUser(userId);
+  refreshSnapshot();
+}
+
 export function initOutboxRuntime(): void {
   ensureStarted();
 }

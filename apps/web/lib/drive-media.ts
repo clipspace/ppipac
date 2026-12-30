@@ -48,17 +48,61 @@ export interface DriveMediaProgress {
   last_uploaded_at: string | null;
 }
 
+export const DRIVE_OFFLOAD_STATES = [
+  "off",
+  "running",
+  "idle",
+  "waiting",
+  "stopped",
+] as const;
+export type DriveOffloadState = (typeof DRIVE_OFFLOAD_STATES)[number];
+
+export const DRIVE_FETCH_BACK_STATES = ["running", "waiting", "blocked"] as const;
+
+/** Files on their way back from Drive to the server. */
+export interface DriveFetchBack {
+  /** What happens to the connection when all files are back. */
+  then: "keep" | "disconnect";
+  remove_files: boolean;
+  state: (typeof DRIVE_FETCH_BACK_STATES)[number];
+  /** Kept as sent: a new reason still has to read as "waiting". */
+  reason: string | null;
+  retry_at: string | null;
+  done_files: number;
+  total_files: number;
+  done_bytes: number;
+  total_bytes: number;
+  needed_bytes: number;
+  free_bytes: number;
+}
+
+/** Old files that are kept only on Drive. */
+export interface DriveOffload {
+  enabled: boolean;
+  older_than_days: number;
+  state: DriveOffloadState;
+  reason: string | null;
+  files: number;
+  bytes: number;
+  /** Files whose only copy has disappeared from Drive. */
+  lost_files: number;
+  lost_bytes: number;
+  fetch_back: DriveFetchBack | null;
+}
+
 export interface DriveStatusExtras {
   media_enabled?: boolean;
   prompt_dismissed?: boolean;
   disconnecting?: boolean;
   media?: DriveMediaProgress;
+  offload?: DriveOffload;
 }
 
 export type DriveStatus = DriveBackupStatus & DriveStatusExtras;
 
 export type DriveSettingsUpdate = DriveSettingsPatch & {
   media_enabled?: boolean;
+  keep_old_only_on_drive?: boolean;
 };
 
 export const DRIVE_FILE_ERROR_CODES = [
@@ -123,6 +167,43 @@ export function parseDriveMedia(raw: unknown): DriveMediaProgress | undefined {
   };
 }
 
+function parseFetchBack(raw: unknown): DriveFetchBack | null {
+  const record = asRecord(raw);
+  const state = oneOf(DRIVE_FETCH_BACK_STATES, record?.state);
+  if (!record || !state) return null;
+  return {
+    then: record.then === "disconnect" ? "disconnect" : "keep",
+    remove_files: record.remove_files === true,
+    state,
+    reason: text(record.reason),
+    retry_at: text(record.retry_at),
+    done_files: count(record.done_files),
+    total_files: count(record.total_files),
+    done_bytes: count(record.done_bytes),
+    total_bytes: count(record.total_bytes),
+    needed_bytes: count(record.needed_bytes),
+    free_bytes: count(record.free_bytes),
+  };
+}
+
+/** Undefined for a server that cannot keep files only on Drive. */
+export function parseDriveOffload(raw: unknown): DriveOffload | undefined {
+  const record = asRecord(raw);
+  const state = oneOf(DRIVE_OFFLOAD_STATES, record?.state);
+  if (!record || !state || typeof record.enabled !== "boolean") return undefined;
+  return {
+    enabled: record.enabled,
+    older_than_days: count(record.older_than_days) || 30,
+    state,
+    reason: text(record.reason),
+    files: count(record.files),
+    bytes: count(record.bytes),
+    lost_files: count(record.lost_files),
+    lost_bytes: count(record.lost_bytes),
+    fetch_back: parseFetchBack(record.fetch_back),
+  };
+}
+
 /** Only the fields that arrived and make sense; absent ones stay absent. */
 export function parseDriveStatusExtras(raw: unknown): DriveStatusExtras {
   const record = asRecord(raw);
@@ -138,6 +219,8 @@ export function parseDriveStatusExtras(raw: unknown): DriveStatusExtras {
   }
   const media = parseDriveMedia(record.media);
   if (media) extras.media = media;
+  const offload = parseDriveOffload(record.offload);
+  if (offload) extras.offload = offload;
   return extras;
 }
 
@@ -216,12 +299,24 @@ export function drivePollInterval(
   if (!status || !options.visible) return null;
   if (status.disconnecting) return DRIVE_POLL_FAST_MS;
   if (!status.connected) return null;
-  if (options.settling || status.media?.state === "running") {
+  const fetchBack = status.offload?.fetch_back?.state;
+  if (
+    options.settling ||
+    status.media?.state === "running" ||
+    fetchBack === "running"
+  ) {
     return DRIVE_POLL_FAST_MS;
   }
   // An older server without file progress keeps the original slow refresh.
   if (!status.media) return DRIVE_POLL_SLOW_MS;
   if (status.media.state === "waiting") return DRIVE_POLL_SLOW_MS;
+  if (
+    fetchBack === "waiting" ||
+    status.offload?.state === "running" ||
+    status.offload?.state === "waiting"
+  ) {
+    return DRIVE_POLL_SLOW_MS;
+  }
   if (status.media.state === "idle" && status.media.pending_files > 0) {
     return DRIVE_POLL_SLOW_MS;
   }
@@ -431,7 +526,7 @@ export function driveProgressText(
 
 /** Clock time of the next automatic attempt; null once it has passed. */
 export function formatDriveRetryTime(
-  media: DriveMediaProgress,
+  media: { state: string; retry_at: string | null },
   now: Date,
   locale: string,
 ): string | null {

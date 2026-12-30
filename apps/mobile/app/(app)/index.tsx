@@ -953,7 +953,10 @@ export default function ChatListScreen() {
           renderItem={renderRow}
           ItemSeparatorComponent={Separator}
           ListHeaderComponent={
-            <DriveBackupCard hidden={filter !== "all" || Boolean(query.trim())} />
+            <DriveBackupCard
+              hidden={filter !== "all" || Boolean(query.trim())}
+              empty={rows?.length === 0 && !offline}
+            />
           }
           ListEmptyComponent={empty}
           contentContainerStyle={listContentStyle}

@@ -58,6 +58,7 @@ import {
 } from "@/lib/use-auto-download";
 import { shouldAutoLoadChatMedia } from "@/lib/data-saver";
 import { colors, fonts, radius } from "@/lib/theme";
+import { SlowFileNote } from "./media-wait";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
 import { EmptyState } from "./ui/empty-state";
@@ -226,6 +227,8 @@ export function ChatMediaTab({
   const [filter, setFilter] = useState<ChatMediaFilter>("all");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  /** The file whose download failed, for "try again". */
+  const [failedItem, setFailedItem] = useState<ChatMediaItem | null>(null);
   const reduced = useReducedMotion() ?? false;
 
   const query = useInfiniteQuery({
@@ -261,6 +264,7 @@ export function ChatMediaTab({
 
   async function openItem(item: ChatMediaItem) {
     setActionError(null);
+    setFailedItem(null);
     if (item.kind === "link") {
       if (!item.url) return;
       try {
@@ -305,6 +309,7 @@ export function ChatMediaTab({
             ? t("media.audioOpenFailed")
             : t("media.fileOpenFailed"),
       );
+      setFailedItem(item);
     } finally {
       setBusyKey(null);
     }
@@ -372,7 +377,21 @@ export function ChatMediaTab({
         })}
       </ScrollView>
 
-      {actionError ? <Notice tone="danger">{actionError}</Notice> : null}
+      {actionError ? (
+        <Notice
+          tone="danger"
+          action={
+            failedItem ? (
+              <TextButton onPress={() => void openItem(failedItem)}>
+                {t("common.tryAgain")}
+              </TextButton>
+            ) : undefined
+          }
+        >
+          {actionError}
+        </Notice>
+      ) : null}
+      {busyKey !== null ? <SlowFileNote key={busyKey} /> : null}
 
       {query.isError ? (
         <Notice

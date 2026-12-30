@@ -251,13 +251,20 @@ impl AppState {
         crate::backup::cleanup_stale_temp(&config.data_dir);
 
         let db = Arc::new(Database::connect(&config).await?);
+        crate::backup::restore::recover(&db, &config.data_dir).await?;
         let instance = Arc::new(RwLock::new(db.get_instance().await?));
 
         let (unlock_events, _) = broadcast::channel(256);
         let unlocks = Arc::new(UnlockRegistry::new(config.unlock_idle(), unlock_events));
         unlocks.spawn_reaper();
 
+        let backup = Arc::new(crate::backup::BackupRuntime::new());
         let storage = Arc::new(StorageManager::new(config.data_dir.clone()));
+        storage.set_remote(Arc::new(crate::backup::offload::Fetcher::new(
+            config.clone(),
+            Arc::clone(&db),
+            Arc::clone(&backup),
+        )));
         let bridge = BridgeClient::new(&config.bridge_url, &config.bridge_token)?;
         let bridge_chat = BridgeClient::new(&config.bridge_chat_url, &config.bridge_token_chat)?;
         let bridge_meta = BridgeClient::new(&config.bridge_meta_url, &config.bridge_token_meta)?;
@@ -336,7 +343,7 @@ impl AppState {
             thumbnail_generation_semaphore: Arc::new(tokio::sync::Semaphore::new(
                 crate::api::THUMBNAIL_GENERATION_CONCURRENCY,
             )),
-            backup: Arc::new(crate::backup::BackupRuntime::new()),
+            backup,
             pending_receipts,
         };
         state.spawn_unlock_listener();

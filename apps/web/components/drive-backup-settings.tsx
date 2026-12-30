@@ -15,7 +15,17 @@ import {
   DriveMediaPanel,
   type DriveMediaAction,
 } from "@/components/drive-media-panel";
+import {
+  DriveOffloadDisconnectDialog,
+  DriveOffloadSection,
+  DriveUnlinkedFiles,
+  type OffloadDisconnect,
+} from "@/components/drive-offload-section";
 import { DrivePrivacy } from "@/components/drive-privacy";
+import {
+  DriveRestoreSection,
+  type RestoreOffer,
+} from "@/components/drive-restore-section";
 import { useAuth } from "@/components/providers";
 import { Button } from "@/components/ui/button";
 import {
@@ -52,11 +62,18 @@ import {
   type DriveSettingsUpdate,
   type DriveStatus,
 } from "@/lib/drive-media";
+import { offloadErrorText, onlyOnDrive } from "@/lib/drive-offload";
 import { formatFullTimestamp } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
+import { takeRestoreWanted } from "@/lib/restore-store";
 
 type LoadState = "loading" | "ready" | "error";
-type SettingsBusy = "auto_enabled" | "media_enabled" | "retention" | null;
+type SettingsBusy =
+  | "auto_enabled"
+  | "media_enabled"
+  | "offload"
+  | "retention"
+  | null;
 type ListState = "idle" | "loading" | "ready" | "error";
 
 function backupFinished(
@@ -105,9 +122,15 @@ function DriveBackupAccountSettings() {
 
   const [connectBusy, setConnectBusy] = useState(false);
   const [disconnectOpen, setDisconnectOpen] = useState(false);
+  const [offloadPending, setOffloadPending] =
+    useState<OffloadDisconnect | null>(null);
+  const [offloadBusy, setOffloadBusy] = useState(false);
+  const [otherAccount, setOtherAccount] = useState(false);
   const [disconnectBusy, setDisconnectBusy] = useState(false);
   const [mediaBusy, setMediaBusy] = useState(false);
   const [settling, setSettling] = useState(false);
+  const [restoreOffer, setRestoreOffer] = useState<RestoreOffer>(null);
+  const finishRestoreOffer = useCallback(() => setRestoreOffer(null), []);
   const [visible, setVisible] = useState(true);
   const [runBusy, setRunBusy] = useState(false);
   const [settingsBusy, setSettingsBusy] = useState<SettingsBusy>(null);
@@ -210,6 +233,7 @@ function DriveBackupAccountSettings() {
     const gate = gateRef.current;
     gate.open();
     if (storageMode !== "plain") {
+      if (takeRestoreWanted()) setRestoreOffer("wanted");
       const outcome = parseDriveCallbackQuery(window.location.search);
       if (outcome) {
         window.history.replaceState(
@@ -228,7 +252,11 @@ function DriveBackupAccountSettings() {
           duration: toast.tone === "error" ? 7000 : 5000,
         });
         // The first files are queued moments after connecting.
-        if (outcome.result === "connected") setSettling(true);
+        if (outcome.reason === "other_google_account") setOtherAccount(true);
+        if (outcome.result === "connected") {
+          setSettling(true);
+          setRestoreOffer((offer) => offer ?? "connected");
+        }
       }
     }
     void loadStatus(controller.signal);
@@ -294,11 +322,11 @@ function DriveBackupAccountSettings() {
     };
   }, [loadStatus, pollInterval]);
 
-  async function handleConnect() {
+  async function handleConnect(allowOther = false) {
     if (connectBusy) return;
     setConnectBusy(true);
     try {
-      const { auth_url } = await api.driveBackupConnect();
+      const { auth_url } = await api.driveBackupConnect(undefined, allowOther);
       if (!isSafeDriveAuthUrl(auth_url)) {
         pushToast({
           message: t("settings.backupDrive.connectFailed"),
@@ -432,7 +460,7 @@ function DriveBackupAccountSettings() {
     try {
       const next = await api.driveBackupUpdateSettings(patch);
       if (gate.finishAction(action)) setStatus(next);
-      if (patch.media_enabled) setSettling(true);
+      if (patch.media_enabled || patch.keep_old_only_on_drive) setSettling(true);
       if (kind === "retention") {
         setRetentionDirty(false);
         pushToast({
@@ -448,7 +476,8 @@ function DriveBackupAccountSettings() {
         setLoadState("ready");
       }
       pushToast({
-        message: t(driveErrorKeyFor(cause)),
+        message:
+          offloadErrorText(cause, appLocale, t) ?? t(driveErrorKeyFor(cause)),
         tone: "error",
         duration: 7000,
       });
@@ -478,18 +507,48 @@ function DriveBackupAccountSettings() {
     }
   }
 
-  async function handleDisconnect(removeFiles: boolean) {
+  /** Bringing files back, stopping that, or going on after a failed test. */
+  async function runOffload(send: () => Promise<DriveStatus>) {
+    if (offloadBusy) return;
+    const gate = gateRef.current;
+    const action = gate.startAction();
+    setOffloadBusy(true);
+    try {
+      const next = await send();
+      if (gate.finishAction(action)) setStatus(next);
+      setSettling(true);
+    } catch (cause) {
+      gate.finishAction(action);
+      // Another device was faster; the fresh status says so by itself.
+      if (!isApiError(cause) || cause.code !== "nothing_to_fetch") {
+        pushToast({
+          message:
+            offloadErrorText(cause, appLocale, t) ??
+            t(driveErrorKeyFor(cause)),
+          tone: "error",
+          duration: 9000,
+        });
+      }
+      void loadStatus(undefined, { silent: true });
+    } finally {
+      setOffloadBusy(false);
+      setOffloadPending(null);
+    }
+  }
+
+  async function handleDisconnect(removeFiles: boolean, discard = false) {
     if (disconnectBusy) return;
     const gate = gateRef.current;
     const action = gate.startAction();
     setDisconnectBusy(true);
     try {
-      const next = await api.driveBackupDisconnect(removeFiles);
+      const next = await api.driveBackupDisconnect(removeFiles, discard);
       if (gate.finishAction(action)) {
         setStatus(next);
         setPlainBlocked(false);
         setLoadState("ready");
         clearList();
+        setOffloadPending(null);
       }
       pushToast({
         message: t(
@@ -501,6 +560,11 @@ function DriveBackupAccountSettings() {
       });
     } catch (cause) {
       gate.finishAction(action);
+      const pending = onlyOnDrive(cause, status?.offload);
+      if (pending) {
+        setOffloadPending({ ...pending, removeFiles });
+        return;
+      }
       if (isApiError(cause) && cause.code === "plain_mode_unsupported") {
         setPlainBlocked(true);
         setStatus(null);
@@ -569,6 +633,36 @@ function DriveBackupAccountSettings() {
       <p className="text-sm leading-6 text-moss">
         {t("settings.backupDrive.lede")}
       </p>
+
+      {otherAccount && status?.configured ? (
+        <div
+          role="alert"
+          className="space-y-2 rounded-card border border-rule bg-paper-sunk px-4 py-3"
+        >
+          <p className="flex items-start gap-2 text-sm leading-6 text-ink">
+            <AlertIcon className="mt-0.5 h-5 w-5 shrink-0 text-signal" />
+            <span>{t("settings.backupDrive.offload.otherAccount")}</span>
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => void handleConnect()}
+              disabled={connectBusy}
+            >
+              {t("settings.backupDrive.connect")}
+            </Button>
+            <Button
+              variant="quiet"
+              size="sm"
+              onClick={() => void handleConnect(true)}
+              disabled={connectBusy}
+            >
+              {t("settings.backupDrive.offload.otherAccountAction")}
+            </Button>
+          </div>
+        </div>
+      ) : null}
 
       {isPlain ? (
         <div className="rounded-card border border-rule bg-paper-sunk px-4 py-3 text-ink">
@@ -676,6 +770,9 @@ function DriveBackupAccountSettings() {
                 )}
               </p>
             </div>
+          ) : null}
+          {status.offload ? (
+            <DriveUnlinkedFiles offload={status.offload} />
           ) : null}
         </div>
       ) : status ? (
@@ -899,6 +996,36 @@ function DriveBackupAccountSettings() {
               </div>
             ) : null}
 
+            {status.offload ? (
+              <DriveOffloadSection
+                offload={status.offload}
+                disabled={settingsBusy !== null || offloadBusy}
+                connectBusy={connectBusy}
+                onToggle={(on) =>
+                  void patchSettings({ keep_old_only_on_drive: on }, "offload")
+                }
+                onFetchBack={() => void runOffload(() => api.driveFetchBack())}
+                onStop={() =>
+                  void runOffload(() =>
+                    api.driveOffloadAction("fetch-back/cancel"),
+                  )
+                }
+                onResume={() =>
+                  void runOffload(() => api.driveOffloadAction("resume"))
+                }
+                onReconnect={() => void handleConnect()}
+                onGiveUp={() =>
+                  setOffloadPending({
+                    files: status.offload?.lost_files ?? 0,
+                    bytes: status.offload?.lost_bytes ?? 0,
+                    lost: true,
+                    removeFiles:
+                      status.offload?.fetch_back?.remove_files === true,
+                  })
+                }
+              />
+            ) : null}
+
             <form
               onSubmit={(event) => void handleRetentionSubmit(event)}
               className="border-t border-rule pt-4"
@@ -1055,6 +1182,17 @@ function DriveBackupAccountSettings() {
         </div>
       ) : null}
 
+      {!isPlain && status?.configured && !status.disconnecting ? (
+        <DriveRestoreSection
+          connected={status.connected}
+          locked={locked}
+          connectBusy={connectBusy}
+          offer={restoreOffer}
+          onOfferDone={finishRestoreOffer}
+          onReconnect={() => void handleConnect()}
+        />
+      ) : null}
+
       <div className="rounded-control border border-rule bg-paper-sunk px-4 py-3 text-xs leading-5 text-moss">
         <p className="mb-1 font-medium text-ink">
           {t("settings.backupDrive.privacyTitle")}
@@ -1065,6 +1203,22 @@ function DriveBackupAccountSettings() {
         </p>
       </div>
 
+      <DriveOffloadDisconnectDialog
+        pending={offloadPending}
+        busy={offloadBusy || disconnectBusy}
+        onClose={() => setOffloadPending(null)}
+        onFetchBack={() =>
+          void runOffload(() =>
+            api.driveFetchBack({
+              disconnect: true,
+              removeFiles: offloadPending?.removeFiles === true,
+            }),
+          )
+        }
+        onDiscard={() =>
+          void handleDisconnect(offloadPending?.removeFiles === true, true)
+        }
+      />
       <DriveDisconnectDialog
         open={disconnectOpen}
         busy={disconnectBusy}

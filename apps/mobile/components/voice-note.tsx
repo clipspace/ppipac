@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 
@@ -27,6 +27,7 @@ export function VoiceNote({
   onOpen,
   onLongPress,
   onPrepare,
+  retrySignal = 0,
 }: {
   message: BetaMessage;
   downloading: boolean;
@@ -35,6 +36,8 @@ export function VoiceNote({
   onLongPress?: () => void;
   /** Downloads the clip and returns its local URI; absent for view-once. */
   onPrepare?: () => Promise<string | null>;
+  /** A new value starts a failed clip again, like another tap on play. */
+  retrySignal?: number;
 }) {
   const { t } = useI18n();
   const [showTranscript, setShowTranscript] = useState(false);
@@ -48,6 +51,11 @@ export function VoiceNote({
     player.pause();
     void player.seekTo(0);
   }, [player, status.didJustFinish]);
+
+  const toggleRef = useRef<(() => Promise<void>) | null>(null);
+  useEffect(() => {
+    if (retrySignal > 0) void toggleRef.current?.();
+  }, [retrySignal]);
 
   const media = message.media;
   if (!media) return null;
@@ -87,6 +95,7 @@ export function VoiceNote({
     player.replace({ uri });
     player.play();
   }
+  toggleRef.current = toggle;
 
   return (
     <View style={styles.card}>

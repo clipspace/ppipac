@@ -193,6 +193,20 @@ export function clearQueryCache(): void {
   void kvStore.removeItem(CACHE_KEY);
 }
 
+/**
+ * Forget everything while screens stay open, after the account's data was
+ * replaced. Their observers move to fresh queries and load again; `clear`
+ * alone would leave them on the old data until the next visit.
+ */
+export function restartQueryCache(): void {
+  const observers = queryClient
+    .getQueryCache()
+    .getAll()
+    .flatMap((query) => query.observers);
+  clearQueryCache();
+  for (const observer of observers) observer.setOptions(observer.options);
+}
+
 export function subscribeToQueryChanges(): () => void {
   return queryClient.getQueryCache().subscribe((event) => {
     // Observer churn (mounts, focus, invalidation) is not persisted data.

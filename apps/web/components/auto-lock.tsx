@@ -28,14 +28,19 @@ const MAX_CHECK_MS = 15_000;
  * button (or the server's own lock event) locks the vault.
  */
 export function AutoLock() {
-  const { status, lock } = useAuth();
+  const { status, lock, restorePending } = useAuth();
   const preferences = usePreferences();
   const minutes = preferences["system.auto_lock_minutes"];
   const lastActivity = useRef(Date.now());
   const locking = useRef(false);
 
+  const held = useRef(restorePending);
+  held.current = restorePending;
+
   const lockNow = useCallback(() => {
-    if (locking.current) return;
+    // Locking before the messages are here would end a restore. The next check
+    // after it locks a tab that nobody has touched meanwhile.
+    if (locking.current || held.current) return;
     locking.current = true;
     // `lock()` always zeroizes the local key, even if the server call fails.
     void lock().finally(() => {
