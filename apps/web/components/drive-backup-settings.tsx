@@ -65,6 +65,7 @@ import {
 import { offloadErrorText, onlyOnDrive } from "@/lib/drive-offload";
 import { formatFullTimestamp } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
+import { notifyServerBackupRefresh } from "@/lib/server-backup";
 import { takeRestoreWanted } from "@/lib/restore-store";
 
 type LoadState = "loading" | "ready" | "error";
@@ -256,6 +257,7 @@ function DriveBackupAccountSettings() {
         if (outcome.result === "connected") {
           setSettling(true);
           setRestoreOffer((offer) => offer ?? "connected");
+          notifyServerBackupRefresh();
         }
       }
     }
@@ -549,6 +551,7 @@ function DriveBackupAccountSettings() {
         setLoadState("ready");
         clearList();
         setOffloadPending(null);
+        notifyServerBackupRefresh();
       }
       pushToast({
         message: t(

@@ -13,6 +13,8 @@ interface ModalProps {
   children: React.ReactNode;
   footer?: React.ReactNode;
   width?: "sm" | "md" | "lg";
+  /** When false, Escape, the backdrop and the close X cannot dismiss it. */
+  dismissible?: boolean;
 }
 
 const WIDTH_CLASS: Record<NonNullable<ModalProps["width"]>, string> = {
@@ -59,6 +61,7 @@ export function Modal({
   children,
   footer,
   width = "sm",
+  dismissible = true,
 }: ModalProps) {
   const titleId = useId();
   const descriptionId = useId();
@@ -68,6 +71,8 @@ export function Modal({
   if (instanceRef.current === 0) instanceRef.current = ++modalSequence;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const dismissibleRef = useRef(dismissible);
+  dismissibleRef.current = dismissible;
 
   useEffect(() => {
     if (!open) return;
@@ -86,7 +91,7 @@ export function Modal({
       if (modalStack.at(-1) !== instance) return;
       if (event.key === "Escape") {
         event.preventDefault();
-        onCloseRef.current();
+        if (dismissibleRef.current) onCloseRef.current();
         return;
       }
       if (event.key !== "Tab" || !panel) return;
@@ -127,7 +132,7 @@ export function Modal({
     <div
       className="fixed inset-0 z-[60] grid place-items-center overflow-y-auto bg-[color-mix(in_srgb,#0a120c_55%,transparent)] p-4"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget && dismissible) onClose();
       }}
     >
       <div
@@ -150,14 +155,16 @@ export function Modal({
               </p>
             ) : null}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="-mr-2 -mt-1 grid h-10 w-10 shrink-0 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
-            aria-label="Close"
-          >
-            <CloseIcon className="h-4 w-4" />
-          </button>
+          {dismissible ? (
+            <button
+              type="button"
+              onClick={onClose}
+              className="-mr-2 -mt-1 grid h-10 w-10 shrink-0 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
+              aria-label="Close"
+            >
+              <CloseIcon className="h-4 w-4" />
+            </button>
+          ) : null}
         </div>
         <div className="px-5 py-5">{children}</div>
         {footer ? (

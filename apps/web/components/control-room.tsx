@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 
 import { useAuth } from "@/components/providers";
 import { useRealtime } from "@/components/realtime-provider";
+import { ServerBackupGate } from "@/components/server-backup-actions";
+import { ServerBackupProvider } from "@/components/server-backup-provider";
 import { MobileBar, StatusSheet, StatusSpine } from "@/components/status-spine";
 import { WifiOffIcon } from "@/components/ui/icons";
 import { WhatsAppPanel } from "@/components/whatsapp-panel";
@@ -133,8 +135,9 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
 
   return (
     <ControlRoomContext.Provider value={contextValue}>
-      <div className="app-shell">
-        <StatusSpine onLock={handleLock} />
+      <ServerBackupProvider>
+        <div className="app-shell">
+          <StatusSpine onLock={handleLock} />
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <MobileBar onOpenStatus={() => setStatusOpen(true)} />
@@ -201,7 +204,9 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
           onClose={() => setStatusOpen(false)}
           onLock={handleLock}
         />
-      </div>
+        </div>
+        <ServerBackupGate />
+      </ServerBackupProvider>
     </ControlRoomContext.Provider>
   );
 }

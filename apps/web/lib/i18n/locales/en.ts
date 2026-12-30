@@ -278,7 +278,7 @@ export const en = {
   "settings.plainTitle":
     "This account stores messages without encryption.",
   "settings.plainBody":
-    "Anyone who can read the server files or backups can read your messages and media. This was an explicit choice at registration; it is not a fallback.",
+    "Anyone who can read the server files can read your messages and media. This was an explicit choice at registration; it is not a fallback.",
   "settings.vaultLockedBody":
     "The vault is locked. Read and send remain unavailable until you unlock with your password.",
   "settings.vaultUnlockedBody":
@@ -631,7 +631,7 @@ export const en = {
   "prefs.customEmoji.save": "Save palette",
 
   "settings.backupDrive.title": "Google Drive backup",
-  "settings.backupDrive.lede": "Encrypted copies of your messages and files in your own Google Drive. Connecting is optional.",
+  "settings.backupDrive.lede": "Encrypted backups of your messages and files live in your own Google Drive. ppipac keeps no backups on the server; there is no backup until you connect Google Drive.",
   "settings.backupDrive.privacy": "Google gets encrypted files with meaningless names, stored in the ppipac-backups folder. It can see your Google account, how many files there are, roughly how big they are and when they were uploaded. The name of a message backup also contains your ppipac username and the date.",
   "settings.backupDrive.retentionNote": "Drive keeps the newest {count} backups; older ones are removed automatically.",
   "settings.backupDrive.loading": "Checking Google Drive backup…",
@@ -672,7 +672,7 @@ export const en = {
   "settings.backupDrive.privacyTitle": "What Google can see",
   "settings.backupDrive.privacyNever": "Google does not get the content of your messages and files, the original file names and types, or a key it could open them with. View-once photos and videos and files from disappearing messages are never uploaded.",
   "settings.backupDrive.card.title": "Back up your messages and files to your Google Drive",
-  "settings.backupDrive.card.body": "Everything is encrypted before it is uploaded, so Google cannot read it. Connecting is optional.",
+  "settings.backupDrive.card.body": "Backups exist only in your Google Drive once you connect it — ppipac keeps no backups on the server. Everything is encrypted before it is uploaded, so Google cannot read it.",
   "settings.backupDrive.card.connect": "Connect",
   "settings.backupDrive.card.notNow": "Not now",
   "settings.backupDrive.media.progressOne": "{done} of {total} file uploaded",
@@ -716,7 +716,7 @@ export const en = {
   "settings.backupDrive.save": "Save",
   "settings.backupDrive.saving": "Saving…",
   "settings.backupDrive.saved": "Settings saved.",
-  "settings.backupDrive.settingsHintConnect": "After you connect, your messages and files will be uploaded little by little. They are encrypted first, so Google cannot read them. Connecting is optional, and nothing is uploaded without it.",
+  "settings.backupDrive.settingsHintConnect": "Google Drive is the only place backups are stored. After you connect, your messages and files will be uploaded little by little. They are encrypted first, so Google cannot read them. Nothing is backed up until you connect.",
   "settings.backupDrive.backups": "Backups on Drive",
   "settings.backupDrive.refresh": "Refresh",
   "settings.backupDrive.loadingBackups": "Loading backups…",
@@ -893,6 +893,35 @@ export const en = {
 
   "auth.unsentLost": "Unsent messages: {count}. Signing out deletes them from this browser for good.",
   "auth.signOutKeeps": "Logging out revokes this session and locks the vault. Messages on the server stay; messages not sent yet are deleted from this browser.",
+  "settings.serverBackup.title": "Server backups are no longer supported",
+  "settings.serverBackup.body": "Backups are only stored in your own Google Drive. This server no longer keeps copies of your messages or files. Move the existing server backup to Google Drive or delete it to continue.",
+  "settings.serverBackup.summary": "{files} files · {size}",
+  "settings.serverBackup.moveToDrive": "Move to Google Drive",
+  "settings.serverBackup.connectAndMove": "Connect Google Drive and move",
+  "settings.serverBackup.moving": "Moving to Google Drive…",
+  "settings.serverBackup.deleteAction": "Delete server backup",
+  "settings.serverBackup.deleteConfirmTitle": "Delete the server backup?",
+  "settings.serverBackup.deleteConfirmBody": "This permanently deletes the backup files from this server. It cannot be undone. If you want to keep a copy, move the files to Google Drive first.",
+  "settings.serverBackup.deleteConfirm": "Delete permanently",
+  "settings.serverBackup.deleting": "Deleting…",
+  "settings.serverBackup.moved": "Server backup moved to Google Drive.",
+  "settings.serverBackup.deleted": "Server backup deleted.",
+  "settings.serverBackup.error.noPending": "There is no server backup left to resolve.",
+  "settings.serverBackup.error.uploadFailed": "The backup could not be uploaded to Google Drive. Nothing was deleted from the server; try again.",
+  "settings.serverBackup.error.verifyFailed": "The uploaded backup could not be verified. Nothing was deleted from the server; try again.",
+  "settings.serverBackup.error.notAvailable": "This backup cannot be moved to Google Drive right now. Delete it instead or try again later.",
+  "settings.serverBackup.error.confirmRequired": "Confirm the deletion first.",
+  "settings.serverBackup.error.generic": "The server backup could not be resolved. Try again.",
+  "settings.export.title": "Export data",
+  "settings.export.lede": "Download every chat, message, and preference in this account as one JSON file. This is a manual export to your device, not a backup — ppipac does not keep backups on the server. For backups, connect Google Drive.",
+  "settings.export.includeMedia": "Include attachment bytes",
+  "settings.export.includeMediaHint": "Voice notes, photos, and documents are embedded in the JSON. The download can take a while.",
+  "settings.export.warning": "The file is decrypted plaintext. Store it somewhere you trust. There is no import button yet, so keep the file as an archive rather than a restorable snapshot.",
+  "settings.export.download": "Download export",
+  "settings.export.preparing": "Preparing the export…",
+  "settings.export.done": "Export downloaded.",
+  "settings.export.failed": "The export could not be downloaded.",
+  "settings.export.blockedPending": "Export is unavailable while a server backup still exists. Move it to Google Drive or delete it first.",
 } as const;
 
 export type TranslationKey = keyof typeof en;

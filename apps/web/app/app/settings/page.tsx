@@ -17,6 +17,7 @@ import { LanguageSwitcher } from "@/components/language-switcher";
 import { NotificationSoundToggle } from "@/components/notification-sound-toggle";
 import { PreferencesPanel } from "@/components/preferences-panel";
 import { SecretSettings } from "@/components/secret-settings";
+import { ServerBackupNotice } from "@/components/server-backup-actions";
 import { useAuth } from "@/components/providers";
 import { TranslationFeedback } from "@/components/translation-feedback";
 import { Button } from "@/components/ui/button";
@@ -153,10 +154,11 @@ function SettingsBody() {
             )}
           </section>
 
-          <section className="py-6" aria-labelledby="backup-settings-title">
-            <h2 id="backup-settings-title" className="text-md font-semibold text-ink">
-              Backup
+          <section className="py-6" aria-labelledby="export-settings-title">
+            <h2 id="export-settings-title" className="text-md font-semibold text-ink">
+              {t("settings.export.title")}
             </h2>
+            <ServerBackupNotice />
             <ExportBackup />
           </section>
 

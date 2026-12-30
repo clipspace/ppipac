@@ -106,6 +106,14 @@ import {
   type RestoreBackupList,
   type RestoreStatus,
 } from "@/lib/drive-restore";
+import {
+  parseServerBackupDeleteResult,
+  parseServerBackupMoveResult,
+  parseServerBackupStatus,
+  type ServerBackupDeleteResult,
+  type ServerBackupMoveResult,
+  type ServerBackupStatus,
+} from "@/lib/server-backup";
 
 /**
  * API origin. Empty means "same origin as the web app", which is how a
@@ -553,6 +561,38 @@ function requireMessage(value: unknown, message: string): BetaMessage {
   const parsed = unwrapMessage(value);
   if (!parsed) throw new ApiError(500, "invalid_response", message);
   return parsed;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Legacy server-hosted backup (must be moved to Drive or deleted)           */
+/* ------------------------------------------------------------------------- */
+
+export async function getServerBackupStatus(
+  signal?: AbortSignal,
+): Promise<ServerBackupStatus> {
+  const raw = await request<unknown>("/backup/server/status", { signal });
+  const status = parseServerBackupStatus(raw);
+  if (!status) throw invalidResponse();
+  return status;
+}
+
+export async function moveServerBackups(): Promise<ServerBackupMoveResult> {
+  const raw = await request<unknown>("/backup/server/move", {
+    method: "POST",
+  });
+  const result = parseServerBackupMoveResult(raw);
+  if (!result) throw invalidResponse();
+  return result;
+}
+
+export async function deleteServerBackups(): Promise<ServerBackupDeleteResult> {
+  const raw = await request<unknown>("/backup/server/delete", {
+    method: "POST",
+    body: { confirm: true },
+  });
+  const result = parseServerBackupDeleteResult(raw);
+  if (!result) throw invalidResponse();
+  return result;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1444,9 +1484,10 @@ export const api = {
   },
 
   /**
-   * Whole-account backup as JSON. Owner-only no longer applies: every account
-   * exports its own storage. `includeMedia` base64-encodes attachment bytes,
-   * which can make the download much larger.
+   * Whole-account data export as JSON. Every account exports its own storage.
+   * `includeMedia` base64-encodes attachment bytes, which can make the file
+   * much larger. This is not a backup: the server returns 409
+   * `server_backup_pending` while a legacy server backup still exists.
    */
   async exportAccount(
     options: { includeDeleted?: boolean; includeMedia?: boolean } = {},
@@ -1479,6 +1520,14 @@ export const api = {
 
     return response.blob();
   },
+
+  /* ----------------------------------------------------------------------- */
+  /* Legacy server-hosted backup (must be moved to Drive or deleted)         */
+  /* ----------------------------------------------------------------------- */
+
+  getServerBackupStatus,
+  moveServerBackups,
+  deleteServerBackups,
 
   /* ----------------------------------------------------------------------- */
   /* Google Drive encrypted vault backup                                     */
