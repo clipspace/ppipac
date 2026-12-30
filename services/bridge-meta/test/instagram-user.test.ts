@@ -3876,6 +3876,112 @@ describe("InstagramUserSession", () => {
     ]);
     await session.stop();
   });
+
+  it("uses emoji names and falls back from empty names to username or id", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const group = {
+      thread_id: "g-names",
+      users: [
+        { pk: 7, username: "damura30" },
+        { pk: 8, username: "terka", full_name: "🥔" },
+        { pk: 9, username: "  ", full_name: "  " },
+        { pk: 42, username: "me", full_name: "Me" },
+      ],
+      items: [
+        { ...item("n1", "a"), user_id: 7 },
+        { ...item("n2", "b"), user_id: 8 },
+        { ...item("n3", "c"), user_id: 9 },
+        { ...item("n4", "d"), user_id: 77 },
+      ],
+      is_group: true,
+      thread_type: "group",
+      thread_title: "Silvestr",
+      last_activity_at: "1700000000000000",
+      last_seen_at: {},
+    };
+    client.pages = [[group]];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    const messages = events
+      .filter((event) => event.type === "message")
+      .map((event) => event.data as {
+        message: {
+          sender_remote_id: string;
+          sender_name?: string;
+        };
+      });
+    expect(
+      messages.map((entry) => [
+        entry.message.sender_remote_id,
+        entry.message.sender_name,
+      ]),
+    ).toEqual([
+      ["7", "damura30"],
+      ["8", "🥔"],
+      ["9", "9"],
+      ["77", "77"],
+    ]);
+    const groupEvent = events.find((event) => event.type === "group")?.data as {
+      participants: Array<{ remote_id: string; name?: string }>;
+    };
+    expect(groupEvent.participants).toEqual(
+      expect.arrayContaining([
+        { remote_id: "8", name: "🥔" },
+        { remote_id: "7", name: "damura30" },
+        { remote_id: "9", name: "9" },
+      ]),
+    );
+    await session.stop();
+  });
+
+  it("keeps participant names when an inbox refresh omits them", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    const makeGroup = (users: Json[], items: Json[]): Json => ({
+      thread_id: "g-refresh",
+      users,
+      items,
+      is_group: true,
+      thread_type: "group",
+      thread_title: "Silvestr",
+      last_activity_at: "1700000000000000",
+      last_seen_at: {},
+    });
+    client.pages = [
+      [
+        makeGroup(
+          [
+            { pk: 7, username: "damura30", full_name: "Damura30" },
+            { pk: 42, username: "me", full_name: "Me" },
+          ],
+          [item("r1", "hello")],
+        ),
+      ],
+    ];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    client.pages = [
+      [
+        makeGroup(
+          [
+            { pk: 7, username: "", full_name: "" },
+            { pk: 42, username: "me", full_name: "Me" },
+          ],
+          [item("r1", "hello"), item("r2", "again")],
+        ),
+      ],
+    ];
+    await (session as unknown as { syncInbox(): Promise<void> }).syncInbox();
+    const messages = events
+      .filter((event) => event.type === "message")
+      .map((event) => event.data as { message: { sender_name?: string } });
+    expect(messages.map((entry) => entry.message.sender_name)).toEqual([
+      "Damura30",
+      "Damura30",
+    ]);
+    await session.stop();
+  });
 });
 
 describe("Instagram session persistence and failure classification", () => {

@@ -2631,20 +2631,43 @@ export class InstagramUserSession implements MetaSession {
       if (adminId !== null) adminIds.add(adminId);
     }
     const users = new Map<string, ThreadUser>();
+    const previousUsers = this.threads.get(id)?.users;
     for (const entry of asArray(raw["users"])) {
       const user = asRecord(entry);
       if (user === null) continue;
       const userId = asId(user["pk"]);
       if (userId === null) continue;
-      const username = asString(user["username"]) ?? "";
+      const previous = previousUsers?.get(userId);
+      const directory = this.directoryUsers.get(userId);
+      const rawUsername = asString(user["username"])?.trim() ?? "";
+      const username =
+        rawUsername ||
+        previous?.username.trim() ||
+        directory?.username?.trim() ||
+        "";
       const fullName = asString(user["full_name"])?.trim() ?? "";
+      const directoryTitle = directory?.title.trim() ?? "";
+      const previousName =
+        previous !== undefined && previous.name.trim() !== userId
+          ? previous.name.trim()
+          : "";
+      const resolvedName =
+        fullName !== ""
+          ? fullName
+          : rawUsername !== ""
+            ? rawUsername
+            : previousName !== ""
+              ? previousName
+              : directoryTitle !== "" && directoryTitle !== userId
+                ? directoryTitle
+                : username || previous?.name.trim() || directoryTitle || userId;
       const userIsAdmin =
         adminIds.has(userId) ||
         user["is_admin"] === true ||
         user["is_admin"] === 1;
       users.set(userId, {
         id: userId,
-        name: fullName === "" ? username : fullName,
+        name: resolvedName,
         username,
         avatarUrl: instagramAvatarUrl(user),
         ...(userIsAdmin ? { admin: "admin" } : {}),
@@ -2681,6 +2704,44 @@ export class InstagramUserSession implements MetaSession {
     }
 
     return { id, title, kind, users, lastActivityAt };
+  }
+
+  /** Fill in a missing or incomplete sender from cached thread/directory data. */
+  private resolveThreadUser(thread: ThreadInfo, userId: string): ThreadUser {
+    const existing = thread.users.get(userId);
+    const directory = this.directoryUsers.get(userId);
+    const existingName = existing?.name.trim() ?? "";
+    const existingUsername = existing?.username.trim() ?? "";
+    const directoryTitle = directory?.title.trim() ?? "";
+    const directoryUsername = directory?.username?.trim() ?? "";
+    const name =
+      (existingName !== "" && existingName !== userId ? existingName : "") ||
+      existingUsername ||
+      (directoryTitle !== "" && directoryTitle !== userId
+        ? directoryTitle
+        : "") ||
+      directoryUsername ||
+      existingName ||
+      directoryTitle ||
+      userId;
+    const username = existingUsername || directoryUsername;
+    const avatarUrl = existing?.avatarUrl ?? directory?.avatar_url ?? null;
+    const resolved: ThreadUser = {
+      id: userId,
+      name,
+      username,
+      avatarUrl,
+      ...(existing?.admin === undefined ? {} : { admin: existing.admin }),
+    };
+    if (
+      existing === undefined ||
+      existing.name !== name ||
+      existing.username !== username ||
+      existing.avatarUrl !== avatarUrl
+    ) {
+      thread.users.set(userId, resolved);
+    }
+    return thread.users.get(userId) ?? resolved;
   }
 
   private async ingestThread(
@@ -2802,9 +2863,14 @@ export class InstagramUserSession implements MetaSession {
     );
     const senderId = asId(item["user_id"]) ?? thread.id;
     const fromMe = senderId === this.selfId;
+    const senderUser = fromMe
+      ? undefined
+      : this.resolveThreadUser(thread, senderId);
     const senderName = fromMe
-      ? (this.displayName ?? senderId)
-      : (thread.users.get(senderId)?.name ?? senderId);
+      ? this.displayName?.trim() || senderId
+      : senderUser?.name.trim() ||
+        senderUser?.username.trim() ||
+        senderId;
 
     if (type === "like" || type === "reaction") {
       const target =
@@ -2823,7 +2889,8 @@ export class InstagramUserSession implements MetaSession {
       }
     }
 
-    const senderAvatar = thread.users.get(senderId)?.avatarUrl ?? null;
+    const senderAvatar =
+      senderUser?.avatarUrl ?? thread.users.get(senderId)?.avatarUrl ?? null;
     const base = {
       sender_remote_id: senderId,
       sender_name: senderName,
