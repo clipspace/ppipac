@@ -1,19 +1,38 @@
-import { describe, expect, it } from "vitest";
-import type { Message } from "@ppipac/contracts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Chat, Message } from "@ppipac/contracts";
 
 import {
   applyDeleted,
   applyReceipt,
+  cacheChats,
+  cacheMessages,
+  emptyChatCache,
+  healStaleHead,
+  isHeadStale,
   isOptimisticId,
+  loadChatCache,
   markOptimisticFailed,
   markOptimisticPending,
+  MAX_CACHED_MESSAGES_PER_CHAT,
+  mergeCachedChats,
+  mergeCachedMessages,
   mergeOlderMessages,
+  normalizeChatCache,
+  purgeChatCache,
   removeMessage,
   replaceOptimistic,
+  saveChatCache,
+  sanitizeMessageForCache,
   sortMessages,
   upsertMessage,
   withoutDeletedChats,
 } from "@/lib/message-store";
+import {
+  markServerCheckPending,
+  readServerCheckPending,
+  readStoredSession,
+  writeStoredSession,
+} from "@/lib/storage";
 
 export function message(overrides: Partial<Message> = {}): Message {
   return {
@@ -257,5 +276,268 @@ describe("message store", () => {
     const merged = mergeOlderMessages([existing], [duplicate, older]);
     expect(merged.map((item) => item.id)).toEqual(["old", "new"]);
     expect(merged[1]?.text).toBe("new");
+  });
+});
+
+function chat(overrides: Partial<Chat> = {}): Chat {
+  return {
+    id: "10000000-0000-4000-8000-000000000001",
+    title: "Chat",
+    kind: "direct",
+    avatar_url: null,
+    last_message_at: "2026-12-02T12:00:00.000Z",
+    unread_count: 0,
+    archived: false,
+    muted: false,
+    source: "local",
+    last_message_preview: "Hello",
+    ...overrides,
+  } as Chat;
+}
+
+describe("offline chat cache", () => {
+  const backing = new Map<string, string>();
+  let failWrites = false;
+  const key = new Uint8Array(32).fill(5);
+  const otherKey = new Uint8Array(32).fill(6);
+
+  beforeEach(() => {
+    backing.clear();
+    failWrites = false;
+    const storage = {
+      get length() {
+        return backing.size;
+      },
+      key(index: number) {
+        return [...backing.keys()][index] ?? null;
+      },
+      getItem(keyName: string) {
+        return backing.get(keyName) ?? null;
+      },
+      setItem(keyName: string, value: string) {
+        if (failWrites) throw new Error("QuotaExceededError");
+        backing.set(keyName, value);
+      },
+      removeItem(keyName: string) {
+        backing.delete(keyName);
+      },
+    };
+    Object.defineProperty(globalThis, "window", {
+      value: {
+        localStorage: storage,
+        sessionStorage: storage,
+      },
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(globalThis, "window");
+  });
+
+  it("persists a sealed cache that is unreadable while locked or with another key", () => {
+    const snapshot = {
+      ...emptyChatCache(1000),
+      chats: [chat()],
+      messagesByChat: { [chat().id]: [message()] },
+    };
+    expect(saveChatCache("user-1", snapshot, key, 2000)).toBe(true);
+
+    const stored = [...backing.values()].join("");
+    expect(stored).not.toContain("Hello");
+    expect(stored).not.toContain("Chat");
+
+    const loaded = loadChatCache("user-1", key);
+    expect(loaded?.chats[0]?.title).toBe("Chat");
+    expect(loaded?.messagesByChat[chat().id]?.[0]?.text).toBe("Hello");
+    expect(loaded?.savedAt).toBe(2000);
+
+    // Locked vault has no DEK, another key/user does not open it either.
+    expect(loadChatCache("user-1", null)).toBeNull();
+    expect(loadChatCache("user-1", otherKey)).toBeNull();
+    expect(loadChatCache("user-2", key)).toBeNull();
+  });
+
+  it("stores plain accounts without a key and purges per user or globally", () => {
+    const snapshot = {
+      ...emptyChatCache(1000),
+      chats: [chat()],
+      messagesByChat: { [chat().id]: [message()] },
+    };
+    expect(saveChatCache("plain-user", snapshot, null, 1500)).toBe(true);
+    const loaded = loadChatCache("plain-user", null);
+    expect(loaded?.messagesByChat[chat().id]?.[0]?.text).toBe("Hello");
+
+    saveChatCache("user-2", snapshot, key, 1500);
+    purgeChatCache("plain-user");
+    expect(loadChatCache("plain-user", null)).toBeNull();
+    expect(loadChatCache("user-2", key)).not.toBeNull();
+    purgeChatCache();
+    expect(loadChatCache("user-2", key)).toBeNull();
+  });
+
+  it("keeps an in-memory copy when localStorage writes fail and drops corrupt JSON", () => {
+    const snapshot = { ...emptyChatCache(1000), chats: [chat()] };
+    failWrites = true;
+    expect(saveChatCache("user-1", snapshot, key, 2000)).toBe(false);
+    const loaded = loadChatCache("user-1", key);
+    expect(loaded?.chats[0]?.id).toBe(chat().id);
+
+    backing.set("ppipac.chatCache.v1.user-3", "{not json");
+    expect(loadChatCache("user-3", key)).toBeNull();
+  });
+
+  it("sanitizes and bounds cached messages and chats", () => {
+    const raw = message({
+      id: "m1",
+      raw_metadata: {
+        media_group_id: "g1",
+        send_error: { code: "x", message: "y", at: "z" },
+        huge_unknown_blob: "x".repeat(5000),
+      },
+    });
+    const sanitized = sanitizeMessageForCache(raw);
+    expect(sanitized.raw_metadata).toEqual({
+      media_group_id: "g1",
+      send_error: { code: "x", message: "y", at: "z" },
+    });
+
+    const many = Array.from({ length: MAX_CACHED_MESSAGES_PER_CHAT + 15 }, (_, i) =>
+      message({
+        id: `m-${String(i).padStart(3, "0")}`,
+        chat_id: chat().id,
+        timestamp: new Date(Date.UTC(2026, 11, 2, 12, 0, i)).toISOString(),
+      }),
+    );
+    const snapshot = cacheMessages(
+      cacheChats(emptyChatCache(1000), [chat()], 1000),
+      chat().id,
+      many,
+      2000,
+    );
+    const cached = snapshot.messagesByChat[chat().id] ?? [];
+    expect(cached).toHaveLength(MAX_CACHED_MESSAGES_PER_CHAT);
+    expect(cached[0]?.id).toBe("m-015");
+    expect(cached.at(-1)?.id).toBe("m-114");
+
+    const normalized = normalizeChatCache({
+      version: 1,
+      savedAt: 5,
+      chats: [{ id: "bad" }, chat()],
+      messagesByChat: {
+        [chat().id]: [
+          message(),
+          { id: "broken" },
+          message({ id: "other-message", chat_id: "other" }),
+        ],
+      },
+    });
+    expect(normalized?.chats).toHaveLength(1);
+    expect(normalized?.messagesByChat[chat().id]).toHaveLength(1);
+    expect(normalizeChatCache({ version: 2, savedAt: 5 })).toBeNull();
+  });
+
+  it("merges fresh rows over cached ones while keeping optimistic and older history", () => {
+    const older = message({ id: "older", timestamp: "2026-12-02T11:00:00.000Z" });
+    const stale = message({
+      id: "server-1",
+      timestamp: "2026-12-02T12:00:00.000Z",
+      text: "old text",
+    });
+    const pending = message({
+      id: "local:1",
+      client_id: "client-1",
+      status: "pending",
+      text: "queued",
+      timestamp: "2026-12-02T12:01:00.000Z",
+    });
+    const saved = message({
+      id: "server-2",
+      client_id: "client-1",
+      status: "sent",
+      text: "queued",
+      timestamp: "2026-12-02T12:01:00.000Z",
+    });
+    const edited = message({
+      id: "server-1",
+      timestamp: "2026-12-02T12:00:00.000Z",
+      text: "new text",
+    });
+    const merged = mergeCachedMessages(
+      [older, stale, pending],
+      [edited, saved],
+    );
+    expect(merged.map((item) => item.id)).toEqual(["older", "server-1", "server-2"]);
+    expect(merged.find((item) => item.id === "server-1")?.text).toBe("new text");
+    expect(merged.some((item) => item.id === "local:1")).toBe(false);
+  });
+
+  it("keeps cached chats when the incoming list is empty and replaces on fresh data", () => {
+    const cached = [chat({ id: "c1", title: "Cached" })];
+    expect(mergeCachedChats(cached, [])).toEqual(cached);
+    const fresh = [chat({ id: "c2", title: "Fresh" })];
+    expect(mergeCachedChats(cached, fresh).map((item) => item.id)).toEqual(["c2"]);
+  });
+
+  it("detects a stale head and heals notification seeds and placeholder media", () => {
+    const current = message({ id: "m2", timestamp: "2026-12-02T12:02:00.000Z" });
+    expect(isHeadStale([message()], { last_message_at: current.timestamp })).toBe(true);
+    expect(
+      isHeadStale([current], { last_message_at: current.timestamp }),
+    ).toBe(false);
+    expect(isHeadStale([], { last_message_at: current.timestamp })).toBe(true);
+    expect(isHeadStale(undefined, { last_message_at: current.timestamp })).toBe(false);
+    expect(isHeadStale([current], { last_message: current, last_message_at: null })).toBe(
+      false,
+    );
+
+    const seeded = message({
+      id: "m2",
+      timestamp: current.timestamp,
+      raw_metadata: { notification_seed: true },
+    });
+    expect(isHeadStale([seeded], { last_message_at: current.timestamp })).toBe(true);
+    const placeholder = message({
+      id: "m2",
+      timestamp: current.timestamp,
+      media: {
+        id: "",
+        kind: "image",
+      } as unknown as Message["media"],
+    });
+    expect(isHeadStale([placeholder], { last_message_at: current.timestamp })).toBe(
+      true,
+    );
+
+    const canonical = message({
+      id: "m2",
+      timestamp: current.timestamp,
+      media: {
+        id: "ca7d2498-2b3e-44ff-bea3-7f2950061c66",
+        kind: "image",
+      } as unknown as Message["media"],
+    });
+    const healed = healStaleHead([seeded], [canonical]);
+    expect(healed.find((item) => item.id === "m2")?.media?.id).toBe(
+      "ca7d2498-2b3e-44ff-bea3-7f2950061c66",
+    );
+    expect(
+      isHeadStale(healed, { last_message_at: current.timestamp }),
+    ).toBe(false);
+  });
+
+  it("remembers the pending server unlock confirmation next to the session", () => {
+    writeStoredSession({
+      token: "tok",
+      username: "alice",
+      vault: null,
+    });
+    expect(readServerCheckPending()).toBe(false);
+    markServerCheckPending(true);
+    expect(readServerCheckPending()).toBe(true);
+    expect(readStoredSession()?.serverCheckPending).toBe(true);
+    markServerCheckPending(false);
+    expect(readServerCheckPending()).toBe(false);
   });
 });

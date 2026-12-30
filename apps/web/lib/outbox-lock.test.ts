@@ -2,8 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   acquireWithFallback,
+  CHAT_CACHE_LOCK_PREFIX,
+  createTabLock,
   leaseAcquire,
   OutboxLock,
+  SERVER_CHECK_LOCK_PREFIX,
   webLockAcquire,
   type AcquireOutbox,
 } from "./outbox-lock";
@@ -211,5 +214,60 @@ describe("without Web Locks", () => {
     await expect(acquireWithFallback(refuse, fallback)("me")).resolves.toBe(release);
     await expect(acquireWithFallback(null, fallback)("me")).resolves.toBe(release);
     expect(fallback).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("namespaced tab locks", () => {
+  it("lets the outbox, server-check confirmation and cache locks run independently", async () => {
+    const locks = fakeLocks();
+    const outbox = new OutboxLock(webLockAcquire(locks));
+    const serverCheck = new OutboxLock(
+      webLockAcquire(locks, SERVER_CHECK_LOCK_PREFIX),
+    );
+    const cache = new OutboxLock(
+      webLockAcquire(locks, CHAT_CACHE_LOCK_PREFIX),
+    );
+    const entered: string[] = [];
+    const work = (name: string) => () => {
+      entered.push(name);
+      return new Promise<void>((resolve) => {
+        if (entered.length === 3) resolve();
+      });
+    };
+    void outbox.run("me", work("outbox"));
+    void serverCheck.run("me", work("server"));
+    void cache.run("me", work("cache"));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(new Set(entered)).toEqual(new Set(["outbox", "server", "cache"]));
+  });
+
+  it("keeps the lease storage keys namespaced too", async () => {
+    const browser = fakeBrowser();
+    const release = () => undefined;
+    const host = (prefix?: string) =>
+      leaseAcquire({
+        storage: {
+          getItem: (key) => browser.data.get(key) ?? null,
+          setItem: (key, value) => void browser.data.set(key, value),
+          removeItem: (key) => void browser.data.delete(key),
+        },
+        now: () => 0,
+        sleep: async () => undefined,
+        tabId: "tab",
+        onLeave: () => () => undefined,
+        ...(prefix ? { prefix } : {}),
+      });
+    const first = await host()("u1");
+    const second = await host(CHAT_CACHE_LOCK_PREFIX)("u1");
+    expect([...browser.data.keys()]).toEqual(
+      expect.arrayContaining([
+        "ppipac.outbox.lock.v1.u1",
+        `${CHAT_CACHE_LOCK_PREFIX}u1`,
+      ]),
+    );
+    first();
+    second();
+    expect(release).toBeTypeOf("function");
+    expect(typeof createTabLock).toBe("function");
   });
 });

@@ -7,6 +7,10 @@ import {
   changeVaultSecret,
   computeVerifier,
   createVault,
+  decideUnlockKey,
+  isNetworkFailure,
+  openCachePayload,
+  sealCachePayload,
   unlockVault,
   verifyDek,
   VaultUnlockError,
@@ -94,5 +98,74 @@ describe("changeVaultSecret", () => {
     await expect(
       changeVaultSecret(vault, "not it at all", "new password", "alice", FAST_COST),
     ).rejects.toMatchObject({ code: "wrong_pin" });
+  });
+});
+
+describe("offline unlock decision", () => {
+  it("accepts a key the server confirmed (or when there was nothing to send)", () => {
+    expect(decideUnlockKey()).toBe("unlock");
+    expect(decideUnlockKey(null)).toBe("unlock");
+    expect(isNetworkFailure(undefined)).toBe(false);
+  });
+
+  it("keeps the locally verified key on transport and server-down failures", () => {
+    for (const error of [
+      { status: 0, code: "server_unreachable" },
+      { status: 0, code: "network_error" },
+      { status: 0, code: "timeout" },
+      { status: 500 },
+      { status: 502, code: "bridge_unavailable" },
+      { status: 503, code: "server_unreachable" },
+      { code: "http_504" },
+    ]) {
+      expect(isNetworkFailure(error)).toBe(true);
+      expect(decideUnlockKey(error)).toBe("keep");
+    }
+  });
+
+  it("zeroizes when the server answered and rejected the key or the error is local", () => {
+    for (const error of [
+      { status: 401, code: "unauthorized" },
+      { status: 403, code: "forbidden" },
+      { status: 423, code: "locked" },
+      { status: 400, code: "bad_request" },
+      { status: 0, code: "aborted" },
+      new Error("local bug"),
+      "not an error object",
+    ]) {
+      expect(decideUnlockKey(error)).toBe("zeroize");
+    }
+  });
+});
+
+describe("encrypted chat cache payloads", () => {
+  const dek = new Uint8Array(32).fill(7);
+  const otherDek = new Uint8Array(32).fill(9);
+
+  it("round-trips unicode JSON bound to the user and key", () => {
+    const plaintext = JSON.stringify({
+      chats: [{ id: "c1", title: "Příliš žluťoučký kůň" }],
+      messages: [{ text: "ahoj 🌍" }],
+    });
+    const sealed = sealCachePayload(dek, "alice", plaintext);
+    expect(sealed).not.toContain("ahoj");
+    expect(sealed).not.toContain("Příliš");
+    expect(openCachePayload(dek, "alice", sealed)).toBe(plaintext);
+    expect(openCachePayload(otherDek, "alice", sealed)).toBeNull();
+    expect(openCachePayload(dek, "bob", sealed)).toBeNull();
+  });
+
+  it("rejects tampered or malformed envelopes without throwing", () => {
+    const sealed = sealCachePayload(dek, "alice", "secret");
+    const bytes = base64ToBytes(sealed);
+    bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 0xff;
+    expect(openCachePayload(dek, "alice", bytesToBase64(bytes))).toBeNull();
+    expect(openCachePayload(dek, "alice", "not-base64!!")).toBeNull();
+    expect(openCachePayload(dek, "alice", "")).toBeNull();
+  });
+
+  it("refuses a key of the wrong length", () => {
+    expect(() => sealCachePayload(new Uint8Array(16), "alice", "x")).toThrow();
+    expect(openCachePayload(new Uint8Array(16), "alice", "AAAA")).toBeNull();
   });
 });

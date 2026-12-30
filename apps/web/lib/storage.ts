@@ -1,7 +1,10 @@
 import type { StorageMode, User, Vault } from "@ppipac/contracts";
 
+import { openCachePayload, sealCachePayload } from "@/lib/crypto";
+
 const SESSION_KEY = "ppipac.session.v1";
 const RETURN_KEY = "ppipac.returnTo.v1";
+const CHAT_CACHE_PREFIX = "ppipac.chatCache.v1.";
 
 export interface StoredSession {
   token: string;
@@ -11,10 +14,18 @@ export interface StoredSession {
   user?: User;
   /** Last known lock state, used only for optimistic restore. */
   locked?: boolean;
+  /**
+   * The vault was opened locally while the server was unreachable, so the
+   * per-session server unlock has not been confirmed yet. Cleared on reconnect.
+   */
+  serverCheckPending?: boolean;
   expiresAt?: string;
 }
 
 const memory = new Map<string, string>();
+const cacheMemory = new Map<string, string>();
+/** Cache keys whose latest value lives only in memory because storage failed. */
+const cacheMemoryBacked = new Set<string>();
 
 function readRaw(key: string): string | null {
   try {
@@ -86,6 +97,10 @@ export function readStoredSession(): StoredSession | null {
     const vault = isVault(record.vault) ? record.vault : null;
     const user = isUser(record.user) ? record.user : undefined;
     const locked = typeof record.locked === "boolean" ? record.locked : undefined;
+    const serverCheckPending =
+      typeof record.serverCheckPending === "boolean"
+        ? record.serverCheckPending
+        : undefined;
     const expiresAt =
       typeof record.expiresAt === "string" ? record.expiresAt : undefined;
     return {
@@ -94,6 +109,7 @@ export function readStoredSession(): StoredSession | null {
       vault,
       ...(user ? { user } : {}),
       ...(locked !== undefined ? { locked } : {}),
+      ...(serverCheckPending !== undefined ? { serverCheckPending } : {}),
       ...(expiresAt ? { expiresAt } : {}),
     };
   } catch {
@@ -105,8 +121,172 @@ export function writeStoredSession(session: StoredSession): void {
   writeRaw(SESSION_KEY, JSON.stringify(session));
 }
 
+export function updateStoredSession(
+  patch: Partial<Omit<StoredSession, "token" | "username">>,
+): StoredSession | null {
+  const current = readStoredSession();
+  if (!current) return null;
+  const next: StoredSession = { ...current, ...patch };
+  writeStoredSession(next);
+  return next;
+}
+
+/**
+ * Remember whether a locally-opened vault still needs `/auth/unlock` when the
+ * server is reachable again. Kept next to the session in this tab; it holds no
+ * secret, only the fact that the confirmation is outstanding.
+ */
+export function markServerCheckPending(pending: boolean): void {
+  updateStoredSession({ serverCheckPending: pending });
+}
+
+export function readServerCheckPending(): boolean {
+  return readStoredSession()?.serverCheckPending === true;
+}
+
 export function clearStoredSession(): void {
   removeRaw(SESSION_KEY);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Persisted chat/message cache                                               */
+/* -------------------------------------------------------------------------- */
+
+interface StoredChatCacheEnvelope {
+  version: 1;
+  savedAt: number;
+  encrypted: boolean;
+  data: string;
+}
+
+function hasLocalStorage(): boolean {
+  return typeof window !== "undefined" && Boolean(window.localStorage);
+}
+
+function chatCacheKey(userId: string): string {
+  return `${CHAT_CACHE_PREFIX}${userId}`;
+}
+
+function readCacheRaw(key: string): string | null {
+  if (!cacheMemoryBacked.has(key)) {
+    try {
+      if (hasLocalStorage()) {
+        return window.localStorage.getItem(key);
+      }
+    } catch {
+      cacheMemoryBacked.add(key);
+    }
+  }
+  return cacheMemory.get(key) ?? null;
+}
+
+function writeCacheRaw(key: string, value: string): boolean {
+  cacheMemory.set(key, value);
+  try {
+    if (!hasLocalStorage()) {
+      cacheMemoryBacked.add(key);
+      return false;
+    }
+    window.localStorage.setItem(key, value);
+    cacheMemoryBacked.delete(key);
+    return true;
+  } catch {
+    // Quota/private-mode failures keep this tab on its in-memory copy.
+    cacheMemoryBacked.add(key);
+    return false;
+  }
+}
+
+function removeCacheRaw(key: string): void {
+  cacheMemory.delete(key);
+  try {
+    if (hasLocalStorage()) {
+      window.localStorage.removeItem(key);
+      cacheMemoryBacked.delete(key);
+    } else {
+      cacheMemoryBacked.add(key);
+    }
+  } catch {
+    cacheMemoryBacked.add(key);
+  }
+}
+
+/**
+ * Persist one user's chat list and message pages. With a vault key the payload
+ * is sealed with XChaCha20-Poly1305 bound to the key and user id, so a locked
+ * vault or another account cannot read the cache; plain accounts store JSON.
+ */
+export function writeStoredChatCache(
+  userId: string,
+  plaintext: string,
+  key: Uint8Array | null = null,
+  now: number = Date.now(),
+): boolean {
+  let envelope: StoredChatCacheEnvelope;
+  try {
+    envelope = key
+      ? {
+          version: 1,
+          savedAt: now,
+          encrypted: true,
+          data: sealCachePayload(key, userId, plaintext),
+        }
+      : { version: 1, savedAt: now, encrypted: false, data: plaintext };
+  } catch {
+    return false;
+  }
+  return writeCacheRaw(chatCacheKey(userId), JSON.stringify(envelope));
+}
+
+/** Read the cached payload; `null` when missing, corrupt or locked. */
+export function readStoredChatCache(
+  userId: string,
+  key: Uint8Array | null = null,
+): string | null {
+  const raw = readCacheRaw(chatCacheKey(userId));
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") return null;
+  const record = parsed as Record<string, unknown>;
+  if (
+    record.version !== 1 ||
+    typeof record.savedAt !== "number" ||
+    typeof record.data !== "string" ||
+    typeof record.encrypted !== "boolean"
+  ) {
+    return null;
+  }
+  if (!record.encrypted) return record.data;
+  if (!key) return null;
+  return openCachePayload(key, userId, record.data);
+}
+
+/** Drop one user's persisted cache (sign-out, restore). */
+export function removeStoredChatCache(userId: string): void {
+  removeCacheRaw(chatCacheKey(userId));
+}
+
+/** Drop every user's persisted cache in this browser. */
+export function clearAllStoredChatCaches(): void {
+  for (const key of [...cacheMemory.keys()]) {
+    if (key.startsWith(CHAT_CACHE_PREFIX)) cacheMemory.delete(key);
+  }
+  try {
+    if (hasLocalStorage()) {
+      const storage = window.localStorage;
+      for (let index = storage.length - 1; index >= 0; index -= 1) {
+        const key = storage.key(index);
+        if (key?.startsWith(CHAT_CACHE_PREFIX)) storage.removeItem(key);
+      }
+    }
+  } catch {
+    // The memory copy stays cleared; blocked storage has nothing to remove.
+  }
 }
 
 /** Store the path a signed-out visitor was trying to reach. */

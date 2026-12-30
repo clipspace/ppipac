@@ -1,4 +1,5 @@
 import type {
+  Chat,
   DeliveryStatus,
   Message,
   MessageDeletedEvent,
@@ -6,6 +7,12 @@ import type {
 } from "@ppipac/contracts";
 
 import { preserveLocalMediaCaption } from "@/lib/media-group";
+import {
+  clearAllStoredChatCaches,
+  readStoredChatCache,
+  removeStoredChatCache,
+  writeStoredChatCache,
+} from "@/lib/storage";
 
 export const OPTIMISTIC_PREFIX = "local:";
 
@@ -13,8 +20,14 @@ export function isOptimisticId(id: string): boolean {
   return id.startsWith(OPTIMISTIC_PREFIX);
 }
 
-function timeValue(message: Message): number {
+function timeValue(message: Pick<Message, "timestamp">): number {
   const value = new Date(message.timestamp).getTime();
+  return Number.isNaN(value) ? 0 : value;
+}
+
+function timestampValue(timestamp: string | null | undefined): number {
+  if (!timestamp) return 0;
+  const value = new Date(timestamp).getTime();
   return Number.isNaN(value) ? 0 : value;
 }
 
@@ -195,4 +208,367 @@ export function mergeOlderMessages(
 export function newestMessage(messages: Message[]): Message | null {
   if (messages.length === 0) return null;
   return sortMessages(messages).at(-1) ?? null;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Persisted offline chat/message cache                                       */
+/* -------------------------------------------------------------------------- */
+
+export const CHAT_CACHE_VERSION = 1;
+export const MAX_CACHED_CHATS = 60;
+export const MAX_CACHED_MESSAGES_PER_CHAT = 100;
+/** How long a cached row may be missing from a fresh page before it is stale. */
+export const PRESERVE_RECENT_WINDOW_MS = 5 * 60_000;
+
+export interface ChatCacheSnapshot {
+  version: 1;
+  savedAt: number;
+  chats: Chat[];
+  messagesByChat: Record<string, Message[]>;
+}
+
+const CACHED_RAW_METADATA_KEYS = new Set([
+  "transcript",
+  "ephemeral",
+  "expires_at",
+  "disappearing",
+  "media_group_id",
+  "media_group_role",
+  "caption_of",
+  "send_error",
+  "sms_error",
+  "media_unavailable_reason",
+  "media_unavailable_size",
+  "forwarded_from",
+  "mention_jids",
+  "mention_all",
+  "call_id",
+  "status",
+  "is_video",
+  "is_group",
+  "caller_phone_number",
+  "instagram_post_url",
+  "instagram_shortcode",
+  "quoted_snapshot",
+  "reply_to_remote_id",
+  "notification_seed",
+  "notification_synthetic_id",
+  "notification_media_placeholder",
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function trimCachedRawMetadata(raw: unknown): Message["raw_metadata"] {
+  if (!isRecord(raw)) return null;
+  const kept: Record<string, unknown> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(raw)) {
+    if (!CACHED_RAW_METADATA_KEYS.has(key) || value === undefined) continue;
+    kept[key] = value;
+    count += 1;
+  }
+  return count > 0 ? (kept as Message["raw_metadata"]) : null;
+}
+
+/** Strip bulky unknown bridge metadata before writing a message to storage. */
+export function sanitizeMessageForCache(message: Message): Message {
+  return {
+    ...message,
+    raw_metadata: trimCachedRawMetadata(message.raw_metadata),
+  };
+}
+
+function normalizeCachedMessage(input: unknown): Message | null {
+  if (!isRecord(input)) return null;
+  if (
+    typeof input.id !== "string" ||
+    typeof input.chat_id !== "string" ||
+    typeof input.timestamp !== "string"
+  ) {
+    return null;
+  }
+  return sanitizeMessageForCache(input as unknown as Message);
+}
+
+function normalizeCachedMessages(input: unknown): Message[] {
+  if (!Array.isArray(input)) return [];
+  const byId = new Map<string, Message>();
+  for (const entry of input) {
+    const message = normalizeCachedMessage(entry);
+    if (!message) continue;
+    byId.set(message.id, message);
+  }
+  return sortMessages([...byId.values()]);
+}
+
+function normalizeCachedChat(input: unknown): Chat | null {
+  if (!isRecord(input)) return null;
+  if (typeof input.id !== "string" || typeof input.title !== "string") {
+    return null;
+  }
+  return input as unknown as Chat;
+}
+
+function normalizeCachedChats(input: unknown): Chat[] {
+  if (!Array.isArray(input)) return [];
+  const byId = new Map<string, Chat>();
+  for (const entry of input) {
+    const chat = normalizeCachedChat(entry);
+    if (chat) byId.set(chat.id, chat);
+  }
+  return [...byId.values()];
+}
+
+function chatSortValue(chat: Chat): number {
+  const at = chat.last_message_at ? new Date(chat.last_message_at).getTime() : 0;
+  return Number.isNaN(at) ? 0 : at;
+}
+
+function sortChatsByActivity(chats: Chat[]): Chat[] {
+  return [...chats].sort((a, b) => {
+    const delta = chatSortValue(b) - chatSortValue(a);
+    if (delta !== 0) return delta;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+export function emptyChatCache(now: number = Date.now()): ChatCacheSnapshot {
+  return {
+    version: CHAT_CACHE_VERSION,
+    savedAt: now,
+    chats: [],
+    messagesByChat: {},
+  };
+}
+
+/** Validate a persisted/in-memory snapshot and drop malformed rows. */
+export function normalizeChatCache(input: unknown): ChatCacheSnapshot | null {
+  if (!isRecord(input)) return null;
+  if (input.version !== CHAT_CACHE_VERSION) return null;
+  if (typeof input.savedAt !== "number" || !Number.isFinite(input.savedAt)) {
+    return null;
+  }
+  const chats = normalizeCachedChats(input.chats);
+  const messagesByChat: Record<string, Message[]> = {};
+  if (isRecord(input.messagesByChat)) {
+    for (const [chatId, rawMessages] of Object.entries(input.messagesByChat)) {
+      const messages = normalizeCachedMessages(rawMessages).filter(
+        (message) => message.chat_id === chatId,
+      );
+      if (messages.length > 0) messagesByChat[chatId] = messages;
+    }
+  }
+  return {
+    version: CHAT_CACHE_VERSION,
+    savedAt: input.savedAt,
+    chats,
+    messagesByChat,
+  };
+}
+
+/**
+ * Bound the cache to the newest chats and messages per chat so localStorage
+ * stays small and a long-lived account cannot fill the browser quota.
+ */
+export function pruneChatCache(snapshot: ChatCacheSnapshot): ChatCacheSnapshot {
+  const chats = sortChatsByActivity(
+    normalizeCachedChats(snapshot.chats),
+  ).slice(0, MAX_CACHED_CHATS);
+  const allowed = new Set(chats.map((chat) => chat.id));
+  const rankedMessages = Object.entries(snapshot.messagesByChat)
+    .map(([chatId, messages]) => {
+      const normalized = normalizeCachedMessages(messages).filter(
+        (message) => message.chat_id === chatId,
+      );
+      const newestAt = normalized.at(-1)
+        ? timeValue(normalized.at(-1)!)
+        : 0;
+      return { chatId, normalized, newestAt };
+    })
+    .filter(
+      (entry) =>
+        entry.normalized.length > 0 &&
+        (chats.length === 0 || allowed.has(entry.chatId)),
+    )
+    .sort((a, b) => b.newestAt - a.newestAt)
+    .slice(0, MAX_CACHED_CHATS);
+
+  const messagesByChat: Record<string, Message[]> = {};
+  for (const entry of rankedMessages) {
+    messagesByChat[entry.chatId] = entry.normalized.slice(
+      -MAX_CACHED_MESSAGES_PER_CHAT,
+    );
+  }
+  return {
+    version: CHAT_CACHE_VERSION,
+    savedAt: snapshot.savedAt,
+    chats,
+    messagesByChat,
+  };
+}
+
+/** Read and validate one user's cached chats/messages. */
+export function loadChatCache(
+  userId: string,
+  key: Uint8Array | null = null,
+): ChatCacheSnapshot | null {
+  const raw = readStoredChatCache(userId, key);
+  if (!raw) return null;
+  try {
+    return normalizeChatCache(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+export function saveChatCache(
+  userId: string,
+  snapshot: ChatCacheSnapshot,
+  key: Uint8Array | null = null,
+  now: number = Date.now(),
+): boolean {
+  const pruned = pruneChatCache({ ...snapshot, savedAt: now });
+  return writeStoredChatCache(userId, JSON.stringify(pruned), key, now);
+}
+
+/** Drop cached messages/chats for one user, or every user when omitted. */
+export function purgeChatCache(userId?: string): void {
+  if (userId) removeStoredChatCache(userId);
+  else clearAllStoredChatCaches();
+}
+
+/** Update the cached chat list; keeps messages for chats in the snapshot. */
+export function cacheChats(
+  snapshot: ChatCacheSnapshot,
+  chats: readonly Chat[],
+  now: number = Date.now(),
+): ChatCacheSnapshot {
+  return pruneChatCache({
+    ...snapshot,
+    savedAt: now,
+    chats: normalizeCachedChats(chats),
+  });
+}
+
+/** Update one chat's cached message log. */
+export function cacheMessages(
+  snapshot: ChatCacheSnapshot,
+  chatId: string,
+  messages: readonly Message[],
+  now: number = Date.now(),
+): ChatCacheSnapshot {
+  return pruneChatCache({
+    ...snapshot,
+    savedAt: now,
+    messagesByChat: {
+      ...snapshot.messagesByChat,
+      [chatId]: normalizeCachedMessages(messages).filter(
+        (message) => message.chat_id === chatId,
+      ),
+    },
+  });
+}
+
+/**
+ * Merge a freshly fetched page/WS rows into the cached log.
+ *
+ * Incoming server rows supersede cached rows with the same id or `client_id`
+ * (reconciling optimistic `local:*` sends); cached rows the page does not
+ * mention are kept so older history and pending rows stay readable offline.
+ */
+export function mergeCachedMessages(
+  cached: readonly Message[],
+  incoming: readonly Message[],
+): Message[] {
+  let next = sortMessages(
+    normalizeCachedMessages(cached),
+  );
+  for (const raw of incoming) {
+    const message = normalizeCachedMessage(raw);
+    if (!message) continue;
+    next = upsertMessage(next, message);
+  }
+  return next;
+}
+
+/**
+ * A fresh chat list is authoritative, but an offline/empty response must not
+ * wipe the cached list the inbox is rendered from.
+ */
+export function mergeCachedChats(
+  cached: readonly Chat[],
+  incoming: readonly Chat[],
+): Chat[] {
+  const fresh = normalizeCachedChats(incoming);
+  if (fresh.length === 0) return normalizeCachedChats(cached);
+  return fresh;
+}
+
+function isNotificationSeedRow(message: Message): boolean {
+  const raw = isRecord(message.raw_metadata)
+    ? (message.raw_metadata as Record<string, unknown>)
+    : null;
+  return (
+    message.id.startsWith("notification:") ||
+    raw?.notification_synthetic_id === true ||
+    raw?.notification_seed === true
+  );
+}
+
+function hasPlaceholderMedia(message: Message): boolean {
+  const media = message.media as (Message["media"] & { id?: unknown }) | null;
+  if (!media) return false;
+  const id = typeof media.id === "string" ? media.id.trim() : "";
+  return !id || id.startsWith("notification-media:");
+}
+
+function needsCanonicalHeal(message: Message): boolean {
+  if (isNotificationSeedRow(message)) return true;
+  const raw = isRecord(message.raw_metadata)
+    ? (message.raw_metadata as Record<string, unknown>)
+    : null;
+  if (raw?.notification_media_placeholder === true) return true;
+  return hasPlaceholderMedia(message);
+}
+
+export interface StaleHeadTarget {
+  last_message_at?: string | null;
+  last_message?: Message | null;
+}
+
+/**
+ * Whether the server's chat row knows about a newer message than the cached
+ * log (or the newest cached row is a synthetic/placeholder seed that still
+ * needs the canonical server row). Mirrors mobile `isHeadStale`.
+ */
+export function isHeadStale(
+  cached: readonly Message[] | undefined,
+  chat: StaleHeadTarget | null | undefined,
+): boolean {
+  if (!cached || !chat) return false;
+  const knownAt = [
+    chat.last_message?.timestamp ?? null,
+    chat.last_message_at ?? null,
+  ]
+    .filter((value): value is string => value !== null)
+    .reduce<number>((latest, value) => Math.max(latest, timestampValue(value)), -1);
+  const newest = sortMessages([...cached]).at(-1);
+  if (!newest) return knownAt >= 0;
+  if (needsCanonicalHeal(newest)) return true;
+  if (knownAt < 0) return false;
+  return timeValue(newest) < knownAt;
+}
+
+/**
+ * Merge freshly fetched rows for a chat and heal a stale head. The helper is
+ * what the workspace calls after a head refresh; it keeps the same union rule
+ * as {@link mergeCachedMessages}.
+ */
+export function healStaleHead(
+  cached: readonly Message[] | undefined,
+  incoming: readonly Message[],
+): Message[] {
+  return mergeCachedMessages(cached ?? [], incoming);
 }

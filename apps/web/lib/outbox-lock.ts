@@ -64,15 +64,22 @@ export class OutboxLock {
 }
 
 const LOCK_PREFIX = "ppipac.outbox.lock.v1.";
+/** Pending `/auth/unlock` confirmation shares the same tab-lock machinery. */
+export const SERVER_CHECK_LOCK_PREFIX = "ppipac.serverCheck.lock.v1.";
+/** Cache writes/merges are serialized per user across tabs. */
+export const CHAT_CACHE_LOCK_PREFIX = "ppipac.chatCache.lock.v1.";
 
 type Locks = Pick<LockManager, "request">;
 
-export function webLockAcquire(locks: Locks): AcquireOutbox {
+export function webLockAcquire(
+  locks: Locks,
+  prefix: string = LOCK_PREFIX,
+): AcquireOutbox {
   return (userId) =>
     new Promise((resolve, reject) => {
       locks
         .request(
-          `${LOCK_PREFIX}${userId}`,
+          `${prefix}${userId}`,
           () => new Promise<void>((release) => resolve(release)),
         )
         .catch(reject);
@@ -87,6 +94,8 @@ export interface LeaseHost {
   tabId: string;
   /** Called when the page goes away; returns how to stop listening. */
   onLeave: (listener: () => void) => () => void;
+  /** Storage key namespace; defaults to the outbox lock prefix. */
+  prefix?: string;
 }
 
 /** Longer than the once-a-minute timers of a hidden tab. */
@@ -103,7 +112,7 @@ const POLL_MS = 500;
  */
 export function leaseAcquire(host: LeaseHost): AcquireOutbox {
   return async (userId) => {
-    const key = `${LOCK_PREFIX}${userId}`;
+    const key = `${host.prefix ?? LOCK_PREFIX}${userId}`;
     const read = (): { tab: string; until: number } | null => {
       try {
         const value: unknown = JSON.parse(host.storage.getItem(key) ?? "null");
@@ -189,7 +198,7 @@ export function acquireWithFallback(
   };
 }
 
-function browserAcquire(): AcquireOutbox {
+function browserAcquire(prefix: string = LOCK_PREFIX): AcquireOutbox {
   let acquire: AcquireOutbox | null = null;
   return (userId) => {
     if (!acquire) {
@@ -203,10 +212,11 @@ function browserAcquire(): AcquireOutbox {
       }
       acquire = acquireWithFallback(
         typeof navigator !== "undefined" && navigator.locks
-          ? webLockAcquire(navigator.locks)
+          ? webLockAcquire(navigator.locks, prefix)
           : null,
         leaseAcquire({
           storage,
+          prefix,
           now: Date.now,
           sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
           tabId: `${Date.now()}-${Math.random()}`,
@@ -221,4 +231,13 @@ function browserAcquire(): AcquireOutbox {
   };
 }
 
-export const outboxLock = new OutboxLock(browserAcquire());
+/** One tab at a time for a named per-user task. */
+export function createTabLock(prefix: string = LOCK_PREFIX): OutboxLock {
+  return new OutboxLock(browserAcquire(prefix));
+}
+
+export const outboxLock = createTabLock(LOCK_PREFIX);
+/** Only one tab confirms a locally-opened vault with the server at a time. */
+export const serverCheckLock = createTabLock(SERVER_CHECK_LOCK_PREFIX);
+/** Serializes cache writes/merges across tabs of the same user. */
+export const chatCacheLock = createTabLock(CHAT_CACHE_LOCK_PREFIX);

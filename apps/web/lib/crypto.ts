@@ -391,6 +391,107 @@ export function pinMeetsMinimum(pin: string): boolean {
   return pin.length >= PIN_MIN_LENGTH;
 }
 
+/**
+ * What to do with a locally opened vault key after asking the server to
+ * unlock the session. Mirrors mobile `lib/offline.ts`.
+ *
+ * - `unlock`: the server accepted the key (or there was nothing to send).
+ * - `keep`: the request never reached the server (transport failure or a
+ *   5xx/server-down answer). The key was verified against the local vault, so
+ *   it may be used now and confirmed once connectivity returns.
+ * - `zeroize`: the server answered and rejected the key (401/423/403) or gave
+ *   any other non-transport error. Key material must never be kept.
+ */
+export type UnlockKeyDecision = "unlock" | "keep" | "zeroize";
+
+export function isNetworkFailure(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const { status, code } = error as { status?: unknown; code?: unknown };
+  if (typeof code === "string" && /^http_5\d\d$/i.test(code.trim())) {
+    return true;
+  }
+  if (typeof status !== "number") return false;
+  if (status >= 500) return true;
+  if (status >= 1) return false;
+  if (status !== 0) return false;
+  return (
+    code === "network_error" ||
+    code === "server_unreachable" ||
+    code === "timeout"
+  );
+}
+
+export function decideUnlockKey(error?: unknown): UnlockKeyDecision {
+  if (error === undefined || error === null) return "unlock";
+  return isNetworkFailure(error) ? "keep" : "zeroize";
+}
+
+const CACHE_KEY_CONTEXT = "ppipac:v1:cache-key:";
+const CACHE_AAD_PREFIX = "ppipac:v1:cache:";
+
+function deriveCacheKey(dek: Uint8Array, userId: string): Uint8Array {
+  return hmac(
+    sha256,
+    dek,
+    utf8ToBytes(`${CACHE_KEY_CONTEXT}${userId}`),
+  );
+}
+
+function cacheAad(userId: string): Uint8Array {
+  return utf8ToBytes(`${CACHE_AAD_PREFIX}${userId}`);
+}
+
+/**
+ * Encrypt a persisted chat cache with the unlocked vault key. The cache is
+ * bound to both the vault key and the user id, so another account or a locked
+ * vault without the DEK cannot read it.
+ */
+export function sealCachePayload(
+  dek: Uint8Array,
+  userId: string,
+  plaintext: string,
+): string {
+  if (dek.length !== DEK_BYTES) {
+    throw new Error("Invalid vault key length");
+  }
+  const key = deriveCacheKey(dek, userId);
+  try {
+    const nonce = randomBytes(NONCE_BYTES);
+    const cipher = xchacha20poly1305(key, nonce, cacheAad(userId));
+    const ciphertext = cipher.encrypt(utf8ToBytes(plaintext));
+    return bytesToBase64(concatBytes(nonce, ciphertext));
+  } finally {
+    zeroize(key);
+  }
+}
+
+/** Decrypt a sealed cache payload; `null` when the key is wrong or corrupt. */
+export function openCachePayload(
+  dek: Uint8Array,
+  userId: string,
+  sealed: string,
+): string | null {
+  if (dek.length !== DEK_BYTES) return null;
+  let bytes: Uint8Array;
+  try {
+    bytes = base64ToBytes(sealed);
+  } catch {
+    return null;
+  }
+  if (bytes.length < NONCE_BYTES + TAG_BYTES) return null;
+  const key = deriveCacheKey(dek, userId);
+  try {
+    const nonce = bytes.slice(0, NONCE_BYTES);
+    const ciphertext = bytes.slice(NONCE_BYTES);
+    const cipher = xchacha20poly1305(key, nonce, cacheAad(userId));
+    return new TextDecoder().decode(cipher.decrypt(ciphertext));
+  } catch {
+    return null;
+  } finally {
+    zeroize(key);
+  }
+}
+
 function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
   const out = new Uint8Array(a.length + b.length);
   out.set(a, 0);
