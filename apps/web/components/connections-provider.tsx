@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type { Chat } from "@ppipac/contracts";
@@ -115,9 +116,18 @@ export function ConnectionsProvider({ children }: { children: React.ReactNode })
   const [error, setError] = useState<string | null>(null);
   const [sourcesAvailable, setSourcesAvailable] = useState(false);
   const [accountsAvailable, setAccountsAvailable] = useState(false);
+  const requestSeqRef = useRef(0);
 
   const refresh = useCallback(async () => {
+    const requestSeq = ++requestSeqRef.current;
     if (!enabled) {
+      // Locked/signed-out tabs must not keep the previous account's bridges
+      // (names, phones, status) in memory or show them to the next login.
+      setSources(FALLBACK_SOURCES);
+      setAccounts([]);
+      setSourcesAvailable(false);
+      setAccountsAvailable(false);
+      setError(null);
       setLoading(false);
       return;
     }
@@ -126,6 +136,7 @@ export function ConnectionsProvider({ children }: { children: React.ReactNode })
       api.listSources(),
       api.listAccounts(),
     ]);
+    if (requestSeqRef.current !== requestSeq) return;
 
     let nextError: string | null = null;
     let sourceOk = false;
@@ -157,12 +168,22 @@ export function ConnectionsProvider({ children }: { children: React.ReactNode })
     void refresh();
   }, [refresh]);
 
-  // Reconnect after a WebSocket reconnect so status is not stale.
+  // Reconnect after a WebSocket reconnect or when the browser comes back
+  // online so status is not stale after an offline start.
   const { readyCount } = useRealtime();
   useEffect(() => {
     if (readyCount <= 1) return;
     void refresh();
   }, [readyCount, refresh]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const onOnline = () => {
+      void refresh();
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [enabled, refresh]);
 
   const upsertAccount = useCallback((account: BridgeAccount) => {
     setAccounts((current) => {
