@@ -2315,6 +2315,7 @@ impl App {
             .unwrap_or(1.0);
 
         let (width, height) = image_size(media);
+        let loading_height = height.clamp(96.0, 220.0);
         match self.media.get(&media.id) {
             Some(MediaState::Ready(handle)) | Some(MediaState::Thumb(handle)) => {
                 image(handle.clone())
@@ -2333,11 +2334,15 @@ impl App {
                     },
                     11,
                     theme::moss()
-                ),]
+                )
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),]
                 .spacing(0),
             )
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height.min(220.0)))
+            .width(Length::Fill)
+            .max_width(width)
+            .height(Length::Fixed(loading_height))
+            .padding(8.0)
+            .clip(true)
             .center_x(Length::Fill)
             .center_y(Length::Fill)
             .style(|_theme| iced::widget::container::Style {
@@ -2346,25 +2351,8 @@ impl App {
                 ..iced::widget::container::Style::default()
             })
             .into(),
-            Some(MediaState::Gone(text)) | Some(MediaState::Failed(text)) => container(
-                column![
-                    label("Media unavailable", 12, theme::ink()),
-                    space().height(Length::Fixed(4.0)),
-                    label(truncate(text, 120), 10, theme::moss()),
-                ]
-                .spacing(0),
-            )
-            .width(Length::Fixed(width))
-            .padding(12.0)
-            .style(|_theme| iced::widget::container::Style {
-                background: Some(theme::paper_color().into()),
-                border: iced::Border::default()
-                    .color(theme::rule())
-                    .width(1.0)
-                    .rounded(2),
-                ..iced::widget::container::Style::default()
-            })
-            .into(),
+            Some(MediaState::Gone(text)) => media_unavailable_card(media, true, text),
+            Some(MediaState::Failed(text)) => media_unavailable_card(media, false, text),
         }
     }
 
@@ -6740,37 +6728,199 @@ fn opened_placeholder(message_id: &str) -> Element<'static, Message> {
     .into()
 }
 
-fn media_placeholder(media: &MediaRef) -> Element<'static, Message> {
-    let kind = match media.kind.as_str() {
+const PLACEHOLDER_CARD_MIN_WIDTH: f32 = 220.0;
+const PLACEHOLDER_CARD_MAX_WIDTH: f32 = 380.0;
+const PLACEHOLDER_CARD_MIN_HEIGHT: f32 = 120.0;
+const PLACEHOLDER_CARD_MAX_HEIGHT: f32 = 260.0;
+const PLACEHOLDER_CARD_TARGET_WIDTH: f32 = 360.0;
+const PLACEHOLDER_CARD_DEFAULT_ASPECT: f32 = 1.6;
+const PLACEHOLDER_CARD_MIN_ASPECT: f32 = 0.9;
+const PLACEHOLDER_CARD_MAX_ASPECT: f32 = 1.9;
+const PLACEHOLDER_NAME_MAX_CHARS: usize = 64;
+
+fn media_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "image" => "Photo",
         "video" => "Video",
         "audio" => "Audio",
         "sticker" => "Sticker",
         _ => "Document",
+    }
+}
+
+fn media_placeholder_copy(kind: &str) -> &'static str {
+    match kind {
+        "video" => {
+            "Saved encrypted on the server. Video preview isn't available in this client yet."
+        }
+        "audio" => "Saved encrypted on the server. Audio playback isn't bundled in this client.",
+        _ => "Saved encrypted on the server. Preview isn't available in this client.",
+    }
+}
+
+fn media_unavailable_copy(gone: bool) -> &'static str {
+    if gone {
+        "This media was already opened or removed, so the server no longer serves it."
+    } else {
+        "Check your connection and try loading the media again."
+    }
+}
+
+/// Pure placeholder card sizing: bounded width/height and a safe aspect ratio
+/// fallback so missing or bogus metadata can never collapse the card to a thin
+/// strip or stretch it to an absurd height.
+fn placeholder_card_size(media: &MediaRef) -> (f32, f32) {
+    let source_width = media
+        .width
+        .filter(|value| *value > 0)
+        .map(|value| value as f32);
+    let source_height = media
+        .height
+        .filter(|value| *value > 0)
+        .map(|value| value as f32);
+    let aspect = match (source_width, source_height) {
+        (Some(width), Some(height)) => {
+            let ratio = width / height;
+            if ratio.is_finite() && ratio > 0.0 {
+                ratio.clamp(PLACEHOLDER_CARD_MIN_ASPECT, PLACEHOLDER_CARD_MAX_ASPECT)
+            } else {
+                PLACEHOLDER_CARD_DEFAULT_ASPECT
+            }
+        }
+        _ => PLACEHOLDER_CARD_DEFAULT_ASPECT,
     };
-    let name = media
-        .file_name
-        .clone()
-        .unwrap_or_else(|| format!("{kind} attachment"));
+    let width =
+        PLACEHOLDER_CARD_TARGET_WIDTH.clamp(PLACEHOLDER_CARD_MIN_WIDTH, PLACEHOLDER_CARD_MAX_WIDTH);
+    let height = (width / aspect).clamp(PLACEHOLDER_CARD_MIN_HEIGHT, PLACEHOLDER_CARD_MAX_HEIGHT);
+    let width = (height * aspect).clamp(PLACEHOLDER_CARD_MIN_WIDTH, PLACEHOLDER_CARD_MAX_WIDTH);
+    (width, height)
+}
+
+fn placeholder_name(media: &MediaRef, kind: &str) -> String {
+    let raw = media.file_name.as_deref().unwrap_or("").trim();
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+    let cleaned = base.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        format!("{kind} attachment")
+    } else {
+        truncate(&cleaned, PLACEHOLDER_NAME_MAX_CHARS)
+    }
+}
+
+fn media_placeholder_icon(kind: &str, color: Color) -> Element<'static, Message> {
+    let bytes: &'static [u8] = match kind {
+        "video" => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3.5" width="12" height="9" rx="1.5"/><path d="M6.5 6.2v3.6l3.1-1.8z"/></svg>"##,
+        "audio" => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v2M5 5v6M7 3.5v9M9 5.5v5M11 4.5v7M13 7v2"/></svg>"##,
+        "sticker" => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M5.8 6.6h.01M10.2 6.6h.01"/><path d="M5.5 9.5c1.5 1.5 3.5 1.5 5 0"/></svg>"##,
+        "image" => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="5.7" cy="6.4" r="1"/><path d="M2.5 11.8 6 8.4l2.4 2 1.9-1.5 3.1 2.7"/></svg>"##,
+        "gone" => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M3 3l10 10"/></svg>"##,
+        _ => br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/><path d="M6 8h4M6 10.5h4"/></svg>"##,
+    };
     container(
-        column![
+        svg::Svg::new(svg::Handle::from_memory(bytes))
+            .width(Length::Fixed(20.0))
+            .height(Length::Fixed(20.0))
+            .style(move |_theme, _status| svg::Style { color: Some(color) }),
+    )
+    .width(Length::Fixed(24.0))
+    .height(Length::Fixed(24.0))
+    .center_x(Length::Fill)
+    .center_y(Length::Fill)
+    .into()
+}
+
+fn media_unavailable_card(media: &MediaRef, gone: bool, detail: &str) -> Element<'static, Message> {
+    let (width, height) = placeholder_card_size(media);
+    let detail = detail.trim();
+    let mut body = column![
+        row![
+            media_placeholder_icon(
+                if gone { "gone" } else { media.kind.as_str() },
+                theme::moss()
+            ),
+            gap(8),
             medium(
-                format!("{kind} · {}", format_size(media.size_bytes)),
+                if gone {
+                    "Media unavailable"
+                } else {
+                    "Couldn't load media"
+                },
                 12,
                 theme::ink()
             ),
-            space().height(Length::Fixed(4.0)),
-            label(name, 11, theme::moss()),
-            space().height(Length::Fixed(6.0)),
-            label(
-                "Saved encrypted on the server. This client shows a placeholder.",
-                10,
-                theme::moss()
-            ),
         ]
-        .spacing(0),
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+        space().height(Length::Fixed(5.0)),
+        label(media_unavailable_copy(gone), 10, theme::moss())
+            .width(Length::Fill)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+    ]
+    .spacing(0)
+    .width(Length::Fill);
+    if !detail.is_empty() {
+        body = body.push(space().height(Length::Fixed(4.0)));
+        body = body.push(
+            label(truncate(detail, 120), 9, theme::moss())
+                .width(Length::Fill)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        );
+    }
+    container(body)
+        .padding(12.0)
+        .width(Length::Fill)
+        .max_width(width)
+        .height(Length::Fixed(height))
+        .clip(true)
+        .style(|_theme| iced::widget::container::Style {
+            background: Some(theme::paper_color().into()),
+            border: iced::Border::default()
+                .color(theme::rule())
+                .width(1.0)
+                .rounded(2),
+            ..iced::widget::container::Style::default()
+        })
+        .into()
+}
+
+fn media_placeholder(media: &MediaRef) -> Element<'static, Message> {
+    let kind = media_kind_label(&media.kind);
+    let name = placeholder_name(media, kind);
+    let (width, height) = placeholder_card_size(media);
+    container(
+        column![
+            row![
+                media_placeholder_icon(&media.kind, theme::moss()),
+                gap(8),
+                column![
+                    medium(
+                        format!("{kind} · {}", format_size(media.size_bytes)),
+                        12,
+                        theme::ink()
+                    ),
+                    space().height(Length::Fixed(3.0)),
+                    label(name, 11, theme::moss())
+                        .width(Length::Fill)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                ]
+                .spacing(0)
+                .width(Length::Fill),
+            ]
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+            space().height(Length::Fixed(8.0)),
+            label(media_placeholder_copy(&media.kind), 10, theme::moss())
+                .width(Length::Fill)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        ]
+        .spacing(0)
+        .width(Length::Fill),
     )
     .padding(12.0)
-    .width(Length::Fixed(380.0))
+    .width(Length::Fill)
+    .max_width(width)
+    .height(Length::Fixed(height))
+    .clip(true)
     .style(|_theme| iced::widget::container::Style {
         background: Some(theme::paper_color().into()),
         border: iced::Border::default()
@@ -6800,20 +6950,42 @@ fn status_label(status: &str) -> &'static str {
     }
 }
 
+const MEDIA_CARD_MIN_WIDTH: f32 = 90.0;
+const MEDIA_CARD_MAX_WIDTH: f32 = 360.0;
+const MEDIA_CARD_MIN_HEIGHT: f32 = 60.0;
+const MEDIA_CARD_MAX_HEIGHT: f32 = 480.0;
+const MEDIA_CARD_DEFAULT_HEIGHT_RATIO: f32 = 0.66;
+
 fn image_size(media: &MediaRef) -> (f32, f32) {
     if media.kind == "sticker" {
         return (160.0, 160.0);
     }
-    let mut width = media.width.unwrap_or(360).clamp(120, 360) as f32;
-    let mut height = media
+    let source_width = media
+        .width
+        .filter(|value| *value > 0)
+        .map(|value| value as f32);
+    let source_height = media
         .height
-        .map(|height| width * height as f32 / media.width.unwrap_or(1).max(1) as f32)
-        .unwrap_or(width * 0.66);
-    if height > 480.0 {
-        width *= 480.0 / height;
-        height = 480.0;
+        .filter(|value| *value > 0)
+        .map(|value| value as f32);
+    let mut width = source_width
+        .unwrap_or(MEDIA_CARD_MAX_WIDTH)
+        .clamp(120.0, MEDIA_CARD_MAX_WIDTH);
+    let mut height = match (source_width, source_height) {
+        (Some(source_width), Some(source_height)) => width * source_height / source_width,
+        _ => width * MEDIA_CARD_DEFAULT_HEIGHT_RATIO,
+    };
+    if !height.is_finite() || height <= 0.0 {
+        height = width * MEDIA_CARD_DEFAULT_HEIGHT_RATIO;
     }
-    (width.max(90.0), height.max(60.0))
+    if height > MEDIA_CARD_MAX_HEIGHT {
+        width *= MEDIA_CARD_MAX_HEIGHT / height;
+        height = MEDIA_CARD_MAX_HEIGHT;
+    }
+    (
+        width.max(MEDIA_CARD_MIN_WIDTH),
+        height.max(MEDIA_CARD_MIN_HEIGHT),
+    )
 }
 
 fn format_list_time(value: &str) -> String {
@@ -6863,6 +7035,20 @@ fn current_typing_phase(now: std::time::Instant, origin: std::time::Instant) -> 
 mod tests {
     use super::*;
 
+    fn test_media(kind: &str, width: Option<u32>, height: Option<u32>) -> MediaRef {
+        MediaRef {
+            id: "m".to_owned(),
+            kind: kind.to_owned(),
+            mime_type: format!("{kind}/test"),
+            file_name: None,
+            size_bytes: 1,
+            width,
+            height,
+            duration_ms: None,
+            thumbnail_available: true,
+        }
+    }
+
     #[test]
     fn initials_use_first_two_alphanumerics() {
         assert_eq!(initials("alice"), "AL");
@@ -6884,19 +7070,109 @@ mod tests {
 
     #[test]
     fn image_size_preserves_aspect_ratio() {
-        let media = MediaRef {
-            id: "m".to_owned(),
-            kind: "image".to_owned(),
-            mime_type: "image/jpeg".to_owned(),
-            file_name: None,
-            size_bytes: 1,
-            width: Some(800),
-            height: Some(400),
-            duration_ms: None,
-            thumbnail_available: true,
-        };
+        let media = test_media("image", Some(800), Some(400));
         let (width, height) = image_size(&media);
         assert!((width / height - 2.0).abs() < 0.1);
+        assert_eq!((width, height), (360.0, 180.0));
+    }
+
+    #[test]
+    fn image_size_falls_back_for_missing_or_invalid_dimensions() {
+        for (width, height) in [
+            (None, None),
+            (None, Some(1280)),
+            (Some(0), Some(1280)),
+            (Some(800), Some(0)),
+            (Some(0), Some(0)),
+        ] {
+            let media = test_media("image", width, height);
+            let (card_width, card_height) = image_size(&media);
+            assert!(card_width.is_finite() && card_height.is_finite());
+            assert!((MEDIA_CARD_MIN_WIDTH..=MEDIA_CARD_MAX_WIDTH).contains(&card_width));
+            assert!((MEDIA_CARD_MIN_HEIGHT..=MEDIA_CARD_MAX_HEIGHT).contains(&card_height));
+            let ratio = card_width / card_height;
+            assert!(
+                (ratio - 1.0 / MEDIA_CARD_DEFAULT_HEIGHT_RATIO).abs() < 0.05,
+                "unexpected fallback ratio {ratio} for {width:?}x{height:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn image_size_keeps_real_aspect_for_portrait_and_extreme_photos() {
+        let portrait = test_media("image", Some(1226), Some(1280));
+        let (width, height) = image_size(&portrait);
+        assert_eq!(width, 360.0);
+        assert!((width / height - 1226.0 / 1280.0).abs() < 0.01);
+        assert!((MEDIA_CARD_MIN_HEIGHT..=MEDIA_CARD_MAX_HEIGHT).contains(&height));
+
+        let extreme = test_media("image", Some(1), Some(100_000));
+        let (width, height) = image_size(&extreme);
+        assert!(width.is_finite() && height.is_finite());
+        assert!((MEDIA_CARD_MIN_WIDTH..=MEDIA_CARD_MAX_WIDTH).contains(&width));
+        assert!((MEDIA_CARD_MIN_HEIGHT..=MEDIA_CARD_MAX_HEIGHT).contains(&height));
+    }
+
+    #[test]
+    fn placeholder_card_size_is_bounded_with_aspect_fallback() {
+        for (width, height) in [
+            (None, None),
+            (None, Some(1280)),
+            (Some(0), Some(1280)),
+            (Some(1226), Some(1280)),
+            (Some(1), Some(100_000)),
+            (Some(100_000), Some(1)),
+            (Some(1920), Some(1080)),
+        ] {
+            let media = test_media("video", width, height);
+            let (card_width, card_height) = placeholder_card_size(&media);
+            assert!(card_width.is_finite() && card_height.is_finite());
+            assert!(
+                (PLACEHOLDER_CARD_MIN_WIDTH..=PLACEHOLDER_CARD_MAX_WIDTH).contains(&card_width),
+                "width {card_width} out of bounds for {width:?}x{height:?}"
+            );
+            assert!(
+                (PLACEHOLDER_CARD_MIN_HEIGHT..=PLACEHOLDER_CARD_MAX_HEIGHT).contains(&card_height),
+                "height {card_height} out of bounds for {width:?}x{height:?}"
+            );
+            let ratio = card_width / card_height;
+            assert!(
+                (PLACEHOLDER_CARD_MIN_ASPECT - 0.01..=PLACEHOLDER_CARD_MAX_ASPECT + 0.01)
+                    .contains(&ratio),
+                "aspect {ratio} out of bounds for {width:?}x{height:?}"
+            );
+        }
+        let fallback = placeholder_card_size(&test_media("document", None, None));
+        let default = placeholder_card_size(&test_media("document", Some(0), Some(0)));
+        assert_eq!(fallback, default);
+    }
+
+    #[test]
+    fn placeholder_name_is_sanitized_and_ellipsized() {
+        let mut media = test_media("video", None, None);
+        assert_eq!(placeholder_name(&media, "Video"), "Video attachment");
+        media.file_name = Some("   ".to_owned());
+        assert_eq!(placeholder_name(&media, "Video"), "Video attachment");
+        media.file_name = Some("  /tmp/my  holiday\n  clip.mp4  ".to_owned());
+        assert_eq!(placeholder_name(&media, "Video"), "my holiday clip.mp4");
+        media.file_name = Some("C:\\Users\\me\\clip.mp4".to_owned());
+        assert_eq!(placeholder_name(&media, "Video"), "clip.mp4");
+        media.file_name = Some("a".repeat(100));
+        let label = placeholder_name(&media, "Document");
+        assert!(label.ends_with('…'));
+        assert_eq!(label.chars().count(), PLACEHOLDER_NAME_MAX_CHARS + 1);
+    }
+
+    #[test]
+    fn media_placeholder_copy_and_kind_labels_are_friendly() {
+        assert_eq!(media_kind_label("image"), "Photo");
+        assert_eq!(media_kind_label("video"), "Video");
+        assert_eq!(media_kind_label("audio"), "Audio");
+        assert_eq!(media_kind_label("sticker"), "Sticker");
+        assert_eq!(media_kind_label("application"), "Document");
+        assert!(media_placeholder_copy("video").contains("encrypted"));
+        assert_ne!(media_unavailable_copy(true), media_unavailable_copy(false));
+        assert!(media_unavailable_copy(false).contains("connection"));
     }
 
     #[test]
