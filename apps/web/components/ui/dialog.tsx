@@ -130,7 +130,7 @@ export function Modal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[60] grid place-items-center overflow-y-auto bg-[color-mix(in_srgb,#0a120c_55%,transparent)] p-4"
+      className="fixed inset-0 z-[60] flex items-end justify-center overflow-y-auto bg-[color-mix(in_srgb,var(--color-backdrop)_62%,transparent)] p-0 sm:items-center sm:p-4"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && dismissible) onClose();
       }}
@@ -142,15 +142,22 @@ export function Modal({
         aria-labelledby={titleId}
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
-        className={`my-auto w-full rounded-card border border-edge bg-paper-raised ${WIDTH_CLASS[width]}`}
+        className={`relative max-h-[92dvh] w-full max-w-full overflow-y-auto bg-paper shadow-2xl shadow-black/30 max-sm:max-w-none max-sm:rounded-t-2xl max-sm:border-0 sm:my-auto sm:max-h-[85dvh] sm:rounded-2xl sm:border sm:border-edge sm:bg-paper-raised ${WIDTH_CLASS[width]}`}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-rule px-5 py-4">
+        <div
+          aria-hidden="true"
+          className="mx-auto mt-2 h-1 w-9 rounded-full bg-rule sm:hidden"
+        />
+        <div className="flex items-start justify-between gap-3 border-b border-rule px-5 pb-3 pt-3 sm:gap-4 sm:px-6 sm:pb-4 sm:pt-4">
           <div className="min-w-0">
-            <h2 id={titleId} className="text-lg font-semibold tracking-tight">
+            <h2
+              id={titleId}
+              className="font-display text-xl leading-tight font-semibold tracking-tight text-ink"
+            >
               {title}
             </h2>
             {description ? (
-              <p id={descriptionId} className="mt-1 text-sm text-moss">
+              <p id={descriptionId} className="mt-1 text-sm leading-5 text-moss">
                 {description}
               </p>
             ) : null}
@@ -159,16 +166,16 @@ export function Modal({
             <button
               type="button"
               onClick={onClose}
-              className="-mr-2 -mt-1 grid h-10 w-10 shrink-0 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
+              className="-mr-1 -mt-1 grid h-11 w-11 shrink-0 place-items-center rounded-xl text-moss transition-colors hover:bg-paper-sunk hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper sm:-mr-2"
               aria-label="Close"
             >
-              <CloseIcon className="h-4 w-4" />
+              <CloseIcon className="h-[18px] w-[18px]" />
             </button>
           ) : null}
         </div>
-        <div className="px-5 py-5">{children}</div>
+        <div className="px-5 py-4 sm:px-6 sm:py-5">{children}</div>
         {footer ? (
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-rule px-5 py-4">
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-rule px-5 py-4 max-sm:pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-6">
             {footer}
           </div>
         ) : null}

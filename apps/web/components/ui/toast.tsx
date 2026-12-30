@@ -10,6 +10,8 @@ import {
   useState,
 } from "react";
 
+import { CloseIcon } from "@/components/ui/icons";
+
 type ToastTone = "info" | "error" | "success";
 
 export interface ToastInput {
@@ -68,7 +70,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       {children}
       <div
         aria-label="Notifications"
-        className="pointer-events-none fixed inset-x-3 top-16 z-50 flex flex-col items-end gap-2 sm:inset-x-auto sm:right-4 sm:top-4 sm:w-[22rem]"
+        className="pointer-events-none fixed inset-x-3 bottom-4 z-50 flex flex-col items-stretch gap-2 sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-4 sm:w-[22rem] sm:items-end"
       >
         {toasts.map((toast) => (
           <ToastItem
@@ -105,29 +107,20 @@ function ToastItem({
 
   return (
     <div
-      className={`pointer-events-auto w-full border border-edge border-l-[3px] bg-paper-raised px-3 py-2.5 shadow-none ${toneClass}`}
+      className={`pointer-events-auto w-full rounded-xl border border-rule border-l-[3px] bg-paper-raised px-3.5 py-3 shadow-lg shadow-black/20 ${toneClass}`}
       role={toast.tone === "error" ? "alert" : "status"}
     >
-      <div className="flex items-start gap-3">
-        <p className="min-w-0 flex-1 text-sm leading-5 text-ink">
+      <div className="flex items-start gap-2.5">
+        <p className="min-w-0 flex-1 pt-1.5 text-sm leading-5 text-ink">
           {toast.message}
         </p>
         <button
           type="button"
           onClick={onDismiss}
-          className="-mr-1 -mt-1 grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink max-md:h-11 max-md:w-11"
+          className="-mr-1.5 -mt-1 grid h-9 w-9 shrink-0 place-items-center rounded-xl text-moss transition-colors hover:bg-paper-sunk hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper max-md:h-11 max-md:w-11"
           aria-label="Dismiss notification"
         >
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 20 20"
-            className="h-4 w-4"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-          >
-            <path d="m5 5 10 10M15 5 5 15" />
-          </svg>
+          <CloseIcon className="h-4 w-4" />
         </button>
       </div>
       {toast.action ? (
@@ -137,7 +130,7 @@ function ToastItem({
             toast.action?.onClick();
             onDismiss();
           }}
-          className="mt-2 text-xs font-medium text-ink underline decoration-edge underline-offset-4 hover:decoration-signal"
+          className="mt-1 inline-flex min-h-8 items-center text-xs font-medium text-signal underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper max-sm:min-h-11"
         >
           {toast.action.label}
         </button>

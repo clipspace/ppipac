@@ -48,13 +48,19 @@ export function ConfirmDialog({
       description={description}
       footer={
         <>
-          <Button variant="quiet" onClick={onClose} disabled={pending}>
+          <Button
+            variant="quiet"
+            onClick={onClose}
+            disabled={pending}
+            className="max-sm:flex-1"
+          >
             Cancel
           </Button>
           <Button
             variant={tone === "danger" ? "danger" : "primary"}
             onClick={handleConfirm}
             disabled={pending}
+            className="max-sm:flex-1"
           >
             {pending ? "Working…" : confirmLabel}
           </Button>

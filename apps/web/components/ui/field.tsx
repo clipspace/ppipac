@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 export const inputClass =
-  "block w-full rounded-control border border-edge bg-paper-raised px-3 py-2.5 text-sm text-ink placeholder:text-moss/80 focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-1 focus-visible:ring-offset-paper";
+  "block min-h-12 w-full rounded-xl border border-edge bg-paper-raised px-3.5 py-2.5 text-base text-ink transition-colors placeholder:text-moss/80 focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/35";
 
 interface FieldProps {
   label: string;
@@ -23,7 +23,7 @@ export function Field({
   return (
     <div className="space-y-1.5">
       <div className="flex items-baseline justify-between gap-3">
-        <label htmlFor={htmlFor} className="text-xs font-semibold text-ink">
+        <label htmlFor={htmlFor} className="text-xs font-medium text-moss">
           {label}
         </label>
         {optional ? <span className="text-2xs text-moss">optional</span> : null}
