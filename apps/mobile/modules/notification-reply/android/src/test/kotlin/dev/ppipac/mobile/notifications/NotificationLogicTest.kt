@@ -1,5 +1,6 @@
 package dev.ppipac.mobile.notifications
 
+import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -545,5 +546,138 @@ class NotificationLogicTest {
         replyToken = "  ",
       ),
     )
+  }
+
+  @Test
+  fun clearAllStateWipesEveryNotificationPrefAndCancelsBanners() {
+    val prefs = FakeSharedPreferences(
+      mapOf(
+        "thread.chat-1" to """{"lines":[]}""",
+        "line.chat-1" to "legacy",
+        "push.pending.messages" to """[{"chat_id":"chat-1","text":"secret"}]""",
+        "banner.chat-1" to """{"tag":"chat-1"}""",
+        "summary.expo" to "{}",
+        "summary.chat" to "chat-1",
+        "reply.stale" to "[]",
+        "reply.banner.chat-1" to "1",
+      ),
+    )
+    var cancelled = false
+    NotificationStore.clearAllState(prefs) { cancelled = true }
+    assertTrue(prefs.values.isEmpty())
+    assertTrue(cancelled)
+  }
+
+  @Test
+  fun clearAllStateStillClearsWhenBannerCancellationFails() {
+    val prefs = FakeSharedPreferences(mapOf("thread.chat-1" to "{}"))
+    NotificationStore.clearAllState(prefs) {
+      throw IllegalStateException("no notification manager")
+    }
+    assertTrue(prefs.values.isEmpty())
+  }
+
+  private class FakeSharedPreferences(
+    initial: Map<String, String>,
+  ) : SharedPreferences {
+    val values = initial.toMutableMap()
+    private val listeners = mutableSetOf<SharedPreferences.OnSharedPreferenceChangeListener>()
+
+    override fun getAll(): MutableMap<String, *> = HashMap(values)
+
+    override fun getString(key: String, defValue: String?): String? =
+      values[key] ?: defValue
+
+    override fun getStringSet(
+      key: String,
+      defValues: MutableSet<String>?,
+    ): MutableSet<String>? = defValues
+
+    override fun getInt(key: String, defValue: Int): Int =
+      values[key]?.toIntOrNull() ?: defValue
+
+    override fun getLong(key: String, defValue: Long): Long =
+      values[key]?.toLongOrNull() ?: defValue
+
+    override fun getFloat(key: String, defValue: Float): Float =
+      values[key]?.toFloatOrNull() ?: defValue
+
+    override fun getBoolean(key: String, defValue: Boolean): Boolean =
+      values[key]?.toBooleanStrictOrNull() ?: defValue
+
+    override fun contains(key: String): Boolean = values.containsKey(key)
+
+    override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+      private val pending = mutableMapOf<String, String?>()
+      private var shouldClear = false
+
+      override fun putString(key: String, value: String?): SharedPreferences.Editor {
+        pending[key] = value
+        return this
+      }
+
+      override fun putStringSet(
+        key: String,
+        values: MutableSet<String>?,
+      ): SharedPreferences.Editor {
+        pending[key] = values?.joinToString(",")
+        return this
+      }
+
+      override fun putInt(key: String, value: Int): SharedPreferences.Editor {
+        pending[key] = value.toString()
+        return this
+      }
+
+      override fun putLong(key: String, value: Long): SharedPreferences.Editor {
+        pending[key] = value.toString()
+        return this
+      }
+
+      override fun putFloat(key: String, value: Float): SharedPreferences.Editor {
+        pending[key] = value.toString()
+        return this
+      }
+
+      override fun putBoolean(key: String, value: Boolean): SharedPreferences.Editor {
+        pending[key] = value.toString()
+        return this
+      }
+
+      override fun remove(key: String): SharedPreferences.Editor {
+        pending[key] = null
+        return this
+      }
+
+      override fun clear(): SharedPreferences.Editor {
+        shouldClear = true
+        pending.clear()
+        return this
+      }
+
+      override fun commit(): Boolean {
+        apply()
+        return true
+      }
+
+      override fun apply() {
+        if (shouldClear) values.clear()
+        for ((key, value) in pending) {
+          if (value == null) values.remove(key) else values[key] = value
+        }
+      }
+    }
+
+    override fun registerOnSharedPreferenceChangeListener(
+      listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+    ) {
+      if (listener != null) listeners.add(listener)
+    }
+
+    override fun unregisterOnSharedPreferenceChangeListener(
+      listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+    ) {
+      if (listener != null) listeners.remove(listener)
+    }
   }
 }

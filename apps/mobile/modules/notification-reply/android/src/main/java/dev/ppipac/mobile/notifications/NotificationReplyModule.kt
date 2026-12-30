@@ -72,5 +72,13 @@ class NotificationReplyModule : Module() {
       NotificationStore.requestChatClear(context, chatId)
       true
     }
+
+    /**
+     * Logout / account switch: clear all persisted threads, pending payloads,
+     * banner/reply state and cancel shown notifications in one call.
+     */
+    Function("clearAllNotifications") {
+      NotificationStore.clearAll(context)
+    }
   }
 }

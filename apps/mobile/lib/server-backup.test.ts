@@ -1,12 +1,13 @@
-//Co-created by ai DeepSeek V4.1 Flash 1214
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@ppipac/client-core";
 
 import { en } from "./i18n/locales/en";
 import { cs } from "./i18n/locales/cs";
 import {
+  emptyServerBackupStatus,
   exportErrorKeyFor,
   isServerBackupPendingError,
+  isServerBackupUnsupportedError,
   normalizeDeleteServerBackupsResult,
   normalizeMoveServerBackupsResult,
   normalizeServerBackupStatus,
@@ -117,6 +118,39 @@ describe("server backup status parsing", () => {
       count: 0,
       bytes: 0,
     });
+  });
+});
+
+describe("legacy server status fallback", () => {
+  it("treats 404 and 405 as an unsupported old server", () => {
+    expect(
+      isServerBackupUnsupportedError(new ApiError(404, "not_found", "gone")),
+    ).toBe(true);
+    expect(
+      isServerBackupUnsupportedError(new ApiError(405, "method_not_allowed", "no")),
+    ).toBe(true);
+    expect(
+      isServerBackupUnsupportedError(new ApiError(401, "unauthorized", "no")),
+    ).toBe(false);
+    expect(
+      isServerBackupUnsupportedError(new ApiError(500, "invalid_response", "no")),
+    ).toBe(false);
+    expect(isServerBackupUnsupportedError(new Error("boom"))).toBe(false);
+    expect(isServerBackupUnsupportedError(null)).toBe(false);
+  });
+
+  it("builds a clean no-pending status that hides the gate", () => {
+    const status = emptyServerBackupStatus();
+    expect(status).toEqual({
+      pending: false,
+      files: [],
+      total_bytes: 0,
+      drive_configured: false,
+      drive_connected: false,
+      can_move: false,
+    });
+    expect(serverBackupActionMode(status)).toBe("blocked");
+    expect(serverBackupBlockReasonKey(status)).toBeNull();
   });
 });
 

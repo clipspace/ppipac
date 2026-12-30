@@ -1,4 +1,3 @@
-//Co-created by ai DeepSeek V4.1 Flash 1214
 import { isApiError } from "@ppipac/client-core";
 
 import type { TranslationKey } from "./i18n";
@@ -36,6 +35,23 @@ export interface MoveServerBackupsResult {
 export interface DeleteServerBackupsResult {
   deleted_files: number;
   bytes: number;
+}
+
+/** Older servers predate the legacy server-backup endpoints (404/405). */
+export function isServerBackupUnsupportedError(error: unknown): boolean {
+  return isApiError(error) && (error.status === 404 || error.status === 405);
+}
+
+/** Clean "nothing pending" status for a server without the endpoints. */
+export function emptyServerBackupStatus(): ServerBackupStatus {
+  return {
+    pending: false,
+    files: [],
+    total_bytes: 0,
+    drive_configured: false,
+    drive_connected: false,
+    can_move: false,
+  };
 }
 
 export type ServerBackupActionMode =

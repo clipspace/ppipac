@@ -1,4 +1,3 @@
-//Co-created by ai DeepSeek V4.1 Flash 1214
 
 /**
  * One tiny refresh bus for the server-backup status. The forced gate, the

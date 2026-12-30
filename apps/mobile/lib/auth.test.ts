@@ -19,6 +19,8 @@ const cacheMocks = vi.hoisted(() => ({
   clearLinkPreviewCaches: vi.fn(),
   purgeMediaCache: vi.fn(async () => undefined),
   resetCustomEmojiPaletteForAccountChange: vi.fn(),
+  clearPendingNotifications: vi.fn(async () => undefined),
+  clearNativeAllNotifications: vi.fn(() => true),
 }));
 
 const state = vi.hoisted(() => ({
@@ -162,6 +164,14 @@ vi.mock("./custom-emoji-palette-store", () => ({
     cacheMocks.resetCustomEmojiPaletteForAccountChange,
 }));
 
+vi.mock("./notification-pending", () => ({
+  clearPendingNotifications: cacheMocks.clearPendingNotifications,
+}));
+
+vi.mock("./reply-confirmation", () => ({
+  clearNativeAllNotifications: cacheMocks.clearNativeAllNotifications,
+}));
+
 vi.mock("./settings", () => ({
   clearSession: vi.fn(),
   loadServerUrl: vi.fn(async () => "http://server.test"),
@@ -235,6 +245,8 @@ beforeEach(() => {
   cacheMocks.clearLinkPreviewCaches.mockClear();
   cacheMocks.purgeMediaCache.mockClear();
   cacheMocks.resetCustomEmojiPaletteForAccountChange.mockClear();
+  cacheMocks.clearPendingNotifications.mockClear();
+  cacheMocks.clearNativeAllNotifications.mockClear();
   vi.mocked(api.logout).mockClear();
   vi.mocked(disableSms).mockClear();
 });
@@ -319,6 +331,15 @@ describe("signIn on a fresh device", () => {
   });
 });
 
+describe("notification teardown", () => {
+  it("does not wipe persisted notifications on a fresh sign-in", async () => {
+    const auth = captureAuth();
+    await auth.signIn("alice", "correct horse");
+    expect(cacheMocks.clearNativeAllNotifications).not.toHaveBeenCalled();
+    expect(cacheMocks.clearPendingNotifications).not.toHaveBeenCalled();
+  });
+});
+
 describe("offline unlock", () => {
   it("keeps the locally opened vault when the server cannot be reached", async () => {
     const auth = captureAuth();
@@ -391,6 +412,8 @@ describe("session teardown caches", () => {
     expect(
       cacheMocks.resetCustomEmojiPaletteForAccountChange,
     ).toHaveBeenCalled();
+    expect(cacheMocks.clearNativeAllNotifications).toHaveBeenCalled();
+    expect(cacheMocks.clearPendingNotifications).toHaveBeenCalled();
     // The SMS gateway is revoked while the session still exists (before the
     // server logout), so the phone cannot keep sending for a signed-out user.
     expect(disableSms).toHaveBeenCalled();
@@ -413,5 +436,7 @@ describe("session teardown caches", () => {
     expect(
       cacheMocks.resetCustomEmojiPaletteForAccountChange,
     ).toHaveBeenCalled();
+    expect(cacheMocks.clearNativeAllNotifications).toHaveBeenCalled();
+    expect(cacheMocks.clearPendingNotifications).toHaveBeenCalled();
   });
 });

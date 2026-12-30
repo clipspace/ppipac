@@ -201,3 +201,19 @@ export function takePendingPayloads(): Promise<PendingNotificationPayload[]> {
     return pending;
   });
 }
+
+/**
+ * Drop every queued notification step and full push payload. Used on logout
+ * and account/server switch so no plaintext notification content or action
+ * survives for the next account.
+ */
+export function clearPendingNotifications(): Promise<void> {
+  return enqueue(async () => {
+    try {
+      await kv.removeItem(PENDING_KEY);
+      await kv.removeItem(PENDING_PAYLOADS_KEY);
+    } catch {
+      // Storage gone: there is nothing persisted left to clear.
+    }
+  });
+}

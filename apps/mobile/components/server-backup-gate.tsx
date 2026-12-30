@@ -1,4 +1,3 @@
-//Co-created by ai DeepSeek V4.1 Flash 1214
 import { useCallback, useState } from "react";
 import { StyleSheet, View } from "react-native";
 

@@ -1,4 +1,3 @@
-//Co-created by ai DeepSeek V4.1 Flash 1214
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { isApiError } from "@ppipac/client-core";
@@ -8,6 +7,8 @@ import { useAuth } from "./auth";
 import { isAbortError } from "./drive-backup";
 import type { TranslationKey } from "./i18n";
 import {
+  emptyServerBackupStatus,
+  isServerBackupUnsupportedError,
   serverBackupErrorKeyFor,
   type ServerBackupStatus,
 } from "./server-backup";
@@ -72,6 +73,13 @@ export function useServerBackupStatus(
           isAbortError(cause) ||
           (isApiError(cause) && cause.code === "aborted")
         ) {
+          return;
+        }
+        // An older server without the endpoint cannot have pending server
+        // backups this client knows how to resolve; hide the gate cleanly.
+        if (isServerBackupUnsupportedError(cause)) {
+          setStatus(emptyServerBackupStatus());
+          setErrorKey(null);
           return;
         }
         // Keep a previously known pending status on screen so a transient

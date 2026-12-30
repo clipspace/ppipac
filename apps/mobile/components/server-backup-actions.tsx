@@ -1,4 +1,3 @@
-//Co-created by ai DeepSeek V4.1 Flash 1214
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Linking, StyleSheet, View } from "react-native";
 import { isApiError } from "@ppipac/client-core";

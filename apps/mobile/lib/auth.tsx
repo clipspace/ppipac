@@ -58,6 +58,8 @@ import { resetCustomEmojiPaletteForAccountChange } from "./custom-emoji-palette-
 import { purgeMediaCache } from "./media";
 import { translateCurrent } from "./i18n/locales";
 import { decideUnlockKey } from "./offline";
+import { clearPendingNotifications } from "./notification-pending";
+import { clearNativeAllNotifications } from "./reply-confirmation";
 import { unregisterPushToken } from "./push";
 import {
   MAX_PIN_ATTEMPTS,
@@ -338,6 +340,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void purgeMediaCache().catch(() => undefined);
   }, []);
 
+  /**
+   * Persisted notification threads, pending push payloads and shown banners
+   * belong to the signed-in account and must not survive a logout, account
+   * switch, server change or restored-account data replacement. Never called
+   * on a plain boot restore of the same session: pending payloads are meant
+   * to seed that launch.
+   */
+  const clearNotificationState = useCallback(() => {
+    clearNativeAllNotifications();
+    void clearPendingNotifications().catch(() => undefined);
+  }, []);
+
   const adoptSession = useCallback(
     (session: StoredSession, nextStatus: AuthStatus) => {
       const previous = sessionRef.current;
@@ -349,6 +363,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       ) {
         clearSensitiveCaches();
       }
+      if (
+        previous &&
+        (previous.token !== session.token ||
+          previous.user.id !== session.user.id ||
+          previous.serverUrl !== session.serverUrl)
+      ) {
+        clearNotificationState();
+      }
       sessionRef.current = session;
       setRestorePending(Boolean(session.pendingRestore));
       setApiToken(session.token);
@@ -357,7 +379,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAuthStatus(nextStatus);
       void writeSession(session);
     },
-    [clearSensitiveCaches, setAuthStatus],
+    [clearNotificationState, clearSensitiveCaches, setAuthStatus],
   );
 
   const dropSession = useCallback(() => {
@@ -376,6 +398,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setKekSource(null);
     setHasStoredSession(false);
     clearSensitiveCaches();
+    clearNotificationState();
     void clearSession();
     void wipeQuickUnlock()
       .catch(() => undefined)
@@ -390,7 +413,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           });
         }
       });
-  }, [clearSensitiveCaches]);
+  }, [clearNotificationState, clearSensitiveCaches]);
 
   const lockLocally = useCallback(() => {
     zeroize(dekRef.current, restoreDekRef.current);
@@ -481,6 +504,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (result.kind === "adopt" && restore) {
           if (result.vault) await adoptRestoredVault(result.vault);
           clearSensitiveCaches();
+          clearNotificationState();
           await runAccountReset(userId);
           // Last: an interrupted takeover starts over on the next launch.
           await writeSeenRestore(userId, restore.id);
@@ -499,7 +523,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       settleQueueRef.current = settleQueueRef.current.then(run, run);
       return settleQueueRef.current;
     },
-    [adoptRestoredVault, clearSensitiveCaches, lockLocally, rememberRestore],
+    [
+      adoptRestoredVault,
+      clearNotificationState,
+      clearSensitiveCaches,
+      lockLocally,
+      rememberRestore,
+    ],
   );
 
   /** Before the stored vault is used: it may be the one from before. */
@@ -1370,10 +1400,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearQueryCache();
       }
       clearSensitiveCaches();
+      clearNotificationState();
       setRestoreError(null);
       setAuthStatus("signed_out");
     },
-    [clearSensitiveCaches, dropSession, lockLocally, setAuthStatus],
+    [
+      clearNotificationState,
+      clearSensitiveCaches,
+      dropSession,
+      lockLocally,
+      setAuthStatus,
+    ],
   );
 
   const value = useMemo<AuthContextValue>(

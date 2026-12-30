@@ -16,6 +16,7 @@ vi.mock("./push", () => ({
 import {
   ackStaleReplyDrafts,
   appendNativeSentMessage,
+  clearNativeAllNotifications,
   clearNativeChatNotification,
   finishNotificationReply,
   mergeStaleReplyDraft,
@@ -169,6 +170,36 @@ describe("inline reply outcome bridge", () => {
       },
     };
     expect(takeNativePendingNotificationMessages()).toEqual([]);
+  });
+
+  it("clears all native notification state optionally and safely", () => {
+    const clearAll = vi.fn(() => true);
+    hoisted.native = { finishReply: () => false, clearAllNotifications: clearAll };
+    expect(clearNativeAllNotifications()).toBe(true);
+    expect(clearAll).toHaveBeenCalledTimes(1);
+
+    // Older APK without clearAllNotifications: drain pending payloads instead.
+    const consume = vi.fn(() => "[]");
+    resetReplyConfirmationForTests();
+    hoisted.native = { finishReply: () => false, consumePendingMessages: consume };
+    expect(clearNativeAllNotifications()).toBe(false);
+    expect(consume).toHaveBeenCalledTimes(1);
+
+    // Missing module / missing methods / native failure never throw.
+    resetReplyConfirmationForTests();
+    hoisted.native = null;
+    expect(clearNativeAllNotifications()).toBe(false);
+    resetReplyConfirmationForTests();
+    hoisted.native = { finishReply: () => false };
+    expect(clearNativeAllNotifications()).toBe(false);
+    resetReplyConfirmationForTests();
+    hoisted.native = {
+      finishReply: () => false,
+      clearAllNotifications: () => {
+        throw new Error("native failure");
+      },
+    };
+    expect(clearNativeAllNotifications()).toBe(false);
   });
 
   it("skips ack when there is nothing persisted", async () => {

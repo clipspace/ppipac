@@ -1,5 +1,6 @@
 package dev.ppipac.mobile.notifications
 
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -236,6 +237,41 @@ object NotificationStore {
         }
       }
       editor.apply()
+    }
+  }
+
+  /**
+   * Wipe everything persisted for notifications (threads, legacy lines,
+   * pending push payloads, banner state, summary target and inline-reply
+   * drafts/tokens) and cancel every shown banner. Used on logout and account
+   * switch so no plaintext message survives for the next user.
+   */
+  fun clearAll(context: Context): Boolean {
+    clearAllState(prefs(context)) { cancelAllNotifications(context) }
+    return true
+  }
+
+  internal fun clearAllState(
+    prefs: SharedPreferences,
+    cancelNotifications: () -> Unit,
+  ) {
+    synchronized(LOCK) {
+      prefs.edit().clear().apply()
+    }
+    try {
+      cancelNotifications()
+    } catch (_: Exception) {
+      // Persisted content is gone; cancelling the shade is best-effort.
+    }
+  }
+
+  private fun cancelAllNotifications(context: Context) {
+    try {
+      val manager =
+        context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+      manager?.cancelAll()
+    } catch (_: Exception) {
+      // No notification service on a stripped device: persisted state is gone.
     }
   }
 

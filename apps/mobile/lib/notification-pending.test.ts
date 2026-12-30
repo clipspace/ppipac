@@ -28,6 +28,7 @@ const hoisted = vi.hoisted(() => {
 vi.mock("./kv", () => ({ kv: hoisted.kv }));
 
 import {
+  clearPendingNotifications,
   pendingPayloadKey,
   rememberPendingPayloads,
   rememberPendingStep,
@@ -84,6 +85,17 @@ describe("pending notification queue", () => {
     const pending = await takePendingPayloads();
     expect(pending).toEqual([updated]);
     expect(pendingPayloadKey(pending[0]!)).toBe("chat-1:msg-1");
+  });
+
+  it("clears persisted steps and payloads on logout", async () => {
+    await rememberPendingStep({ type: "queue-open-chat", chatId: "chat-1" });
+    await rememberPendingPayloads([
+      { chat_id: "chat-1", message_id: "msg-1", text: "secret" },
+    ]);
+    await clearPendingNotifications();
+    expect(await takePendingSteps()).toEqual([]);
+    expect(await takePendingPayloads()).toEqual([]);
+    expect(hoisted.store.size).toBe(0);
   });
 
   it("keeps locked banners without message_id by their target/timestamp and clears on take", async () => {

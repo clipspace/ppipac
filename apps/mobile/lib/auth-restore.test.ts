@@ -122,6 +122,14 @@ vi.mock("./custom-emoji-palette-store", () => ({
   resetCustomEmojiPaletteForAccountChange: vi.fn(),
 }));
 
+vi.mock("./notification-pending", () => ({
+  clearPendingNotifications: vi.fn(async () => undefined),
+}));
+
+vi.mock("./reply-confirmation", () => ({
+  clearNativeAllNotifications: vi.fn(() => true),
+}));
+
 vi.mock("./query", () => ({
   clearQueryCache: vi.fn(),
   purgeMessageCache: vi.fn(),

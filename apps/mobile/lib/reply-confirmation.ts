@@ -43,6 +43,8 @@ interface ReplyNativeModule {
   ) => boolean;
   /** Clear a chat's notification thread/banner when opened or read. */
   clearChatNotification?: (chatId: string) => boolean;
+  /** Newer APK: wipe all persisted notification threads/payloads and banners. */
+  clearAllNotifications?: () => boolean;
 }
 
 let nativeModule: ReplyNativeModule | null | undefined;
@@ -254,6 +256,29 @@ export function clearNativeChatNotification(chatId: string): boolean {
     const method = native.clearChatNotification;
     if (typeof method !== "function") return false;
     return Boolean(method.call(native, id));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Wipe every persisted notification thread, pending push payload, banner state
+ * and inline-reply draft, and cancel shown banners. Optional-safe: an older
+ * APK without the method drains its pending plaintext payloads via
+ * `consumePendingMessages` instead and returns false without throwing.
+ */
+export function clearNativeAllNotifications(): boolean {
+  const native = getNativeModule();
+  if (!native) return false;
+  try {
+    const clearAll = native.clearAllNotifications;
+    if (typeof clearAll === "function") {
+      return Boolean(clearAll.call(native));
+    }
+    if (typeof native.consumePendingMessages === "function") {
+      native.consumePendingMessages.call(native);
+    }
+    return false;
   } catch {
     return false;
   }
