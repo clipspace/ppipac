@@ -3,11 +3,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import QRCode from "react-qr-code";
 
-import { ConnectionState } from "@/components/connection-state";
-import { SourceBadge } from "@/components/source-badge";
+import { ConnectionGlyph } from "@/components/connection-state";
 import { isExperimentalSource } from "@/lib/capabilities";
 import { useConnections } from "@/components/connections-provider";
 import { useControlRoom } from "@/components/control-room";
+import { useRealtime } from "@/components/realtime-provider";
+import { SourceGlyph } from "@/components/sources-glyph";
 import { useToast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm";
@@ -21,6 +22,7 @@ import { api, isApiError } from "@/lib/api";
 import {
   accountNeedsStart,
   accountSecondaryLabel,
+  accountStatusLabel,
   credentialFieldId,
   defaultSignInMode,
   fieldsForMode,
@@ -54,6 +56,7 @@ import {
   type AccountLoginFlow,
 } from "@/lib/account-login";
 import type {
+  AccountStatus,
   BridgeAccount,
   Capabilities,
   SignInMode,
@@ -66,11 +69,126 @@ import {
   CAPABILITY_LABELS,
   capabilityLimitations,
 } from "@/lib/capabilities";
+import { whatsappUiState } from "@/lib/whatsapp-status";
 
 function errorMessage(error: unknown): string {
   if (isApiError(error)) return error.displayMessage;
   if (error instanceof Error) return error.message;
   return "That action did not complete.";
+}
+
+const FOCUS_RING =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper";
+
+/** Service groups mirror the mobile Add-apps hierarchy, in source order. */
+const SOURCE_GROUPS: {
+  id: string;
+  label: string;
+  sources: readonly string[];
+}[] = [
+  {
+    id: "messaging",
+    label: "Messaging",
+    sources: ["whatsapp", "telegram", "sms"],
+  },
+  {
+    id: "teams",
+    label: "Teams & communities",
+    sources: ["discord", "slack", "matrix"],
+  },
+  {
+    id: "social",
+    label: "Social",
+    sources: ["instagram", "facebook", "snapchat"],
+  },
+];
+
+function groupSources(sources: SourceDefinition[]) {
+  const seen = new Set<string>();
+  const groups = SOURCE_GROUPS.map((group) => {
+    const items = sources.filter((source) => group.sources.includes(source.id));
+    for (const source of items) seen.add(source.id);
+    return { id: group.id, label: group.label, sources: items };
+  }).filter((group) => group.sources.length > 0);
+  const rest = sources.filter((source) => !seen.has(source.id));
+  if (rest.length > 0) {
+    groups.push({ id: "other", label: "More", sources: rest });
+  }
+  return groups;
+}
+
+const STATUS_RANK: Record<AccountStatus, number> = {
+  connected: 0,
+  connecting: 1,
+  reconnecting: 1,
+  disconnected: 2,
+  error: 3,
+};
+
+function worstAccountStatus(accounts: BridgeAccount[]): AccountStatus | null {
+  let worst: AccountStatus | null = null;
+  for (const account of accounts) {
+    if (worst === null || STATUS_RANK[account.status] > STATUS_RANK[worst]) {
+      worst = account.status;
+    }
+  }
+  return worst;
+}
+
+type SourceStatus = AccountStatus | "pairing";
+
+function sourceStatusFor(
+  source: SourceDefinition,
+  accounts: BridgeAccount[],
+  bridgeStatus: ReturnType<typeof useRealtime>["bridgeStatus"],
+): SourceStatus | null {
+  const accountStatus = worstAccountStatus(accounts);
+  if (accountStatus) return accountStatus;
+  if (source.id !== "whatsapp") return null;
+  switch (whatsappUiState(bridgeStatus)) {
+    case "connected":
+      return "connected";
+    case "reconnecting":
+      return "reconnecting";
+    case "pairing":
+      return "pairing";
+    case "error":
+      return "error";
+    default:
+      return null;
+  }
+}
+
+function statusLabel(status: SourceStatus): string {
+  if (status === "pairing") return "Pairing";
+  return accountStatusLabel(status);
+}
+
+function StatusChip({
+  status,
+  className = "",
+}: {
+  status: SourceStatus;
+  className?: string;
+}) {
+  const tone =
+    status === "connected"
+      ? "text-ink"
+      : status === "error"
+        ? "text-danger"
+        : status === "pairing"
+          ? "text-signal"
+          : "text-moss";
+  const glyphStatus: AccountStatus =
+    status === "pairing" ? "connecting" : status;
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 yord-micro ${tone} ${className}`}
+    >
+      <ConnectionGlyph status={glyphStatus} />
+      <span>{statusLabel(status)}</span>
+    </span>
+  );
 }
 
 interface ConnectionsPanelProps {
@@ -90,6 +208,7 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
     removeAccount,
   } = useConnections();
   const { openWhatsApp } = useControlRoom();
+  const { bridgeStatus } = useRealtime();
   const { pushToast } = useToast();
   const { t } = useI18n();
   const [connectSource, setConnectSource] = useState<SourceDefinition | null>(null);
@@ -149,23 +268,25 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
     }
   }
 
+  const groups = groupSources(sources);
+
   return (
-    <div className={compact ? "py-2" : "py-2"}>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <p className="text-sm leading-6 text-moss">
+    <div className={compact ? "space-y-4" : "space-y-6"}>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 space-y-1.5">
+          <p className={compact ? "yord-meta" : "yord-body text-moss"}>
             Each source has its own bridge and its own limits. ppipac only shows
             actions the bridge advertises.
           </p>
           {!accountsAvailable && !loading ? (
-            <p className="mt-2 border-l-2 border-signal pl-3 text-xs leading-5 text-ink">
+            <p className="yord-notice yord-notice-signal">
               {sourcesAvailable
                 ? "This server lists sources but does not expose account management yet. WhatsApp pairing still works."
                 : "This server does not expose the multi-source account API yet. WhatsApp pairing still works."}
             </p>
           ) : null}
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex shrink-0 flex-wrap gap-2">
           {!accountsAvailable ? (
             <Button variant="secondary" size="sm" onClick={openWhatsApp}>
               Open WhatsApp pairing
@@ -176,128 +297,115 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
             size="sm"
             onClick={() => void refresh()}
             disabled={loading}
+            aria-busy={loading}
           >
-            <RetryIcon className="h-3.5 w-3.5" />
+            <RetryIcon className="h-4 w-4" />
             {loading ? "Reading…" : "Refresh"}
           </Button>
         </div>
       </div>
 
       {error ? (
-        <p role="alert" className="mt-3 border-l-2 border-danger pl-3 text-xs leading-5 text-danger">
+        <p role="alert" className="yord-notice yord-notice-danger">
           {error}
         </p>
       ) : null}
       {actionError ? (
-        <p role="alert" className="mt-3 border-l-2 border-danger pl-3 text-xs leading-5 text-danger">
+        <p role="alert" className="yord-notice yord-notice-danger">
           {actionError}
         </p>
       ) : null}
 
       {loading && sources.length === 0 ? (
-        <p className="mt-4 text-sm text-moss" aria-live="polite">
-          Reading sources…
+        <div className="space-y-3" aria-busy="true">
+          <p className="yord-meta" aria-live="polite">
+            Reading sources…
+          </p>
+          {[0, 1, 2].map((index) => (
+            <div
+              key={index}
+              className={
+                compact
+                  ? "flex items-start gap-3 py-3"
+                  : "yord-panel flex items-start gap-3 p-4 sm:p-5"
+              }
+            >
+              <span className="skeleton h-11 w-11 shrink-0 rounded-[var(--radius-card)] motion-reduce:animate-none" />
+              <div className="min-w-0 flex-1 space-y-2">
+                <span className="skeleton block h-4 w-1/3 motion-reduce:animate-none" />
+                <span className="skeleton block h-3 w-4/5 motion-reduce:animate-none" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {!loading && sources.length === 0 ? (
+        <p className="yord-notice yord-notice-plain">
+          No sources are available from this server yet.
         </p>
       ) : null}
 
-      <div className="mt-2 divide-y divide-rule">
-        {sources.map((source) => {
-          const sourceAccounts = accountsForSource(source.id);
-          return (
-            <section key={source.id} className="py-5" aria-labelledby={`source-${source.id}`}>
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <h3
-                    id={`source-${source.id}`}
-                    className="flex flex-wrap items-center gap-2 text-md font-semibold text-ink"
-                  >
-                    {source.label}
-                    <SourceBadge source={source.id} />
-                    {isExperimentalSource(source.id) ? (
-                      <span className="border border-edge px-1.5 py-0.5 text-2xs leading-4 font-medium text-moss">
-                        {t("connections.experimental")}
-                      </span>
-                    ) : null}
-                  </h3>
-                  <p className="mt-1 max-w-prose text-xs leading-5 text-moss">
-                    {source.description}
-                  </p>
-                  {source.docs_url ? (
-                    <a
-                      href={source.docs_url}
-                      target="_blank"
-                      rel="noreferrer noopener"
-                      className="mt-1 inline-flex items-center gap-1 text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
-                    >
-                      Setup documentation
-                      <ExternalIcon className="h-3 w-3" />
-                    </a>
-                  ) : null}
-                </div>
-
-                {source.id === "sms" ? (
-                  <span className="text-2xs text-moss">Managed on your phone</span>
-                ) : (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={!canConnect && source.id !== "whatsapp"}
-                    title={
-                      canConnect || source.id === "whatsapp"
-                        ? undefined
-                        : "This server does not expose account management yet."
-                    }
-                    onClick={() => {
-                      if (source.id === "whatsapp") openWhatsApp();
-                      else setConnectSource(source);
-                    }}
-                  >
-                    {source.id === "whatsapp"
-                      ? sourceAccounts.length > 0
-                        ? "Pair another device"
-                        : "Pair WhatsApp"
-                      : sourceAccounts.length > 0
-                        ? `Add ${source.label} account`
-                        : `Connect ${source.label}`}
-                  </Button>
-                )}
+      {sources.length > 0 ? (
+        <div className={compact ? "space-y-5" : "space-y-7"}>
+          {groups.map((group) => (
+            <section
+              key={group.id}
+              aria-labelledby={`source-group-${group.id}`}
+              className="space-y-3"
+            >
+              <div className="flex items-baseline justify-between gap-3">
+                <h2 id={`source-group-${group.id}`} className="yord-label">
+                  {group.label}
+                </h2>
+                <span className="yord-micro shrink-0">
+                  {group.sources.length}{" "}
+                  {group.sources.length === 1 ? "service" : "services"}
+                </span>
               </div>
-
-              <div className="mt-3">
-                {sourceAccounts.length === 0 ? (
-                  <p className="text-xs text-moss">
-                    {source.id === "sms" ? (
-                      "Text-only SMS is managed by your server's phone gateway. Pair a phone in the mobile app."
-                    ) : (
-                      <>
-                        No account connected.
-                        {source.id === "whatsapp"
-                          ? " Pairing uses a QR code and is available even on older servers."
-                          : ""}
-                      </>
-                    )}
-                  </p>
-                ) : (
-                  <ul className="divide-y divide-rule border-t border-rule">
-                    {sourceAccounts.map((account) => (
-                      <AccountRow
-                        key={account.id}
-                        account={account}
-                        busy={busyId === account.id}
-                        onStart={() => void runAccountAction(account, "start")}
-                        onStop={() => void runAccountAction(account, "stop")}
-                        onLogout={() => setConfirm({ kind: "logout", account })}
-                        onRename={() => setRenameAccount(account)}
-                        onDelete={() => setConfirm({ kind: "delete", account })}
-                      />
-                    ))}
-                  </ul>
-                )}
+              <div
+                className={
+                  compact
+                    ? "divide-y divide-rule border-y border-rule"
+                    : "grid items-start gap-4 lg:grid-cols-2"
+                }
+              >
+                {group.sources.map((source) => {
+                  const sourceAccounts = accountsForSource(source.id);
+                  return (
+                    <SourceCard
+                      key={source.id}
+                      source={source}
+                      accounts={sourceAccounts}
+                      compact={compact}
+                      canConnect={canConnect}
+                      busyId={busyId}
+                      bridgeStatus={bridgeStatus}
+                      onConnect={() => {
+                        if (source.id === "whatsapp") openWhatsApp();
+                        else setConnectSource(source);
+                      }}
+                      onStart={(account) =>
+                        void runAccountAction(account, "start")
+                      }
+                      onStop={(account) =>
+                        void runAccountAction(account, "stop")
+                      }
+                      onLogout={(account) =>
+                        setConfirm({ kind: "logout", account })
+                      }
+                      onRename={(account) => setRenameAccount(account)}
+                      onDelete={(account) =>
+                        setConfirm({ kind: "delete", account })
+                      }
+                    />
+                  );
+                })}
               </div>
             </section>
-          );
-        })}
-      </div>
+          ))}
+        </div>
+      ) : null}
 
       <ConnectDialog
         source={connectSource}
@@ -355,7 +463,7 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
           setConfirm(null);
         }}
       >
-        <p className="text-sm leading-6 text-moss">
+        <p className="yord-meta">
           {confirm?.account.display_name} will stop receiving new messages. You can
           start it again only after supplying credentials again. This is separate
           from logging out of ppipac itself.
@@ -379,20 +487,179 @@ export function ConnectionsPanel({ compact = false }: ConnectionsPanelProps) {
           }
         }}
       >
-        <p className="text-sm leading-6 text-moss">
+        <p className="yord-meta">
           Removing {confirm?.account.display_name} cannot be undone from the web
           client. The network may still hold data according to its own retention
           rules.
         </p>
       </ConfirmDialog>
 
-      <p className="mt-4 border-t border-rule pt-4 text-2xs leading-5 text-moss">
+      <p className="border-t border-rule pt-4 yord-micro">
         Credentials are sent once to your server, stored encrypted at rest, and
         never returned by the public API. A bridge receives them only while
         starting. Mock accounts are labelled wherever they appear.
         {!sourcesAvailable ? " The source list shown here is the client fallback." : ""}
       </p>
     </div>
+  );
+}
+
+function SourceCard({
+  source,
+  accounts,
+  compact,
+  canConnect,
+  busyId,
+  bridgeStatus,
+  onConnect,
+  onStart,
+  onStop,
+  onLogout,
+  onRename,
+  onDelete,
+}: {
+  source: SourceDefinition;
+  accounts: BridgeAccount[];
+  compact: boolean;
+  canConnect: boolean;
+  busyId: string | null;
+  bridgeStatus: ReturnType<typeof useRealtime>["bridgeStatus"];
+  onConnect: () => void;
+  onStart: (account: BridgeAccount) => void;
+  onStop: (account: BridgeAccount) => void;
+  onLogout: (account: BridgeAccount) => void;
+  onRename: (account: BridgeAccount) => void;
+  onDelete: (account: BridgeAccount) => void;
+}) {
+  const { t } = useI18n();
+  const status = sourceStatusFor(source, accounts, bridgeStatus);
+  const experimental = isExperimentalSource(source.id);
+  const hasAccounts = accounts.length > 0;
+  const connectDisabled = !canConnect && source.id !== "whatsapp";
+
+  return (
+    <section
+      aria-labelledby={`source-${source.id}`}
+      className={
+        compact
+          ? "min-w-0 py-4"
+          : "yord-panel flex min-w-0 flex-col gap-3 p-4 sm:p-5"
+      }
+    >
+      <div className="flex items-start gap-3">
+        <SourceGlyph
+          source={source.id}
+          size={compact ? 40 : 48}
+          connected={hasAccounts || (source.id === "whatsapp" && status === "connected")}
+          status={status}
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3
+              id={`source-${source.id}`}
+              className="text-[17px] leading-[22px] font-semibold text-ink"
+            >
+              {source.label}
+            </h3>
+            {experimental ? (
+              <span className="rounded-[6px] border border-rule px-1.5 py-0.5 yord-micro">
+                {t("connections.experimental")}
+              </span>
+            ) : null}
+          </div>
+          <p
+            className={`mt-1 max-w-prose text-moss ${
+              compact ? "yord-micro" : "yord-meta"
+            }`}
+          >
+            {source.description}
+          </p>
+          {source.docs_url ? (
+            <a
+              href={source.docs_url}
+              target="_blank"
+              rel="noreferrer noopener"
+              className={`mt-0.5 inline-flex min-h-11 items-center gap-1 yord-micro text-moss underline decoration-edge underline-offset-4 transition-colors hover:text-ink ${FOCUS_RING}`}
+            >
+              Setup documentation
+              <ExternalIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {source.id === "sms" ? (
+            <span className="yord-micro text-moss">Managed on your phone</span>
+          ) : status ? (
+            <>
+              <StatusChip status={status} />
+              {accounts.length > 1 ? (
+                <span className="yord-micro">{accounts.length} accounts</span>
+              ) : null}
+            </>
+          ) : (
+            <span className="yord-micro text-moss">Not connected</span>
+          )}
+        </div>
+
+        {source.id === "sms" ? null : (
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={connectDisabled}
+            title={
+              !connectDisabled
+                ? undefined
+                : "This server does not expose account management yet."
+            }
+            onClick={onConnect}
+            className="max-sm:w-full sm:w-auto"
+          >
+            {source.id === "whatsapp"
+              ? hasAccounts
+                ? "Pair another device"
+                : "Pair WhatsApp"
+              : hasAccounts
+                ? `Add ${source.label} account`
+                : `Connect ${source.label}`}
+          </Button>
+        )}
+      </div>
+
+      <div>
+        {accounts.length === 0 ? (
+          <p className="yord-meta">
+            {source.id === "sms" ? (
+              "Text-only SMS is managed by your server's phone gateway. Pair a phone in the mobile app."
+            ) : (
+              <>
+                No account connected.
+                {source.id === "whatsapp"
+                  ? " Pairing uses a QR code and is available even on older servers."
+                  : ""}
+              </>
+            )}
+          </p>
+        ) : (
+          <ul className="divide-y divide-rule border-t border-rule">
+            {accounts.map((account) => (
+              <AccountRow
+                key={account.id}
+                account={account}
+                busy={busyId === account.id}
+                onStart={() => onStart(account)}
+                onStop={() => onStop(account)}
+                onLogout={() => onLogout(account)}
+                onRename={() => onRename(account)}
+                onDelete={() => onDelete(account)}
+              />
+            ))}
+          </ul>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -414,69 +681,84 @@ function AccountRow({
   onDelete: () => void;
 }) {
   const mock = isMockAccount(account);
+  const restarts = !accountNeedsStart(account);
   return (
-    <li className="py-3">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
-            {account.display_name}
+    <li className="py-4">
+      <div className="flex items-start gap-3">
+        <SourceGlyph
+          source={account.source}
+          size={36}
+          connected
+          status={account.status}
+          className="mt-0.5"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="min-w-0 break-words text-ui font-medium text-ink">
+              {account.display_name}
+            </p>
             {mock ? (
-              <span className="border border-signal px-1 text-2xs font-normal text-signal">
+              <span className="rounded-[6px] border border-signal px-1.5 py-0.5 yord-micro text-signal">
                 Mock bridge
               </span>
             ) : null}
-          </p>
-          <p className="mt-0.5 text-2xs text-moss">
+          </div>
+          <p className="yord-micro">
             {accountSecondaryLabel(account)}
             {account.remote_account_id ? "" : " · local label"}
           </p>
-          <ConnectionState
-            status={account.status}
-            mock={mock}
-            className="mt-1"
-          />
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <StatusChip status={account.status} />
+            {busy ? (
+              <span className="yord-micro" aria-live="polite">
+                {restarts ? "Reconnecting…" : "Starting…"}
+              </span>
+            ) : null}
+          </div>
           {account.last_error ? (
-            <p className="mt-1 max-w-prose text-2xs leading-5 text-danger">
+            <p className="yord-notice yord-notice-danger mt-2 max-w-prose">
               {account.last_error}
             </p>
           ) : null}
           {mock ? (
-            <p className="mt-1 text-2xs leading-5 text-moss">
+            <p className="mt-2 yord-micro">
               Simulated bridge. Messages stay local and do not reach the network.
             </p>
           ) : null}
         </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {accountNeedsStart(account) ? (
-            <Button variant="secondary" size="sm" onClick={onStart} disabled={busy}>
-              {busy ? "Starting…" : "Start"}
-            </Button>
-          ) : (
-            <Button variant="secondary" size="sm" onClick={onStart} disabled={busy}>
-              {busy ? "Working…" : "Reconnect"}
-            </Button>
-          )}
-          {account.status === "connected" ||
-          account.status === "connecting" ||
-          account.status === "reconnecting" ? (
-            <Button variant="quiet" size="sm" onClick={onStop} disabled={busy}>
-              Stop
-            </Button>
-          ) : null}
-          <Button variant="quiet" size="sm" onClick={onRename} disabled={busy}>
-            Rename
-          </Button>
-          <Button variant="quiet" size="sm" onClick={onLogout} disabled={busy}>
-            Log out
-          </Button>
-          <Button variant="danger" size="sm" onClick={onDelete} disabled={busy}>
-            Remove
-          </Button>
-        </div>
       </div>
 
-      <CapabilityList account={account} />
+      <div className="mt-3 flex flex-wrap items-center gap-2 pl-0 sm:pl-12">
+        <Button variant="secondary" size="sm" onClick={onStart} disabled={busy}>
+          {busy
+            ? restarts
+              ? "Reconnecting…"
+              : "Starting…"
+            : restarts
+              ? "Reconnect"
+              : "Start"}
+        </Button>
+        {account.status === "connected" ||
+        account.status === "connecting" ||
+        account.status === "reconnecting" ? (
+          <Button variant="quiet" size="sm" onClick={onStop} disabled={busy}>
+            Stop
+          </Button>
+        ) : null}
+        <Button variant="quiet" size="sm" onClick={onRename} disabled={busy}>
+          Rename
+        </Button>
+        <Button variant="quiet" size="sm" onClick={onLogout} disabled={busy}>
+          Log out
+        </Button>
+        <Button variant="danger" size="sm" onClick={onDelete} disabled={busy}>
+          Remove
+        </Button>
+      </div>
+
+      <div className="sm:pl-12">
+        <CapabilityList account={account} />
+      </div>
     </li>
   );
 }
@@ -488,11 +770,13 @@ function CapabilityList({ account }: { account: BridgeAccount }) {
   const missing = capabilityLimitations(capabilities);
 
   return (
-    <details className="mt-2">
-      <summary className="cursor-pointer text-2xs text-moss hover:text-ink">
+    <details className="mt-1">
+      <summary
+        className={`inline-flex min-h-11 cursor-pointer items-center gap-1 yord-meta hover:text-ink ${FOCUS_RING}`}
+      >
         Capabilities and limits
       </summary>
-      <div className="mt-1.5 space-y-1 text-2xs leading-5 text-moss">
+      <div className="mt-0.5 space-y-1 pb-1 yord-micro">
         <p>
           <span className="font-medium text-ink">Available: </span>
           {available.map((key) => CAPABILITY_LABELS[key]).join(", ") || "None advertised"}
@@ -914,11 +1198,12 @@ function ConnectDialog({
     >
       {showQr ? (
         <div className="space-y-4">
-          <div className="space-y-1 border-l-2 border-signal pl-3">
-            <p className="text-sm font-medium text-ink">
+          <div className="yord-notice yord-notice-signal space-y-1">
+            <StatusChip status="pairing" />
+            <p className="yord-body font-medium text-ink">
               Scan this code with the {source.label} app
             </p>
-            <p className="text-xs leading-5 text-moss">
+            <p className="yord-meta">
               Open Discord on your phone, tap your avatar, then Scan QR code. No
               password or token is typed here.
             </p>
@@ -927,22 +1212,22 @@ function ConnectDialog({
           {qrFlow.phase === "pending" && qrFlow.qr && qrLeft > 0 ? (
             <div className="space-y-3">
               <div className="flex justify-center">
-                <div className="qr-frame w-full max-w-[17rem]">
+                <div className="qr-frame mx-auto w-full max-w-[17rem] p-4">
                   <QRCode
                     value={qrFlow.qr}
                     size={256}
-                    bgColor="#f2ede0"
-                    fgColor="#131f1a"
+                    bgColor="var(--color-ink)"
+                    fgColor="var(--color-paper)"
                     style={{ width: "100%", height: "auto" }}
                     aria-label="Discord sign-in QR code"
                   />
                 </div>
               </div>
-              <p className="text-center text-sm text-moss" aria-live="polite">
+              <p className="text-center yord-meta">
                 Code expires in{" "}
                 <span className="tabular-nums text-ink">{qrCountdown(qrLeft)}</span>.
               </p>
-              <p className="text-center text-2xs leading-5 text-moss">
+              <p className="text-center yord-micro">
                 This code is a credential. Do not share a screenshot.
               </p>
             </div>
@@ -950,9 +1235,9 @@ function ConnectDialog({
 
           {qrFlow.phase === "expired" ||
           (qrFlow.phase === "pending" && qrLeft === 0) ? (
-            <div className="border border-rule bg-paper px-4 py-4 text-center">
-              <p className="text-sm font-medium text-ink">The code expired</p>
-              <p className="mt-1 text-xs leading-5 text-moss">
+            <div className="yord-panel px-4 py-4 text-center">
+              <p className="yord-body font-medium text-ink">The code expired</p>
+              <p className="mt-1 yord-meta">
                 Sign-in codes are short-lived. Get a fresh one to continue.
               </p>
               <Button
@@ -969,7 +1254,7 @@ function ConnectDialog({
 
           {qrFlow.phase === "error" ? (
             <div className="space-y-3">
-              <p role="alert" className="border-l-2 border-danger pl-3 text-sm leading-6 text-danger">
+              <p role="alert" className="yord-notice yord-notice-danger yord-body">
                 {qrFlow.error ?? "The QR sign-in failed."}
               </p>
               <Button
@@ -984,12 +1269,12 @@ function ConnectDialog({
           ) : null}
 
           {qrError ? (
-            <p role="alert" className="border-l-2 border-danger pl-3 text-sm leading-6 text-danger">
+            <p role="alert" className="yord-notice yord-notice-danger yord-body">
               {qrError}
             </p>
           ) : null}
 
-          <p className="border-t border-rule pt-4 text-2xs leading-5 text-moss">
+          <p className="border-t border-rule pt-4 yord-micro">
             The code links this server to your account the same way the phone app
             links a device. Cancelling leaves the saved account disconnected.
           </p>
@@ -997,22 +1282,22 @@ function ConnectDialog({
       ) : showLogin ? (
         login.phase === "browser" ? (
           <div className="space-y-4">
-            <div className="space-y-1 border-l-2 border-signal pl-3">
-              <p className="text-sm font-medium text-ink">
+            <div className="yord-notice yord-notice-signal space-y-1">
+              <p className="yord-body font-medium text-ink">
                 Sign in to {source.label} in your browser
               </p>
-              <p className="text-xs leading-5 text-moss">
+              <p className="yord-meta">
                 {pendingAccount.last_error ?? t("connections.login.pending")}
               </p>
             </div>
 
             {login.detail ? (
-              <p className="text-xs leading-5 text-ink" aria-live="polite">
+              <p className="yord-meta text-ink" aria-live="polite">
                 {login.detail}
               </p>
             ) : null}
             {loginMessage ? (
-              <p role="alert" className="text-xs leading-5 text-danger">
+              <p role="alert" className="yord-meta text-danger">
                 {loginMessage}
               </p>
             ) : null}
@@ -1023,13 +1308,13 @@ function ConnectDialog({
                   href={login.browser.loginUrl}
                   target="_blank"
                   rel="noreferrer noopener"
-                  className="inline-flex items-center gap-1.5 rounded-control border border-ink bg-ink px-3 py-1.5 text-xs font-medium text-paper hover:opacity-90"
+                  className={`inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-ink bg-ink px-3.5 text-ui font-medium text-paper transition-opacity hover:opacity-90 ${FOCUS_RING}`}
                 >
                   Open Snapchat sign-in
                   <ExternalIcon className="h-3.5 w-3.5" />
                 </a>
               ) : null}
-              <p className="text-xs leading-5 text-moss">
+              <p className="yord-meta">
                 Sign in with your Snapchat account in that browser window, then
                 return here and paste the cookies from that signed-in session
                 {login.browser?.cookieDomains.length
@@ -1063,29 +1348,29 @@ function ConnectDialog({
               </Button>
             </form>
 
-            <p className="border-t border-rule pt-4 text-2xs leading-5 text-moss">
+            <p className="border-t border-rule pt-4 yord-micro">
               The cookies are sent once over the connection to your server and
               stored encrypted. They are never shown again.
             </p>
           </div>
         ) : (
         <div className="space-y-4">
-          <div className="space-y-1 border-l-2 border-signal pl-3">
-            <p className="text-sm font-medium text-ink">
+          <div className="yord-notice yord-notice-signal space-y-1">
+            <p className="yord-body font-medium text-ink">
               {t("connections.login.title")}
             </p>
-            <p className="text-xs leading-5 text-moss">
+            <p className="yord-meta">
               {pendingAccount.last_error ?? t("connections.login.pending")}
             </p>
           </div>
 
           {login.detail ? (
-            <p className="text-xs leading-5 text-ink" aria-live="polite">
+            <p className="yord-meta text-ink" aria-live="polite">
               {login.detail}
             </p>
           ) : null}
           {loginMessage ? (
-            <p role="alert" className="text-xs leading-5 text-danger">
+            <p role="alert" className="yord-meta text-danger">
               {loginMessage}
             </p>
           ) : null}
@@ -1153,7 +1438,7 @@ function ConnectDialog({
           ) : null}
 
           {login.phase === "connected" ? (
-            <p className="border-l-2 border-ink pl-3 text-xs leading-5 text-ink">
+            <p className="yord-notice yord-notice-signal yord-meta text-ink">
               {t("connections.login.connected")}
             </p>
           ) : null}
@@ -1168,7 +1453,7 @@ function ConnectDialog({
         >
           {modeSelector ? (
             <fieldset>
-              <legend className="text-xs font-semibold text-ink">
+              <legend className="yord-label">
                 {t("connections.mode")}
               </legend>
               <div
@@ -1188,21 +1473,22 @@ function ConnectDialog({
                       disabled={disabled || pending}
                       onClick={() => chooseMode(option)}
                       className={[
-                        "rounded-control border px-3 py-2 text-left transition-colors",
+                        "min-h-11 rounded-xl border px-3.5 py-2.5 text-left transition-colors",
                         active
                           ? "border-ink bg-ink text-paper"
                           : "border-edge text-ink hover:border-signal",
-                        disabled ? "cursor-not-allowed opacity-50" : "",
+                        disabled ? "cursor-not-allowed opacity-45" : "",
+                        FOCUS_RING,
                       ].join(" ")}
                     >
-                      <span className="block text-xs font-semibold">
+                      <span className="block text-ui font-medium">
                         {option === "bot"
                           ? t("connections.modeBot")
                           : t("connections.modeUser")}
                       </span>
                       <span
-                        className={`mt-0.5 block text-2xs ${
-                          active ? "text-paper/75" : "text-moss"
+                        className={`mt-0.5 block yord-micro ${
+                          active ? "text-paper/75" : ""
                         }`}
                       >
                         {option === "bot"
@@ -1214,7 +1500,7 @@ function ConnectDialog({
                 })}
               </div>
               {!canUseOwnAccount ? (
-                <p className="mt-1.5 text-xs leading-5 text-moss">
+                <p className="mt-1.5 yord-meta">
                   {t("connections.modeUnavailable")}
                 </p>
               ) : null}
@@ -1247,7 +1533,7 @@ function ConnectDialog({
               >
                 {qrBusy ? "Starting the QR sign-in…" : "Connect with a QR code"}
               </Button>
-              <p className="text-2xs leading-5 text-moss">
+              <p className="yord-micro">
                 Scan it with the {source.label} app on your phone. Nothing is
                 typed here. Otherwise sign in with the details below.
               </p>
@@ -1256,10 +1542,10 @@ function ConnectDialog({
 
           {supportsBrowserLogin(source.id) ? (
             <div className="space-y-1 border-y border-rule py-3">
-              <p className="text-xs leading-5 text-ink">
+              <p className="yord-meta text-ink">
                 {source.label} signs in through its website.
               </p>
-              <p className="text-2xs leading-5 text-moss">
+              <p className="yord-micro">
                 Click Connect and start, then sign in on {source.label}&apos;s
                 page and paste the cookies from that browser session to finish.
               </p>
@@ -1343,11 +1629,11 @@ function ConnectDialog({
           )}
 
           {needsRiskAcknowledgement ? (
-            <div className="space-y-2 border-l-2 border-signal pl-3">
-              <p className="text-xs leading-5 text-ink">
+            <div className="yord-notice yord-notice-signal space-y-2">
+              <p className="yord-meta text-ink">
                 {t("connections.unofficialWarning")}
               </p>
-              <label className="flex items-start gap-2 text-xs leading-5 text-ink">
+              <label className="flex min-h-11 cursor-pointer items-start gap-2.5 py-1 yord-body">
                 <input
                   type="checkbox"
                   checked={riskAccepted}
@@ -1355,26 +1641,26 @@ function ConnectDialog({
                     setRiskAccepted(event.target.checked);
                     setFormError(null);
                   }}
-                  className="mt-1 h-4 w-4 accent-ink"
+                  className="mt-1 h-5 w-5 shrink-0 accent-signal"
                 />
                 <span>{t("connections.unofficialAcknowledge")}</span>
               </label>
               {!riskAccepted ? (
-                <p className="text-2xs leading-5 text-moss">
+                <p className="yord-micro">
                   {t("connections.acknowledgeRequired")}
                 </p>
               ) : null}
             </div>
           ) : null}
 
-          <p className="border-l-2 border-rule pl-3 text-2xs leading-5 text-moss">
+          <p className="yord-notice yord-notice-plain yord-micro">
             Credentials are sent once over the connection to your server and stored
             encrypted. They are never shown again, and the public API never returns
             them. A bridge can receive them only while it starts.
           </p>
 
           {formError ? (
-            <p role="alert" className="text-xs leading-5 text-danger">
+            <p role="alert" className="yord-meta text-danger">
               {formError}
             </p>
           ) : null}
@@ -1467,6 +1753,15 @@ function RenameDialog({
 export function connectionsSummary(accounts: BridgeAccount[]): string {
   if (accounts.length === 0) return "No accounts connected";
   const connected = accounts.filter((account) => account.status === "connected").length;
+  const connecting = accounts.filter(
+    (account) =>
+      account.status === "connecting" || account.status === "reconnecting",
+  ).length;
+  const errors = accounts.filter((account) => account.status === "error").length;
   const mock = accounts.filter(isMockAccount).length;
-  return `${connected} of ${accounts.length} connected${mock > 0 ? ` · ${mock} mock` : ""}`;
+  const parts = [`${connected} of ${accounts.length} connected`];
+  if (connecting > 0) parts.push(`${connecting} connecting`);
+  if (errors > 0) parts.push(`${errors} ${errors === 1 ? "error" : "errors"}`);
+  if (mock > 0) parts.push(`${mock} mock`);
+  return parts.join(" · ");
 }
