@@ -306,11 +306,28 @@ pub struct OwnedBanner {
     pub locked_chat: Option<LockedChat>,
     pub avatar: Option<String>,
     pub picture: Option<String>,
+    /// Media row metadata for the phone's notification-seeded bubble, when
+    /// the message has an attachment that is safe to describe in the shade.
+    pub media: Option<OwnedMediaMeta>,
     pub is_group: Option<bool>,
     pub source: Option<String>,
     pub unread: Option<u32>,
     pub text: Option<String>,
     pub sender: OwnedSender,
+}
+
+/// Owned copy of a media row's non-content metadata for the push queue.
+#[derive(Debug, Default, Clone)]
+pub struct OwnedMediaMeta {
+    pub id: String,
+    pub kind: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_ms: Option<u64>,
+    pub file_name: Option<String>,
+    pub thumbnail_available: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -357,6 +374,17 @@ impl OwnedBanner {
             locked_chat: self.locked_chat.as_ref(),
             avatar: self.avatar.as_deref(),
             picture: self.picture.as_deref(),
+            media: self.media.as_ref().map(|media| MediaMeta {
+                id: &media.id,
+                kind: &media.kind,
+                mime_type: &media.mime_type,
+                size_bytes: media.size_bytes,
+                width: media.width,
+                height: media.height,
+                duration_ms: media.duration_ms,
+                file_name: media.file_name.as_deref(),
+                thumbnail_available: media.thumbnail_available,
+            }),
             is_group: self.is_group,
             source: self.source.as_deref(),
             unread: self.unread,
@@ -643,6 +671,22 @@ pub struct Sender<'a> {
     pub avatar: Option<&'a str>,
 }
 
+/// Non-content metadata of the attachment behind a message banner, so the
+/// phone can seed the incoming bubble with the real media row id instead of a
+/// fabricated placeholder (and fetch the real file once it opens the chat).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MediaMeta<'a> {
+    pub id: &'a str,
+    pub kind: &'a str,
+    pub mime_type: &'a str,
+    pub size_bytes: u64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration_ms: Option<u64>,
+    pub file_name: Option<&'a str>,
+    pub thumbnail_available: bool,
+}
+
 /// The content of one message banner.
 ///
 /// `title`/`body` are already human-readable the way the shade should show
@@ -661,6 +705,9 @@ pub struct Banner<'a> {
     pub avatar: Option<&'a str>,
     /// A message image, drawn as the promoted big picture (right thumbnail).
     pub picture: Option<&'a str>,
+    /// Attachment metadata; absent when the message has no media or the
+    /// attachment is view-once (never described in the shade).
+    pub media: Option<MediaMeta<'a>>,
     /// True for a group (or channel) chat. The phone then shows the chat's
     /// icon as the conversation icon instead of one sender's face; in a 1:1
     /// the sender is the conversation, so the sender photo stays.
@@ -720,6 +767,38 @@ fn payload(token: &str, banner: &Banner<'_>) -> Value {
     }
     if let Some(count) = banner.unread.filter(|count| *count > 0) {
         data.insert("unread".to_owned(), text(&count.to_string()));
+    }
+    if let Some(media) = banner.media {
+        data.insert("media_id".to_owned(), text(media.id));
+        data.insert("media_kind".to_owned(), text(media.kind));
+        data.insert("media_mime_type".to_owned(), text(media.mime_type));
+        data.insert(
+            "media_size_bytes".to_owned(),
+            text(&media.size_bytes.to_string()),
+        );
+        data.insert(
+            "thumbnail_available".to_owned(),
+            text(if media.thumbnail_available {
+                "true"
+            } else {
+                "false"
+            }),
+        );
+        if let Some(width) = media.width {
+            data.insert("media_width".to_owned(), text(&width.to_string()));
+        }
+        if let Some(height) = media.height {
+            data.insert("media_height".to_owned(), text(&height.to_string()));
+        }
+        if let Some(duration_ms) = media.duration_ms {
+            data.insert(
+                "media_duration_ms".to_owned(),
+                text(&duration_ms.to_string()),
+            );
+        }
+        if let Some(file_name) = media.file_name {
+            data.insert("media_file_name".to_owned(), text(file_name));
+        }
     }
     json!({
         "message": {
@@ -805,6 +884,7 @@ mod tests {
             locked_chat: None,
             avatar: Some("https://ppipac.test/api/v1/notify/avatar/u/c/t"),
             picture: Some("https://ppipac.test/api/v1/notify/media/u/m/t"),
+            media: None,
             text: Some("see you at six"),
             is_group: None,
             source: None,
@@ -857,6 +937,73 @@ mod tests {
         assert_eq!(message["message"]["data"]["title"], "ppipac");
         assert!(message["message"]["data"].get("chat_id").is_none());
         assert!(message["message"]["data"].get("picture").is_none());
+        assert!(message["message"]["data"].get("media_id").is_none());
+    }
+
+    #[test]
+    fn a_media_banner_carries_attachment_metadata_as_strings() {
+        let banner = Banner {
+            title: "Team",
+            body: "Anna: Video",
+            chat_id: Some("chat-1"),
+            message_id: Some("message-1"),
+            media: Some(MediaMeta {
+                id: "ca7d2498-2b3e-44ff-bea3-7f2950061c66",
+                kind: "video",
+                mime_type: "video/mp4",
+                size_bytes: 16_384,
+                width: Some(474),
+                height: Some(266),
+                duration_ms: Some(4_000),
+                file_name: Some("clip.mp4"),
+                thumbnail_available: true,
+            }),
+            ..Banner::default()
+        };
+        let message = payload("device-token", &banner);
+        let data = &message["message"]["data"];
+        assert_eq!(data["media_id"], "ca7d2498-2b3e-44ff-bea3-7f2950061c66");
+        assert_eq!(data["media_kind"], "video");
+        assert_eq!(data["media_mime_type"], "video/mp4");
+        assert_eq!(data["media_size_bytes"], "16384");
+        assert_eq!(data["media_width"], "474");
+        assert_eq!(data["media_height"], "266");
+        assert_eq!(data["media_duration_ms"], "4000");
+        assert_eq!(data["media_file_name"], "clip.mp4");
+        assert_eq!(data["thumbnail_available"], "true");
+        for value in data.as_object().unwrap().values() {
+            assert!(value.is_string(), "{value}");
+        }
+
+        // Absent dimensions, duration and name stay absent; the boolean keeps
+        // its own key even when false.
+        let minimal = Banner {
+            media: Some(MediaMeta {
+                id: "11111111-1111-1111-1111-111111111111",
+                kind: "audio",
+                mime_type: "audio/ogg",
+                size_bytes: 512,
+                width: None,
+                height: None,
+                duration_ms: None,
+                file_name: None,
+                thumbnail_available: false,
+            }),
+            ..banner
+        };
+        let message = payload("device-token", &minimal);
+        let data = &message["message"]["data"];
+        assert_eq!(data["media_id"], "11111111-1111-1111-1111-111111111111");
+        assert_eq!(data["media_kind"], "audio");
+        assert_eq!(data["thumbnail_available"], "false");
+        for key in [
+            "media_width",
+            "media_height",
+            "media_duration_ms",
+            "media_file_name",
+        ] {
+            assert!(data.get(key).is_none(), "{key} must stay absent");
+        }
     }
 
     #[test]

@@ -3038,6 +3038,7 @@ pub(crate) async fn notify_incoming(
     } else {
         media.and_then(|media| notification_picture_url(state, user, media))
     };
+    let media_meta = push_media_meta(message.view_once, media);
     // Only a WhatsApp chat has a bridge that can answer for a participant's
     // photo; a ppipac-to-ppipac sender id is a local UUID with no image route.
     // Instagram user sessions report per-sender photos too.
@@ -3073,6 +3074,7 @@ pub(crate) async fn notify_incoming(
             kind: Some(message.kind.as_str().to_owned()),
             timestamp: Some(message.timestamp.timestamp_millis().to_string()),
             sender_avatar,
+            media: media_meta,
             locked_chat: None,
             is_group,
             source,
@@ -3080,6 +3082,18 @@ pub(crate) async fn notify_incoming(
         },
     )
     .await;
+}
+
+/// Attachment metadata for a banner: enough for the phone to seed the bubble
+/// with the real media row id, except for view-once messages which must never
+/// be described or made fetchable from the notification shade. The message's
+/// own `view_once` flag is authoritative (a normal forward may reuse kept
+/// view-once bytes, as with the stored media DTO).
+fn push_media_meta(view_once: bool, media: Option<&MediaRef>) -> Option<MediaRef> {
+    if view_once {
+        return None;
+    }
+    media.cloned()
 }
 
 /// Wake the phone for a local copy that has to wait for a locked vault.
@@ -3118,6 +3132,7 @@ pub(crate) async fn notify_locked_local(
             kind: Some(pending.kind.as_str().to_owned()),
             timestamp: Some(pending.timestamp.timestamp_millis().to_string()),
             sender_avatar: None,
+            media: None,
             locked_chat: Some(crate::push::LockedChat {
                 remote_id: pending.room.clone(),
                 account_id: None,
@@ -3291,6 +3306,7 @@ async fn queue_locked_event(
                 kind: Some(event.message.kind.as_str().to_owned()),
                 timestamp: Some(timestamp_ms.to_string()),
                 sender_avatar: None,
+                media: push_media_meta(event.message.view_once, media.as_ref()),
                 locked_chat: Some(crate::push::LockedChat {
                     remote_id: event.chat.remote_id.clone(),
                     account_id: context.account_id,
@@ -3391,6 +3407,7 @@ async fn queue_locked_call_event(
             kind: Some(MessageKind::Call.as_str().to_owned()),
             timestamp: Some(call_timestamp_ms.to_string()),
             sender_avatar: None,
+            media: None,
             locked_chat: Some(crate::push::LockedChat {
                 remote_id: event.chat_remote_id.clone(),
                 account_id: context.account_id,
@@ -3503,6 +3520,8 @@ struct BannerMeta {
     kind: Option<String>,
     timestamp: Option<String>,
     sender_avatar: Option<String>,
+    /// Attachment metadata from the message/media row join.
+    media: Option<MediaRef>,
     /// Where a tap should lead when the vault is locked and no chat id is known.
     locked_chat: Option<crate::push::LockedChat>,
     /// Group/channel chats get the chat icon; a 1:1 keeps the sender photo.
@@ -3596,6 +3615,17 @@ async fn deliver_push(
         locked_chat: meta.locked_chat,
         avatar,
         picture,
+        media: meta.media.map(|media| crate::push::OwnedMediaMeta {
+            id: media.id.to_string(),
+            kind: media.kind.as_str().to_owned(),
+            mime_type: media.mime_type,
+            size_bytes: media.size_bytes,
+            width: media.width,
+            height: media.height,
+            duration_ms: media.duration_ms,
+            file_name: media.file_name,
+            thumbnail_available: media.thumbnail_available,
+        }),
         is_group: meta.is_group,
         source: meta.source,
         unread: meta.unread,
@@ -28076,6 +28106,393 @@ mod tests {
             hits.load(std::sync::atomic::Ordering::SeqCst) > 0,
             "an unmuted chat with readable storage still pushes"
         );
+    }
+
+    /// A live WhatsApp video push carries the real media row metadata so the
+    /// phone does not have to fabricate a placeholder media id and size.
+    #[tokio::test]
+    async fn whatsapp_video_push_carries_real_media_metadata() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (_token, user) = register_plain(&server, "pushvideo").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let media = storage
+            .insert_media(
+                NewMedia {
+                    id: None,
+                    kind: MediaKind::Video,
+                    mime_type: "video/mp4".to_owned(),
+                    file_name: Some("clip.mp4".to_owned()),
+                    width: Some(474),
+                    height: Some(266),
+                    duration_ms: Some(4_000),
+                    view_once: false,
+                    ephemeral: false,
+                    expires_at: None,
+                    voice_note: false,
+                    waveform: None,
+                    transcription: None,
+                    transcription_status: None,
+                },
+                &vec![0_u8; 16_384],
+            )
+            .await
+            .expect("video media");
+        let _ = push_test_capture::take(user.id);
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-push-video-1",
+                json!({
+                    "chat": {
+                        "remote_id": "120363-push-video@g.us",
+                        "title": "Video Group",
+                        "kind": "group",
+                    },
+                    "message": {
+                        "remote_id": "wa-video-push-1",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "video",
+                        "view_once": false,
+                        "media": serde_json::to_value(media.to_ref()).expect("media json"),
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let banners = push_test_capture::take(user.id);
+        let banner = banners
+            .iter()
+            .rev()
+            .find(|banner| banner.sender.kind.as_deref() == Some("video"))
+            .expect("video push banner");
+        assert_eq!(banner.title, "Video Group");
+        assert_eq!(banner.body, "Bob: Video");
+        let meta = banner.media.as_ref().expect("video media metadata");
+        assert_eq!(meta.id, media.id.to_string());
+        assert_eq!(meta.kind, "video");
+        assert_eq!(meta.mime_type, "video/mp4");
+        assert_eq!(meta.size_bytes, 16_384);
+        assert_eq!(meta.width, Some(474));
+        assert_eq!(meta.height, Some(266));
+        assert_eq!(meta.duration_ms, Some(4_000));
+        assert_eq!(meta.file_name.as_deref(), Some("clip.mp4"));
+        assert!(!meta.thumbnail_available);
+    }
+
+    /// Images and voice notes carry their metadata; text omits it; view-once
+    /// never exposes a media id, dimensions, name or caption in the shade.
+    #[tokio::test]
+    async fn push_media_metadata_covers_media_kinds_and_hides_view_once() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (_token, user) = register_plain(&server, "pushkinds").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Kinds").await;
+        let _ = push_test_capture::take(user.id);
+
+        let insert_media = |kind: MediaKind, mime: &str, name: Option<&str>, view_once: bool| {
+            let storage = &storage;
+            let mime = mime.to_owned();
+            let name = name.map(str::to_owned);
+            async move {
+                storage
+                    .insert_media(
+                        NewMedia {
+                            id: None,
+                            kind,
+                            mime_type: mime,
+                            file_name: name,
+                            width: Some(1200),
+                            height: Some(800),
+                            duration_ms: Some(4_200),
+                            view_once,
+                            ephemeral: false,
+                            expires_at: None,
+                            voice_note: false,
+                            waveform: None,
+                            transcription: None,
+                            transcription_status: None,
+                        },
+                        &tiny_png(),
+                    )
+                    .await
+                    .expect("media")
+            }
+        };
+
+        let image = insert_media(MediaKind::Image, "image/jpeg", Some("pic.jpg"), false).await;
+        let image_msg = insert_test_message(&storage, chat.id, "push-img-1", None, now(), |new| {
+            new.kind = MessageKind::Image;
+            new.media_id = Some(image.id);
+        })
+        .await;
+        notify_incoming(
+            &server.state,
+            &user,
+            chat.id,
+            &image_msg,
+            "Kinds",
+            Some("Bob"),
+        )
+        .await;
+        let banner = push_test_capture::take(user.id)
+            .pop()
+            .expect("image banner");
+        let meta = banner.media.as_ref().expect("image metadata");
+        assert_eq!(meta.id, image.id.to_string());
+        assert_eq!(meta.kind, "image");
+        assert_eq!(meta.mime_type, "image/jpeg");
+        assert_eq!(meta.file_name.as_deref(), Some("pic.jpg"));
+        assert_eq!(meta.width, Some(1200));
+        assert_eq!(meta.height, Some(800));
+        assert_eq!(meta.size_bytes, image.size_bytes);
+        assert!(meta.thumbnail_available);
+        assert!(banner.picture.is_some(), "image preview URL is unchanged");
+
+        let voice = insert_media(MediaKind::Audio, "audio/ogg", None, false).await;
+        let voice_msg =
+            insert_test_message(&storage, chat.id, "push-voice-1", None, now(), |new| {
+                new.kind = MessageKind::Voice;
+                new.media_id = Some(voice.id);
+            })
+            .await;
+        notify_incoming(
+            &server.state,
+            &user,
+            chat.id,
+            &voice_msg,
+            "Kinds",
+            Some("Bob"),
+        )
+        .await;
+        let banner = push_test_capture::take(user.id)
+            .pop()
+            .expect("voice banner");
+        let meta = banner.media.as_ref().expect("voice metadata");
+        assert_eq!(meta.id, voice.id.to_string());
+        assert_eq!(meta.kind, "audio");
+        assert_eq!(meta.mime_type, "audio/ogg");
+        assert_eq!(meta.duration_ms, Some(4_200));
+        assert_eq!(meta.file_name.as_deref(), Some("file.ogg"));
+        assert!(!meta.thumbnail_available);
+        assert!(banner.picture.is_none());
+
+        let text_msg = seed_message(&storage, chat.id, "push-text-1", "no attachment").await;
+        notify_incoming(
+            &server.state,
+            &user,
+            chat.id,
+            &text_msg,
+            "Kinds",
+            Some("Bob"),
+        )
+        .await;
+        let banner = push_test_capture::take(user.id).pop().expect("text banner");
+        assert!(banner.media.is_none());
+        assert!(banner.picture.is_none());
+
+        let secret = insert_media(MediaKind::Image, "image/jpeg", Some("secret.jpg"), true).await;
+        let secret_msg =
+            insert_test_message(&storage, chat.id, "push-view-once-1", None, now(), |new| {
+                new.kind = MessageKind::Image;
+                new.text = Some("look at this secret".to_owned());
+                new.media_id = Some(secret.id);
+                new.view_once = true;
+            })
+            .await;
+        notify_incoming(
+            &server.state,
+            &user,
+            chat.id,
+            &secret_msg,
+            "Kinds",
+            Some("Bob"),
+        )
+        .await;
+        let banner = push_test_capture::take(user.id)
+            .pop()
+            .expect("view-once banner");
+        assert!(banner.media.is_none(), "view-once must not expose metadata");
+        assert!(banner.picture.is_none());
+        assert_eq!(banner.text.as_deref(), Some("Tap to view once"));
+        assert!(!banner.body.contains("secret"));
+        assert!(!banner.body.contains("look at this"));
+
+        // A normal message may forward kept bytes from a view-once media row;
+        // the message's own flag is authoritative, so its bubble still gets
+        // the real media id.
+        let forward_msg =
+            insert_test_message(&storage, chat.id, "push-view-once-2", None, now(), |new| {
+                new.kind = MessageKind::Image;
+                new.media_id = Some(secret.id);
+            })
+            .await;
+        notify_incoming(
+            &server.state,
+            &user,
+            chat.id,
+            &forward_msg,
+            "Kinds",
+            Some("Bob"),
+        )
+        .await;
+        let banner = push_test_capture::take(user.id)
+            .pop()
+            .expect("forwarded media banner");
+        assert_eq!(
+            banner.media.as_ref().map(|meta| meta.id.clone()),
+            Some(secret.id.to_string())
+        );
+    }
+
+    /// A locked-vault bridge message can still carry attachment metadata from
+    /// the bridge event, while a view-once event stays opaque.
+    #[tokio::test]
+    async fn locked_vault_push_carries_media_metadata_except_view_once() {
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (token, user, key) = register_encrypted(&server, "lockedpushmedia").await;
+        let dek = crypto::b64_encode(key.as_bytes());
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/unlock",
+                &json!({"dek_b64": dek}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/auth/lock",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let _ = push_test_capture::take(user.id);
+
+        let media_id = Uuid::new_v4();
+        let media_ref = MediaRef {
+            id: media_id,
+            kind: MediaKind::Video,
+            mime_type: "video/mp4".to_owned(),
+            file_name: Some("locked.mp4".to_owned()),
+            size_bytes: 16_384,
+            width: Some(474),
+            height: Some(266),
+            duration_ms: Some(4_000),
+            thumbnail_available: true,
+            expires_at: None,
+            view_once: false,
+            viewed_at: None,
+            revealed_at: None,
+            ephemeral: false,
+            voice_note: false,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
+        };
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-locked-media-1",
+                json!({
+                    "chat": {
+                        "remote_id": "120363-locked-media@g.us",
+                        "title": "Locked Group",
+                        "kind": "group",
+                    },
+                    "message": {
+                        "remote_id": "locked-media-1",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "video",
+                        "view_once": false,
+                        "media": serde_json::to_value(&media_ref).expect("media json"),
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let banner = push_test_capture::take(user.id)
+            .pop()
+            .expect("locked banner");
+        let meta = banner.media.as_ref().expect("locked media metadata");
+        assert_eq!(meta.id, media_id.to_string());
+        assert_eq!(meta.kind, "video");
+        assert_eq!(meta.size_bytes, 16_384);
+        assert_eq!(meta.width, Some(474));
+        assert_eq!(meta.height, Some(266));
+        assert_eq!(meta.duration_ms, Some(4_000));
+        assert_eq!(meta.file_name.as_deref(), Some("locked.mp4"));
+
+        let secret_ref = MediaRef {
+            view_once: true,
+            file_name: Some("secret.mp4".to_owned()),
+            ..media_ref
+        };
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-locked-media-2",
+                json!({
+                    "chat": {
+                        "remote_id": "120363-locked-media@g.us",
+                        "title": "Locked Group",
+                        "kind": "group",
+                    },
+                    "message": {
+                        "remote_id": "locked-media-2",
+                        "sender_remote_id": "bob@s.whatsapp.net",
+                        "sender_name": "Bob",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "video",
+                        "text": "secret caption",
+                        "view_once": true,
+                        "media": serde_json::to_value(&secret_ref).expect("media json"),
+                    }
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let banner = push_test_capture::take(user.id)
+            .pop()
+            .expect("locked view-once banner");
+        assert!(banner.media.is_none());
+        assert_eq!(banner.text.as_deref(), Some("Tap to view once"));
+        assert!(!banner.body.contains("secret"));
     }
 
     #[tokio::test]
