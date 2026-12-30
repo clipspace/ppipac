@@ -500,6 +500,7 @@ export const ko: Record<TranslationKey, string> = {
   "message.sendError.session": "이 계정은 다시 연결해야 합니다.",
   "message.sendError.network": "연결이 없습니다. 온라인이 되면 다시 시도하세요.",
   "message.sendError.generic": "메시지를 보내지 못했습니다.",
+  "message.sendError.unconfirmed": "전달이 아직 확인되지 않았습니다. 자동으로 다시 시도합니다.",
   "composer.pollsReadOnly": "이 소스에서는 투표를 만들 수 없습니다. 기존 투표는 계속 읽을 수 있습니다.",
   "composer.mentionAll": "모두 태그하기",
   "composer.mentions": "누군가 멘션하기",

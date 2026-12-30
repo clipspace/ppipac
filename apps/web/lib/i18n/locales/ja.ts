@@ -586,6 +586,7 @@ export const ja: Record<TranslationKey, string> = {
   "message.sendError.session": "このアカウントは再接続が必要です。",
   "message.sendError.network": "接続がありません。オンラインになってからもう一度試してください。",
   "message.sendError.generic": "メッセージを送信できませんでした。",
+  "message.sendError.unconfirmed": "配信はまだ確認されていません。自動的に再試行します。",
   "composer.pollsReadOnly": "このソースでは投票を作成できません。既存の投票は引き続き閲覧できます。",
   "composer.mentionAll": "全員にメンション",
   "composer.mentions": "誰かにメンション",

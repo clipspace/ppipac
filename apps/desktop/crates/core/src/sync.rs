@@ -116,6 +116,9 @@ pub fn apply_bootstrap(cache: &Cache, bootstrap: &BootstrapResponse) -> Result<S
             if !(last_message.is_failed() && find_paused_optimistic(cache, last_message).is_some())
             {
                 cache.upsert_message(last_message)?;
+                if let Some(code) = crate::outbox::requeueable_failure_code(last_message) {
+                    let _ = mark_outbox_queued(cache, &last_message.id, &code)?;
+                }
                 report.messages += 1;
             }
         }
@@ -215,6 +218,9 @@ pub fn apply_sync(cache: &Cache, sync: &SyncResponse) -> Result<SyncReport> {
             cache.remove_optimistic_for_client_id(&message.chat_id, client_id, &message.id)?;
         }
         cache.upsert_message(&message)?;
+        if let Some(code) = crate::outbox::requeueable_failure_code(&message) {
+            let _ = mark_outbox_queued(cache, &message.id, &code)?;
+        }
         report.messages += 1;
     }
     for deleted in &sync.deleted_chat_ids {
@@ -267,6 +273,9 @@ pub fn apply_ws_event(cache: &Cache, event: &WsEvent) -> Result<bool> {
                 cache.remove_optimistic_for_client_id(&message.chat_id, client_id, &message.id)?;
             }
             cache.upsert_message(&message)?;
+            if let Some(code) = crate::outbox::requeueable_failure_code(&message) {
+                let _ = mark_outbox_queued(cache, &message.id, &code)?;
+            }
             Ok(true)
         }
         WsEvent::MessageDeleted {
@@ -394,6 +403,7 @@ pub fn optimistic_message(
         thread_id: None,
         source: "local".to_owned(),
         account_id: None,
+        remote_id: None,
         status: "pending".to_owned(),
         starred: false,
         pinned_at: None,
@@ -583,6 +593,25 @@ pub fn mark_outbox_failed(cache: &Cache, local_id: &str, code: &str) -> Result<O
     Ok(Some(message))
 }
 
+/// Promote cached retryable/unconfirmed failed outgoing rows back into the
+/// automatic queue (same client id). Used when the app opens or becomes visible
+/// and a row failed while it was away. Returns how many rows requeued.
+pub fn requeue_retryable_outbox_failed(cache: &Cache) -> Result<usize> {
+    let mut requeued = 0;
+    for message in cache.load_outgoing_unsettled_messages()? {
+        if message.status != "failed" {
+            continue;
+        }
+        let Some(code) = crate::outbox::requeueable_failure_code(&message) else {
+            continue;
+        };
+        if mark_outbox_queued(cache, &message.id, &code)?.is_some() {
+            requeued += 1;
+        }
+    }
+    Ok(requeued)
+}
+
 /// Merge a page of messages (newest-first from the API) into the cache.
 pub fn merge_page(cache: &Cache, messages: &[Message]) -> Result<usize> {
     cache.upsert_messages(messages)?;
@@ -726,6 +755,7 @@ mod tests {
             thread_id: None,
             source: "whatsapp".to_owned(),
             account_id: None,
+            remote_id: None,
             status: "sent".to_owned(),
             starred: false,
             pinned_at: None,
@@ -991,6 +1021,7 @@ mod tests {
         cache.upsert_message(&optimistic).expect("optimistic");
         let mut failed = message("m1", "c1", "2026-12-03T12:00:00Z", "@Anna hi");
         failed.client_id = Some("client-1".to_owned());
+        failed.direction = "outgoing".to_owned();
         failed.status = "failed".to_owned();
         failed.raw_metadata = Some(serde_json::json!({"send_error": {"code": "timeout"}}));
         let sync = SyncResponse {
@@ -1007,7 +1038,82 @@ mod tests {
         let stored = cache.get_message("m1").expect("get").expect("row");
         assert_eq!(stored.pending_mentions(), vec!["p1"]);
         assert!(stored.pending_mention_all());
+        assert!(!stored.is_failed());
+        assert!(crate::outbox::is_queued(&stored));
+        assert_eq!(stored.status, "pending");
+        assert!(!stored
+            .raw_metadata
+            .as_ref()
+            .is_some_and(|m| m.get("send_error").is_some()));
+    }
+
+    #[test]
+    fn sync_and_ws_requeue_unconfirmed_but_keep_permanent_and_dispatched_failures() {
+        use crate::models::SyncResponse;
+        let cache = Cache::open_in_memory().expect("cache");
+
+        let mut unconfirmed = message("m1", "c1", "2026-12-27T10:00:00Z", "hi");
+        unconfirmed.client_id = Some("client-u".to_owned());
+        unconfirmed.direction = "outgoing".to_owned();
+        unconfirmed.status = "failed".to_owned();
+        unconfirmed.raw_metadata = Some(serde_json::json!({
+            "send_error": { "code": "unconfirmed", "message": "no response", "at": "x" }
+        }));
+        let sync = SyncResponse {
+            chats: Vec::new(),
+            messages: vec![unconfirmed.clone()],
+            contacts: Vec::new(),
+            accounts: Vec::new(),
+            whatsapp: None,
+            cursor: None,
+            has_more: false,
+            deleted_chat_ids: Vec::new(),
+        };
+        apply_sync(&cache, &sync).expect("sync");
+        let stored = cache.get_message("m1").expect("get").expect("row");
+        assert_eq!(stored.status, "pending");
+        assert!(crate::outbox::is_queued(&stored));
+        assert!(crate::outbox::should_auto_retry(&stored));
+        assert_eq!(stored.client_id.as_deref(), Some("client-u"));
+
+        let mut permanent = message("m2", "c1", "2026-12-27T10:01:00Z", "bad");
+        permanent.client_id = Some("client-p".to_owned());
+        permanent.direction = "outgoing".to_owned();
+        permanent.status = "failed".to_owned();
+        permanent.raw_metadata = Some(serde_json::json!({
+            "send_error": { "code": "http_400", "message": "bad", "at": "x" }
+        }));
+        apply_ws_event(&cache, &WsEvent::MessageNew(permanent.clone())).expect("ws");
+        let stored = cache.get_message("m2").expect("get").expect("row");
         assert!(stored.is_failed());
+
+        let mut dispatched = unconfirmed.clone();
+        dispatched.id = "m3".to_owned();
+        dispatched.client_id = Some("client-d".to_owned());
+        dispatched.remote_id = Some("wa-remote-1".to_owned());
+        apply_ws_event(&cache, &WsEvent::MessageUpdated(dispatched)).expect("ws");
+        let stored = cache.get_message("m3").expect("get").expect("row");
+        assert!(stored.is_failed());
+        assert!(!crate::outbox::should_auto_retry(&stored));
+    }
+
+    #[test]
+    fn cached_unconfirmed_rows_requeue_on_visibility() {
+        let cache = Cache::open_in_memory().expect("cache");
+        let mut failed = message("m1", "c1", "2026-12-27T10:00:00Z", "hi");
+        failed.client_id = Some("client-1".to_owned());
+        failed.direction = "outgoing".to_owned();
+        failed.status = "failed".to_owned();
+        failed.raw_metadata = Some(serde_json::json!({
+            "send_error": { "code": "unconfirmed", "message": "", "at": "x" }
+        }));
+        cache.upsert_message(&failed).expect("upsert");
+        assert_eq!(requeue_retryable_outbox_failed(&cache).expect("requeue"), 1);
+        let stored = cache.get_message("m1").expect("get").expect("row");
+        assert_eq!(stored.status, "pending");
+        assert!(crate::outbox::is_queued(&stored));
+        assert!(crate::outbox::should_auto_retry(&stored));
+        assert_eq!(requeue_retryable_outbox_failed(&cache).expect("again"), 0);
     }
 
     #[test]

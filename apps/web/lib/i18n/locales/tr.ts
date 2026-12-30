@@ -586,6 +586,7 @@ export const tr: Record<TranslationKey, string> = {
   "message.sendError.session": "Bu hesabın yeniden bağlanması gerekiyor.",
   "message.sendError.network": "Bağlantı yok. Çevrimiçi olduğunuzda tekrar deneyin.",
   "message.sendError.generic": "Mesaj gönderilemedi.",
+  "message.sendError.unconfirmed": "Teslimat henüz onaylanmadı. Otomatik olarak yeniden denenecek.",
   "composer.pollsReadOnly": "Bu kaynakta anket oluşturma kullanılamıyor; mevcut anketler okunabilir kalır.",
   "composer.mentionAll": "Herkesi etiketle",
   "composer.mentions": "Birinden bahset",

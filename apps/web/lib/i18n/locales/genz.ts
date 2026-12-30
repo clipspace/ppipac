@@ -483,6 +483,7 @@ export const genz: Record<TranslationKey, string> = {
   "message.sendError.session": "This account needs to reconnect. 🔌",
   "message.sendError.network": "No connection. Run it back when you're online. 📴",
   "message.sendError.generic": "The message didn't send. Not it. 💀",
+  "message.sendError.unconfirmed": "Delivery isn't confirmed yet — it'll retry on its own, fr.",
   "composer.pollsReadOnly": "Poll creation isn't available on this source; existing polls stay readable, no cap. 📊",
   "composer.mentionAll": "Tag everyone 📣",
   "composer.mentions": "Mention someone 👇",

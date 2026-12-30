@@ -590,6 +590,7 @@ export const pl: Record<TranslationKey, string> = {
   "message.sendError.session": "To konto musi połączyć się ponownie.",
   "message.sendError.network": "Brak połączenia. Spróbuj ponownie, gdy będziesz online.",
   "message.sendError.generic": "Nie udało się wysłać wiadomości.",
+  "message.sendError.unconfirmed": "Dostarczenie nie jest jeszcze potwierdzone. Spróbujemy ponownie automatycznie.",
   "composer.pollsReadOnly": "Tworzenie ankiet nie jest dostępne na tym źródle; istniejące ankiety pozostają czytelne.",
   "composer.mentionAll": "Oznacz wszystkich",
   "composer.mentions": "Wspomnij kogoś",

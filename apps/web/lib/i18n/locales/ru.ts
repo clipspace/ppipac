@@ -591,6 +591,7 @@ export const ru: Record<TranslationKey, string> = {
   "message.sendError.session": "Этот аккаунт нужно переподключить.",
   "message.sendError.network": "Нет подключения. Повторите, когда будете онлайн.",
   "message.sendError.generic": "Не удалось отправить сообщение.",
+  "message.sendError.unconfirmed": "Доставка ещё не подтверждена. Сообщение будет отправлено автоматически повторно.",
   "composer.pollsReadOnly": "Создание опросов недоступно в этом источнике; существующие опросы остаются читаемыми.",
   "composer.mentionAll": "Отметить всех",
   "composer.mentions": "Упомянуть кого-то",

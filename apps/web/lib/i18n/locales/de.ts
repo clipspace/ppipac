@@ -592,6 +592,7 @@ export const de: Record<TranslationKey, string> = {
   "message.sendError.session": "Dieses Konto muss sich erneut verbinden.",
   "message.sendError.network": "Keine Verbindung. Versuche es erneut, wenn du online bist.",
   "message.sendError.generic": "Die Nachricht konnte nicht gesendet werden.",
+  "message.sendError.unconfirmed": "Die Zustellung ist noch nicht bestätigt. Es wird automatisch erneut versucht.",
   "composer.pollsReadOnly": "Umfragen erstellen ist auf dieser Quelle nicht verfügbar; bestehende Umfragen bleiben lesbar.",
   "composer.mentionAll": "Alle markieren",
   "composer.mentions": "Jemanden erwähnen",

@@ -586,6 +586,7 @@ export const nl: Record<TranslationKey, string> = {
   "message.sendError.session": "Dit account moet opnieuw verbinden.",
   "message.sendError.network": "Geen verbinding. Probeer het opnieuw als je online bent.",
   "message.sendError.generic": "Het bericht kon niet worden verzonden.",
+  "message.sendError.unconfirmed": "De bezorging is nog niet bevestigd. Er wordt automatisch opnieuw geprobeerd.",
   "composer.pollsReadOnly": "Peilingen maken is niet beschikbaar op deze bron; bestaande peilingen blijven leesbaar.",
   "composer.mentionAll": "Iedereen taggen",
   "composer.mentions": "Iemand vermelden",

@@ -52,7 +52,8 @@ pub fn classify_failure_code(code: Option<&str>, status: Option<u16>) -> SendFai
         "unauthorized" | "http_401" => return SendFailureKind::Auth,
         "locked" | "http_423" => return SendFailureKind::Locked,
         "network_error" | "offline" | "timeout" | "econnrefused" | "server_unreachable"
-        | "upload_aborted" => return SendFailureKind::Network,
+        | "upload_aborted" | "aborted" | "abort" | "operation_aborted" | "request_aborted"
+        | "fetch_failed" | "fetch_error" => return SendFailureKind::Network,
         "rate_limited"
         | "rate_limit"
         | "too_many_requests"
@@ -154,6 +155,188 @@ fn metadata_object(message: &Message) -> Option<&serde_json::Map<String, Value>>
     message.raw_metadata.as_ref().and_then(Value::as_object)
 }
 
+fn outbox_object(message: &Message) -> Option<&serde_json::Map<String, Value>> {
+    metadata_object(message)
+        .and_then(|metadata| metadata.get("outbox"))
+        .and_then(Value::as_object)
+}
+
+fn send_error_code(message: &Message) -> Option<String> {
+    metadata_object(message)
+        .and_then(|metadata| metadata.get("send_error"))
+        .and_then(Value::as_object)
+        .and_then(|error| error.get("code"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        .map(str::to_ascii_lowercase)
+}
+
+/// Network id that proves the bridge dispatched the row, when exposed.
+#[must_use]
+pub fn message_remote_id(message: &Message) -> Option<&str> {
+    if let Some(direct) = message
+        .remote_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(direct);
+    }
+    metadata_object(message)
+        .and_then(|metadata| metadata.get("remote_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+fn has_client_id(message: &Message) -> bool {
+    message
+        .client_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty())
+}
+
+/// True when an outgoing server row is still `pending` without a bridge remote
+/// id: the request was accepted but delivery is not confirmed yet.
+#[must_use]
+pub fn is_uncertain_pending(message: &Message) -> bool {
+    message.direction == "outgoing"
+        && !message.deleted
+        && message.status == "pending"
+        && has_client_id(message)
+        && message_remote_id(message).is_none()
+}
+
+/// True when an outgoing message is a queued grey bubble with a subtle wait reason.
+#[must_use]
+pub fn waiting_outbox_copy(message: &Message) -> &'static str {
+    match queued_error_code(message) {
+        None => "Queued · waiting to send",
+        Some(code) if code.eq_ignore_ascii_case("unconfirmed") => {
+            "Queued · waiting for confirmation"
+        }
+        Some(code) if classify_failure_code(Some(code), None) == SendFailureKind::Network => {
+            "Queued · sends when online"
+        }
+        Some(_) => "Queued · will retry automatically",
+    }
+}
+
+/// Normalized code of the last failure recorded on a queued row.
+#[must_use]
+pub fn queued_error_code(message: &Message) -> Option<&str> {
+    outbox_object(message)
+        .and_then(|outbox| outbox.get("code"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+}
+
+/// Error code for a failed outgoing row that should be auto-requeued.
+/// Permanent/auth rejections and rows with a bridge remote id return `None`.
+#[must_use]
+pub fn retryable_failed_code(message: &Message) -> Option<String> {
+    if message.direction != "outgoing"
+        || message.deleted
+        || message.status != "failed"
+        || !has_client_id(message)
+        || message_remote_id(message).is_some()
+    {
+        return None;
+    }
+    let outbox = outbox_object(message);
+    let flag = outbox
+        .and_then(|object| object.get("retryable"))
+        .and_then(Value::as_bool);
+    if let Some(retryable) = flag {
+        if !retryable {
+            return None;
+        }
+        let code = send_error_code(message)
+            .or_else(|| {
+                outbox
+                    .and_then(|object| object.get("code"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|code| !code.is_empty())
+                    .map(str::to_ascii_lowercase)
+            })
+            .unwrap_or_else(|| "network_error".to_owned());
+        return Some(code);
+    }
+    let code = send_error_code(message)?;
+    classify_failure_code(Some(&code), None)
+        .is_retryable()
+        .then_some(code)
+}
+
+/// Same as [`retryable_failed_code`] but skips rows the auto worker cannot
+/// safely resend (polls, linked caption/media pairs and reserved client ids).
+#[must_use]
+pub fn requeueable_failure_code(message: &Message) -> Option<String> {
+    if message.is_poll() || message.is_linked_caption() || message.is_linked_media() {
+        return None;
+    }
+    let client_id = message.client_id.as_deref()?.trim();
+    if client_id.is_empty() || client_id.starts_with("ppipac:") || client_id.starts_with("caption:")
+    {
+        return None;
+    }
+    retryable_failed_code(message)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendResponseAction {
+    Reconcile,
+    Retry,
+    Pause,
+    Fail,
+    Uncertain,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendResponseDecision {
+    pub action: SendResponseAction,
+    pub code: String,
+}
+
+/// Decide what to do with the server row returned by a send request.
+#[must_use]
+pub fn decide_send_response(message: &Message) -> SendResponseDecision {
+    if message.is_failed() {
+        if message_remote_id(message).is_some() {
+            return SendResponseDecision {
+                action: SendResponseAction::Reconcile,
+                code: String::new(),
+            };
+        }
+        if let Some(code) = requeueable_failure_code(message) {
+            return SendResponseDecision {
+                action: SendResponseAction::Retry,
+                code,
+            };
+        }
+        let code = send_error_code(message).unwrap_or_else(|| "send_failed".to_owned());
+        let action = if classify_failure_code(Some(&code), None).is_paused() {
+            SendResponseAction::Pause
+        } else {
+            SendResponseAction::Fail
+        };
+        return SendResponseDecision { action, code };
+    }
+    if is_uncertain_pending(message) {
+        return SendResponseDecision {
+            action: SendResponseAction::Uncertain,
+            code: "unconfirmed".to_owned(),
+        };
+    }
+    SendResponseDecision {
+        action: SendResponseAction::Reconcile,
+        code: String::new(),
+    }
+}
+
 /// True when an outgoing queued row is paused until unlock/sign-in.
 #[must_use]
 pub fn is_paused(message: &Message) -> bool {
@@ -182,8 +365,9 @@ pub fn is_queued(message: &Message) -> bool {
         == Some(true)
 }
 
-/// Rows the retry handler accepts: failed, queued, paused, or a pending
-/// optimistic row left behind by a crash/interruption.
+/// Rows the retry handler accepts: failed, queued, paused, uncertain server
+/// pending rows without a remote id, or a pending optimistic row left behind
+/// by a crash/interruption.
 #[must_use]
 pub fn can_retry(message: &Message) -> bool {
     if message.direction != "outgoing" || message.deleted {
@@ -192,41 +376,14 @@ pub fn can_retry(message: &Message) -> bool {
     message.is_failed()
         || is_queued(message)
         || is_paused(message)
+        || is_uncertain_pending(message)
         || (message.status == "pending" && crate::sync::is_optimistic(message))
 }
 
 /// True when a failed outgoing message carries a retryable error code.
 #[must_use]
 pub fn message_auto_retryable(message: &Message) -> bool {
-    if message.direction != "outgoing" || message.deleted || message.status != "failed" {
-        return false;
-    }
-    if message
-        .client_id
-        .as_deref()
-        .is_none_or(|id| id.trim().is_empty())
-    {
-        return false;
-    }
-    let Some(metadata) = message.raw_metadata.as_ref().and_then(Value::as_object) else {
-        return false;
-    };
-    if let Some(retryable) = metadata
-        .get("outbox")
-        .and_then(Value::as_object)
-        .and_then(|outbox| outbox.get("retryable"))
-        .and_then(Value::as_bool)
-    {
-        return retryable;
-    }
-    let Some(error) = metadata.get("send_error").and_then(Value::as_object) else {
-        return false;
-    };
-    let code = error.get("code").and_then(Value::as_str);
-    if code.is_none_or(|code| code.trim().is_empty()) {
-        return false;
-    }
-    classify_failure_code(code, None).is_retryable()
+    retryable_failed_code(message).is_some()
 }
 
 /// Whether a cached row should be picked up by the automatic outbox worker.
@@ -250,9 +407,11 @@ pub fn should_auto_retry(message: &Message) -> bool {
     }
     if message.status == "pending" {
         // An optimistic pending row with a client_id that survived a restart
-        // or a crash was never settled; resend it idempotently. An active
-        // in-process send is blocked by the app's `send_in_flight` guard.
-        return crate::sync::is_optimistic(message);
+        // or a crash was never settled; resend it idempotently. A server
+        // pending row without a remote id is equally uncertain (no send
+        // confirmation yet). An active in-process send is blocked by the app's
+        // `send_in_flight` guard.
+        return crate::sync::is_optimistic(message) || is_uncertain_pending(message);
     }
     message_auto_retryable(message)
 }
@@ -329,6 +488,7 @@ mod tests {
             thread_id: None,
             source: "local".to_owned(),
             account_id: None,
+            remote_id: None,
             status: "pending".to_owned(),
             starred: false,
             pinned_at: None,
@@ -424,6 +584,109 @@ mod tests {
             classify_failure_code(Some("bridge_config"), Some(502)),
             SendFailureKind::Permanent
         );
+        assert_eq!(
+            classify_failure_code(Some("aborted"), None),
+            SendFailureKind::Network
+        );
+        assert_eq!(
+            classify_failure_code(Some("operation_aborted"), None),
+            SendFailureKind::Network
+        );
+        assert_eq!(
+            classify_failure_code(Some("http_504"), Some(504)),
+            SendFailureKind::Transient
+        );
+        assert_eq!(
+            classify_failure_code(Some("unconfirmed"), None),
+            SendFailureKind::Transient
+        );
+    }
+
+    #[test]
+    fn send_response_decisions_cover_pending_and_failed_rows() {
+        let mut pending = message();
+        pending.id = "m1".to_owned();
+        pending.raw_metadata = None;
+        assert_eq!(
+            decide_send_response(&pending),
+            SendResponseDecision {
+                action: SendResponseAction::Uncertain,
+                code: "unconfirmed".to_owned()
+            }
+        );
+
+        let mut dispatched = pending.clone();
+        dispatched.remote_id = Some("wa-route".to_owned());
+        assert_eq!(
+            decide_send_response(&dispatched).action,
+            SendResponseAction::Reconcile
+        );
+
+        let mut locked = pending.clone();
+        locked.status = "failed".to_owned();
+        locked.raw_metadata = Some(json!({
+            "send_error": { "code": "locked", "message": "", "at": "x" }
+        }));
+        assert_eq!(
+            decide_send_response(&locked).action,
+            SendResponseAction::Pause
+        );
+
+        let mut permanent = locked.clone();
+        permanent.raw_metadata = Some(json!({
+            "send_error": { "code": "http_400", "message": "", "at": "x" }
+        }));
+        assert_eq!(
+            decide_send_response(&permanent).action,
+            SendResponseAction::Fail
+        );
+    }
+
+    #[test]
+    fn queued_copy_stays_subtle_for_uncertain_rows() {
+        let mut queued = message();
+        queued.raw_metadata = Some(json!({
+            "optimistic": true,
+            "outbox": { "queued": true, "retryable": true, "code": "unconfirmed" }
+        }));
+        assert_eq!(
+            waiting_outbox_copy(&queued),
+            "Queued · waiting for confirmation"
+        );
+
+        let mut offline = queued.clone();
+        offline.raw_metadata = Some(json!({
+            "outbox": { "queued": true, "retryable": true, "code": "network_error" }
+        }));
+        assert_eq!(waiting_outbox_copy(&offline), "Queued · sends when online");
+
+        let mut plain = queued.clone();
+        plain.raw_metadata = Some(json!({
+            "outbox": { "queued": true, "retryable": true }
+        }));
+        assert_eq!(waiting_outbox_copy(&plain), "Queued · waiting to send");
+    }
+
+    #[test]
+    fn requeueable_failed_rows_skip_special_and_reserved_rows() {
+        let mut failed = message();
+        failed.id = "m1".to_owned();
+        failed.status = "failed".to_owned();
+        failed.raw_metadata = Some(json!({
+            "send_error": { "code": "unconfirmed", "message": "", "at": "x" }
+        }));
+        assert_eq!(
+            requeueable_failure_code(&failed).as_deref(),
+            Some("unconfirmed")
+        );
+
+        let mut caption = failed.clone();
+        caption.client_id = Some("caption:1".to_owned());
+        assert!(requeueable_failure_code(&caption).is_none());
+
+        let mut poll = failed.clone();
+        poll.kind = "poll".to_owned();
+        assert!(requeueable_failure_code(&poll).is_none());
     }
 
     #[test]
@@ -469,7 +732,13 @@ mod tests {
         let mut server_pending = message();
         server_pending.id = "m1".to_owned();
         server_pending.raw_metadata = None;
-        assert!(!should_auto_retry(&server_pending));
+        assert!(is_uncertain_pending(&server_pending));
+        assert!(should_auto_retry(&server_pending));
+
+        let mut dispatched = server_pending.clone();
+        dispatched.remote_id = Some("wa-remote-1".to_owned());
+        assert!(!is_uncertain_pending(&dispatched));
+        assert!(!should_auto_retry(&dispatched));
     }
 
     #[test]
@@ -481,6 +750,31 @@ mod tests {
             "send_error": { "code": "timeout", "message": "", "at": "2026-12-27T10:00:00Z" }
         }));
         assert!(should_auto_retry(&network_failed));
+
+        let mut unconfirmed = network_failed.clone();
+        unconfirmed.raw_metadata = Some(json!({
+            "send_error": { "code": "unconfirmed", "message": "no response", "at": "x" }
+        }));
+        assert!(should_auto_retry(&unconfirmed));
+        assert_eq!(
+            retryable_failed_code(&unconfirmed).as_deref(),
+            Some("unconfirmed")
+        );
+        assert_eq!(
+            decide_send_response(&unconfirmed),
+            SendResponseDecision {
+                action: SendResponseAction::Retry,
+                code: "unconfirmed".to_owned()
+            }
+        );
+
+        let mut dispatched_failed = unconfirmed.clone();
+        dispatched_failed.remote_id = Some("wa-1".to_owned());
+        assert!(!should_auto_retry(&dispatched_failed));
+        assert_eq!(
+            decide_send_response(&dispatched_failed).action,
+            SendResponseAction::Reconcile
+        );
 
         let mut permanent_failed = network_failed.clone();
         permanent_failed.raw_metadata = Some(json!({
@@ -565,8 +859,13 @@ mod tests {
         let mut server_pending = message();
         server_pending.id = "m1".to_owned();
         server_pending.raw_metadata = None;
-        assert!(!can_retry(&server_pending));
-        assert!(!should_auto_retry(&server_pending));
+        assert!(can_retry(&server_pending));
+        assert!(should_auto_retry(&server_pending));
+
+        let mut dispatched = server_pending.clone();
+        dispatched.remote_id = Some("wa-remote-1".to_owned());
+        assert!(!can_retry(&dispatched));
+        assert!(!should_auto_retry(&dispatched));
 
         let mut incoming = message();
         incoming.direction = "incoming".to_owned();

@@ -586,6 +586,7 @@ export const id: Record<TranslationKey, string> = {
   "message.sendError.session": "Akun ini perlu terhubung ulang.",
   "message.sendError.network": "Tidak ada koneksi. Coba lagi saat online.",
   "message.sendError.generic": "Pesan tidak dapat dikirim.",
+  "message.sendError.unconfirmed": "Pengiriman belum dikonfirmasi. Akan dicoba ulang secara otomatis.",
   "composer.pollsReadOnly": "Pembuatan polling tidak tersedia di sumber ini; polling yang ada tetap bisa dibaca.",
   "composer.mentionAll": "Tandai semua orang",
   "composer.mentions": "Sebut seseorang",

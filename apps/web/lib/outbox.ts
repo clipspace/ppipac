@@ -1,7 +1,13 @@
 import type { MediaKind, MediaRef, Message } from "@ppipac/contracts";
 
 import type { BetaMessage, BetaMessageCreate } from "@/lib/beta";
+import {
+  isLinkedCaptionMessage,
+  isLinkedMediaMessage,
+  isReservedClientId,
+} from "@/lib/media-group";
 import { isOptimisticId, sortMessages } from "@/lib/message-store";
+import { buildRetryBody } from "@/lib/send-resilience";
 
 /**
  * Persistent offline outbox helpers for the web client.
@@ -569,6 +575,29 @@ export function markOutboxFailed(
   );
 }
 
+/** Auto-rengue a failed row without losing the retry reason for the UI. */
+export function autoRequeueOutboxEntry(
+  entries: readonly OutboxEntry[],
+  id: string,
+  errorCode: string,
+  nowMs = Date.now(),
+): OutboxEntry[] {
+  const timestamp = iso(nowMs);
+  return entries.map((entry) =>
+    matches(entry, id)
+      ? {
+          ...entry,
+          status: "queued",
+          attempts: 0,
+          next_attempt_at: timestamp,
+          last_error: errorCode,
+          paused: false,
+          updated_at: timestamp,
+        }
+      : entry,
+  );
+}
+
 /** Manual Try again: reuse the same client_id and send immediately. */
 export function retryOutboxEntry(
   entries: readonly OutboxEntry[],
@@ -695,6 +724,9 @@ const NETWORK_CODES = new Set([
   "econnrefused",
   "server_unreachable",
   "upload_aborted",
+  "aborted",
+  "abort",
+  "request_aborted",
 ]);
 
 const PERMANENT_CODES = new Set([
@@ -789,6 +821,7 @@ export function classifySendFailure(
   if (
     status === 0 ||
     kind === "server_unreachable" ||
+    shape.name === "AbortError" ||
     NETWORK_CODES.has(code)
   ) {
     return "network";
@@ -809,8 +842,14 @@ export function classifySendFailure(
   }
   if (code.startsWith("http_5")) return "transient";
   if (code.startsWith("http_4")) return "permanent";
-  if (shape.name === "TypeError") return "network";
-  if (/(network|failed to fetch|offline|timed? ?out|load failed)/.test(message)) {
+  if (shape.name === "TypeError" || shape.name === "AbortError") {
+    return "network";
+  }
+  if (
+    /(network|failed to fetch|offline|timed? ?out|load failed|aborted|abort)/.test(
+      message,
+    )
+  ) {
     return "network";
   }
   // Unknown failures are not assumed to be network errors forever: the
@@ -846,7 +885,9 @@ export function sendFailureCode(error: unknown): string {
   if (shape.status !== undefined) {
     return shape.status > 0 ? `http_${shape.status}` : "network_error";
   }
-  if (shape.name === "TypeError") return "network_error";
+  if (shape.name === "TypeError" || shape.name === "AbortError") {
+    return "network_error";
+  }
   return "send_failed";
 }
 
@@ -904,6 +945,240 @@ export function decideServerFailedMessage(
   if (disposition === "pause") return { action: "pause", ...info };
   if (disposition === "fail") return { action: "fail", ...info };
   return { action: "retry", ...info };
+}
+
+/** Network id that proves the bridge dispatched the row, when exposed. */
+export function serverMessageRemoteId(
+  message: Pick<Message, "raw_metadata"> & { remote_id?: string | null },
+): string | null {
+  const direct =
+    typeof message.remote_id === "string" ? message.remote_id.trim() : "";
+  if (direct !== "") return direct;
+  const raw = message.raw_metadata;
+  if (isRecord(raw)) {
+    const nested = raw.remote_id;
+    if (typeof nested === "string" && nested.trim() !== "") {
+      return nested.trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * True only when the server row is settled or was dispatched: sent/delivered/
+ * read, or pending with a bridge remote id. A pending row without a remote id
+ * is uncertain and must stay in the outbox for idempotent retry.
+ */
+export function isServerMessageConfirmed(
+  message: Pick<Message, "status" | "raw_metadata"> & {
+    remote_id?: string | null;
+  },
+): boolean {
+  if (
+    message.status === "sent" ||
+    message.status === "delivered" ||
+    message.status === "read"
+  ) {
+    return true;
+  }
+  return (
+    message.status === "pending" && serverMessageRemoteId(message) !== null
+  );
+}
+
+export function isUncertainServerPending(
+  message: Pick<Message, "status" | "raw_metadata"> & {
+    remote_id?: string | null;
+  },
+): boolean {
+  return (
+    message.status === "pending" && serverMessageRemoteId(message) === null
+  );
+}
+
+export type ServerSendAction =
+  | "reconcile"
+  | "retry"
+  | "pause"
+  | "fail"
+  | "uncertain";
+
+export interface ServerSendDecision {
+  action: ServerSendAction;
+  code: string;
+  message: string;
+}
+
+/**
+ * Decide what to do with the row a send request returned (201). A failed row
+ * follows the retry/pause/fail rules; a pending row without a bridge remote id
+ * is uncertain (keep queued and retry the same client_id); sent/delivered/read
+ * or pending with a remote id is settled.
+ */
+export function decideServerSendResponse(
+  message: Pick<BetaMessage, "raw_metadata" | "status"> & {
+    remote_id?: string | null;
+  },
+  attempts: number,
+): ServerSendDecision {
+  if (message.status === "failed") {
+    return decideServerFailedMessage(message, attempts);
+  }
+  if (isUncertainServerPending(message)) {
+    return {
+      action: "uncertain",
+      code: "unconfirmed",
+      message: "Waiting for delivery confirmation",
+    };
+  }
+  return { action: "reconcile", code: "", message: "" };
+}
+
+/**
+ * Error code for a server `failed` outgoing row that may be requeued
+ * automatically. Auth/locked and permanent rejections return null, as do rows
+ * with a bridge remote id (already dispatched) and special rows whose retry
+ * needs companion lookup.
+ */
+export function serverFailedAutoRequeueCode(
+  message: Pick<Message, "raw_metadata" | "status" | "direction" | "deleted" | "client_id" | "kind" | "media"> & {
+    remote_id?: string | null;
+  },
+): string | null {
+  if (
+    message.direction !== "outgoing" ||
+    message.deleted ||
+    message.status !== "failed"
+  ) {
+    return null;
+  }
+  const clientId = (message.client_id ?? "").trim();
+  if (!clientId || isReservedClientId(clientId)) return null;
+  if (message.kind === "poll") return null;
+  if (isLinkedCaptionMessage(message) || isLinkedMediaMessage(message)) {
+    return null;
+  }
+  if (serverMessageRemoteId(message) !== null) return null;
+  if (!parseServerSendError(message)) return null;
+  const decision = decideServerFailedMessage(message, 1);
+  if (decision.action !== "retry") return null;
+  const kind = classifySendFailure({
+    code: decision.code,
+    message: decision.message,
+  });
+  if (kind !== "network" && kind !== "transient") return null;
+  return decision.code;
+}
+
+export interface ServerFailedRequeueOptions {
+  senderId: string;
+  nowMs?: number;
+  source?: BetaMessage["source"] | null;
+  accountId?: string | null;
+}
+
+/** Build an outbox entry for a retryable/unconfirmed server failed row. */
+export function outboxEntryFromServerFailedMessage(
+  message: BetaMessage,
+  options: ServerFailedRequeueOptions,
+): OutboxEntry | null {
+  const code = serverFailedAutoRequeueCode(message);
+  if (!code) return null;
+  const clientId = (message.client_id ?? "").trim();
+  const body = buildRetryBody(message, { newClientId: clientId });
+  if (!body) return null;
+  const now = options.nowMs ?? Date.now();
+  const created =
+    typeof message.timestamp === "string" && message.timestamp.trim() !== ""
+      ? message.timestamp
+      : iso(now);
+  return createOutboxEntry({
+    client_id: clientId,
+    temporary_id: message.id,
+    chat_id: message.chat_id,
+    body,
+    sender_id: options.senderId,
+    kind: message.kind,
+    text: message.text ?? null,
+    media: message.media ?? null,
+    reply_to: message.reply_to ?? body.reply_to ?? null,
+    view_once: message.view_once === true,
+    thread_id: message.thread_id ?? body.thread_id ?? null,
+    mentions: body.mentions ?? [],
+    mention_all: body.mention_all === true,
+    source: message.source ?? options.source ?? null,
+    account_id: message.account_id ?? options.accountId ?? null,
+    created_at: created,
+    status: "queued",
+    attempts: 0,
+    next_attempt_at: null,
+    last_error: code,
+    paused: false,
+    now,
+  });
+}
+
+export interface ServerFailedRequeueResult {
+  entries: OutboxEntry[];
+  /** Entries whose row should now render as queued/retrying. */
+  requeued: OutboxEntry[];
+  changed: boolean;
+}
+
+/**
+ * Fold retryable/unconfirmed server failed rows into the outbox under the
+ * same client_id, once per row. An entry that already failed client-side is
+ * requeued; one already queued/sending is kept and only reflected.
+ */
+export function requeueServerFailedOutbox(
+  messages: readonly Message[],
+  entries: readonly OutboxEntry[],
+  options: ServerFailedRequeueOptions,
+): ServerFailedRequeueResult {
+  const now = options.nowMs ?? Date.now();
+  let nextEntries = [...entries];
+  const requeued: OutboxEntry[] = [];
+  const seen = new Set<string>();
+  let changed = false;
+  for (const raw of messages) {
+    const message = raw as BetaMessage;
+    const clientId = (message.client_id ?? "").trim();
+    if (!clientId || seen.has(clientId)) continue;
+    const code = serverFailedAutoRequeueCode(message);
+    if (!code) continue;
+    seen.add(clientId);
+    const existing =
+      nextEntries.find(
+        (entry) =>
+          entry.client_id === clientId || entry.temporary_id === message.id,
+      ) ?? null;
+    if (existing) {
+      if (existing.paused) continue;
+      if (existing.status === "failed") {
+        nextEntries = autoRequeueOutboxEntry(
+          nextEntries,
+          existing.client_id,
+          code,
+          now,
+        );
+        const updated = findOutboxEntry(nextEntries, existing.client_id);
+        if (updated) requeued.push(updated);
+        changed = true;
+      } else {
+        requeued.push(existing);
+      }
+      continue;
+    }
+    const created = outboxEntryFromServerFailedMessage(message, {
+      ...options,
+      nowMs: now,
+    });
+    if (!created) continue;
+    nextEntries = upsertOutboxEntry(nextEntries, created);
+    requeued.push(created);
+    changed = true;
+  }
+  return { entries: nextEntries, requeued, changed };
 }
 
 /**
@@ -984,7 +1259,6 @@ export function sendErrorMetadata(
     },
   };
 }
-
 export function queuedMetadata(
   code: string | null,
   at = new Date().toISOString(),
@@ -1150,9 +1424,10 @@ export function finishOutboxFlush(gate: OutboxFlushGate): {
 }
 
 /**
- * Entries already represented by a non-failed server-owned row with the same
- * client_id. Failed server rows stay visible while their outbox entry remains
- * as the chat's FIFO head until retry or delete.
+ * Entries already represented by a settled server-owned row with the same
+ * client_id. Pending rows without a remote id are uncertain, not confirmed;
+ * failed server rows stay visible while their outbox entry remains as the
+ * chat's FIFO head until retry or delete.
  */
 export function confirmedOutboxIds(
   messages: readonly Message[],
@@ -1164,7 +1439,7 @@ export function confirmedOutboxIds(
       (message) =>
         message.client_id === entry.client_id &&
         !isOptimisticId(message.id) &&
-        message.status !== "failed",
+        isServerMessageConfirmed(message as BetaMessage),
     );
     if (found) confirmed.push(entry.client_id);
   }

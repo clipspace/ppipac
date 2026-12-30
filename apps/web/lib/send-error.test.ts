@@ -58,9 +58,13 @@ describe("send error mapping", () => {
       parseSendError({ send_error: { code: "weird", message: "photo upload failed" } })
         ?.detailKey,
     ).toBe("message.sendError.format");
-    expect(parseSendError({ send_error: { code: "weird", message: "x" } })?.detailKey).toBe(
-      "message.sendError.generic",
-    );
+    expect(
+      parseSendError({ send_error: { code: "weird", message: "x" } })?.detailKey,
+    ).toBe("message.sendError.generic");
+    expect(
+      parseSendError({ send_error: { code: "unconfirmed", message: "x" } })
+        ?.detailKey,
+    ).toBe("message.sendError.unconfirmed");
   });
 
   it("returns null for non-failed messages and invalid metadata", () => {

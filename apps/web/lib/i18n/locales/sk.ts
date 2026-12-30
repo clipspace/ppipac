@@ -586,6 +586,7 @@ export const sk: Record<TranslationKey, string> = {
   "message.sendError.session": "Tento účet sa musí znova pripojiť.",
   "message.sendError.network": "Žiadne pripojenie. Skúste znova, keď budete online.",
   "message.sendError.generic": "Správu sa nepodarilo odoslať.",
+  "message.sendError.unconfirmed": "Doručenie ešte nie je potvrdené. Skúsi sa to znova automaticky.",
   "composer.pollsReadOnly": "Vytváranie ankiet nie je na tomto zdroji dostupné; existujúce ankety zostávajú čitateľné.",
   "composer.mentionAll": "Označiť všetkých",
   "composer.mentions": "Zmieniť niekoho",

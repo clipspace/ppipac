@@ -294,6 +294,8 @@ export type BetaMessage = Message & {
   thread_reply_count?: number | null;
   source?: ChatSource;
   account_id?: string | null;
+  /** Network id when the server exposes it; absent on pending/dispatched rows. */
+  remote_id?: string | null;
   pending_mentions?: string[];
   pending_mention_all?: boolean;
   pending_media_id?: string | null;

@@ -1533,7 +1533,7 @@ impl App {
                 }
             } else if self.outbox_queued_count > 0 {
                 format!(
-                    "{} queued {}. Sends automatically when online.",
+                    "{} queued {}. Sends automatically when connected.",
                     self.outbox_queued_count,
                     if self.outbox_queued_count == 1 {
                         "message"
@@ -1997,7 +1997,11 @@ impl App {
                 .align_y(Alignment::Center),
             );
         } else if outbox::is_queued(message) {
-            body = body.push(label("Queued · sends when online", 11, bubble_muted));
+            body = body.push(label(
+                outbox::waiting_outbox_copy(message),
+                11,
+                bubble_muted,
+            ));
             body = body.push(
                 row![
                     quiet_action(

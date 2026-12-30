@@ -586,6 +586,7 @@ export const vi: Record<TranslationKey, string> = {
   "message.sendError.session": "Tài khoản này cần kết nối lại.",
   "message.sendError.network": "Không có kết nối. Hãy thử lại khi trực tuyến.",
   "message.sendError.generic": "Không thể gửi tin nhắn.",
+  "message.sendError.unconfirmed": "Chưa xác nhận được việc gửi. Sẽ tự động thử lại.",
   "composer.pollsReadOnly": "Nguồn này không hỗ trợ tạo bình chọn; các bình chọn hiện có vẫn có thể đọc được.",
   "composer.mentionAll": "Gắn thẻ mọi người",
   "composer.mentions": "Nhắc đến ai đó",

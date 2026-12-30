@@ -752,6 +752,7 @@ mod tests {
             thread_id: None,
             source: "local".to_owned(),
             account_id: None,
+            remote_id: None,
             status: status.to_owned(),
             starred: false,
             pinned_at: None,

@@ -592,6 +592,7 @@ export const es: Record<TranslationKey, string> = {
   "message.sendError.session": "Esta cuenta debe volver a conectarse.",
   "message.sendError.network": "Sin conexión. Inténtalo de nuevo cuando estés en línea.",
   "message.sendError.generic": "No se pudo enviar el mensaje.",
+  "message.sendError.unconfirmed": "La entrega aún no está confirmada. Se reintentará automáticamente.",
   "composer.pollsReadOnly": "La creación de encuestas no está disponible en esta fuente; las encuestas existentes siguen siendo legibles.",
   "composer.mentionAll": "Etiquetar a todos",
   "composer.mentions": "Mencionar a alguien",

@@ -615,6 +615,7 @@ export const en = {
   "message.sendError.network":
     "No connection. Try again when you're online.",
   "message.sendError.generic": "The message could not be sent.",
+  "message.sendError.unconfirmed": "Delivery isn't confirmed yet. It will retry automatically.",
 
   "composer.pollsReadOnly":
     "Poll creation isn't available on this source; existing polls stay readable.",

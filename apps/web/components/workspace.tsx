@@ -74,7 +74,7 @@ import {
   classifySendFailure,
   confirmedOutboxIds,
   createOutboxEntry,
-  decideServerFailedMessage,
+  decideServerSendResponse,
   dropRemovedRows,
   findOutboxEntry,
   finishOutboxFlush,
@@ -95,11 +95,15 @@ import {
   reflectOutboxEntry,
   rekeyOutboxEntry,
   removeOutboxEntry,
+  requeueServerFailedOutbox,
   requestOutboxFlush,
   resumePausedOutboxEntries,
   retryOutboxEntry,
   sendErrorMetadata,
   sendFailureCode,
+  serverMessageRemoteId,
+  isServerMessageConfirmed,
+  isUncertainServerPending,
   upsertOutboxEntry,
   waitingOutboxCount,
   type OutboxEntry,
@@ -262,8 +266,13 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   chatsRef.current = chats;
   const messagesRef = useRef<Message[]>(messages);
   messagesRef.current = messages;
+  const threadMessagesRef = useRef<Message[]>(threadMessages);
+  threadMessagesRef.current = threadMessages;
   const threadParentRef = useRef<Message | null>(threadParent);
   threadParentRef.current = threadParent;
+  const absorbServerMessagesRef = useRef<
+    ((incoming: readonly Message[]) => Message[]) | null
+  >(null);
 
   const activeChat = useMemo(
     () => chats.find((chat) => chat.id === chatId) ?? null,
@@ -363,7 +372,44 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     if (!cursor) return;
     try {
       for (let page = 0; page < MAX_SYNC_PAGES; page += 1) {
-        const payload = await api.sync(cursor, { messages: false });
+        const payload = await api.sync(cursor);
+        if (payload.messages && payload.messages.length > 0) {
+          const absorbed =
+            absorbServerMessagesRef.current?.(payload.messages) ??
+            payload.messages;
+          const activeChat = activeChatIdRef.current;
+          if (activeChat) {
+            const activeRows = absorbed.filter(
+              (message) => message.chat_id === activeChat,
+            );
+            if (activeRows.length > 0) {
+              setMessages((current) =>
+                activeRows.reduce(
+                  (next, message) => upsertMessage(next, message),
+                  current,
+                ),
+              );
+              setThreadMessages((current) => {
+                let changed = false;
+                const byId = new Map(
+                  activeRows.map((message) => [message.id, message]),
+                );
+                const next = current.map((message) => {
+                  const update =
+                    byId.get(message.id) ??
+                    activeRows.find(
+                      (row) =>
+                        message.client_id && row.client_id === message.client_id,
+                    );
+                  if (!update || update === message) return message;
+                  changed = true;
+                  return update;
+                });
+                return changed ? next : current;
+              });
+            }
+          }
+        }
         const nextCursor: string = payload.cursor || cursor;
         const deleted = payload.deleted_chat_ids ?? [];
         if (deleted.length > 0) {
@@ -455,7 +501,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       .then((page) => {
         if (cancelled) return;
         const sorted = sortMessages(page.messages);
-        setMessages((current) => mergeOlderMessages(current, sorted));
+        const absorbed =
+          absorbServerMessagesRef.current?.(sorted) ?? sorted;
+        setMessages((current) => mergeOlderMessages(current, absorbed));
         setHasMore(page.has_more);
         setNextCursor(page.next_cursor);
         const newest = sorted.at(-1);
@@ -501,12 +549,15 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       .messageContext(messageId, 25, 25, controller.signal)
       .then((context) => {
         if (activeChatIdRef.current !== requestedChat) return;
+        const contextRows = [
+          ...context.before,
+          context.message,
+          ...context.after,
+        ];
+        const absorbed =
+          absorbServerMessagesRef.current?.(contextRows) ?? contextRows;
         setMessages((current) =>
-          mergeOlderMessages(current, [
-            ...context.before,
-            context.message,
-            ...context.after,
-          ]),
+          mergeOlderMessages(current, absorbed),
         );
       })
       .catch((error: unknown) => {
@@ -549,7 +600,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     try {
       const page = await api.listMessages(requestedChat, { before: nextCursor, limit: 50 });
       if (activeChatIdRef.current !== requestedChat) return;
-      setMessages((current) => mergeOlderMessages(current, page.messages));
+      const absorbed =
+        absorbServerMessagesRef.current?.(page.messages) ?? page.messages;
+      setMessages((current) => mergeOlderMessages(current, absorbed));
       setHasMore(page.has_more);
       setNextCursor(page.next_cursor);
     } catch (error) {
@@ -643,6 +696,142 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       void flushOutboxRef.current?.();
     }, delay);
   }, []);
+
+  /**
+   * Fold server rows that just arrived (load, sync, WS, visibility or retry)
+   * into the outbox: retryable/unconfirmed failed rows are requeued under the
+   * same client_id, pending rows without a remote id stay queued/retrying,
+   * and settled rows remove their matching entry.
+   */
+  const absorbServerMessages = useCallback(
+    (incoming: readonly Message[]): Message[] => {
+      if (incoming.length === 0) return [];
+      const uid = outboxUserIdRef.current;
+      const currentUser = userRef.current;
+      if (!uid || !currentUser) return [...incoming];
+      const result = requeueServerFailedOutbox(incoming, outboxRef.current, {
+        senderId: currentUser.id,
+        nowMs: Date.now(),
+      });
+      if (result.changed) commitOutbox(result.entries);
+      let removed = false;
+      for (const raw of incoming) {
+        if (raw.direction !== "outgoing") continue;
+        const clientId = raw.client_id?.trim();
+        if (!clientId) continue;
+        const entry =
+          findOutboxEntry(outboxRef.current, clientId) ??
+          findOutboxEntry(outboxRef.current, raw.id);
+        if (!entry) continue;
+        const beta = raw as BetaMessage;
+        const settled = isServerMessageConfirmed(beta);
+        const dispatchedFailure =
+          raw.status === "failed" && serverMessageRemoteId(beta) !== null;
+        if (!settled && !dispatchedFailure) continue;
+        commitOutbox(removeOutboxEntry(outboxRef.current, entry.client_id));
+        void deleteOutboxMedia(uid, entry.client_id);
+        removed = true;
+      }
+      const nextMessages = incoming.map((raw) => {
+        if (raw.direction !== "outgoing") return raw;
+        const clientId = raw.client_id?.trim();
+        const entry =
+          (clientId ? findOutboxEntry(outboxRef.current, clientId) : null) ??
+          findOutboxEntry(outboxRef.current, raw.id);
+        if (!entry || entry.status === "failed") return raw;
+        if (
+          raw.status === "failed" ||
+          isUncertainServerPending(raw as BetaMessage)
+        ) {
+          const reflected = reflectOutboxEntry([raw], entry)[0];
+          return reflected ?? raw;
+        }
+        return raw;
+      });
+      if (result.requeued.length > 0 || removed) {
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+          scheduleOutboxTimer();
+        } else {
+          void flushOutboxRef.current?.();
+        }
+      }
+      return nextMessages;
+    },
+    [commitOutbox, scheduleOutboxTimer],
+  );
+  absorbServerMessagesRef.current = absorbServerMessages;
+
+  const reconcileLoadedOutboxRows = useCallback(() => {
+    const candidates = [
+      ...messagesRef.current,
+      ...threadMessagesRef.current,
+    ].filter(
+      (message) =>
+        message.direction === "outgoing" &&
+        (message.status === "failed" ||
+          isUncertainServerPending(message as BetaMessage)),
+    );
+    if (candidates.length === 0) return;
+    const absorbed = absorbServerMessages(candidates);
+    const byId = new Map(absorbed.map((message) => [message.id, message]));
+    const apply = (current: Message[]) => {
+      let changed = false;
+      const next = current.map((message) => {
+        const update = byId.get(message.id);
+        if (!update) return message;
+        if (
+          update === message ||
+          (update.status === message.status &&
+            update.raw_metadata === message.raw_metadata)
+        ) {
+          return message;
+        }
+        changed = true;
+        return update;
+      });
+      return changed ? next : current;
+    };
+    setMessages(apply);
+    setThreadMessages(apply);
+  }, [absorbServerMessages]);
+
+  const refreshCurrentServerRows = useCallback(async () => {
+    const target = activeChatIdRef.current;
+    if (!target || !outboxUserIdRef.current) return;
+    reconcileLoadedOutboxRows();
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return;
+    }
+    try {
+      const page = await api.listMessages(target, { limit: 50 });
+      if (activeChatIdRef.current !== target) return;
+      const absorbed = absorbServerMessages(page.messages);
+      setMessages((current) =>
+        absorbed.reduce(
+          (next, message) => upsertMessage(next, message),
+          current,
+        ),
+      );
+      setThreadMessages((current) => {
+        let changed = false;
+        const byId = new Map(absorbed.map((message) => [message.id, message]));
+        const next = current.map((message) => {
+          const update =
+            byId.get(message.id) ??
+            absorbed.find(
+              (row) =>
+                message.client_id && row.client_id === message.client_id,
+            );
+          if (!update || update === message) return message;
+          changed = true;
+          return update;
+        });
+        return changed ? next : current;
+      });
+    } catch {
+      // Best effort; the outbox timer keeps retrying local sends.
+    }
+  }, [absorbServerMessages, reconcileLoadedOutboxRows]);
 
   const uploadEntry = useCallback(
     async (uid: string, clientId: string) => {
@@ -813,80 +1002,86 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
               // Another workspace loaded the queue meanwhile. It repeats the
               // request with the same client id and gets this very message.
               if (!ownsOutbox(ownerRef.current)) break;
-              if (saved.status === "failed") {
-                const decision = decideServerFailedMessage(
-                  saved as BetaMessage & { remote_id?: string | null },
-                  entry.attempts,
-                );
-                if (decision.action === "reconcile") {
-                  commitOutbox(removeOutboxEntry(outboxRef.current, clientId));
-                  void deleteOutboxMedia(uid, clientId);
-                  reconcileSavedRow(entry, saved);
-                  continue;
-                }
-                if (decision.action === "retry") {
-                  let nextEntries = rekeyOutboxEntry(
-                    outboxRef.current,
-                    clientId,
-                    saved.id,
-                  );
-                  nextEntries = markOutboxRetry(
-                    nextEntries,
-                    clientId,
-                    decision.code,
-                    Date.now(),
-                  );
-                  commitOutbox(nextEntries);
-                  reconcileSavedRow(entry, saved);
-                  if (entry.attempts <= 1) {
-                    pushToastRef.current({
-                      message:
-                        "The source is unavailable. Message queued; it will retry automatically.",
-                      tone: "info",
-                    });
-                  }
-                  break;
-                }
-                if (decision.action === "pause") {
-                  commitOutbox(
-                    markOutboxPaused(
-                      outboxRef.current,
-                      clientId,
-                      decision.code,
-                      Date.now(),
-                    ),
-                  );
-                  updateOutboxRows(entry.temporary_id, entry.chat_id, (current) =>
-                    markOptimisticPaused(current, entry.temporary_id, decision.code),
-                  );
-                  break;
-                }
+              const savedRow = saved as BetaMessage & {
+                remote_id?: string | null;
+              };
+              const decision = decideServerSendResponse(
+                savedRow,
+                entry.attempts,
+              );
+              if (decision.action === "reconcile") {
+                commitOutbox(removeOutboxEntry(outboxRef.current, clientId));
+                void deleteOutboxMedia(uid, clientId);
+                reconcileSavedRow(entry, saved);
+                continue;
+              }
+              if (
+                decision.action === "retry" ||
+                decision.action === "uncertain"
+              ) {
                 let nextEntries = rekeyOutboxEntry(
                   outboxRef.current,
                   clientId,
                   saved.id,
                 );
-                nextEntries = markOutboxFailed(
+                nextEntries = markOutboxRetry(
                   nextEntries,
                   clientId,
                   decision.code,
                   Date.now(),
                 );
                 commitOutbox(nextEntries);
-                reconcileSavedRow(entry, saved);
-                setPreviews((current) => ({
-                  ...current,
-                  [entry.chat_id]: "Message not sent",
-                }));
-                pushToastRef.current({
-                  message: `${tRef.current("composer.messageNotSent")} ${tRef.current("outbox.retryFromMessage")}`,
-                  tone: "error",
-                });
-                continue;
+                const queuedEntry =
+                  findOutboxEntry(outboxRef.current, clientId) ?? entry;
+                reconcileSavedRow(queuedEntry, saved);
+                updateOutboxRows(saved.id, entry.chat_id, (current) =>
+                  markOptimisticQueued(current, saved.id, decision.code),
+                );
+                if (decision.action === "retry" && entry.attempts <= 1) {
+                  pushToastRef.current({
+                    message:
+                      "The source is unavailable. Message queued; it will retry automatically.",
+                    tone: "info",
+                  });
+                }
+                break;
               }
-              commitOutbox(removeOutboxEntry(outboxRef.current, clientId));
-              void deleteOutboxMedia(uid, clientId);
+              if (decision.action === "pause") {
+                commitOutbox(
+                  markOutboxPaused(
+                    outboxRef.current,
+                    clientId,
+                    decision.code,
+                    Date.now(),
+                  ),
+                );
+                updateOutboxRows(entry.temporary_id, entry.chat_id, (current) =>
+                  markOptimisticPaused(current, entry.temporary_id, decision.code),
+                );
+                break;
+              }
+              let nextEntries = rekeyOutboxEntry(
+                outboxRef.current,
+                clientId,
+                saved.id,
+              );
+              nextEntries = markOutboxFailed(
+                nextEntries,
+                clientId,
+                decision.code,
+                Date.now(),
+              );
+              commitOutbox(nextEntries);
               reconcileSavedRow(entry, saved);
+              setPreviews((current) => ({
+                ...current,
+                [entry.chat_id]: "Message not sent",
+              }));
+              pushToastRef.current({
+                message: `${tRef.current("composer.messageNotSent")} ${tRef.current("outbox.retryFromMessage")}`,
+                tone: "error",
+              });
+              continue;
             } catch (error) {
               if (!ownsOutbox(ownerRef.current)) break;
               if (isApiError(error) && error.status === 401) {
@@ -1217,10 +1412,12 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
 
   useEffect(() => {
     const onOnline = () => {
+      void refreshCurrentServerRows();
       void flushOutboxRef.current?.({ resumePaused: true });
     };
     const onVisibility = () => {
       if (document.visibilityState === "visible" && navigator.onLine) {
+        void refreshCurrentServerRows();
         void flushOutboxRef.current?.({ resumePaused: true });
       }
     };
@@ -1230,7 +1427,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       window.removeEventListener("online", onOnline);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, []);
+  }, [refreshCurrentServerRows]);
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
@@ -1276,12 +1473,14 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       const next = mergeOutboxMessages(current, entriesForChat, user.id);
       return next === current ? current : next;
     });
+    reconcileLoadedOutboxRows();
   }, [
     chatId,
     commitOutbox,
     messagesChatId,
     messagesLoading,
     outboxEntries,
+    reconcileLoadedOutboxRows,
     user?.id,
   ]);
 
@@ -1427,6 +1626,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
 
   const retryMessage = useCallback(
     (message: Message) => {
+      if (message.direction === "outgoing" && message.status === "failed") {
+        absorbServerMessagesRef.current?.([message]);
+      }
       const item =
         findOutboxEntry(outboxRef.current, message.id) ??
         (message.client_id
@@ -1891,15 +2093,17 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         const replies = page.messages.filter(
           (entry) => messageThreadId(entry) === threadId,
         );
+        const absorbed =
+          absorbServerMessagesRef.current?.(replies) ?? replies;
         setThreadMessages((current) => {
           const seeded = current.filter(
             (entry) => messageThreadId(entry) === threadId,
           );
-          return mergeOlderMessages(seeded, replies);
+          return mergeOlderMessages(seeded, absorbed);
         });
         // Keep the main store in sync for counts/reactions without changing the
         // main timeline view (thread replies are filtered out of display).
-        setMessages((current) => mergeOlderMessages(current, replies));
+        setMessages((current) => mergeOlderMessages(current, absorbed));
       } catch (error) {
         if (threadRequestRef.current !== requestId) return;
         // Older servers may not support thread_id filtering; keep the local
@@ -2057,7 +2261,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     return subscribe((event: RealtimeEvent) => {
       switch (event.type) {
         case "message.new": {
-          const message = event.data.message;
+          const rawMessage = event.data.message;
+          const message =
+            absorbServerMessagesRef.current?.([rawMessage])[0] ?? rawMessage;
           const isActive = message.chat_id === chatId;
           const messageThread = messageThreadId(message);
           setPreviews((current) => ({
@@ -2162,7 +2368,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           break;
         }
         case "message.updated": {
-          const message = event.data.message;
+          const rawMessage = event.data.message;
+          const message =
+            absorbServerMessagesRef.current?.([rawMessage])[0] ?? rawMessage;
           if (message.chat_id === chatId) {
             setMessages((current) => upsertMessage(current, message));
           }

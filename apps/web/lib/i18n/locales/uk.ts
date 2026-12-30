@@ -593,6 +593,7 @@ export const uk: Record<TranslationKey, string> = {
   "message.sendError.session": "Цей акаунт потрібно підключити знову.",
   "message.sendError.network": "Немає з'єднання. Спробуйте знову, коли будете онлайн.",
   "message.sendError.generic": "Не вдалося надіслати повідомлення.",
+  "message.sendError.unconfirmed": "Доставку ще не підтверджено. Повторна спроба відбудеться автоматично.",
   "composer.pollsReadOnly": "Створення опитувань недоступне в цьому джерелі; наявні опитування залишаються читабельними.",
   "composer.mentionAll": "Позначити всіх",
   "composer.mentions": "Згадати когось",

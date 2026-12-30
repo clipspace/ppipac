@@ -500,6 +500,7 @@ export const zh: Record<TranslationKey, string> = {
   "message.sendError.session": "此账户需要重新连接。",
   "message.sendError.network": "无连接。上线后请重试。",
   "message.sendError.generic": "无法发送消息。",
+  "message.sendError.unconfirmed": "尚未确认送达。将自动重试。",
   "composer.pollsReadOnly": "此来源不支持创建投票；现有投票仍可查看。",
   "composer.mentionAll": "标记所有人",
   "composer.mentions": "提及某人",

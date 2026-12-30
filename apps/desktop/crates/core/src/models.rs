@@ -836,6 +836,9 @@ pub struct Message {
     pub source: String,
     #[serde(default)]
     pub account_id: Option<String>,
+    /// Network id when the server exposes it; absent on pending/dispatched rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_id: Option<String>,
     #[serde(default = "default_status")]
     pub status: String,
     /// Local saved flag managed by `/messages/{id}/star`. Older servers omit it.
@@ -1102,6 +1105,9 @@ pub fn can_pair_media_caption(media: &Message, caption: &Message) -> bool {
 fn classify_send_error(code: Option<&str>, raw_message: &str) -> &'static str {
     let code = code.unwrap_or("");
     let message = raw_message.to_ascii_lowercase();
+    if code == "unconfirmed" {
+        return "Delivery isn't confirmed yet. It will retry automatically.";
+    }
     if matches!(
         code,
         "rate_limited" | "rate_limit" | "too_many_requests" | "throttled" | "http_429"
@@ -2403,6 +2409,7 @@ mod tests {
             thread_id: None,
             source: "telegram".to_owned(),
             account_id: None,
+            remote_id: None,
             status: "failed".to_owned(),
             starred: false,
             pinned_at: None,
@@ -2551,6 +2558,7 @@ mod tests {
             thread_id: None,
             source: "instagram".to_owned(),
             account_id: None,
+            remote_id: None,
             status: "failed".to_owned(),
             starred: false,
             pinned_at: None,
@@ -2574,6 +2582,17 @@ mod tests {
             message.safe_send_error_detail().as_deref(),
             Some("This source needs a JPEG photo or MP4 video.")
         );
+        message.raw_metadata = Some(serde_json::json!({
+            "send_error": { "code": "unconfirmed", "message": "no response" }
+        }));
+        let detail = message
+            .safe_send_error_detail()
+            .expect("unconfirmed detail");
+        assert_eq!(
+            detail,
+            "Delivery isn't confirmed yet. It will retry automatically."
+        );
+        assert!(!detail.contains("Unconfirmed"));
         message.status = "sent".to_owned();
         assert!(message.safe_send_error_detail().is_none());
     }

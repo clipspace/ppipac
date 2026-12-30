@@ -607,6 +607,7 @@ export const cs: Record<TranslationKey, string> = {
   "message.sendError.network":
     "Žádné připojení. Zkuste to znovu, až budete online.",
   "message.sendError.generic": "Zprávu se nepodařilo odeslat.",
+  "message.sendError.unconfirmed": "Doručení zatím není potvrzené. Zkusí se to znovu samo.",
 
   "composer.pollsReadOnly":
     "Vytváření anket není na tomto zdroji dostupné; existující ankety zůstávají čitelné.",

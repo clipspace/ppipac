@@ -594,6 +594,7 @@ export const pt: Record<TranslationKey, string> = {
   "message.sendError.session": "Esta conta precisa de se voltar a ligar.",
   "message.sendError.network": "Sem ligação. Tente novamente quando estiver online.",
   "message.sendError.generic": "Não foi possível enviar a mensagem.",
+  "message.sendError.unconfirmed": "A entrega ainda não foi confirmada. Será tentada novamente automaticamente.",
   "composer.pollsReadOnly": "A criação de sondagens não está disponível nesta fonte; as sondagens existentes continuam legíveis.",
   "composer.mentionAll": "Marcar todos",
   "composer.mentions": "Mencionar alguém",

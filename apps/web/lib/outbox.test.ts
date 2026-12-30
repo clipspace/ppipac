@@ -7,11 +7,14 @@ import {
   confirmedOutboxIds,
   createOutboxEntry,
   decideServerFailedMessage,
+  decideServerSendResponse,
   findOutboxEntry,
   finishOutboxFlush,
   isOutboxPausedMessage,
   isOutboxQueuedMessage,
   isRetryableFailure,
+  isServerMessageConfirmed,
+  isUncertainServerPending,
   markOptimisticPaused,
   markOptimisticQueued,
   markOutboxFailed,
@@ -25,16 +28,20 @@ import {
   outboxBackoffMs,
   outboxCounts,
   outboxFailureDisposition,
+  outboxWaitReason,
   parseOutboxEntries,
   parseServerSendError,
   recoverOutboxEntries,
   rekeyOutboxEntry,
   removeOutboxEntry,
   requestOutboxFlush,
+  requeueServerFailedOutbox,
   resumePausedOutboxEntries,
   retryOutboxEntry,
   sendFailureCode,
   serializeOutboxEntries,
+  serverFailedAutoRequeueCode,
+  serverMessageRemoteId,
   updateOutboxAfterUpload,
   upsertOutboxEntry,
   OUTBOX_MAX_BACKOFF_MS,
@@ -237,6 +244,22 @@ describe("failure classification", () => {
     expect(classifySendFailure({ status: 403, code: "forbidden" })).toBe("permanent");
     expect(classifySendFailure({ status: 413, code: "file_too_large" })).toBe("permanent");
     expect(classifySendFailure(new Error("totally unexpected"))).toBe("unknown");
+    expect(
+      classifySendFailure({
+        name: "AbortError",
+        message: "The operation was aborted.",
+      }),
+    ).toBe("network");
+    expect(classifySendFailure({ code: "econnaborted" })).toBe("transient");
+    expect(classifySendFailure({ status: 503, code: "unavailable" })).toBe(
+      "transient",
+    );
+    expect(classifySendFailure({ status: 504, code: "gateway_timeout" })).toBe(
+      "transient",
+    );
+    expect(sendFailureCode({ name: "AbortError", message: "aborted" })).toBe(
+      "network_error",
+    );
     expect(isRetryableFailure("network")).toBe(true);
     expect(isRetryableFailure("transient")).toBe(true);
     expect(isRetryableFailure("unknown")).toBe(true);
@@ -466,6 +489,181 @@ describe("201 failed row decisions", () => {
     expect(decideServerFailedMessage(message, 1).action).toBe("retry");
     expect(decideServerFailedMessage(message, 2).action).toBe("retry");
     expect(decideServerFailedMessage(message, 3).action).toBe("fail");
+  });
+
+  it("treats unconfirmed failed rows as retryable", () => {
+    const decision = decideServerFailedMessage(
+      {
+        raw_metadata: {
+          send_error: {
+            code: "unconfirmed",
+            message: "no send response from the bridge",
+            at: "x",
+          },
+        },
+      },
+      1,
+    );
+    expect(decision).toMatchObject({ action: "retry", code: "unconfirmed" });
+  });
+});
+
+describe("uncertain pending 201 rows and reconcile", () => {
+  it("keeps pending rows without a remote id uncertain, not confirmed", () => {
+    const pending = {
+      status: "pending" as const,
+      raw_metadata: null,
+    };
+    expect(serverMessageRemoteId(pending)).toBeNull();
+    expect(isServerMessageConfirmed(pending)).toBe(false);
+    expect(isUncertainServerPending(pending)).toBe(true);
+    expect(decideServerSendResponse(pending, 1)).toMatchObject({
+      action: "uncertain",
+      code: "unconfirmed",
+    });
+
+    const topLevelRemote = { ...pending, remote_id: "wa-remote-1" };
+    expect(serverMessageRemoteId(topLevelRemote)).toBe("wa-remote-1");
+    expect(isServerMessageConfirmed(topLevelRemote)).toBe(true);
+    expect(isUncertainServerPending(topLevelRemote)).toBe(false);
+    expect(decideServerSendResponse(topLevelRemote, 1).action).toBe(
+      "reconcile",
+    );
+
+    const rawRemote = {
+      ...pending,
+      raw_metadata: { remote_id: "wa-remote-2" },
+    };
+    expect(isServerMessageConfirmed(rawRemote)).toBe(true);
+    expect(decideServerSendResponse(rawRemote, 1).action).toBe("reconcile");
+    expect(
+      decideServerSendResponse({ status: "sent", raw_metadata: null }, 1)
+        .action,
+    ).toBe("reconcile");
+  });
+
+  it("removes the outbox entry only after a settled server row", () => {
+    const queued = entry({ client_id: "c1", temporary_id: "local:1" });
+    const row = optimisticMessageFromEntry(queued, "user-1") as Message;
+    const pendingServer = {
+      ...row,
+      id: "server-pending",
+      status: "pending" as const,
+      raw_metadata: null,
+    };
+    expect(confirmedOutboxIds([pendingServer], [queued])).toEqual([]);
+    const dispatched = {
+      ...pendingServer,
+      remote_id: "wa-1",
+    } as unknown as Message;
+    expect(confirmedOutboxIds([dispatched], [queued])).toEqual(["c1"]);
+    const sent = { ...pendingServer, status: "sent" as const };
+    expect(confirmedOutboxIds([sent], [queued])).toEqual(["c1"]);
+  });
+
+  it("renders an uncertain retry as subtle queued copy", () => {
+    const base = entry();
+    const [retry] = markOutboxRetry([base], "client-1", "unconfirmed", 2_000);
+    const row = optimisticMessageFromEntry(retry!, "user-1") as Message;
+    expect(isOutboxQueuedMessage(row)).toBe(true);
+    expect(outboxWaitReason(row, true)).toBe("retry");
+    expect(
+      (row.raw_metadata as { outbox?: { error?: string } }).outbox?.error,
+    ).toBe("unconfirmed");
+  });
+});
+
+describe("auto-requeueing server failed rows", () => {
+  function failedServerRow(
+    overrides: Partial<Message> & { remote_id?: string | null } = {},
+  ): Message {
+    const base = entry();
+    const row = optimisticMessageFromEntry(base, "user-1") as Message;
+    return {
+      ...row,
+      id: "server-failed-1",
+      status: "failed",
+      raw_metadata: {
+        send_error: {
+          code: "unconfirmed",
+          message: "no send response from the bridge",
+          at: "2026-12-27T10:00:00.000Z",
+        },
+      },
+      ...overrides,
+    };
+  }
+
+  it("requeues an unconfirmed failed row under the same client_id", () => {
+    const row = failedServerRow();
+    expect(serverFailedAutoRequeueCode(row)).toBe("unconfirmed");
+    const result = requeueServerFailedOutbox([row], [], {
+      senderId: "user-1",
+      nowMs: 5_000,
+    });
+    expect(result.changed).toBe(true);
+    expect(result.requeued).toHaveLength(1);
+    expect(result.entries).toHaveLength(1);
+    expect(result.entries[0]).toMatchObject({
+      client_id: "client-1",
+      temporary_id: "server-failed-1",
+      chat_id: "chat-1",
+      status: "queued",
+      last_error: "unconfirmed",
+      body: { client_id: "client-1", text: "hello" },
+    });
+  });
+
+  it("requeues an existing failed entry and leaves queued entries alone", () => {
+    const row = failedServerRow();
+    const failedEntry = markOutboxFailed([entry()], "client-1", "send_failed", 1_000);
+    const result = requeueServerFailedOutbox([row], failedEntry, {
+      senderId: "user-1",
+      nowMs: 5_000,
+    });
+    expect(result.changed).toBe(true);
+    expect(result.entries[0]).toMatchObject({
+      client_id: "client-1",
+      status: "queued",
+      last_error: "unconfirmed",
+    });
+
+    const alreadyQueued = [entry({ next_attempt_at: "2026-12-27T10:00:05.000Z" })];
+    const kept = requeueServerFailedOutbox([row], alreadyQueued, {
+      senderId: "user-1",
+      nowMs: 5_000,
+    });
+    expect(kept.changed).toBe(false);
+    expect(kept.entries).toEqual(alreadyQueued);
+    expect(kept.requeued).toHaveLength(1);
+  });
+
+  it("ignores permanent, dispatched and special rows", () => {
+    const permanent = failedServerRow({
+      raw_metadata: {
+        send_error: { code: "http_400", message: "bad", at: "x" },
+      },
+    });
+    const dispatched = {
+      ...failedServerRow(),
+      remote_id: "wa-remote-1",
+    } as Message;
+    const reserved = failedServerRow({ client_id: "caption:1" });
+    const locked = failedServerRow({
+      raw_metadata: {
+        send_error: { code: "locked", message: "locked", at: "x" },
+      },
+    });
+    for (const row of [permanent, dispatched, reserved, locked]) {
+      expect(serverFailedAutoRequeueCode(row)).toBeNull();
+    }
+    expect(
+      requeueServerFailedOutbox(
+        [permanent, dispatched, reserved, locked],
+        [],
+        { senderId: "user-1" },
+      ).changed,
+    ).toBe(false);
   });
 });
 
