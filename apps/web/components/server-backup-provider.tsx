@@ -20,6 +20,8 @@ import {
 import {
   SERVER_BACKUP_REFRESH_EVENT,
   attemptServerBackupAction,
+  emptyServerBackupStatus,
+  isServerBackupUnsupportedError,
   markServerBackupConnectIntent,
   serverBackupErrorKeyFor,
   serverBackupMoveBlockReason,
@@ -122,25 +124,16 @@ function ServerBackupAccountProvider({
         if (seq !== requestSeqRef.current) return;
         // An older server without the endpoint cannot have pending server
         // backups this client knows how to resolve; do not block the app.
-        if (isApiError(cause) && (cause.status === 404 || cause.status === 405)) {
-          setStatus((previous) =>
-            previous ?? {
-              pending: false,
-              files: [],
-              total_bytes: 0,
-              drive_configured: false,
-              drive_connected: false,
-              can_move: false,
-            },
-          );
+        if (isServerBackupUnsupportedError(cause)) {
+          setStatus((previous) => previous ?? emptyServerBackupStatus());
           setLoadState("ready");
           setLoadErrorKey(null);
           return;
         }
-        if (!options?.silent) {
-          setLoadErrorKey(serverBackupErrorKeyFor(cause));
-          setLoadState("error");
-        }
+        // Keep a previously known pending status on screen so a transient
+        // network error never unlocks the forced gate; the notice offers retry.
+        setLoadErrorKey(serverBackupErrorKeyFor(cause));
+        if (!options?.silent) setLoadState("error");
       }
     },
     [authStatus, user],
@@ -149,6 +142,17 @@ function ServerBackupAccountProvider({
   const refresh = useCallback(async () => {
     await loadStatus({ silent: true });
   }, [loadStatus]);
+
+  /** A successful move/delete just made the archive disappear locally. */
+  const markResolved = useCallback(() => {
+    setStatus((previous) =>
+      previous
+        ? { ...previous, pending: false, files: [], total_bytes: 0 }
+        : previous,
+    );
+    setLoadErrorKey(null);
+    setActionErrorKey(null);
+  }, []);
 
   const connectDrive = useCallback(async () => {
     if (busyRef.current) return;
@@ -211,12 +215,25 @@ function ServerBackupAccountProvider({
           message: t("settings.serverBackup.moved"),
           tone: "success",
         });
+        markResolved();
         await loadStatus({ silent: true });
         return true;
       }
+      if (outcome.code === "no_pending_backup") {
+        // Another tab or the server's unlock auto-move already resolved it.
+        markResolved();
+        void loadStatus({ silent: true });
+        return true;
+      }
       setActionErrorKey(outcome.key);
+      if (outcome.code === "vault_locked") {
+        setStatus((previous) =>
+          previous
+            ? { ...previous, vault_locked: true, can_move: false }
+            : previous,
+        );
+      }
       if (
-        outcome.code === "no_pending_backup" ||
         outcome.code === "drive_not_connected" ||
         outcome.code === "drive_not_configured" ||
         outcome.code === "plain_mode_unsupported" ||
@@ -235,7 +252,7 @@ function ServerBackupAccountProvider({
       busyRef.current = false;
       setMoveBusy(false);
     }
-  }, [connectDrive, loadStatus, pushToast, storageMode, t]);
+  }, [connectDrive, loadStatus, markResolved, pushToast, storageMode, t]);
 
   const deleteBackup = useCallback(async (): Promise<boolean> => {
     if (busyRef.current) return false;
@@ -251,6 +268,7 @@ function ServerBackupAccountProvider({
           message: t("settings.serverBackup.deleted"),
           tone: "success",
         });
+        markResolved();
         await loadStatus({ silent: true });
         return true;
       }
@@ -269,9 +287,22 @@ function ServerBackupAccountProvider({
       busyRef.current = false;
       setDeleteBusy(false);
     }
-  }, [loadStatus, pushToast, t]);
+  }, [loadStatus, markResolved, pushToast, t]);
 
   const clearActionError = useCallback(() => setActionErrorKey(null), []);
+
+  // Locking or signing out clears the last status; unlocking starts a clean
+  // fetch and the auto-move effect below runs once Drive is ready again.
+  useEffect(() => {
+    if (authStatus === "unlocked" && user) return;
+    requestSeqRef.current += 1;
+    autoSignatureRef.current = null;
+    forceAutoMoveRef.current = false;
+    setStatus(null);
+    setLoadErrorKey(null);
+    setActionErrorKey(null);
+    setLoadState("loading");
+  }, [authStatus, user]);
 
   // Initial fetch after auth restore/unlock, plus foreground refresh and
   // notifications from Drive settings.

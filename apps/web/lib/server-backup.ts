@@ -40,6 +40,25 @@ export function notifyServerBackupRefresh(): void {
   window.dispatchEvent(new Event(SERVER_BACKUP_REFRESH_EVENT));
 }
 
+/** Older servers predate the legacy server-backup endpoints (404/405). */
+export function isServerBackupUnsupportedError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const status = (error as { status?: unknown }).status;
+  return status === 404 || status === 405;
+}
+
+/** Clean "nothing pending" status for a server without the endpoints. */
+export function emptyServerBackupStatus(): ServerBackupStatus {
+  return {
+    pending: false,
+    files: [],
+    total_bytes: 0,
+    drive_configured: false,
+    drive_connected: false,
+    can_move: false,
+  };
+}
+
 export const SERVER_BACKUP_POLL_MS = 10_000;
 
 function asRecord(raw: unknown): Record<string, unknown> | null {
@@ -123,6 +142,7 @@ export function parseServerBackupDeleteResult(
 const SERVER_BACKUP_ERROR_KEYS: Record<string, TranslationKey> = {
   drive_not_configured: "settings.backupDrive.error.notConfigured",
   plain_mode_unsupported: "settings.backupDrive.error.plainMode",
+  plain_mode: "settings.backupDrive.error.plainMode",
   drive_not_connected: "settings.backupDrive.error.notConnected",
   vault_locked: "settings.backupDrive.error.locked",
   locked: "settings.backupDrive.error.locked",
@@ -140,6 +160,19 @@ export function serverBackupErrorCode(error: unknown): string | null {
   if (!error || typeof error !== "object") return null;
   const code = (error as { code?: unknown }).code;
   return typeof code === "string" ? code : null;
+}
+
+/**
+ * The export route answers 409 `server_backup_pending` while a legacy server
+ * backup still exists. Some older bodies also carry the pending flag in the
+ * code alone, so both the status and code are accepted.
+ */
+export function isServerBackupPendingError(error: unknown): boolean {
+  if (isServerBackupUnsupportedError(error)) return false;
+  const code = serverBackupErrorCode(error)?.trim().toLowerCase();
+  if (code !== "server_backup_pending") return false;
+  const status = (error as { status?: unknown }).status;
+  return typeof status !== "number" || status === 409;
 }
 
 export function serverBackupErrorKey(

@@ -13,8 +13,11 @@ import {
 import {
   SERVER_BACKUP_POLL_MS,
   attemptServerBackupAction,
+  emptyServerBackupStatus,
   formatServerBackupSize,
   isExportBlockedByServerBackup,
+  isServerBackupPendingError,
+  isServerBackupUnsupportedError,
   parseServerBackupDeleteResult,
   parseServerBackupMoveResult,
   parseServerBackupStatus,
@@ -144,6 +147,9 @@ describe("server backup error mapping", () => {
     expect(serverBackupErrorKey("plain_mode_unsupported")).toBe(
       "settings.backupDrive.error.plainMode",
     );
+    expect(serverBackupErrorKey("plain_mode")).toBe(
+      "settings.backupDrive.error.plainMode",
+    );
     expect(serverBackupErrorKey("no_pending_backup")).toBe(
       "settings.serverBackup.error.noPending",
     );
@@ -177,6 +183,43 @@ describe("server backup error mapping", () => {
     expect(serverBackupErrorKeyFor(new Error("plain"))).toBe(
       "settings.serverBackup.error.generic",
     );
+  });
+
+  it("detects pending 409 server_backup_pending errors and unsupported old servers", () => {
+    const pending = new ApiError(409, "server_backup_pending", "pending");
+    expect(isServerBackupPendingError(pending)).toBe(true);
+    expect(serverBackupErrorKeyFor(pending)).toBe(
+      "settings.export.blockedPending",
+    );
+    expect(isServerBackupPendingError(new ApiError(409, "other", "other"))).toBe(
+      false,
+    );
+    expect(isServerBackupPendingError({ code: "server_backup_pending" })).toBe(
+      true,
+    );
+    expect(isServerBackupPendingError({ code: "server_backup_pending", status: 500 })).toBe(
+      false,
+    );
+    expect(isServerBackupPendingError(null)).toBe(false);
+
+    expect(isServerBackupUnsupportedError(new ApiError(404, "not_found", ""))).toBe(
+      true,
+    );
+    expect(isServerBackupUnsupportedError(new ApiError(405, "unsupported", ""))).toBe(
+      true,
+    );
+    expect(isServerBackupUnsupportedError(new ApiError(500, "internal_error", ""))).toBe(
+      false,
+    );
+    expect(isServerBackupUnsupportedError(null)).toBe(false);
+    expect(emptyServerBackupStatus()).toEqual({
+      pending: false,
+      files: [],
+      total_bytes: 0,
+      drive_configured: false,
+      drive_connected: false,
+      can_move: false,
+    });
   });
 });
 
