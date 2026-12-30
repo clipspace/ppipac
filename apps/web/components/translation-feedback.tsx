@@ -1,11 +1,11 @@
 "use client";
 //Co-created by ai DeepSeek V4.1 Flash 1017
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import { Button, buttonClass } from "@/components/ui/button";
 import { Modal } from "@/components/ui/dialog";
-import { inputClass } from "@/components/ui/field";
+import { Field, inputClass } from "@/components/ui/field";
 import {
   buildTranslationIssueUrl,
   TRANSLATION_KEYS,
@@ -28,6 +28,10 @@ export function TranslationFeedback({
   variant = "link",
 }: TranslationFeedbackProps) {
   const { locale, t } = useI18n();
+  const id = useId();
+  const keyId = `${id}-key`;
+  const currentLabelId = `${id}-current-label`;
+  const suggestedId = `${id}-suggested`;
   const [open, setOpen] = useState(false);
   const [key, setKey] = useState<TranslationKey>(translationKey);
   const [suggested, setSuggested] = useState("");
@@ -63,7 +67,7 @@ export function TranslationFeedback({
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className={`text-xs text-moss underline decoration-edge underline-offset-4 hover:text-ink ${className}`}
+          className={`inline-flex min-h-11 items-center text-meta text-moss underline decoration-edge underline-offset-4 transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${className}`}
         >
           {t("common.suggestBetterTranslation")}
         </button>
@@ -77,14 +81,19 @@ export function TranslationFeedback({
         width="md"
         footer={
           <>
-            <Button variant="quiet" size="sm" onClick={() => setOpen(false)}>
+            <Button
+              variant="quiet"
+              size="sm"
+              onClick={() => setOpen(false)}
+              className="max-sm:flex-1"
+            >
               {t("common.cancel")}
             </Button>
             <a
               href={issueUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className={buttonClass("primary", "sm")}
+              className={buttonClass("primary", "sm", "max-sm:flex-1")}
               onClick={() => setOpen(false)}
             >
               {t("feedback.open")}
@@ -93,16 +102,14 @@ export function TranslationFeedback({
         }
       >
         <div className="space-y-4">
-          <label className="block space-y-1.5">
-            <span className="block text-xs font-semibold text-ink">
-              {t("feedback.key")}
-            </span>
+          <Field htmlFor={keyId} label={t("feedback.key")}>
             <select
+              id={keyId}
               value={key}
               onChange={(event) =>
                 setKey(event.target.value as TranslationKey)
               }
-              className="block w-full rounded-control border border-edge bg-paper-raised px-3 py-2.5 text-sm text-ink focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+              className={inputClass}
             >
               {TRANSLATION_KEYS.map((entry) => (
                 <option key={entry} value={entry}>
@@ -110,31 +117,34 @@ export function TranslationFeedback({
                 </option>
               ))}
             </select>
-          </label>
+          </Field>
 
           <div className="space-y-1.5">
-            <span className="block text-xs font-semibold text-ink">
+            <span id={currentLabelId} className="yord-label block">
               {t("common.currentText")}
             </span>
-            <p className="rounded-control border border-rule bg-paper-sunk px-3 py-2 text-sm leading-6 text-ink">
+            <p
+              aria-labelledby={currentLabelId}
+              className="min-h-12 rounded-control border border-rule bg-paper-sunk px-3 py-2.5 text-base leading-6 text-ink"
+            >
               {current || "—"}
             </p>
           </div>
 
-          <label className="block space-y-1.5">
-            <span className="block text-xs font-semibold text-ink">
-              {t("common.suggestedTranslation")}
-            </span>
+          <Field htmlFor={suggestedId} label={t("common.suggestedTranslation")}>
             <textarea
+              id={suggestedId}
               value={suggested}
               onChange={(event) => setSuggested(event.target.value)}
               rows={3}
               placeholder={t("feedback.suggestedPlaceholder")}
-              className={inputClass}
+              className={`${inputClass} min-h-[6.5rem] resize-y`}
             />
-          </label>
+          </Field>
 
-          <p className="text-xs leading-5 text-moss">{t("common.githubIssueNote")}</p>
+          <p className="yord-notice yord-notice-plain">
+            {t("common.githubIssueNote")}
+          </p>
         </div>
       </Modal>
     </>
