@@ -556,7 +556,7 @@ impl AppState {
         let scheduler_wake = Arc::clone(&self.scheduler_wake);
         // A detached handle shares every component; the unlock listener needs it
         // to replay lobby copies into a vault that just opened.
-        let app = self.detached();
+        let app = Arc::new(self.detached());
 
         tokio::spawn(async move {
             loop {

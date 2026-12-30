@@ -61,6 +61,7 @@ const PLACEHOLDER_NAMES: &[&str] = &[
 #[must_use]
 pub fn looks_like_opaque_contact_token(value: &str) -> bool {
     let trimmed = value.trim();
+    let trimmed = trimmed.strip_prefix('@').unwrap_or(trimmed);
     if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
         return false;
     }
@@ -84,6 +85,60 @@ pub fn looks_like_opaque_contact_token(value: &str) -> bool {
     (length >= 18 && !has_vowel) || length >= 24
 }
 
+/// True for a raw LID/JID-shaped token even when the domain is not one of the
+/// known WhatsApp suffixes (`166279759564999@lid`, `123:0@hosted.lid`,
+/// `166279759564999@something`).
+fn looks_like_lid_or_jid_token(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    if contains_jid(&lower) {
+        return true;
+    }
+    let Some((user, domain)) = lower.split_once('@') else {
+        return false;
+    };
+    if user.is_empty()
+        || domain.is_empty()
+        || lower.chars().any(char::is_whitespace)
+        || !domain
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-'))
+    {
+        return false;
+    }
+    domain == "lid"
+        || domain.ends_with(".lid")
+        || user
+            .chars()
+            .all(|character| character.is_ascii_digit() || matches!(character, ':' | '_' | '-'))
+}
+
+/// True for a formatted phone label (`+420722716449`) that is safe to show as
+/// a notification sender fallback. Bare digit strings (raw LID digits) and
+/// masked numbers are deliberately rejected; they are opaque ids, not phones.
+#[must_use]
+pub fn valid_sender_phone_label(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.len() < 8 || trimmed.len() > 32 {
+        return None;
+    }
+    let rest = trimmed.strip_prefix('+')?;
+    if !rest.chars().all(|character| {
+        character.is_ascii_digit() || matches!(character, ' ' | '-' | '(' | ')' | '.')
+    }) {
+        return None;
+    }
+    let digits = rest.chars().filter(char::is_ascii_digit).count();
+    (digits >= 6).then(|| trimmed.to_owned())
+}
+
+/// Best safe display label for a notification sender: a plausible human name
+/// first, otherwise a formatted phone number. Raw LID/JID ids, opaque username
+/// tokens and bare digits return `None` so callers fall back to neutral.
+#[must_use]
+pub fn valid_sender_label(value: &str) -> Option<String> {
+    valid_contact_name(value).or_else(|| valid_sender_phone_label(value))
+}
+
 /// Return the trimmed name when it is a plausible human/saved contact name.
 ///
 /// Rejects empty strings, masked phone placeholders (`+420∙∙∙∙∙∙∙66`),
@@ -99,7 +154,7 @@ pub fn valid_contact_name(value: &str) -> Option<String> {
     if trimmed.chars().any(is_mask_character) {
         return None;
     }
-    if contains_jid(trimmed) {
+    if looks_like_lid_or_jid_token(trimmed) {
         return None;
     }
     if looks_like_opaque_contact_token(trimmed) {
@@ -168,9 +223,40 @@ mod tests {
             "---",
             "d5ifzkzfxtjnzas5yrrzslrzs",
             "anna123456789",
+            "@d5ifzkzfxtjnzas5yrrzslrzs",
+            "166279759564999@lid",
+            "166279759564999@something",
+            "166279759564999:0@hosted.lid",
+            "166279759564999",
         ] {
             assert_eq!(valid_contact_name(raw), None, "{raw:?}");
             assert!(is_placeholder_name(raw), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn sender_labels_accept_names_or_formatted_phones_only() {
+        assert_eq!(valid_sender_label("Kubík").as_deref(), Some("Kubík"));
+        assert_eq!(
+            valid_sender_label("+420722716449").as_deref(),
+            Some("+420722716449")
+        );
+        assert_eq!(
+            valid_sender_label("+420 722 716 449").as_deref(),
+            Some("+420 722 716 449")
+        );
+        for raw in [
+            "166279759564999",
+            "420722716449",
+            "166279759564999@lid",
+            "420722716449@s.whatsapp.net",
+            "d5ifzkzfxtjnzas5yrrzslrzs",
+            "@d5ifzkzfxtjnzas5yrrzslrzs",
+            "+420∙∙∙∙∙∙∙66",
+            "+420******66",
+            "",
+        ] {
+            assert_eq!(valid_sender_label(raw), None, "{raw:?}");
         }
     }
 

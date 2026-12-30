@@ -34,6 +34,7 @@ use uuid::Uuid;
 
 use crate::contact_names::{
     is_non_person_jid, is_placeholder_name, looks_like_opaque_contact_token, valid_contact_name,
+    valid_sender_phone_label,
 };
 use crate::crypto::{self, UserKey};
 use crate::error::AppError;
@@ -8988,6 +8989,43 @@ impl UserStorage {
                 return Ok(Some(name));
             }
         }
+        // No usable saved/participant name: a stored formatted phone beats the
+        // raw LID/JID/opaque token the caller might otherwise print. The phone
+        // must come from a stored column (not from the LID digits themselves).
+        let stored_phone = sqlx::query(
+            "SELECT phone_number FROM contacts \
+             WHERE (remote_id = ? OR remote_id = ?) \
+               AND phone_number IS NOT NULL AND TRIM(phone_number) <> '' \
+             ORDER BY updated_at DESC",
+        )
+        .bind(sender_id)
+        .bind(canonical)
+        .fetch_all(&self.pool)
+        .await?;
+        for row in stored_phone {
+            let value: Option<String> = row.try_get("phone_number")?;
+            if let Some(phone) = value.as_deref().and_then(valid_sender_phone_label) {
+                return Ok(Some(phone));
+            }
+        }
+        let participant_phones = sqlx::query(
+            "SELECT phone_number FROM chat_participants \
+             WHERE chat_id = ? \
+               AND (remote_id = ? OR remote_id = ?) \
+               AND phone_number IS NOT NULL AND TRIM(phone_number) <> '' \
+             ORDER BY updated_at DESC",
+        )
+        .bind(chat_id.to_string())
+        .bind(sender_id)
+        .bind(canonical)
+        .fetch_all(&self.pool)
+        .await?;
+        for row in participant_phones {
+            let value: Option<String> = row.try_get("phone_number")?;
+            if let Some(phone) = value.as_deref().and_then(valid_sender_phone_label) {
+                return Ok(Some(phone));
+            }
+        }
         Ok(None)
     }
 
@@ -14256,6 +14294,95 @@ mod tests {
                 .expect("name"),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn notification_sender_name_rejects_lid_and_opaque_names_with_phone_fallback() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "group-raw-lid@g.us", "Team").await;
+        let lid = "166279759564999@lid";
+        let canonical = "420722716449@s.whatsapp.net";
+        storage
+            .upsert_chat_alias(lid, canonical, None)
+            .await
+            .expect("alias");
+        // Simulate a legacy contact row whose name was an opaque username and
+        // whose only valid display is the stored phone number.
+        sqlx::query(
+            "INSERT INTO contacts \
+             (id, remote_id, name, phone_number, avatar_url, updated_at) \
+             VALUES (?, ?, ?, ?, NULL, ?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(canonical)
+        .bind("d5ifzkzfxtjnzas5yrrzslrzs")
+        .bind("+420722716449")
+        .bind(now_ms())
+        .execute(storage.pool())
+        .await
+        .expect("legacy opaque contact");
+        assert_eq!(
+            storage
+                .notification_sender_name(chat.id, lid, None)
+                .await
+                .expect("name")
+                .as_deref(),
+            Some("+420722716449")
+        );
+
+        // A LID-shaped contact name with no phone falls back to neutral None.
+        let bare_lid = "166279759564998@lid";
+        sqlx::query(
+            "INSERT INTO contacts \
+             (id, remote_id, name, phone_number, avatar_url, updated_at) \
+             VALUES (?, ?, ?, NULL, NULL, ?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(bare_lid)
+        .bind("166279759564998")
+        .bind(now_ms())
+        .execute(storage.pool())
+        .await
+        .expect("legacy lid contact");
+        assert_eq!(
+            storage
+                .notification_sender_name(chat.id, bare_lid, None)
+                .await
+                .expect("name"),
+            None
+        );
+
+        // Raw JID/opaque participant rows are rejected as well.
+        storage
+            .upsert_chat_participants(
+                chat.id,
+                &[
+                    ChatParticipant {
+                        id: "166279759564997@lid".to_owned(),
+                        name: Some("166279759564997@lid".to_owned()),
+                        phone_number: None,
+                        admin: None,
+                    },
+                    ChatParticipant {
+                        id: "166279759564996@lid".to_owned(),
+                        name: Some("d5ifzkzfxtjnzas5yrrzslrzs".to_owned()),
+                        phone_number: None,
+                        admin: None,
+                    },
+                ],
+            )
+            .await
+            .expect("participants");
+        for sender in ["166279759564997@lid", "166279759564996@lid"] {
+            assert_eq!(
+                storage
+                    .notification_sender_name(chat.id, sender, None)
+                    .await
+                    .expect("name"),
+                None,
+                "{sender}"
+            );
+        }
     }
 
     #[tokio::test]

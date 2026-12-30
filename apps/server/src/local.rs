@@ -1585,7 +1585,7 @@ where
 /// Replay everything that waited for this vault: first what this process holds
 /// in memory together with what an earlier process left sealed on disk, then
 /// the bridge events. Does nothing while the vault is locked.
-pub async fn flush_inbox(state: &AppState, user: &User) {
+pub async fn flush_inbox(state: &Arc<AppState>, user: &User) {
     let lock = state.local.replay_lock(user.id).await;
     let _replay = lock.lock().await;
     if user.storage_mode == StorageMode::Encrypted {
