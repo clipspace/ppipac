@@ -24,6 +24,7 @@ import { ControlRoom, useControlRoom } from "@/components/control-room";
 import { Conversation } from "@/components/conversation";
 import { DetailsDrawer } from "@/components/details-drawer";
 import { ScheduledPanel } from "@/components/scheduled-panel";
+import { ShellDock } from "@/components/shell-dock";
 import { ThreadPanel } from "@/components/thread-panel";
 import { useAuth } from "@/components/providers";
 import { useRealtime } from "@/components/realtime-provider";
@@ -2586,6 +2587,11 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   }, []);
 
   const chatForDetails = activeChat;
+  const unreadChats = chats.reduce(
+    (total, chat) =>
+      total + (!chat.archived && chat.unread_count > 0 ? 1 : 0),
+    0,
+  );
 
   function handleBack() {
     closeThread();
@@ -2595,17 +2601,18 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const rightOpen = Boolean(threadParent) || Boolean(detailsOpen && chatForDetails);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="shell-workspace relative flex min-h-0 flex-1 flex-col bg-paper">
       <h1 className="sr-only">Conversations</h1>
 
       <div
-        className={`grid min-h-0 flex-1 md:grid-cols-[18.75rem_minmax(0,1fr)] ${
+        className={`shell-workspace-panes grid min-h-0 flex-1 gap-2 md:grid-cols-[18.75rem_minmax(0,1fr)] md:p-2 ${
           rightOpen
             ? "xl:grid-cols-[20rem_minmax(0,1fr)_22rem]"
             : "xl:grid-cols-[20rem_minmax(0,1fr)]"
         }`}
       >
-        <div className={chatId ? "hidden min-h-0 md:flex" : "flex min-h-0"}>
+        <div className={chatId ? "hidden min-h-0 min-w-0 md:flex" : "flex min-h-0 min-w-0"}>
+          <div className="shell-pane shell-pane-list flex min-h-0 w-full flex-1 overflow-hidden md:rounded-[20px] md:border md:border-rule md:bg-paper-sunk">
           <ChatList
             chats={chats}
             loading={chatsLoading}
@@ -2622,9 +2629,11 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             onOpenScheduled={() => setScheduledOpen(true)}
             className="w-full"
           />
+          </div>
         </div>
 
-        <div className={chatId ? "flex min-h-0" : "hidden min-h-0 md:flex"}>
+        <div className={chatId ? "flex min-h-0 min-w-0" : "hidden min-h-0 min-w-0 md:flex"}>
+          <div className="shell-pane shell-pane-chat flex min-h-0 w-full flex-1 overflow-hidden md:rounded-[20px] md:border md:border-rule md:bg-paper">
           <Conversation
             chat={activeChat}
             chatId={chatId}
@@ -2675,6 +2684,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             onOpenThread={(message) => void openThread(message)}
             onCreatePoll={createPoll}
           />
+          </div>
         </div>
 
         {rightOpen ? (
@@ -2685,8 +2695,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
                 closeThread();
                 setDetailsOpen(false);
               }}
-              className="fixed inset-0 z-30 bg-[color-mix(in_srgb,#0a120c_30%,transparent)] xl:hidden"
+              className="fixed inset-0 z-30 bg-[color-mix(in_srgb,var(--color-backdrop)_35%,transparent)] xl:hidden"
             />
+            <div className="shell-pane shell-pane-side contents xl:block xl:min-h-0 xl:overflow-hidden xl:rounded-[20px] xl:border xl:border-rule xl:bg-paper [&>aside]:xl:h-full [&>aside]:xl:border-l-0">
             {threadParent && chatForDetails ? (
               <ThreadPanel
                 chat={chatForDetails}
@@ -2731,9 +2742,11 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
                 onUnsnooze={unsnoozeChat}
               />
             ) : null}
+            </div>
           </>
         ) : null}
       </div>
+      {!chatId ? <ShellDock unreadCount={unreadChats} /> : null}
       <ScheduledPanel
         open={scheduledOpen}
         onClose={() => setScheduledOpen(false)}

@@ -113,7 +113,11 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#0b0b0b",
+  colorScheme: "dark light",
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#000000" },
+    { media: "(prefers-color-scheme: light)", color: "#f5f4f5" },
+  ],
 };
 
 export default function RootLayout({
@@ -127,7 +131,7 @@ export default function RootLayout({
       suppressHydrationWarning
       className={`${instrument.variable} ${bricolage.variable} ${jost.variable} ${unbounded.variable}`}
     >
-      <body className="min-h-dvh bg-paper font-sans text-ink antialiased">
+      <body className="min-h-dvh bg-paper font-sans text-ink antialiased selection:bg-signal selection:text-paper">
         {/* Runs before the rest of the body is painted, so the stored
             appearance is already on <html> and there is no flash of the house
             theme. Keep in sync with lib/appearance.ts. */}
