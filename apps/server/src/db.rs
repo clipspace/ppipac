@@ -137,6 +137,10 @@ impl Database {
             .await?;
         self.ensure_bridge_account_user_disconnected_column()
             .await?;
+        self.ensure_drive_column("whatsapp_status", "last_error_code", "TEXT")
+            .await?;
+        self.ensure_drive_column("whatsapp_status", "sequence", "INTEGER NOT NULL DEFAULT 0")
+            .await?;
         self.ensure_drive_column("drive_backups", "messages", "INTEGER")
             .await?;
         self.ensure_drive_column("drive_media_deletions", "origin", "TEXT")
@@ -1177,7 +1181,7 @@ impl Database {
         user_id: Uuid,
     ) -> Result<Option<WhatsAppStatus>, AppError> {
         let row = sqlx::query(
-            "SELECT state, phone_number, last_error, updated_at \
+            "SELECT state, phone_number, last_error, last_error_code, sequence, updated_at \
              FROM whatsapp_status WHERE user_id = ?",
         )
         .bind(user_id.to_string())
@@ -1191,13 +1195,13 @@ impl Database {
             .ok_or_else(|| AppError::internal("invalid whatsapp state in database"))?;
         let phone_number: Option<String> = row.try_get("phone_number")?;
         let last_error: Option<String> = row.try_get("last_error")?;
+        let last_error_code: Option<String> = row.try_get("last_error_code")?;
+        let sequence: i64 = row.try_get("sequence")?;
         let updated_at: i64 = row.try_get("updated_at")?;
-        Ok(Some(WhatsAppStatus::new(
-            state,
-            phone_number,
-            last_error,
-            from_ms(updated_at),
-        )))
+        let mut status = WhatsAppStatus::new(state, phone_number, last_error, from_ms(updated_at));
+        status.last_error_code = last_error_code;
+        status.sequence = u64::try_from(sequence).unwrap_or(0);
+        Ok(Some(status))
     }
 
     pub async fn upsert_whatsapp_status(
@@ -1208,20 +1212,47 @@ impl Database {
         last_error: Option<&str>,
         updated_at: i64,
     ) -> Result<(), AppError> {
+        self.upsert_whatsapp_status_details(
+            user_id,
+            state,
+            phone_number,
+            last_error,
+            None,
+            0,
+            updated_at,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_whatsapp_status_details(
+        &self,
+        user_id: Uuid,
+        state: WhatsAppConnectionState,
+        phone_number: Option<&str>,
+        last_error: Option<&str>,
+        last_error_code: Option<&str>,
+        sequence: i64,
+        updated_at: i64,
+    ) -> Result<(), AppError> {
         sqlx::query(
             "INSERT INTO whatsapp_status \
-             (user_id, state, phone_number, last_error, updated_at) \
-             VALUES (?, ?, ?, ?, ?) \
+             (user_id, state, phone_number, last_error, last_error_code, sequence, updated_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT(user_id) DO UPDATE SET \
                state = excluded.state, \
                phone_number = excluded.phone_number, \
                last_error = excluded.last_error, \
+               last_error_code = excluded.last_error_code, \
+               sequence = excluded.sequence, \
                updated_at = excluded.updated_at",
         )
         .bind(user_id.to_string())
         .bind(state.as_str())
         .bind(phone_number)
         .bind(last_error)
+        .bind(last_error_code)
+        .bind(sequence)
         .bind(updated_at)
         .execute(&self.pool)
         .await?;
@@ -2998,6 +3029,8 @@ const SERVER_SCHEMA: &[&str] = &[
         state TEXT NOT NULL,
         phone_number TEXT,
         last_error TEXT,
+        last_error_code TEXT,
+        sequence INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
     )",
     "CREATE TABLE IF NOT EXISTS bridge_accounts (
@@ -3824,5 +3857,27 @@ mod tests {
         assert_eq!(status.state, WhatsAppConnectionState::Connected);
         assert!(status.connected);
         assert_eq!(status.phone_number.as_deref(), Some("+15551234567"));
+
+        db.upsert_whatsapp_status_details(
+            user.id,
+            WhatsAppConnectionState::Reconnecting,
+            Some("+15551234567"),
+            Some("The connection dropped. Reconnecting…"),
+            Some("network"),
+            7,
+            300,
+        )
+        .await
+        .expect("meta update");
+        let status = db
+            .get_whatsapp_status(user.id)
+            .await
+            .expect("status")
+            .expect("some");
+        assert_eq!(status.state, WhatsAppConnectionState::Reconnecting);
+        assert!(!status.connected);
+        assert_eq!(status.last_error_code.as_deref(), Some("network"));
+        assert_eq!(status.sequence, 7);
+        assert_eq!(status.updated_at.timestamp_millis(), 300);
     }
 }

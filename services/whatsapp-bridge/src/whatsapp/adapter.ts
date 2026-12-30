@@ -51,6 +51,8 @@ export interface AdapterCallbacks {
 export interface StartSessionOptions {
   /** Digits only, with the country code. */
   phoneNumber?: string;
+  /** Explicit pairing request: replace existing linked credentials first. */
+  replace?: boolean;
 }
 
 export interface SessionContext {

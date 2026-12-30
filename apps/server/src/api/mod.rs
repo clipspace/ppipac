@@ -8954,7 +8954,29 @@ async fn resume_whatsapp(state: &AppState, user: &crate::models::User) {
             return;
         }
     };
-    if stored.is_none_or(|status| status.state != WhatsAppConnectionState::Connected) {
+    let explicit_logout = stored.as_ref().is_some_and(|status| {
+        status.state == WhatsAppConnectionState::Disconnected
+            && status.last_error_code.as_deref() == Some(WHATSAPP_LOGGED_OUT_CODE)
+    });
+    if explicit_logout {
+        return;
+    }
+    // Use the live sidecar when it knows more than our last persisted row
+    // (for example after a server restart while the bridge kept running).
+    let live = live_bridge_whatsapp_status(state, user.id).await;
+    let live_resumable = live.as_ref().is_some_and(|status| {
+        matches!(
+            WhatsAppConnectionState::parse(&status.state),
+            Some(WhatsAppConnectionState::Connected | WhatsAppConnectionState::Reconnecting)
+        )
+    });
+    let stored_resumable = stored.as_ref().is_some_and(|status| {
+        matches!(
+            status.state,
+            WhatsAppConnectionState::Connected | WhatsAppConnectionState::Reconnecting
+        )
+    });
+    if !live_resumable && !stored_resumable {
         return;
     }
     // Same gate as `POST /whatsapp/start`: the bridge may only hold plaintext
@@ -8966,12 +8988,12 @@ async fn resume_whatsapp(state: &AppState, user: &crate::models::User) {
     let event_url = format!("{base}/internal/bridge/events");
     match state
         .bridge
-        .start_session(user.id, &event_url, &base, None)
+        .start_session(user.id, &event_url, &base, None, false)
         .await
     {
         Ok(bridge_status) => {
             let status = whatsapp_status_from_bridge(&bridge_status);
-            if let Err(error) = store_whatsapp_status(state, user.id, &status).await {
+            if let Err(error) = store_resumed_whatsapp_status(state, user.id, &status).await {
                 tracing::debug!(error = %error, "could not store resumed WhatsApp status");
             }
         }
@@ -16110,6 +16132,8 @@ async fn media_thumbnail(
 /* WhatsApp                                                                  */
 /* ------------------------------------------------------------------------- */
 
+const WHATSAPP_LOGGED_OUT_CODE: &str = "logged_out";
+
 fn whatsapp_status_from_bridge(status: &BridgeStatus) -> WhatsAppStatus {
     let state =
         WhatsAppConnectionState::parse(&status.state).unwrap_or(WhatsAppConnectionState::Error);
@@ -16120,7 +16144,37 @@ fn whatsapp_status_from_bridge(status: &BridgeStatus) -> WhatsAppStatus {
         parse_timestamp(&status.updated_at),
     );
     mapped.last_error_code = status.last_error_code.clone();
+    mapped.sequence = status.sequence.unwrap_or(0);
     mapped
+}
+
+async fn live_bridge_whatsapp_status(state: &AppState, user_id: Uuid) -> Option<BridgeStatus> {
+    match state.bridge.session_status(user_id).await {
+        Ok(status) => Some(status),
+        Err(error) => {
+            tracing::debug!(
+                kind = %bridge_error_code(&error),
+                "could not query live WhatsApp bridge status"
+            );
+            None
+        }
+    }
+}
+
+/// An event is stale when its bridge timestamp is older, or the timestamp is
+/// equal and its sequence is not newer. Legacy events without a sequence
+/// compare equal timestamps as accepted so older bridges keep working.
+fn whatsapp_status_is_stale(stored: &WhatsAppStatus, incoming: &WhatsAppStatus) -> bool {
+    if incoming.updated_at < stored.updated_at {
+        return true;
+    }
+    if incoming.updated_at > stored.updated_at {
+        return false;
+    }
+    if incoming.sequence == 0 && stored.sequence == 0 {
+        return false;
+    }
+    incoming.sequence <= stored.sequence
 }
 
 async fn store_whatsapp_status(
@@ -16130,14 +16184,163 @@ async fn store_whatsapp_status(
 ) -> Result<(), AppError> {
     state
         .db
-        .upsert_whatsapp_status(
+        .upsert_whatsapp_status_details(
             user_id,
             status.state,
             status.phone_number.as_deref(),
             status.last_error.as_deref(),
+            status.last_error_code.as_deref(),
+            i64::try_from(status.sequence).unwrap_or(i64::MAX),
             status.updated_at.timestamp_millis(),
         )
         .await
+}
+
+async fn persist_and_broadcast_whatsapp_status(
+    state: &AppState,
+    user_id: Uuid,
+    status: &WhatsAppStatus,
+) -> Result<(), AppError> {
+    store_whatsapp_status(state, user_id, status).await?;
+    state
+        .ws
+        .broadcast(user_id, json!({"type": "whatsapp.status", "data": status}));
+    Ok(())
+}
+
+fn bump_whatsapp_status_generation(state: &AppState, user_id: Uuid) -> u64 {
+    let mut guard = state
+        .whatsapp_disconnect_generations
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let slot = guard.entry(user_id).or_insert(0);
+    *slot = slot.wrapping_add(1);
+    *slot
+}
+
+fn current_whatsapp_status_generation(state: &AppState, user_id: Uuid) -> Option<u64> {
+    let guard = state
+        .whatsapp_disconnect_generations
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.get(&user_id).copied()
+}
+
+/// Store a bridge response unless a newer status already landed. Server
+/// routes also use this to cancel any pending disconnect grace timer.
+async fn store_bridge_response_whatsapp_status(
+    state: &AppState,
+    user_id: Uuid,
+    status: &WhatsAppStatus,
+) -> Result<bool, AppError> {
+    if let Some(stored) = state.db.get_whatsapp_status(user_id).await? {
+        if whatsapp_status_is_stale(&stored, status) {
+            tracing::debug!(
+                user_id = %user_id,
+                state = status.state.as_str(),
+                "ignoring stale WhatsApp bridge response status"
+            );
+            return Ok(false);
+        }
+    }
+    bump_whatsapp_status_generation(state, user_id);
+    store_whatsapp_status(state, user_id, status).await?;
+    Ok(true)
+}
+
+async fn store_resumed_whatsapp_status(
+    state: &AppState,
+    user_id: Uuid,
+    status: &WhatsAppStatus,
+) -> Result<(), AppError> {
+    // Resume on unlock is silent for already-connected clients; the
+    // WebSocket unlock event already made them fetch fresh state.
+    store_bridge_response_whatsapp_status(state, user_id, status)
+        .await
+        .map(|_| ())
+}
+
+fn whatsapp_error_code_is_terminal(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(
+            "logged_out"
+                | "device_removed"
+                | "pairing_expired"
+                | "pairing_rejected"
+                | "pairing_wrong_number"
+                | "pairing_rate_limited"
+                | "pairing_unavailable"
+        )
+    )
+}
+
+/// Apply one legacy WhatsApp connection event with monotonic ordering and a
+/// reconnect grace window. A transient `disconnected` while the account was
+/// live stays `reconnecting`; only a timer with no newer status flips it to
+/// `disconnected` after `whatsapp_disconnect_grace_ms`.
+async fn apply_whatsapp_connection_status(
+    state: &Arc<AppState>,
+    user_id: Uuid,
+    mut status: WhatsAppStatus,
+) -> Result<bool, AppError> {
+    let stored = state.db.get_whatsapp_status(user_id).await?;
+    if let Some(stored) = stored.as_ref() {
+        if whatsapp_status_is_stale(stored, &status) {
+            tracing::debug!(
+                user_id = %user_id,
+                state = status.state.as_str(),
+                sequence = status.sequence,
+                "ignoring stale WhatsApp connection event"
+            );
+            return Ok(false);
+        }
+    }
+    let was_live = stored.as_ref().is_some_and(|stored| {
+        matches!(
+            stored.state,
+            WhatsAppConnectionState::Connected | WhatsAppConnectionState::Reconnecting
+        )
+    });
+    let grace_ms = state.config.whatsapp_disconnect_grace_ms;
+    if status.state == WhatsAppConnectionState::Disconnected
+        && was_live
+        && !whatsapp_error_code_is_terminal(status.last_error_code.as_deref())
+        && grace_ms > 0
+    {
+        let disconnected = status.clone();
+        status.state = WhatsAppConnectionState::Reconnecting;
+        status.connected = false;
+        let generation = bump_whatsapp_status_generation(state, user_id);
+        persist_and_broadcast_whatsapp_status(state, user_id, &status).await?;
+        let state = Arc::clone(state);
+        let reconnecting = status;
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(grace_ms)).await;
+            if current_whatsapp_status_generation(&state, user_id) != Some(generation) {
+                return;
+            }
+            let stored = match state.db.get_whatsapp_status(user_id).await {
+                Ok(Some(stored)) => stored,
+                _ => return,
+            };
+            if stored.state != WhatsAppConnectionState::Reconnecting
+                || stored.updated_at != reconnecting.updated_at
+                || stored.sequence != reconnecting.sequence
+            {
+                return;
+            }
+            if let Err(error) =
+                persist_and_broadcast_whatsapp_status(&state, user_id, &disconnected).await
+            {
+                tracing::debug!(error = %error, "could not persist delayed WhatsApp disconnect");
+            }
+        });
+        return Ok(true);
+    }
+    bump_whatsapp_status_generation(state, user_id);
+    persist_and_broadcast_whatsapp_status(state, user_id, &status).await?;
+    Ok(true)
 }
 
 /// Optional body for `POST /whatsapp/start`. Older clients send none.
@@ -16149,6 +16352,9 @@ struct StartWhatsAppInput {
     /// Drop the current pairing socket first, so a new QR or code is issued.
     #[serde(default)]
     restart: bool,
+    /// Explicit pairing action that may replace old linked credentials.
+    #[serde(default)]
+    replace: bool,
 }
 
 /// Digits only, with the country code. WhatsApp codes need 8-15 digits.
@@ -16179,28 +16385,63 @@ async fn start_whatsapp(
         .and_then(|Json(input)| input.phone_number.as_deref())
         .map(normalize_phone_number)
         .transpose()?;
-    let restart = phone_number.is_some() || body.as_ref().is_some_and(|Json(input)| input.restart);
+    let restart = phone_number.is_some()
+        || body
+            .as_ref()
+            .is_some_and(|Json(input)| input.restart || input.replace);
+    let live = live_bridge_whatsapp_status(&state, session.user.id).await;
+    let current = current_whatsapp_status(&state, session.user.id).await?;
 
-    // A fresh code needs a fresh (unregistered) socket. Asking again while a QR
-    // or an older code is on screen restarts into pairing rather than silently
-    // returning the same status.
-    if restart {
-        let current = current_whatsapp_status(&state, session.user.id).await?;
-        if current.state != WhatsAppConnectionState::Connected {
-            let _ = state.bridge.stop_session(session.user.id).await;
+    let bridge_status = if let Some(phone) = phone_number.as_deref() {
+        // Explicit phone-number pairing: stop any old socket and ask the
+        // bridge to replace old linked credentials so a fresh code can be
+        // issued. Automatic reconnects never take this path.
+        if let Err(error) = state.bridge.stop_session(session.user.id).await {
+            let error: AppError = error.into();
+            tracing::debug!(code = error.code(), "bridge stop before pairing failed");
         }
-    }
+        state
+            .bridge
+            .start_session(session.user.id, &event_url, &base, Some(phone), true)
+            .await?
+    } else if restart {
+        // A fresh code/QR needs a fresh unregistered socket. Never stop a
+        // live connected session just because the persisted row is stale.
+        let effective_state = live
+            .as_ref()
+            .and_then(|status| WhatsAppConnectionState::parse(&status.state))
+            .unwrap_or(current.state);
+        if effective_state != WhatsAppConnectionState::Connected {
+            if let Err(error) = state.bridge.stop_session(session.user.id).await {
+                let error: AppError = error.into();
+                tracing::debug!(code = error.code(), "bridge stop before restart failed");
+            }
+            state
+                .bridge
+                .start_session(session.user.id, &event_url, &base, None, true)
+                .await?
+        } else {
+            state
+                .bridge
+                .start_session(session.user.id, &event_url, &base, None, false)
+                .await?
+        }
+    } else {
+        // Idempotent against the live bridge session; a stale stored
+        // `disconnected` must not tear down a working socket.
+        state
+            .bridge
+            .start_session(session.user.id, &event_url, &base, None, false)
+            .await?
+    };
 
-    let bridge_status = state
-        .bridge
-        .start_session(session.user.id, &event_url, &base, phone_number.as_deref())
-        .await?;
     let status = whatsapp_status_from_bridge(&bridge_status);
-    store_whatsapp_status(&state, session.user.id, &status).await?;
-    state.ws.broadcast(
-        session.user.id,
-        json!({"type": "whatsapp.status", "data": &status}),
-    );
+    if store_bridge_response_whatsapp_status(&state, session.user.id, &status).await? {
+        state.ws.broadcast(
+            session.user.id,
+            json!({"type": "whatsapp.status", "data": &status}),
+        );
+    }
     Ok((StatusCode::ACCEPTED, Json(json!({"status": status}))))
 }
 
@@ -16217,26 +16458,35 @@ async fn whatsapp_status(
 /// registration" open until the socket dies, so a screen that goes away (or a
 /// person who switches to the QR code) asks the bridge to stop here instead.
 ///
-/// A connected account is never stopped: cancelling a *link* must not unlink a
-/// working device. Unlinking has its own route.
+/// A connected or reconnecting account is never stopped: cancelling a *link*
+/// must not drop a working device. Unlinking has its own route.
 async fn stop_whatsapp(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
 ) -> Result<(StatusCode, Json<Value>), AppError> {
     let current = current_whatsapp_status(&state, session.user.id).await?;
-    if current.state == WhatsAppConnectionState::Connected {
-        return Ok((StatusCode::OK, Json(json!({ "status": current }))));
+    let live = live_bridge_whatsapp_status(&state, session.user.id).await;
+    let effective_state = live
+        .as_ref()
+        .and_then(|status| WhatsAppConnectionState::parse(&status.state))
+        .unwrap_or(current.state);
+    if matches!(
+        effective_state,
+        WhatsAppConnectionState::Connected | WhatsAppConnectionState::Reconnecting
+    ) {
+        let status = live
+            .as_ref()
+            .map(whatsapp_status_from_bridge)
+            .unwrap_or(current);
+        return Ok((StatusCode::OK, Json(json!({ "status": status }))));
     }
     if let Err(error) = state.bridge.stop_session(session.user.id).await {
         let error: AppError = error.into();
         tracing::debug!(code = error.code(), "bridge stop failed");
     }
     let status = WhatsAppStatus::new(WhatsAppConnectionState::Disconnected, None, None, now());
-    store_whatsapp_status(&state, session.user.id, &status).await?;
-    state.ws.broadcast(
-        session.user.id,
-        json!({"type": "whatsapp.status", "data": &status}),
-    );
+    bump_whatsapp_status_generation(&state, session.user.id);
+    persist_and_broadcast_whatsapp_status(&state, session.user.id, &status).await?;
     Ok((StatusCode::ACCEPTED, Json(json!({ "status": status }))))
 }
 
@@ -16248,12 +16498,12 @@ async fn logout_whatsapp(
         let error: AppError = error.into();
         tracing::debug!(code = error.code(), "bridge logout failed");
     }
-    let status = WhatsAppStatus::new(WhatsAppConnectionState::Disconnected, None, None, now());
-    store_whatsapp_status(&state, session.user.id, &status).await?;
-    state.ws.broadcast(
-        session.user.id,
-        json!({"type": "whatsapp.status", "data": &status}),
-    );
+    let mut status = WhatsAppStatus::new(WhatsAppConnectionState::Disconnected, None, None, now());
+    // Explicit unlink marker: resume_whatsapp must not bring this account
+    // back when the vault unlocks.
+    status.last_error_code = Some(WHATSAPP_LOGGED_OUT_CODE.to_owned());
+    bump_whatsapp_status_generation(&state, session.user.id);
+    persist_and_broadcast_whatsapp_status(&state, session.user.id, &status).await?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -17325,7 +17575,8 @@ async fn bridge_events(
             } else {
                 let status =
                     WhatsAppStatus::new(WhatsAppConnectionState::Pairing, None, None, now());
-                store_whatsapp_status(&state, user_id, &status).await?;
+                bump_whatsapp_status_generation(&state, user_id);
+                persist_and_broadcast_whatsapp_status(&state, user_id, &status).await?;
                 state.ws.broadcast(
                     user_id,
                     json!({"type": "whatsapp.qr", "data": {"qr": data.qr, "expires_at": data.expires_at}}),
@@ -17449,15 +17700,29 @@ async fn bridge_events(
             } else {
                 let connection_state = WhatsAppConnectionState::parse(&data.state)
                     .ok_or_else(|| AppError::bad_request("unknown WhatsApp connection state"))?;
+                let event_timestamp = data
+                    .updated_at
+                    .as_deref()
+                    .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+                    .map(|timestamp| timestamp.with_timezone(&Utc))
+                    .or_else(|| {
+                        envelope
+                            .timestamp
+                            .as_deref()
+                            .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
+                            .map(|timestamp| timestamp.with_timezone(&Utc))
+                    })
+                    .unwrap_or_else(now);
                 let mut status = WhatsAppStatus::new(
                     connection_state,
                     data.phone_number,
                     data.last_error,
-                    now(),
+                    event_timestamp,
                 );
                 status.last_error_code = data.last_error_code;
-                store_whatsapp_status(&state, user_id, &status).await?;
-                if connection_state == WhatsAppConnectionState::Connected {
+                status.sequence = data.sequence.unwrap_or(0);
+                let applied = apply_whatsapp_connection_status(&state, user_id, status).await?;
+                if applied && connection_state == WhatsAppConnectionState::Connected {
                     let cleared = storage.clear_all_avatar_missing();
                     if cleared > 0 {
                         tracing::debug!(
@@ -17466,9 +17731,6 @@ async fn bridge_events(
                         );
                     }
                 }
-                state
-                    .ws
-                    .broadcast(user_id, json!({"type": "whatsapp.status", "data": &status}));
             }
         }
         "chat" => {
@@ -17788,6 +18050,13 @@ struct ConnectionEvent {
     /// Stable reason for `last_error` (`pairing_expired`, `device_removed`, …).
     #[serde(default)]
     last_error_code: Option<String>,
+    /// Bridge timestamp of the reported status; falls back to the envelope
+    /// timestamp for older bridges.
+    #[serde(default)]
+    updated_at: Option<String>,
+    /// Monotonic bridge status sequence for ordering across retries.
+    #[serde(default)]
+    sequence: Option<u64>,
 }
 
 /// A message timestamp older than this relative to receipt/connection time is
@@ -23617,6 +23886,82 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
         format!("http://{addr}/")
+    }
+
+    #[allow(clippy::type_complexity)]
+    async fn mock_whatsapp_status_bridge(
+        live_state: &'static str,
+        start_state: &'static str,
+    ) -> (
+        String,
+        Arc<std::sync::Mutex<usize>>,
+        Arc<std::sync::Mutex<usize>>,
+        Arc<std::sync::Mutex<Option<Value>>>,
+    ) {
+        fn body(state: &str) -> Value {
+            json!({
+                "state": state,
+                "connected": state == "connected",
+                "phone_number": "+420777123456",
+                "last_error": null,
+                "updated_at": "2026-12-02T18:00:00Z",
+            })
+        }
+        let starts = Arc::new(std::sync::Mutex::new(0_usize));
+        let stops = Arc::new(std::sync::Mutex::new(0_usize));
+        let captured: Arc<std::sync::Mutex<Option<Value>>> = Arc::new(std::sync::Mutex::new(None));
+        let starts_sink = Arc::clone(&starts);
+        let captured_sink = Arc::clone(&captured);
+        let stop_sink = Arc::clone(&stops);
+        let app = Router::new()
+            .route(
+                "/sessions/{user}/start",
+                post(move |Json(body): Json<Value>| {
+                    let sink = Arc::clone(&starts_sink);
+                    let captured = Arc::clone(&captured_sink);
+                    async move {
+                        *sink.lock().expect("starts") += 1;
+                        *captured.lock().expect("body") = Some(body);
+                        Json(body_of_start(start_state))
+                    }
+                }),
+            )
+            .route(
+                "/sessions/{user}/status",
+                get(move || async move { Json(body(live_state)) }),
+            )
+            .route(
+                "/sessions/{user}/stop",
+                post(move || {
+                    let sink = Arc::clone(&stop_sink);
+                    async move {
+                        *sink.lock().expect("stops") += 1;
+                        StatusCode::OK
+                    }
+                }),
+            )
+            .route(
+                "/sessions/{user}/logout",
+                post(|| async { Json(json!({"status": "ok"})) }),
+            );
+        fn body_of_start(state: &str) -> Value {
+            json!({
+                "state": state,
+                "connected": state == "connected",
+                "phone_number": "+420777123456",
+                "last_error": null,
+                "updated_at": "2026-12-02T18:00:00Z",
+            })
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), starts, stops, captured)
     }
 
     async fn mock_bridge_capturing_start() -> (String, Arc<std::sync::Mutex<Option<Value>>>) {
@@ -31783,6 +32128,493 @@ mod tests {
             }
         }
         assert!(found, "status event was not broadcast");
+    }
+
+    #[tokio::test]
+    async fn whatsapp_connection_events_are_monotonic_and_round_trip_reconnecting() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "mono-wa").await;
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "connection",
+                user.id,
+                "evt-mono-connected",
+                json!({
+                    "state": "connected",
+                    "phone_number": "+420777123456",
+                    "updated_at": "2026-12-02T18:00:10.000Z",
+                    "sequence": 5,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // An older timestamp/sequence arriving late must not overwrite it.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "connection",
+                user.id,
+                "evt-mono-stale-ts",
+                json!({
+                    "state": "disconnected",
+                    "updated_at": "2026-12-02T18:00:09.000Z",
+                    "sequence": 9,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "connection",
+                user.id,
+                "evt-mono-stale-seq",
+                json!({
+                    "state": "disconnected",
+                    "updated_at": "2026-12-02T18:00:10.000Z",
+                    "sequence": 5,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/status", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "connected");
+        assert_eq!(body["sequence"], 5);
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "connection",
+                user.id,
+                "evt-mono-reconnecting",
+                json!({
+                    "state": "reconnecting",
+                    "last_error": "The connection to WhatsApp dropped. Reconnecting…",
+                    "last_error_code": "network",
+                    "updated_at": "2026-12-02T18:00:11.000Z",
+                    "sequence": 6,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/status", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "reconnecting");
+        assert_eq!(body["connected"], false);
+        assert_eq!(body["last_error_code"], "network");
+        assert_eq!(body["sequence"], 6);
+    }
+
+    #[tokio::test]
+    async fn whatsapp_transient_disconnect_delays_persisted_disconnected() {
+        let server = TestServer::with_config(|config| {
+            config.whatsapp_disconnect_grace_ms = 60;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "grace-wa").await;
+        let mut rx = server.state.ws.subscribe();
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "connection",
+                user.id,
+                "evt-grace-connected",
+                json!({
+                    "state": "connected",
+                    "phone_number": "+420777123456",
+                    "updated_at": "2026-12-02T18:00:10.000Z",
+                    "sequence": 1,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "connection",
+                user.id,
+                "evt-grace-drop",
+                json!({
+                    "state": "disconnected",
+                    "last_error": "The connection to WhatsApp dropped. Reconnecting…",
+                    "last_error_code": "network",
+                    "updated_at": "2026-12-02T18:00:11.000Z",
+                    "sequence": 2,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/status", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "reconnecting");
+
+        tokio::time::sleep(Duration::from_millis(130)).await;
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/status", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "disconnected");
+        assert_eq!(body["last_error_code"], "network");
+        assert_eq!(body["updated_at"], "2026-12-02T18:00:11Z");
+
+        let mut states = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "whatsapp.status" {
+                if let Some(state) = payload["data"]["state"].as_str() {
+                    states.push(state.to_owned());
+                }
+            }
+        }
+        assert!(states.contains(&"reconnecting".to_owned()));
+        assert!(states.contains(&"disconnected".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn whatsapp_reconnect_inside_grace_cancels_delayed_disconnect() {
+        let server = TestServer::with_config(|config| {
+            config.whatsapp_disconnect_grace_ms = 60;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "grace-cancel-wa").await;
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "connection",
+                user.id,
+                "evt-cancel-connected",
+                json!({
+                    "state": "connected",
+                    "updated_at": "2026-12-02T18:00:10.000Z",
+                    "sequence": 1,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "connection",
+                user.id,
+                "evt-cancel-drop",
+                json!({
+                    "state": "disconnected",
+                    "last_error_code": "network",
+                    "updated_at": "2026-12-02T18:00:11.000Z",
+                    "sequence": 2,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "connection",
+                user.id,
+                "evt-cancel-reconnected",
+                json!({
+                    "state": "connected",
+                    "updated_at": "2026-12-02T18:00:12.000Z",
+                    "sequence": 3,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        tokio::time::sleep(Duration::from_millis(130)).await;
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/status", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "connected");
+        assert_eq!(body["sequence"], 3);
+    }
+
+    #[tokio::test]
+    async fn whatsapp_terminal_disconnect_is_not_graced() {
+        let server = TestServer::with_config(|config| {
+            config.whatsapp_disconnect_grace_ms = 300;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "terminal-wa").await;
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "connection",
+                user.id,
+                "evt-terminal-connected",
+                json!({
+                    "state": "connected",
+                    "updated_at": "2026-12-02T18:00:10.000Z",
+                    "sequence": 1,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "connection",
+                user.id,
+                "evt-terminal-drop",
+                json!({
+                    "state": "disconnected",
+                    "last_error": "WhatsApp logged this device out. Link it again.",
+                    "last_error_code": "logged_out",
+                    "updated_at": "2026-12-02T18:00:11.000Z",
+                    "sequence": 2,
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/status", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "disconnected");
+        assert_eq!(body["last_error_code"], "logged_out");
+    }
+
+    #[tokio::test]
+    async fn whatsapp_start_is_idempotent_against_live_connected_session() {
+        let (bridge_url, starts, stops, captured) =
+            mock_whatsapp_status_bridge("connected", "connected").await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "live-wa").await;
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Disconnected,
+                None,
+                None,
+                0,
+            )
+            .await
+            .expect("stale status");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["status"]["state"], "connected");
+        assert_eq!(*starts.lock().expect("starts"), 1);
+        assert_eq!(*stops.lock().expect("stops"), 0);
+
+        // A QR restart while the live session is connected must not tear it
+        // down because of stale persisted state either.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"restart": true}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["status"]["state"], "connected");
+        assert_eq!(*starts.lock().expect("starts"), 2);
+        assert_eq!(*stops.lock().expect("stops"), 0);
+        let captured = captured.lock().expect("capture").clone().expect("request");
+        assert_eq!(captured.get("replace"), None);
+    }
+
+    #[tokio::test]
+    async fn whatsapp_phone_pairing_stops_and_requests_credential_replace() {
+        let (bridge_url, starts, stops, captured) =
+            mock_whatsapp_status_bridge("connected", "pairing").await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, _user) = register_plain(&server, "replace-wa").await;
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/session",
+                &json!({"phone_number": "+420 777 123 456"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["status"]["state"], "pairing");
+        assert_eq!(*starts.lock().expect("starts"), 1);
+        assert_eq!(*stops.lock().expect("stops"), 1);
+        let request = captured.lock().expect("capture").clone().expect("request");
+        assert_eq!(request["phone_number"], "420777123456");
+        assert_eq!(request["replace"], true);
+    }
+
+    #[tokio::test]
+    async fn whatsapp_stop_protects_live_reconnecting_session() {
+        let (bridge_url, _starts, stops, _captured) =
+            mock_whatsapp_status_bridge("reconnecting", "reconnecting").await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "stop-reconnecting-wa").await;
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Disconnected,
+                None,
+                None,
+                0,
+            )
+            .await
+            .expect("stale status");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/stop",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"]["state"], "reconnecting");
+        assert_eq!(*stops.lock().expect("stops"), 0);
+    }
+
+    #[tokio::test]
+    async fn whatsapp_logout_marks_explicit_logout_and_blocks_resume() {
+        let (bridge_url, starts, _stops, _captured) =
+            mock_whatsapp_status_bridge("connected", "connected").await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "logout-wa").await;
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Connected,
+                Some("+420777123456"),
+                None,
+                now().timestamp_millis(),
+            )
+            .await
+            .expect("status");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/whatsapp/logout",
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request("/api/v1/whatsapp/status", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"], "disconnected");
+        assert_eq!(body["last_error_code"], "logged_out");
+
+        resume_accounts(&server.state, &user).await;
+        assert_eq!(
+            *starts.lock().expect("starts"),
+            0,
+            "explicit logout marker must block resume"
+        );
+    }
+
+    #[tokio::test]
+    async fn whatsapp_resume_uses_live_status_and_reconnecting_rows() {
+        // Stored disconnected without a logout marker, but the live bridge
+        // still reports connected: resume must start/refresh it.
+        let (bridge_url, starts, _stops, _captured) =
+            mock_whatsapp_status_bridge("connected", "connected").await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (_token, user) = register_plain(&server, "resume-live-wa").await;
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Disconnected,
+                None,
+                None,
+                0,
+            )
+            .await
+            .expect("status");
+        resume_accounts(&server.state, &user).await;
+        assert_eq!(*starts.lock().expect("starts"), 1);
+        let stored = server
+            .state
+            .db
+            .get_whatsapp_status(user.id)
+            .await
+            .expect("status")
+            .expect("some");
+        assert_eq!(stored.state, WhatsAppConnectionState::Connected);
+
+        // A persisted `reconnecting` row resumes even when the bridge process
+        // has no live session yet (for example after a sidecar restart).
+        let (bridge_url, starts, _stops, _captured) =
+            mock_whatsapp_status_bridge("disconnected", "connected").await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (_token, user) = register_plain(&server, "resume-reconnect-wa").await;
+        server
+            .state
+            .db
+            .upsert_whatsapp_status(
+                user.id,
+                WhatsAppConnectionState::Reconnecting,
+                Some("+420777123456"),
+                None,
+                100,
+            )
+            .await
+            .expect("status");
+        resume_accounts(&server.state, &user).await;
+        assert_eq!(*starts.lock().expect("starts"), 1);
+        let stored = server
+            .state
+            .db
+            .get_whatsapp_status(user.id)
+            .await
+            .expect("status")
+            .expect("some");
+        assert_eq!(stored.state, WhatsAppConnectionState::Connected);
     }
 
     #[tokio::test]

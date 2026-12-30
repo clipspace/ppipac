@@ -15,6 +15,7 @@ export const SERVICE_VERSION = "0.1.0";
 
 export type WhatsAppConnectionState =
   | "disconnected"
+  | "reconnecting"
   | "pairing"
   | "connected"
   | "error";
@@ -30,6 +31,11 @@ export interface WhatsAppStatus {
    */
   last_error_code: WhatsAppErrorCode | null;
   updated_at: string;
+  /**
+   * Monotonic bridge status sequence. Carried on connection events so the
+   * server can discard delayed/out-of-order updates from an older socket.
+   */
+  sequence?: number;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -45,6 +51,12 @@ export interface StartSessionRequest {
    * Digits only, with the country code (`420777123456`).
    */
   phone_number?: string;
+  /**
+   * Explicit user pairing action: when stored credentials already belong to a
+   * linked device, replace them with a fresh unregistered identity so a new QR
+   * or phone pairing code can be issued. Automatic reconnects never set this.
+   */
+  replace?: boolean;
 }
 
 /** Short-lived code shown on the linking screen. */
@@ -548,6 +560,10 @@ export interface ConnectionEventData {
   last_error?: string;
   /** See `WhatsAppErrorCode`; absent on ordinary state changes. */
   last_error_code?: WhatsAppErrorCode;
+  /** Bridge timestamp of the status this event describes. */
+  updated_at: string;
+  /** Monotonic bridge sequence for ordering across retries. */
+  sequence: number;
 }
 
 export interface QrEventData {

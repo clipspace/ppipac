@@ -432,6 +432,7 @@ impl DeliveryStatus {
 
 wire_enum!(WhatsAppConnectionState {
     Disconnected => "disconnected",
+    Reconnecting => "reconnecting",
     Pairing => "pairing",
     Connected => "connected",
     Error => "error",
@@ -1182,12 +1183,19 @@ pub struct WhatsAppStatus {
     pub phone_number: Option<String>,
     pub last_error: Option<String>,
     /// Stable machine reason for `last_error` when the bridge reports one
-    /// (`pairing_expired`, `device_removed`, …). Transient: it is carried on the
-    /// live event and the bridge response, not stored, so a client that reloads
-    /// after the fact still sees the human sentence in `last_error`.
+    /// (`pairing_expired`, `device_removed`, …). Persisted so a reloaded client
+    /// still sees the same reason; `logged_out` also marks an explicit unlink
+    /// that must not be auto-resumed on unlock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error_code: Option<String>,
+    /// Monotonic bridge status sequence; used to discard out-of-order events.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub sequence: u64,
     pub updated_at: DateTime<Utc>,
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
 }
 
 impl WhatsAppStatus {
@@ -1204,6 +1212,7 @@ impl WhatsAppStatus {
             phone_number,
             last_error,
             last_error_code: None,
+            sequence: 0,
             updated_at,
         }
     }

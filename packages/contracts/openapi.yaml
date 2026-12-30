@@ -3215,6 +3215,16 @@ paths:
             schema:
               type: object
               additionalProperties: false
+              properties:
+                phone_number:
+                  type: string
+                  description: Full international number for phone-number pairing.
+                restart:
+                  type: boolean
+                  description: Replace the current pairing attempt with a fresh socket.
+                replace:
+                  type: boolean
+                  description: Explicit pairing action that replaces old linked credentials.
       responses:
         "200":
           description: Pairing started or already in progress
@@ -6948,7 +6958,7 @@ components:
 
     WhatsAppConnectionState:
       type: string
-      enum: [disconnected, pairing, connected, error]
+      enum: [disconnected, reconnecting, pairing, connected, error]
 
     WhatsAppStatus:
       type: object
@@ -6969,7 +6979,11 @@ components:
             Stable reason for `last_error`: `pairing_expired`,
             `pairing_rejected`, `pairing_wrong_number`, `pairing_rate_limited`,
             `pairing_unavailable`, `device_removed`, `logged_out`, `network`.
-            Transient: absent after a reload.
+            Persisted for reloads; `logged_out` marks an explicit unlink.
+        sequence:
+          type: integer
+          minimum: 0
+          description: Monotonic bridge status sequence for ordering connection events.
         updated_at:
           type: string
           format: date-time

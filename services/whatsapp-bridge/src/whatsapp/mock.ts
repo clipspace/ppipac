@@ -92,6 +92,7 @@ class MockSession implements WhatsAppSession {
     updated_at: nowRfc3339(),
   };
   private running = false;
+  private statusSequence = 0;
 
   constructor(private readonly context: SessionContext) {
     this.logger =
@@ -616,6 +617,7 @@ class MockSession implements WhatsAppSession {
     last_error: string | null;
     last_error_code?: WhatsAppStatus["last_error_code"];
   }): void {
+    this.statusSequence += 1;
     this.statusValue = {
       state: next.state,
       connected: next.state === "connected",
@@ -623,6 +625,7 @@ class MockSession implements WhatsAppSession {
       last_error: next.last_error,
       last_error_code: next.last_error_code ?? null,
       updated_at: nowRfc3339(),
+      sequence: this.statusSequence,
     };
     try {
       this.context.callbacks.onStatus({ ...this.statusValue });

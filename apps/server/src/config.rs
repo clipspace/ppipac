@@ -78,6 +78,10 @@ pub struct Config {
     /// milliseconds. Kept under the mobile API request timeout so a slow
     /// sidecar start returns a clear error instead of hanging the handler.
     pub send_self_heal_timeout_ms: u64,
+    /// How long a transient WhatsApp disconnect keeps the account in
+    /// `reconnecting` before the server persists `disconnected`; a reconnect
+    /// inside the window cancels the delayed flip.
+    pub whatsapp_disconnect_grace_ms: u64,
     /// Test-only escape hatch for the avatar proxy: tests bind mock CDNs on
     /// loopback, while production requires TLS CDN allowlisted hosts with
     /// public resolved addresses. Never loaded from the environment.
@@ -199,6 +203,10 @@ impl Config {
         if !(100..=19_000).contains(&send_self_heal_timeout_ms) {
             anyhow::bail!("SEND_SELF_HEAL_TIMEOUT_MS must be between 100 and 19000");
         }
+        let whatsapp_disconnect_grace_ms = parse_env("WHATSAPP_DISCONNECT_GRACE_MS", 15_000_u64)?;
+        if whatsapp_disconnect_grace_ms > 600_000 {
+            anyhow::bail!("WHATSAPP_DISCONNECT_GRACE_MS must be at most 600000");
+        }
         let search_index_max_messages = parse_env("SEARCH_INDEX_MAX_MESSAGES", 200_000_usize)?;
         let rust_log = env::var("RUST_LOG").unwrap_or_else(|_| "info".to_owned());
 
@@ -309,6 +317,7 @@ impl Config {
             internal_max_upload_bytes,
             rules_timeout_ms,
             send_self_heal_timeout_ms,
+            whatsapp_disconnect_grace_ms,
             avatar_allow_private_network: false,
             search_index_max_messages,
             rust_log,
@@ -418,6 +427,7 @@ impl Config {
             internal_max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
             rules_timeout_ms: 1_500,
             send_self_heal_timeout_ms: 15_000,
+            whatsapp_disconnect_grace_ms: 15_000,
             avatar_allow_private_network: true,
             search_index_max_messages: 200_000,
             rust_log: "info".to_owned(),

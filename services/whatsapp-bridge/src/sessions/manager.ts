@@ -80,6 +80,7 @@ export function disconnectedStatus(): WhatsAppStatus {
     last_error: null,
     last_error_code: null,
     updated_at: nowRfc3339(),
+    sequence: 0,
   };
 }
 
@@ -144,12 +145,32 @@ export class SessionManager {
 
     const existing = this.sessions.get(userId);
     if (existing !== undefined && existing.running) {
-      // Idempotent: only the event sink can move without restarting the
-      // socket; the adapter captured internal_base_url when it was created.
-      existing.eventUrl = request.event_url;
-      return existing.session.status();
-    }
-    if (existing !== undefined) {
+      const replacePairing =
+        request.replace === true || request.phone_number !== undefined;
+      if (!replacePairing) {
+        // Idempotent: only the event sink can move without restarting the
+        // socket; the adapter captured internal_base_url when it was created.
+        existing.eventUrl = request.event_url;
+        return existing.session.status();
+      }
+      // Explicit pairing start: drop the previous socket so the adapter can
+      // replace old credentials and issue a fresh QR or pairing code.
+      existing.running = false;
+      existing.stopping = true;
+      this.cancelReconnect(existing);
+      try {
+        await existing.session.stop();
+      } catch (error) {
+        this.logger.debug(
+          { userId, error: safeErrorMessage(error) },
+          "error while stopping WhatsApp session for replacement",
+        );
+      } finally {
+        existing.stopping = false;
+        this.closeEntry(existing);
+      }
+      this.sessions.delete(userId);
+    } else if (existing !== undefined) {
       this.closeEntry(existing);
       this.sessions.delete(userId);
     }
@@ -197,11 +218,12 @@ export class SessionManager {
     this.sessions.set(userId, entry);
 
     try {
-      await session.start(
-        request.phone_number === undefined
+      await session.start({
+        ...(request.phone_number === undefined
           ? {}
-          : { phoneNumber: request.phone_number },
-      );
+          : { phoneNumber: request.phone_number }),
+        ...(request.replace === true ? { replace: true } : {}),
+      });
     } catch (error) {
       this.sessions.delete(userId);
       this.closeEntry(entry);
@@ -512,8 +534,12 @@ export class SessionManager {
   private handleStatus(userId: string, status: WhatsAppStatus): void {
     const entry = this.sessions.get(userId);
     if (entry === undefined) return;
+    // stop()/logout() answers the HTTP caller with the final status; the
+    // server route persists and broadcasts it. Emitting here too would let a
+    // vault-lock stop overwrite the last connected/reconnecting state and
+    // prevent resume_whatsapp from bringing the linked account back.
+    if (entry.stopping) return;
     if (status.state === "connected") entry.reconnectAttempt = 0;
-
     const data: ConnectionEventData = {
       state: status.state,
       ...(status.phone_number !== null
@@ -523,6 +549,8 @@ export class SessionManager {
       ...(status.last_error_code !== null
         ? { last_error_code: status.last_error_code }
         : {}),
+      updated_at: status.updated_at,
+      sequence: status.sequence ?? 0,
     };
     this.enqueue(entry, createEventEnvelope(userId, "connection", data));
   }

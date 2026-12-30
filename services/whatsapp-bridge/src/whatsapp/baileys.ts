@@ -620,6 +620,8 @@ class BaileysSession implements WhatsAppSession {
     updated_at: nowRfc3339(),
   };
   private manualStop = false;
+  /** Monotonic status sequence so the server can discard out-of-order events. */
+  private statusSequence = 0;
   /** Phone number waiting for a pairing code; cleared on connect/close. */
   private pairingPhone: string | null = null;
   private pairingRequested = false;
@@ -654,9 +656,31 @@ class BaileysSession implements WhatsAppSession {
   async start(options: StartSessionOptions = {}): Promise<void> {
     if (this.sock !== null) return;
     this.manualStop = false;
-    const auth = await this.ensureAuthState();
+    let auth = await this.ensureAuthState();
     if (this.sock !== null) return;
 
+    const storedRegistered =
+      auth.creds.registered || auth.creds.account !== undefined;
+    if (storedRegistered && options.replace === true) {
+      // Explicit user pairing action (QR refresh or phone-number link): the
+      // old linked identity cannot issue a pairing code/QR, so drop it and
+      // start from a fresh unregistered identity. Automatic reconnects never
+      // pass `replace`.
+      this.logger.info(
+        { explicitPhonePairing: options.phoneNumber !== undefined },
+        "replacing existing WhatsApp credentials for a fresh pairing",
+      );
+      await this.wipeCreds();
+      auth = await this.ensureAuthState();
+      if (this.sock !== null) return;
+    } else if (storedRegistered && options.phoneNumber !== undefined) {
+      throw new BadRequestError(
+        "This WhatsApp account is already linked. Unlink it or request replacement pairing to link a new phone.",
+      );
+    }
+
+    const registered =
+      auth.creds.registered || auth.creds.account !== undefined;
     const version = await fetchLatestBaileysVersion()
       .then((result) => result.version)
       .catch(() => undefined);
@@ -739,7 +763,12 @@ class BaileysSession implements WhatsAppSession {
 
     this.sock = sock;
     this.attach(sock);
-    this.setStatus({ state: "pairing", last_error: null });
+    // A linked account reconnecting is not a pairing attempt; only an
+    // unregistered identity is waiting for a QR or pairing code.
+    this.setStatus({
+      state: registered ? "reconnecting" : "pairing",
+      last_error: registered ? undefined : null,
+    });
 
     // An unregistered device normally waits for a QR. Keep the number instead:
     // Baileys can only send a pairing request once the handshake is done, and
@@ -747,7 +776,7 @@ class BaileysSession implements WhatsAppSession {
     // `requestPairingCode` right after `makeWASocket` fails with
     // "Connection Closed" on a server uplink.
     this.pairingPhone =
-      auth.creds.registered || auth.creds.account !== undefined
+      registered
         ? null
         : (options.phoneNumber?.replace(/\D/g, "") ?? "");
     this.pairingRequested = false;
@@ -834,7 +863,18 @@ class BaileysSession implements WhatsAppSession {
         }
         return () => {};
       };
+      const liftedLevel = base.level;
+      const fallbackLevel =
+        typeof liftedLevel === "string" && liftedLevel !== ""
+          ? liftedLevel
+          : "info";
       const wrapped = {
+        get level(): string {
+          const current = base.level;
+          return typeof current === "string" && current !== ""
+            ? current
+            : fallbackLevel;
+        },
         debug: (obj: Record<string, unknown>, message?: string) =>
           forward("debug", obj, message),
         info: (obj: Record<string, unknown>, message?: string) =>
@@ -2238,7 +2278,10 @@ class BaileysSession implements WhatsAppSession {
 
   private attach(sock: WASocket): void {
     sock.ev.on("connection.update", (update) => {
-      void this.handleConnectionUpdate(update).catch((error) =>
+      // A delayed close from a socket that has already been replaced/stopped
+      // must never mark the live socket disconnected.
+      if (sock !== this.sock) return;
+      void this.handleConnectionUpdate(update, sock).catch((error) =>
         this.logHandlerError("connection.update", error),
       );
     });
@@ -2485,7 +2528,9 @@ class BaileysSession implements WhatsAppSession {
 
   private async handleConnectionUpdate(
     update: Partial<ConnectionState>,
+    sock: WASocket,
   ): Promise<void> {
+    if (sock !== this.sock) return;
     if (update.qr !== undefined && update.qr !== "") {
       if (this.pairingPhone !== null) {
         // Trade the QR for a pairing code; the person asked for the phone flow.
@@ -2506,7 +2551,21 @@ class BaileysSession implements WhatsAppSession {
       this.context.callbacks.onQr(qr);
     }
 
+    if (update.connection === "connecting") {
+      const registered =
+        this.authState?.creds.registered === true ||
+        this.authState?.creds.account !== undefined;
+      if (
+        registered &&
+        this.statusValue.state !== "connected" &&
+        this.statusValue.state !== "reconnecting"
+      ) {
+        this.setStatus({ state: "reconnecting" });
+      }
+    }
+
     if (update.connection === "open") {
+      if (sock !== this.sock) return;
       this.clearPairingTimer();
       this.pairingPhone = null;
       const phone = toE164(this.sock?.user?.id);
@@ -2532,10 +2591,14 @@ class BaileysSession implements WhatsAppSession {
     }
 
     if (update.connection === "close") {
+      if (sock !== this.sock) return;
       this.clearPairingTimer();
       // Capture before the resets below: whether this socket was asking for a
       // phone number decides what the close means (`pairingCloseOutcome`).
       const phoneAttempt = this.pairingPhone !== null || this.pairingRequested;
+      const registered =
+        this.authState?.creds.registered === true ||
+        this.authState?.creds.account !== undefined;
       this.pairingPhone = null;
       this.pairingRequested = false;
       // A code only exists for the socket that asked for it; a reopened socket
@@ -2545,7 +2608,7 @@ class BaileysSession implements WhatsAppSession {
       const statusCode = disconnectStatusCode(error);
       const outcome = pairingCloseOutcome({
         statusCode,
-        registered: this.authState?.creds.registered === true,
+        registered,
         phoneAttempt,
         deviceRemoved: isDeviceRemoved(error),
         previousFailure:
@@ -2563,8 +2626,16 @@ class BaileysSession implements WhatsAppSession {
       this.markPollTalliesPartial();
       if (this.manualStop) return;
       if (outcome.wipe) await this.wipeCreds();
+      // Terminal outcomes surface as `error`; a retryable linked-account drop
+      // is `reconnecting` (never a false `disconnected`); an unregistered
+      // non-terminal drop stays in the pairing flow until its retry starts.
+      const nextState = outcome.stop
+        ? "error"
+        : registered
+          ? "reconnecting"
+          : "pairing";
       this.setStatus({
-        state: outcome.stop ? "error" : "disconnected",
+        state: nextState,
         // `failure: null` on a stop means a more specific reason is already on
         // screen (a refused request); leave it there.
         last_error: outcome.quiet
@@ -5113,6 +5184,7 @@ class BaileysSession implements WhatsAppSession {
         : next.last_error !== undefined
           ? null
           : this.statusValue.last_error_code;
+    this.statusSequence += 1;
     const status: WhatsAppStatus = {
       state: next.state,
       connected: next.state === "connected",
@@ -5124,6 +5196,7 @@ class BaileysSession implements WhatsAppSession {
         next.last_error !== undefined ? next.last_error : this.statusValue.last_error,
       last_error_code: errorCode,
       updated_at: nowRfc3339(),
+      sequence: this.statusSequence,
     };
     this.statusValue = status;
     this.context.callbacks.onStatus({ ...status });

@@ -80,6 +80,10 @@ pub struct StartSessionRequest {
     /// Ask the bridge for a phone-number pairing code instead of a QR.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phone_number: Option<String>,
+    /// Explicit user pairing action: replace old linked credentials so a fresh
+    /// pairing code or QR can be issued.
+    #[serde(skip_serializing_if = "is_false")]
+    pub replace: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -568,6 +572,8 @@ pub struct BridgeStatus {
     #[serde(default)]
     pub last_error_code: Option<String>,
     #[serde(default)]
+    pub sequence: Option<u64>,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -853,11 +859,13 @@ impl BridgeClient {
         event_url: &str,
         internal_base_url: &str,
         phone_number: Option<&str>,
+        replace: bool,
     ) -> Result<BridgeStatus, BridgeError> {
         let body = StartSessionRequest {
             event_url: event_url.to_owned(),
             internal_base_url: internal_base_url.to_owned(),
             phone_number: phone_number.map(ToOwned::to_owned),
+            replace,
         };
         self.post(&self.session_path(user_id, "start"), &body).await
     }

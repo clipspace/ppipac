@@ -143,6 +143,36 @@ describe("start credential handling", () => {
     expect(response.json().state).toBe("connected");
   });
 
+  it("forwards explicit replace pairing requests to the adapter", async () => {
+    const seen: unknown[] = [];
+    const session: WhatsAppSession = {
+      ...fakeSession(),
+      start: async (options) => {
+        seen.push(options);
+      },
+    };
+    const app = buildServer(testConfig(), {
+      server: fakeServer(async () => null),
+      adapter: { name: "baileys", createSession: () => session },
+    });
+    apps.push(app);
+
+    const response = await app.inject({
+      method: "POST",
+      url: `/sessions/${USER_ID}/start`,
+      headers: { "x-bridge-token": TOKEN },
+      payload: {
+        ...START_BODY,
+        phone_number: "+420 777 123 456",
+        replace: true,
+      },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(seen).toEqual([
+      { phoneNumber: "420777123456", replace: true },
+    ]);
+  });
+
   it("forwards reaction removal to the adapter", async () => {
     const seen: ReactRequest[] = [];
     const session: WhatsAppSession = {

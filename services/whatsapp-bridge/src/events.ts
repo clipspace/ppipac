@@ -10,6 +10,12 @@ import { isAllowedBridgeUrl } from "./urls.js";
 
 /** Minimal pino-compatible logger surface used by the bridge internals. */
 export interface LoggerLike {
+  /**
+   * Active pino level (`trace`, `debug`, `info`, `warn`, `error`, `fatal`).
+   * Baileys hands this logger to its WASM Noise/Signal modules, which read
+   * `.level` as a string; a missing getter crashes frame decoding.
+   */
+  readonly level?: string;
   debug(obj: Record<string, unknown>, message?: string): void;
   info(obj: Record<string, unknown>, message?: string): void;
   warn(obj: Record<string, unknown>, message?: string): void;
@@ -35,6 +41,48 @@ interface DeliveryTask {
   url: string;
   envelope: EventEnvelope;
   failures: number;
+  /** A newer connection status superseded this task; never retry it. */
+  superseded?: boolean;
+}
+
+interface ConnectionRank {
+  timestamp: number;
+  sequence: number;
+}
+
+function connectionRank(envelope: EventEnvelope): ConnectionRank | null {
+  if (envelope.type !== "connection") return null;
+  const data = envelope.data as unknown as {
+    updated_at?: unknown;
+    sequence?: unknown;
+  };
+  let timestamp = Date.parse(envelope.timestamp);
+  if (typeof data.updated_at === "string") {
+    const parsed = Date.parse(data.updated_at);
+    if (Number.isFinite(parsed)) timestamp = parsed;
+  }
+  if (!Number.isFinite(timestamp)) timestamp = 0;
+  const sequence =
+    typeof data.sequence === "number" && Number.isFinite(data.sequence)
+      ? data.sequence
+      : 0;
+  return { timestamp, sequence };
+}
+
+/**
+ * Compare connection statuses. Zero sequences are legacy events that predate
+ * bridge sequence numbers; equal legacy timestamps still compare equal.
+ */
+function isNewerConnectionRank(next: ConnectionRank, prev: ConnectionRank): boolean {
+  if (next.timestamp !== prev.timestamp) return next.timestamp > prev.timestamp;
+  if (next.sequence === 0 && prev.sequence === 0) return false;
+  return next.sequence > prev.sequence;
+}
+
+function isStaleConnectionRank(next: ConnectionRank, latest: ConnectionRank): boolean {
+  if (next.timestamp !== latest.timestamp) return next.timestamp < latest.timestamp;
+  if (next.sequence === 0 && latest.sequence === 0) return false;
+  return next.sequence <= latest.sequence;
 }
 
 const DEFAULT_CONCURRENCY = 1;
@@ -131,7 +179,10 @@ export class EventDispatcher {
   private logger: LoggerLike;
 
   private readonly pending: DeliveryTask[] = [];
-  private readonly retryTimers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly retryTimers = new Map<ReturnType<typeof setTimeout>, DeliveryTask>();
+  private readonly activeTasks = new Set<DeliveryTask>();
+  /** Latest connection rank accepted per destination user. */
+  private readonly latestConnectionRank = new Map<string, ConnectionRank>();
   private active = 0;
   private closed = false;
   private lastDropWarnAt = 0;
@@ -175,6 +226,20 @@ export class EventDispatcher {
       );
       return false;
     }
+    const rank = connectionRank(envelope);
+    if (rank !== null) {
+      const key = `${url}\n${envelope.user_id}`;
+      const latest = this.latestConnectionRank.get(key);
+      if (latest !== undefined && isStaleConnectionRank(rank, latest)) {
+        // An older status (for example a retried reconnect behind a newer
+        // connected) must never overtake the newer state.
+        return true;
+      }
+      this.latestConnectionRank.set(key, rank);
+      if (latest !== undefined) {
+        this.supersedeConnectionTasks(url, envelope.user_id, latest, rank);
+      }
+    }
     if (this.size >= this.queueLimit) {
       if (isCriticalEvent(envelope)) {
         // Make room by evicting the oldest low-priority task (history/media
@@ -204,6 +269,42 @@ export class EventDispatcher {
     return true;
   }
 
+  /**
+   * Drop pending/retrying connection tasks that the just-enqueued status
+   * supersedes. An in-flight task is only marked superseded: if it fails, it
+   * will not schedule a retry that could land after the newer status.
+   */
+  private supersedeConnectionTasks(
+    url: string,
+    userId: string,
+    latest: ConnectionRank,
+    next: ConnectionRank,
+  ): void {
+    if (!isNewerConnectionRank(next, latest)) return;
+    const matches = (task: DeliveryTask): boolean => {
+      if (task.envelope.type !== "connection") return false;
+      if (task.url !== url || task.envelope.user_id !== userId) return false;
+      const rank = connectionRank(task.envelope);
+      return rank !== null && isNewerConnectionRank(next, rank);
+    };
+    for (let index = this.pending.length - 1; index >= 0; index -= 1) {
+      const task = this.pending[index];
+      if (task !== undefined && matches(task)) {
+        task.superseded = true;
+        this.pending.splice(index, 1);
+      }
+    }
+    for (const [timer, task] of this.retryTimers) {
+      if (!matches(task)) continue;
+      task.superseded = true;
+      clearTimeout(timer);
+      this.retryTimers.delete(timer);
+    }
+    for (const task of this.activeTasks) {
+      if (matches(task)) task.superseded = true;
+    }
+  }
+
   /** Rate-limit queue-drop warnings during a history storm. */
   private noteDropped(reason: string, envelope: EventEnvelope): void {
     this.droppedSinceWarn += 1;
@@ -227,8 +328,9 @@ export class EventDispatcher {
   close(): void {
     this.closed = true;
     this.pending.length = 0;
-    for (const timer of this.retryTimers) clearTimeout(timer);
+    for (const timer of this.retryTimers.keys()) clearTimeout(timer);
     this.retryTimers.clear();
+    for (const task of this.activeTasks) task.superseded = true;
   }
 
   private pump(): void {
@@ -237,7 +339,9 @@ export class EventDispatcher {
       const task = this.pending.shift();
       if (task === undefined) return;
       this.active += 1;
+      this.activeTasks.add(task);
       void this.deliver(task).finally(() => {
+        this.activeTasks.delete(task);
         this.active -= 1;
         this.pump();
       });
@@ -245,6 +349,7 @@ export class EventDispatcher {
   }
 
   private async deliver(task: DeliveryTask): Promise<void> {
+    if (task.superseded) return;
     let response: Response | null = null;
     let error: unknown = null;
     try {
@@ -303,6 +408,7 @@ export class EventDispatcher {
       return;
     }
 
+    if (task.superseded) return;
     task.failures += 1;
     if (task.failures > this.retryAttempts) {
       this.logger.error(
@@ -341,6 +447,7 @@ export class EventDispatcher {
     const timer = setTimeout(() => {
       this.retryTimers.delete(timer);
       if (this.closed) return;
+      if (task.superseded) return;
       // Counting the timer in `size` keeps this reinsertion within the same
       // bound; the guard is defence-in-depth against an external race.
       if (this.pending.length + this.active >= this.queueLimit + CRITICAL_QUEUE_RESERVE) {
@@ -351,7 +458,7 @@ export class EventDispatcher {
       this.pump();
     }, delay);
     timer.unref?.();
-    this.retryTimers.add(timer);
+    this.retryTimers.set(timer, task);
   }
 }
 

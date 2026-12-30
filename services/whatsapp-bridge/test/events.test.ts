@@ -466,4 +466,110 @@ describe("event queue pressure", () => {
     expect(delivered).not.toContain("pending-history-1");
     expect(delivered).not.toContain("pending-history-2");
   });
+
+  it("drops a stale connection status instead of overtaking a newer one", async () => {
+    const delivered: string[] = [];
+    const fetchImpl = (async (
+      _url: string | URL | Request,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const body = JSON.parse(String(init?.body)) as EventEnvelope;
+      delivered.push(body.event_id);
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    const dispatcher = new EventDispatcher({
+      token: "test-token",
+      retryAttempts: 2,
+      retryBaseDelayMs: 20,
+      fetchImpl,
+      logger,
+    });
+    const url = "http://127.0.0.1:1/events";
+    const userId = "2f1c0000-0000-4000-8000-000000000001";
+    const newer = createEventEnvelope(
+      userId,
+      "connection",
+      {
+        state: "connected",
+        updated_at: "2026-12-30T10:00:05.000Z",
+        sequence: 2,
+      },
+      "conn-newer",
+    );
+    const older = createEventEnvelope(
+      userId,
+      "connection",
+      {
+        state: "disconnected",
+        updated_at: "2026-12-30T10:00:04.000Z",
+        sequence: 1,
+      },
+      "conn-older",
+    );
+
+    expect(dispatcher.enqueue(url, newer)).toBe(true);
+    await waitFor(() => delivered.length === 1);
+    expect(dispatcher.enqueue(url, older)).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(delivered).toEqual(["conn-newer"]);
+    dispatcher.close();
+  });
+
+  it("cancels a retrying older connection event when a newer connected lands", async () => {
+    const attempts: string[] = [];
+    const delivered: string[] = [];
+    const fetchImpl = (async (
+      _url: string | URL | Request,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const body = JSON.parse(String(init?.body)) as EventEnvelope;
+      attempts.push(body.event_id);
+      if (body.event_id === "conn-old") {
+        return new Response("temporarily unavailable", { status: 503 });
+      }
+      delivered.push(body.event_id);
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    const dispatcher = new EventDispatcher({
+      token: "test-token",
+      retryAttempts: 3,
+      retryBaseDelayMs: 25,
+      maxRetryDelayMs: 25,
+      fetchImpl,
+      logger,
+    });
+    const url = "http://127.0.0.1:1/events";
+    const userId = "2f1c0000-0000-4000-8000-000000000001";
+    const oldStatus = createEventEnvelope(
+      userId,
+      "connection",
+      {
+        state: "reconnecting",
+        updated_at: "2026-12-30T10:00:04.000Z",
+        sequence: 1,
+      },
+      "conn-old",
+    );
+    const connected = createEventEnvelope(
+      userId,
+      "connection",
+      {
+        state: "connected",
+        updated_at: "2026-12-30T10:00:05.000Z",
+        sequence: 2,
+      },
+      "conn-new",
+    );
+
+    expect(dispatcher.enqueue(url, oldStatus)).toBe(true);
+    await waitFor(() => attempts.length === 1);
+    // The failed event is now waiting on its retry timer.
+    await waitFor(() => dispatcher.size === 1);
+    expect(dispatcher.enqueue(url, connected)).toBe(true);
+    await waitFor(() => delivered.includes("conn-new"));
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    expect(delivered).toEqual(["conn-new"]);
+    expect(attempts).toEqual(["conn-old", "conn-new"]);
+    dispatcher.close();
+  });
 });

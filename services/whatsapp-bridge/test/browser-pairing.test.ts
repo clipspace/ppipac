@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { loadConfig } from "../src/config.js";
 import type { BridgeConfig } from "../src/config.js";
+import type { LoggerLike } from "../src/events.js";
 import type { BridgeEventPayload } from "../src/types.js";
 import type { SessionContext } from "../src/whatsapp/adapter.js";
 import { BaileysWhatsAppAdapter } from "../src/whatsapp/baileys.js";
@@ -102,6 +103,7 @@ function context(
     infos?: Array<Record<string, unknown>>;
     onQr?: (qr: { qr: string; expires_at: string }) => void;
     onPairingCode?: (code: { code: string; phone_number: string }) => void;
+    logger?: LoggerLike;
   } = {},
 ): SessionContext {
   const events = options.events ?? [];
@@ -109,7 +111,7 @@ function context(
     userId: "2f1c0000-0000-4000-8000-000000000001",
     internalBaseUrl: "http://127.0.0.1:8080",
     config,
-    logger: {
+    logger: options.logger ?? {
       debug: () => {},
       info: (record: Record<string, unknown>) => {
         options.infos?.push(record);
@@ -330,6 +332,46 @@ describe("socket and pairing flow browser selection", () => {
       expect(qrs[0]?.qr).toBe("qr-for-scan");
       const browser = state.config?.browser as unknown as string[];
       expect(browser[1]).toBe("Android");
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("exposes the base pino level through the Baileys/WASM logger wrapper and child", async () => {
+    state.config = undefined;
+    state.handlers.clear();
+    const calls: string[] = [];
+    const makeLogger = (bindings?: Record<string, unknown>): LoggerLike => ({
+      level: "warn",
+      debug: () => {},
+      info: () => {
+        calls.push(`info:${String(bindings?.module ?? bindings?.class ?? "root")}`);
+      },
+      warn: () => {
+        calls.push(`warn:${String(bindings?.module ?? bindings?.class ?? "root")}`);
+      },
+      error: () => {},
+      child: (childBindings) => makeLogger(childBindings),
+    });
+    const session = new BaileysWhatsAppAdapter().createSession(
+      context(testConfig(), { logger: makeLogger() }),
+    );
+    try {
+      await session.start();
+      const logger = state.config?.logger as Record<string, unknown> & {
+        level: string;
+        child: (bindings: Record<string, unknown>) => { level: string };
+      };
+      expect(logger.level).toBe("warn");
+      const noise = logger.child({ class: "ns" });
+      expect(noise.level).toBe("warn");
+      // WASM reads `.level` as a string and calls these methods with pino's
+      // (obj, msg?) signature; none may throw or pass an undefined level.
+      expect(typeof noise.level).toBe("string");
+      logger.warn({}, "wasm level check");
+      logger.child({ class: "wantlog" }).warn({}, "child log check");
+      expect(calls).toContain("warn:baileys");
+      expect(calls).toContain("warn:wantlog");
     } finally {
       await session.stop();
     }

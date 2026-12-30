@@ -2203,6 +2203,7 @@ export interface TiktokOEmbedResponse {
 
 export type WhatsAppConnectionState =
   | "disconnected"
+  | "reconnecting"
   | "pairing"
   | "connected"
   | "error";
@@ -2215,9 +2216,12 @@ export interface WhatsAppStatus {
   last_error: string | null;
   /**
    * Stable reason for `last_error` when the bridge names one, so a screen can
-   * map the failure to its own copy. Absent after a reload (it is transient).
+   * map the failure to its own copy. Persisted for reloads; `logged_out` marks
+   * an explicit unlink.
    */
   last_error_code?: string | null;
+  /** Monotonic bridge status sequence used to discard out-of-order events. */
+  sequence?: number;
   updated_at: string;
 }
 

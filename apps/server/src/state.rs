@@ -220,6 +220,9 @@ pub struct AppState {
     /// Per-user vault backup runtime: upload locks, change watches and cached
     /// Google access tokens (never persisted).
     pub backup: Arc<crate::backup::BackupRuntime>,
+    /// Generations for delayed WhatsApp disconnect grace timers. Every newer
+    /// status bumps the generation so a stale timer cannot flip the state.
+    pub whatsapp_disconnect_generations: Arc<Mutex<HashMap<uuid::Uuid, u64>>>,
     /// Bounded TTL receipts that arrived before their message row / remote id.
     pending_receipts: Arc<Mutex<PendingReceiptRegistry>>,
 }
@@ -344,6 +347,7 @@ impl AppState {
                 crate::api::THUMBNAIL_GENERATION_CONCURRENCY,
             )),
             backup,
+            whatsapp_disconnect_generations: Arc::new(Mutex::new(HashMap::new())),
             pending_receipts,
         };
         state.spawn_unlock_listener();
@@ -388,6 +392,7 @@ impl AppState {
             thumbnail_variant_locks: Arc::clone(&self.thumbnail_variant_locks),
             thumbnail_generation_semaphore: Arc::clone(&self.thumbnail_generation_semaphore),
             backup: Arc::clone(&self.backup),
+            whatsapp_disconnect_generations: Arc::clone(&self.whatsapp_disconnect_generations),
             pending_receipts: Arc::clone(&self.pending_receipts),
         }
     }

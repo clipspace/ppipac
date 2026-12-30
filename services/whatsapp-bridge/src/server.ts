@@ -568,11 +568,13 @@ function parseStartRequest(
       "phone_number must be a full international number, digits only",
     );
   }
+  const replace = optionalBoolean(record, "replace", false);
 
   return {
     event_url: eventUrl,
     internal_base_url: internalBaseUrl,
     ...(phone === undefined ? {} : { phone_number: phone }),
+    ...(replace ? { replace: true } : {}),
   };
 }
 
