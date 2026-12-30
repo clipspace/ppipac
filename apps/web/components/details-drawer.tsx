@@ -44,6 +44,7 @@ import {
 } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { formatDueTime, isSnoozed } from "@/lib/scheduling";
+import { whatsappUiState } from "@/lib/whatsapp-status";
 
 interface DetailsDrawerProps {
   chat: Chat;
@@ -189,15 +190,21 @@ export function DetailsDrawer({
     }
   }
 
-  const legacyBridgeLabel = bridgeStatus?.connected
-    ? bridgeStatus.phone_number
-      ? `Connected · ${bridgeStatus.phone_number}`
-      : "Connected"
-    : bridgeStatus?.state === "pairing"
-      ? "Pairing"
-      : bridgeStatus?.state === "error"
-        ? "Bridge error"
-        : "Disconnected";
+  const bridgeUi = whatsappUiState(bridgeStatus);
+  const legacyBridgeLabel =
+    bridgeUi === "connected"
+      ? bridgeStatus?.phone_number
+        ? `Connected · ${bridgeStatus.phone_number}`
+        : "Connected"
+      : bridgeUi === "reconnecting"
+        ? bridgeStatus?.phone_number
+          ? `Reconnecting… · ${bridgeStatus.phone_number}`
+          : "Reconnecting…"
+        : bridgeUi === "pairing"
+          ? "Pairing"
+          : bridgeUi === "error"
+            ? "Bridge error"
+            : "Disconnected";
 
   async function updateChat(patch: ChatActionPatch, label: string) {
     if (!onUpdateChat) return;

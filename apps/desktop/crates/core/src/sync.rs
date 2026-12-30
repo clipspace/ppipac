@@ -4,12 +4,15 @@
 //! Events are hints, so callers still run `GET /sync?since=<cursor>` after a
 //! reconnect.
 
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use uuid::Uuid;
 
 use crate::cache::Cache;
 use crate::error::Result;
-use crate::models::{BootstrapResponse, Chat, Message, SyncResponse, WhatsAppStatus, WsEvent};
+use crate::models::{
+    whatsapp_is_down, BootstrapResponse, BridgeAccount, Chat, Message, SyncResponse,
+    WhatsAppStatus, WsEvent,
+};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SyncReport {
@@ -28,6 +31,77 @@ impl SyncReport {
         self.accounts += other.accounts;
         self.cursor_updated |= other.cursor_updated;
     }
+}
+
+fn parse_timestamp_ms(value: &str) -> Option<i64> {
+    if value.trim().is_empty() {
+        return None;
+    }
+    DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|parsed| parsed.timestamp_millis())
+}
+
+/// True when `incoming` is older than `current` and must not overwrite it.
+/// Payloads without timestamps or sequences continue to apply as before.
+#[must_use]
+pub fn whatsapp_status_is_stale(current: &WhatsAppStatus, incoming: &WhatsAppStatus) -> bool {
+    let same_content = current.state == incoming.state
+        && current.connected == incoming.connected
+        && current.phone_number == incoming.phone_number
+        && current.last_error == incoming.last_error;
+    let (Some(current_ms), Some(incoming_ms)) = (
+        parse_timestamp_ms(&current.updated_at),
+        parse_timestamp_ms(&incoming.updated_at),
+    ) else {
+        // Legacy payloads without a timestamp keep applying as before.
+        return false;
+    };
+    if incoming_ms < current_ms {
+        return true;
+    }
+    if incoming_ms > current_ms {
+        return false;
+    }
+    let current_seq = current.sequence.unwrap_or(0);
+    let incoming_seq = incoming.sequence.unwrap_or(0);
+    if current_seq == 0 && incoming_seq == 0 {
+        return false;
+    }
+    if incoming_seq < current_seq {
+        return true;
+    }
+    if incoming_seq == current_seq {
+        return !same_content;
+    }
+    false
+}
+
+#[must_use]
+pub fn should_apply_whatsapp_status(
+    current: Option<&WhatsAppStatus>,
+    incoming: &WhatsAppStatus,
+) -> bool {
+    current.is_none_or(|status| !whatsapp_status_is_stale(status, incoming))
+}
+
+/// True when `incoming` is older than `current` and must not overwrite it.
+#[must_use]
+pub fn account_is_stale(current: &BridgeAccount, incoming: &BridgeAccount) -> bool {
+    let same_content =
+        current.status == incoming.status && current.last_error == incoming.last_error;
+    if let (Some(current_ms), Some(incoming_ms)) = (
+        parse_timestamp_ms(&current.updated_at),
+        parse_timestamp_ms(&incoming.updated_at),
+    ) {
+        if incoming_ms < current_ms {
+            return true;
+        }
+        if incoming_ms == current_ms {
+            return !same_content;
+        }
+    }
+    false
 }
 
 pub fn apply_bootstrap(cache: &Cache, bootstrap: &BootstrapResponse) -> Result<SyncReport> {
@@ -55,7 +129,10 @@ pub fn apply_bootstrap(cache: &Cache, bootstrap: &BootstrapResponse) -> Result<S
         report.accounts += 1;
     }
     if let Some(whatsapp) = &bootstrap.whatsapp {
-        cache.set_whatsapp_status(whatsapp)?;
+        let current = cache.whatsapp_status()?;
+        if should_apply_whatsapp_status(current.as_ref(), whatsapp) {
+            cache.set_whatsapp_status(whatsapp)?;
+        }
     }
     if let Some(cursor) = &bootstrap.cursor {
         cache.set_cursor(cursor)?;
@@ -154,7 +231,10 @@ pub fn apply_sync(cache: &Cache, sync: &SyncResponse) -> Result<SyncReport> {
         report.accounts += 1;
     }
     if let Some(whatsapp) = &sync.whatsapp {
-        cache.set_whatsapp_status(whatsapp)?;
+        let current = cache.whatsapp_status()?;
+        if should_apply_whatsapp_status(current.as_ref(), whatsapp) {
+            cache.set_whatsapp_status(whatsapp)?;
+        }
     }
     if let Some(cursor) = &sync.cursor {
         cache.set_cursor(cursor)?;
@@ -215,10 +295,24 @@ pub fn apply_ws_event(cache: &Cache, event: &WsEvent) -> Result<bool> {
             Ok(true)
         }
         WsEvent::WhatsAppStatus(status) => {
+            let current = cache.whatsapp_status()?;
+            if !should_apply_whatsapp_status(current.as_ref(), status) {
+                return Ok(false);
+            }
             cache.set_whatsapp_status(status)?;
             Ok(true)
         }
         WsEvent::AccountUpdated(account) => {
+            let current = cache
+                .load_accounts()?
+                .into_iter()
+                .find(|entry| entry.id == account.id);
+            if current
+                .as_ref()
+                .is_some_and(|entry| account_is_stale(entry, account))
+            {
+                return Ok(false);
+            }
             cache.upsert_account(account)?;
             Ok(true)
         }
@@ -226,9 +320,15 @@ pub fn apply_ws_event(cache: &Cache, event: &WsEvent) -> Result<bool> {
             account_id,
             status,
             last_error,
+            updated_at,
         } => {
-            cache.update_account_status(account_id, status, last_error.as_deref())?;
-            Ok(true)
+            let changed = cache.update_account_connection(
+                account_id,
+                status,
+                last_error.as_deref(),
+                updated_at.as_deref(),
+            )?;
+            Ok(changed)
         }
         WsEvent::PollUpdated(update) => {
             let mut changed = false;
@@ -569,7 +669,7 @@ pub fn chat_summary(chat: &Chat, last: Option<&Message>) -> String {
 
 #[must_use]
 pub fn status_went_down(previous: Option<&WhatsAppStatus>, next: &WhatsAppStatus) -> bool {
-    previous.is_some_and(|previous| previous.connected) && !next.connected
+    previous.is_some_and(|previous| previous.connected) && whatsapp_is_down(&next.state)
 }
 
 #[cfg(test)]
@@ -1038,5 +1138,173 @@ mod tests {
         assert_eq!(resume_outbox_paused(&cache).expect("resume"), 1);
         let resumed = cache.get_message(&local.id).expect("get").expect("row");
         assert!(crate::outbox::is_queued(&resumed));
+    }
+
+    fn status_for(state: &str, connected: bool, updated_at: &str) -> WhatsAppStatus {
+        WhatsAppStatus {
+            state: state.to_owned(),
+            connected,
+            updated_at: updated_at.to_owned(),
+            ..WhatsAppStatus::default()
+        }
+    }
+
+    #[test]
+    fn reconnecting_is_not_an_alarm_but_disconnected_is() {
+        let connected = status_for("connected", true, "2026-12-30T10:00:00Z");
+        for state in ["reconnecting", "connecting"] {
+            let next = status_for(state, false, "2026-12-30T10:00:01Z");
+            assert!(!status_went_down(Some(&connected), &next));
+            assert!(!whatsapp_is_down(&next.state));
+            assert!(crate::models::whatsapp_is_linked(&next.state));
+        }
+        let disconnected = status_for("disconnected", false, "2026-12-30T10:00:02Z");
+        let error = status_for("error", false, "2026-12-30T10:00:03Z");
+        assert!(status_went_down(Some(&connected), &disconnected));
+        assert!(status_went_down(Some(&connected), &error));
+        assert!(whatsapp_is_down(&disconnected.state));
+    }
+
+    #[test]
+    fn stale_whatsapp_ws_event_is_ignored() {
+        let cache = Cache::open_in_memory().expect("cache");
+        let fresh = status_for("connected", true, "2026-12-30T10:00:10Z");
+        cache.set_whatsapp_status(&fresh).expect("seed");
+
+        let stale = status_for("disconnected", false, "2026-12-30T10:00:00Z");
+        assert!(!apply_ws_event(&cache, &WsEvent::WhatsAppStatus(stale)).expect("stale"));
+        assert_eq!(
+            cache
+                .whatsapp_status()
+                .expect("status")
+                .expect("some")
+                .state,
+            "connected"
+        );
+
+        let reconnecting = status_for("reconnecting", false, "2026-12-30T10:00:11Z");
+        assert!(apply_ws_event(&cache, &WsEvent::WhatsAppStatus(reconnecting)).expect("new"));
+        assert_eq!(
+            cache
+                .whatsapp_status()
+                .expect("status")
+                .expect("some")
+                .state,
+            "reconnecting"
+        );
+
+        let late_connected = status_for("connected", true, "2026-12-30T10:00:05Z");
+        assert!(!apply_ws_event(&cache, &WsEvent::WhatsAppStatus(late_connected)).expect("late"));
+        assert_eq!(
+            cache
+                .whatsapp_status()
+                .expect("status")
+                .expect("some")
+                .state,
+            "reconnecting"
+        );
+    }
+
+    #[test]
+    fn timestamp_orders_first_and_sequence_breaks_ties() {
+        let mut current = status_for("connected", true, "2026-12-30T10:00:10Z");
+        current.sequence = Some(4);
+        let mut newer_time_stale_seq = status_for("reconnecting", false, "2026-12-30T10:00:20Z");
+        newer_time_stale_seq.sequence = Some(3);
+        assert!(!whatsapp_status_is_stale(&current, &newer_time_stale_seq));
+        let mut older_time_higher_seq = status_for("reconnecting", false, "2026-12-30T09:00:00Z");
+        older_time_higher_seq.sequence = Some(5);
+        assert!(whatsapp_status_is_stale(&current, &older_time_higher_seq));
+        let mut same_time_stale = reconnecting_at("2026-12-30T10:00:10Z");
+        same_time_stale.sequence = Some(3);
+        assert!(whatsapp_status_is_stale(&current, &same_time_stale));
+        let mut same_time_newer = reconnecting_at("2026-12-30T10:00:10Z");
+        same_time_newer.sequence = Some(5);
+        assert!(!whatsapp_status_is_stale(&current, &same_time_newer));
+
+        let legacy = WhatsAppStatus {
+            state: "reconnecting".to_owned(),
+            connected: false,
+            updated_at: String::new(),
+            ..WhatsAppStatus::default()
+        };
+        assert!(!whatsapp_status_is_stale(&current, &legacy));
+    }
+
+    fn reconnecting_at(updated_at: &str) -> WhatsAppStatus {
+        status_for("reconnecting", false, updated_at)
+    }
+
+    #[test]
+    fn sync_and_bootstrap_ignore_older_whatsapp_status() {
+        let cache = Cache::open_in_memory().expect("cache");
+        let fresh = status_for("connected", true, "2026-12-30T10:00:10Z");
+        let mut bootstrap = bootstrap();
+        bootstrap.whatsapp = Some(fresh.clone());
+        apply_bootstrap(&cache, &bootstrap).expect("bootstrap");
+
+        let stale = status_for("disconnected", false, "2026-12-30T10:00:00Z");
+        let sync = SyncResponse {
+            chats: Vec::new(),
+            messages: Vec::new(),
+            contacts: Vec::new(),
+            accounts: Vec::new(),
+            whatsapp: Some(stale),
+            cursor: None,
+            has_more: false,
+            deleted_chat_ids: Vec::new(),
+        };
+        apply_sync(&cache, &sync).expect("sync");
+        assert_eq!(
+            cache
+                .whatsapp_status()
+                .expect("status")
+                .expect("some")
+                .state,
+            "connected"
+        );
+    }
+
+    fn account(id: &str, status: &str, updated_at: &str) -> BridgeAccount {
+        BridgeAccount {
+            id: id.to_owned(),
+            source: "discord".to_owned(),
+            display_name: "Studio".to_owned(),
+            remote_account_id: None,
+            status: status.to_owned(),
+            last_error: None,
+            capabilities: crate::models::Capabilities::for_source("discord"),
+            created_at: "2026-12-02T18:00:00Z".to_owned(),
+            updated_at: updated_at.to_owned(),
+        }
+    }
+
+    #[test]
+    fn stale_account_connection_event_is_ignored() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache
+            .replace_accounts(&[account("a1", "connected", "2026-12-30T10:00:10Z")])
+            .expect("seed");
+
+        let stale = WsEvent::AccountConnection {
+            account_id: "a1".to_owned(),
+            status: "disconnected".to_owned(),
+            last_error: None,
+            updated_at: Some("2026-12-30T10:00:00Z".to_owned()),
+        };
+        assert!(!apply_ws_event(&cache, &stale).expect("stale"));
+        let stored = cache.load_accounts().expect("load");
+        assert_eq!(stored[0].status, "connected");
+
+        let fresh = WsEvent::AccountConnection {
+            account_id: "a1".to_owned(),
+            status: "reconnecting".to_owned(),
+            last_error: None,
+            updated_at: Some("2026-12-30T10:00:11Z".to_owned()),
+        };
+        assert!(apply_ws_event(&cache, &fresh).expect("fresh"));
+        let stored = cache.load_accounts().expect("load");
+        assert_eq!(stored[0].status, "reconnecting");
+        assert_eq!(stored[0].updated_at, "2026-12-30T10:00:11Z");
     }
 }

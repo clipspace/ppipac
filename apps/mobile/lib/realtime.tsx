@@ -89,6 +89,11 @@ import type {
   SyncPhase,
 } from "./types";
 import { patchAccountCache, readAccounts, upsertAccountCache } from "./use-beta";
+import {
+  isStaleAccountUpdate,
+  isStaleWhatsAppStatus,
+  whatsappUiState,
+} from "./whatsapp-status";
 
 interface TypingState {
   user_id: string;
@@ -160,6 +165,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   const [phase, setPhase] = useState<SyncPhase>("idle");
   const [readyCount, setReadyCount] = useState(0);
   const [whatsapp, setWhatsappState] = useState<WhatsAppStatus | null>(null);
+  const whatsappRef = useRef<WhatsAppStatus | null>(null);
   const [qr, setQr] = useState<PairingQr | null>(null);
   const [pairingCode, setPairingCode] = useState<PairingCode | null>(null);
   const [typing, setTyping] = useState<Record<string, TypingState>>({});
@@ -185,8 +191,17 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   const syncHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const setWhatsapp = useCallback((next: WhatsAppStatus | null) => {
+    if (!next) {
+      whatsappRef.current = null;
+      setWhatsappState(null);
+      queryClient.setQueryData(queryKeys.whatsapp, null);
+      return;
+    }
+    if (isStaleWhatsAppStatus(whatsappRef.current, next)) return;
+    if (whatsappRef.current === next) return;
+    whatsappRef.current = next;
     setWhatsappState(next);
-    if (next) queryClient.setQueryData(queryKeys.whatsapp, next);
+    queryClient.setQueryData(queryKeys.whatsapp, next);
   }, []);
 
   const clearQr = useCallback(() => setQr(null), []);
@@ -679,11 +694,13 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         case "whatsapp.status": {
           const next = data as WhatsAppStatus | null;
           if (!next) return;
+          if (isStaleWhatsAppStatus(whatsappRef.current, next)) return;
           setWhatsapp(next);
-          if (next.state === "connected" || next.state === "disconnected") {
+          const ui = whatsappUiState(next);
+          if (ui === "connected" || ui === "disconnected") {
             setQr(null);
             setPairingCode(null);
-          } else if (next.state === "error") {
+          } else if (ui === "error") {
             // A failed attempt leaves no usable code; the screen shows the
             // reason and offers a fresh one instead of a dead number.
             setPairingCode(null);
@@ -697,6 +714,8 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             data;
           const account = normalizeAccount(raw);
           if (account) {
+            const current = readAccounts().find((entry) => entry.id === account.id);
+            if (isStaleAccountUpdate(current, account)) return;
             upsertAccountCache(account);
             // Account/source updates can turn a source connection live, so
             // let previously failed avatars retry.
@@ -764,15 +783,39 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           const event = data as {
             account_id?: string;
             id?: string;
-            status?: string;
+            status?: AccountStatus;
             last_error?: string | null;
+            updated_at?: string;
+            updatedAt?: string;
+            sequence?: number;
+            seq?: number;
+            revision?: number;
           } | null;
           const id = event?.account_id ?? event?.id;
           if (!id) return;
-          const status = event?.status as AccountStatus | undefined;
+          const current = readAccounts().find((entry) => entry.id === id);
+          const eventUpdatedAt =
+            typeof event?.updated_at === "string"
+              ? event.updated_at
+              : typeof event?.updatedAt === "string"
+                ? event.updatedAt
+                : null;
+          const incoming = {
+            status: event?.status ?? current?.status,
+            last_error:
+              event?.last_error !== undefined
+                ? event.last_error
+                : current?.last_error,
+            ...(eventUpdatedAt ? { updated_at: eventUpdatedAt } : {}),
+            ...(event?.sequence !== undefined ? { sequence: event.sequence } : {}),
+            ...(event?.seq !== undefined ? { seq: event.seq } : {}),
+            ...(event?.revision !== undefined ? { revision: event.revision } : {}),
+          };
+          if (current && isStaleAccountUpdate(current, incoming)) return;
           patchAccountCache(id, {
-            ...(status ? { status } : {}),
+            ...(event?.status ? { status: event.status } : {}),
             last_error: event?.last_error ?? null,
+            ...(eventUpdatedAt ? { updated_at: eventUpdatedAt } : {}),
           });
           scheduleQueryCacheSave();
           return;
@@ -1113,17 +1156,26 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!enabled) return;
     const cached = queryClient.getQueryData<WhatsAppStatus>(queryKeys.whatsapp);
-    if (cached) setWhatsappState(cached);
+    if (cached) setWhatsapp(cached);
 
     const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
       if (event.type !== "updated") return;
       const key = event.query.queryKey;
       if (key[0] === "whatsapp" && event.query.state.data) {
-        setWhatsappState(event.query.state.data as WhatsAppStatus);
+        const incoming = event.query.state.data as WhatsAppStatus;
+        if (incoming === whatsappRef.current) return;
+        if (isStaleWhatsAppStatus(whatsappRef.current, incoming)) {
+          if (whatsappRef.current) {
+            queryClient.setQueryData(queryKeys.whatsapp, whatsappRef.current);
+          }
+          return;
+        }
+        whatsappRef.current = incoming;
+        setWhatsappState(incoming);
       }
     });
     return unsubscribe;
-  }, [enabled]);
+  }, [enabled, setWhatsapp]);
 
   const value = useMemo<RealtimeContextValue>(
     () => ({

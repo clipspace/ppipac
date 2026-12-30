@@ -65,6 +65,11 @@ import {
 } from "@/lib/query";
 import { useRealtime } from "@/lib/realtime";
 import { isSmsEnabled } from "@/lib/sms";
+import {
+  isWhatsAppDown,
+  isWhatsAppLinked,
+  whatsappUiState,
+} from "@/lib/whatsapp-status";
 import { updateChat } from "@/lib/sync";
 import { useAccounts, useSources } from "@/lib/use-beta";
 import { useOffline } from "@/lib/use-offline";
@@ -605,7 +610,10 @@ export default function ChatListScreen() {
   }, [probeConnection, refresh]);
 
   const whatsapp = realtime.whatsapp;
-  const bridgeDown = whatsapp !== null && whatsapp.state !== "connected";
+  const whatsappUi = whatsappUiState(whatsapp);
+  const bridgeDown = whatsapp !== null && isWhatsAppDown(whatsapp);
+  const whatsappReconnecting =
+    whatsapp !== null && whatsappUi === "reconnecting";
   const accountError = accounts.find((account) => account.status === "error");
 
   const header = (
@@ -712,20 +720,26 @@ export default function ChatListScreen() {
         })}
       </ScrollView>
 
+      {whatsappReconnecting ? (
+        <View style={styles.bridgeNotice}>
+          <Notice tone="offline">{t("chat.whatsappReconnecting")}</Notice>
+        </View>
+      ) : null}
+
       {bridgeDown ? (
         <View style={styles.bridgeNotice}>
           <Notice
-            tone={whatsapp?.state === "error" ? "danger" : "warn"}
+            tone={whatsappUi === "error" ? "danger" : "warn"}
             action={
               <TextButton onPress={() => router.push("/(app)/connect")} color={colors.ink}>
                 {t("chat.connect")}
               </TextButton>
             }
           >
-            {whatsapp?.state === "pairing"
+            {whatsappUi === "pairing"
               ? t("chat.whatsappPairing")
-              : whatsapp?.state === "error"
-                ? (whatsapp.last_error ?? t("chat.bridgeError"))
+              : whatsappUi === "error"
+                ? (whatsapp?.last_error ?? t("chat.bridgeError"))
                 : t("chat.whatsappDisconnected")}
           </Notice>
         </View>
@@ -1171,7 +1185,7 @@ export default function ChatListScreen() {
         <AppText variant="section">{t("chat.connectSource")}</AppText>
         <AddAppsLauncher
           accounts={accounts}
-          whatsappConnected={whatsapp?.state === "connected"}
+          whatsappConnected={isWhatsAppLinked(whatsapp)}
           smsConnected={smsConnected}
           sources={sources}
           supported={supported}

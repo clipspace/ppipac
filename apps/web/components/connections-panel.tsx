@@ -457,7 +457,9 @@ function AccountRow({
               {busy ? "Working…" : "Reconnect"}
             </Button>
           )}
-          {account.status === "connected" || account.status === "connecting" ? (
+          {account.status === "connected" ||
+          account.status === "connecting" ||
+          account.status === "reconnecting" ? (
             <Button variant="quiet" size="sm" onClick={onStop} disabled={busy}>
               Stop
             </Button>

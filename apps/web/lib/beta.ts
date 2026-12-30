@@ -28,6 +28,7 @@ export type ChatSource = SourceId | "local";
 export const ACCOUNT_STATUSES = [
   "disconnected",
   "connecting",
+  "reconnecting",
   "connected",
   "error",
 ] as const;

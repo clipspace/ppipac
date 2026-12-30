@@ -36,7 +36,7 @@ import type {
 function statusTone(status: AccountStatus): string {
   if (status === "connected") return colors.success;
   if (status === "error") return colors.danger;
-  if (status === "connecting") return colors.signal;
+  if (status === "connecting" || status === "reconnecting") return colors.moss;
   return colors.edge;
 }
 

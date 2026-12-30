@@ -159,7 +159,7 @@ function AccountChip({
   onPress: () => void;
 }) {
   const connected = status === "connected";
-  const attention = status === "error" || status === "connecting";
+  const attention = status === "error";
   const activeStyle = useActiveChip(active);
   return (
     <Pressable

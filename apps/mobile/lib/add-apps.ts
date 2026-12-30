@@ -138,6 +138,7 @@ export function launcherSources(
 const STATUS_RANK: Record<AccountStatus, number> = {
   connected: 0,
   connecting: 1,
+  reconnecting: 1,
   disconnected: 2,
   error: 3,
 };

@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => {
     setQueryData: vi.fn((key: unknown, data: unknown) => {
       state.setCalls.push([key, data]);
     }),
-    getQueryData: vi.fn(() => undefined),
+    getQueryData: vi.fn((_key: unknown) => undefined as unknown),
     removeQueries: vi.fn((arg: unknown) => {
       state.removeCalls.push(arg);
     }),
@@ -97,6 +97,7 @@ vi.mock("./settings", () => ({
 }));
 
 vi.mock("./use-beta", () => ({
+  readAccounts: () => [],
   setAccountsCache: mocks.setAccountsCache,
 }));
 
@@ -292,5 +293,44 @@ describe("syncDelta session binding and coalescing", () => {
     );
     await expect(syncDelta()).resolves.toBe(true);
     expect(mocks.invalidateChatMedia).toHaveBeenCalledWith();
+  });
+
+  it("ignores a stale WhatsApp status from sync when the cache already has a newer one", async () => {
+    const fresh = {
+      state: "connected",
+      connected: true,
+      phone_number: "+420777123456",
+      last_error: null,
+      updated_at: "2026-12-30T10:00:10.000Z",
+    };
+    const stale = {
+      state: "disconnected",
+      connected: false,
+      phone_number: null,
+      last_error: null,
+      updated_at: "2026-12-30T10:00:00.000Z",
+    };
+    mocks.getQueryData.mockImplementation((key: unknown) =>
+      Array.isArray(key) && key[0] === "whatsapp" ? fresh : undefined,
+    );
+    mocks.sync.mockResolvedValueOnce(syncPayload("c1", { whatsapp: stale as never }));
+    await syncDelta();
+    const whatsappWrites = mocks.state.setCalls.filter(
+      ([key]) => Array.isArray(key) && key[0] === "whatsapp",
+    );
+    expect(whatsappWrites).toEqual([]);
+  });
+
+  it("applies a newer WhatsApp status from sync", async () => {
+    const fresh = {
+      state: "reconnecting",
+      connected: false,
+      phone_number: "+420777123456",
+      last_error: null,
+      updated_at: "2026-12-30T10:00:10.000Z",
+    };
+    mocks.sync.mockResolvedValueOnce(syncPayload("c1", { whatsapp: fresh as never }));
+    await syncDelta();
+    expect(mocks.setQueryData).toHaveBeenCalledWith(["whatsapp"], fresh);
   });
 });

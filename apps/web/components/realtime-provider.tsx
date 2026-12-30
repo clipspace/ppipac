@@ -11,6 +11,8 @@ import {
 } from "react";
 import type { WhatsAppStatus } from "@ppipac/contracts";
 
+import { isStaleWhatsAppStatus } from "@/lib/whatsapp-status";
+
 import { useAuth } from "@/components/providers";
 import { useToast } from "@/components/ui/toast";
 import {
@@ -57,7 +59,8 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
   const [connection, setConnection] = useState<RealtimeConnection>("idle");
   const [ready, setReady] = useState(false);
   const [readyCount, setReadyCount] = useState(0);
-  const [bridgeStatus, setBridgeStatus] = useState<WhatsAppStatus | null>(null);
+  const [bridgeStatus, setBridgeStatusState] = useState<WhatsAppStatus | null>(null);
+  const bridgeStatusRef = useRef<WhatsAppStatus | null>(null);
   const [qr, setQr] = useState<PairingQr | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
 
@@ -71,6 +74,17 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const setBridgeStatus = useCallback((status: WhatsAppStatus | null) => {
+    if (!status) {
+      bridgeStatusRef.current = null;
+      setBridgeStatusState(null);
+      return;
+    }
+    if (isStaleWhatsAppStatus(bridgeStatusRef.current, status)) return;
+    if (bridgeStatusRef.current === status) return;
+    bridgeStatusRef.current = status;
+    setBridgeStatusState(status);
+  }, []);
   const clearQr = useCallback(() => setQr(null), []);
   const retryNow = useCallback(() => setRetryNonce((value) => value + 1), []);
 
@@ -124,8 +138,10 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
       } else if (event.type === "user.updated") {
         userUpdated(event.data);
       } else if (event.type === "whatsapp.status") {
-        setBridgeStatus(event.data);
-        if (event.data.state === "connected" || event.data.state === "disconnected") {
+        const next = event.data;
+        if (isStaleWhatsAppStatus(bridgeStatusRef.current, next)) return;
+        setBridgeStatus(next);
+        if (next.state === "connected" || next.state === "disconnected") {
           setQr(null);
         }
       } else if (event.type === "whatsapp.qr") {
@@ -220,7 +236,16 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
         socket = null;
       }
     };
-  }, [token, enabled, retryNonce, pushToast, serverLocked, serverUnlocked, userUpdated]);
+  }, [
+    token,
+    enabled,
+    retryNonce,
+    pushToast,
+    serverLocked,
+    serverUnlocked,
+    userUpdated,
+    setBridgeStatus,
+  ]);
 
   const value = useMemo<RealtimeContextValue>(
     () => ({

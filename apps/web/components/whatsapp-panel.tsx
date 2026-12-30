@@ -10,6 +10,12 @@ import { Modal } from "@/components/ui/dialog";
 import { AlertIcon, RetryIcon } from "@/components/ui/icons";
 import { ApiError, api } from "@/lib/api";
 import { formatPhone } from "@/lib/format";
+import {
+  isWhatsAppConnected,
+  isWhatsAppLinked,
+  isWhatsAppReconnecting,
+  whatsappUiState,
+} from "@/lib/whatsapp-status";
 
 interface WhatsAppPanelProps {
   open: boolean;
@@ -20,6 +26,9 @@ function statusLabel(state: string): string {
   switch (state) {
     case "connected":
       return "Connected";
+    case "reconnecting":
+    case "connecting":
+      return "Reconnecting…";
     case "pairing":
       return "Pairing";
     case "error":
@@ -131,7 +140,10 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
   }
 
   const state = bridgeStatus?.state ?? "disconnected";
-  const connected = bridgeStatus?.connected ?? false;
+  const uiState = whatsappUiState(bridgeStatus);
+  const connected = isWhatsAppConnected(bridgeStatus);
+  const reconnecting = isWhatsAppReconnecting(bridgeStatus);
+  const linked = isWhatsAppLinked(bridgeStatus);
 
   return (
     <>
@@ -147,16 +159,18 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
             <div>
               <p className="text-sm font-medium text-ink">{statusLabel(state)}</p>
               <p className="mt-0.5 text-xs text-moss">
-                {connected && bridgeStatus?.phone_number
+                {linked && bridgeStatus?.phone_number
                   ? formatPhone(bridgeStatus.phone_number)
-                  : "Baileys bridge · phase 1"}
+                  : reconnecting
+                    ? "Reconnecting to WhatsApp…"
+                    : "Baileys bridge · phase 1"}
               </p>
             </div>
             <span
               className={`inline-flex items-center gap-1.5 border px-2 py-1 text-2xs ${
-                state === "error"
+                uiState === "error"
                   ? "border-danger text-danger"
-                  : state === "connected"
+                  : uiState === "connected"
                     ? "border-edge text-ink"
                     : "border-rule text-moss"
               }`}
@@ -164,9 +178,9 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
               <span
                 aria-hidden="true"
                 className={`h-1.5 w-1.5 ${
-                  state === "connected"
+                  uiState === "connected"
                     ? "bg-ink"
-                    : state === "error"
+                    : uiState === "error"
                       ? "bg-danger"
                       : "border border-current"
                 }`}
@@ -221,7 +235,23 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
             </div>
           ) : null}
 
-          {!unavailable && !connected ? (
+          {!unavailable && !connected && reconnecting ? (
+            <div className="space-y-4">
+              <p className="text-sm leading-6 text-moss" aria-live="polite">
+                WhatsApp is reconnecting. Messages will sync again when the
+                link is back.
+              </p>
+              <Button
+                variant="secondary"
+                onClick={() => setConfirmLogout(true)}
+                className="w-full sm:w-auto"
+              >
+                Unlink WhatsApp
+              </Button>
+            </div>
+          ) : null}
+
+          {!unavailable && !connected && !reconnecting ? (
             <div className="space-y-4">
               {qr && !qrExpired ? (
                 <div className="space-y-3">
@@ -294,7 +324,7 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
             </div>
           ) : null}
 
-          {bridgeStatus?.last_error && state === "error" ? (
+          {bridgeStatus?.last_error && uiState === "error" ? (
             <p className="border-l-2 border-danger pl-3 text-xs leading-5 text-danger">
               {bridgeStatus.last_error}
             </p>

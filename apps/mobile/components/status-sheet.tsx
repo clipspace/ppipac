@@ -9,6 +9,7 @@ import { useRealtime } from "@/lib/realtime";
 import { useCachedAccounts } from "@/lib/use-beta";
 import { colors } from "@/lib/theme";
 import type { SyncPhase } from "@/lib/types";
+import { whatsappUiState } from "@/lib/whatsapp-status";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
 import { Rule } from "./ui/rule";
@@ -49,7 +50,7 @@ function syncLabel(
 }
 
 function accountStatusLabel(
-  status: "disconnected" | "connecting" | "connected" | "error",
+  status: "disconnected" | "connecting" | "reconnecting" | "connected" | "error",
   t: (key: TranslationKey) => string,
 ): string {
   switch (status) {
@@ -57,6 +58,8 @@ function accountStatusLabel(
       return t("status.accountConnected");
     case "connecting":
       return t("status.accountConnecting");
+    case "reconnecting":
+      return t("status.stateReconnecting");
     case "error":
       return t("status.accountError");
     default:
@@ -79,14 +82,17 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
       : auth.status === "unlocked"
         ? t("status.vaultOpen")
         : t("status.vaultLocked");
+  const whatsappUi = whatsappUiState(realtime.whatsapp);
   const whatsapp =
-    realtime.whatsapp?.state === "connected"
+    whatsappUi === "connected"
       ? t("status.stateConnected")
-      : realtime.whatsapp?.state === "pairing"
-        ? t("status.statePairing")
-        : realtime.whatsapp?.state === "error"
-          ? t("status.stateError")
-          : t("status.stateOffline");
+      : whatsappUi === "reconnecting"
+        ? t("status.stateReconnecting")
+        : whatsappUi === "pairing"
+          ? t("status.statePairing")
+          : whatsappUi === "error"
+            ? t("status.stateError")
+            : t("status.stateOffline");
   const sync = syncLabel(realtime.phase, t);
   const connectedAccounts = accounts.filter(
     (account) => account.status === "connected",
@@ -105,15 +111,15 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
         : connectedAccounts > 0
           ? "half"
           : "none"
-      : realtime.whatsapp?.state === "connected"
+      : whatsappUi === "connected"
         ? "full"
-        : realtime.whatsapp?.state === "pairing"
+        : whatsappUi === "reconnecting" || whatsappUi === "pairing"
           ? "half"
           : "none";
   const bridgeAttention =
     accounts.length > 0
-      ? accounts.some((account) => account.status === "error" || account.status === "connecting")
-      : realtime.whatsapp?.state === "pairing" || realtime.whatsapp?.state === "error";
+      ? accounts.some((account) => account.status === "error")
+      : whatsappUi === "pairing" || whatsappUi === "error";
 
   const close = () => setOpen(false);
 
@@ -232,7 +238,18 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
               <View style={styles.circuit}>
                 <View style={styles.circuitTop}>
                   <Shape
-                    filled={connectedAccounts === accounts.length ? "full" : "half"}
+                    filled={
+                      connectedAccounts === accounts.length
+                        ? "full"
+                        : connectedAccounts > 0 ||
+                            accounts.some(
+                              (account) =>
+                                account.status === "connecting" ||
+                                account.status === "reconnecting",
+                            )
+                          ? "half"
+                          : "none"
+                    }
                     attention={bridgeAttention}
                   />
                   <AppText variant="body">{t("nav.sources")}</AppText>
@@ -266,8 +283,14 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
           <View style={styles.circuit}>
             <View style={styles.circuitTop}>
               <Shape
-                filled={realtime.whatsapp?.state === "connected" ? "full" : "none"}
-                attention={realtime.whatsapp?.state === "error"}
+                filled={
+                  whatsappUi === "connected"
+                    ? "full"
+                    : whatsappUi === "reconnecting" || whatsappUi === "pairing"
+                      ? "half"
+                      : "none"
+                }
+                attention={whatsappUi === "error"}
               />
               <AppText variant="body">{t("accounts.whatsapp")}</AppText>
               <AppText variant="meta" color={colors.moss}>
@@ -278,12 +301,14 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
               </AppText>
             </View>
             <AppText variant="meta">
-              {realtime.whatsapp?.state === "connected"
+              {whatsappUi === "connected"
                 ? t("status.whatsappConnectedBody")
-                : realtime.whatsapp?.state === "error"
-                  ? (realtime.whatsapp.last_error ??
-                    t("status.whatsappErrorBody"))
-                  : t("status.whatsappOfflineBody")}
+                : whatsappUi === "reconnecting"
+                  ? t("status.whatsappReconnectingBody")
+                  : whatsappUi === "error"
+                    ? (realtime.whatsapp?.last_error ??
+                      t("status.whatsappErrorBody"))
+                    : t("status.whatsappOfflineBody")}
             </AppText>
             <TextButton
               onPress={() => {
@@ -291,7 +316,7 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
                 router.push("/(app)/connect");
               }}
             >
-              {realtime.whatsapp?.state === "connected"
+              {whatsappUi === "connected" || whatsappUi === "reconnecting"
                 ? t("accounts.manageWhatsApp")
                 : t("status.connectWhatsApp")}
             </TextButton>

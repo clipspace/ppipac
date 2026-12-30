@@ -20,10 +20,17 @@ import { invalidateChatMedia, queryClient, queryKeys } from "./query";
 import { readSyncCursor, writeSyncCursor } from "./settings";
 import { SYNC_MAX_PAGES, SYNC_MESSAGE_BUDGET } from "./sync-params";
 import type { BetaChat, BetaMessage, BootstrapPayload, ChatRow, SyncPayload } from "./types";
-import { setAccountsCache } from "./use-beta";
+import { readAccounts, setAccountsCache } from "./use-beta";
+import {
+  isStaleWhatsAppStatus,
+  mergeAccountsByFreshness,
+} from "./whatsapp-status";
 
 function setWhatsapp(status: WhatsAppStatus | null | undefined): void {
-  if (status) queryClient.setQueryData(queryKeys.whatsapp, status);
+  if (!status) return;
+  const current = queryClient.getQueryData<WhatsAppStatus>(queryKeys.whatsapp) ?? null;
+  if (isStaleWhatsAppStatus(current, status)) return;
+  queryClient.setQueryData(queryKeys.whatsapp, status);
 }
 
 function setContacts(contacts: Contact[] | undefined): void {
@@ -42,7 +49,9 @@ function mergeContacts(contacts: Contact[] | undefined): void {
 
 function setAccounts(accounts: unknown): void {
   if (accounts === null || accounts === undefined) return;
-  setAccountsCache(normalizeAccounts(accounts));
+  const normalized = normalizeAccounts(accounts);
+  const current = readAccounts();
+  setAccountsCache(mergeAccountsByFreshness(current, normalized));
 }
 
 function mergeChats(incoming: ChatRow[]): void {

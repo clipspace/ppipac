@@ -12,6 +12,7 @@ import type { WhatsAppStatus } from "@ppipac/contracts";
 import { formatCountdown } from "./format";
 import { translateCurrent, type TranslationKey } from "./i18n/locales";
 import type { PairingCode } from "./types";
+import { whatsappUiState } from "./whatsapp-status";
 
 /**
  * Refresh this many seconds before expiry. The code lives about a minute
@@ -184,6 +185,7 @@ export function pairingFailureCopy(
 ): PairingFailureCopy | null {
   if (status === null) return null;
   if (status.connected) return null;
+  if (whatsappUiState(status) === "reconnecting") return null;
 
   const kind = status.last_error_code
     ? CODE_TO_KIND[status.last_error_code]

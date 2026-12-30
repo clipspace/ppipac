@@ -36,6 +36,10 @@ import { useI18n } from "@/lib/i18n";
 import { useCachedData, queryClient, queryKeys } from "@/lib/query";
 import { useCachedAccounts } from "@/lib/use-beta";
 import { useRealtime } from "@/lib/realtime";
+import {
+  isWhatsAppLinked,
+  whatsappUiState,
+} from "@/lib/whatsapp-status";
 import { useChatPrefs } from "@/lib/local-prefs";
 import {
   chooseChatWallpaper,
@@ -289,10 +293,21 @@ export function DetailsSheet({
   const callPhone = whatsappCallPhone({ chat, participants, contacts });
 
   const source = chat ? sourceLabel(chat.source) : t("details.conversation");
+  const whatsappUi = whatsappUiState(realtime.whatsapp);
+  const whatsappStatus =
+    whatsappUi === "connected"
+      ? t("status.stateConnected")
+      : whatsappUi === "reconnecting"
+        ? t("status.stateReconnecting")
+        : whatsappUi === "pairing"
+          ? t("status.statePairing")
+          : whatsappUi === "error"
+            ? t("status.stateError")
+            : t("status.stateOffline");
   const accountStatus = account
     ? accountStatusLabel(account.status)
     : chat?.source === "whatsapp"
-      ? (realtime.whatsapp?.state ?? "unknown")
+      ? whatsappStatus
       : t("details.notLinked");
   const storageLabel =
     auth.storageMode === "plain"
@@ -825,16 +840,20 @@ export function DetailsSheet({
                   name={
                     account
                       ? "server"
-                      : realtime.whatsapp?.state === "connected"
+                      : isWhatsAppLinked(realtime.whatsapp)
                         ? "wifi"
                         : "wifiOff"
                   }
                   size={16}
                   color={
                     account?.status === "error" ||
-                    (!account && realtime.whatsapp?.state !== "connected")
+                    (!account &&
+                      (whatsappUi === "error" || whatsappUi === "disconnected"))
                       ? colors.signal
-                      : colors.ink
+                      : account?.status === "reconnecting" ||
+                          (!account && whatsappUi === "reconnecting")
+                        ? colors.moss
+                        : colors.ink
                   }
                 />
                 <InfoLine>

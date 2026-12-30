@@ -14,8 +14,9 @@ use ppipac_desktop_core::directory::{
 use ppipac_desktop_core::models::{
     can_create_poll_in_chat, can_pair_media_caption, can_vote_native_poll, fields_for_mode,
     find_media_for_caption, preference_is_pending, shows_mode_selector, source_label, source_short,
-    supports_qr_login, Capabilities, Capability, DirectoryContact, LoginPhase, LoginQrPhase,
-    MediaRef, Message as WireMessage, NotificationLevel, Poll, SourceInfo, StorageMode,
+    supports_qr_login, whatsapp_is_linked, whatsapp_status_label, whatsapp_ui_state, Capabilities,
+    Capability, DirectoryContact, LoginPhase, LoginQrPhase, MediaRef, Message as WireMessage,
+    NotificationLevel, Poll, SourceInfo, StorageMode, WhatsAppUiState,
     PIN_DEFAULT_DURATION_SECONDS, PIN_DURATIONS, SIGN_IN_MODES,
 };
 use ppipac_desktop_core::outbox;
@@ -774,20 +775,21 @@ impl App {
             Message::OpenSettings
         };
 
-        let (wa_state, wa_glyph) = match self.whatsapp.state.as_str() {
-            "connected" => ("Connected", glyph("■", theme::spine_ink())),
-            "pairing" => ("Pairing", glyph("◧", pulse_signal)),
-            "error" => ("Error", glyph("✕", pulse_signal)),
-            _ => ("Off", glyph("□", theme::spine_soft())),
+        let (wa_state, wa_glyph) = match whatsapp_ui_state(&self.whatsapp.state) {
+            WhatsAppUiState::Connected => ("Connected", glyph("■", theme::spine_ink())),
+            WhatsAppUiState::Reconnecting => ("Reconnecting", glyph("◧", theme::spine_soft())),
+            WhatsAppUiState::Pairing => ("Pairing", glyph("◧", pulse_signal)),
+            WhatsAppUiState::Error => ("Error", glyph("✕", pulse_signal)),
+            WhatsAppUiState::Disconnected => ("Off", glyph("□", theme::spine_soft())),
         };
         let sources_state = if self.accounts.is_empty() {
             "None"
-        } else if self.accounts.iter().any(|account| account.is_connected()) {
+        } else if self.accounts.iter().any(|account| account.is_linked()) {
             "Connected"
         } else {
             "Idle"
         };
-        let sources_glyph = if self.accounts.iter().any(|account| account.is_connected()) {
+        let sources_glyph = if self.accounts.iter().any(|account| account.is_linked()) {
             glyph("■", theme::spine_ink())
         } else {
             glyph("□", theme::spine_soft())
@@ -950,7 +952,7 @@ impl App {
                 .accounts
                 .iter()
                 .filter(|account| account.source == source)
-                .any(|account| account.is_connected());
+                .any(|account| account.is_linked());
             rail = rail.push(source_rail_button(
                 source_label(&source),
                 source_short(&source),
@@ -3517,12 +3519,9 @@ impl App {
 
     fn whatsapp_view(&self) -> Element<'_, Message> {
         let connected = self.whatsapp.connected;
-        let state_word = match self.whatsapp.state.as_str() {
-            "connected" => "Connected",
-            "pairing" => "Pairing",
-            "error" => "Error",
-            _ => "Disconnected",
-        };
+        let reconnecting = whatsapp_ui_state(&self.whatsapp.state) == WhatsAppUiState::Reconnecting;
+        let linked = whatsapp_is_linked(&self.whatsapp.state);
+        let state_word = whatsapp_status_label(&self.whatsapp.state);
 
         let mut body = column![
             button(label("← Conversation", 10, theme::moss()))
@@ -3554,7 +3553,7 @@ impl App {
                 ]
                 .spacing(0)
                 .width(Length::Fill),
-                if connected {
+                if linked {
                     button(label("Disconnect", 11, theme::danger_color()))
                         .padding(Padding::from([6, 9]))
                         .style(theme::danger_outline)
@@ -3586,6 +3585,23 @@ impl App {
                         "Messages will sync while the bridge is connected. Disconnecting unlinks the phone but keeps conversations on this server.",
                         14,
                         theme::moss()
+                    )
+                    .width(Length::Fill),
+                )
+                .padding(14.0)
+                .style(|_theme| iced::widget::container::Style {
+                    background: Some(theme::wash().into()),
+                    border: iced::Border::default().rounded(2),
+                    ..iced::widget::container::Style::default()
+                }),
+            );
+        } else if reconnecting {
+            body = body.push(
+                container(
+                    reading(
+                        "WhatsApp is reconnecting. Messages will sync again when the link is back.",
+                        14,
+                        theme::moss(),
                     )
                     .width(Length::Fill),
                 )
@@ -4072,7 +4088,7 @@ impl App {
                             11,
                             if account.status == "error" {
                                 theme::danger_color()
-                            } else if account.is_connected() {
+                            } else if account.is_linked() {
                                 theme::moss()
                             } else {
                                 theme::signal_text()
@@ -4106,7 +4122,7 @@ impl App {
                 }
 
                 let mut actions = row![].spacing(4).align_y(Alignment::Center);
-                if account.is_connected() {
+                if account.is_linked() {
                     actions = actions.push(
                         button(label("Stop", 10, theme::moss()))
                             .padding(Padding::from([2, 5]))

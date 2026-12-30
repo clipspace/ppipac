@@ -119,6 +119,11 @@ import { isSmsEnabled } from "@/lib/sms";
 import { colors, fonts, radius } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 import {
+  isWhatsAppConnected,
+  isWhatsAppLinked,
+  whatsappUiState,
+} from "@/lib/whatsapp-status";
+import {
   removeAccountCache,
   useAccounts,
   useSources,
@@ -138,7 +143,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 function statusTone(status: BridgeAccount["status"]): string {
   if (status === "connected") return colors.signal;
   if (status === "error") return colors.danger;
-  if (status === "connecting") return colors.moss;
+  if (status === "connecting" || status === "reconnecting") return colors.moss;
   return colors.edge;
 }
 
@@ -1367,7 +1372,9 @@ export default function AccountsScreen() {
   }
 
   const whatsapp = realtime.whatsapp;
-  const whatsappOn = whatsapp?.state === "connected";
+  const whatsappUi = whatsappUiState(whatsapp);
+  const whatsappOn = isWhatsAppConnected(whatsapp);
+  const whatsappLinked = isWhatsAppLinked(whatsapp);
   const panel = loginPanelFor(login);
   /** The source's own honest sentence under a failed sign-in, if it has one. */
   const failureNote = loginAccount ? loginFailureNote(loginAccount.source) : null;
@@ -1908,13 +1915,17 @@ export default function AccountsScreen() {
               ? whatsapp?.phone_number
                 ? formatPhone(whatsapp.phone_number)
                 : t("accounts.linked")
-              : whatsapp?.state === "pairing"
-                ? t("accounts.waitingForScan")
-                : t("accounts.notLinked")}
+              : whatsappUi === "reconnecting"
+                ? t("status.stateReconnecting")
+                : whatsappUi === "pairing"
+                  ? t("accounts.waitingForScan")
+                  : t("accounts.notLinked")}
           </AppText>
           <Button variant="signal" onPress={() => router.push("/(app)/connect")}>
             <AppText variant="button" color={colors.accentInk}>
-              {whatsappOn ? t("accounts.manageWhatsApp") : t("accounts.pairWhatsApp")}
+              {whatsappLinked
+                ? t("accounts.manageWhatsApp")
+                : t("accounts.pairWhatsApp")}
             </AppText>
           </Button>
         </Section>
@@ -1975,7 +1986,7 @@ export default function AccountsScreen() {
         direct={addAppsDirect}
         accounts={accounts}
         sources={sources}
-        whatsappConnected={whatsappOn}
+        whatsappConnected={whatsappLinked}
         smsConnected={smsConnected}
         supported={supported}
         notice={addAppsNotice}

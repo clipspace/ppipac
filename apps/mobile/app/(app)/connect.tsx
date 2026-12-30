@@ -51,6 +51,11 @@ import {
   type Country,
 } from "@/lib/phone";
 import { readWhatsAppStatusOnce, useRealtime } from "@/lib/realtime";
+import {
+  isWhatsAppConnected,
+  isWhatsAppPairing,
+  whatsappUiState,
+} from "@/lib/whatsapp-status";
 import { colors, fonts } from "@/lib/theme";
 import { useKeyboardInset } from "@/lib/use-keyboard";
 
@@ -58,9 +63,11 @@ import { useKeyboardInset } from "@/lib/use-keyboard";
 const MONO = Platform.select({ ios: "Menlo", default: "monospace" });
 
 function statusWord(status: WhatsAppStatus | null, t: I18nValue["t"]): string {
-  switch (status?.state) {
+  switch (whatsappUiState(status)) {
     case "connected":
       return t("connect.statusConnected");
+    case "reconnecting":
+      return t("connect.statusReconnecting");
     case "pairing":
       return t("connect.statusPairing");
     case "error":
@@ -175,7 +182,7 @@ export default function ConnectScreen() {
   const phoneAttempt = useRef(false);
   const latestStatus = useRef(whatsapp);
   latestStatus.current = whatsapp;
-  if (whatsapp?.state === "connected") phoneAttempt.current = false;
+  if (isWhatsAppConnected(whatsapp)) phoneAttempt.current = false;
 
   const start = useCallback(
     async (request?: { phoneNumber?: string; restart?: boolean }) => {
@@ -291,7 +298,7 @@ export default function ConnectScreen() {
   // system prompt here would land in the middle of the flow.
   useEffect(() => {
     let active = true;
-    const connected = whatsapp?.state === "connected";
+    const connected = isWhatsAppConnected(whatsapp);
     const code = pairingNoticeCode({
       liveCode,
       requesting: starting || refreshing,
@@ -327,8 +334,8 @@ export default function ConnectScreen() {
   const wasLinking = useRef(false);
   const leftForInbox = useRef(false);
   useEffect(() => {
-    if (whatsapp?.state === "pairing" || pairingCode !== null) wasLinking.current = true;
-    if (whatsapp?.state !== "connected") return;
+    if (isWhatsAppPairing(whatsapp) || pairingCode !== null) wasLinking.current = true;
+    if (!isWhatsAppConnected(whatsapp)) return;
     if (!wasLinking.current || leftForInbox.current) return;
     wasLinking.current = false;
     leftForInbox.current = true;
@@ -430,8 +437,10 @@ export default function ConnectScreen() {
     });
   }, [clearPairingCode, clearQr, dialog, setWhatsapp, t]);
 
-  const connected = whatsapp?.state === "connected";
-  const pairing = whatsapp?.state === "pairing";
+  const whatsappUi = whatsappUiState(whatsapp);
+  const connected = whatsappUi === "connected";
+  const pairing = isWhatsAppPairing(whatsapp);
+  const reconnecting = whatsappUi === "reconnecting";
   const phoneHint =
     resolved.length >= 8
       ? t("connect.willUseNumber", { phone: formatPhone(`+${resolved}`) })
@@ -480,7 +489,9 @@ export default function ConnectScreen() {
                       ? colors.ink
                       : pairing
                         ? colors.signal
-                        : colors.transparent,
+                        : reconnecting
+                          ? colors.moss
+                          : colors.transparent,
                   borderColor: connected ? colors.ink : colors.moss,
                 },
               ]}
@@ -493,18 +504,22 @@ export default function ConnectScreen() {
           <AppText variant="statement" style={styles.statement}>
             {connected
               ? t("connect.connected")
-              : failure
-                ? t("common.tryAgain")
-                : codeView && !codeView.expired
-                  ? t("connect.enterCode")
-                  : showQr
-                    ? t("connect.scanFromPhone")
-                    : t("connect.linkDevice")}
+              : reconnecting
+                ? t("status.whatsappReconnectingBody")
+                : failure
+                  ? t("common.tryAgain")
+                  : codeView && !codeView.expired
+                    ? t("connect.enterCode")
+                    : showQr
+                      ? t("connect.scanFromPhone")
+                      : t("connect.linkDevice")}
           </AppText>
         </View>
 
         {error ? <Notice tone="danger">{error}</Notice> : null}
-        {whatsapp?.last_error && !connected && failure === null ? (
+        {whatsapp?.last_error &&
+        whatsappUi === "error" &&
+        failure === null ? (
           <Notice tone="danger">{whatsapp.last_error}</Notice>
         ) : null}
 

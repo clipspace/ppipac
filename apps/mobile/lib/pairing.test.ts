@@ -179,6 +179,25 @@ describe("pairingFailureCopy", () => {
     expect(pairingFailureCopy(null)).toBeNull();
     expect(pairingFailureCopy(status())).toBeNull();
     expect(pairingFailureCopy(status({ state: "connected", connected: true }))).toBeNull();
+    expect(
+      pairingFailureCopy(
+        status({
+          state: "reconnecting" as WhatsAppStatus["state"],
+          connected: false,
+          last_error_code: "network",
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps Connection lost accurate for a real pairing network failure and gives retry guidance", () => {
+    const copy = pairingFailureCopy(
+      status({ state: "error", last_error_code: "network" }),
+    );
+    expect(copy?.kind).toBe("network");
+    expect(copy?.title).toBe("Connection lost");
+    expect(copy?.body).toContain("Try again");
+    expect(copy?.body.toLowerCase()).toContain("connection");
   });
 
   it("never shows a bare generic error", () => {

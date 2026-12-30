@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   accountForChat,
+  accountStatusLabel,
   accountsForSource,
   applyLoginResult,
   applyPollVote,
@@ -282,6 +283,20 @@ describe("source metadata and gating", () => {
     expect(
       canCreateNativePoll({ ...CAPS, native_poll_create: false }, account),
     ).toBe(false);
+  });
+
+  it("accepts the reconnecting account status without collapsing it to disconnected", () => {
+    const account = normalizeAccount({
+      id: "acc-reconnect",
+      source: "telegram",
+      display_name: "Telegram",
+      status: "reconnecting",
+      updated_at: "2026-12-30T10:00:00.000Z",
+    });
+    expect(account?.status).toBe("reconnecting");
+    expect(accountStatusLabel(account?.status ?? "disconnected")).toBe(
+      "Reconnecting…",
+    );
   });
 
   it("defaults new capability fields to true for older servers", () => {

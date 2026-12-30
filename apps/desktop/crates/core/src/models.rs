@@ -1625,8 +1625,17 @@ pub struct WhatsAppStatus {
     pub phone_number: Option<String>,
     #[serde(default)]
     pub last_error: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "updatedAt")]
     pub updated_at: String,
+    /// Monotonic server sequence when present; older servers omit it.
+    #[serde(
+        default,
+        alias = "seq",
+        alias = "revision",
+        alias = "status_seq",
+        alias = "statusSeq"
+    )]
+    pub sequence: Option<u64>,
     #[serde(default)]
     pub disappearing_seconds: Option<u64>,
     #[serde(default)]
@@ -1694,12 +1703,65 @@ impl Default for WhatsAppStatus {
             phone_number: None,
             last_error: None,
             updated_at: String::new(),
+            sequence: None,
             disappearing_seconds: None,
             statuses: Vec::new(),
             channels: Vec::new(),
             calls: Vec::new(),
         }
     }
+}
+
+/// What the client UI should show for a WhatsApp bridge state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhatsAppUiState {
+    Connected,
+    Reconnecting,
+    Pairing,
+    Error,
+    Disconnected,
+}
+
+/// Map the wire state. `reconnecting` and the transient `connecting` are a
+/// subtle reconnect state, never an offline alarm.
+#[must_use]
+pub fn whatsapp_ui_state(state: &str) -> WhatsAppUiState {
+    match state {
+        "connected" => WhatsAppUiState::Connected,
+        "reconnecting" | "connecting" => WhatsAppUiState::Reconnecting,
+        "pairing" => WhatsAppUiState::Pairing,
+        "error" => WhatsAppUiState::Error,
+        _ => WhatsAppUiState::Disconnected,
+    }
+}
+
+#[must_use]
+pub fn whatsapp_status_label(state: &str) -> &'static str {
+    match whatsapp_ui_state(state) {
+        WhatsAppUiState::Connected => "Connected",
+        WhatsAppUiState::Reconnecting => "Reconnecting…",
+        WhatsAppUiState::Pairing => "Pairing",
+        WhatsAppUiState::Error => "Error",
+        WhatsAppUiState::Disconnected => "Disconnected",
+    }
+}
+
+/// Still linked to WhatsApp even during a brief socket reconnect.
+#[must_use]
+pub fn whatsapp_is_linked(state: &str) -> bool {
+    matches!(
+        whatsapp_ui_state(state),
+        WhatsAppUiState::Connected | WhatsAppUiState::Reconnecting
+    )
+}
+
+/// Only a real outage or error is an alarm.
+#[must_use]
+pub fn whatsapp_is_down(state: &str) -> bool {
+    matches!(
+        whatsapp_ui_state(state),
+        WhatsAppUiState::Error | WhatsAppUiState::Disconnected
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1898,6 +1960,7 @@ pub enum WsEvent {
         account_id: String,
         status: String,
         last_error: Option<String>,
+        updated_at: Option<String>,
     },
     PollUpdated(PollUpdate),
     VaultLocked,
@@ -2017,6 +2080,7 @@ impl WsEvent {
                         .or(data.state)
                         .unwrap_or_else(|| "disconnected".to_owned()),
                     last_error: data.last_error,
+                    updated_at: data.updated_at,
                 }
             }
             "poll.updated" => {
@@ -2190,6 +2254,8 @@ struct ConnectionData {
     state: Option<String>,
     #[serde(default)]
     last_error: Option<String>,
+    #[serde(default, alias = "updatedAt")]
+    updated_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2907,5 +2973,42 @@ mod tests {
         assert_eq!(cycle_pin_index(2, 3, 1), 0);
         assert_eq!(cycle_pin_index(0, 3, -1), 2);
         assert_eq!(cycle_pin_index(0, 0, 1), 0);
+    }
+
+    #[test]
+    fn whatsapp_ui_state_maps_reconnecting_without_alarm() {
+        assert_eq!(whatsapp_ui_state("connected"), WhatsAppUiState::Connected);
+        assert_eq!(
+            whatsapp_ui_state("reconnecting"),
+            WhatsAppUiState::Reconnecting
+        );
+        assert_eq!(
+            whatsapp_ui_state("connecting"),
+            WhatsAppUiState::Reconnecting
+        );
+        assert_eq!(whatsapp_ui_state("pairing"), WhatsAppUiState::Pairing);
+        assert_eq!(
+            whatsapp_ui_state("disconnected"),
+            WhatsAppUiState::Disconnected
+        );
+        assert_eq!(whatsapp_ui_state("error"), WhatsAppUiState::Error);
+        assert_eq!(whatsapp_status_label("reconnecting"), "Reconnecting…");
+        assert!(whatsapp_is_linked("reconnecting"));
+        assert!(!whatsapp_is_down("reconnecting"));
+        assert!(whatsapp_is_down("disconnected"));
+        assert!(whatsapp_is_down("error"));
+    }
+
+    #[test]
+    fn whatsapp_status_deserializes_sequence_alias() {
+        let status: WhatsAppStatus = serde_json::from_value(serde_json::json!({
+            "state": "reconnecting",
+            "connected": false,
+            "updated_at": "2026-12-30T10:00:00Z",
+            "seq": 12
+        }))
+        .expect("status");
+        assert_eq!(status.state, "reconnecting");
+        assert_eq!(status.sequence, Some(12));
     }
 }

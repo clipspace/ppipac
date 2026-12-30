@@ -19,6 +19,7 @@ import {
 import type { BridgeAccount } from "@/lib/beta";
 import { initials } from "@/lib/format";
 import type { RealtimeConnection } from "@/lib/ws";
+import { whatsappUiState } from "@/lib/whatsapp-status";
 
 type NodeState = "on" | "off" | "partial" | "error";
 
@@ -84,9 +85,11 @@ function bridgeCircuitState(
 ): { state: string; node: NodeState } {
   if (suspended) return { state: "Unavailable", node: "error" };
   if (!bridge) return { state: "Unknown", node: "off" };
-  switch (bridge.state) {
+  switch (whatsappUiState(bridge)) {
     case "connected":
       return { state: "Connected", node: "on" };
+    case "reconnecting":
+      return { state: "Reconnecting", node: "partial" };
     case "pairing":
       return { state: "Pairing", node: "partial" };
     case "error":
@@ -103,7 +106,8 @@ function sourcesCircuitState(accounts: BridgeAccount[]): {
   if (accounts.length === 0) return { state: "None", node: "off" };
   const connected = accounts.filter((account) => account.status === "connected").length;
   const connecting = accounts.filter(
-    (account) => account.status === "connecting",
+    (account) =>
+      account.status === "connecting" || account.status === "reconnecting",
   ).length;
   const errors = accounts.filter((account) => account.status === "error").length;
   if (errors > 0) return { state: "Account error", node: "error" };

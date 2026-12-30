@@ -8,6 +8,7 @@ function nodeFor(status: AccountStatus): NodeState {
     case "connected":
       return "on";
     case "connecting":
+    case "reconnecting":
       return "partial";
     case "error":
       return "error";

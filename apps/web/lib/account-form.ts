@@ -224,6 +224,8 @@ export function accountStatusLabel(status: AccountStatus): string {
       return "Connected";
     case "connecting":
       return "Connecting";
+    case "reconnecting":
+      return "Reconnecting…";
     case "disconnected":
       return "Not connected";
     case "error":
@@ -241,6 +243,8 @@ export function accountStatusDetail(
       return "The bridge is running and messages sync while the vault is unlocked.";
     case "connecting":
       return "The bridge is starting. Messages will sync when it reports connected.";
+    case "reconnecting":
+      return "The bridge is reconnecting. Messages will sync again when the link is back.";
     case "disconnected":
       return "The bridge is stopped. Start it to reconnect.";
     case "error":

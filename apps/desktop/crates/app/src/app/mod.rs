@@ -29,15 +29,15 @@ use ppipac_desktop_core::models::{
     find_caption_for_media, find_media_for_caption, merge_sources, poll_expiry, poll_options,
     poll_question, qr_credentials, source_label, supports_browser_login,
     supports_interactive_login, supports_qr_login, supports_user_mode, validate_display_name,
-    AccountCreateRequest, AccountLoginResult, AccountLoginVerifyRequest, AccountUpdateRequest,
-    AccountsResponse, AuthResponse, BootstrapResponse, BridgeAccount, Capabilities, Chat, ChatMeta,
-    ChatParticipant, ChatPatchResponse, ChatUpdateRequest, ChatWithLastMessage, Contact,
-    CredentialField, DirectoryContact, DirectorySearchResponse, Health, LoginPhase, LoginQrPhase,
-    LoginQrStart, LoginQrStatus, LoginResponse, MediaRef, MediaResponse, MentionRef,
-    Message as WireMessage, MessageContext, MessageCreate, MessagePage, NotificationLevel, Poll,
-    PollActionResult, PollCreateRequest, SavedMessages, SessionResponse, SourceInfo,
-    SourcesResponse, StorageMode, SyncResponse, User, UserPreferences, Vault, WhatsAppStatus,
-    WsEvent,
+    whatsapp_is_linked, AccountCreateRequest, AccountLoginResult, AccountLoginVerifyRequest,
+    AccountUpdateRequest, AccountsResponse, AuthResponse, BootstrapResponse, BridgeAccount,
+    Capabilities, Chat, ChatMeta, ChatParticipant, ChatPatchResponse, ChatUpdateRequest,
+    ChatWithLastMessage, Contact, CredentialField, DirectoryContact, DirectorySearchResponse,
+    Health, LoginPhase, LoginQrPhase, LoginQrStart, LoginQrStatus, LoginResponse, MediaRef,
+    MediaResponse, MentionRef, Message as WireMessage, MessageContext, MessageCreate, MessagePage,
+    NotificationLevel, Poll, PollActionResult, PollCreateRequest, SavedMessages, SessionResponse,
+    SourceInfo, SourcesResponse, StorageMode, SyncResponse, User, UserPreferences, Vault,
+    WhatsAppStatus, WsEvent,
 };
 use ppipac_desktop_core::outbox;
 use ppipac_desktop_core::realtime::{RealtimeEvent, RealtimeHandle};
@@ -1756,9 +1756,8 @@ impl App {
                     let _ = sync::apply_bootstrap(&self.cache, &bootstrap);
                     self.user = Some(bootstrap.user.clone());
                     self.config.user = Some(bootstrap.user);
-                    if let Some(whatsapp) = bootstrap.whatsapp {
-                        self.whatsapp = whatsapp.clone();
-                        let _ = self.cache.set_whatsapp_status(&whatsapp);
+                    if let Some(whatsapp) = &bootstrap.whatsapp {
+                        self.adopt_whatsapp_status(whatsapp);
                     }
                     if let Some(cursor) = bootstrap.cursor.clone() {
                         self.cursor = Some(cursor.clone());
@@ -1809,8 +1808,7 @@ impl App {
                         let _ = self.cache.set_cursor(&cursor);
                     }
                     if let Some(whatsapp) = page.whatsapp.clone() {
-                        self.whatsapp = whatsapp.clone();
-                        let _ = self.cache.set_whatsapp_status(&whatsapp);
+                        self.adopt_whatsapp_status(&whatsapp);
                     }
                     // The server filters overlaps, but an older/misbehaving
                     // server could send an id that is also in `chats`: keep
@@ -4256,9 +4254,7 @@ impl App {
                 self.whatsapp_busy = false;
                 match result {
                     Ok(status) => {
-                        self.whatsapp = status.clone();
-                        let _ = self.cache.set_whatsapp_status(&status);
-                        if status.connected {
+                        if self.adopt_whatsapp_status(&status) && status.connected {
                             self.qr = None;
                             self.qr_error = None;
                             self.toast("WhatsApp connected.", ToastTone::Success);
@@ -5398,7 +5394,7 @@ impl App {
         let mut candidates = self
             .accounts
             .iter()
-            .filter(|account| account.source == chat.source && account.is_connected());
+            .filter(|account| account.source == chat.source && account.is_linked());
         let first = candidates.next()?;
         candidates.next().is_none().then_some(first)
     }
@@ -6752,6 +6748,17 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// Apply a status only when it is not older than what the UI already
+    /// shows. Returns whether the visible status changed.
+    fn adopt_whatsapp_status(&mut self, status: &WhatsAppStatus) -> bool {
+        if !sync::should_apply_whatsapp_status(Some(&self.whatsapp), status) {
+            return false;
+        }
+        self.whatsapp = status.clone();
+        let _ = self.cache.set_whatsapp_status(status);
+        true
+    }
+
     fn refresh_whatsapp_status(&mut self) -> Task<Message> {
         let Some(api) = self.api.clone() else {
             return Task::none();
@@ -6999,11 +7006,14 @@ impl App {
                 Task::none()
             }
             WsEvent::WhatsAppStatus(status) => {
-                if status.connected {
-                    self.qr = None;
+                if self.adopt_whatsapp_status(&status) {
+                    if status.connected {
+                        self.qr = None;
+                    }
+                    if whatsapp_is_linked(&status.state) && self.qr_error.is_some() {
+                        self.qr_error = None;
+                    }
                 }
-                self.whatsapp = status.clone();
-                let _ = self.cache.set_whatsapp_status(&status);
                 Task::none()
             }
             WsEvent::AccountUpdated(_) | WsEvent::AccountConnection { .. } => {

@@ -12,6 +12,10 @@ import type { Chat } from "@ppipac/contracts";
 
 import { useAuth } from "@/components/providers";
 import { useRealtime } from "@/components/realtime-provider";
+import {
+  isStaleAccountUpdate,
+  mergeAccountsByFreshness,
+} from "@/lib/whatsapp-status";
 import { api, isApiError } from "@/lib/api";
 import {
   isAccountStatus,
@@ -91,6 +95,15 @@ function normalizeAccountStatus(value: unknown): AccountStatus | null {
   return null;
 }
 
+function updatedAtOf(data: unknown): string | null {
+  const record =
+    data && typeof data === "object" ? (data as Record<string, unknown>) : null;
+  if (!record) return null;
+  if (typeof record.updated_at === "string") return record.updated_at;
+  if (typeof record.updatedAt === "string") return record.updatedAt;
+  return null;
+}
+
 export function ConnectionsProvider({ children }: { children: React.ReactNode }) {
   const { status } = useAuth();
   const { subscribe } = useRealtime();
@@ -127,7 +140,9 @@ export function ConnectionsProvider({ children }: { children: React.ReactNode })
 
     if (accountResult.status === "fulfilled") {
       accountOk = true;
-      setAccounts(accountResult.value);
+      setAccounts((current) =>
+        mergeAccountsByFreshness(current, accountResult.value),
+      );
     } else if (!optionalError(accountResult.reason)) {
       nextError = readableError(accountResult.reason) || nextError;
     }
@@ -153,6 +168,7 @@ export function ConnectionsProvider({ children }: { children: React.ReactNode })
     setAccounts((current) => {
       const index = current.findIndex((entry) => entry.id === account.id);
       if (index === -1) return [...current, account];
+      if (isStaleAccountUpdate(current[index], account)) return current;
       const next = [...current];
       next[index] = { ...current[index], ...account };
       return next;
@@ -173,18 +189,30 @@ export function ConnectionsProvider({ children }: { children: React.ReactNode })
         }
         if (!data.account_id) return;
         const statusValue = normalizeAccountStatus(data.status);
+        const eventUpdatedAt = updatedAtOf(data);
         setAccounts((current) =>
           current.map((entry) => {
             if (entry.id !== data.account_id) return entry;
-            return {
+            const next = {
               ...entry,
               status: statusValue ?? entry.status,
               last_error:
                 data.last_error === undefined ? entry.last_error : data.last_error,
               display_name: data.display_name ?? entry.display_name,
               source: isSourceId(data.source) ? data.source : entry.source,
-              updated_at: new Date().toISOString(),
             };
+            if (eventUpdatedAt) {
+              if (
+                isStaleAccountUpdate(entry, {
+                  ...next,
+                  updated_at: eventUpdatedAt,
+                })
+              ) {
+                return entry;
+              }
+              next.updated_at = eventUpdatedAt;
+            }
+            return next;
           }),
         );
         return;
@@ -197,15 +225,40 @@ export function ConnectionsProvider({ children }: { children: React.ReactNode })
           normalizeAccountStatus(data.status) ??
           normalizeAccountStatus(data.connected);
         if (!statusValue && data.last_error === undefined) return;
+        const eventUpdatedAt = updatedAtOf(data);
+        const order = data as typeof data & {
+          sequence?: number;
+          seq?: number;
+          revision?: number;
+        };
         setAccounts((current) =>
           current.map((entry) => {
             if (entry.id !== data.account_id) return entry;
+            if (
+              isStaleAccountUpdate(entry, {
+                status: statusValue ?? entry.status,
+                last_error:
+                  data.last_error === undefined
+                    ? entry.last_error
+                    : data.last_error,
+                ...(eventUpdatedAt ? { updated_at: eventUpdatedAt } : {}),
+                ...(order.sequence !== undefined
+                  ? { sequence: order.sequence }
+                  : {}),
+                ...(order.seq !== undefined ? { seq: order.seq } : {}),
+                ...(order.revision !== undefined
+                  ? { revision: order.revision }
+                  : {}),
+              })
+            ) {
+              return entry;
+            }
             return {
               ...entry,
               status: statusValue ?? entry.status,
               last_error:
                 data.last_error === undefined ? entry.last_error : data.last_error,
-              updated_at: new Date().toISOString(),
+              ...(eventUpdatedAt ? { updated_at: eventUpdatedAt } : {}),
             };
           }),
         );

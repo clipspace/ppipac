@@ -1043,6 +1043,7 @@ export function normalizeSources(input: unknown): SourceInfo[] {
 const ACCOUNT_STATUSES: AccountStatus[] = [
   "disconnected",
   "connecting",
+  "reconnecting",
   "connected",
   "error",
 ];
@@ -2003,6 +2004,8 @@ export function accountStatusLabel(status: AccountStatus): string {
       return translateCurrent("beta.statusConnected");
     case "connecting":
       return translateCurrent("beta.statusConnecting");
+    case "reconnecting":
+      return translateCurrent("status.stateReconnecting");
     case "error":
       return translateCurrent("beta.statusError");
     default:

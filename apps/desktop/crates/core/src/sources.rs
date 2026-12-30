@@ -550,9 +550,18 @@ impl BridgeAccount {
         self.status == "connected"
     }
 
+    /// Still linked while a transient socket reconnect is in progress.
+    #[must_use]
+    pub fn is_linked(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "connected" | "reconnecting" | "connecting"
+        )
+    }
+
     #[must_use]
     pub fn is_busy(&self) -> bool {
-        self.status == "connecting"
+        matches!(self.status.as_str(), "connecting" | "reconnecting")
     }
 
     #[must_use]
@@ -873,6 +882,7 @@ pub fn account_status_label(status: &str) -> &'static str {
     match status {
         "disconnected" => "Disconnected",
         "connecting" => "Connecting",
+        "reconnecting" => "Reconnecting…",
         "connected" => "Connected",
         "error" => "Error",
         _ => "Unknown",

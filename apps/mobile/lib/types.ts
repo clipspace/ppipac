@@ -68,7 +68,12 @@ export interface Capabilities {
 
 export type CapabilityKey = keyof Capabilities;
 
-export type AccountStatus = "disconnected" | "connecting" | "connected" | "error";
+export type AccountStatus =
+  | "disconnected"
+  | "connecting"
+  | "reconnecting"
+  | "connected"
+  | "error";
 
 /** How a bridge signs in: as a bot/integration, or as the person's account. */
 export type SignInMode = "bot" | "user";

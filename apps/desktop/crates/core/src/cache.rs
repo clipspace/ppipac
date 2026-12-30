@@ -765,6 +765,40 @@ impl Cache {
         self.upsert_account(&account)
     }
 
+    /// Apply a connection event, ignoring one older than the cached account.
+    /// Returns whether the cached row changed.
+    pub fn update_account_connection(
+        &self,
+        id: &str,
+        status: &str,
+        last_error: Option<&str>,
+        updated_at: Option<&str>,
+    ) -> Result<bool> {
+        let Some(mut account) = self
+            .load_accounts()?
+            .into_iter()
+            .find(|account| account.id == id)
+        else {
+            return Ok(false);
+        };
+        let same_content = account.status == status && account.last_error.as_deref() == last_error;
+        if let Some(incoming_at) = updated_at {
+            if let (Some(current_ms), Some(incoming_ms)) = (
+                parse_timestamp_ms(&account.updated_at),
+                parse_timestamp_ms(incoming_at),
+            ) {
+                if incoming_ms < current_ms || (incoming_ms == current_ms && !same_content) {
+                    return Ok(false);
+                }
+            }
+            account.updated_at = incoming_at.to_owned();
+        }
+        account.status = status.to_owned();
+        account.last_error = last_error.map(str::to_owned);
+        self.upsert_account(&account)?;
+        Ok(true)
+    }
+
     /* --------------------------------------------------------------------- */
     /* Poll state                                                            */
     /* --------------------------------------------------------------------- */
@@ -1041,6 +1075,12 @@ fn ensure_message_columns(connection: &Connection) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn parse_timestamp_ms(value: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|parsed| parsed.timestamp_millis())
 }
 
 #[cfg(test)]

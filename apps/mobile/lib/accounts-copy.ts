@@ -219,7 +219,8 @@ export function accountRowAction(
   return {
     kind: "reconnect",
     label: translateCurrent("connect.reconnect"),
-    disabled: account.status === "connecting",
+    disabled:
+      account.status === "connecting" || account.status === "reconnecting",
   };
 }
 
