@@ -1,6 +1,7 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import type { ChatParticipant } from "@ppipac/contracts";
 
+import { sourceHasProfilePhotos } from "./avatars";
 import {
   lookupIdentityMap,
   phoneFromIdentity,
@@ -9,7 +10,7 @@ import {
 } from "./contact-names";
 import { formatPhone } from "./format";
 import { translate, translateCurrent } from "./i18n/locales";
-import type { BetaMessage } from "./types";
+import type { BetaMessage, ChatSource } from "./types";
 
 /**
  * Who wrote a bubble.
@@ -247,8 +248,25 @@ export function senderKey(
   return senderLabel(message, context);
 }
 
-/** True when the row should draw a sender avatar at all. */
-export function hasSenderIdentity(message: BetaMessage): boolean {
+/**
+ * True when the row should draw a sender avatar at all.
+ *
+ * WhatsApp people are JIDs; Instagram identifies people by numeric user pk.
+ * Only sources whose bridge delivers profile photos may use a numeric sender
+ * id, and local/system/SMS/unknown sources never draw sender avatars.
+ */
+export function hasSenderIdentity(
+  message: BetaMessage,
+  source?: ChatSource | null,
+): boolean {
   if (message.direction === "outgoing") return false;
-  return isPersonJid(message.sender_id ?? "");
+  const senderId = message.sender_id?.trim() ?? "";
+  if (senderId === "") return false;
+  if (isPersonJid(senderId)) return true;
+  const resolvedSource = source ?? message.source ?? null;
+  return (
+    sourceHasProfilePhotos(resolvedSource) &&
+    resolvedSource !== "whatsapp" &&
+    /^\d+$/.test(senderId)
+  );
 }

@@ -1919,7 +1919,7 @@ export const MessageRow = memo(function MessageRow({
       >
         {!direct && !outgoing ? (
           <View style={styles.avatarGutter}>
-            {showMeta && hasSenderIdentity(message) ? (
+            {showMeta && hasSenderIdentity(message, source) ? (
               <SenderAvatar
                 chatId={message.chat_id}
                 senderId={message.sender_id}
@@ -2714,7 +2714,7 @@ export const AlbumRow = memo(function AlbumRow({
       >
         {!direct && !outgoing ? (
           <View style={styles.avatarGutter}>
-            {showMeta && hasSenderIdentity(oldest) ? (
+            {showMeta && hasSenderIdentity(oldest, source) ? (
               <SenderAvatar
                 chatId={oldest.chat_id}
                 senderId={oldest.sender_id}

@@ -64,7 +64,9 @@ const ANY_JID =
 const UUID_SHAPE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_LIKE = /^\S+@\S+$/u;
-const NAME_SIGNAL = /\p{L}/u;
+// A real display name carries a letter or an emoji/pictograph. Emoji-only
+// names such as "🥔" or "🌸" are legitimate group member names.
+const NAME_SIGNAL = /\p{L}|\p{Extended_Pictographic}|\p{Emoji_Presentation}/u;
 
 /** Local copy of `formatPhone` so this shared helper has no module cycles. */
 function formatPhone(value: string): string {

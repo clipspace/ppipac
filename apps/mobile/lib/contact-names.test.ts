@@ -75,7 +75,11 @@ describe("validDisplayName", () => {
       "NA",
       "Pending",
       "Deleted",
-      "💀💀",
+      ".",
+      "-",
+      "!",
+      "?",
+      "_ ",
       "d5ifzkzfxtjnzas5yrrzslrzs",
       "anna123456789",
     ]) {
@@ -97,6 +101,14 @@ describe("validDisplayName", () => {
     expect(validDisplayName("User Name")).toBe("User Name");
     expect(validDisplayName("WhatsApp Support")).toBe("WhatsApp Support");
     expect(validDisplayName("Unknown Soldier")).toBe("Unknown Soldier");
+  });
+
+  it("keeps emoji-only and symbol participant names", () => {
+    expect(validDisplayName("🥔")).toBe("🥔");
+    expect(validDisplayName("🌸")).toBe("🌸");
+    expect(validDisplayName("🎉")).toBe("🎉");
+    expect(validDisplayName("💀💀")).toBe("💀💀");
+    expect(validDisplayName("❤️")).toBe("❤️");
   });
 
   it("flags placeholders explicitly", () => {
@@ -193,6 +205,18 @@ describe("buildContactDirectory", () => {
     expect(directory.phoneFor(LID)).toBe(PHONE);
     expect(directory.phoneFor(PN)).toBe(PHONE);
     expect(directory.contactFor(PN)).not.toBeNull();
+  });
+
+  it("keeps an emoji-only participant name for a numeric Instagram sender", () => {
+    const directory = buildContactDirectory(
+      [],
+      [
+        { id: "47404666609", name: "🥔" },
+        { id: "57695930084", name: "Terka" },
+      ],
+    );
+    expect(directory.nameFor("47404666609")).toBe("🥔");
+    expect(directory.nameFor("57695930084")).toBe("Terka");
   });
 
   it("prefers a saved phone-number contact name over a LID alias name", () => {

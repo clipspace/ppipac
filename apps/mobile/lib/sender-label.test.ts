@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ChatParticipant } from "@ppipac/contracts";
 
-import type { BetaMessage } from "./types";
+import type { BetaMessage, ChatSource } from "./types";
 import { buildContactDirectory } from "./contact-names";
 import {
   hasSenderIdentity,
@@ -432,5 +432,57 @@ describe("hasSenderIdentity", () => {
     expect(
       hasSenderIdentity(message({ sender_id: "247570538430587@lid" })),
     ).toBe(true);
+  });
+
+  it("accepts numeric Instagram sender ids for photo-capable sources", () => {
+    const ig = message({
+      sender_id: "47253226445",
+      sender_name: null,
+      source: "instagram",
+    });
+    expect(hasSenderIdentity(ig, "instagram")).toBe(true);
+    expect(hasSenderIdentity(ig)).toBe(true);
+    expect(
+      hasSenderIdentity({ ...ig, sender_id: "47404666609" }, "instagram"),
+    ).toBe(true);
+    expect(
+      hasSenderIdentity({ ...ig, direction: "outgoing" }, "instagram"),
+    ).toBe(false);
+  });
+
+  it("keeps WhatsApp JIDs and rejects numeric ids from other sources", () => {
+    expect(
+      hasSenderIdentity(
+        message({ sender_id: "420776123456@s.whatsapp.net" }),
+        "whatsapp",
+      ),
+    ).toBe(true);
+    expect(
+      hasSenderIdentity(
+        message({ sender_id: "247570538430587@lid" }),
+        "whatsapp",
+      ),
+    ).toBe(true);
+    const numeric = message({ sender_id: "47253226445", sender_name: null });
+    const blockedSources: Array<ChatSource | null | undefined> = [
+      "whatsapp",
+      "telegram",
+      "facebook",
+      "snapchat",
+      "sms",
+      "local",
+      "system" as ChatSource,
+      null,
+      undefined,
+    ];
+    for (const source of blockedSources) {
+      expect(hasSenderIdentity(numeric, source), String(source)).toBe(false);
+    }
+    expect(hasSenderIdentity(message({ sender_id: "" }), "instagram")).toBe(
+      false,
+    );
+    expect(hasSenderIdentity(message({ sender_id: "123@g.us" }), "instagram")).toBe(
+      false,
+    );
   });
 });
