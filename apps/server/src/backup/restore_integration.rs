@@ -372,7 +372,7 @@ async fn an_account_with_messages_is_replaced_only_when_confirmed() {
     new.work().await;
     let restore = new.restore(&restored).await;
     assert_eq!(restore["state"], "done", "{restore}");
-    assert!(restore["previous_copy_until"].is_string());
+    assert!(restore["previous_copy_until"].is_null());
     let id = restore["id"].as_str().expect("id");
     let previous = new
         .server
@@ -380,10 +380,10 @@ async fn an_account_with_messages_is_replaced_only_when_confirmed() {
         .join("restore")
         .join(id)
         .join("previous");
-    assert!(previous.join("messages.db").exists() && previous.join("vault.json").exists());
-    // A restart does not take it away, time does.
+    assert!(!previous.exists() && !previous.join("messages.db").exists());
+    // A restart does not bring the replaced copy back.
     drop(new.restarted().await);
-    assert!(previous.exists());
+    assert!(!previous.exists());
     new.later(8 * 24 * HOUR);
     new.work().await;
     assert_eq!(new.restore_dirs(), 0);
@@ -941,7 +941,7 @@ async fn an_empty_database_does_not_make_local_files_expendable() {
     new.work().await;
     let restore = new.restore(&person).await;
     assert_eq!(restore["state"], "done", "{restore}");
-    assert!(restore["previous_copy_until"].is_string());
+    assert!(restore["previous_copy_until"].is_null());
     let id = restore["id"].as_str().expect("id");
     let kept = new
         .server
@@ -951,7 +951,8 @@ async fn an_empty_database_does_not_make_local_files_expendable() {
         .join("previous")
         .join("media")
         .join(local.to_string());
-    assert_eq!(std::fs::read(kept).expect("kept file"), b"only on disk");
+    assert!(!kept.exists(), "replaced server data must not be retained");
+    assert_eq!(new.restore_dirs(), 0);
 }
 
 /// The database is lost, the files are not, and some were never uploaded.
@@ -988,7 +989,15 @@ async fn files_without_a_database_are_not_an_empty_account() {
     media.work().await;
     let restore = media.restore(&person).await;
     assert_eq!(restore["files"]["done"], 2, "{restore}");
-    assert!(restore["previous_copy_until"].is_string());
+    assert!(restore["previous_copy_until"].is_null());
+    let id = restore["id"].as_str().expect("id");
+    assert!(!media
+        .server
+        .data_dir()
+        .join("restore")
+        .join(id)
+        .join("previous")
+        .exists());
     let (status, content) = media.get_file(&person, only_here).await;
     assert_eq!(
         (status, content),

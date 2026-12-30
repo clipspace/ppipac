@@ -224,9 +224,10 @@ impl Fetch<'_> {
         Ok(FileState::Done)
     }
 
-    /// The replaced account had the same key: its file is as good as the copy.
+    /// The replaced account had the same key: its transient directory may be
+    /// read while the restore's files phase is active.
     async fn read_previous(&self, file: &RestoreFile) -> Result<Option<Content>, Stop> {
-        if !self.restore.same_key || !self.restore.keep_previous {
+        if !self.restore.same_key {
             return Ok(None);
         }
         let data_dir = &self.ctx.state.config.data_dir;

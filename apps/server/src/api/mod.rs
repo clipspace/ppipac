@@ -11611,6 +11611,12 @@ async fn export_account(
     AuthUser(session): AuthUser,
     Query(query): Query<ExportQuery>,
 ) -> Result<Response, AppError> {
+    if !crate::backup::server_backup::snapshots_for(&state, &session.user)?.is_empty() {
+        return Err(AppError::conflict_code(
+            "server_backup_pending",
+            "move or delete the legacy server backup before exporting",
+        ));
+    }
     let storage = state.storage_for(&session.user).await?;
     let include_deleted = query.include_deleted.as_deref().map_or(true, parse_flag);
     let include_media = parse_optional_flag(query.include_media.as_deref());

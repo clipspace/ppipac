@@ -837,38 +837,6 @@ fn harden_sqlite_permissions(path: &Path) {
 #[cfg(not(unix))]
 fn harden_sqlite_permissions(_path: &Path) {}
 
-/// How many pre-merge message database backups to keep. Each is a full copy,
-/// so unbounded retries of a failing merge would otherwise fill the disk.
-const MESSAGES_BACKUPS_KEPT: usize = 3;
-
-/// Keep only the newest [`MESSAGES_BACKUPS_KEPT`] `messages.db.bak-*` files.
-fn prune_messages_backups(path: &Path, keep: usize) {
-    let (Some(dir), Some(name)) = (
-        path.parent(),
-        path.file_name().and_then(|name| name.to_str()),
-    ) else {
-        return;
-    };
-    let prefix = format!("{name}.bak-");
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut backups: Vec<PathBuf> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let file_name = entry.file_name();
-            let file_name = file_name.to_str()?;
-            file_name.starts_with(&prefix).then(|| entry.path())
-        })
-        .collect();
-    // The suffix is a millisecond timestamp: lexicographic order is age order.
-    backups.sort();
-    let excess = backups.len().saturating_sub(keep);
-    for old in backups.into_iter().take(excess) {
-        let _ = std::fs::remove_file(old);
-    }
-}
-
 /* ------------------------------------------------------------------------- */
 /* Paths                                                                     */
 /* ------------------------------------------------------------------------- */
@@ -1835,9 +1803,10 @@ impl UserStorage {
         // migration.
         storage.migrate_legacy_placeholders().await?;
         // LID merge for every alias this database knows, including the
-        // Phase-0 allow-list. It takes a consistent backup first, is
-        // idempotent, and a failed pair rolls back alone instead of blocking
-        // the account from opening.
+        // Phase-0 allow-list. Backups live only on the user's Google Drive, so
+        // no server copy is taken here: each pair runs in its own SQLite
+        // transaction, is idempotent, and a failed pair rolls back alone
+        // instead of blocking the account from opening.
         match storage.reconcile_lid_aliases().await {
             Ok(report) if report.merged > 0 || !report.failed.is_empty() => {
                 let value = serde_json::json!({
@@ -1845,10 +1814,6 @@ impl UserStorage {
                     "merged": report.merged,
                     "skipped": report.skipped,
                     "failed": report.failed,
-                    "backup": report
-                        .backup
-                        .as_ref()
-                        .map(|path| path.to_string_lossy().into_owned()),
                 });
                 if let Err(error) = storage
                     .set_setting("lid_merge_last", &value.to_string())
@@ -10980,22 +10945,10 @@ impl UserStorage {
         Ok(value.map(|value| (value, enc)))
     }
 
-    async fn backup_messages_db(&self) -> Result<PathBuf, AppError> {
-        let path = self.paths.messages_db();
-        let backup = path.with_file_name(format!("messages.db.bak-{}", now_ms()));
-        // `VACUUM INTO` is SQLite's online backup: it reads through this
-        // connection (so it sees the WAL) and writes one consistent file.
-        sqlx::query("VACUUM INTO ?")
-            .bind(backup.to_string_lossy().to_string())
-            .execute(&self.pool)
-            .await?;
-        harden_sqlite_permissions(&backup);
-        prune_messages_backups(&path, MESSAGES_BACKUPS_KEPT);
-        Ok(backup)
-    }
-
-    /// Backup first, then merge every pair whose LID chat exists. One failure
-    /// rolls back that pair only and is reported, never retried blindly.
+    /// Merge every pair whose LID chat exists. One failure rolls back that
+    /// pair only and is reported, never retried blindly. No server copy is
+    /// created: backups live only on the user's Google Drive and the merge is
+    /// transactional per pair.
     pub async fn merge_lid_pairs(
         &self,
         pairs: &[(&str, &str)],
@@ -11032,7 +10985,6 @@ impl UserStorage {
         if pending.is_empty() {
             return Ok(report);
         }
-        report.backup = Some(self.backup_messages_db().await?);
         for (alias, canon, account_id) in pending {
             match self.merge_lid_chat(&alias, &canon, account_id).await {
                 Ok(true) => report.merged += 1,
@@ -11582,8 +11534,6 @@ pub struct LidAliasOutcome {
 /// Outcome of a batch merge (`merge_lid_pairs`).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct LidMergeReport {
-    /// The consistent copy taken before any write, when a pair was pending.
-    pub backup: Option<PathBuf>,
     pub merged: usize,
     pub skipped: usize,
     pub failed: Vec<String>,
@@ -15900,33 +15850,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn old_message_backups_are_pruned_to_a_bounded_set() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+    async fn lid_merge_never_creates_server_backups() {
+        let (dir, _manager, user, storage) = plain_storage().await;
         let path = storage.paths.messages_db();
-        for stamp in 1..=5 {
-            std::fs::write(
-                path.with_file_name(format!("messages.db.bak-{stamp}")),
-                b"old",
-            )
-            .expect("fake backup");
-        }
-        storage.backup_messages_db().await.expect("backup");
-        let backups: Vec<String> = std::fs::read_dir(path.parent().expect("dir"))
-            .expect("read")
-            .flatten()
-            .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
-            .filter(|name| name.starts_with("messages.db.bak-"))
-            .collect();
-        assert_eq!(backups.len(), MESSAGES_BACKUPS_KEPT, "{backups:?}");
-        assert!(
-            !backups.contains(&"messages.db.bak-1".to_owned()),
-            "the oldest backup was removed: {backups:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn merge_lid_pairs_takes_one_backup_and_skips_the_second_run() {
-        let (_dir, _manager, _user, storage) = plain_storage().await;
+        // A legacy snapshot from an older version is left for the user to move
+        // or delete; opening and merging must not create or prune anything.
+        let legacy = path.with_file_name("messages.db.bak-1");
+        std::fs::write(&legacy, b"old").expect("legacy backup");
         let lid = make_chat(&storage, "123@lid", "Peer").await;
         make_chat(&storage, "420123@s.whatsapp.net", "Peer").await;
         storage
@@ -15939,21 +15869,32 @@ mod tests {
             .await
             .expect("merge");
         assert_eq!(report.merged, 1);
-        let backup = report.backup.expect("backup");
-        assert!(backup.exists());
-        assert!(backup
-            .file_name()
-            .expect("name")
-            .to_string_lossy()
-            .starts_with("messages.db.bak-"));
 
-        // Nothing pending any more: no second backup, no writes.
+        // Nothing pending any more: the second run is a no-op.
         let report = storage
             .merge_lid_pairs(&[("123@lid", "420123@s.whatsapp.net")])
             .await
             .expect("second");
         assert_eq!(report.merged, 0);
-        assert!(report.backup.is_none());
+
+        // The startup path (open + reconcile) creates no snapshots either.
+        let reopened_manager = StorageManager::new(dir.path().to_path_buf());
+        let reopened = reopened_manager.open(&user, None).await.expect("reopen");
+        assert_eq!(
+            reopened
+                .reconcile_lid_aliases()
+                .await
+                .expect("reconcile")
+                .merged,
+            0
+        );
+        let backups: Vec<String> = std::fs::read_dir(path.parent().expect("dir"))
+            .expect("read")
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+            .filter(|name| name.starts_with("messages.db.bak-"))
+            .collect();
+        assert_eq!(backups, vec!["messages.db.bak-1".to_owned()]);
     }
 
     #[tokio::test]
@@ -16067,13 +16008,19 @@ mod tests {
         }
 
         // The startup helper itself is idempotent: a second pass has no pending
-        // alias chat and takes no backup.
+        // alias chat and creates no server snapshot.
         let second = reopened
             .reconcile_lid_aliases()
             .await
             .expect("second reconcile");
         assert_eq!(second.merged, 0);
-        assert!(second.backup.is_none());
+        assert!(!std::fs::read_dir(storage.paths.root())
+            .expect("dir")
+            .flatten()
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("messages.db.bak-")));
     }
 
     #[tokio::test]

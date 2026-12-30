@@ -585,6 +585,14 @@ impl AppState {
                     }
                     Ok(UnlockEvent::Unlocked(user_id)) => {
                         app.backup.wake_worker();
+                        let auto_move_state = Arc::clone(&app);
+                        tokio::spawn(async move {
+                            crate::backup::server_backup::auto_move_after_unlock(
+                                &auto_move_state,
+                                user_id,
+                            )
+                            .await;
+                        });
                         if let Err(error) = db.requeue_blocked_scheduled(user_id).await {
                             tracing::debug!(
                                 error = %error,

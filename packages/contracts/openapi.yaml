@@ -1510,6 +1510,14 @@ paths:
                       additionalProperties: true
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: >-
+            Legacy server backup still exists (`server_backup_pending`); move
+            it to Google Drive or delete it before exporting
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "423":
           $ref: "#/components/responses/Locked"
         "500":
@@ -4212,6 +4220,104 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+
+  /api/v1/backup/server/status:
+    get:
+      tags: [backup]
+      operationId: getLegacyServerBackupStatus
+      summary: Inspect legacy server-hosted message database snapshots
+      description: |
+        Lists only regular files named exactly `messages.db.bak-<digits>` in the
+        authenticated user's own directory. No new server snapshots are created;
+        existing ones must be moved to the user's Google Drive or deleted.
+      responses:
+        "200":
+          description: Pending legacy server snapshots and move capability
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerBackupStatus"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/backup/server/move:
+    post:
+      tags: [backup]
+      operationId: moveLegacyServerBackups
+      summary: Move legacy server snapshots into a fresh Google Drive archive
+      description: |
+        Uploads a fresh encrypted vault archive to the user's Google Drive,
+        verifies the Drive metadata SHA-256/size and the `drive_backups` row,
+        and only then deletes all pending server snapshots. Single-flight per
+        user. Errors: `409 vault_locked`, `409 drive_not_configured`,
+        `409 drive_not_connected`, `409 plain_mode_unsupported`,
+        `409 no_pending_backup`, `502 upload_failed`, `502 verify_failed`.
+        On 502 the server snapshots are kept.
+      responses:
+        "200":
+          description: Legacy server snapshots moved to a verified Drive archive
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerBackupMoveResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: >-
+            Refused because of vault mode/lock, Drive configuration/link, or no
+            pending snapshot (`vault_locked`, `drive_not_configured`,
+            `drive_not_connected`, `plain_mode_unsupported`,
+            `no_pending_backup`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "502":
+          description: >-
+            Fresh upload failed (`upload_failed`) or Drive/row verification
+            failed (`verify_failed`); server snapshots were kept
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /api/v1/backup/server/delete:
+    post:
+      tags: [backup]
+      operationId: deleteLegacyServerBackups
+      summary: Delete legacy server-hosted message database snapshots
+      description: |
+        Deletes all pending `messages.db.bak-<digits>` files in the
+        authenticated user's own directory. Requires `{"confirm":true}`;
+        otherwise returns `400 confirm_required`. Deleting when none exist is
+        idempotent and returns zero counts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ServerBackupDeleteRequest"
+      responses:
+        "200":
+          description: Deleted legacy server snapshots
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServerBackupDeleteResult"
+        "400":
+          description: Missing or false confirmation (`confirm_required`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/InternalError"
 
 components:
   securitySchemes:
@@ -7022,6 +7128,83 @@ components:
           type: integer
           minimum: 1
           maximum: 100
+
+    ServerBackupFile:
+      type: object
+      required: [name, size_bytes, modified_at]
+      properties:
+        name:
+          type: string
+          description: Exact legacy snapshot name, `messages.db.bak-<ms>`.
+        size_bytes:
+          type: integer
+          minimum: 0
+        modified_at:
+          type: string
+          format: date-time
+
+    ServerBackupStatus:
+      type: object
+      required:
+        - pending
+        - files
+        - total_bytes
+        - drive_configured
+        - drive_connected
+        - can_move
+      properties:
+        pending:
+          type: boolean
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/ServerBackupFile"
+        total_bytes:
+          type: integer
+          minimum: 0
+        drive_configured:
+          type: boolean
+        drive_connected:
+          type: boolean
+        can_move:
+          type: boolean
+          description: True when Drive is configured and connected and the vault is encrypted and unlocked.
+        vault_locked:
+          type: boolean
+        plain_mode:
+          type: boolean
+
+    ServerBackupMoveResult:
+      type: object
+      required: [moved_files, bytes]
+      properties:
+        moved_files:
+          type: integer
+          minimum: 0
+        bytes:
+          type: integer
+          minimum: 0
+        drive_backup_id:
+          type: string
+
+    ServerBackupDeleteRequest:
+      type: object
+      required: [confirm]
+      properties:
+        confirm:
+          type: boolean
+          const: true
+
+    ServerBackupDeleteResult:
+      type: object
+      required: [deleted_files, bytes]
+      properties:
+        deleted_files:
+          type: integer
+          minimum: 0
+        bytes:
+          type: integer
+          minimum: 0
 
     RuleField:
       type: string

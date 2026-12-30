@@ -56,8 +56,6 @@ use crate::models::{from_ms, now_ms, Source, StorageMode, User, Vault};
 use crate::state::AppState;
 use crate::storage::{self, StorageManager, UserPaths};
 
-/// How long the replaced data stays on the server.
-const KEEP_PREVIOUS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// Archives looked at for the list; the newest ones.
 const LISTED: usize = 60;
 const LIST_PARALLEL: usize = 6;
@@ -100,6 +98,8 @@ struct RestoreStatus {
     chats: i64,
     messages: i64,
     files: Value,
+    /// Kept as `null`: server-hosted copies of the replaced data are no longer
+    /// retained after a restore; the old directory is staging only.
     previous_copy_until: Option<DateTime<Utc>>,
 }
 
@@ -268,10 +268,9 @@ async fn cancel(
         return Err(not_active());
     };
     let now = now_ms();
-    let keep = Some(now + KEEP_PREVIOUS);
     let ended = state
         .db
-        .end_restore(restore.id, "cancelled", None, false, keep, now)
+        .end_restore(restore.id, "cancelled", None, false, None, now)
         .await?;
     if !ended {
         return match state.db.active_restore(user_id).await? {
@@ -282,8 +281,9 @@ async fn cancel(
             None => Err(not_active()),
         };
     }
-    // Before the messages are there the job cleans up itself.
-    if restore.messages_restored_at.is_some() && !restore.keep_previous {
+    // Once the switch happened the old directory is no longer needed; before
+    // that the job cleans up itself.
+    if restore.messages_restored_at.is_some() {
         remove_dir(&restore_dir(&state.config.data_dir, restore.id));
     }
     announce(&state, user_id).await;
@@ -451,46 +451,6 @@ fn files_on_disk(media: &Path) -> std::io::Result<Vec<Uuid>> {
         }
     }
     Ok(files)
-}
-
-/// Is there anything that a restore would take away for good? Only what comes
-/// from elsewhere does not count: the vault, avatars, and an empty database.
-async fn is_worth_keeping(paths: &UserPaths, contents: Contents) -> Result<bool, AppError> {
-    if !contents.is_empty() || contents.chats > 0 {
-        return Ok(true);
-    }
-    if paths.messages_db().exists() {
-        let pool = single(&paths.messages_db()).await?;
-        let rows = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM contacts) OR EXISTS (SELECT 1 FROM rules)",
-        )
-        .fetch_one(&pool)
-        .await;
-        pool.close().await;
-        if rows? {
-            return Ok(true);
-        }
-    }
-    let known = [paths.messages_db(), paths.vault(), paths.avatar_dir()];
-    let mut dirs = vec![paths.root().to_owned()];
-    while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            let sidecar = ["messages.db-wal", "messages.db-shm"]
-                .iter()
-                .any(|name| entry.file_name() == *name);
-            if known.contains(&path) || sidecar {
-                continue;
-            }
-            if entry.file_type()?.is_dir() {
-                dirs.push(path);
-            } else {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
 }
 
 fn user_paths(state: &AppState, user: &User) -> Result<UserPaths, AppError> {
@@ -1097,7 +1057,6 @@ async fn switch_closed(
     if !contents.is_empty() && !job.restore.replace_existing {
         return Err(End::Failed("account_not_empty"));
     }
-    let keep_previous = is_worth_keeping(paths, contents).await?;
     if paths.messages_db().exists() {
         take_over_phones(paths, staged).await?;
     }
@@ -1111,10 +1070,6 @@ async fn switch_closed(
     }
     sync_tree(staged.root())?;
     sync_dir(&job.dir)?;
-    state
-        .db
-        .set_restore_keep_previous(id, keep_previous)
-        .await?;
     go_on(state, job, Phase::Checking, Phase::Switching).await?;
 
     #[cfg(test)]
@@ -1303,7 +1258,9 @@ async fn settle_switch(
         return Ok(None);
     }
     let ended = db.finish_restore_switch(restore, now_ms()).await?;
-    if !restore.keep_previous {
+    if !restore.same_key {
+        // The old files cannot be read with the new key; drop them right away
+        // instead of keeping them through the file-restore phase.
         remove_dir(&previous);
         let _ = fs::remove_file(dir.join("server-rows.json"));
     }
@@ -1312,11 +1269,12 @@ async fn settle_switch(
 }
 
 /// At startup, before anything opens an account: end what was interrupted and
-/// remove what nobody needs any more.
+/// remove what nobody needs any more. Replaced directories are transient
+/// staging only and are never retained after the restore ends.
 pub async fn recover(db: &Database, data_dir: &Path) -> Result<(), AppError> {
     let mut needed = Vec::new();
     for restore in db.list_restores().await? {
-        let mut keep = restore.previous_until.is_some();
+        let mut keep = false;
         if restore.active {
             match restore.phase {
                 Phase::Files => keep = true,
@@ -1344,6 +1302,9 @@ pub async fn recover(db: &Database, data_dir: &Path) -> Result<(), AppError> {
                         .await?;
                 }
             }
+        } else if restore.previous_until.is_some() || restore.keep_previous {
+            // Older versions kept a replaced copy for 7 days; remove it.
+            db.forget_restore_previous(restore.id).await?;
         }
         if keep {
             needed.push(restore.id.to_string());
@@ -1360,11 +1321,19 @@ pub async fn recover(db: &Database, data_dir: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Remove replaced data whose time is over.
-pub(super) async fn sweep_previous(state: &AppState, now: i64) -> Result<(), AppError> {
+/// Clean up restore directories that are no longer active. There is no
+/// retention window: only an active restore may keep its transient `previous`
+/// directory for the files phase.
+pub(super) async fn sweep_previous(state: &AppState, _now: i64) -> Result<(), AppError> {
     for restore in state.db.list_restores().await? {
-        if !restore.active && restore.previous_until.is_some_and(|until| until <= now) {
-            remove_dir(&restore_dir(&state.config.data_dir, restore.id));
+        if restore.active {
+            continue;
+        }
+        let dir = restore_dir(&state.config.data_dir, restore.id);
+        if dir.exists() {
+            remove_dir(&dir);
+        }
+        if restore.previous_until.is_some() || restore.keep_previous {
             state.db.forget_restore_previous(restore.id).await?;
         }
     }
@@ -1377,14 +1346,11 @@ pub(super) async fn finish(
     restore: &RestoreRow,
     now: i64,
 ) -> Result<(), AppError> {
-    let keep = Some(now + KEEP_PREVIOUS);
     state
         .db
-        .end_restore(restore.id, "done", None, false, keep, now)
+        .end_restore(restore.id, "done", None, false, None, now)
         .await?;
-    if !restore.keep_previous {
-        remove_dir(&restore_dir(&state.config.data_dir, restore.id));
-    }
+    remove_dir(&restore_dir(&state.config.data_dir, restore.id));
     announce(state, restore.user_id).await;
     Ok(())
 }

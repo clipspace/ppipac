@@ -282,15 +282,6 @@ impl Database {
         Ok(())
     }
 
-    pub async fn set_restore_keep_previous(&self, id: Uuid, keep: bool) -> Result<(), AppError> {
-        sqlx::query("UPDATE drive_restores SET keep_previous = ? WHERE id = ?")
-            .bind(keep)
-            .bind(id.to_string())
-            .execute(self.pool())
-            .await?;
-        Ok(())
-    }
-
     /// Note what an active restore is waiting for; `None` when it goes on.
     pub async fn hold_restore(&self, id: Uuid, hold: Option<(&str, i64)>) -> Result<(), AppError> {
         let result = match hold {

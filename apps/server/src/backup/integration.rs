@@ -181,6 +181,8 @@ struct MockState {
     fail_next_list_401: bool,
     fail_next_upload_statuses: VecDeque<u16>,
     fail_next_list_statuses: VecDeque<u16>,
+    tamper_list_metadata_sha: bool,
+    tamper_list_metadata_size: bool,
     token_error: Option<String>,
     token_fail_status: Option<u16>,
 }
@@ -474,6 +476,8 @@ async fn mock_files_list(
     }
     if q.contains("vault-backup") {
         let folder_id = q.split('\'').nth(1).unwrap_or_default();
+        let tamper_sha = std::mem::take(&mut guard.tamper_list_metadata_sha);
+        let tamper_size = std::mem::take(&mut guard.tamper_list_metadata_size);
         let mut files: Vec<&MockFile> = guard
             .files
             .values()
@@ -487,12 +491,21 @@ async fn mock_files_list(
         let listed: Vec<Value> = files
             .into_iter()
             .map(|file| {
+                let mut app_properties = file.app_properties.clone();
+                if tamper_sha {
+                    app_properties.insert("sha256".to_owned(), "0".repeat(64));
+                }
+                let size = if tamper_size {
+                    file.size.saturating_add(1)
+                } else {
+                    file.size
+                };
                 json!({
                     "id": file.id,
                     "name": file.name,
-                    "size": file.size.to_string(),
+                    "size": size.to_string(),
                     "createdTime": file.created_time,
-                    "appProperties": file.app_properties,
+                    "appProperties": app_properties,
                 })
             })
             .collect();
@@ -1927,6 +1940,613 @@ async fn retention_keeps_newest_and_deletes_oldest() {
     assert_eq!(backups.len(), 2);
     assert_eq!(backups[0]["id"], uploaded_ids[2]);
     assert_eq!(backups[1]["id"], uploaded_ids[1]);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Legacy server-hosted backups                                              */
+/* ------------------------------------------------------------------------- */
+
+fn legacy_root(server: &TestServer, user: &User) -> std::path::PathBuf {
+    let paths = UserPaths::new(server.data_dir(), &user.username).expect("paths");
+    paths.ensure().expect("ensure paths");
+    paths.root().to_owned()
+}
+
+fn seed_legacy_snapshots(server: &TestServer, user: &User, files: &[(&str, &[u8])]) {
+    let root = legacy_root(server, user);
+    for (name, bytes) in files {
+        std::fs::write(root.join(name), bytes).expect("seed legacy snapshot");
+    }
+}
+
+fn remaining_legacy_snapshots(server: &TestServer, user: &User) -> Vec<String> {
+    let root = legacy_root(server, user);
+    let mut names: Vec<String> = std::fs::read_dir(root)
+        .expect("read user dir")
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+        .filter(|name| {
+            name.strip_prefix("messages.db.bak-").is_some_and(|suffix| {
+                !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+            })
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+async fn wait_for(mut condition: impl FnMut() -> bool) {
+    for _ in 0..200 {
+        if condition() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(condition(), "condition was not met in time");
+}
+
+#[tokio::test]
+async fn legacy_backups_status_only_lists_own_exact_snapshots_with_sizes() {
+    let server = TestServer::new().await;
+    let (alice_token, alice, _) = server.register_encrypted("alice").await;
+    let (bob_token, bob, _) = server.register_encrypted("bob").await;
+    seed_legacy_snapshots(
+        &server,
+        &alice,
+        &[
+            ("messages.db.bak-1", b"abc"),
+            ("messages.db.bak-1700000000000", b"hello"),
+            ("messages.db.bak-x", b"no"),
+            ("messages.db.bak-1.tmp", b"no"),
+            ("other.db", b"no"),
+        ],
+    );
+    let root = legacy_root(&server, &alice);
+    std::fs::create_dir(root.join("messages.db.bak-2")).expect("directory with matching name");
+    seed_legacy_snapshots(&server, &bob, &[("messages.db.bak-99", b"bob-data")]);
+
+    let (status, body) = server
+        .json(get_request("/api/v1/backup/server/status", &alice_token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pending"], true);
+    assert_eq!(body["total_bytes"], 8);
+    assert_eq!(body["drive_configured"], false);
+    assert_eq!(body["drive_connected"], false);
+    assert_eq!(body["can_move"], false);
+    assert_eq!(body["plain_mode"], false);
+    assert_eq!(body["vault_locked"], true);
+    let files = body["files"].as_array().expect("files");
+    assert_eq!(files.len(), 2, "{body}");
+    assert_eq!(files[0]["name"], "messages.db.bak-1");
+    assert_eq!(files[0]["size_bytes"], 3);
+    assert!(
+        DateTime::parse_from_rfc3339(files[0]["modified_at"].as_str().expect("modified_at"))
+            .is_ok()
+    );
+    assert_eq!(files[1]["name"], "messages.db.bak-1700000000000");
+    assert_eq!(files[1]["size_bytes"], 5);
+
+    // Another user's snapshots never leak into this user's listing.
+    let (status, bob_body) = server
+        .json(get_request("/api/v1/backup/server/status", &bob_token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{bob_body}");
+    assert_eq!(bob_body["pending"], true);
+    assert_eq!(bob_body["total_bytes"], 8);
+    assert_eq!(bob_body["files"].as_array().expect("files").len(), 1);
+    assert_eq!(bob_body["files"][0]["name"], "messages.db.bak-99");
+
+    // Plain mode reports the reason but still lets the user manage/delete.
+    let (plain_token, plain) = server.register_plain("plainuser").await;
+    seed_legacy_snapshots(&server, &plain, &[("messages.db.bak-5", b"plain")]);
+    let (status, plain_body) = server
+        .json(get_request("/api/v1/backup/server/status", &plain_token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{plain_body}");
+    assert_eq!(plain_body["pending"], true);
+    assert_eq!(plain_body["plain_mode"], true);
+    assert_eq!(plain_body["vault_locked"], false);
+    assert_eq!(plain_body["can_move"], false);
+
+    // All three legacy management endpoints require authentication.
+    for (method, path) in [
+        (Method::GET, "/api/v1/backup/server/status"),
+        (Method::POST, "/api/v1/backup/server/move"),
+        (Method::POST, "/api/v1/backup/server/delete"),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from("{\"confirm\":true}"))
+            .expect("request");
+        let (status, body) = server.json(request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn legacy_backup_delete_requires_confirm_is_owned_and_idempotent() {
+    let server = TestServer::new().await;
+    let (alice_token, alice, _) = server.register_encrypted("alice").await;
+    let (_bob_token, bob, _) = server.register_encrypted("bob").await;
+    seed_legacy_snapshots(
+        &server,
+        &alice,
+        &[
+            ("messages.db.bak-1", b"abc"),
+            ("messages.db.bak-2", b"hello"),
+            ("messages.db.bak-x", b"keep"),
+        ],
+    );
+    seed_legacy_snapshots(&server, &bob, &[("messages.db.bak-1", b"bob")]);
+
+    for body in [json!({}), json!({"confirm": false})] {
+        let (status, response) = server
+            .json(json_request(
+                Method::POST,
+                "/api/v1/backup/server/delete",
+                &body,
+                Some(&alice_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+        assert_eq!(response["error"]["code"], "confirm_required");
+        assert_eq!(remaining_legacy_snapshots(&server, &alice).len(), 2);
+    }
+    let (status, response) = server
+        .json(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/backup/server/delete")
+                .header(
+                    axum::http::header::AUTHORIZATION,
+                    format!("Bearer {alice_token}"),
+                )
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+    assert_eq!(response["error"]["code"], "confirm_required");
+
+    let (status, body) = server
+        .json(json_request(
+            Method::POST,
+            "/api/v1/backup/server/delete",
+            &json!({"confirm": true}),
+            Some(&alice_token),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["deleted_files"], 2);
+    assert_eq!(body["bytes"], 8);
+    assert!(remaining_legacy_snapshots(&server, &alice).is_empty());
+    assert!(legacy_root(&server, &alice)
+        .join("messages.db.bak-x")
+        .exists());
+    assert_eq!(
+        remaining_legacy_snapshots(&server, &bob),
+        vec!["messages.db.bak-1".to_owned()]
+    );
+
+    // Idempotent: deleting nothing succeeds with zero counts.
+    let (status, body) = server
+        .json(json_request(
+            Method::POST,
+            "/api/v1/backup/server/delete",
+            &json!({"confirm": true}),
+            Some(&alice_token),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["deleted_files"], 0);
+    assert_eq!(body["bytes"], 0);
+}
+
+#[tokio::test]
+async fn legacy_move_refusal_states() {
+    // Plain mode is refused with 409 even on an unconfigured server.
+    let plain_server = TestServer::new().await;
+    let (plain_token, plain) = plain_server.register_plain("plainuser").await;
+    seed_legacy_snapshots(&plain_server, &plain, &[("messages.db.bak-1", b"plain")]);
+    let (status, body) = plain_server
+        .json(post_empty("/api/v1/backup/server/move", &plain_token))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "plain_mode_unsupported");
+
+    // Drive not configured.
+    let unconfigured = TestServer::new().await;
+    let (token, user, key) = unconfigured.register_encrypted("unconfigured").await;
+    seed_legacy_snapshots(&unconfigured, &user, &[("messages.db.bak-1", b"x")]);
+    unconfigured.state.unlocks.unlock(user.id, key);
+    let (status, body) = unconfigured
+        .json(post_empty("/api/v1/backup/server/move", &token))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "drive_not_configured");
+
+    let mock = spawn_mock_google().await;
+    let server = google_server(&mock).await;
+
+    // Locked vault (Drive is already connected while locked).
+    let (locked_token, locked_user, _locked_key) = server.register_encrypted("lockeduser").await;
+    seed_legacy_snapshots(&server, &locked_user, &[("messages.db.bak-1", b"x")]);
+    drive_connect(&server, &locked_token, None).await;
+    let (status, body) = server
+        .json(get_request("/api/v1/backup/server/status", &locked_token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["drive_configured"], true);
+    assert_eq!(body["drive_connected"], true);
+    assert_eq!(body["vault_locked"], true);
+    assert_eq!(body["can_move"], false);
+    let (status, body) = server
+        .json(post_empty("/api/v1/backup/server/move", &locked_token))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "vault_locked");
+
+    // Drive connected, vault unlocked, but no pending snapshot.
+    let (empty_token, empty_user, empty_key) = server.register_encrypted("emptyuser").await;
+    server
+        .state
+        .unlocks
+        .unlock(empty_user.id, empty_key.clone());
+    drive_connect(&server, &empty_token, None).await;
+    let (status, body) = server
+        .json(get_request("/api/v1/backup/server/status", &empty_token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pending"], false);
+    assert_eq!(body["can_move"], true);
+    let (status, body) = server
+        .json(post_empty("/api/v1/backup/server/move", &empty_token))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "no_pending_backup");
+
+    // Drive not connected.
+    let (disconnected_token, disconnected_user, disconnected_key) =
+        server.register_encrypted("notlinked").await;
+    seed_legacy_snapshots(&server, &disconnected_user, &[("messages.db.bak-1", b"x")]);
+    server
+        .state
+        .unlocks
+        .unlock(disconnected_user.id, disconnected_key);
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    let (status, body) = server
+        .json(post_empty(
+            "/api/v1/backup/server/move",
+            &disconnected_token,
+        ))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "drive_not_connected");
+}
+
+#[tokio::test]
+async fn legacy_move_uploads_verifies_and_only_then_deletes() {
+    let mock = spawn_mock_google().await;
+    let server = google_server(&mock).await;
+    let (token, user, key) = server.register_encrypted("moveuser").await;
+    seed_legacy_snapshots(
+        &server,
+        &user,
+        &[
+            ("messages.db.bak-1", b"abc"),
+            ("messages.db.bak-2", b"hello"),
+            ("messages.db.bak-x", b"keep"),
+        ],
+    );
+    server.state.unlocks.unlock(user.id, key);
+    // Unlock happened while Drive was not linked, so nothing moved yet.
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    drive_connect(&server, &token, None).await;
+
+    let (status, body) = server
+        .json(get_request("/api/v1/backup/server/status", &token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["pending"], true);
+    assert_eq!(body["total_bytes"], 8);
+    assert_eq!(body["drive_configured"], true);
+    assert_eq!(body["drive_connected"], true);
+    assert_eq!(body["vault_locked"], false);
+    assert_eq!(body["plain_mode"], false);
+    assert_eq!(body["can_move"], true);
+
+    let (status, body) = server
+        .json(post_empty("/api/v1/backup/server/move", &token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["moved_files"], 2);
+    assert_eq!(body["bytes"], 8);
+    let backup_id = body["drive_backup_id"].as_str().expect("drive_backup_id");
+    assert!(remaining_legacy_snapshots(&server, &user).is_empty());
+    assert!(legacy_root(&server, &user)
+        .join("messages.db.bak-x")
+        .exists());
+
+    let guard = mock.lock();
+    assert_eq!(guard.uploads_multipart, 1);
+    assert_eq!(guard.files.len(), 1);
+    assert!(
+        guard.list_calls >= 1,
+        "fresh Drive metadata was not verified"
+    );
+    let uploaded = guard.files.values().next().expect("uploaded");
+    assert_eq!(uploaded.id, backup_id);
+    assert_eq!(
+        uploaded
+            .app_properties
+            .get("ppipac_kind")
+            .map(String::as_str),
+        Some("vault-backup")
+    );
+    let sha = uploaded
+        .app_properties
+        .get("sha256")
+        .expect("sha256 metadata")
+        .clone();
+    let size = uploaded.size;
+    drop(guard);
+
+    let records = server
+        .state
+        .db
+        .list_drive_backup_records(user.id)
+        .await
+        .expect("records");
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].drive_file_id, backup_id);
+    assert_eq!(records[0].sha256, sha);
+    assert_eq!(records[0].size, size as i64);
+
+    // A second move after the set is gone is refused as no_pending_backup.
+    let (status, body) = server
+        .json(post_empty("/api/v1/backup/server/move", &token))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "no_pending_backup");
+}
+
+#[tokio::test]
+async fn legacy_move_is_single_flight() {
+    let mock = spawn_mock_google().await;
+    let server = google_server(&mock).await;
+    let (token, user, key) = server.register_encrypted("singleuser").await;
+    seed_legacy_snapshots(
+        &server,
+        &user,
+        &[
+            ("messages.db.bak-1", b"abc"),
+            ("messages.db.bak-2", b"hello"),
+        ],
+    );
+    server.state.unlocks.unlock(user.id, key);
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    drive_connect(&server, &token, None).await;
+
+    let first = server.json(post_empty("/api/v1/backup/server/move", &token));
+    let second = server.json(post_empty("/api/v1/backup/server/move", &token));
+    let (first, second) = tokio::join!(first, second);
+    let mut statuses = vec![first.0, second.0];
+    statuses.sort_by_key(|status| status.as_u16());
+    assert_eq!(
+        statuses,
+        vec![StatusCode::OK, StatusCode::CONFLICT],
+        "{first:?} {second:?}"
+    );
+    let loser = if first.0 == StatusCode::CONFLICT {
+        &first.1
+    } else {
+        &second.1
+    };
+    assert_eq!(loser["error"]["code"], "no_pending_backup");
+    assert_eq!(mock.lock().uploads_multipart, 1);
+    assert!(remaining_legacy_snapshots(&server, &user).is_empty());
+    assert_eq!(
+        server
+            .state
+            .db
+            .list_drive_backup_records(user.id)
+            .await
+            .expect("records")
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn legacy_move_failed_upload_or_verify_keeps_files_until_verified() {
+    let mock = spawn_mock_google().await;
+    let server = google_server(&mock).await;
+    let (token, user, key) = server.register_encrypted("failureuser").await;
+    seed_legacy_snapshots(
+        &server,
+        &user,
+        &[
+            ("messages.db.bak-1", b"abc"),
+            ("messages.db.bak-2", b"hello"),
+        ],
+    );
+    server.state.unlocks.unlock(user.id, key);
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    drive_connect(&server, &token, None).await;
+
+    // Upload failure.
+    mock.lock().fail_next_upload_statuses = VecDeque::from([500, 500, 500]);
+    let (status, body) = server
+        .json(post_empty("/api/v1/backup/server/move", &token))
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(body["error"]["code"], "upload_failed");
+    assert_eq!(remaining_legacy_snapshots(&server, &user).len(), 2);
+    assert!(mock.lock().files.is_empty());
+    assert!(server
+        .state
+        .db
+        .list_drive_backup_records(user.id)
+        .await
+        .expect("records")
+        .is_empty());
+
+    // Fresh upload succeeds, but the Drive metadata SHA-256 does not match.
+    mock.lock().tamper_list_metadata_sha = true;
+    let (status, body) = server
+        .json(post_empty("/api/v1/backup/server/move", &token))
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(body["error"]["code"], "verify_failed");
+    assert_eq!(remaining_legacy_snapshots(&server, &user).len(), 2);
+    assert_eq!(mock.lock().files.len(), 1);
+
+    // Fresh upload succeeds, but the Drive metadata size does not match.
+    mock.lock().tamper_list_metadata_size = true;
+    let (status, body) = server
+        .json(post_empty("/api/v1/backup/server/move", &token))
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert_eq!(body["error"]["code"], "verify_failed");
+    assert_eq!(remaining_legacy_snapshots(&server, &user).len(), 2);
+    assert_eq!(mock.lock().files.len(), 2);
+
+    // A later verified upload removes the whole pending set.
+    let (status, body) = server
+        .json(post_empty("/api/v1/backup/server/move", &token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["moved_files"], 2);
+    assert_eq!(body["bytes"], 8);
+    assert!(remaining_legacy_snapshots(&server, &user).is_empty());
+    assert_eq!(mock.lock().files.len(), 3);
+}
+
+#[tokio::test]
+async fn vault_unlock_and_successful_archive_auto_move_legacy_backups() {
+    let mock = spawn_mock_google().await;
+    let server = google_server(&mock).await;
+    let (token, user, key) = server.register_encrypted("autouser").await;
+    seed_legacy_snapshots(
+        &server,
+        &user,
+        &[
+            ("messages.db.bak-1", b"abc"),
+            ("messages.db.bak-2", b"hello"),
+        ],
+    );
+    server.state.unlocks.unlock(user.id, key.clone());
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    drive_connect(&server, &token, None).await;
+    assert_eq!(remaining_legacy_snapshots(&server, &user).len(), 2);
+
+    // Unlock with Drive connected triggers a fresh verified archive and move.
+    let lists_before = mock.lock().list_calls;
+    server.state.unlocks.unlock(user.id, key.clone());
+    wait_for(|| remaining_legacy_snapshots(&server, &user).is_empty()).await;
+    assert_eq!(mock.lock().uploads_multipart, 1);
+    assert!(mock.lock().list_calls > lists_before);
+    assert_eq!(
+        server
+            .state
+            .db
+            .list_drive_backup_records(user.id)
+            .await
+            .expect("records")
+            .len(),
+        1
+    );
+
+    // Another unlock without pending backups must not upload or move again.
+    server.state.unlocks.unlock(user.id, key);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(mock.lock().uploads_multipart, 1);
+
+    // A later successful Drive archive also moves a newly pending set.
+    seed_legacy_snapshots(&server, &user, &[("messages.db.bak-3", b"later")]);
+    let (status, body) = server
+        .json(post_empty("/api/v1/backup/drive/run", &token))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(mock.lock().uploads_multipart, 2);
+    assert!(remaining_legacy_snapshots(&server, &user).is_empty());
+    assert_eq!(
+        server
+            .state
+            .db
+            .list_drive_backup_records(user.id)
+            .await
+            .expect("records")
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn unlock_auto_move_failure_leaves_pending_until_a_verified_retry() {
+    let mock = spawn_mock_google().await;
+    let server = google_server(&mock).await;
+    let (token, user, key) = server.register_encrypted("autofail").await;
+    seed_legacy_snapshots(&server, &user, &[("messages.db.bak-1", b"abc")]);
+    server.state.unlocks.unlock(user.id, key.clone());
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    drive_connect(&server, &token, None).await;
+
+    mock.lock().fail_next_upload_statuses = VecDeque::from([500, 500, 500]);
+    server.state.unlocks.unlock(user.id, key.clone());
+    wait_for(|| mock.lock().upload_attempts >= 3).await;
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert_eq!(
+        remaining_legacy_snapshots(&server, &user),
+        vec!["messages.db.bak-1".to_owned()]
+    );
+    assert!(mock.lock().files.is_empty());
+
+    // The next unlock retries with a verified archive and then deletes.
+    server.state.unlocks.unlock(user.id, key);
+    wait_for(|| remaining_legacy_snapshots(&server, &user).is_empty()).await;
+    assert_eq!(mock.lock().files.len(), 1);
+}
+
+#[tokio::test]
+async fn export_is_blocked_while_legacy_backup_is_pending() {
+    let server = TestServer::new().await;
+    let (alice_token, alice, alice_key) = server.register_encrypted("alice").await;
+    let (bob_token, bob, bob_key) = server.register_encrypted("bob").await;
+    server.state.unlocks.unlock(alice.id, alice_key);
+    server.state.unlocks.unlock(bob.id, bob_key);
+    seed_legacy_snapshots(&server, &alice, &[("messages.db.bak-1", b"abc")]);
+
+    let (status, body) = server
+        .json(get_request("/api/v1/export", &alice_token))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "server_backup_pending");
+
+    // Bob has no pending legacy backup, so his export is unchanged.
+    let (status, body) = server.json(get_request("/api/v1/export", &bob_token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["format"], "ppipac-backup");
+
+    let (status, body) = server
+        .json(json_request(
+            Method::POST,
+            "/api/v1/backup/server/delete",
+            &json!({"confirm": true}),
+            Some(&alice_token),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["deleted_files"], 1);
+
+    let (status, body) = server
+        .json(get_request("/api/v1/export", &alice_token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["format"], "ppipac-backup");
 }
 
 #[path = "media_integration.rs"]

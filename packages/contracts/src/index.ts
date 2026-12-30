@@ -43,7 +43,13 @@ export type ErrorCode =
   | "drive_delete_failed"
   | "drive_list_failed"
   | "drive_malformed_response"
-  | "archive_failed";
+  | "archive_failed"
+  | "vault_locked"
+  | "no_pending_backup"
+  | "upload_failed"
+  | "verify_failed"
+  | "confirm_required"
+  | "server_backup_pending";
 
 export interface ApiError {
   code: ErrorCode | (string & {});
@@ -2317,6 +2323,63 @@ export interface DriveSettingsPatch {
   auto_enabled?: boolean;
   include_media?: boolean;
   retention_keep?: number;
+}
+
+/** One legacy server-hosted message database snapshot. */
+export interface ServerBackupFile {
+  /** Exact legacy name, `messages.db.bak-<ms>`. */
+  name: string;
+  size_bytes: number;
+  /** RFC 3339 modification time. */
+  modified_at: string;
+}
+
+/**
+ * Response of `GET /api/v1/backup/server/status`.
+ *
+ * Legacy server snapshots must be moved to Google Drive or explicitly deleted;
+ * no new server-side snapshots are created. `plain_mode` and `vault_locked`
+ * report why `can_move` is false.
+ */
+export interface ServerBackupStatus {
+  pending: boolean;
+  files: ServerBackupFile[];
+  total_bytes: number;
+  drive_configured: boolean;
+  drive_connected: boolean;
+  /** True when configured, connected, encrypted and unlocked. */
+  can_move: boolean;
+  vault_locked?: boolean;
+  plain_mode?: boolean;
+}
+
+/**
+ * Response of `POST /api/v1/backup/server/move`.
+ * Errors: `409 vault_locked`, `409 drive_not_configured`,
+ * `409 drive_not_connected`, `409 plain_mode_unsupported`,
+ * `409 no_pending_backup`, `502 upload_failed`, `502 verify_failed`.
+ * Server snapshots are deleted only after a fresh Drive archive is verified.
+ */
+export interface ServerBackupMoveResult {
+  moved_files: number;
+  bytes: number;
+  drive_backup_id?: string;
+}
+
+/**
+ * Body for `POST /api/v1/backup/server/delete`; `confirm` must be `true`.
+ * Errors: `400 confirm_required`.
+ */
+export interface ServerBackupDeleteRequest {
+  confirm: boolean;
+}
+
+/**
+ * Response of `POST /api/v1/backup/server/delete`.
+ */
+export interface ServerBackupDeleteResult {
+  deleted_files: number;
+  bytes: number;
 }
 
 /* ------------------------------------------------------------------------- */

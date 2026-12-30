@@ -28,6 +28,7 @@ pub(crate) mod restore;
 mod restore_files;
 pub(crate) mod restore_store;
 mod retention;
+pub(crate) mod server_backup;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -262,6 +263,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/backup/drive/prompt/dismiss", post(dismiss_prompt))
         .merge(restore::router())
         .merge(offload::router())
+        .merge(server_backup::router())
 }
 
 fn ensure_encrypted(user: &User) -> Result<(), AppError> {
@@ -1148,26 +1150,101 @@ fn scan_fingerprint(paths: &UserPaths) -> Fingerprint {
 /* Backup job                                                                */
 /* ------------------------------------------------------------------------- */
 
-async fn run_backup_job(
+/// Result of a successful backup archive upload. When legacy server snapshots
+/// existed, they were only deleted after this fresh archive was verified on
+/// Drive and in `drive_backups`.
+#[derive(Debug, Clone)]
+pub(super) struct BackupJobSuccess {
+    pub drive_file_id: String,
+    pub moved_files: usize,
+    pub moved_bytes: u64,
+}
+
+#[derive(Debug)]
+pub(super) enum BackupJobError {
+    Failed(AppError),
+    VerifyFailed,
+}
+
+impl BackupJobError {
+    pub(super) fn code(&self) -> &'static str {
+        match self {
+            Self::Failed(error) => error.code(),
+            Self::VerifyFailed => "verify_failed",
+        }
+    }
+}
+
+/// Verify that a freshly uploaded archive is on Drive with the same size and
+/// SHA-256, and that the local `drive_backups` metadata row records it.
+async fn verify_fresh_backup(
+    state: &AppState,
+    account: &DriveAccountRow,
+    folder_id: &str,
+    uploaded: &drive::UploadedFile,
+    archive: &archive::TempArchive,
+    recorded_size: i64,
+) -> Result<bool, AppError> {
+    let files = match list_authed(state, account, folder_id).await {
+        Ok(files) => files,
+        Err(error) => {
+            tracing::debug!(
+                code = error.code(),
+                "could not verify fresh archive on Drive"
+            );
+            return Ok(false);
+        }
+    };
+    let Some(metadata) = files.into_iter().find(|file| file.id == uploaded.id) else {
+        return Ok(false);
+    };
+    let drive_ok = metadata.size == Some(archive.size)
+        && metadata.app_properties.get("sha256").map(String::as_str)
+            == Some(archive.sha256.as_str())
+        && metadata
+            .app_properties
+            .get("ppipac_kind")
+            .map(String::as_str)
+            == Some("vault-backup");
+    if !drive_ok {
+        return Ok(false);
+    }
+    let records = state.db.list_drive_backup_records(account.user_id).await?;
+    let recorded = records.iter().any(|row| {
+        row.drive_file_id == uploaded.id
+            && row.size == recorded_size
+            && row.sha256 == archive.sha256
+    });
+    Ok(recorded)
+}
+
+pub(super) async fn run_backup_job(
     state: &AppState,
     user: &User,
     key: crypto::UserKey,
-) -> Result<(), AppError> {
-    ensure_drive_configured(&state.config)?;
-    let Some(account) = state.db.get_drive_account(user.id).await? else {
-        return Err(AppError::conflict_code(
+) -> Result<BackupJobSuccess, BackupJobError> {
+    ensure_drive_configured(&state.config).map_err(BackupJobError::Failed)?;
+    let Some(account) = state
+        .db
+        .get_drive_account(user.id)
+        .await
+        .map_err(BackupJobError::Failed)?
+    else {
+        return Err(BackupJobError::Failed(AppError::conflict_code(
             "drive_not_connected",
             "connect Google Drive first",
-        ));
+        )));
     };
     if !account.token_present() {
-        return Err(AppError::conflict_code(
+        return Err(BackupJobError::Failed(AppError::conflict_code(
             "drive_not_connected",
             "reconnect Google Drive first",
-        ));
+        )));
     }
     // Checked under the user lock, which the deletion takes as well.
-    ensure_not_disconnecting(state, user.id).await?;
+    ensure_not_disconnecting(state, user.id)
+        .await
+        .map_err(BackupJobError::Failed)?;
     let watched_paths = UserPaths::new(&state.config.data_dir, &user.username).ok();
     let pre_backup_fingerprint = watched_paths.as_ref().map(scan_fingerprint);
     let archive = match archive::build_archive_file(&state.config, user, &key).await {
@@ -1177,11 +1254,15 @@ async fn run_backup_job(
                 .db
                 .record_drive_attempt_error(user.id, now_ms(), "archive_failed")
                 .await;
-            return Err(error);
+            return Err(BackupJobError::Failed(error));
         }
     };
     let owner_tag = media_crypto::MediaKeys::new(&key, &user.username).owner_tag();
-    state.db.set_drive_owner_tag(user.id, &owner_tag).await?;
+    state
+        .db
+        .set_drive_owner_tag(user.id, &owner_tag)
+        .await
+        .map_err(BackupJobError::Failed)?;
     // Google sees the name; it says nothing about whose archive it is.
     let archive_name = format!("ppipac-{}.ppbak", Uuid::new_v4().simple());
 
@@ -1191,11 +1272,16 @@ async fn run_backup_job(
                 state
                     .db
                     .update_drive_folder(user.id, Some(&folder_id))
-                    .await?;
+                    .await
+                    .map_err(BackupJobError::Failed)?;
             }
             folder_id
         }
-        Err(error) => return Err(record_drive_failure(state, &account, error).await),
+        Err(error) => {
+            return Err(BackupJobError::Failed(
+                record_drive_failure(state, &account, error).await,
+            ))
+        }
     };
     let uploaded = match upload_authed(
         state,
@@ -1208,7 +1294,11 @@ async fn run_backup_job(
     .await
     {
         Ok(uploaded) => uploaded,
-        Err(error) => return Err(record_drive_failure(state, &account, error).await),
+        Err(error) => {
+            return Err(BackupJobError::Failed(
+                record_drive_failure(state, &account, error).await,
+            ))
+        }
     };
     let stored_name = if uploaded.name.is_empty() {
         archive_name.clone()
@@ -1228,7 +1318,8 @@ async fn run_backup_job(
             archive.contents.messages,
             now,
         )
-        .await?;
+        .await
+        .map_err(BackupJobError::Failed)?;
     // Advance the watch baseline to the pre-snapshot fingerprint so this job's
     // own snapshot/upload activity never re-dirties the user, while any change
     // arriving during or after the backup is still detected on the next tick.
@@ -1247,6 +1338,21 @@ async fn run_backup_job(
         );
     }
 
+    // Legacy server backups may only go away after a fresh archive is verified
+    // on Drive and present in the local metadata table.
+    let pending = server_backup::snapshots_for(state, user).map_err(BackupJobError::Failed)?;
+    let (moved_files, moved_bytes) = if pending.is_empty() {
+        (0, 0)
+    } else {
+        let verified = verify_fresh_backup(state, &account, &folder_id, &uploaded, &archive, size)
+            .await
+            .map_err(BackupJobError::Failed)?;
+        if !verified {
+            return Err(BackupJobError::VerifyFailed);
+        }
+        server_backup::delete_snapshots(state, user).map_err(BackupJobError::Failed)?
+    };
+
     // Retention is best effort after a successful upload; the new backup is
     // always kept even if listing/deleting older files fails.
     if let Err(error) = apply_retention(
@@ -1261,7 +1367,11 @@ async fn run_backup_job(
     {
         tracing::debug!(code = error.code(), "Google Drive backup retention failed");
     }
-    Ok(())
+    Ok(BackupJobSuccess {
+        drive_file_id: uploaded.id,
+        moved_files,
+        moved_bytes,
+    })
 }
 
 fn cache_access_token(
