@@ -23,67 +23,75 @@ export function StorageModeFieldset({
 }: StorageModeFieldsetProps) {
   const { t } = useI18n();
 
+  const options: Array<{
+    value: StorageMode;
+    label: string;
+    hint: string;
+  }> = [
+    {
+      value: "encrypted",
+      label: t("auth.storageEncryptedAtRest"),
+      hint: t("auth.storageEncryptedHint"),
+    },
+    {
+      value: "plain",
+      label: t("auth.storagePlainOption"),
+      hint: t("auth.storagePlainHint"),
+    },
+  ];
+
   return (
     <div className="border-t border-rule pt-5">
-      <p className="text-sm leading-6 text-ink">{t("auth.storageQuestion")}</p>
-      <p className="mt-1 text-xs leading-5 text-moss">
-        {t("auth.storageExplain")}
-      </p>
+      <p className="yord-body text-ink">{t("auth.storageQuestion")}</p>
+      <p className="mt-1 yord-meta text-moss">{t("auth.storageExplain")}</p>
 
       <fieldset className="mt-4">
-        <legend className="text-xs font-semibold text-ink">
-          {t("auth.storageHeading")}
-        </legend>
-        <div className="mt-2 space-y-2">
-          <label
-            className={`flex cursor-pointer items-start gap-3 border px-3 py-3 transition-colors ${
-              mode === "encrypted"
-                ? "border-ink bg-paper"
-                : "border-rule hover:bg-paper"
-            }`}
-          >
-            <input
-              type="radio"
-              name={name}
-              value="encrypted"
-              checked={mode === "encrypted"}
-              onChange={() => onChange("encrypted")}
-              className="mt-1 h-4 w-4 accent-ink"
-            />
-            <span className="min-w-0">
-              <span className="block text-sm font-semibold text-ink">
-                {t("auth.storageEncryptedAtRest")}
-              </span>
-              <span className="mt-0.5 block text-xs leading-5 text-moss">
-                {t("auth.storageEncryptedHint")}
-              </span>
-            </span>
-          </label>
-
-          <label
-            className={`flex cursor-pointer items-start gap-3 border px-3 py-3 transition-colors ${
-              mode === "plain"
-                ? "border-ink bg-paper"
-                : "border-rule hover:bg-paper"
-            }`}
-          >
-            <input
-              type="radio"
-              name={name}
-              value="plain"
-              checked={mode === "plain"}
-              onChange={() => onChange("plain")}
-              className="mt-1 h-4 w-4 accent-ink"
-            />
-            <span className="min-w-0">
-              <span className="block text-sm font-semibold text-ink">
-                {t("auth.storagePlainOption")}
-              </span>
-              <span className="mt-0.5 block text-xs leading-5 text-moss">
-                {t("auth.storagePlainHint")}
-              </span>
-            </span>
-          </label>
+        <legend className="yord-label mb-2">{t("auth.storageHeading")}</legend>
+        <div className="flex flex-col gap-2">
+          {options.map((option) => {
+            const selected = mode === option.value;
+            return (
+              <label
+                key={option.value}
+                className={`flex min-h-14 cursor-pointer items-start gap-3 rounded-card border px-3.5 py-3 transition-colors duration-[var(--motion-press)] focus-within:ring-2 focus-within:ring-signal focus-within:ring-offset-2 focus-within:ring-offset-paper active:scale-[0.99] ${
+                  selected
+                    ? "border-signal bg-accent-tint-6"
+                    : "border-rule bg-paper-raised hover:bg-paper-sunk"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name={name}
+                  value={option.value}
+                  checked={selected}
+                  onChange={() => onChange(option.value)}
+                  className="sr-only"
+                />
+                <span
+                  aria-hidden="true"
+                  className={`mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full border-[1.5px] transition-colors ${
+                    selected ? "border-signal" : "border-edge"
+                  }`}
+                >
+                  {selected ? (
+                    <span className="h-2.5 w-2.5 rounded-full bg-signal" />
+                  ) : null}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span
+                    className={`block text-[15px] leading-[21px] text-ink ${
+                      selected ? "font-medium" : ""
+                    }`}
+                  >
+                    {option.label}
+                  </span>
+                  <span className="mt-0.5 block text-meta leading-[18px] text-moss">
+                    {option.hint}
+                  </span>
+                </span>
+              </label>
+            );
+          })}
         </div>
       </fieldset>
     </div>

@@ -9,10 +9,13 @@ import { GuestOnly } from "@/components/auth/require-auth";
 import { useInstance } from "@/components/instance-provider";
 import { authErrorMessage, useAuth } from "@/components/providers";
 import { Button } from "@/components/ui/button";
-import { Field, inputClass } from "@/components/ui/field";
+import { Field } from "@/components/ui/field";
 import { useI18n } from "@/lib/i18n";
 import { registrationGate } from "@/lib/instance";
 import { consumeReturnTo } from "@/lib/storage";
+
+const authInputClass =
+  "yord-input min-h-12 rounded-card border-edge bg-paper-raised px-3 text-message leading-[22px] focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper";
 
 export default function LoginPage() {
   return (
@@ -29,6 +32,7 @@ function LoginForm() {
   const router = useRouter();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const registrationClosed = registrationGate(instance) === "closed";
@@ -60,7 +64,7 @@ function LoginForm() {
             {t("auth.newHere")}{" "}
             <Link
               href="/register"
-              className="font-medium text-ink underline decoration-edge underline-offset-4 hover:decoration-signal"
+              className="-my-3 inline-block rounded-[4px] py-3 font-medium text-signal underline decoration-signal/40 underline-offset-4 transition-colors hover:text-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
             >
               {t("auth.createAccount")}
             </Link>
@@ -69,7 +73,12 @@ function LoginForm() {
         )
       }
     >
-      <form onSubmit={handleSubmit} className="space-y-5" noValidate>
+      <form
+        onSubmit={handleSubmit}
+        className="flex flex-col gap-[18px] [&_label]:text-meta [&_label]:font-medium [&_label]:text-moss"
+        noValidate
+        aria-busy={pending}
+      >
         <Field label={t("auth.username")} htmlFor="login-username">
           <input
             id="login-username"
@@ -81,25 +90,42 @@ function LoginForm() {
             required
             value={username}
             onChange={(event) => setUsername(event.target.value)}
-            className={inputClass}
+            className={authInputClass}
+            disabled={pending}
           />
         </Field>
 
         <Field label={t("auth.password")} htmlFor="login-password">
-          <input
-            id="login-password"
-            name="password"
-            type="password"
-            autoComplete="current-password"
-            required
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            className={inputClass}
-          />
+          <div className="relative">
+            <input
+              id="login-password"
+              name="password"
+              type={showPassword ? "text" : "password"}
+              autoComplete="current-password"
+              required
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              className={`${authInputClass} pr-16`}
+              disabled={pending}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((value) => !value)}
+              aria-label={showPassword ? t("common.hide") : t("common.show")}
+              aria-pressed={showPassword}
+              className="absolute inset-y-0 right-0 inline-flex min-h-11 min-w-11 items-center justify-center rounded-card px-3 text-meta font-medium text-moss transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+            >
+              {showPassword ? t("common.hide") : t("common.show")}
+            </button>
+          </div>
         </Field>
 
         {error ? (
-          <p role="alert" className="border-l-2 border-danger pl-3 text-sm leading-6 text-danger">
+          <p
+            id="login-error"
+            role="alert"
+            className="yord-notice yord-notice-danger text-meta leading-[18px]"
+          >
             {error}
           </p>
         ) : null}
@@ -107,8 +133,10 @@ function LoginForm() {
         <Button
           type="submit"
           variant="primary"
+          size="md"
           className="w-full"
           disabled={pending || !username.trim() || !password}
+          aria-busy={pending}
         >
           {pending ? t("auth.signingIn") : t("auth.signIn")}
         </Button>
