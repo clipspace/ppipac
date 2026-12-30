@@ -91,6 +91,14 @@ import {
   normalizeDriveBackupStatus,
 } from "./drive-backup";
 import {
+  normalizeDeleteServerBackupsResult,
+  normalizeMoveServerBackupsResult,
+  normalizeServerBackupStatus,
+  type DeleteServerBackupsResult,
+  type MoveServerBackupsResult,
+  type ServerBackupStatus,
+} from "./server-backup";
+import {
   parseDriveFileErrors,
   type DriveFileError,
   type DriveSettingsUpdate,
@@ -344,6 +352,18 @@ function driveStatusOrThrow(raw: unknown): DriveStatus {
       500,
       "invalid_response",
       "Google Drive backup response was invalid",
+    );
+  }
+  return status;
+}
+
+function serverBackupStatusOrThrow(raw: unknown): ServerBackupStatus {
+  const status = normalizeServerBackupStatus(raw);
+  if (!status) {
+    throw new ApiError(
+      500,
+      "invalid_response",
+      "Server backup status response was invalid",
     );
   }
   return status;
@@ -2295,6 +2315,54 @@ export const api = {
         `${API}/backup/drive/prompt/dismiss`,
       );
       return driveStatusOrThrow(raw);
+    }),
+
+  /* --------------------------------------------- legacy server backups */
+
+  /** Legacy archive on the server; backups now live only in Google Drive. */
+  getServerBackupStatus: (
+    signal?: AbortSignal,
+  ): Promise<ServerBackupStatus> =>
+    guarded(async () =>
+      serverBackupStatusOrThrow(
+        await requireClient().get<unknown>(
+          `${API}/backup/server/status`,
+          signal ? { signal } : {},
+        ),
+      ),
+    ),
+
+  moveServerBackups: (): Promise<MoveServerBackupsResult> =>
+    guarded(async () => {
+      const result = normalizeMoveServerBackupsResult(
+        await requireClient().post<unknown>(`${API}/backup/server/move`),
+      );
+      if (!result) {
+        throw new ApiError(
+          500,
+          "invalid_response",
+          "Server backup move response was invalid",
+        );
+      }
+      return result;
+    }),
+
+  deleteServerBackups: (): Promise<DeleteServerBackupsResult> =>
+    guarded(async () => {
+      const result = normalizeDeleteServerBackupsResult(
+        await requireClient().post<unknown>(
+          `${API}/backup/server/delete`,
+          { confirm: true },
+        ),
+      );
+      if (!result) {
+        throw new ApiError(
+          500,
+          "invalid_response",
+          "Server backup delete response was invalid",
+        );
+      }
+      return result;
     }),
 
   driveRestoreBackups: (signal?: AbortSignal): Promise<RestoreBackupList> =>

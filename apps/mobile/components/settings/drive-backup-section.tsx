@@ -78,6 +78,7 @@ import {
 } from "@/lib/drive-offload";
 import { formatFullTimestamp } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
+import { requestServerBackupRefresh } from "@/lib/server-backup-refresh";
 import { colors } from "@/lib/theme";
 
 const DRIVE_DETAIL_RETURN = "ppipac://settings";
@@ -275,6 +276,7 @@ function AccountDriveBackupSection() {
           setSettling(true);
           setOffer((previous) => previous ?? "connected");
           announceConnected();
+          requestServerBackupRefresh();
         }
       } catch (cause) {
         if (
@@ -444,6 +446,7 @@ function AccountDriveBackupSection() {
       // The first files are queued moments after connecting.
       setSettling(true);
       setOffer((previous) => previous ?? "connected");
+      requestServerBackupRefresh();
     }
     showSnack(tRef.current(toast.key), toast.tone);
     setPending(false);
@@ -508,6 +511,7 @@ function AccountDriveBackupSection() {
       if (gate.finishAction(action)) setStatus(started);
       if (backupFinished(previous, started)) {
         showSnack(tRef.current("settings.backupDrive.backupComplete"), "success");
+        requestServerBackupRefresh();
         if (listOpen) void loadBackups();
         return;
       }
@@ -535,6 +539,7 @@ function AccountDriveBackupSection() {
               tRef.current("settings.backupDrive.backupComplete"),
               "success",
             );
+            requestServerBackupRefresh();
             if (listOpen) void loadBackups();
             return;
           }

@@ -14,6 +14,7 @@ import { AuthRedirect } from "@/components/error-boundary";
 import { InAppNotice } from "@/components/in-app-notice";
 import { FlyingLikeOverlay } from "@/components/flying-like-overlay";
 import { ReactionBurst } from "@/components/reaction-burst";
+import { ServerBackupGate } from "@/components/server-backup-gate";
 import { useAuth } from "@/lib/auth";
 import { decideAuthRoute, isSharePathname } from "@/lib/auth-route";
 import { parseDriveCallbackParams } from "@/lib/drive-backup";
@@ -180,6 +181,7 @@ export default function WorkspaceLayout() {
         <InAppNotice />
         <ReactionBurst />
         <FlyingLikeOverlay />
+        <ServerBackupGate />
       </View>
     </AvatarViewerProvider>
   );

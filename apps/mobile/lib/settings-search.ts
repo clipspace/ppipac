@@ -106,7 +106,8 @@ export const SECTION_ROW_KEYS: Record<
     { label: "Reminders" },
   ],
   backup: [
-    { label: "Download backup" },
+    "settings.backup.download",
+    "backup.server.title",
     "settings.backupDrive.title",
     "settings.backupDrive.connect",
     "settings.backupDrive.reconnect",

@@ -17,6 +17,7 @@ import { shouldShowDriveCard, type DriveStatus } from "@/lib/drive-media";
 import { shouldShowRestoreCard } from "@/lib/drive-restore";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { kv } from "@/lib/kv";
+import { requestServerBackupRefresh } from "@/lib/server-backup-refresh";
 import { colors, radius } from "@/lib/theme";
 
 /** Accounts that answered "Not now" since the app started. */
@@ -103,6 +104,7 @@ function AccountDriveCard({
       if (controller.signal.aborted) return;
       answeredRef.current = true;
       setDriveStatus(status);
+      if (status.connected) requestServerBackupRefresh();
       const show = shouldShowDriveCard(status, {
         storageMode,
         dismissedThisSession: dismissed.has(userId),
