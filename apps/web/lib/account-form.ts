@@ -34,13 +34,14 @@ const UNOFFICIAL_USER_SOURCES: ReadonlySet<SourceId> = new Set<SourceId>([
 /**
  * Sources whose `user` mode completes with a code/password conversation:
  * Telegram (login code + 2FA), Instagram (password + 2FA/challenge), Discord
- * (password first, then a 6-digit 2FA code when it asks for one) and Snapchat
- * (a browser sign-in that hands back cookies).
+ * (password first, then a 6-digit 2FA code when it asks for one), Slack and
+ * Snapchat (browser sign-ins; web pastes the resulting cookies).
  */
 export const INTERACTIVE_LOGIN_SOURCES: ReadonlySet<SourceId> = new Set<SourceId>([
   "telegram",
   "instagram",
   "discord",
+  "slack",
   "snapchat",
 ]);
 
@@ -227,9 +228,9 @@ export function accountStatusLabel(status: AccountStatus): string {
     case "reconnecting":
       return "Reconnecting…";
     case "disconnected":
-      return "Not connected";
+      return "Disconnected";
     case "error":
-      return "Connection error";
+      return "Error";
   }
 }
 

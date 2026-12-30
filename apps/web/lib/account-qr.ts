@@ -8,6 +8,17 @@ import type { AccountLoginQrStart, AccountLoginQrStatus } from "@/lib/beta";
  */
 export type AccountQrPhase = "idle" | "pending" | "connected" | "expired" | "error";
 
+/** The four states the QR endpoints may report (mobile parity). */
+export const ACCOUNT_QR_STATES = [
+  "pending",
+  "connected",
+  "expired",
+  "error",
+] as const;
+
+/** How often the QR screen asks the server whether the scan landed. */
+export const QR_POLL_MS = 2_000;
+
 export interface AccountQrFlow {
   phase: AccountQrPhase;
   /** Ticket URL to render as a QR code. Never sent back to the server. */
@@ -27,18 +38,36 @@ export const EMPTY_QR_FLOW: AccountQrFlow = {
   error: null,
 };
 
+/** An unknown state is a broken answer, not a pending scan. */
+export function qrPhaseFor(state: string): Exclude<AccountQrPhase, "idle"> {
+  return (ACCOUNT_QR_STATES as readonly string[]).includes(state)
+    ? (state as Exclude<AccountQrPhase, "idle">)
+    : "error";
+}
+
 /** Fold the `POST /login/qr` response into a fresh flow. */
 export function applyQrStart(
-  result: AccountLoginQrStart,
+  result: AccountLoginQrStart & { detail?: string | null },
   nowMs: number = Date.now(),
 ): AccountQrFlow {
+  const detail = result.detail?.trim() || null;
   if (!result.qr) {
     return {
       phase: "error",
       qr: null,
       expiresAt: null,
-      detail: null,
-      error: "The server did not return a QR code.",
+      detail,
+      error: detail ?? "The server did not return a QR code.",
+    };
+  }
+  const phase = qrPhaseFor(result.state);
+  if (phase !== "pending") {
+    return {
+      phase,
+      qr: null,
+      expiresAt: null,
+      detail,
+      error: phase === "error" ? (detail ?? "The server could not start the QR sign-in.") : null,
     };
   }
   const expiresAt =
@@ -46,24 +75,25 @@ export function applyQrStart(
       ? nowMs + result.expires_in * 1000
       : null;
   return {
-    phase: result.state === "pending" ? "pending" : result.state,
+    phase: "pending",
     qr: result.qr,
     expiresAt,
-    detail: null,
-    error: result.state === "error" ? "The server could not start the QR sign-in." : null,
+    detail,
+    error: null,
   };
 }
 
 /**
  * Fold one `GET /login/qr` poll into the flow. `pending` keeps the code on
- * screen, so a transient read leaves the QR untouched.
+ * screen, so a transient read leaves the QR untouched; once the ticket cannot
+ * be scanned again the QR is dropped (mobile parity).
  */
 export function applyQrStatus(
   flow: AccountQrFlow,
   result: AccountLoginQrStatus,
 ): AccountQrFlow {
   const detail = result.detail?.trim() || null;
-  switch (result.state) {
+  switch (qrPhaseFor(result.state)) {
     case "pending":
       return { ...flow, phase: "pending", detail: detail ?? flow.detail, error: null };
     case "connected":
@@ -79,7 +109,7 @@ export function applyQrStatus(
     case "error":
       return {
         phase: "error",
-        qr: flow.qr,
+        qr: null,
         expiresAt: flow.expiresAt,
         detail,
         error: detail ?? "The QR sign-in failed.",
@@ -99,6 +129,15 @@ export function qrSecondsLeft(
 ): number {
   if (expiresAt === null) return 0;
   return Math.max(0, Math.ceil((expiresAt - nowMs) / 1000));
+}
+
+/** Whether the QR belongs on screen: pending, present and not timed out. */
+export function qrAcceptsScan(
+  flow: AccountQrFlow | null,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!flow || flow.phase !== "pending" || !flow.qr) return false;
+  return flow.expiresAt === null || flow.expiresAt > nowMs;
 }
 
 export function qrCountdown(seconds: number): string {

@@ -5,8 +5,12 @@ import { describe, expect, it } from "vitest";
 import {
   applyQrStart,
   applyQrStatus,
+  ACCOUNT_QR_STATES,
   EMPTY_QR_FLOW,
+  QR_POLL_MS,
+  qrAcceptsScan,
   qrCountdown,
+  qrPhaseFor,
   qrKeepsPolling,
   qrSecondsLeft,
 } from "@/lib/account-qr";
@@ -81,6 +85,71 @@ describe("QR sign-in state machine", () => {
     expect(qrSecondsLeft(null, NOW)).toBe(0);
     expect(qrCountdown(120)).toBe("2:00");
     expect(qrCountdown(9)).toBe("0:09");
+  });
+
+  it("maps unknown states to error and drops a QR that cannot be scanned", () => {
+    expect(ACCOUNT_QR_STATES).toEqual(["pending", "connected", "expired", "error"]);
+    expect(QR_POLL_MS).toBe(2_000);
+    expect(qrPhaseFor("pending")).toBe("pending");
+    expect(qrPhaseFor("approved")).toBe("error");
+
+    const flow = applyQrStart(
+      { state: "pending", qr: "https://discord.com/ra/abc", expires_in: 120 },
+      NOW,
+    );
+    expect(qrAcceptsScan(flow, NOW)).toBe(true);
+    expect(qrAcceptsScan(flow, NOW + 121_000)).toBe(false);
+    expect(qrAcceptsScan(null, NOW)).toBe(false);
+
+    const unknown = applyQrStart(
+      {
+        state: "pending",
+        qr: "https://discord.com/ra/abc",
+        expires_in: 120,
+        detail: "  QR sign-in is refused.  ",
+      },
+      NOW,
+    );
+    expect(unknown.detail).toBe("QR sign-in is refused.");
+
+    const failed = applyQrStatus(flow, { state: "error", detail: null });
+    expect(failed.phase).toBe("error");
+    expect(failed.qr).toBeNull();
+    expect(failed.error).toBe("The QR sign-in failed.");
+
+    const connected = applyQrStatus(flow, { state: "connected", detail: null });
+    expect(connected.qr).toBeNull();
+    expect(connected.expiresAt).toBeNull();
+
+    const refused = applyQrStart(
+      {
+        state: "error",
+        qr: null,
+        expires_in: 0,
+        detail: "Discord refused the QR sign-in request",
+      },
+      NOW,
+    );
+    expect(refused.phase).toBe("error");
+    expect(refused.error).toContain("refused");
+
+    const nonPending = applyQrStart(
+      { state: "connected", qr: "https://discord.com/ra/abc", expires_in: 120 },
+      NOW,
+    );
+    expect(nonPending.phase).toBe("connected");
+    expect(nonPending.qr).toBeNull();
+    expect(nonPending.expiresAt).toBeNull();
+  });
+
+  it("treats a missing expiry as a code without a countdown", () => {
+    const flow = applyQrStart(
+      { state: "pending", qr: "https://discord.com/ra/abc", expires_in: 0 },
+      NOW,
+    );
+    expect(flow.expiresAt).toBeNull();
+    expect(qrAcceptsScan(flow, NOW + 86_400_000)).toBe(true);
+    expect(qrSecondsLeft(flow.expiresAt, NOW)).toBe(0);
   });
 
   it("starts idle with nothing on screen", () => {

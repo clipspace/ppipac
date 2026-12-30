@@ -133,8 +133,9 @@ describe("account status copy", () => {
   it("names each state without relying on colour", () => {
     expect(accountStatusLabel("connected")).toBe("Connected");
     expect(accountStatusLabel("connecting")).toBe("Connecting");
-    expect(accountStatusLabel("disconnected")).toBe("Not connected");
-    expect(accountStatusLabel("error")).toBe("Connection error");
+    expect(accountStatusLabel("reconnecting")).toBe("Reconnecting…");
+    expect(accountStatusLabel("disconnected")).toBe("Disconnected");
+    expect(accountStatusLabel("error")).toBe("Error");
   });
 
   it("surfaces the bridge error text", () => {
@@ -222,6 +223,8 @@ describe("sign-in modes", () => {
     expect(supportsInteractiveLogin("instagram")).toBe(true);
     expect(supportsInteractiveLogin("telegram")).toBe(true);
     expect(supportsInteractiveLogin("discord")).toBe(true);
+    expect(supportsInteractiveLogin("slack")).toBe(true);
+    expect(supportsInteractiveLogin("snapchat")).toBe(true);
     expect(supportsInteractiveLogin("facebook")).toBe(false);
   });
 

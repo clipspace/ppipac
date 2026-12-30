@@ -6,8 +6,12 @@ import {
   applyLoginResult,
   EMPTY_LOGIN_FLOW,
   loginAcceptsInput,
+  loginPanelFor,
   loginPhaseFor,
   loginRequestFor,
+  loginWaitsForCaptcha,
+  normalizeCaptchaChallenge,
+  normalizeLoginMethod,
   snapchatVerifyRequest,
   type AccountLoginFlow,
 } from "@/lib/account-login";
@@ -25,6 +29,89 @@ describe("interactive login state machine", () => {
     expect(loginPhaseFor("connected")).toBe("connected");
     expect(loginPhaseFor("code_invalid")).toBe("code");
     expect(loginPhaseFor("error")).toBe("error");
+    expect(loginPhaseFor("captcha_required")).toBe("captcha");
+    expect(loginPhaseFor("some_future_state")).toBe("error");
+  });
+
+  it("treats a captcha challenge as an answerable step, not a failure", () => {
+    const next = applyLoginResult(flow(), {
+      state: "captcha_required",
+      detail: "Solve the captcha.",
+      captcha: {
+        sitekey: "site-key",
+        service: "hcaptcha",
+        rqdata: "rq-data",
+      },
+    });
+    expect(next.phase).toBe("captcha");
+    expect(next.error).toBeNull();
+    expect(next.captcha).toMatchObject({
+      sitekey: "site-key",
+      rqdata: "rq-data",
+    });
+    expect(loginWaitsForCaptcha(next)).toBe(true);
+    expect(loginPanelFor(next)).toEqual({
+      heading: null,
+      input: null,
+      resend: false,
+    });
+    expect(loginAcceptsInput(next)).toBe(false);
+
+    // A malformed challenge keeps the previous one for a retry.
+    const again = applyLoginResult(next, {
+      state: "captcha_required",
+      captcha: null,
+    });
+    expect(again.captcha?.sitekey).toBe("site-key");
+
+    const code = applyLoginResult(again, {
+      state: "code_sent",
+      detail: "2FA code sent",
+    });
+    expect(code.phase).toBe("code");
+    expect(code.captcha).toBeNull();
+    expect(loginWaitsForCaptcha(code)).toBe(false);
+    expect(loginPanelFor(flow())).toEqual({
+      heading: null,
+      input: null,
+      resend: true,
+    });
+    expect(loginPanelFor(flow({ phase: "error" }))).toEqual({
+      heading: "failed",
+      input: null,
+      resend: false,
+    });
+    expect(normalizeCaptchaChallenge({ sitekey: "  " })).toBeNull();
+  });
+
+  it("keeps the delivery method and masked destination through a rejected code", () => {
+    const sent = applyLoginResult(flow(), {
+      state: "code_sent",
+      detail: "Discord wants your 6-digit 2FA code.",
+      method: "sms",
+      destination: "+420 *** 789",
+    });
+    expect(sent.phase).toBe("code");
+    expect(sent.method).toBe("sms");
+    expect(sent.destination).toBe("+420 *** 789");
+
+    const wrong = applyLoginResult(sent, {
+      state: "code_invalid",
+      detail: "Discord rejected that 2FA code",
+    });
+    expect(wrong.phase).toBe("code");
+    expect(wrong.method).toBe("sms");
+    expect(wrong.destination).toBe("+420 *** 789");
+
+    const done = applyLoginResult(wrong, {
+      state: "connected",
+      detail: null,
+    });
+    expect(done.method).toBeNull();
+    expect(done.destination).toBeNull();
+    expect(normalizeLoginMethod("SMS")).toBe("sms");
+    expect(normalizeLoginMethod("telegram")).toBeNull();
+    expect(normalizeLoginMethod(null)).toBeNull();
   });
 
   it("keeps the browser step and its metadata for Snapchat", () => {
