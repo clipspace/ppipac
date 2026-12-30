@@ -15,6 +15,8 @@ import {
   fetchBackEndKey,
   fetchBackMessage,
   fetchBackPercent,
+  fetchBackProgressText,
+  filesAndSize,
   mediaErrorKey,
   mediaErrorKeyFromBody,
   offloadErrorText,
@@ -80,6 +82,64 @@ describe("offload status", () => {
     expect(parseDriveOffload({ ...offload(), files: "x" })?.files).toBe(0);
   });
 
+  it("uses the 30-day selection limit and parses the way back defensively", () => {
+    const parsed = parseDriveOffload({
+      enabled: false,
+      state: "off",
+      older_than_days: 0,
+      files: -2,
+      bytes: 1.9,
+      lost_files: -1,
+      lost_bytes: "many",
+      fetch_back: {
+        state: "blocked",
+        then: "disconnect",
+        reason: " files_lost ",
+        remove_files: 1,
+        retry_at: " 2026-12-30T10:00:00Z ",
+        done_files: 2.7,
+        total_files: -3,
+        done_bytes: 10,
+        total_bytes: 20,
+        needed_bytes: 5,
+        free_bytes: 100,
+      },
+    });
+    expect(parsed).toEqual({
+      enabled: false,
+      older_than_days: 30,
+      state: "off",
+      reason: null,
+      files: 0,
+      bytes: 1,
+      lost_files: 0,
+      lost_bytes: 0,
+      fetch_back: {
+        then: "disconnect",
+        remove_files: false,
+        state: "blocked",
+        reason: "files_lost",
+        retry_at: "2026-12-30T10:00:00Z",
+        done_files: 2,
+        total_files: 0,
+        done_bytes: 10,
+        total_bytes: 20,
+        needed_bytes: 5,
+        free_bytes: 100,
+      },
+    });
+    expect(parseDriveOffload({ ...offload(), older_than_days: 7 })?.older_than_days).toBe(7);
+    expect(
+      parseDriveOffload({ ...offload(), fetch_back: { state: "future" } })?.fetch_back,
+    ).toBeNull();
+    expect(
+      parseDriveOffload({
+        ...offload(),
+        fetch_back: { state: "running", then: "other" },
+      })?.fetch_back?.then,
+    ).toBe("keep");
+  });
+
   it("is polled only while something moves", () => {
     const status = (value: DriveOffload) =>
       ({
@@ -122,6 +182,56 @@ describe("offload messages", () => {
     expect(offloadMessage(offload({ state: "off" }))).toBeNull();
   });
 
+  it("maps every wait reason to the right tone and action", () => {
+    const wait = (reason: string) =>
+      offloadMessage(offload({ state: "waiting", reason }));
+    expect(wait("vault_locked")).toEqual({
+      key: `${O}.wait.locked`,
+      tone: "warn",
+      action: null,
+    });
+    expect(wait("offline")).toEqual({
+      key: `${O}.wait.offline`,
+      tone: "info",
+      action: null,
+    });
+    expect(wait("rate_limited")).toEqual({
+      key: `${O}.wait.rateLimited`,
+      tone: "info",
+      action: null,
+    });
+    expect(wait("access_revoked")).toEqual({
+      key: "settings.backupDrive.media.accessRevoked",
+      tone: "warn",
+      action: "reconnect",
+    });
+    expect(wait("paused")).toEqual({
+      key: `${O}.wait.paused`,
+      tone: "warn",
+      action: null,
+    });
+    expect(wait("restoring")).toEqual({
+      key: `${O}.wait.restoring`,
+      tone: "info",
+      action: null,
+    });
+    expect(wait("no_recent_archive")).toEqual({
+      key: `${O}.wait.noArchive`,
+      tone: "warn",
+      action: null,
+    });
+    expect(wait("server_disk_full")).toEqual({
+      key: `${O}.back.diskFull`,
+      tone: "warn",
+      action: null,
+    });
+    expect(wait("later")).toEqual({
+      key: `${O}.wait.other`,
+      tone: "info",
+      action: null,
+    });
+  });
+
   it("asks before it goes on after a failed test download", () => {
     expect(
       offloadMessage(offload({ state: "stopped", reason: "sample_failed" })),
@@ -136,6 +246,37 @@ describe("offload messages", () => {
     expect(action("files_lost")).toBe("disconnect");
   });
 
+  it("explains bringing files back while it waits", () => {
+    expect(fetchBackMessage(back())).toEqual({
+      key: `${O}.back.running`,
+      tone: "info",
+      action: null,
+    });
+    expect(fetchBackMessage(back({ state: "waiting", reason: "vault_locked" }))).toEqual(
+      { key: `${O}.wait.locked`, tone: "warn", action: null },
+    );
+    expect(
+      fetchBackMessage(back({ state: "waiting", reason: "server_disk_full" })),
+    ).toEqual({ key: `${O}.back.diskFull`, tone: "warn", action: null });
+    expect(fetchBackMessage(back({ state: "waiting", reason: "later" }))).toEqual(
+      { key: `${O}.wait.other`, tone: "info", action: null },
+    );
+    expect(
+      fetchBackMessage(back({ state: "blocked", reason: "drive_not_connected" })),
+    ).toEqual({
+      key: "settings.backupDrive.error.notConnected",
+      tone: "warn",
+      action: "reconnect",
+    });
+    expect(
+      fetchBackMessage(back({ state: "blocked", reason: "something_else" })),
+    ).toEqual({
+      key: "settings.backupDrive.media.accessRevoked",
+      tone: "warn",
+      action: "reconnect",
+    });
+  });
+
   it("says what happens to Drive afterwards", () => {
     expect(fetchBackEndKey(back())).toBeNull();
     expect(fetchBackEndKey(back({ then: "disconnect" }))).toBe(
@@ -144,12 +285,33 @@ describe("offload messages", () => {
     expect(
       fetchBackEndKey(back({ then: "disconnect", remove_files: true })),
     ).toBe(`${O}.back.thenRemove`);
+    expect(fetchBackEndKey(back({ then: "keep", remove_files: true }))).toBeNull();
   });
 
   it("does not claim to be done early", () => {
     expect(fetchBackPercent(back())).toBe(25);
     expect(fetchBackPercent(back({ done_bytes: 100, done_files: 9 }))).toBe(99);
     expect(fetchBackPercent(back({ total_bytes: 0, total_files: 0 }))).toBe(0);
+    expect(
+      fetchBackPercent(
+        back({ total_bytes: 0, total_files: 10, done_files: 4, done_bytes: 0 }),
+      ),
+    ).toBe(40);
+    expect(
+      fetchBackPercent(
+        back({ done_files: 10, total_files: 10, done_bytes: 200, total_bytes: 100 }),
+      ),
+    ).toBe(100);
+  });
+
+  it("formats localized progress and file amounts", () => {
+    expect(fetchBackProgressText(back(), "en", t)).toBe(
+      "3 of 10 files (25 B of 100 B)",
+    );
+    expect(filesAndSize(120, 5 * 1024 * 1024, "cs")).toEqual({
+      files: "120",
+      size: "5 MB",
+    });
   });
 
   it("offers bringing back only when there is something to bring", () => {
@@ -157,6 +319,7 @@ describe("offload messages", () => {
     expect(canFetchBack(offload({ files: 0 }))).toBe(false);
     expect(canFetchBack(offload({ fetch_back: back() }))).toBe(false);
     expect(canFetchBack(offload({ enabled: false }))).toBe(true);
+    expect(canFetchBack(offload())).toBe(true);
   });
 });
 
@@ -176,6 +339,21 @@ describe("refused requests", () => {
       lost: false,
     });
     expect(onlyOnDrive({ code: "locked" }, offload())).toBeNull();
+    expect(
+      onlyOnDrive(
+        {
+          code: "files_only_on_drive",
+          details: { files: 3.9, bytes: 4.9, lost_files: 0 },
+        },
+        offload(),
+      ),
+    ).toEqual({ files: 3, bytes: 4, lost: false });
+    expect(
+      onlyOnDrive(
+        { code: "files_only_on_drive", details: { files: 1, bytes: -5 } },
+        offload(),
+      ),
+    ).toEqual({ files: 1, bytes: 4096, lost: false });
   });
 
   it("does not offer to bring back what is gone", () => {
@@ -201,6 +379,19 @@ describe("refused requests", () => {
     ).toContain("Needed: 2 KB. Free: 1 KB.");
     expect(offloadErrorText({ code }, "en", t)).not.toContain("Needed");
     expect(offloadErrorText({ code: "other" }, "en", t)).toBeNull();
+    expect(offloadErrorText({ code: "fetch_back_in_progress" }, "en", t)).toBe(
+      t(`${O}.back.inProgress`),
+    );
+    expect(offloadErrorText({ code: "drive_disconnecting" }, "en", t)).toBe(
+      t("settings.backupDrive.disconnecting"),
+    );
+    expect(
+      offloadErrorText(
+        { code, details: { needed_bytes: -1, free_bytes: 10 } },
+        "en",
+        t,
+      ),
+    ).toBe(t(`${O}.back.diskFull`));
   });
 });
 
@@ -218,6 +409,7 @@ describe("files that cannot be opened", () => {
     ].map(mediaErrorKey);
     expect(keys).not.toContain(null);
     expect(new Set(keys).size).toBe(keys.length);
+    expect(mediaErrorKey("vault_locked")).toBe(`${O}.file.locked`);
     expect(mediaErrorKey("not_found")).toBeNull();
   });
 
@@ -225,6 +417,7 @@ describe("files that cannot be opened", () => {
     expect(
       mediaErrorKeyFromBody('{"error":{"code":"media_lost","message":""}}'),
     ).toBe(`${O}.file.lost`);
+    expect(mediaErrorKeyFromBody('{"error":{"code":"other"}}')).toBeNull();
     expect(mediaErrorKeyFromBody("<html>")).toBeNull();
     expect(mediaErrorKeyFromBody("null")).toBeNull();
   });

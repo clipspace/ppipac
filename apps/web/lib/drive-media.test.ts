@@ -13,6 +13,7 @@ import {
   formatDriveRetryTime,
   formatDriveSize,
   parseDriveFileErrors,
+  parseDriveMedia,
   parseDriveStatusExtras,
   shouldShowDriveCard,
   type DriveMediaProgress,
@@ -102,6 +103,46 @@ describe("status parsing", () => {
     ]);
     expect(parseDriveFileErrors({})).toEqual([]);
   });
+
+  it("categorizes media states, reasons and counts defensively", () => {
+    const raw = {
+      state: "waiting",
+      reason: "vault_locked",
+      retry_at: " 2026-12-30T10:00:00Z ",
+      total_files: 2.9,
+      done_files: -1,
+      pending_files: Number.POSITIVE_INFINITY,
+      failed_files: "3",
+      total_bytes: 100,
+      done_bytes: 50,
+      pending_bytes: 50,
+      failed_bytes: -5,
+      last_uploaded_at: "   ",
+    };
+    expect(parseDriveMedia(raw)).toEqual({
+      state: "waiting",
+      reason: "vault_locked",
+      retry_at: "2026-12-30T10:00:00Z",
+      total_files: 2,
+      done_files: 0,
+      pending_files: 0,
+      failed_files: 0,
+      total_bytes: 100,
+      done_bytes: 50,
+      pending_bytes: 50,
+      failed_bytes: 0,
+      last_uploaded_at: null,
+    });
+    for (const state of DRIVE_MEDIA_STATES) {
+      expect(parseDriveMedia({ ...raw, state })?.state, state).toBe(state);
+    }
+    for (const reason of DRIVE_MEDIA_REASONS) {
+      expect(parseDriveMedia({ ...raw, reason })?.reason, reason).toBe(reason);
+    }
+    expect(parseDriveMedia({ ...raw, reason: "new_reason" })?.reason).toBeNull();
+    expect(parseDriveMedia({ ...raw, state: "unknown" })).toBeUndefined();
+    expect(parseDriveMedia(null)).toBeUndefined();
+  });
 });
 
 describe("chat list card", () => {
@@ -181,6 +222,25 @@ describe("polling", () => {
       ),
     ).toBe(5_000);
   });
+
+  it("stops once the backup policy has nothing left to follow", () => {
+    expect(poll({ media: media({ state: "off" }) })).toBeNull();
+    expect(poll({ media: media({ state: "paused" }) })).toBeNull();
+    expect(
+      poll({ media: media({ state: "blocked", reason: "drive_full" }) }),
+    ).toBeNull();
+    expect(
+      poll({
+        media: media({ state: "done", pending_files: 0 }),
+        auto_enabled: false,
+        dirty: true,
+      }),
+    ).toBeNull();
+    expect(poll({ media: media({ state: "idle", pending_files: 1 }) })).toBe(
+      30_000,
+    );
+    expect(poll({ disconnecting: true, connected: false })).toBe(5_000);
+  });
 });
 
 describe("state messages", () => {
@@ -202,6 +262,42 @@ describe("state messages", () => {
     expect(action({ reason: null })).toBe("retry");
     expect(action({ reason: "vault_locked" })).toBeNull();
     expect(action({ state: "waiting", reason: "rate_limited" })).toBeNull();
+  });
+
+  it("keeps waiting and blocked reasons distinct and actionable", () => {
+    expect(driveMediaMessage(media({ state: "waiting", reason: null }))).toEqual(
+      { key: "settings.backupDrive.media.waiting", tone: "info", action: null },
+    );
+    expect(
+      driveMediaMessage(media({ state: "blocked", reason: "rate_limited" })),
+    ).toEqual({
+      key: "settings.backupDrive.media.blocked",
+      tone: "warn",
+      action: "retry",
+    });
+    expect(
+      driveMediaMessage(media({ state: "blocked", reason: "offline" })),
+    ).toEqual({
+      key: "settings.backupDrive.media.blocked",
+      tone: "warn",
+      action: "retry",
+    });
+    expect(
+      driveMediaMessage(media({ state: "waiting", reason: "vault_locked" })),
+    ).toEqual({
+      key: "settings.backupDrive.media.locked",
+      tone: "warn",
+      action: null,
+    });
+    expect(driveMediaMessage(media({ state: "paused" }))).toEqual({
+      key: "settings.backupDrive.media.paused",
+      tone: "info",
+      action: null,
+    });
+    expect(
+      driveMediaMessage(media({ state: "done", pending_files: 2, failed_files: 0 }))
+        ?.key,
+    ).toBe("settings.backupDrive.media.idle");
   });
 
   it("does not claim everything is saved when files failed", () => {
@@ -263,9 +359,12 @@ describe("progress", () => {
     ).toBe("Nahráno 1 z 1 souboru");
   });
 
-  it("formats sizes with a local decimal separator", () => {
+  it("formats sizes with a local decimal separator and local units", () => {
     expect(formatDriveSize(1.5 * MB, "cs")).toBe("1,5 MB");
+    expect(formatDriveSize(1024, "fr")).toBe("1 Ko");
+    expect(formatDriveSize(2 * MB, "ru")).toBe("2 МБ");
     expect(formatDriveSize(0, "en")).toBe("0 B");
+    expect(formatDriveSize(-5, "en")).toBe("0 B");
     expect(formatDriveSize(Number.NaN, "en")).toBe("0 B");
   });
 
@@ -275,7 +374,23 @@ describe("progress", () => {
     expect(
       driveMediaPercent(media({ done_files: 3667, done_bytes: 1000 * MB })),
     ).toBe(100);
+    expect(
+      driveMediaPercent(
+        media({ total_bytes: 0, total_files: 10, done_files: 4, done_bytes: 0 }),
+      ),
+    ).toBe(40);
     expect(driveMediaPercent(media({ total_files: 0, total_bytes: 0 }))).toBe(0);
+  });
+
+  it("drops the remaining size when only the byte count is zero", () => {
+    expect(
+      say(en, "en", {
+        total_files: 1,
+        done_files: 1,
+        pending_files: 1,
+        pending_bytes: 0,
+      }),
+    ).toBe("1 of 1 file uploaded");
   });
 
   it("shows the next try only while it is ahead", () => {

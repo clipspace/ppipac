@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { useServerBackup } from "@/components/server-backup-provider";
 import { Button } from "@/components/ui/button";
+import { AlertIcon } from "@/components/ui/icons";
 import { useToast } from "@/components/ui/toast";
 import { api, isApiError } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -70,40 +71,49 @@ export function ExportBackup() {
   }
 
   return (
-    <div className="mt-3 space-y-3">
-      <p className="text-sm leading-6 text-moss">
-        {t("settings.export.lede")}
-      </p>
+    <div className="mt-3 space-y-4">
+      <p className="yord-meta leading-5">{t("settings.export.lede")}</p>
       {blockedByPending ? (
         <p
           role="alert"
-          className="border-l-2 border-danger pl-3 text-xs leading-5 text-danger"
+          className="yord-notice yord-notice-danger flex items-start gap-2 text-meta leading-5"
         >
-          {t("settings.export.blockedPending")}
+          <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{t("settings.export.blockedPending")}</span>
         </p>
       ) : null}
-      <label className="flex items-start gap-2 text-sm text-ink">
+      <label
+        className={[
+          "flex min-h-11 items-start gap-3 rounded-control py-1 text-ui text-ink",
+          busy || blockedByPending
+            ? "cursor-not-allowed opacity-45"
+            : "cursor-pointer",
+        ].join(" ")}
+      >
         <input
           type="checkbox"
           checked={includeMedia}
           onChange={(event) => setIncludeMedia(event.target.checked)}
           disabled={busy || blockedByPending}
-          className="mt-1 h-4 w-4 accent-ink"
+          className="mt-0.5 h-5 w-5 shrink-0 accent-signal"
         />
-        <span>
+        <span className="min-w-0">
           {t("settings.export.includeMedia")}
-          <span className="block text-xs leading-5 text-moss">
+          <span className="yord-meta mt-0.5 block leading-5">
             {t("settings.export.includeMediaHint")}
           </span>
         </span>
       </label>
-      <p className="border-l-2 border-signal pl-3 text-xs leading-5 text-moss">
-        {t("settings.export.warning")}
+      <p className="yord-notice yord-notice-warn flex items-start gap-2 text-meta leading-5 text-ink">
+        <AlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-signal" />
+        <span>{t("settings.export.warning")}</span>
       </p>
       <Button
         variant="secondary"
         onClick={() => void download()}
         disabled={busy || blockedByPending}
+        aria-busy={busy}
+        className="w-full sm:w-auto"
       >
         {busy
           ? t("settings.export.preparing")
