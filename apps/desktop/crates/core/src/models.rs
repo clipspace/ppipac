@@ -752,6 +752,43 @@ pub struct MentionRef {
     pub name: String,
 }
 
+/// Metadata-only media reference on a reply preview; never carries bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageReplyMedia {
+    pub kind: String,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+}
+
+/// Hydrated preview of the message a reply points at. `id` is `None` when
+/// only a bridge snapshot exists. Deleted and view-once targets are redacted
+/// server-side before they leave the API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageReplyPreview {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub direction: Option<String>,
+    #[serde(default)]
+    pub sender_id: Option<String>,
+    #[serde(default)]
+    pub sender_name: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub media: Option<MessageReplyMedia>,
+    #[serde(default)]
+    pub deleted: bool,
+    #[serde(default)]
+    pub created_at: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
@@ -786,6 +823,9 @@ pub struct Message {
     pub expires_at: Option<String>,
     #[serde(default)]
     pub reply_to: Option<String>,
+    /// Hydrated preview of the replied-to message (or bridge snapshot fallback).
+    #[serde(default)]
+    pub reply: Option<MessageReplyPreview>,
     #[serde(default)]
     pub reactions: Vec<Reaction>,
     #[serde(default)]
@@ -2177,6 +2217,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reply_preview_deserializes_and_defaults_when_absent() {
+        let with_reply: Message = serde_json::from_value(serde_json::json!({
+            "id": "m1",
+            "chat_id": "c1",
+            "sender_id": "alice",
+            "direction": "incoming",
+            "kind": "text",
+            "text": "Answer",
+            "timestamp": "2026-12-03T12:00:00Z",
+            "reply_to": "m0",
+            "reply": {
+                "id": null,
+                "direction": null,
+                "sender_id": "remote-1",
+                "sender_name": "Alice",
+                "kind": "image",
+                "text": null,
+                "media": {
+                    "kind": "image",
+                    "mime_type": "image/jpeg",
+                    "width": 800,
+                    "height": 600
+                },
+                "deleted": false,
+                "created_at": null
+            }
+        }))
+        .expect("message with reply preview");
+        let reply = with_reply.reply.expect("reply preview");
+        assert_eq!(reply.id, None);
+        assert_eq!(reply.sender_name.as_deref(), Some("Alice"));
+        let media = reply.media.expect("media preview");
+        assert_eq!(media.kind, "image");
+        assert_eq!(media.width, Some(800));
+        assert_eq!(media.height, Some(600));
+        assert!(!reply.deleted);
+
+        let legacy: Message = serde_json::from_value(serde_json::json!({
+            "id": "m2",
+            "chat_id": "c1",
+            "sender_id": "alice",
+            "direction": "outgoing",
+            "kind": "text",
+            "timestamp": "2026-12-03T12:01:00Z"
+        }))
+        .expect("legacy message");
+        assert!(legacy.reply.is_none());
+    }
+
+    #[test]
     fn auto_lock_is_enforced_and_no_longer_pending() {
         assert!(!preference_is_pending("system.auto_lock_minutes"));
         assert!(preference_is_pending("system.auto_update"));
@@ -2241,6 +2331,7 @@ mod tests {
             viewed_at: None,
             expires_at: None,
             reply_to: None,
+            reply: None,
             reactions: Vec::new(),
             poll: None,
             thread_id: None,
@@ -2388,6 +2479,7 @@ mod tests {
             viewed_at: None,
             expires_at: None,
             reply_to: None,
+            reply: None,
             reactions: Vec::new(),
             poll: None,
             thread_id: None,

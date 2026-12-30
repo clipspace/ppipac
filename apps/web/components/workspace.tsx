@@ -139,6 +139,7 @@ import {
 } from "@/lib/outbox-upload";
 import { formatRelativeTime, messageSnippet } from "@/lib/format";
 import { formatDueTime } from "@/lib/scheduling";
+import { replyPreviewFromMessage } from "@/lib/reply-quote";
 import type { RealtimeEvent } from "@/lib/ws";
 
 interface WorkspaceProps {
@@ -1030,6 +1031,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         pending_file: pendingFile,
       });
 
+      const repliedTarget = input.replyTo
+        ? messagesRef.current.find((item) => item.id === input.replyTo) ?? null
+        : null;
       const optimistic: BetaMessage = {
         id: temporaryId,
         chat_id: chatId,
@@ -1047,6 +1051,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         view_once: input.viewOnce,
         viewed_at: null,
         reply_to: input.replyTo,
+        ...(repliedTarget
+          ? { reply: replyPreviewFromMessage(repliedTarget) }
+          : {}),
         reactions: [],
         status: "pending",
         raw_metadata: online ? null : queuedMetadata(null),

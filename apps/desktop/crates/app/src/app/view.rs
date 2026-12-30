@@ -22,6 +22,7 @@ use ppipac_desktop_core::outbox;
 use ppipac_desktop_core::sync;
 use ppipac_desktop_core::update;
 
+use super::reply_quote;
 use super::{
     day_key, format_day, format_size, format_time, initials, storage_label, AccountAction,
     AccountLoginState, App, ChatMetaAction, Confirm, Filter, MediaState, Message, Screen,
@@ -1805,22 +1806,28 @@ impl App {
         let mut body = column![].spacing(5).width(Length::Fill);
 
         if let Some(reply_id) = &message.reply_to {
-            let reply_message = self
+            let loaded = self
                 .messages
                 .iter()
-                .find(|candidate| &candidate.id == reply_id)
-                .cloned()
-                .or_else(|| self.cache.get_message(reply_id).ok().flatten());
-            let reply = reply_message
-                .as_ref()
-                .map(|reply| {
-                    format!(
-                        "{} · {}",
-                        if reply.is_outgoing() { "You" } else { "Them" },
-                        truncate(reply.text.as_deref().unwrap_or("Attachment"), 80)
-                    )
-                })
-                .unwrap_or_else(|| "Earlier message".to_owned());
+                .find(|candidate| &candidate.id == reply_id);
+            let cached = if loaded.is_none() && message.reply.is_none() {
+                self.cache.get_message(reply_id).ok().flatten()
+            } else {
+                None
+            };
+            let fetched = if loaded.is_none() && cached.is_none() && message.reply.is_none() {
+                self.reply_targets.get(reply_id)
+            } else {
+                None
+            };
+            let quote = reply_quote::resolve_reply_quote(message, loaded, cached.as_ref(), fetched);
+            let mut reply = quote.display_text();
+            if let Some(timestamp) = quote.timestamp.as_deref() {
+                let time = format_time(timestamp);
+                if !time.is_empty() {
+                    reply = format!("{reply} · {time}");
+                }
+            }
             body = body.push(
                 container(
                     row![

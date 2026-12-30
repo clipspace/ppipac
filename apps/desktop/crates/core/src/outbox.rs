@@ -323,6 +323,7 @@ mod tests {
             viewed_at: None,
             expires_at: None,
             reply_to: None,
+            reply: None,
             reactions: Vec::new(),
             poll: None,
             thread_id: None,

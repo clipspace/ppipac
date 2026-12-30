@@ -39,6 +39,9 @@ import type {
 import { messageThreadId } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
 import { activePinnedMessages, cyclePinIndex } from "@/lib/pinned";
+import {
+  collectMissingReplyTargets,
+} from "@/lib/reply-quote";
 
 interface ConversationProps {
   chat: Chat | null;
@@ -142,6 +145,12 @@ export function Conversation({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [pinIndex, setPinIndex] = useState(0);
   const [pinError, setPinError] = useState<string | null>(null);
+  const [replyContextById, setReplyContextById] = useState<
+    Record<string, Message>
+  >({});
+  const replyRequestedRef = useRef<Set<string>>(new Set());
+  const replyChatRef = useRef<string | null>(null);
+  const replyGenerationRef = useRef(0);
 
   useEffect(() => {
     setReplyTo(null);
@@ -204,6 +213,54 @@ export function Conversation({
     for (const message of messages) map.set(message.id, message);
     return map;
   }, [messages]);
+
+  // Reset the separate reply-target lookup whenever the conversation changes.
+  useEffect(() => {
+    if (replyChatRef.current === chatId) return;
+    replyChatRef.current = chatId;
+    replyGenerationRef.current += 1;
+    replyRequestedRef.current = new Set();
+    setReplyContextById({});
+  }, [chatId]);
+
+  // Older servers (or messages hydrated before previews landed) may omit
+  // `message.reply`. Fetch at most a few missing targets at a time through the
+  // context endpoint, deduped per conversation, without touching list order.
+  useEffect(() => {
+    if (!chatId) return;
+    const loadedIds = new Set(messageById.keys());
+    for (const id of Object.keys(replyContextById)) loadedIds.add(id);
+    const missing = collectMissingReplyTargets(
+      messages,
+      loadedIds,
+      replyRequestedRef.current,
+      8,
+    );
+    if (missing.length === 0) return;
+    const requestedChat = chatId;
+    const generation = replyGenerationRef.current;
+    for (const targetId of missing) {
+      replyRequestedRef.current.add(targetId);
+      api
+        .messageContext(targetId, 0, 0)
+        .then((context) => {
+          if (
+            replyGenerationRef.current !== generation ||
+            replyChatRef.current !== requestedChat
+          ) {
+            return;
+          }
+          setReplyContextById((current) => ({
+            ...current,
+            [targetId]: context.message,
+          }));
+        })
+        .catch(() => {
+          // The honest "Earlier message" placeholder stays when the target is
+          // unavailable; a failed lookup is not retried for every render.
+        });
+    }
+  }, [chatId, messages, messageById, replyContextById]);
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const visibleMessages = useMemo(
     () =>
@@ -675,6 +732,12 @@ export function Conversation({
                                     ? messageById.get(message.reply_to) ?? null
                                     : null
                                 }
+                                replyContextMessage={
+                                  message.reply_to
+                                    ? replyContextById[message.reply_to] ?? null
+                                    : null
+                                }
+                                onJumpToMessage={onJumpToMessage}
                                 showDelivery={
                                   outgoing &&
                                   (index === lastIndex ||

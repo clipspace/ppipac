@@ -34,6 +34,7 @@ import { formatFullTimestamp, formatTime, linkify, messageKindLabel, messageSnip
 import { useI18n } from "@/lib/i18n";
 import { captionRetryTarget } from "@/lib/media-group";
 import { isOptimisticId } from "@/lib/message-store";
+import { resolveReplyQuote } from "@/lib/reply-quote";
 import { isOutboxPausedMessage, outboxWaitReason } from "@/lib/outbox";
 import { isMessagePinnedAt, PIN_DURATIONS } from "@/lib/pinned";
 import { canRetryMessage } from "@/lib/send-resilience";
@@ -47,12 +48,15 @@ interface MessageItemProps {
   chatTitle: string;
   senderLabel: string;
   replyMessage: Message | null;
+  /** Target loaded separately through the context endpoint, when available. */
+  replyContextMessage?: Message | null;
   showDelivery: boolean;
   capabilities: Capabilities;
   source: ChatSource;
   currentUserId: string;
   accountBacked?: boolean;
   threadReplies?: number;
+  onJumpToMessage?: (messageId: string) => void;
   onReply: (message: Message) => void;
   onEdit: (message: Message) => void;
   onDelete: (message: Message, forEveryone: boolean) => Promise<void>;
@@ -85,12 +89,14 @@ export function MessageItem({
   chatTitle,
   senderLabel,
   replyMessage,
+  replyContextMessage = null,
   showDelivery,
   capabilities,
   source,
   currentUserId,
   accountBacked = false,
   threadReplies = 0,
+  onJumpToMessage,
   onReply,
   onEdit,
   onDelete,
@@ -276,6 +282,31 @@ export function MessageItem({
     }
   }
 
+  const replyQuote = resolveReplyQuote(message, {
+    chatTitle,
+    currentUserId,
+    loadedMessage: replyMessage,
+    contextMessage: replyContextMessage,
+  });
+  const quoteBody = replyQuote ? (
+    <>
+      {replyQuote.author ? (
+        <>
+          <span className="font-medium text-ink">{replyQuote.author}</span>
+          <span className="mx-1.5" aria-hidden="true">
+            /
+          </span>
+        </>
+      ) : null}
+      <span>{replyQuote.snippet}</span>
+      {replyQuote.timestamp ? (
+        <time className="ml-1.5 text-moss" dateTime={replyQuote.timestamp}>
+          {formatTime(replyQuote.timestamp)}
+        </time>
+      ) : null}
+    </>
+  ) : null;
+
   function requestReveal() {
     if (confirmReveal) {
       setRevealConfirmOpen(true);
@@ -294,24 +325,23 @@ export function MessageItem({
           : ""
       }`}
     >
-      {message.reply_to ? (
-        <div className="msg-quote mb-1 border-l-2 border-rule pl-2.5 text-2xs leading-5 text-moss">
-          <span className="font-medium text-ink">
-            {replyMessage
-              ? replyMessage.direction === "outgoing"
-                ? "You"
-                : chatTitle
-              : "Earlier message"}
-          </span>
-          <span className="mx-1.5" aria-hidden="true">
-            /
-          </span>
-          <span>
-            {replyMessage
-              ? messageSnippet(replyMessage)
-              : "This reply points to a message outside the loaded history."}
-          </span>
-        </div>
+      {replyQuote ? (
+        replyQuote.targetId && onJumpToMessage ? (
+          <button
+            type="button"
+            onClick={() => {
+              if (replyQuote.targetId) onJumpToMessage(replyQuote.targetId);
+            }}
+            className="msg-quote mb-1 block w-full border-l-2 border-rule pl-2.5 text-left text-2xs leading-5 text-moss hover:text-ink"
+            aria-label={`Jump to quoted message: ${replyQuote.snippet}`}
+          >
+            {quoteBody}
+          </button>
+        ) : (
+          <div className="msg-quote mb-1 border-l-2 border-rule pl-2.5 text-2xs leading-5 text-moss">
+            {quoteBody}
+          </div>
+        )
       ) : null}
 
       {hidden ? (

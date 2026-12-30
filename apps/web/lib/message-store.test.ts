@@ -70,6 +70,26 @@ describe("message store", () => {
     ).toEqual(["saved"]);
   });
 
+  it("preserves the hydrated reply preview across store operations", () => {
+    const reply = {
+      id: "30000000-0000-4000-8000-000000000001",
+      direction: "incoming" as const,
+      sender_name: "Alice",
+      text: "Original",
+      deleted: false,
+      created_at: "2026-12-02T11:00:00.000Z",
+    };
+    const first = message({ id: "reply-1", reply });
+    expect(upsertMessage([], first)[0]?.reply).toEqual(reply);
+    const temp = message({ id: "local:reply", reply });
+    const saved = message({ id: "reply-1", reply });
+    expect(replaceOptimistic([temp], "local:reply", saved)[0]?.reply).toEqual(reply);
+    expect(
+      mergeOlderMessages([first], [message({ id: "older" }), saved])[0]?.reply,
+    ).toBeUndefined();
+    expect(mergeOlderMessages([first], [saved, first])[0]?.reply).toEqual(reply);
+  });
+
   it("marks optimistic rows failed, pending, and removable", () => {
     const temp = message({ id: "local:abc", status: "pending" });
     expect(markOptimisticFailed([temp], temp.id)[0]?.status).toBe("failed");

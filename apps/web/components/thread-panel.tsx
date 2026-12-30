@@ -73,6 +73,11 @@ export function ThreadPanel({
     () => messages.filter((message) => !hiddenCaptionIds.has(message.id)),
     [messages, hiddenCaptionIds],
   );
+  const messageById = useMemo(() => {
+    const map = new Map<string, Message>();
+    for (const message of messages) map.set(message.id, message);
+    return map;
+  }, [messages]);
 
   useEffect(() => {
     setReplyTo(null);
@@ -173,7 +178,11 @@ export function ThreadPanel({
                   senderLabel={
                     message.direction === "outgoing" ? "You" : chat.title
                   }
-                  replyMessage={null}
+                  replyMessage={
+                    message.reply_to
+                      ? messageById.get(message.reply_to) ?? null
+                      : null
+                  }
                   showDelivery={message.direction === "outgoing"}
                   capabilities={capabilities}
                   source={source}

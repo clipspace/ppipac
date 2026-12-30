@@ -1,5 +1,6 @@
 //! ppipac desktop — native iced application state and update loop.
 
+mod reply_quote;
 mod view;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -772,6 +773,11 @@ pub enum Message {
         message_id: String,
         result: Result<MessageContext, String>,
     },
+    ReplyContextLoaded {
+        chat_id: String,
+        target_id: String,
+        result: Result<MessageContext, String>,
+    },
     CyclePinned(isize),
     TogglePollForm,
     PollQuestionChanged(String),
@@ -957,6 +963,11 @@ pub struct App {
     /// Pinned-message jump target, highlighted briefly after a jump.
     pub highlight_message_id: Option<String>,
     pub highlight_until: Option<Instant>,
+    /// Reply targets fetched lazily through the context endpoint for replies
+    /// whose preview is missing (older servers / pre-preview cached rows).
+    pub reply_targets: HashMap<String, WireMessage>,
+    /// Target ids already requested for the selected chat, to dedupe fetches.
+    pub reply_context_requested: HashSet<String>,
     pub voice_downloads: HashMap<String, String>,
     pub transcripts: HashSet<String>,
 
@@ -1159,6 +1170,8 @@ impl App {
             pinned_index: 0,
             highlight_message_id: None,
             highlight_until: None,
+            reply_targets: HashMap::new(),
+            reply_context_requested: HashSet::new(),
             voice_downloads: HashMap::new(),
             transcripts: HashSet::new(),
             new_chat_query: String::new(),
@@ -1764,7 +1777,7 @@ impl App {
                         }
                     } else {
                         self.reload_selected_messages();
-                        Task::none()
+                        self.schedule_reply_context()
                     };
                     let _ = self.store.save(&self.config);
                     self.outbox_retry_after.clear();
@@ -1830,7 +1843,7 @@ impl App {
                         }
                     } else {
                         self.reload_selected_messages();
-                        Task::none()
+                        self.schedule_reply_context()
                     };
                     self.sync_state = SyncState::Live;
                     self.refresh_outbox_status();
@@ -1859,6 +1872,7 @@ impl App {
             },
             Message::SelectChat(chat_id) => self.select_chat(chat_id),
             Message::ChatInfoLoaded { chat_id, result } => {
+                let mut follow_up = Task::none();
                 match result {
                     Ok(chat) => {
                         let _ = self.cache.upsert_chat(&chat);
@@ -1870,6 +1884,7 @@ impl App {
                                 .map(|meta| meta.labels.join(", "))
                                 .unwrap_or_default();
                             self.reload_selected_messages();
+                            follow_up = self.schedule_reply_context();
                         }
                     }
                     Err(error) => {
@@ -1878,7 +1893,7 @@ impl App {
                         }
                     }
                 }
-                Task::none()
+                follow_up
             }
             Message::MessagesDone {
                 chat_id,
@@ -1897,7 +1912,8 @@ impl App {
                         self.reload_selected_messages();
                         let task = self.ensure_media();
                         let read = self.mark_read_if_needed();
-                        return Task::batch([task, read]);
+                        let replies = self.schedule_reply_context();
+                        return Task::batch([task, read, replies]);
                     }
                     Err(error) => {
                         self.report_error(error);
@@ -3405,12 +3421,14 @@ impl App {
                 ) {
                     return Task::none();
                 }
+                let mut follow_up = Task::none();
                 match result {
                     Ok(context) => {
                         let _ = self.cache.upsert_message(&context.message);
                         let _ = self.cache.upsert_messages(&context.before);
                         let _ = self.cache.upsert_messages(&context.after);
                         self.reload_selected_messages();
+                        follow_up = self.schedule_reply_context();
                         if !self.messages.iter().any(|message| message.id == message_id) {
                             self.pin_error = Some(
                                 "This pinned message is not available in this conversation."
@@ -3421,6 +3439,20 @@ impl App {
                     Err(error) => {
                         self.pin_error = Some(error.clone());
                         self.report_error(error);
+                    }
+                }
+                follow_up
+            }
+            Message::ReplyContextLoaded {
+                chat_id,
+                target_id,
+                result,
+            } => {
+                if self.selected_chat.as_deref() == Some(chat_id.as_str()) {
+                    if let Ok(context) = result {
+                        if context.message.chat_id == chat_id && context.message.id == target_id {
+                            self.reply_targets.insert(target_id, context.message);
+                        }
                     }
                 }
                 Task::none()
@@ -5858,6 +5890,8 @@ impl App {
         self.pinned_index = 0;
         self.highlight_message_id = None;
         self.highlight_until = None;
+        self.reply_targets.clear();
+        self.reply_context_requested.clear();
         self.mention_picker_open = false;
         self.participants_loading = false;
         self.participants_chat = None;
@@ -5889,9 +5923,10 @@ impl App {
         let task = self.ensure_media();
         let read = self.mark_read_if_needed();
         let focus = Task::none();
+        let replies = self.schedule_reply_context();
 
         let Some(api) = self.api.clone() else {
-            return Task::batch([task, read, focus]);
+            return Task::batch([task, read, focus, replies]);
         };
         let requested_chat = chat_id.clone();
         let load = Task::perform(
@@ -5906,7 +5941,51 @@ impl App {
                 result,
             },
         );
-        Task::batch([task, read, focus, load])
+        Task::batch([task, read, focus, load, replies])
+    }
+
+    /// Schedule at most a few lazy context lookups for replies whose target is
+    /// neither in the loaded page nor already hydrated. Failed/unavailable
+    /// targets stay on the honest placeholder and are not retried in a loop.
+    fn schedule_reply_context(&mut self) -> Task<Message> {
+        let (Some(chat_id), Some(api)) = (self.selected_chat.clone(), self.api.clone()) else {
+            return Task::none();
+        };
+        let candidates = reply_quote::plan_reply_context_targets(
+            &self.messages,
+            &self.reply_context_requested,
+            4,
+        );
+        if candidates.is_empty() {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        for target_id in candidates {
+            if self.reply_targets.contains_key(&target_id)
+                || self.cache.get_message(&target_id).ok().flatten().is_some()
+            {
+                continue;
+            }
+            self.reply_context_requested.insert(target_id.clone());
+            let target_for_request = target_id.clone();
+            let target_for_event = target_id;
+            let request_chat = chat_id.clone();
+            let client = api.clone();
+            tasks.push(Task::perform(
+                async move {
+                    client
+                        .message_context(&target_for_request, 0, 0)
+                        .await
+                        .map_err(|error| error.user_message())
+                },
+                move |result| Message::ReplyContextLoaded {
+                    chat_id: request_chat.clone(),
+                    target_id: target_for_event.clone(),
+                    result,
+                },
+            ));
+        }
+        Task::batch(tasks)
     }
 
     fn reload_selected_messages(&mut self) {
@@ -6816,7 +6895,8 @@ impl App {
                     self.reload_chats();
                     let media = self.ensure_media();
                     let read = self.mark_read_if_needed();
-                    return Task::batch([media, read]);
+                    let replies = self.schedule_reply_context();
+                    return Task::batch([media, read, replies]);
                 }
                 self.reload_chats();
                 Task::none()
@@ -6830,12 +6910,16 @@ impl App {
                 }
                 self.reload_selected_messages();
                 self.reload_chats();
-                self.ensure_media()
+                let media = self.ensure_media();
+                let replies = self.schedule_reply_context();
+                Task::batch([media, replies])
             }
             WsEvent::MessageDeleted { .. } | WsEvent::Receipt { .. } => {
                 self.reload_selected_messages();
                 self.reload_chats();
-                self.ensure_media()
+                let media = self.ensure_media();
+                let replies = self.schedule_reply_context();
+                Task::batch([media, replies])
             }
             WsEvent::ChatUpdated(chat) => {
                 // Mute is server-owned, so a toggle from another client wins.
@@ -7549,6 +7633,7 @@ mod tests {
             viewed_at: None,
             expires_at: None,
             reply_to: None,
+            reply: None,
             reactions: Vec::new(),
             poll: None,
             thread_id: None,
