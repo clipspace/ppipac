@@ -11,9 +11,42 @@ import { SOURCE_LABELS } from "@/lib/capabilities";
 
 const DEFAULT_LOCALE = "en-GB";
 
+const formatterCache = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * `Intl.DateTimeFormat` is expensive and the restyled chat list/bubbles format
+ * on every row. One formatter per locale/options pair keeps scrolling smooth.
+ */
+function dateFormatter(
+  locale: string,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  const key = `${locale}|${JSON.stringify(options)}`;
+  const cached = formatterCache.get(key);
+  if (cached) return cached;
+  const created = new Intl.DateTimeFormat(locale, options);
+  formatterCache.set(key, created);
+  return created;
+}
+
 function asDate(value: string | number | Date): Date | null {
   const date = value instanceof Date ? value : new Date(value);
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+/** Calendar-day difference, immune to DST-shortened/lengthened days. */
+function calendarDaysBetween(earlier: Date, later: Date): number {
+  const startEarlier = new Date(
+    earlier.getFullYear(),
+    earlier.getMonth(),
+    earlier.getDate(),
+  ).getTime();
+  const startLater = new Date(
+    later.getFullYear(),
+    later.getMonth(),
+    later.getDate(),
+  ).getTime();
+  return Math.round((startLater - startEarlier) / (24 * 60 * 60 * 1000));
 }
 
 export function dayKey(value: string | number | Date): string {
@@ -38,7 +71,7 @@ export function formatTime(
 ): string {
   const date = asDate(value);
   if (!date) return "";
-  return new Intl.DateTimeFormat(locale, {
+  return dateFormatter(locale, {
     hour: "2-digit",
     minute: "2-digit",
   }).format(date);
@@ -58,7 +91,7 @@ export function formatDayLabel(
   if (isSameDay(date, yesterday)) return "Yesterday";
 
   const sameYear = date.getFullYear() === now.getFullYear();
-  return new Intl.DateTimeFormat(locale, {
+  return dateFormatter(locale, {
     weekday: "long",
     day: "numeric",
     month: "long",
@@ -79,15 +112,13 @@ export function formatRelativeTime(
   yesterday.setDate(now.getDate() - 1);
   if (isSameDay(date, yesterday)) return "Yesterday";
 
-  const days = Math.floor(
-    (now.getTime() - date.getTime()) / (24 * 60 * 60 * 1000),
-  );
+  const days = calendarDaysBetween(date, now);
   if (days >= 0 && days < 7) {
-    return new Intl.DateTimeFormat(locale, { weekday: "short" }).format(date);
+    return dateFormatter(locale, { weekday: "short" }).format(date);
   }
 
   const sameYear = date.getFullYear() === now.getFullYear();
-  return new Intl.DateTimeFormat(locale, {
+  return dateFormatter(locale, {
     day: "numeric",
     month: "short",
     ...(sameYear ? {} : { year: "numeric" }),
@@ -100,7 +131,7 @@ export function formatFullTimestamp(
 ): string {
   const date = asDate(value);
   if (!date) return "";
-  return new Intl.DateTimeFormat(locale, {
+  return dateFormatter(locale, {
     day: "numeric",
     month: "long",
     year: "numeric",
@@ -522,10 +553,11 @@ export interface MentionPart {
 /**
  * `@username` runs for mention highlighting. The name may contain `.` and `-`
  * between word characters, so `@jan.novak` stays whole while the sentence
- * period after it does not. An email address is not a mention because the `@`
- * must start a word.
+ * period after it does not. The `@` must start a word: an email address
+ * (`ann@example.com`) and a URL path (`https://x/@user`) are not mentions.
  */
-const MENTION_PATTERN = /(^|[^\w@])@([A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*)/g;
+const MENTION_PATTERN =
+  /(^|[^\p{L}\p{N}@._+\-\/\\])@([A-Za-z0-9_]+(?:[.-][A-Za-z0-9_]+)*)/gu;
 
 export function splitMentions(text: string): MentionPart[] {
   const parts: MentionPart[] = [];

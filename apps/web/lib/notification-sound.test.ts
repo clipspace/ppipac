@@ -187,6 +187,28 @@ describe("shouldPlayNotificationSound", () => {
       ),
     ).toBe(false);
   });
+
+  it("merges a partial identity with the username fallback", () => {
+    expect(
+      shouldPlayNotificationSound({
+        ...input({
+          preferences: { "notifications.mode": "mentions" },
+          message: { text: "ask @ann about it" },
+        }),
+        identity: { ids: ["420777123456@s.whatsapp.net"] },
+      }),
+    ).toBe(true);
+    expect(
+      shouldPlayNotificationSound({
+        ...input({
+          preferences: { "notifications.mode": "mentions" },
+          message: { text: "ask @ann about it" },
+        }),
+        identity: { ids: ["420777123456@s.whatsapp.net"] },
+        username: null,
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("soundIsDue", () => {

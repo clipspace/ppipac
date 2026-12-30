@@ -8,7 +8,9 @@ import {
   nextMonday,
   nextSaturday,
   relativeDueTime,
+  SCHEDULE_PRESETS,
   toDateTimeLocalValue,
+  toWireTime,
 } from "@/lib/scheduling";
 
 function localDate(
@@ -31,6 +33,26 @@ describe("scheduling presets", () => {
     expect(nextSaturday(saturdayAfternoon)).toEqual(localDate(2026, 12, 12, 9, 0));
     expect(nextMonday(saturdayAfternoon)).toEqual(localDate(2026, 12, 7, 9, 0));
   });
+
+  it("resolves every preset in local wall-clock time", () => {
+    const now = localDate(2026, 12, 5, 12, 0);
+    const byId = Object.fromEntries(
+      SCHEDULE_PRESETS.map((preset) => [preset.id, preset.resolve(now)]),
+    );
+    expect(byId["later-today"]).toEqual(
+      new Date(now.getTime() + 3 * 60 * 60 * 1000),
+    );
+    expect(byId["tomorrow"]).toEqual(localDate(2026, 12, 6, 9, 0));
+    expect(byId["weekend"]).toEqual(localDate(2026, 12, 12, 9, 0));
+    expect(byId["next-week"]).toEqual(localDate(2026, 12, 7, 9, 0));
+  });
+
+  it("sends RFC 3339 UTC while keeping datetime-local values local", () => {
+    const date = localDate(2027, 1, 9, 8, 30);
+    expect(toWireTime(date)).toBe(date.toISOString());
+    expect(toWireTime(date)).toMatch(/Z$/);
+    expect(toDateTimeLocalValue(date)).toBe("2027-01-09T08:30");
+  });
 });
 
 describe("datetime-local helpers", () => {
@@ -39,8 +61,26 @@ describe("datetime-local helpers", () => {
     const value = toDateTimeLocalValue(date);
     expect(value).toBe("2027-01-09T08:30");
     expect(fromDateTimeLocalValue(value)).toEqual(date);
+    expect(fromDateTimeLocalValue(`${value}:15`)).toEqual(
+      new Date(2027, 0, 9, 8, 30, 15),
+    );
     expect(fromDateTimeLocalValue("")).toBeNull();
     expect(fromDateTimeLocalValue("not a date")).toBeNull();
+  });
+
+  it("rejects timezone suffixes and rolled-over calendar dates", () => {
+    for (const value of [
+      "2027-01-09T08:30Z",
+      "2027-01-09T08:30+01:00",
+      "2027-02-31T08:30",
+      "2027-13-01T08:30",
+      "2027-01-09T25:00",
+    ]) {
+      expect(fromDateTimeLocalValue(value), value).toBeNull();
+    }
+    expect(fromDateTimeLocalValue("2027-01-09T08:30:45")).toEqual(
+      new Date(2027, 0, 9, 8, 30, 45),
+    );
   });
 });
 
@@ -97,5 +137,18 @@ describe("due labels", () => {
     expect(
       relativeDueTime(new Date(now.getTime() + 2 * 24 * 60 * 60_000), now),
     ).toBe("In 2 days");
+  });
+
+  it("returns an empty label for invalid timestamps and avoids odd plurals", () => {
+    const now = localDate(2026, 12, 5, 12, 0);
+    expect(formatDueTime("not a date", now)).toBe("");
+    expect(relativeDueTime("not a date", now)).toBe("");
+    expect(relativeDueTime(new Date(now.getTime() + 60 * 60_000), now)).toBe(
+      "In 1 hour",
+    );
+    expect(
+      relativeDueTime(new Date(now.getTime() + 24 * 60 * 60_000), now),
+    ).toBe("In 1 day");
+    expect(isSnoozed({ snoozed_until: "not a date" }, now.getTime())).toBe(false);
   });
 });

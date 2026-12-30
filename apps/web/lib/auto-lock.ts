@@ -13,7 +13,9 @@ const MAX_MINUTES = 24 * 60;
 export function autoLockDelayMs(minutes: unknown): number | null {
   if (typeof minutes !== "number" || !Number.isFinite(minutes)) return null;
   if (minutes <= 0) return null;
-  return Math.min(Math.floor(minutes), MAX_MINUTES) * 60_000;
+  const whole = Math.min(Math.floor(minutes), MAX_MINUTES);
+  if (whole <= 0) return null;
+  return whole * 60_000;
 }
 
 export function isAutoLockDue(

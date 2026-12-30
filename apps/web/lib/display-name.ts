@@ -44,8 +44,9 @@ export function mentionNames(
 /** Take over the new name if the event is about the signed-in user. */
 export function applyUserUpdate(user: User, data: UserUpdatedEvent["data"]): User {
   if (user.id !== data.user_id) return user;
-  if ((user.display_name ?? null) === data.display_name) return user;
-  return { ...user, display_name: data.display_name };
+  const nextName = data.display_name?.trim() || null;
+  if ((user.display_name ?? null) === nextName) return user;
+  return { ...user, display_name: nextName };
 }
 
 /** Rename the sender of messages already on screen. */

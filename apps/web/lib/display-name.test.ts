@@ -43,6 +43,14 @@ describe("display name form", () => {
     expect(displayNameTooLong(`  ${"a".repeat(40)}  `)).toBe(false);
   });
 
+  it("accepts emoji-only names like mobile and keeps them intact", () => {
+    expect(displayNameInput("  🥔 ")).toBe("🥔");
+    expect(displayNameInput("🌸")).toBe("🌸");
+    expect(displayNameTooLong("🥔".repeat(40))).toBe(false);
+    expect(displayNameTooLong("🌸".repeat(41))).toBe(true);
+    expect(shownName({ ...user, display_name: "🥔" })).toBe("🥔");
+  });
+
   it("explains both refusals and nothing else", () => {
     expect(displayNameErrorKey("invalid_display_name")).toBe("profile.invalid");
     expect(displayNameErrorKey("reserved_display_name")).toBe("profile.reserved");
@@ -68,6 +76,16 @@ describe("live rename", () => {
     expect(applyUserUpdate(user, { ...data, display_name: null })).toBe(user);
   });
 
+  it("trims event names and treats a blank event name as cleared", () => {
+    expect(applyUserUpdate(user, { ...data, display_name: "  🥔  " }).display_name).toBe(
+      "🥔",
+    );
+    expect(
+      applyUserUpdate({ ...user, display_name: "Ada" }, { ...data, display_name: "   " })
+        .display_name,
+    ).toBeNull();
+  });
+
   it("renames that person's messages and restores the username", () => {
     const list = [message({ id: "1" }), message({ id: "2", sender_id: "u2", sender_name: "bob" })];
     const renamed = renameSender(list, data);
@@ -75,6 +93,9 @@ describe("live rename", () => {
     expect(renamed[1]).toBe(list[1]);
     expect(renameSender(renamed, data)).toBe(renamed);
     expect(renameSender(renamed, { ...data, display_name: null })[0]?.sender_name).toBe("alice");
+    expect(
+      renameSender(list, { ...data, display_name: "🌸" })[0]?.sender_name,
+    ).toBe("🌸");
   });
 });
 
@@ -82,6 +103,7 @@ describe("sender label", () => {
   it("names people in a ppipac room", () => {
     const lobby = { kind: "group", title: "ppipac lobby" } as const;
     expect(messageSenderName(message({ sender_name: "Ada" }), lobby)).toBe("Ada");
+    expect(messageSenderName(message({ sender_name: "🥔" }), lobby)).toBe("🥔");
     expect(messageSenderName(message({ sender_name: null }), lobby)).toBe("Someone");
   });
 

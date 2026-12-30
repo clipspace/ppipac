@@ -5,8 +5,10 @@ import {
   normalizePublicUrl,
   parseMaxUsers,
   registrationGate,
+  setupErrorMessage,
   userRole,
   validateSetupForm,
+  validateUsername,
   type InstanceResponse,
 } from "@/lib/instance";
 
@@ -78,6 +80,39 @@ describe("normalizePublicUrl", () => {
 
   it("rejects a single-label host that is not localhost", () => {
     expect(normalizePublicUrl("chat")).toMatchObject({ ok: false });
+  });
+
+  it("accepts an IPv6 literal and keeps a path", () => {
+    expect(normalizePublicUrl("http://[::1]:8080")).toEqual({
+      ok: true,
+      url: "http://[::1]:8080",
+    });
+    expect(normalizePublicUrl("https://chat.example.com/ppipac")).toEqual({
+      ok: true,
+      url: "https://chat.example.com/ppipac",
+    });
+  });
+});
+
+describe("validateUsername", () => {
+  it("accepts the mobile/web username shape", () => {
+    expect(validateUsername("alice")).toBeNull();
+    expect(validateUsername(" anna_2 ")).toBeNull();
+    expect(validateUsername("dev-team")).toBeNull();
+    expect(validateUsername("a".repeat(64))).toBeNull();
+  });
+
+  it("rejects short, long and disallowed names", () => {
+    for (const name of [
+      "ab",
+      "a".repeat(65),
+      ".alice",
+      "alice bob",
+      "alice!",
+      "anna@home",
+    ]) {
+      expect(validateUsername(name), name).not.toBeNull();
+    }
   });
 });
 
@@ -267,5 +302,14 @@ describe("validateSetupForm", () => {
         pinConfirm: "something else",
       }),
     ).toMatchObject({ field: "pinConfirm" });
+  });
+});
+
+describe("setupErrorMessage", () => {
+  it("explains the expected 409 race and falls back honestly", () => {
+    expect(setupErrorMessage({ status: 409 })).toContain("already set up");
+    expect(setupErrorMessage({ code: "conflict" })).toContain("already set up");
+    expect(setupErrorMessage(new Error("boom"))).toBe("boom");
+    expect(setupErrorMessage({})).toContain("could not be set up");
   });
 });

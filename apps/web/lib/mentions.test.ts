@@ -58,6 +58,35 @@ describe("splitMentions", () => {
     const sample = "hi @ann, @bob.xyz! mail a@b.co @c";
     expect(text(splitMentions(sample))).toBe(sample);
   });
+
+  it("does not highlight an @ inside a URL path, e-mail or word", () => {
+    for (const sample of [
+      "https://x/@user",
+      "ann@example.com",
+      "ahojč@ann",
+      "foo/@bar",
+      "a+@ann",
+    ]) {
+      expect(splitMentions(sample)).toEqual([{ type: "text", value: sample }]);
+    }
+  });
+
+  it("still highlights mentions wrapped in punctuation and hyphenated handles", () => {
+    expect(splitMentions("(@ann)")).toEqual([
+      { type: "text", value: "(" },
+      { type: "mention", value: "@ann" },
+      { type: "text", value: ")" },
+    ]);
+    expect(splitMentions("ping @dev-team!")).toEqual([
+      { type: "text", value: "ping " },
+      { type: "mention", value: "@dev-team" },
+      { type: "text", value: "!" },
+    ]);
+    expect(splitMentions("@125413296730353 hi")).toEqual([
+      { type: "mention", value: "@125413296730353" },
+      { type: "text", value: " hi" },
+    ]);
+  });
 });
 
 
@@ -69,6 +98,12 @@ describe("composer mention helpers", () => {
     expect(insertMentionAtQuery("  @", "Anna")).toBe("  @Anna ");
     expect(insertMentionAtQuery("hi ", "Anna")).toBeNull();
     expect(insertMentionAtQuery("hi @", "   ")).toBeNull();
+  });
+
+  it("does not trigger an @ query after an e-mail, URL path or word character", () => {
+    for (const sample of ["ann@", "ahojč@an", "https://x/@", "foo/@an", "@@@"]) {
+      expect(insertMentionAtQuery(sample, "Anna"), sample).toBeNull();
+    }
   });
 
   it("only treats participants with a usable server name as mentionable", () => {

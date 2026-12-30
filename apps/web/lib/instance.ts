@@ -283,7 +283,11 @@ export function canSubmitSetup(state: SetupSubmitState): boolean {
 
 /** Message for a failed setup submit, including the expected 409 race. */
 export function setupErrorMessage(error: unknown): string {
-  if (error && typeof error === "object" && "status" in error) {
+  if (
+    error &&
+    typeof error === "object" &&
+    ("status" in error || "code" in error)
+  ) {
     const status = (error as { status?: unknown }).status;
     const code = (error as { code?: unknown }).code;
     if (status === 409 || code === "conflict") {

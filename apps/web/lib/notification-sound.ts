@@ -71,7 +71,10 @@ export function shouldPlayNotificationSound(
   if (!chat) return false;
   if (preferences["notifications.sound"] !== true) return false;
 
-  const identity = input.identity ?? { username };
+  const identity = {
+    ...(input.identity ?? {}),
+    username: input.identity?.username ?? username,
+  };
   if (!shouldNotifyInApp(chat, message, identity, now)) return false;
   return shouldShowInAppNotification(preferences, message, {
     username,

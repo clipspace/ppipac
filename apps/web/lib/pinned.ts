@@ -19,14 +19,28 @@ function pinIsActive(pin: PinWindow, nowMs: number): boolean {
   return until > nowMs;
 }
 
+function pinTime(value: string | null | undefined): number {
+  if (!value) return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 /** Newest-first active pins, capped to the server's three-item summary. */
 export function activePinnedMessages(
   pins: readonly PinnedMessageSummary[] | null | undefined,
   nowMs: number = Date.now(),
 ): PinnedMessageSummary[] {
-  if (!pins || pins.length === 0) return [];
+  if (!Array.isArray(pins) || pins.length === 0) return [];
   return pins
-    .filter((pin) => pinIsActive(pin, nowMs))
+    .filter(
+      (pin) =>
+        Boolean(pin) &&
+        typeof pin.id === "string" &&
+        pin.id !== "" &&
+        pinIsActive(pin, nowMs),
+    )
+    .slice()
+    .sort((left, right) => pinTime(right.pinned_at) - pinTime(left.pinned_at))
     .slice(0, MAX_PINNED_MESSAGES);
 }
 
@@ -36,15 +50,19 @@ export function cyclePinIndex(
   count: number,
   delta: 1 | -1,
 ): number {
-  if (count <= 0) return 0;
-  return (((current + delta) % count) + count) % count;
+  if (!Number.isFinite(count) || count <= 0) return 0;
+  const base = Number.isFinite(current) ? Math.trunc(current) : 0;
+  const step = Number.isFinite(delta) ? Math.trunc(delta) : 0;
+  return (((base + step) % count) + count) % count;
 }
 
 /** Whether a message has an active pin at the given instant. */
 export function isMessagePinnedAt(
-  message: Pick<Message, "pinned_at" | "pinned_until">,
+  message: Pick<Message, "pinned_at" | "pinned_until"> & {
+    deleted?: boolean;
+  },
   nowMs: number = Date.now(),
 ): boolean {
-  if (message.pinned_at == null) return false;
+  if (!message.pinned_at || message.deleted) return false;
   return pinIsActive({ pinned_until: message.pinned_until ?? null }, nowMs);
 }

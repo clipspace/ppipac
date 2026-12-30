@@ -5,7 +5,7 @@
  * as `@Ann`.
  */
 
-const MENTION_QUERY_AT_END = /(^|[^\w@])@([A-Za-z0-9_.-]*)$/;
+const MENTION_QUERY_TAIL = /^[A-Za-z0-9_.-]*$/;
 
 /** Trimmed display name usable by the server's `apply_mentions` rewrite. */
 export function usableMentionName(
@@ -20,13 +20,14 @@ export function usableMentionName(
  * keeping the prefix character that was already in the text).
  */
 export function insertMentionAtQuery(text: string, name: string): string | null {
-  const match = MENTION_QUERY_AT_END.exec(text);
-  if (!match) return null;
+  const at = text.lastIndexOf("@");
+  if (at < 0) return null;
+  const query = text.slice(at + 1);
+  if (!MENTION_QUERY_TAIL.test(query)) return null;
+  if (isBlockedBefore(codePointBefore(text, at))) return null;
   const label = name.trim().replace(/^@+/, "").trim();
   if (label === "") return null;
-  const query = match[2] ?? "";
-  const atIndex = text.length - query.length - 1;
-  return `${text.slice(0, atIndex)}@${label} `;
+  return `${text.slice(0, at)}@${label} `;
 }
 
 function isBlockedBefore(ch: string | undefined): boolean {

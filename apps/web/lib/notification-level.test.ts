@@ -10,7 +10,10 @@ import {
   shouldNotifyInApp,
   withNotificationLevel,
 } from "./notification-level";
-import { rollbackNotificationLevel } from "./notification-level-request";
+import {
+  MuteRequestCoordinator,
+  rollbackNotificationLevel,
+} from "./notification-level-request";
 
 function chat(overrides: Partial<Chat> = {}): Chat {
   return {
@@ -218,6 +221,36 @@ describe("notification levels", () => {
   });
 });
 
+describe("MuteRequestCoordinator", () => {
+  it("tracks the active request and ignores stale epochs after reset", () => {
+    const coordinator = new MuteRequestCoordinator();
+    const first = coordinator.start(chat(), "none");
+    expect(first.optimistic.notification_level).toBe("none");
+    expect(coordinator.isCurrent(first, "chat-1")).toBe(true);
+    coordinator.reset();
+    expect(coordinator.isCurrent(first, "chat-1")).toBe(false);
+    expect(coordinator.finish(first, "chat-1")).toBe(false);
+    const second = coordinator.start(chat(), "mentions");
+    expect(second.token).not.toBe(first.token);
+    expect(second.epoch).not.toBe(first.epoch);
+    expect(coordinator.isCurrent(second, "chat-1")).toBe(true);
+    expect(coordinator.finish(second, "chat-1")).toBe(true);
+    expect(coordinator.isCurrent(second, "chat-1")).toBe(false);
+  });
+
+  it("supersedes an earlier request and treats a chat switch or close as stale", () => {
+    const coordinator = new MuteRequestCoordinator();
+    const first = coordinator.start(chat(), "none");
+    const second = coordinator.start(chat(), "mentions");
+    expect(coordinator.finish(first, "chat-1")).toBe(false);
+    expect(coordinator.isCurrent(second, "chat-1")).toBe(true);
+    expect(coordinator.isCurrent(second, null)).toBe(false);
+    expect(coordinator.isCurrent(second, "chat-2")).toBe(false);
+    expect(coordinator.finish(second, null)).toBe(false);
+    expect(coordinator.finish(second, "chat-1")).toBe(true);
+  });
+});
+
 describe("in-app notification gate", () => {
   const now = Date.parse("2026-12-23T12:00:00Z");
   const baseMessage = {
@@ -290,5 +323,58 @@ describe("in-app notification gate", () => {
     expect(
       shouldNotifyInApp(chat({ kind: "direct", notification_level: "mentions" }), baseMessage, {}, now),
     ).toBe(true);
+  });
+
+  it("mirrors provider/email/URL boundaries and case-insensitive @all", () => {
+    const mentions = chat({ notification_level: "mentions" });
+    for (const text of ["@ALL", "@Everyone", "@here", "@channel", "(@all)!", "@ann."]) {
+      expect(shouldNotifyInApp(mentions, { ...baseMessage, text }, { username: "ann" }, now), text).toBe(true);
+    }
+    for (const text of [
+      "@allx",
+      "@ann-bot",
+      "@ann.com",
+      "ann@example.com",
+      "https://x/@ann",
+      "x@ann",
+    ]) {
+      expect(shouldNotifyInApp(mentions, { ...baseMessage, text }, { username: "ann" }, now), text).toBe(false);
+    }
+  });
+
+  it("checks poll text for mentions and keeps snoozed direct chats quiet", () => {
+    const mentions = chat({ notification_level: "mentions" });
+    expect(
+      shouldNotifyInApp(
+        mentions,
+        {
+          ...baseMessage,
+          text: null,
+          poll: { question: "Lunch with @ann?", options: [{ text: "Pizza" }] },
+        },
+        { username: "ann" },
+        now,
+      ),
+    ).toBe(true);
+    expect(
+      shouldNotifyInApp(
+        mentions,
+        { ...baseMessage, text: null, poll: { question: "Lunch?", options: [] } },
+        { username: "ann" },
+        now,
+      ),
+    ).toBe(false);
+    expect(
+      shouldNotifyInApp(
+        chat({
+          kind: "direct",
+          notification_level: "all",
+          snoozed_until: "2026-12-23T12:10:00Z",
+        }),
+        baseMessage,
+        { username: "ann" },
+        now,
+      ),
+    ).toBe(false);
   });
 });

@@ -68,11 +68,35 @@ export function toDateTimeLocalValue(date: Date): string {
   )}:${pad(date.getMinutes())}`;
 }
 
+const DATETIME_LOCAL_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
+
 /** Parse a `datetime-local` value as local time; null when invalid. */
 export function fromDateTimeLocalValue(value: string): Date | null {
-  if (!value) return null;
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
+  const match = DATETIME_LOCAL_PATTERN.exec(value.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hours = Number(match[4]);
+  const minutes = Number(match[5]);
+  const seconds = match[6] ? Number(match[6]) : 0;
+  const milliseconds = match[7] ? Number(match[7].padEnd(3, "0")) : 0;
+  const date = new Date(year, month - 1, day, hours, minutes, seconds, milliseconds);
+  if (Number.isNaN(date.getTime())) return null;
+  // Reject rolled-over dates such as 2027-02-31 instead of silently shifting.
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day ||
+    date.getHours() !== hours ||
+    date.getMinutes() !== minutes ||
+    date.getSeconds() !== seconds ||
+    date.getMilliseconds() !== milliseconds
+  ) {
+    return null;
+  }
+  return date;
 }
 
 export function isSnoozed(chat: Pick<Chat, "snoozed_until">, nowMs: number): boolean {

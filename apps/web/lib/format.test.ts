@@ -5,7 +5,11 @@ import {
   chatPreview,
   chatSource,
   formatBytes,
+  formatDayLabel,
   formatDuration,
+  formatFullTimestamp,
+  formatRelativeTime,
+  formatTime,
   groupMessages,
   initials,
   linkify,
@@ -215,5 +219,58 @@ describe("format helpers", () => {
     expect(formatDuration(3_665_000)).toBe("1:01:05");
     expect(initials("Alice Example")).toBe("AE");
     expect(initials("+44 7700 900123")).toBe("23");
+  });
+});
+
+describe("compact timestamps", () => {
+  const now = new Date(2026, 11, 5, 12, 0);
+
+  it("formats today as HH:mm like mobile chat bubbles", () => {
+    const today = new Date(2026, 11, 5, 8, 7);
+    expect(formatTime(today)).toMatch(/^08:07$/);
+    expect(formatRelativeTime(today, now)).toBe(formatTime(today, "en-GB"));
+  });
+
+  it("labels yesterday, the last week and older dates", () => {
+    expect(formatRelativeTime(new Date(2026, 11, 4, 23, 0), now)).toBe(
+      "Yesterday",
+    );
+    const threeDays = new Date(2026, 11, 2, 9, 0);
+    expect(formatRelativeTime(threeDays, now)).toBe(
+      new Intl.DateTimeFormat("en-GB", { weekday: "short" }).format(threeDays),
+    );
+    const older = new Date(2026, 10, 20, 9, 0);
+    expect(formatRelativeTime(older, now)).toBe(
+      new Intl.DateTimeFormat("en-GB", {
+        day: "numeric",
+        month: "short",
+      }).format(older),
+    );
+    const lastYear = new Date(2025, 11, 5, 9, 0);
+    expect(formatRelativeTime(lastYear, now)).toContain("2025");
+    expect(formatRelativeTime("not a date", now)).toBe("");
+  });
+
+  it("uses calendar days, not 24-hour buckets, for the weekday window", () => {
+    // 28 Nov 23:00 to 5 Dec 12:00 is under 7*24 h but 7 calendar days apart.
+    const sevenDays = new Date(2026, 10, 28, 23, 0);
+    expect(formatRelativeTime(sevenDays, now)).toBe(
+      new Intl.DateTimeFormat("en-GB", {
+        day: "numeric",
+        month: "short",
+      }).format(sevenDays),
+    );
+  });
+
+  it("labels day separators and full timestamps", () => {
+    expect(formatDayLabel(new Date(2026, 11, 5, 8, 0), now)).toBe("Today");
+    expect(formatDayLabel(new Date(2026, 11, 4, 8, 0), now)).toBe("Yesterday");
+    expect(formatDayLabel(new Date(2026, 11, 2, 8, 0), now)).toMatch(
+      /^Wednesday,? 2 December$/,
+    );
+    expect(formatDayLabel(new Date(2025, 11, 2, 8, 0), now)).toContain("2025");
+    expect(formatFullTimestamp(new Date(2026, 11, 5, 14, 30))).toMatch(
+      /5 December 2026/,
+    );
   });
 });
