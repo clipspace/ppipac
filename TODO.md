@@ -42,6 +42,18 @@ replay; server/web flaky tests; Snapchat real-account; live WA pin; mail 550;
 desktop host offline; web/desktop poll UI gap; accounts OfflineBanner gap;
 poll `directory` prop not wired. Branch `beta` at `5f138815` + docs.
 
+**Parity rule update (2026-12-30, docs batch):** client parity is now
+mandatory — every mobile request (change/feature/fix/design change) must be
+checked and implemented on mobile + desktop + web in the same batch; skipping
+a platform requires a recorded gap + concrete reason in `TODO.md` and
+`docs/CLIENT-PARITY.md` plus explicit user OK; pre-finish checklist
+(functional parity, UX/design-language parity, tests, docs, release/OTA/
+desktop version/web build) added to `AGENTS.md` and `apps/web/AGENTS.md`. Web
+design-language redesign is in progress (web-owned docs/WEB-* +
+`apps/web/DESIGN-NOTES.md`). Open parity gaps carried: web/desktop poll UI
+redesign port, desktop sender-avatar rendering, mobile accounts screen
+`OfflineBanner`, poll `directory` prop wiring.
+
 2026-12-30 (06:03 CET batch): **mobile 0.9.4 / versionCode 64 / runtime 0.9.4
 released** (`63238ca9`, tag `mobile-v0.9.4-beta`, APK 47,299,470 B sha256
 `86a43321e6714e97e1086ddf9357a78647dc5aa52101ddb4c287b5b4741bab46`, OTA
@@ -1365,8 +1377,13 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   restore scope; server endpoints shared) — tracked in CLIENT-PARITY §3.
 - `docs/M3-DESIGN.md` is retained only as the M3 specification if M3 is ever
   revisited; current clients use restored YORD appearance.
-- Do not mark a batch done without updating TODO.md, DONE.md and
-  docs/CLIENT-PARITY.md together.
+- **Mandatory parity rule (2026-12-30):** a mobile-originated change cannot be
+  marked skipped "where sensible" — desktop and web parity is required in the
+  same batch. Only a platform that genuinely cannot support the change may be
+  skipped, with gap + concrete reason recorded in `TODO.md` and
+  `docs/CLIENT-PARITY.md` and explicit user acknowledgment. Do not mark a
+  batch done without updating TODO.md, DONE.md and docs/CLIENT-PARITY.md
+  together.
 
 ## Deployment notes
 

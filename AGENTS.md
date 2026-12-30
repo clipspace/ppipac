@@ -60,10 +60,30 @@ node scripts/agent-notify.mjs "Otázka: ... + doporučená varianta"
 - Work on `beta`; `main` is the stable WhatsApp MVP.
 - Do not commit secrets (`deploy/.env` stays `0600`).
 - Run the full test matrix before pushing; update `TODO.md` with the batch.
-- **Client parity rule:** Every chat-facing change must ship on mobile + web +
-  desktop where sensible. Mobile is the primary surface until the current app
-  release is done. If a platform is skipped, record why in `TODO.md`. Update
-  `TODO.md`, `DONE.md` and `docs/CLIENT-PARITY.md` in the same batch.
+- **Client parity rule (mandatory):** Every request for a change, feature, fix
+  or design change on **mobile** (the primary surface) MUST be checked and
+  implemented on **desktop AND web in the same batch**. Parity is not optional
+  "where sensible": only a platform that genuinely cannot support the change
+  may be skipped — and any skip requires an explicit recorded reason in
+  `TODO.md` and `docs/CLIENT-PARITY.md` **plus explicit user acknowledgment**
+  before the batch counts as done. Update `TODO.md`, `DONE.md` and
+  `docs/CLIENT-PARITY.md` in the same batch.
+  Pre-finish checklist for every mobile-originated batch:
+  - [ ] **Functional parity** on mobile + desktop + web (same behaviour, API
+    edge cases, states and error copy; mobile-only leftovers are gaps, not
+    skips).
+  - [ ] **UX/design-language parity** — desktop and web match the mobile
+    layout intent, hierarchy and interaction patterns in their own surface
+    language (no stale/untouched screens; note redesigns in progress).
+  - [ ] **Tests** added/updated and run for every touched client (mobile, web,
+    desktop) plus shared server/bridge suites as applicable.
+  - [ ] **Docs** updated in the same batch: `TODO.md`, `DONE.md`,
+    `docs/CLIENT-PARITY.md` (matrix + gap/skip entries).
+  - [ ] **Release/build** for each changed client as applicable: mobile
+    OTA/APK (`node scripts/preflight-release.mjs`), desktop version/tag, web
+    build/deploy.
+  - [ ] Any skipped platform: gap + concrete reason recorded in `TODO.md` and
+    `docs/CLIENT-PARITY.md`, with explicit user OK.
 - Watermarks are for files outside the sandbox: anything created or edited
   outside `~/ai_slop` gets `#Co-created by ai <model>` / `//Co-created by ai <model>`.
 - Inside `~/ai_slop` — this repo included — new files get no watermark.

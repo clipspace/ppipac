@@ -1,5 +1,19 @@
 # Client parity matrix — mobile · web · desktop
 
+2026-12-30 parity rule update: **client parity is now mandatory** — every
+mobile request (change, feature, fix or design change) must be checked and
+implemented on desktop AND web in the same batch; "where sensible" is gone.
+Any skip needs a recorded gap + concrete reason in `TODO.md` and this file plus
+explicit user acknowledgment. Pre-finish checklist (functional parity,
+UX/design-language parity, tests, docs, release/OTA/desktop version/web build)
+is in [AGENTS.md](../AGENTS.md#repo-conventions) and
+[apps/web/AGENTS.md](../apps/web/AGENTS.md). Web design-language redesign is
+in progress (web-owned docs/WEB-* + `apps/web/DESIGN-NOTES.md`). Latest gaps
+still open under the stricter rule: web/desktop poll card redesign not ported
+(web/desktop poll UI untouched), desktop sender-avatar rendering (`avatar_url`
+carried in models, avatars not drawn), mobile accounts screen missing
+`OfflineBanner`, and mobile poll `directory` prop not wired from message-row.
+
 2026-12-30 later batch (deployed 13:28 CET; OTA + desktop 0.2.5 released):
 live deploy backup `/tmp/opencode/ppipac-deploy-20261230-132825` (`latest`
 symlink); PIDs server 136163:18090, WA 136172:18091, chat 136178:18101, meta
@@ -269,9 +283,13 @@ call events, M3 work, mobile 0.8.0, desktop 0.2.0) is in
 bridge stays AGPL-3.0-or-later).
 Policy lives in
 [AGENTS.md](../AGENTS.md#repo-conventions):
-**mobile is primary until the current app release is done; every chat-facing
-change must be mirrored to web and desktop where sensible; skipped platforms
-are recorded in [TODO.md](../TODO.md) and updated in the same batch.**
+**mandatory client parity — every mobile request (change, feature, fix or
+design change) must be checked and implemented on mobile + desktop + web in the
+same batch; only a platform that genuinely cannot support it may be skipped,
+and any skip requires a recorded reason in [TODO.md](../TODO.md) and this file
+plus explicit user acknowledgment.** Mobile remains the primary surface, but
+that does not loosen desktop/web parity. `TODO.md`, `DONE.md` and this file
+are updated in the same batch.
 
 This file tracks **functional client parity**, not the visual reference
 parity in [PARITY.md](PARITY.md) or the network/API ceilings in
@@ -294,7 +312,7 @@ Legend:
 | Server-side notification gating / rules / mute expiry | **Server** | **Server** | **Server** | n/a | Push/in-app suppression honours `notification_level`, mention-all and mute expiry; all clients read the same chat fields. |
 | Unified **New chat** / directory search (`/directory/search`, `/chats/direct/start`) | **Yes** | **Yes** | **Yes** | Yes | Server `f1f66a5`, `cfd0d19`; bridges for WhatsApp/meta/chat across WhatsApp, Telegram, Discord, Slack, Matrix, Instagram (`1dae74e`, `ccf322b`, `73a9fc4`, `4f5165b`, `a42b5b5`, `8d496ab`). Mobile search across sources + SMS row/device contacts + ppipac fallback (`97906c2`, `59c34cd`, `2e11448`, `6ef6389`); web unified directory/start, SMS and ppipac (`7570c3c`, `c131c43`); desktop directory/start, `thread_id`, strict E.164 and error copy (`bf5c65b`, `e802068`). 2026-12-28 search hardening: inbox no longer matches account `display_name`/source labels (IG account name matched every IG chat), global search abort/generation invalidation on query change/clear/unmount, NFD + special diacritic folding mobile/web/server `query_rank` + IG test (`36ab26c`, `0957ec7`), directory drops non-matching bridge results (`6cf72ca6`, `0957ec7`); desktop folding still a gap. |
 | `@all` in WhatsApp groups | **Yes** | **Yes** | **Yes** | Yes | Server/bridge/contracts `592c441`, `a80629a`; mobile virtualized mention list + `@all` row (`7281ce1`, `36feb4d`, `6b4ca14`). Web mentions picker/`@all` + global mentions-mode gating (`7570c3c`, `c131c43`); desktop mentions picker/`@all`, self-mention parity and word-boundary rules (`bf5c65b`, `e802068`). |
-| Poll voters, including anonymous polls | **Yes** | **Yes** | **Yes** | Yes | Server/bridge keeps/names voters (`0f52715`, `a80629a`); mobile `3f951aa`, `36feb4d`; web `poll-card.tsx`/`polls.ts` + tests; desktop `Poll::voter_names_for_option` + view labels. 2026-12-30 mobile poll redesign `90fd4cd7` (Beeper-like clear card, bold title/subtitle, larger option rows, selected-row highlight, bare counts, voter avatar stack up to 3 distinct + bold count with initials fallback, footer `N votes ›`/`N votes · partial ›` opening votes sheet; **square checkbox for multiple choice, round radio for single choice**); option logic/API unchanged, reused `poll.*` keys, +5 tests; `directory` prop supported but not wired from message-row; web/desktop poll UI untouched (gap §3). |
+| Poll voters, including anonymous polls | **Yes** | **Yes** | **Yes** | Yes | Server/bridge keeps/names voters (`0f52715`, `a80629a`); mobile `3f951aa`, `36feb4d`; web `poll-card.tsx`/`polls.ts` + tests; desktop `Poll::voter_names_for_option` + view labels. 2026-12-30 mobile poll redesign `90fd4cd7` (Beeper-like clear card, bold title/subtitle, larger option rows, selected-row highlight, bare counts, voter avatar stack up to 3 distinct + bold count with initials fallback, footer `N votes ›`/`N votes · partial ›` opening votes sheet; **square checkbox for multiple choice, round radio for single choice**); option logic/API unchanged, reused `poll.*` keys, +5 tests; `directory` prop supported but not wired from message-row; web/desktop poll UI untouched (poll card redesign not ported — mandatory parity gap §3). |
 | Instagram DM polls (read/vote; create unsupported) | **Yes** | **Yes** | **Yes** | Yes | Bridge ingest/vote + numeric expiry `3698be0`, `d80e116`, `6d02941`; mobile capability gating (`8150098`, `3bcf040`). Web poll capability gating + Instagram native voting (`7570c3c`, `c131c43`); desktop poll gating/IG voting (`bf5c65b`, `e802068`). |
 | Custom emoji reaction palette | **Yes** | **Yes** | **Yes** | Yes | Mobile editor/store/apply (`1d0c4f9`, `aebc680`, `4a6f63d`); server pref validate `8ea9f9f`. Web palette + quick emojis + settings editor (`7570c3c`, `fcaf88e`); desktop palette + settings editor + `/react` route fix (`bf5c65b`, `e802068`); preference key registry `0c08a9b`. |
 | WhatsApp LID merge, alias registration and deleted-chat sync hardening | **Server** | **Server** | **Server** | n/a | `5071120`, `0924b50`, `1867481`, `254d3bf`; also WhatsApp bridge no longer treats LID digits as phone numbers. LID-only DM send fallback remains a documented limit. |
@@ -377,9 +395,11 @@ These are intentionally recorded in [TODO.md](../TODO.md) as skipped/backlog:
   header/JSON/storage state). No experimental warning UI is shown (user
   decision), and the source ships on mobile/web/desktop (not a skipped
   platform).
-- Web/desktop **are not required** to reproduce mobile-only gesture surfaces
-  before the current mobile release is done; they remain listed under the
-  web/desktop parity backlog below.
+- Web/desktop are **not exempt**: the mandatory parity rule requires every
+  mobile-originated change to be checked and implemented on mobile + desktop +
+  web in the same batch. A platform that genuinely cannot support a feature may
+  be skipped only with a recorded reason here + in TODO.md and explicit user
+  OK; everything else is a parity backlog item below, not a skip.
 - `docs/M3-DESIGN.md` is retained only if M3 is revisited; current clients use
   restored YORD appearance.
 
@@ -390,9 +410,11 @@ send resilience, `@all`/mentions picker, custom emoji palette, caption pairing,
 Instagram poll voting, profile photos on web, Drive backup settings on
 web+mobile) shipped on the relevant clients. Remaining:
 
-1. **Desktop:** profile photos/avatars, inline Instagram carousel viewer,
+1. **Desktop:** sender-avatar rendering (models carry `avatar_url`, view does
+   not draw avatars yet), inline Instagram carousel viewer,
    partial group "Seen by" reader names, reaction details (count-only chips,
-   no tooltip; desktop also has no seen-by sheet), data-saver sync params/size
+   no tooltip; desktop also has no seen-by sheet), poll card redesign not
+   ported (desktop poll UI untouched), data-saver sync params/size
    variants (and base thumbnails instead of `?w=1280`), full settings parity
    vs web where still short, Google Drive backup settings UI not added yet
    (also no Drive file backup progress card, restore, offload or forced
@@ -407,9 +429,11 @@ web+mobile) shipped on the relevant clients. Remaining:
    carousel viewer, no `?w=1280` preview requests (uses base 512 thumbnail),
    contact-map parity, no comments UI (GIF comments mobile-only), no
    browser E2E, poll card redesign not ported (web/desktop poll UI untouched).
-   Web camera/ultra-wide N/A;
+   Web design-language redesign is in progress (web-owned docs/WEB-* +
+   `apps/web/DESIGN-NOTES.md`). Web camera/ultra-wide N/A;
    notification avatars Android-specific. Mobile gaps: accounts screen
-   OfflineBanner not mounted; poll `directory` prop not wired from message-row.
+   `OfflineBanner` not mounted; poll `directory` prop not wired from
+   message-row.
 3. **Both:** device/UI QA of restored YORD appearance, mobile 0.9.3 camera/
    ultra-wide (0.9.2 camera-open crash found and fixed in 0.9.3; verify open +
    lens chips + fallback to onMountError; confirm the `e8f224e` camera
