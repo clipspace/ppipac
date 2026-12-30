@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use serde_json::json;
-use tokio::sync::{broadcast, Mutex as AsyncMutex, RwLock};
+use tokio::sync::{broadcast, Mutex as AsyncMutex, OwnedMutexGuard, RwLock};
 
 use crate::auth::{AuthService, UnlockEvent, UnlockRegistry};
 use crate::bridge::BridgeClient;
@@ -170,6 +170,27 @@ pub(crate) fn take_pending_receipt_entry(
     }
 }
 
+/// RAII guard returned by [`AppState::acquire_send_gate`]. Dropping the async
+/// mutex guard before removing the map entry keeps the strong-count cleanup
+/// check accurate.
+pub struct SendGate<'a> {
+    state: &'a AppState,
+    chat_id: uuid::Uuid,
+    client_id: String,
+    lock: Option<Arc<AsyncMutex<()>>>,
+    guard: Option<OwnedMutexGuard<()>>,
+}
+
+impl Drop for SendGate<'_> {
+    fn drop(&mut self) {
+        self.guard.take();
+        if let Some(lock) = self.lock.take() {
+            self.state
+                .release_send_client_lock(self.chat_id, &self.client_id, &lock);
+        }
+    }
+}
+
 /// Shared application state. Cloned as an `Arc`, so individual handles are
 /// cheap to move into Axum handlers.
 pub struct AppState {
@@ -208,6 +229,11 @@ pub struct AppState {
     /// Concurrent sends that hit an inactive bridge session serialize here so
     /// only one start request reaches the bridge.
     pub account_session_locks: Arc<Mutex<HashMap<uuid::Uuid, Arc<AsyncMutex<()>>>>>,
+    /// Per-(chat, client_id) single-flight gates for outgoing sends. A retry
+    /// waits for the original request's dispatch to finish so both callers
+    /// observe the same row and only one bridge call runs; a dead/cancelled
+    /// request releases the gate and the next retry reclaims the pending row.
+    pub send_client_locks: Arc<Mutex<HashMap<(uuid::Uuid, String), Arc<AsyncMutex<()>>>>>,
     /// Last self-heal start attempt per account and whether it made the
     /// session ready, so a burst of concurrent sends shares one start result.
     pub account_session_attempts: Arc<Mutex<HashMap<uuid::Uuid, (Instant, bool)>>>,
@@ -341,6 +367,7 @@ impl AppState {
             )),
             account_credentials_locks: Arc::new(Mutex::new(HashMap::new())),
             account_session_locks: Arc::new(Mutex::new(HashMap::new())),
+            send_client_locks: Arc::new(Mutex::new(HashMap::new())),
             account_session_attempts: Arc::new(Mutex::new(HashMap::new())),
             thumbnail_variant_locks: Arc::new(Mutex::new(HashMap::new())),
             thumbnail_generation_semaphore: Arc::new(tokio::sync::Semaphore::new(
@@ -388,6 +415,7 @@ impl AppState {
             local_directory_cache: Arc::clone(&self.local_directory_cache),
             account_credentials_locks: Arc::clone(&self.account_credentials_locks),
             account_session_locks: Arc::clone(&self.account_session_locks),
+            send_client_locks: Arc::clone(&self.send_client_locks),
             account_session_attempts: Arc::clone(&self.account_session_attempts),
             thumbnail_variant_locks: Arc::clone(&self.thumbnail_variant_locks),
             thumbnail_generation_semaphore: Arc::clone(&self.thumbnail_generation_semaphore),
@@ -441,6 +469,51 @@ impl AppState {
             .entry(account_id)
             .or_insert_with(|| Arc::new(AsyncMutex::new(())))
             .clone()
+    }
+
+    /// Per-`(chat, client_id)` send gate shared by every duplicate HTTP send.
+    /// Callers take the returned guard for the whole request (lookup, claim
+    /// and bridge dispatch); releasing drops entries nobody is waiting on.
+    pub async fn acquire_send_gate(&self, chat_id: uuid::Uuid, client_id: &str) -> SendGate<'_> {
+        let lock = self.send_client_lock(chat_id, client_id);
+        let guard = lock.clone().lock_owned().await;
+        SendGate {
+            state: self,
+            chat_id,
+            client_id: client_id.to_owned(),
+            lock: Some(lock),
+            guard: Some(guard),
+        }
+    }
+
+    fn send_client_lock(&self, chat_id: uuid::Uuid, client_id: &str) -> Arc<AsyncMutex<()>> {
+        let mut locks = match self.send_client_locks.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        locks
+            .entry((chat_id, client_id.to_owned()))
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
+    }
+
+    fn release_send_client_lock(
+        &self,
+        chat_id: uuid::Uuid,
+        client_id: &str,
+        lock: &Arc<AsyncMutex<()>>,
+    ) {
+        let key = (chat_id, client_id.to_owned());
+        let mut locks = match self.send_client_locks.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let remove = locks.get(&key).is_some_and(|existing| {
+            Arc::ptr_eq(existing, lock) && Arc::strong_count(existing) == 2
+        });
+        if remove {
+            locks.remove(&key);
+        }
     }
 
     /// Recent self-heal result for this account: `Some(true)` means a start

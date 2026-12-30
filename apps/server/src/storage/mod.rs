@@ -663,7 +663,7 @@ const MESSAGES_INDEXES: &[&str] = &[
         ON sms_commands(message_id)",
 ];
 
-const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.client_id, m.sender_id, m.sender_name, \
+const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.client_id, m.remote_id, m.sender_id, m.sender_name, \
     m.sender_avatar, \
     m.direction, m.kind, m.text, m.text_enc, m.mentions, m.mentions_enc, m.timestamp, \
     m.updated_at, m.edited_at, \
@@ -4553,6 +4553,7 @@ impl UserStorage {
         .execute(&self.pool)
         .await?;
         if result.rows_affected() > 0 {
+            self.clear_send_error_metadata(id).await?;
             return Ok(true);
         }
         let row = sqlx::query("SELECT status, remote_id FROM messages WHERE id = ?")
@@ -4576,6 +4577,38 @@ impl UserStorage {
             .execute(&self.pool)
             .await?;
             self.clear_send_error_metadata(id).await?;
+        }
+        Ok(false)
+    }
+
+    /// Claim a pending row with no bridge id for idempotent recovery.
+    ///
+    /// The caller already holds the per-`(chat, client_id)` send gate, so no
+    /// other dispatch for this client id can be in flight in this process. The
+    /// `updated_at` CAS still makes the transition atomic across any other
+    /// writer, and stale `send_error` metadata is cleared before the retry
+    /// dispatches. Status stays `pending` because the row was never rejected;
+    /// only the owner of this claim may call the bridge.
+    pub async fn claim_pending_retry(
+        &self,
+        id: Uuid,
+        expected_updated_at_ms: i64,
+    ) -> Result<bool, AppError> {
+        let claimed_at = now_ms().max(expected_updated_at_ms.saturating_add(1));
+        let result = sqlx::query(
+            "UPDATE messages SET status = ?, updated_at = ? WHERE id = ? AND status = ? \
+             AND (remote_id IS NULL OR TRIM(remote_id) = '') AND updated_at = ?",
+        )
+        .bind(DeliveryStatus::Pending.as_str())
+        .bind(claimed_at)
+        .bind(id.to_string())
+        .bind(DeliveryStatus::Pending.as_str())
+        .bind(expected_updated_at_ms)
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() > 0 {
+            self.clear_send_error_metadata(id).await?;
+            return Ok(true);
         }
         Ok(false)
     }
@@ -10097,6 +10130,7 @@ impl UserStorage {
             .map_err(|error| AppError::internal(format_args!("invalid chat id: {error}")))?;
 
         let client_id: Option<String> = row.try_get("client_id")?;
+        let remote_id: Option<String> = row.try_get("remote_id")?;
         let sender_id: Option<String> = row.try_get("sender_id")?;
         let sender_name: Option<String> = row.try_get("sender_name")?;
         let sender_avatar: Option<String> = row.try_get("sender_avatar")?;
@@ -10260,6 +10294,20 @@ impl UserStorage {
                 })
             })
             .transpose()?;
+        let has_remote_id = remote_id
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty());
+        let unconfirmed = raw_metadata
+            .as_ref()
+            .and_then(|metadata: &Value| metadata.get("send_error"))
+            .and_then(|error| error.get("code"))
+            .and_then(Value::as_str)
+            == Some("unconfirmed");
+        let dispatch_uncertain = direction == Direction::Outgoing
+            && !matches!(source, Source::Sms | Source::Local)
+            && !has_remote_id
+            && (status == DeliveryStatus::Pending
+                || (status == DeliveryStatus::Failed && unconfirmed));
 
         Ok(Message {
             id,
@@ -10290,6 +10338,7 @@ impl UserStorage {
             reply: None,
             reactions,
             status,
+            dispatch_uncertain,
             reads,
             raw_metadata,
             poll,

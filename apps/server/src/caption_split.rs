@@ -581,6 +581,7 @@ mod tests {
             reply_to: None,
             reactions: Vec::new(),
             status: DeliveryStatus::Pending,
+            dispatch_uncertain: false,
             reads: Vec::new(),
             raw_metadata: None,
             poll: None,

@@ -6598,24 +6598,37 @@ async fn send_message(
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .map(str::to_owned);
-    let mut retry_existing: Option<Message> = None;
     if let Some(client_id) = client_id.as_deref() {
         if client_id.chars().count() > 200 || crate::caption_split::is_reserved_client_id(client_id)
         {
             return Err(AppError::bad_request("invalid client_id"));
         }
+    }
+    // Serialize every send for this (chat, client_id) across lookup, claim and
+    // bridge dispatch. A duplicate retry waits for the original request and
+    // returns the same row/result; if the original handler died before the
+    // bridge answered, its gate was released and this retry reclaims the row.
+    let _send_gate = match client_id.as_deref() {
+        Some(client_id) => Some(state.acquire_send_gate(chat.id, client_id).await),
+        None => None,
+    };
+    let mut retry_existing: Option<Message> = None;
+    if let Some(client_id) = client_id.as_deref() {
         // A retry of a send already accepted (for example a timeout where the
         // HTTP response was lost) must return the original row, never a
         // duplicate message or a second bridge send. A failed row that already
         // has a bridge remote id was dispatched too: reconcile it instead of
-        // resending. Only a failed row with no remote id may take ownership.
+        // resending. A failed row with no remote id, or a pending row whose
+        // dispatch never confirmed a remote id, may take ownership.
         if let Some(mut existing) = storage
             .find_message_by_client_id(chat.id, client_id)
             .await?
         {
-            if existing.status == DeliveryStatus::Failed
-                && storage.get_remote_id(existing.id).await?.is_some()
-            {
+            let has_remote = storage
+                .get_remote_id(existing.id)
+                .await?
+                .is_some_and(|value| !value.trim().is_empty());
+            if existing.status == DeliveryStatus::Failed && has_remote {
                 // `claim_failed_retry` refuses to resend a dispatched row and
                 // clears the false failure; reload and broadcast the recovery.
                 let _ = storage.claim_failed_retry(existing.id).await?;
@@ -6624,18 +6637,36 @@ async fn send_message(
                     broadcast_message(&state, session.user.id, "message.updated", &existing);
                 }
             }
-            if existing.status != DeliveryStatus::Failed {
+            if existing.status == DeliveryStatus::Failed {
+                retry_existing = Some(existing);
+            } else if existing.status == DeliveryStatus::Pending
+                && existing.direction == Direction::Outgoing
+                && !has_remote
+                && source != Source::Sms
+            {
+                if storage
+                    .claim_pending_retry(existing.id, crate::models::to_ms(existing.updated_at))
+                    .await?
+                {
+                    retry_existing = Some(load_message(&storage, existing.id).await?);
+                } else {
+                    // Another writer changed the row between the lookup and
+                    // the claim; report its current state without dispatching.
+                    let current = load_message(&storage, existing.id).await?;
+                    return Ok((StatusCode::CREATED, Json(current)));
+                }
+            } else {
                 if crate::caption_split::is_linked_media(&existing) {
                     // Only a media row whose bridge send already finished may
                     // resume its linked caption. A pending row with no remote
-                    // id is another request's in-flight media send; never let
-                    // a concurrent retry put the caption on the wire before
-                    // the media finishes.
+                    // id was handled by the pending-reclaim branch above;
+                    // never put the caption on the wire while the media send
+                    // still owns the row.
                     let media_dispatched = matches!(
                         existing.status,
                         DeliveryStatus::Sent | DeliveryStatus::Delivered | DeliveryStatus::Read
                     ) || (existing.status == DeliveryStatus::Pending
-                        && storage.get_remote_id(existing.id).await?.is_some());
+                        && has_remote);
                     if media_dispatched {
                         let retry_text = input
                             .text
@@ -6677,7 +6708,6 @@ async fn send_message(
                 }
                 return Ok((StatusCode::CREATED, Json(existing)));
             }
-            retry_existing = Some(existing);
         }
     }
     if let Some(thread_id) = input.thread_id.as_deref() {
@@ -6826,9 +6856,9 @@ async fn send_message(
     };
 
     let message = if let Some(existing) = retry_existing {
-        if storage.claim_failed_retry(existing.id).await? {
-            load_message(&storage, existing.id).await?
-        } else {
+        if existing.status == DeliveryStatus::Failed
+            && !storage.claim_failed_retry(existing.id).await?
+        {
             // Another retry already took ownership (or reconciled a row that
             // already had a remote id); return its current state.
             let current = load_message(&storage, existing.id).await?;
@@ -6838,6 +6868,20 @@ async fn send_message(
             }
             return Ok((StatusCode::CREATED, Json(current)));
         }
+        let claimed = load_message(&storage, existing.id).await?;
+        if existing.status == DeliveryStatus::Pending && claimed.status != DeliveryStatus::Pending {
+            // The pending row changed under us before dispatch; do not send it
+            // a second time.
+            return Ok((StatusCode::CREATED, Json(claimed)));
+        }
+        if storage
+            .get_remote_id(claimed.id)
+            .await?
+            .is_some_and(|value| !value.trim().is_empty())
+        {
+            return Ok((StatusCode::CREATED, Json(claimed)));
+        }
+        claimed
     } else {
         let (message, inserted) = storage
             .claim_message(NewMessage {
@@ -6866,19 +6910,33 @@ async fn send_message(
             })
             .await?;
         if !inserted {
-            // A concurrent request won the claim. Only a failed row is ours to
-            // retry; any other status means that request owns the send.
-            if message.status != DeliveryStatus::Failed {
+            // A concurrent request won the claim. Only a failed row or an
+            // unconfirmed pending row may be reclaimed; any other status means
+            // that request owns the send.
+            if message.status == DeliveryStatus::Failed {
+                if !storage.claim_failed_retry(message.id).await? {
+                    let current = load_message(&storage, message.id).await?;
+                    if current.status != DeliveryStatus::Failed {
+                        broadcast_message(&state, session.user.id, "message.updated", &current);
+                    }
+                    return Ok((StatusCode::CREATED, Json(current)));
+                }
+                load_message(&storage, message.id).await?
+            } else if message.status == DeliveryStatus::Pending
+                && message.direction == Direction::Outgoing
+                && source != Source::Sms
+                && storage
+                    .get_remote_id(message.id)
+                    .await?
+                    .is_none_or(|value| value.trim().is_empty())
+                && storage
+                    .claim_pending_retry(message.id, crate::models::to_ms(message.updated_at))
+                    .await?
+            {
+                load_message(&storage, message.id).await?
+            } else {
                 return Ok((StatusCode::CREATED, Json(message)));
             }
-            if !storage.claim_failed_retry(message.id).await? {
-                let current = load_message(&storage, message.id).await?;
-                if current.status != DeliveryStatus::Failed {
-                    broadcast_message(&state, session.user.id, "message.updated", &current);
-                }
-                return Ok((StatusCode::CREATED, Json(current)));
-            }
-            load_message(&storage, message.id).await?
         } else {
             index_message(&state, session.user.id, &storage, &message).await;
             message
@@ -23620,6 +23678,87 @@ mod tests {
         (format!("http://{addr}"), captured)
     }
 
+    /// Bridge stub that records outgoing sends and returns a non-empty bridge
+    /// id, keeping the row `pending` until a receipt arrives.
+    async fn mock_bridge_capturing_send_returning(
+        remote_message_id: &'static str,
+    ) -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
+        let captured: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(Default::default());
+        let mut app = Router::new();
+        for path in ["/sessions/{user}/send", "/accounts/{account}/send"] {
+            let sink = Arc::clone(&captured);
+            app = app.route(
+                path,
+                post(move |Json(body): Json<Value>| {
+                    let sink = Arc::clone(&sink);
+                    async move {
+                        sink.lock().expect("capture lock").push(body);
+                        Json(json!({
+                            "remote_message_id": remote_message_id,
+                            "timestamp": "2026-12-02T18:00:00Z",
+                        }))
+                    }
+                }),
+            );
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
+    /// Bridge stub whose first send waits on `release` after signalling
+    /// `started`, so a test can observe a second duplicate request waiting on
+    /// the single-flight gate.
+    async fn mock_bridge_gated_send(
+        remote_message_id: &'static str,
+    ) -> (
+        String,
+        Arc<std::sync::Mutex<Vec<Value>>>,
+        Arc<tokio::sync::Semaphore>,
+        Arc<tokio::sync::Semaphore>,
+    ) {
+        let captured: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(Default::default());
+        let started = Arc::new(tokio::sync::Semaphore::new(0));
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let mut app = Router::new();
+        for path in ["/sessions/{user}/send", "/accounts/{account}/send"] {
+            let sink = Arc::clone(&captured);
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            app = app.route(
+                path,
+                post(move |Json(body): Json<Value>| {
+                    let sink = Arc::clone(&sink);
+                    let started = Arc::clone(&started);
+                    let release = Arc::clone(&release);
+                    async move {
+                        sink.lock().expect("capture lock").push(body);
+                        started.add_permits(1);
+                        let permit = release.acquire().await.expect("release semaphore");
+                        permit.forget();
+                        Json(json!({
+                            "remote_message_id": remote_message_id,
+                            "timestamp": "2026-12-02T18:00:00Z",
+                        }))
+                    }
+                }),
+            );
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured, started, release)
+    }
+
     /// Bridge stub that records every read-receipt call, so tests can prove
     /// that reading in ppipac does (or does not) acknowledge anything on the
     /// network. Both the legacy session path and the account path are covered.
@@ -26241,6 +26380,432 @@ mod tests {
         assert_eq!(second.1["id"], id.as_str());
         let sends = captured.lock().expect("capture lock").clone();
         assert_eq!(sends.len(), 2, "{sends:?}");
+    }
+
+    #[tokio::test]
+    async fn retrying_a_pending_client_id_reclaims_and_redispatches_once() {
+        let (bridge_url, captured) =
+            mock_bridge_capturing_send_returning("wa-pending-recovered").await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "idem-pending-reclaim").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let pending = storage
+            .insert_message(NewMessage {
+                client_id: Some("pending-recover-1".to_owned()),
+                id: None,
+                chat_id: chat.id,
+                remote_id: None,
+                sender_id: Some(user.id.to_string()),
+                sender_name: Some(user.username.clone()),
+                sender_avatar: None,
+                direction: Direction::Outgoing,
+                kind: MessageKind::Text,
+                text: Some("once".to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Pending,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("pending row");
+        assert!(pending.dispatch_uncertain);
+        let url = format!("/api/v1/chats/{}/messages", chat.id);
+        let (status, retried) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "once", "client_id": "pending-recover-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{retried}");
+        assert_eq!(retried["id"], pending.id.to_string());
+        assert_eq!(retried["status"], "pending", "{retried}");
+        // The reclaimed row now owns a bridge id, so it is no longer
+        // uncertain and a later replay returns it without another send.
+        assert!(retried.get("dispatch_uncertain").is_none(), "{retried}");
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["client_id"], "pending-recover-1", "{sends:?}");
+        assert_eq!(
+            storage
+                .get_remote_id(pending.id)
+                .await
+                .expect("remote id")
+                .as_deref(),
+            Some("wa-pending-recovered")
+        );
+        let row = storage
+            .get_message(pending.id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(row.status, DeliveryStatus::Pending);
+        assert!(!row.dispatch_uncertain);
+        assert!(row
+            .raw_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("send_error"))
+            .is_none());
+
+        let (status, replay) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "once", "client_id": "pending-recover-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{replay}");
+        assert_eq!(replay["id"], pending.id.to_string());
+        assert_eq!(
+            captured.lock().expect("capture lock").len(),
+            1,
+            "a dispatched pending row must not be resent"
+        );
+        let (_, page) = server.json(get_request(&url, &token)).await;
+        assert_eq!(page["messages"].as_array().expect("messages").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_retry_while_pending_dispatch_is_in_flight_shares_one_send() {
+        let (bridge_url, captured, started, release) =
+            mock_bridge_gated_send("wa-pending-shared").await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "idem-pending-race").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let pending = storage
+            .insert_message(NewMessage {
+                client_id: Some("pending-race-1".to_owned()),
+                id: None,
+                chat_id: chat.id,
+                remote_id: None,
+                sender_id: Some(user.id.to_string()),
+                sender_name: Some(user.username.clone()),
+                sender_avatar: None,
+                direction: Direction::Outgoing,
+                kind: MessageKind::Text,
+                text: Some("once".to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Pending,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("pending row");
+        let url = format!("/api/v1/chats/{}/messages", chat.id);
+        let body = json!({"text": "once", "client_id": "pending-race-1"});
+        let first_fut = server.json(json_request(Method::POST, &url, &body, Some(&token)));
+        let second_fut = server.json(json_request(Method::POST, &url, &body, Some(&token)));
+        let releaser = async {
+            let permit = started.acquire().await.expect("started semaphore");
+            permit.forget();
+            // Give the duplicate request time to reach the single-flight gate.
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert_eq!(
+                captured.lock().expect("capture lock").len(),
+                1,
+                "duplicate retry must wait for the in-flight dispatch"
+            );
+            release.add_permits(1);
+        };
+        let ((first, second), ()) =
+            tokio::join!(async { tokio::join!(first_fut, second_fut) }, releaser);
+        assert_eq!(first.0, StatusCode::CREATED, "{}", first.1);
+        assert_eq!(second.0, StatusCode::CREATED, "{}", second.1);
+        assert_eq!(first.1["id"], pending.id.to_string());
+        assert_eq!(second.1["id"], pending.id.to_string());
+        assert_eq!(first.1["status"], "pending");
+        assert_eq!(second.1["status"], "pending");
+        assert!(first.1.get("dispatch_uncertain").is_none());
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["client_id"], "pending-race-1", "{sends:?}");
+        assert_eq!(
+            storage
+                .get_remote_id(pending.id)
+                .await
+                .expect("remote id")
+                .as_deref(),
+            Some("wa-pending-shared")
+        );
+        let (_, page) = server.json(get_request(&url, &token)).await;
+        assert_eq!(page["messages"].as_array().expect("messages").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn retrying_an_unconfirmed_expired_client_id_resends_and_clears_error() {
+        let (bridge_url, captured) =
+            mock_bridge_capturing_send_returning("wa-unconfirmed-recovered").await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+            config.scheduler_enabled = false;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "idem-unconfirmed").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let pending = storage
+            .insert_message(NewMessage {
+                client_id: Some("expired-unconfirmed-1".to_owned()),
+                id: None,
+                chat_id: chat.id,
+                remote_id: None,
+                sender_id: Some(user.id.to_string()),
+                sender_name: Some(user.username.clone()),
+                sender_avatar: None,
+                direction: Direction::Outgoing,
+                kind: MessageKind::Text,
+                text: Some("once".to_owned()),
+                media_id: None,
+                timestamp: now() - chrono::Duration::seconds(121),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Pending,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("pending row");
+        crate::scheduler::tick(&server.state).await.expect("tick");
+        let expired = storage
+            .get_message(pending.id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(expired.status, DeliveryStatus::Failed);
+        assert_eq!(
+            expired.raw_metadata.as_ref().expect("metadata")["send_error"]["code"],
+            "unconfirmed"
+        );
+        assert!(expired.dispatch_uncertain);
+
+        let url = format!("/api/v1/chats/{}/messages", chat.id);
+        let (status, retried) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "once", "client_id": "expired-unconfirmed-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{retried}");
+        assert_eq!(retried["id"], pending.id.to_string());
+        assert_eq!(retried["status"], "pending", "{retried}");
+        assert!(retried.get("dispatch_uncertain").is_none(), "{retried}");
+        assert!(
+            retried["raw_metadata"].get("send_error").is_none(),
+            "{retried}"
+        );
+        let sends = captured.lock().expect("capture lock").clone();
+        assert_eq!(sends.len(), 1, "{sends:?}");
+        assert_eq!(sends[0]["client_id"], "expired-unconfirmed-1", "{sends:?}");
+        assert_eq!(
+            storage
+                .get_remote_id(pending.id)
+                .await
+                .expect("remote id")
+                .as_deref(),
+            Some("wa-unconfirmed-recovered")
+        );
+        let row = storage
+            .get_message(pending.id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert!(!row.dispatch_uncertain);
+        assert!(row
+            .raw_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("send_error"))
+            .is_none());
+        let (_, page) = server.json(get_request(&url, &token)).await;
+        assert_eq!(page["messages"].as_array().expect("messages").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pending_reclaim_is_scoped_by_client_id_and_chat() {
+        let (bridge_url, captured) =
+            mock_bridge_capturing_send_returning("wa-scoped-recovered").await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "idem-pending-scope").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let other_chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420999@s.whatsapp.net".to_owned()),
+                title: "Bob".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("other chat");
+        let pending_row = |chat_id: Uuid, client_id: &str, text: &str| NewMessage {
+            client_id: Some(client_id.to_owned()),
+            id: None,
+            chat_id,
+            remote_id: None,
+            sender_id: Some(user.id.to_string()),
+            sender_name: Some(user.username.clone()),
+            sender_avatar: None,
+            direction: Direction::Outgoing,
+            kind: MessageKind::Text,
+            text: Some(text.to_owned()),
+            media_id: None,
+            timestamp: now(),
+            view_once: false,
+            reply_to: None,
+            status: DeliveryStatus::Pending,
+            raw_metadata: None,
+            poll: None,
+            thread_id: None,
+            source: Source::Whatsapp,
+            account_id: None,
+        };
+        let target = storage
+            .insert_message(pending_row(chat.id, "shared-cid", "target"))
+            .await
+            .expect("target row");
+        let other_cid = storage
+            .insert_message(pending_row(chat.id, "other-cid", "other"))
+            .await
+            .expect("other cid row");
+        let other_chat_row = storage
+            .insert_message(pending_row(other_chat.id, "shared-cid", "other chat"))
+            .await
+            .expect("other chat row");
+
+        let (status, retried) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({"text": "target", "client_id": "shared-cid"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{retried}");
+        assert_eq!(retried["id"], target.id.to_string());
+        assert_eq!(
+            captured.lock().expect("capture lock").len(),
+            1,
+            "only the targeted pending row may be dispatched"
+        );
+        for untouched in [other_cid.id, other_chat_row.id] {
+            assert_eq!(
+                storage.get_remote_id(untouched).await.expect("remote id"),
+                None
+            );
+            let row = storage
+                .get_message(untouched)
+                .await
+                .expect("get")
+                .expect("row");
+            assert_eq!(row.status, DeliveryStatus::Pending);
+            assert!(row.dispatch_uncertain);
+        }
+
+        let (status, other_retried) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", other_chat.id),
+                &json!({"text": "other chat", "client_id": "shared-cid"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{other_retried}");
+        assert_eq!(other_retried["id"], other_chat_row.id.to_string());
+        assert_eq!(captured.lock().expect("capture lock").len(), 2);
+        assert_ne!(target.id, other_chat_row.id);
+        let (_, page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(page["messages"].as_array().expect("messages").len(), 2);
+        let (_, other_page) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{}/messages", other_chat.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(
+            other_page["messages"].as_array().expect("messages").len(),
+            1
+        );
     }
 
     /// A bridge id is not an ack: without a receipt the send stays pending, and
@@ -29126,6 +29691,7 @@ mod tests {
             reply_to: None,
             reactions: Vec::new(),
             status: DeliveryStatus::Delivered,
+            dispatch_uncertain: false,
             reads: Vec::new(),
             raw_metadata: None,
             poll: None,
@@ -63045,7 +63611,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retry_while_media_pending_does_not_send_caption_and_rejects_reserved_ids() {
+    async fn retry_reclaims_pending_media_before_linking_caption_and_rejects_reserved_ids() {
         let (bridge_url, captured) = mock_bridge_capturing_send().await;
         let server = TestServer::with_config(|config| {
             config.bridge_url = bridge_url.clone();
@@ -63112,17 +63678,22 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
         assert_eq!(body["id"], pending.id.to_string());
-        assert!(captured.lock().expect("capture").is_empty());
+        // The pending media row had no bridge id, so the retry reclaimed and
+        // redispatched the media itself; the linked caption was sent only
+        // afterwards, never before the media finished.
+        let sends = captured.lock().expect("capture").clone();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        assert!(sends[0]["media"].is_object(), "{sends:?}");
+        assert!(sends[0]["text"].is_null(), "{sends:?}");
+        assert_eq!(sends[0]["client_id"], "pending-media-1", "{sends:?}");
+        assert!(sends[1]["media"].is_null(), "{sends:?}");
+        assert_eq!(sends[1]["text"], "must not send yet", "{sends:?}");
         let rows = storage
             .list_messages(chat.id, None, 10, false, None)
             .await
             .expect("rows")
             .messages;
-        assert_eq!(
-            rows.len(),
-            1,
-            "no caption row while media pending: {rows:?}"
-        );
+        assert_eq!(rows.len(), 2, "media row plus one linked caption: {rows:?}");
 
         for reserved in ["caption:deadbeef", "ppipac:caption:deadbeef"] {
             let (status, body) = server

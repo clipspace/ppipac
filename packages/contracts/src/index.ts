@@ -1465,6 +1465,14 @@ export interface Message {
   reactions: Reaction[];
   status: DeliveryStatus;
   /**
+   * Derived flag on outgoing bridge rows without a bridge id: true while
+   * `pending` (the dispatch never confirmed) or `failed` with
+   * `raw_metadata.send_error.code === "unconfirmed"`. Clients should keep the
+   * outbox entry and retry the same `client_id`; the server reclaims and
+   * resends that row idempotently. Omitted when false.
+   */
+  dispatch_uncertain?: boolean;
+  /**
    * Bridge-specific metadata. Known keys (linked caption rows, send errors,
    * Instagram post links, forwards) are typed on {@link MessageRawMetadata};
    * unknown keys remain opaque. With `compact=1` only

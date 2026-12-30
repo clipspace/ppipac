@@ -6160,6 +6160,15 @@ components:
             $ref: "#/components/schemas/Reaction"
         status:
           $ref: "#/components/schemas/DeliveryStatus"
+        dispatch_uncertain:
+          type: boolean
+          default: false
+          description: |
+            Derived flag on outgoing bridge rows without a bridge id: true
+            while `pending` (the dispatch never confirmed) or `failed` with
+            `raw_metadata.send_error.code == "unconfirmed"`. Clients should keep
+            the outbox entry and retry the same `client_id`; the server reclaims
+            and resends that row idempotently. Omitted when false.
         starred:
           type: boolean
           default: false

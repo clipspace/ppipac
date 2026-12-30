@@ -882,6 +882,13 @@ pub struct Message {
     pub reply: Option<MessageReplyPreview>,
     pub reactions: Vec<Reaction>,
     pub status: DeliveryStatus,
+    /// Derived flag for outgoing bridge sends without a bridge id that are
+    /// either still `pending` (the dispatch never confirmed) or `failed` with
+    /// `send_error.code == "unconfirmed"`. Clients should keep the outbox
+    /// entry and retry the same `client_id`; the server reclaims and resends
+    /// that row idempotently. Omitted when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dispatch_uncertain: bool,
     /// Readers of an outgoing group message. Empty for incoming messages,
     /// 1:1 chats and servers that never saw reader identities.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2382,6 +2389,7 @@ mod tests {
             reply_to: None,
             reactions: Vec::new(),
             status: DeliveryStatus::Delivered,
+            dispatch_uncertain: false,
             reads: Vec::new(),
             raw_metadata: None,
             poll: None,

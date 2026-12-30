@@ -897,6 +897,7 @@ mod tests {
             reply_to: None,
             reactions: vec![],
             status: DeliveryStatus::Delivered,
+            dispatch_uncertain: false,
             reads: vec![],
             raw_metadata: None,
             poll: None,
