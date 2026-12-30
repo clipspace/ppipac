@@ -64,6 +64,8 @@ export interface NotificationResponseInput {
   notificationDate?: number | string | null;
   /** `data.message_id` from the FCM payload, when present. */
   messageId?: string | null;
+  /** Native per-reply nonce (reply token) for this reply action. */
+  replyToken?: string | null;
   /** The vault is open, so the API can be called now. */
   unlocked: boolean;
   /**
@@ -134,13 +136,18 @@ export function notificationResponseKey(input: {
   date?: number | string | null;
   action?: string | null;
   userText?: string | null;
+  /** Per-reply nonce: separates a new identical reply from a replay of it. */
+  replyToken?: string | null;
 }): string {
-  return [
+  const parts = [
     input.identifier ?? "",
     input.date ?? "",
     input.action ?? "",
     input.userText ?? "",
-  ].join(":");
+  ];
+  const token = (input.replyToken ?? "").trim();
+  if (token) parts.push(token);
+  return parts.join(":");
 }
 
 /** Deterministic 32-bit FNV-1a mix, used to derive an idempotency key. */
@@ -169,8 +176,14 @@ export function inlineReplyClientId(input: {
   action?: string | null;
   chatId: string;
   text: string;
+  /**
+   * Per-reply-action nonce from the native banner. Android rotates it after
+   * each reply, so two identical replies get distinct client ids while a
+   * replay of one response keeps the same nonce/client id.
+   */
+  replyToken?: string | null;
 }): string {
-  const seed = [
+  const fields = [
     input.notificationId ?? "",
     input.notificationDate === null || input.notificationDate === undefined
       ? ""
@@ -179,7 +192,10 @@ export function inlineReplyClientId(input: {
     input.action ?? "",
     input.chatId,
     input.text,
-  ].join("\u0000");
+  ];
+  const replyToken = (input.replyToken ?? "").trim();
+  if (replyToken) fields.push(replyToken);
+  const seed = fields.join("\u0000");
   return [
     "reply",
     replyHash(seed, 0x00000000),
@@ -187,6 +203,127 @@ export function inlineReplyClientId(input: {
     replyHash(seed, 0x85ebca6b),
     replyHash(seed, 0xc2b2ae35),
   ].join("-");
+}
+
+export const NOTIFICATION_PREVIEW_MAX_CHARS = 200;
+
+export interface SentMessageNotificationPreviewInput {
+  text?: string | null;
+  kind?: string | null;
+  mediaKind?: string | null;
+  voiceNote?: boolean | null;
+  viewOnce?: boolean | null;
+  pollQuestion?: string | null;
+  deleted?: boolean | null;
+}
+
+function sanitizePreviewText(value: string): string {
+  return value
+    // Control characters would break the one-line notification row.
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function truncatePreviewText(value: string): string {
+  const max = NOTIFICATION_PREVIEW_MAX_CHARS;
+  if (value.length <= max) return value;
+  return `${value.slice(0, max - 1).trimEnd()}…`;
+}
+
+function notificationMediaLabel(input: {
+  kind?: string | null;
+  mediaKind?: string | null;
+  voiceNote?: boolean | null;
+}): string | null {
+  const kind = (input.kind ?? "").trim().toLowerCase();
+  const mediaKind = (input.mediaKind ?? "").trim().toLowerCase();
+  if (input.voiceNote === true || kind === "voice") {
+    return translateCurrent("composer.voiceNote");
+  }
+  switch (mediaKind || kind) {
+    case "image":
+    case "photo":
+      return translateCurrent("format.mediaPhoto");
+    case "video":
+      return translateCurrent("format.mediaVideo");
+    case "audio":
+      return translateCurrent("format.mediaAudio");
+    case "document":
+    case "file":
+      return translateCurrent("format.mediaDocument");
+    case "sticker":
+      return translateCurrent("format.mediaSticker");
+    case "media":
+      return translateCurrent("format.mediaMedia");
+    default:
+      return null;
+  }
+}
+
+/**
+ * One-line preview for an own message appended to the active notification
+ * thread. Uses the message text (sanitised and capped), or a localized media
+ * kind label when there is no caption. View-once content never leaks into the
+ * shade; it gets a neutral view-once label instead.
+ */
+export function sentMessageNotificationPreview(
+  input: SentMessageNotificationPreviewInput,
+): string {
+  if (input.deleted === true) {
+    return translateCurrent("format.messageDeleted");
+  }
+  const media = notificationMediaLabel(input);
+  if (input.viewOnce === true) {
+    return media
+      ? translateCurrent("format.viewOnceMedia", {
+          kind: media.toLowerCase(),
+        })
+      : translateCurrent("format.viewOnceGeneric");
+  }
+  const text = sanitizePreviewText(input.text ?? "");
+  if (text) return truncatePreviewText(text);
+  if (media) return media;
+  if ((input.kind ?? "").trim().toLowerCase() === "poll") {
+    const question = sanitizePreviewText(input.pollQuestion ?? "");
+    if (question) {
+      return truncatePreviewText(
+        translateCurrent("format.pollPrefix", { question }),
+      );
+    }
+    return translateCurrent("composer.poll");
+  }
+  return translateCurrent("format.messageFallback");
+}
+
+export interface NotificationPreviewMessage {
+  text?: string | null;
+  kind?: string | null;
+  media?: {
+    kind?: string | null;
+    voice_note?: boolean | null;
+  } | null;
+  view_once?: boolean | null;
+  poll?: { question?: string | null } | null;
+  deleted?: boolean | null;
+}
+
+/** Build the notification-thread preview from a saved `BetaMessage`-like row. */
+export function notificationPreviewForMessage(
+  message: NotificationPreviewMessage | null | undefined,
+): string {
+  if (!message) return translateCurrent("format.messageFallback");
+  return sentMessageNotificationPreview({
+    text: message.text,
+    kind: message.kind,
+    mediaKind: message.media?.kind,
+    voiceNote:
+      message.media?.voice_note === true ||
+      (message.kind ?? "").toLowerCase() === "voice",
+    viewOnce: message.view_once === true,
+    pollQuestion: message.poll?.question,
+    deleted: message.deleted === true,
+  });
 }
 
 /** The steps to run, in order. The first is always `dismiss`. */
@@ -259,6 +396,7 @@ export function planNotificationResponse(
           action: input.action,
           chatId,
           text,
+          replyToken: input.replyToken,
         }),
       });
     } else {

@@ -52,6 +52,7 @@ import {
   upsertChatRow,
 } from "@/lib/message-cache";
 import { offlineCopy, offlineEmptyCopy } from "@/lib/offline";
+import { clearChatNotification } from "@/lib/notification-thread";
 import {
   effectiveNotificationLevel,
   notificationLevelLabelKey,
@@ -546,6 +547,7 @@ export default function ChatListScreen() {
       );
       for (const chat of updated) {
         queryClient.setQueryData(queryKeys.chat(chat.id), chat);
+        void clearChatNotification(chat.id);
       }
       setMarkAllStatus({
         tone: "signal",

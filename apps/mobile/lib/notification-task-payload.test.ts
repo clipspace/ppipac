@@ -125,6 +125,29 @@ describe("background notification response payload", () => {
     });
   });
 
+  it("forwards the per-reply token into the planner input", () => {
+    const response = parseBackgroundNotificationResponse({
+      ...responsePayload,
+      notification: {
+        ...responsePayload.notification,
+        request: {
+          ...responsePayload.notification.request,
+          content: {
+            ...responsePayload.notification.request.content,
+            data: {
+              ...responsePayload.notification.request.content.data,
+              ppipac_reply_token: "reply-token-7",
+            },
+          },
+        },
+      },
+    });
+    expect(response?.replyToken).toBe("reply-token-7");
+    expect(backgroundPlannerInput(response!, true).replyToken).toBe(
+      "reply-token-7",
+    );
+  });
+
   it("keeps an update notice route and its reward-free default tap", () => {
     const response = parseBackgroundNotificationResponse({
       actionIdentifier: "expo.modules.notifications.actions.DEFAULT",

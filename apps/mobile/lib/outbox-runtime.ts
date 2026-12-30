@@ -56,6 +56,7 @@ import { translateCurrent } from "./i18n/locales";
 import { kv } from "./kv";
 import { releaseSentDraft, stagedDrafts } from "./staged-draft-store";
 import { forgetUploads, takeHandedUpload } from "./upload-handoff";
+import { appendSentNotificationForMessage } from "./notification-thread";
 import {
   patchMessageInPlace,
   readMessagePages,
@@ -202,6 +203,10 @@ function handleResult(event: OutboxResultEvent): void {
   if (event.kind === "sent") {
     const { entry, message } = event;
     void releaseSentDraft(entry.chat_id, entry.client_id).catch(() => undefined);
+    appendSentNotificationForMessage(message, {
+      chatId: entry.chat_id,
+      clientId: entry.client_id,
+    });
     updateMessages(entry.chat_id, (data) =>
       applyOutboxSentToPages(data, entry, message),
     );

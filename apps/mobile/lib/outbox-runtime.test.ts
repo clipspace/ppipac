@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   sendMessage: vi.fn(),
   uploadOutboxMedia: vi.fn(),
+  appendNotification: vi.fn(),
   data: new Map<string, string>(),
   drafts: new Map<string, string>(),
 }));
@@ -44,6 +45,9 @@ vi.mock("./outbox-upload", () => ({
   prepareOutboxMediaInputs: async (inputs: unknown) => inputs,
   uploadOutboxMedia: mocks.uploadOutboxMedia,
 }));
+vi.mock("./notification-thread", () => ({
+  appendSentNotificationForMessage: mocks.appendNotification,
+}));
 
 import {
   cancelOutboxMessage,
@@ -69,8 +73,31 @@ describe("outbox runtime", () => {
   afterEach(async () => {
     await setOutboxAuthState("signed_out", null);
     mocks.sendMessage.mockReset();
+    mocks.appendNotification.mockReset();
     mocks.data.clear();
     mocks.drafts.clear();
+  });
+
+  it("appends outbox sent messages to the active notification thread", async () => {
+    await setOutboxAuthState("unlocked", "u1");
+    mocks.sendMessage.mockImplementation(async (chatId, body) => ({
+      id: `server-${body.client_id}`,
+      chat_id: chatId,
+      status: "sent",
+      kind: body.media_ids?.length ? "image" : "text",
+      text: body.text ?? null,
+      timestamp: "2026-12-30T10:00:00.000Z",
+      ...body,
+    }));
+    await send("notify-1");
+    await vi.waitFor(() => expect(mocks.appendNotification).toHaveBeenCalled());
+    expect(mocks.appendNotification).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "server-notify-1",
+        chat_id: "c1",
+      }),
+      expect.objectContaining({ chatId: "c1", clientId: "notify-1" }),
+    );
   });
 
   it("wakes the messages that waited behind it", async () => {
@@ -137,6 +164,7 @@ describe("Send now", () => {
   afterEach(async () => {
     await setOutboxAuthState("signed_out", null);
     mocks.sendMessage.mockReset();
+    mocks.appendNotification.mockReset();
     mocks.data.clear();
     mocks.drafts.clear();
   });

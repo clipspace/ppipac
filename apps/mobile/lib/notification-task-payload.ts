@@ -88,6 +88,7 @@ export function backgroundPlannerInput(
     notificationId: response.notificationId,
     notificationDate: response.notificationDate,
     messageId: response.messageId,
+    replyToken: response.replyToken,
     unlocked,
     // A headless action has no foreground chat screen; only the unlocked app
     // path needs the active chat and that comes through the live listener.

@@ -177,6 +177,10 @@ import {
   type MessageEntranceState,
 } from "@/lib/message-entrance";
 import { setActiveChatForNotifications } from "@/lib/push";
+import {
+  appendSentNotificationForMessage,
+  clearChatNotification,
+} from "@/lib/notification-thread";
 import { useAccounts, useSources } from "@/lib/use-beta";
 import { useOffline } from "@/lib/use-offline";
 import { offlineCopy, isOfflineNotice } from "@/lib/offline";
@@ -1751,6 +1755,7 @@ export default function ConversationScreen() {
             unread_count: 0,
           });
         }
+        void clearChatNotification(chatId);
       })
       .catch(() => {});
   }, [capabilities.read_receipts, chat?.source, chatId]);
@@ -1774,6 +1779,7 @@ export default function ConversationScreen() {
       focusedRef.current = true;
       setRealtimeActiveChat(chatId);
       setActiveChatForNotifications(chatId);
+      if (chatId) void clearChatNotification(chatId);
       refreshNewestPage();
       // Once per focus, not once per mount: a notification tap or a promote
       // can reuse this screen, and the unread badge must clear on every visit.
@@ -1799,13 +1805,14 @@ export default function ConversationScreen() {
       if (next === "active" && backgrounded) {
         backgrounded = false;
         if (focusedRef.current) {
+          if (chatId) void clearChatNotification(chatId);
           sendRead();
           refreshNewestPage();
         }
       }
     });
     return () => subscription.remove();
-  }, [refreshNewestPage, sendRead]);
+  }, [chatId, refreshNewestPage, sendRead]);
 
   const stopTyping = useCallback(() => {
     if (typingTimer.current) {
@@ -2151,6 +2158,7 @@ export default function ConversationScreen() {
           );
         }
         rememberChatMessage(saved);
+        appendSentNotificationForMessage(saved, { chatId, clientId });
         invalidateChatMedia(chatId);
         return saved;
       };
@@ -2622,6 +2630,19 @@ export default function ConversationScreen() {
             try {
               const saved = await api.sendMessage(chatId, body);
               invalidateChatMedia(chatId);
+              const notificationMessage =
+                captionTarget &&
+                typeof latest.text === "string" &&
+                latest.text.trim().length > 0
+                  ? { ...saved, text: latest.text, kind: latest.kind }
+                  : saved;
+              appendSentNotificationForMessage(notificationMessage, {
+                chatId,
+                clientId:
+                  (captionTarget ? captionTarget.clientId : null) ??
+                  saved.client_id ??
+                  clientId,
+              });
               if (captionTarget) {
                 // The server answers with the refreshed media row, not the
                 // caption. Fetch the caption by id so a no-op resume (already
@@ -3072,6 +3093,7 @@ export default function ConversationScreen() {
         queryClient.setQueryData(queryKeys.messages(chatId), insertMessage(data, saved));
       }
       rememberChatMessage(saved);
+      appendSentNotificationForMessage(saved, { chatId });
       tapLight();
     },
     [chatId, rememberChatMessage],
@@ -3268,6 +3290,7 @@ export default function ConversationScreen() {
             ),
           );
           rememberChatMessage(saved);
+          appendSentNotificationForMessage(saved, { chatId, clientId });
           invalidateChatMedia(chatId);
         })
         .catch(async (cause: unknown) => {

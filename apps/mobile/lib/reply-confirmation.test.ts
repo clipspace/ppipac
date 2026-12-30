@@ -15,6 +15,8 @@ vi.mock("./push", () => ({
 
 import {
   ackStaleReplyDrafts,
+  appendNativeSentMessage,
+  clearNativeChatNotification,
   finishNotificationReply,
   mergeStaleReplyDraft,
   normalizeStaleReplies,
@@ -179,6 +181,92 @@ describe("inline reply outcome bridge", () => {
     };
     await ackStaleReplyDrafts([]);
     expect(ack).not.toHaveBeenCalled();
+  });
+
+  it("appends sent messages through the optional native method safely", () => {
+    const append = vi.fn(() => true);
+    hoisted.native = { finishReply: () => false, appendSentMessage: append };
+    expect(
+      appendNativeSentMessage({
+        chatId: " chat-1 ",
+        text: " hello ",
+        clientId: "cid-1",
+        messageId: "msg-1",
+        timestamp: 1765000000123,
+      }),
+    ).toBe(true);
+    expect(append).toHaveBeenCalledWith(
+      "chat-1",
+      "hello",
+      "cid-1",
+      "msg-1",
+      1765000000123,
+    );
+    // Invalid timestamp falls back to null (native clock) and blanks fail early.
+    expect(
+      appendNativeSentMessage({
+        chatId: "chat-1",
+        text: "hi",
+        timestamp: Number.NaN,
+      }),
+    ).toBe(true);
+    expect(append).toHaveBeenLastCalledWith("chat-1", "hi", "", "", null);
+    expect(
+      appendNativeSentMessage({ chatId: "  ", text: "hi" }),
+    ).toBe(false);
+    expect(
+      appendNativeSentMessage({ chatId: "chat-1", text: "   " }),
+    ).toBe(false);
+    append.mockClear();
+
+    // Older APK without the method: false, no crash.
+    resetReplyConfirmationForTests();
+    hoisted.native = { finishReply: () => false };
+    expect(
+      appendNativeSentMessage({ chatId: "chat-1", text: "hi" }),
+    ).toBe(false);
+    // Native throwing: false, no crash.
+    resetReplyConfirmationForTests();
+    hoisted.native = {
+      finishReply: () => false,
+      appendSentMessage: () => {
+        throw new Error("native failure");
+      },
+    };
+    expect(
+      appendNativeSentMessage({ chatId: "chat-1", text: "hi" }),
+    ).toBe(false);
+    // No native module at all.
+    resetReplyConfirmationForTests();
+    hoisted.native = null;
+    expect(
+      appendNativeSentMessage({ chatId: "chat-1", text: "hi" }),
+    ).toBe(false);
+  });
+
+  it("clears a chat notification through the optional native method safely", () => {
+    const clear = vi.fn(() => true);
+    hoisted.native = { finishReply: () => false, clearChatNotification: clear };
+    expect(clearNativeChatNotification(" chat-1 ")).toBe(true);
+    expect(clear).toHaveBeenCalledWith("chat-1");
+    expect(clearNativeChatNotification("   ")).toBe(false);
+    expect(clearNativeChatNotification("")).toBe(false);
+    expect(clear).toHaveBeenCalledTimes(1);
+
+    resetReplyConfirmationForTests();
+    hoisted.native = { finishReply: () => false };
+    expect(clearNativeChatNotification("chat-1")).toBe(false);
+    resetReplyConfirmationForTests();
+    hoisted.native = {
+      finishReply: () => false,
+      clearChatNotification: () => {
+        throw new Error("native failure");
+      },
+    };
+    expect(clearNativeChatNotification("chat-1")).toBe(false);
+    resetReplyConfirmationForTests();
+    hoisted.native = null;
+    expect(clearNativeChatNotification("chat-1")).toBe(false);
   });
 });
 

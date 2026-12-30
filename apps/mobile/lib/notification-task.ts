@@ -49,6 +49,7 @@ import {
 } from "./notification-seed";
 import { CHANNEL_ID, dismissChatNotification } from "./push";
 import { finishNotificationReply } from "./reply-confirmation";
+import { clearChatNotification } from "./notification-thread";
 import { openQuickDevice } from "./quick-unlock";
 import { loadServerUrl, readSession } from "./settings";
 import type { BetaMessage } from "./types";
@@ -116,6 +117,7 @@ export async function runBackgroundNotificationResponse(
     date: response.notificationDate,
     action: response.action,
     userText: response.text,
+    replyToken: response.replyToken,
   });
   if (!claimNotificationResponse(key)) return;
 
@@ -238,6 +240,7 @@ export async function runBackgroundNotificationResponse(
           break;
         case "mark-read":
           await api.markRead(step.chatId).catch(() => {});
+          await clearChatNotification(step.chatId);
           break;
         case "mute":
           try {

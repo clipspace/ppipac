@@ -44,6 +44,7 @@ import {
   peekStaleReplyDrafts,
   takeNativePendingNotificationMessages,
 } from "@/lib/reply-confirmation";
+import { clearChatNotification } from "@/lib/notification-thread";
 import { syncDelta, updateChat } from "@/lib/sync";
 import type { BetaMessage, ChatRow } from "@/lib/types";
 import {
@@ -103,6 +104,7 @@ async function applyChatAction(chatId: string, action: string): Promise<void> {
   try {
     if (action === NOTIFICATION_ACTIONS.markRead) {
       await api.markRead(chatId);
+      await clearChatNotification(chatId);
     } else if (action === NOTIFICATION_ACTIONS.mute) {
       const updated = normalizeChat(
         await api.updateChat(chatId, { notification_level: "none" }),
@@ -218,17 +220,6 @@ export function PushBridge() {
 
     const handle = async (response: Notifications.NotificationResponse) => {
       const identifier = response.notification.request.identifier;
-      // The listener and `getLastNotificationResponseAsync` can hand the same
-      // response over twice; its date, action and text identify it. The
-      // headless task shares the same claim map in a live backgrounded app.
-      const key = notificationResponseKey({
-        identifier,
-        date: response.notification.date,
-        action: response.actionIdentifier,
-        userText: response.userText,
-      });
-      if (!claimNotificationResponse(key)) return;
-
       const data = response.notification.request.content.data as
         | Record<string, unknown>
         | undefined;
@@ -255,6 +246,20 @@ export function PushBridge() {
         typeof replyTokenValue === "string" && replyTokenValue.length > 0
           ? replyTokenValue
           : null;
+      // The listener and `getLastNotificationResponseAsync` can hand the same
+      // response over twice; its date, action, text and per-reply token
+      // identify it. The headless task shares the same claim map in a live
+      // backgrounded app. Including the token keeps two new identical replies
+      // on one rebuilt banner distinct while replaying one still dedupes.
+      const key = notificationResponseKey({
+        identifier,
+        date: response.notification.date,
+        action: response.actionIdentifier,
+        userText: response.userText,
+        replyToken,
+      });
+      if (!claimNotificationResponse(key)) return;
+
       const unlockedNow = statusRef.current === "unlocked";
       const steps = planNotificationResponse({
         action: response.actionIdentifier,
@@ -267,6 +272,7 @@ export function PushBridge() {
         notificationId: identifier,
         notificationDate: response.notification.date,
         messageId,
+        replyToken,
         unlocked: unlockedNow,
         activeChatId: getActiveChatForNotifications(),
       });

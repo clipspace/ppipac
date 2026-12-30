@@ -490,5 +490,60 @@ class NotificationLogicTest {
       NotificationLogic.inlineReplyClientId("c", "1", "m", "ppipac-reply", "c", "a") ==
         NotificationLogic.inlineReplyClientId("c", "1", "m", "ppipac-reply", "c", "b"),
     )
+    // The per-reply token (nonce) is part of the seed: the same replay keeps
+    // its client id, while a new identical reply on the rebuilt banner differs.
+    val withToken = NotificationLogic.inlineReplyClientId(
+      notificationId = "chat-1",
+      notificationDate = "1700000000123",
+      messageId = "m-9",
+      action = "ppipac-reply",
+      chatId = "chat-1",
+      text = "Hello world",
+      replyToken = "reply-token-1",
+    )
+    assertEquals("reply-44f6bb86-b8826f5b-f9948c59-5e4b5b9f", withToken)
+    assertEquals(
+      withToken,
+      NotificationLogic.inlineReplyClientId(
+        notificationId = "chat-1",
+        notificationDate = "1700000000123",
+        messageId = "m-9",
+        action = "ppipac-reply",
+        chatId = "chat-1",
+        text = "Hello world",
+        replyToken = "reply-token-1",
+      ),
+    )
+    assertFalse(
+      withToken == NotificationLogic.inlineReplyClientId(
+        notificationId = "chat-1",
+        notificationDate = "1700000000123",
+        messageId = "m-9",
+        action = "ppipac-reply",
+        chatId = "chat-1",
+        text = "Hello world",
+        replyToken = "reply-token-2",
+      ),
+    )
+    // Blank tokens preserve the legacy (pre-nonce) deterministic id.
+    assertEquals(
+      NotificationLogic.inlineReplyClientId(
+        "chat-1",
+        "1700000000123",
+        "m-9",
+        "ppipac-reply",
+        "chat-1",
+        "Hello world",
+      ),
+      NotificationLogic.inlineReplyClientId(
+        "chat-1",
+        "1700000000123",
+        "m-9",
+        "ppipac-reply",
+        "chat-1",
+        "Hello world",
+        replyToken = "  ",
+      ),
+    )
   }
 }

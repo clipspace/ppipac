@@ -22,6 +22,7 @@ import { Notice } from "@/components/ui/notice";
 import { Screen } from "@/components/ui/screen";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
+import { appendSentNotificationForMessage } from "@/lib/notification-thread";
 import { decideAuthRoute } from "@/lib/auth-route";
 import { dismissToChat } from "@/lib/chat-nav";
 import { formatBytes } from "@/lib/format";
@@ -130,7 +131,8 @@ export default function ShareScreen() {
             ? await materializeSharedAssets(plan.assets)
             : [];
         if (plan.text !== null) {
-          await api.sendMessage(chatId, { text: plan.text });
+          const saved = await api.sendMessage(chatId, { text: plan.text });
+          appendSentNotificationForMessage(saved, { chatId });
           void queryClient.invalidateQueries({
             queryKey: queryKeys.messages(chatId),
           });

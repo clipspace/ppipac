@@ -3,10 +3,13 @@ import { describe, expect, it } from "vitest";
 import {
   inlineReplyClientId,
   NOTIFICATION_ACTIONS,
+  NOTIFICATION_PREVIEW_MAX_CHARS,
+  notificationPreviewForMessage,
   notificationResponseKey,
   planNotificationResponse,
   planReplySendOutcome,
   rememberHandledResponse,
+  sentMessageNotificationPreview,
   type NotificationResponseInput,
   type NotificationStep,
 } from "./notification-actions";
@@ -270,6 +273,28 @@ describe("notification response keys", () => {
       notificationResponseKey({ ...base, action: NOTIFICATION_ACTIONS.markRead }),
     );
   });
+
+  it("includes the per-reply token so a new identical reply is not a replay", () => {
+    const base = {
+      identifier: "chat-1",
+      date: 1,
+      action: NOTIFICATION_ACTIONS.reply,
+      userText: "same",
+    };
+    const first = { ...base, replyToken: "reply-token-1" };
+    const second = { ...base, replyToken: "reply-token-2" };
+    expect(notificationResponseKey(first)).not.toBe(
+      notificationResponseKey(second),
+    );
+    // A replay of the same action carries the same token and dedupes.
+    expect(notificationResponseKey(first)).toBe(
+      notificationResponseKey({ ...first }),
+    );
+    // Blank/absent tokens keep the legacy key shape.
+    expect(notificationResponseKey({ ...base, replyToken: "" })).toBe(
+      notificationResponseKey(base),
+    );
+  });
 });
 
 describe("handled response keys", () => {
@@ -326,6 +351,18 @@ describe("inline reply idempotency", () => {
     expect(inlineReplyClientId({ ...input, notificationId: "chat-2", chatId: "chat-2" })).not.toBe(base);
   });
 
+  it("mixes in the per-reply nonce while keeping replays identical", () => {
+    const withToken = { ...input, replyToken: "reply-token-1" };
+    const first = inlineReplyClientId(withToken);
+    expect(inlineReplyClientId({ ...withToken })).toBe(first);
+    expect(first).not.toBe(inlineReplyClientId(input));
+    expect(inlineReplyClientId({ ...withToken, replyToken: "reply-token-2" })).not.toBe(first);
+    // Blank tokens preserve the legacy deterministic id.
+    expect(inlineReplyClientId({ ...input, replyToken: "  " })).toBe(
+      inlineReplyClientId(input),
+    );
+  });
+
   it("puts the derived key into the send step and keeps it across replays", () => {
     const steps = planNotificationResponse({
       ...base,
@@ -353,6 +390,119 @@ describe("inline reply idempotency", () => {
       messageId: input.messageId,
     });
     expect(replay.find((step) => step.type === "send")).toEqual(send);
+  });
+
+  it("uses the per-reply token in the planned send client_id", () => {
+    const inputWithToken = { ...input, replyToken: "reply-token-1" };
+    const send = reply(
+      // `reply` helper uses base chat-1 and the overrides below.
+      {
+        action: NOTIFICATION_ACTIONS.reply,
+        isDefaultAction: false,
+        text: "hello",
+        notificationId: input.notificationId,
+        notificationDate: input.notificationDate,
+        messageId: input.messageId,
+        replyToken: "reply-token-1",
+      },
+    ).find((step) => step.type === "send");
+    expect(send).toEqual({
+      type: "send",
+      chatId: "chat-1",
+      text: "hello",
+      clientId: inlineReplyClientId(inputWithToken),
+    });
+    const nextSend = reply({
+      action: NOTIFICATION_ACTIONS.reply,
+      isDefaultAction: false,
+      text: "hello",
+      notificationId: input.notificationId,
+      notificationDate: input.notificationDate,
+      messageId: input.messageId,
+      replyToken: "reply-token-2",
+    }).find((step) => step.type === "send");
+    expect(nextSend).not.toEqual(send);
+  });
+});
+
+describe("own-message notification previews", () => {
+  it("uses trimmed, single-line, capped text", () => {
+    expect(
+      sentMessageNotificationPreview({ text: "  hello\n  world  ", kind: "text" }),
+    ).toBe("hello world");
+    const long = "x".repeat(NOTIFICATION_PREVIEW_MAX_CHARS + 50);
+    const preview = sentMessageNotificationPreview({ text: long });
+    expect(preview.length).toBeLessThanOrEqual(NOTIFICATION_PREVIEW_MAX_CHARS);
+    expect(preview.endsWith("…")).toBe(true);
+    expect(sentMessageNotificationPreview({ text: "hi\u0000there" })).toBe(
+      "hi there",
+    );
+  });
+
+  it("uses localized kind labels when there is no text", () => {
+    expect(sentMessageNotificationPreview({ mediaKind: "image" })).toBe("Photo");
+    expect(sentMessageNotificationPreview({ mediaKind: "video" })).toBe("Video");
+    expect(
+      sentMessageNotificationPreview({ mediaKind: "audio", voiceNote: true }),
+    ).toBe("Voice note");
+    expect(sentMessageNotificationPreview({ kind: "document" })).toBe(
+      "Document",
+    );
+    expect(sentMessageNotificationPreview({ kind: "sticker" })).toBe("Sticker");
+    // Text wins over the media label (caption).
+    expect(
+      sentMessageNotificationPreview({
+        text: "look at this",
+        mediaKind: "image",
+      }),
+    ).toBe("look at this");
+  });
+
+  it("never leaks view-once captions and handles polls/deleted rows", () => {
+    expect(
+      sentMessageNotificationPreview({
+        text: "secret",
+        mediaKind: "image",
+        viewOnce: true,
+      }),
+    ).toBe("View-once photo");
+    expect(
+      sentMessageNotificationPreview({
+        text: "secret",
+        viewOnce: true,
+      }),
+    ).toBe("View-once media");
+    expect(
+      sentMessageNotificationPreview({
+        kind: "poll",
+        pollQuestion: "Lunch?",
+      }),
+    ).toBe("Poll: Lunch?");
+    expect(
+      sentMessageNotificationPreview({ kind: "poll" }),
+    ).toBe("Poll");
+    expect(sentMessageNotificationPreview({ deleted: true, text: "x" })).toBe(
+      "Message deleted",
+    );
+    expect(sentMessageNotificationPreview({})).toBe("Message");
+  });
+
+  it("builds previews from saved message rows", () => {
+    expect(
+      notificationPreviewForMessage({
+        text: null,
+        kind: "image",
+        media: { kind: "image" },
+      }),
+    ).toBe("Photo");
+    expect(
+      notificationPreviewForMessage({
+        text: null,
+        kind: "voice",
+        media: { kind: "audio", voice_note: true },
+      }),
+    ).toBe("Voice note");
+    expect(notificationPreviewForMessage(null)).toBe("Message");
   });
 });
 

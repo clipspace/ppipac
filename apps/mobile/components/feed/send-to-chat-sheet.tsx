@@ -9,6 +9,7 @@ import { Notice } from "@/components/ui/notice";
 import { SearchField } from "@/components/ui/search-field";
 import { Sheet } from "@/components/ui/sheet";
 import { api } from "@/lib/api";
+import { appendSentNotificationForMessage } from "@/lib/notification-thread";
 import { filterChatRows } from "@/lib/chat-search";
 import { cachedDeviceContacts } from "@/lib/device-contacts";
 import {
@@ -111,7 +112,8 @@ export function SendToChatSheet({
       setBusyChatId(chatId);
       setError(null);
       try {
-        await api.sendMessage(chatId, { text: cleanText });
+        const saved = await api.sendMessage(chatId, { text: cleanText });
+        appendSentNotificationForMessage(saved, { chatId });
         void queryClient.invalidateQueries({
           queryKey: queryKeys.messages(chatId),
         });

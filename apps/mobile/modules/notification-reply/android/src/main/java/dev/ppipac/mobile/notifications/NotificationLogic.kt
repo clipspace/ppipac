@@ -386,15 +386,21 @@ object NotificationLogic {
     action: String,
     chatId: String,
     text: String,
+    replyToken: String = "",
   ): String {
-    val seed = listOf(
+    val fields = mutableListOf(
       notificationId,
       notificationDate,
       messageId,
       action,
       chatId,
       text,
-    ).joinToString("\u0000")
+    )
+    // Per-reply nonce (rotated after every inline reply): same action replay
+    // keeps the same token/client id; a new identical reply gets a new one.
+    val token = replyToken.trim()
+    if (token.isNotEmpty()) fields.add(token)
+    val seed = fields.joinToString("\u0000")
     return listOf(
       "reply",
       replyHash(seed, 0x00000000),

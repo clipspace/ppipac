@@ -1687,6 +1687,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
     val text = RemoteInput.getResultsFromIntent(intent)
       ?.getCharSequence(USER_TEXT_KEY)
       ?.toString()
+    var forwardNotification: ExpoNotification? = notification
     if (isReply) {
       val slotTag = chatId ?: tag
       val replyText = text?.trim().orEmpty()
@@ -1703,8 +1704,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
             .orEmpty()
           val notificationId = notification.notificationRequest.identifier ?: slotTag
           val notificationDate = notification.originDate?.time ?: 0L
-          // Same deterministic client_id JS derives in inlineReplyClientId:
-          // the row added now and the API send later are the same message.
+          // Same deterministic client_id JS derives in inlineReplyClientId,
+          // including the per-reply token (nonce) supplied in the intent extra:
+          // the pending row added now and the API send later are one message,
+          // while a new identical reply on the rebuilt banner gets a new token.
           val clientId = NotificationLogic.inlineReplyClientId(
             notificationId = notificationId,
             notificationDate = notificationDate.toString(),
@@ -1712,6 +1715,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
             action = actionId ?: ACTION_REPLY,
             chatId = chatId,
             text = replyText,
+            replyToken = replyToken,
           )
           val accepted = ReplyConfirmation.beginReply(
             context,
@@ -1732,8 +1736,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
               replyToken,
               System.currentTimeMillis(),
             )
+            // Hand JS a matching token in the notification data, then rotate
+            // the stored banner token so the next reply action is distinct.
+            forwardNotification = withNotificationReplyToken(notification, replyToken)
+            rotateBannerReplyToken(context, chatId, replyToken)
             val refreshed = refreshConversationNotification(context, chatId)
-            updateSummary(context, notification, chatId)
+            updateSummary(context, forwardNotification, chatId)
             if (!refreshed) {
               ReplyConfirmation.postStalePlaceholder(
                 context,
@@ -1774,8 +1782,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
         ReplyConfirmation.saveStaleReply(context, chatId, text)
       }
     }
-    if (notification != null) {
-      forward(context, notification, actionId, text)
+    if (forwardNotification != null) {
+      forward(context, forwardNotification, actionId, text)
     }
 
     // Mute must leave nothing of that chat in the shade or in shared prefs,
@@ -2158,6 +2166,49 @@ private fun withReplyToken(message: RemoteMessage, replyToken: String): RemoteMe
     .setTtl(message.ttl)
     .setCollapseKey(message.collapseKey)
     .build()
+}
+
+/**
+ * Forward a copy of the notification whose FCM data carries the exact reply
+ * token the receiver used for this action. The stored banner's expo payload
+ * still holds its creation token after rotation, so JS reads the per-action
+ * token from here and derives the same client id as native.
+ */
+private fun withNotificationReplyToken(
+  notification: ExpoNotification,
+  replyToken: String,
+): ExpoNotification {
+  val request = notification.notificationRequest
+  val trigger = request.trigger
+  if (trigger !is FirebaseNotificationTrigger) return notification
+  return try {
+    val message = withReplyToken(trigger.remoteMessage, replyToken)
+    ExpoNotification(
+      NotificationRequest(
+        request.identifier,
+        RemoteNotificationContent(message),
+        FirebaseNotificationTrigger(message),
+      ),
+      notification.originDate,
+    )
+  } catch (error: Throwable) {
+    Log.w(TAG, "could not attach the reply token to the forwarded notification", error)
+    notification
+  }
+}
+
+/**
+ * Rotate the stored banner's reply token after an inline reply action. The
+ * just-forwarded response keeps the old token, so replays of that action reuse
+ * the same client id; the next reply action's PendingIntent carries the new
+ * token and gets its own client id even with identical text.
+ */
+private fun rotateBannerReplyToken(context: Context, chatId: String, usedToken: String) {
+  synchronized(STORE_LOCK) {
+    val state = readBannerState(context, chatId) ?: return
+    if (state.replyToken.isNotEmpty() && state.replyToken != usedToken) return
+    saveBannerState(context, state.copy(replyToken = UUID.randomUUID().toString()))
+  }
 }
 
 private fun forward(

@@ -33,6 +33,16 @@ interface ReplyNativeModule {
   takeStaleReplies?: () => unknown;
   /** Newer APK: full pending FCM payloads saved while the app was killed. */
   consumePendingMessages?: () => unknown;
+  /** Add/promote an own outgoing message in an active notification thread. */
+  appendSentMessage?: (
+    chatId: string,
+    text: string,
+    clientId: string,
+    messageId: string,
+    timestamp: number | null,
+  ) => boolean;
+  /** Clear a chat's notification thread/banner when opened or read. */
+  clearChatNotification?: (chatId: string) => boolean;
 }
 
 let nativeModule: ReplyNativeModule | null | undefined;
@@ -184,6 +194,68 @@ export function takeNativePendingNotificationMessages(): unknown {
     return method.call(native);
   } catch {
     return [];
+  }
+}
+
+export interface NativeSentMessageInput {
+  chatId: string;
+  text: string;
+  clientId?: string | null;
+  messageId?: string | null;
+  /** Epoch milliseconds; null lets native use its clock. */
+  timestamp?: number | null;
+}
+
+/**
+ * Append (or promote) an own message in the active native notification
+ * thread. Optional-safe: an older APK without the method (or a JS OTA on an
+ * older APK) returns false and the app still sends normally.
+ */
+export function appendNativeSentMessage(input: NativeSentMessageInput): boolean {
+  const chatId = typeof input.chatId === "string" ? input.chatId.trim() : "";
+  const text = typeof input.text === "string" ? input.text.trim() : "";
+  if (!chatId || !text) return false;
+  const native = getNativeModule();
+  if (!native) return false;
+  try {
+    const method = native.appendSentMessage;
+    if (typeof method !== "function") return false;
+    const timestamp =
+      typeof input.timestamp === "number" &&
+      Number.isFinite(input.timestamp) &&
+      input.timestamp > 0
+        ? input.timestamp
+        : null;
+    return Boolean(
+      method.call(
+        native,
+        chatId,
+        text,
+        input.clientId ?? "",
+        input.messageId ?? "",
+        timestamp,
+      ),
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Clear a chat's native notification thread/banner. Optional-safe for older
+ * APKs; JavaScript also dismisses the expo banner separately as a fallback.
+ */
+export function clearNativeChatNotification(chatId: string): boolean {
+  const id = typeof chatId === "string" ? chatId.trim() : "";
+  if (!id) return false;
+  const native = getNativeModule();
+  if (!native) return false;
+  try {
+    const method = native.clearChatNotification;
+    if (typeof method !== "function") return false;
+    return Boolean(method.call(native, id));
+  } catch {
+    return false;
   }
 }
 
