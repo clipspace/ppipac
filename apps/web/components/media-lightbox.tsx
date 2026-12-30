@@ -397,6 +397,8 @@ export function MediaLightbox({
 }: MediaLightboxProps) {
   const { t } = useI18n();
   const rootRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const footerRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
   const zoomRef = useRef<MediaZoomHandle>(null);
@@ -529,7 +531,16 @@ export function MediaLightbox({
   useEffect(() => {
     if (!chrome || zoomed) return;
     if (activeIsVideo && !videoPlaying) return;
-    const timer = window.setTimeout(() => setChrome(false), CHROME_VISIBLE_MS);
+    const timer = window.setTimeout(() => {
+      const activeEl = document.activeElement;
+      const focusedInChrome =
+        activeEl instanceof HTMLElement &&
+        Boolean(
+          headerRef.current?.contains(activeEl) ||
+            footerRef.current?.contains(activeEl),
+        );
+      if (!focusedInChrome) setChrome(false);
+    }, CHROME_VISIBLE_MS);
     return () => window.clearTimeout(timer);
   }, [activeIsVideo, activeKey, chrome, videoPlaying, zoomed]);
 
@@ -541,7 +552,7 @@ export function MediaLightbox({
     shell?.setAttribute("inert", "");
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    closeRef.current?.focus();
+    rootRef.current?.focus();
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -549,18 +560,28 @@ export function MediaLightbox({
         onCloseRef.current();
         return;
       }
-      if (event.key === "ArrowLeft") {
+      const target = event.target;
+      const inControl =
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (event.key === "ArrowLeft" && !inControl) {
         event.preventDefault();
         goPreviousRef.current();
         return;
       }
-      if (event.key === "ArrowRight") {
+      if (event.key === "ArrowRight" && !inControl) {
         event.preventDefault();
         goNextRef.current();
         return;
       }
       if (event.key === "Tab" && !chromeRef.current) {
+        event.preventDefault();
         setChrome(true);
+        window.requestAnimationFrame(() => closeRef.current?.focus());
+        return;
       }
       if (event.key === "Tab" && rootRef.current) {
         const nodes = Array.from(
@@ -672,12 +693,14 @@ export function MediaLightbox({
       role="dialog"
       aria-modal="true"
       aria-label={activeTitle}
-      className="fixed inset-0 z-[80] flex flex-col overflow-hidden bg-black text-white"
+      tabIndex={-1}
+      className="fixed inset-0 z-[80] flex flex-col overflow-hidden bg-black text-white focus:outline-none"
       onFocusCapture={() => {
         if (!chrome) setChrome(true);
       }}
     >
       <header
+        ref={headerRef}
         className={`relative z-20 flex shrink-0 items-center gap-3 bg-black/55 px-4 pb-3 pt-[calc(env(safe-area-inset-top,0px)+0.75rem)] ${chromeClass}`}
         inert={!chrome}
       >
@@ -772,6 +795,7 @@ export function MediaLightbox({
       </div>
 
       <footer
+        ref={footerRef}
         className={`relative z-20 shrink-0 space-y-2 bg-black/55 px-4 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+0.75rem)] ${chromeClass}`}
         inert={!chrome}
       >

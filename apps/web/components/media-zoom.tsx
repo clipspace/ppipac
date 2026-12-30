@@ -29,7 +29,8 @@ const SWIPE_COMMIT_DISTANCE = 48;
 const DISMISS_DISTANCE = 96;
 const DOUBLE_TAP_MS = 320;
 const DOUBLE_TAP_DISTANCE = 32;
-const TAP_DELAY_MS = 260;
+/** Wait slightly longer than the double-tap window before firing a single tap. */
+const TAP_DELAY_MS = DOUBLE_TAP_MS + 20;
 
 function clampScale(scale: number): number {
   if (Number.isNaN(scale)) return ZOOM_MIN;
@@ -482,6 +483,8 @@ export const MediaZoomableImage = forwardRef<MediaZoomHandle, MediaZoomableImage
         };
         pinchedRef.current = true;
         singleGestureRef.current = null;
+        lastTapRef.current = null;
+        cancelTapTimer();
         setInteracting(true);
       }
     }
@@ -529,7 +532,14 @@ export const MediaZoomableImage = forwardRef<MediaZoomHandle, MediaZoomableImage
       if (!gesture || gesture.pointerId !== event.pointerId) return;
       const dx = event.clientX - gesture.startX;
       const dy = event.clientY - gesture.startY;
-      if (Math.hypot(dx, dy) > 6) gesture.moved = true;
+      if (Math.hypot(dx, dy) > 6) {
+        if (!gesture.moved) {
+          // A drag or swipe is not a tap: drop any half-finished double tap.
+          lastTapRef.current = null;
+          cancelTapTimer();
+        }
+        gesture.moved = true;
+      }
       if (gesture.mode === "pan" && isZoomedScale(transformRef.current.scale)) {
         const clamped = clampTranslation(
           { x: gesture.startTranslate.x + dx, y: gesture.startTranslate.y + dy },
@@ -570,7 +580,10 @@ export const MediaZoomableImage = forwardRef<MediaZoomHandle, MediaZoomableImage
       setInteracting(false);
 
       if (wasPinched || !gesture) return;
-      if (event.type === "pointercancel") return;
+      if (event.type === "pointercancel") {
+        lastTapRef.current = null;
+        return;
+      }
 
       const dx = event.clientX - gesture.startX;
       const dy = event.clientY - gesture.startY;

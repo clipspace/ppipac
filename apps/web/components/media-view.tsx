@@ -48,6 +48,7 @@ import { SLOW_FILE_MS, mediaErrorKey } from "@/lib/drive-offload";
 import { formatDuration, mediaKindLabel } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/provider";
 import { outboxUploads } from "@/lib/outbox-upload";
+import { usePreferences } from "@/lib/use-preferences";
 
 type MediaStatus = "idle" | "loading" | "ready" | "gone" | "locked" | "error";
 
@@ -283,6 +284,34 @@ function PlaceholderCard({
   );
 }
 
+function MediaTileState({
+  children,
+  onClick,
+  disabled = false,
+  label,
+}: {
+  children: ReactNode;
+  onClick?: () => void;
+  disabled?: boolean;
+  label?: string;
+}) {
+  const className = `grid aspect-square w-full place-items-center gap-1 overflow-hidden rounded-[10px] p-2 text-center ${BUBBLE_SURFACE}`;
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={disabled}
+        aria-label={label}
+        className={`${className} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-50`}
+      >
+        {children}
+      </button>
+    );
+  }
+  return <div className={className}>{children}</div>;
+}
+
 export function MediaView({
   message,
   senderLabel,
@@ -309,6 +338,27 @@ export function MediaView({
   const objectUrlRef = useRef<string | null>(null);
   /** Repeats what failed: a load, the one opening, revealing or a download. */
   const retryRef = useRef<(() => void) | null>(null);
+  const aliveRef = useRef(true);
+  const mediaIdRef = useRef<string | null>(null);
+  mediaIdRef.current = media?.id ?? null;
+  const preferences = usePreferences();
+  const keepViewOnce = preferences["archive.keep_view_once"] !== false;
+  const revealArchived = Boolean(
+    archivedCopy ||
+      revealed ||
+      (isViewOnce &&
+        keepViewOnce &&
+        (opened || Boolean(message.viewed_at))),
+  );
+  const stillCurrent = (mediaId: string) =>
+    aliveRef.current && mediaIdRef.current === mediaId;
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
 
   const uploadProgressMap = useSyncExternalStore(
     outboxUploads.subscribe,
@@ -318,8 +368,7 @@ export function MediaView({
   const uploadPercent = message.client_id
     ? uploadProgressMap.get(message.client_id) ?? null
     : null;
-  const uploadPending =
-    message.status === "pending" && Boolean(media) && !placeholderMedia;
+  const uploadPending = uploadPercent !== null;
 
   const queueItems = useViewerQueue();
   const ownKey =
@@ -344,18 +393,22 @@ export function MediaView({
       message,
       senderLabel,
       kind: media.kind,
-      reveal: archivedCopy || revealed,
-      exportable:
-        !isViewOnce || opened || revealed || Boolean(message.viewed_at),
+      reveal: revealArchived,
+      exportable: !isViewOnce
+        ? true
+        : revealed ||
+          ((opened || Boolean(message.viewed_at)) && keepViewOnce),
     };
   }, [
     archivedCopy,
     isViewOnce,
+    keepViewOnce,
     media,
     message,
     opened,
     ownKey,
     placeholderMedia,
+    revealArchived,
     revealed,
     senderLabel,
     unopenedViewOnce,
@@ -397,7 +450,7 @@ export function MediaView({
     let cancelled = false;
     let objectUrl: string | null = null;
     api
-      .mediaBlob(previewId, { thumbnail: true, reveal: archivedCopy || revealed })
+      .mediaBlob(previewId, { thumbnail: true, reveal: revealArchived })
       .then((blob) => {
         if (cancelled) return;
         objectUrl = URL.createObjectURL(blob);
@@ -411,7 +464,7 @@ export function MediaView({
       setPreview(null);
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [archivedCopy, previewId, revealed]);
+  }, [revealArchived, previewId]);
 
   useEffect(() => {
     return () => {
@@ -431,6 +484,7 @@ export function MediaView({
     setOpened(false);
     setRevealed(false);
     setConfirmReveal(false);
+    setBusy(false);
     setViewerOpen(false);
     setActiveViewerKey(null);
     retryRef.current = null;
@@ -438,7 +492,6 @@ export function MediaView({
 
   useEffect(() => {
     if (!ownItem || !media) return;
-    if (media.kind !== "image" && media.kind !== "video") return;
     return registerViewerItem(ownItem);
   }, [media, ownItem]);
 
@@ -488,7 +541,7 @@ export function MediaView({
     setStatus("loading");
     setError(null);
     api
-      .mediaBlob(media.id, { reveal: archivedCopy || revealed })
+      .mediaBlob(media.id, { reveal: revealArchived })
       .then((blob) => {
         if (cancelled) return;
         setBlob(blob);
@@ -506,51 +559,70 @@ export function MediaView({
 
   async function openOnce() {
     if (!media || busy) return;
+    const mediaId = media.id;
     setBusy(true);
     setError(null);
     setStatus("loading");
     try {
       // `open=1` is the commit: the server serves the bytes once and records
       // the view itself, so marking it locally first would make this 410.
-      const blob = await api.mediaBlob(media.id, { open: true });
+      const blob = await api.mediaBlob(mediaId, { open: true });
+      if (!stillCurrent(mediaId)) return;
       setBlob(blob);
       setOpened(true);
-      await api.markViewed(message.id);
-      onUpdated({ ...message, viewed_at: new Date().toISOString() });
+      try {
+        await api.markViewed(message.id);
+        if (!stillCurrent(mediaId)) return;
+        onUpdated({ ...message, viewed_at: new Date().toISOString() });
+      } catch {
+        // The bytes are already consumed locally; a receipt failure must not
+        // hide the opened media or invite a second `open=1` request.
+      }
     } catch (cause) {
-      handleFailure(cause, () => void openOnce());
+      if (stillCurrent(mediaId)) {
+        handleFailure(cause, () => void openOnce());
+      }
     } finally {
-      setBusy(false);
+      if (stillCurrent(mediaId)) setBusy(false);
     }
   }
 
   async function reveal() {
     if (!media || busy) return;
+    const mediaId = media.id;
     setBusy(true);
     setError(null);
-    setConfirmReveal(false);
     try {
       const updated = await api.revealMessage(message.id);
+      if (!stillCurrent(mediaId)) return;
       onUpdated(updated);
       setRevealed(true);
       const refreshed = updated.media ?? media;
       const blob = await api.mediaBlob(refreshed.id, { reveal: true });
+      if (!stillCurrent(mediaId)) return;
       setBlob(blob);
       setOpened(true);
+      setConfirmReveal(false);
     } catch (cause) {
-      handleFailure(cause, () => void reveal());
+      if (stillCurrent(mediaId)) {
+        handleFailure(cause, () => void reveal());
+      }
     } finally {
-      setBusy(false);
+      if (stillCurrent(mediaId)) setBusy(false);
     }
   }
 
   async function downloadDocument() {
     if (!media || busy) return;
+    const mediaId = media.id;
     setBusy(true);
     setError(null);
     setStatus("idle");
     try {
-      const blob = await api.mediaBlob(media.id, { reveal: isViewOnce });
+      const blob = await api.mediaBlob(mediaId, {
+        reveal: revealArchived || isViewOnce,
+      });
+      if (!stillCurrent(mediaId)) return;
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = objectUrl;
@@ -563,9 +635,11 @@ export function MediaView({
         setBlob(blob);
       }
     } catch (cause) {
-      handleFailure(cause, () => void downloadDocument());
+      if (stillCurrent(mediaId)) {
+        handleFailure(cause, () => void downloadDocument());
+      }
     } finally {
-      setBusy(false);
+      if (stillCurrent(mediaId)) setBusy(false);
     }
   }
 
@@ -640,6 +714,16 @@ export function MediaView({
   }
 
   if (status === "gone") {
+    if (isTile) {
+      return (
+        <MediaTileState>
+          <AlertIcon className="h-6 w-6 opacity-75" />
+          <span className={`line-clamp-2 text-[11px] leading-4 ${BUBBLE_MUTED}`}>
+            {isViewOnce ? "Unavailable" : "No longer available"}
+          </span>
+        </MediaTileState>
+      );
+    }
     if (!isViewOnce) {
       return (
         <div
@@ -667,6 +751,7 @@ export function MediaView({
           <BubbleButton
             className="mt-1"
             onClick={() => setConfirmReveal(true)}
+            disabled={busy}
           >
             Reveal archived media
           </BubbleButton>
@@ -683,6 +768,20 @@ export function MediaView({
   }
 
   if (status === "locked") {
+    if (isTile) {
+      return (
+        <MediaTileState
+          onClick={() => retryRef.current?.()}
+          disabled={busy}
+          label="Retry locked media"
+        >
+          <AlertIcon className="h-6 w-6 opacity-75" />
+          <span className={`line-clamp-2 text-[11px] leading-4 ${BUBBLE_MUTED}`}>
+            Locked
+          </span>
+        </MediaTileState>
+      );
+    }
     return (
       <MediaProblem
         text={t("settings.backupDrive.offload.file.locked")}
@@ -693,6 +792,20 @@ export function MediaView({
   }
 
   if (isViewOnce && !opened && !revealed && !message.viewed_at && !archivedCopy) {
+    if (isTile) {
+      return (
+        <MediaTileState
+          onClick={openOnce}
+          disabled={busy}
+          label="Open view-once media"
+        >
+          <EyeIcon className="h-6 w-6 opacity-75" />
+          <span className={`line-clamp-2 text-[11px] leading-4 ${BUBBLE_MUTED}`}>
+            {busy ? "Opening…" : "View once"}
+          </span>
+        </MediaTileState>
+      );
+    }
     return (
       <div
         className={`w-full max-w-[280px] space-y-2 p-3 text-[13px] leading-5 ${BUBBLE_CARD}`}
@@ -716,6 +829,16 @@ export function MediaView({
   }
 
   if (isViewOnce && !opened && !revealed && !archivedCopy) {
+    if (isTile) {
+      return (
+        <MediaTileState>
+          <EyeIcon className="h-6 w-6 opacity-75" />
+          <span className={`line-clamp-2 text-[11px] leading-4 ${BUBBLE_MUTED}`}>
+            Opened once
+          </span>
+        </MediaTileState>
+      );
+    }
     return (
       <div
         className={`w-full max-w-[280px] space-y-2 p-2.5 text-[13px] leading-5 ${BUBBLE_CARD}`}
@@ -726,7 +849,10 @@ export function MediaView({
           your server.
         </p>
         {!confirmReveal ? (
-          <BubbleButton onClick={() => setConfirmReveal(true)}>
+          <BubbleButton
+            onClick={() => setConfirmReveal(true)}
+            disabled={busy}
+          >
             Reveal archived media
           </BubbleButton>
         ) : (
@@ -745,10 +871,21 @@ export function MediaView({
     (status === "loading" || (status === "idle" && !url))
   ) {
     if (media.kind === "audio") {
+      if (isTile) {
+        return (
+          <div
+            className={`relative grid aspect-square w-full place-items-center overflow-hidden rounded-[10px] ${BUBBLE_SURFACE}`}
+            aria-label="Loading audio"
+            aria-busy="true"
+          >
+            <MicIcon className="h-6 w-6 shrink-0 animate-pulse opacity-60 motion-reduce:animate-none" />
+          </div>
+        );
+      }
       return (
         <div className="w-full max-w-[280px] space-y-2 rounded-[12px] p-2">
           <div className={`flex items-center gap-2 rounded-[12px] p-2 ${BUBBLE_SURFACE}`}>
-            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-signal text-accent-ink">
+            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-signal text-accent-ink">
               <MicIcon className="h-4 w-4" />
             </span>
             <div className="min-w-0 flex-1 space-y-1.5">
@@ -811,6 +948,20 @@ export function MediaView({
   }
 
   if (status === "error") {
+    if (isTile) {
+      return (
+        <MediaTileState
+          onClick={() => retryRef.current?.()}
+          disabled={busy}
+          label="Retry loading media"
+        >
+          <AlertIcon className="h-6 w-6 opacity-75" />
+          <span className={`line-clamp-2 text-[11px] leading-4 ${BUBBLE_MUTED}`}>
+            Tap to retry
+          </span>
+        </MediaTileState>
+      );
+    }
     return (
       <MediaProblem
         text={error ?? friendlyMediaErrorCopy(media.kind)}
@@ -897,6 +1048,16 @@ export function MediaView({
   }
 
   if (!url) {
+    if (isTile) {
+      return (
+        <MediaTileState>
+          <AlertIcon className="h-6 w-6 opacity-75" />
+          <span className={`line-clamp-2 text-[11px] leading-4 ${BUBBLE_MUTED}`}>
+            Not available
+          </span>
+        </MediaTileState>
+      );
+    }
     return (
       <div
         className={`w-full max-w-[260px] min-h-16 p-2.5 text-[13px] leading-5 ${BUBBLE_CARD}`}
@@ -1115,6 +1276,16 @@ export function MediaView({
       );
     }
     case "audio": {
+      if (isTile) {
+        return (
+          <MediaTileState>
+            <MicIcon className="h-6 w-6 opacity-75" />
+            <span className={`line-clamp-2 text-[11px] leading-4 ${BUBBLE_MUTED}`}>
+              Voice
+            </span>
+          </MediaTileState>
+        );
+      }
       const transcript =
         message.raw_metadata &&
         typeof message.raw_metadata.transcript === "string" &&
@@ -1138,6 +1309,18 @@ export function MediaView({
       );
     }
     default:
+      if (isTile) {
+        return (
+          <a
+            href={url}
+            download={downloadFileName(media)}
+            className={`grid aspect-square w-full place-items-center overflow-hidden rounded-[10px] text-current ${BUBBLE_SURFACE}`}
+            aria-label={`Download ${media.file_name ?? "media"}`}
+          >
+            <DownloadIcon className="h-6 w-6 opacity-75" />
+          </a>
+        );
+      }
       return (
         <a
           href={url}
