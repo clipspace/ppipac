@@ -7,6 +7,7 @@ import { useAuth } from "@/components/providers";
 import { useRealtime } from "@/components/realtime-provider";
 import { ServerBackupGate } from "@/components/server-backup-actions";
 import { ServerBackupProvider } from "@/components/server-backup-provider";
+import { GenZModeRuntime } from "@/components/settings-gen-z";
 import { MobileBar, StatusSheet, StatusSpine } from "@/components/status-spine";
 import { WifiOffIcon } from "@/components/ui/icons";
 import { WhatsAppPanel } from "@/components/whatsapp-panel";
@@ -19,6 +20,9 @@ export interface OutboxBannerStatus {
   failed: number;
   retrying: boolean;
   stalled: number;
+  /** Optional stuck-chat/reason labels supplied by newer callers. */
+  stuckChat?: string | null;
+  reason?: string | null;
 }
 
 interface ControlRoomValue {
@@ -63,7 +67,9 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
       current.paused === next.paused &&
       current.failed === next.failed &&
       current.retrying === next.retrying &&
-      current.stalled === next.stalled
+      current.stalled === next.stalled &&
+      current.stuckChat === next.stuckChat &&
+      current.reason === next.reason
         ? current
         : next,
     );
@@ -132,11 +138,18 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
     online &&
     ((outboxStatus.queued > 0 && outboxStatus.stalled > 0) ||
       outboxStatus.paused > 0);
+  const stuckDetail = [
+    outboxStatus.stuckChat ? `in ${outboxStatus.stuckChat}` : null,
+    outboxStatus.reason ? outboxStatus.reason : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <ControlRoomContext.Provider value={contextValue}>
       <ServerBackupProvider>
-        <div className="app-shell">
+        <GenZModeRuntime />
+        <div className="app-shell bg-paper text-ink">
           <StatusSpine onLock={handleLock} />
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -145,12 +158,13 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
           {showBanner ? (
             <div
               role="status"
-              className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule bg-paper-sunk px-4 py-2 text-xs text-ink"
+              aria-live="polite"
+              className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-rule bg-paper-sunk px-4 py-2 text-meta leading-[18px] text-ink"
             >
               {!online ? (
-                <WifiOffIcon className="h-4 w-4 shrink-0" />
+                <WifiOffIcon className="h-4 w-4 shrink-0 text-moss" />
               ) : null}
-              <span>
+              <span className="min-w-0 flex-1 basis-56">
                 {!online ? (
                   outboxStatus.queued > 0
                     ? `You are offline. ${queuedLabel} will send when the connection returns.`
@@ -158,7 +172,7 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
                 ) : stalledQueued ? (
                   outboxStatus.retrying
                     ? `Sending queued messages… (${outboxStatus.queued} left)`
-                    : `${queuedLabel}. ${
+                    : `${queuedLabel}${stuckDetail ? ` (${stuckDetail})` : ""}. ${
                         outboxStatus.queued === 1 ? "It" : "They"
                       } will send automatically.`
                 ) : outboxStatus.paused > 0 ? (
@@ -180,7 +194,7 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
                 <button
                   type="button"
                   onClick={() => outboxFlushRef.current?.()}
-                  className="font-medium text-ink underline decoration-edge underline-offset-3 hover:decoration-signal"
+                  className="inline-flex min-h-11 shrink-0 items-center rounded-control px-2 text-meta font-medium text-signal underline decoration-edge underline-offset-4 transition-colors hover:decoration-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
                 >
                   {stalledQueued ? "Send now" : "Try again"}
                 </button>
