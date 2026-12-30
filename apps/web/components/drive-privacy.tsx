@@ -6,10 +6,10 @@ import { useI18n } from "@/lib/i18n/provider";
 export function DrivePrivacy() {
   const { t } = useI18n();
   return (
-    <>
-      <p>{t("settings.backupDrive.privacy")}</p>
-      <p className="mt-2">{t("settings.backupDrive.privacyNever")}</p>
-    </>
+    <div className="space-y-2">
+      <p className="yord-meta">{t("settings.backupDrive.privacy")}</p>
+      <p className="yord-meta">{t("settings.backupDrive.privacyNever")}</p>
+    </div>
   );
 }
 
@@ -22,14 +22,13 @@ export function DrivePrivacySection() {
       aria-labelledby="google-drive-title"
       className="mt-10 border-t border-rule pt-6"
     >
-      <h2
-        id="google-drive-title"
-        className="text-xl font-semibold tracking-tight text-ink"
-      >
+      <h2 id="google-drive-title" className="yord-section">
         {t("settings.backupDrive.title")}
       </h2>
-      <div className="mt-3 text-sm leading-6 text-moss">
-        <p className="mb-2">{t("settings.backupDrive.settingsHintConnect")}</p>
+      <div className="mt-3 space-y-2">
+        <p className="yord-body text-moss">
+          {t("settings.backupDrive.settingsHintConnect")}
+        </p>
         <DrivePrivacy />
       </div>
     </section>

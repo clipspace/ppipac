@@ -4,7 +4,7 @@ import { useId, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/dialog";
-import { AlertIcon } from "@/components/ui/icons";
+import { AlertIcon, RetryIcon } from "@/components/ui/icons";
 import { Switch } from "@/components/ui/switch";
 import {
   formatDriveRetryTime,
@@ -66,12 +66,12 @@ export function DriveOffloadSection({
 
   return (
     <div className="border-t border-rule pt-4">
-      <div className="flex items-start justify-between gap-4">
-        <div className="min-w-0">
-          <p id={titleId} className="text-sm font-medium text-ink">
+      <div className="yord-row min-h-14">
+        <div className="yord-row-copy min-w-0">
+          <p id={titleId} className="yord-row-title font-medium">
             {t("settings.backupDrive.offload.title")}
           </p>
-          <p id={hintId} className="mt-0.5 text-xs leading-5 text-moss">
+          <p id={hintId} className="yord-row-subtitle mt-0.5">
             {t("settings.backupDrive.offload.hint", { days })}
           </p>
         </div>
@@ -87,7 +87,7 @@ export function DriveOffloadSection({
       <div className="mt-3 space-y-3 empty:hidden">
         {offload.files > 0 && !back ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-sm leading-6 text-ink tabular-nums">
+            <p className="yord-body tabular-nums">
               {t("settings.backupDrive.offload.summary", amount)}
             </p>
             {offload.enabled ? null : (
@@ -145,10 +145,10 @@ export function DriveOffloadSection({
           </>
         }
       >
-        <div className="space-y-3 text-sm leading-6 text-ink">
-          <p>{t("settings.backupDrive.offload.confirm.body", { days })}</p>
-          <p>{t("settings.backupDrive.offload.confirm.open")}</p>
-          <p className="flex items-start gap-2 border-l-2 border-signal pl-3 font-medium">
+        <div className="space-y-3">
+          <p className="yord-body">{t("settings.backupDrive.offload.confirm.body", { days })}</p>
+          <p className="yord-body">{t("settings.backupDrive.offload.confirm.open")}</p>
+          <p className="yord-notice yord-notice-warn flex items-start gap-2 text-ui font-medium text-ink">
             <AlertIcon className="mt-0.5 h-5 w-5 shrink-0 text-signal" />
             <span>{t("settings.backupDrive.offload.confirm.risk")}</span>
           </p>
@@ -187,7 +187,7 @@ export function DriveOffloadSection({
           </>
         }
       >
-        <p className="text-sm leading-6 text-ink">
+        <p className="yord-body">
           {t("settings.backupDrive.offload.back.body", amount)}
         </p>
       </Modal>
@@ -211,11 +211,13 @@ function OffloadLine({
 }) {
   const { t } = useI18n();
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="space-y-2">
       <p
         role="status"
-        className={`flex min-w-0 items-start gap-2 text-xs leading-5 ${
-          message.tone === "warn" ? "text-ink" : "text-moss"
+        className={`yord-notice flex items-start gap-2 ${
+          message.tone === "warn"
+            ? "yord-notice-warn text-ink"
+            : "yord-notice-plain"
         }`}
       >
         {message.tone === "warn" ? (
@@ -224,36 +226,43 @@ function OffloadLine({
         <span>{text}</span>
       </p>
       {message.action === "reconnect" ? (
-        <Button
-          variant="primary"
-          size="sm"
-          onClick={onReconnect}
-          disabled={connectBusy}
-        >
-          {t(
-            connectBusy
-              ? "settings.backupDrive.connecting"
-              : "settings.backupDrive.reconnect",
-          )}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={onReconnect}
+            disabled={connectBusy}
+          >
+            {t(
+              connectBusy
+                ? "settings.backupDrive.connecting"
+                : "settings.backupDrive.reconnect",
+            )}
+          </Button>
+        </div>
       ) : message.action === "resume" ? (
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={onResume}
-          disabled={disabled}
-        >
-          {t("common.tryAgain")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={onResume}
+            disabled={disabled}
+          >
+            <RetryIcon className="h-4 w-4" />
+            {t("common.tryAgain")}
+          </Button>
+        </div>
       ) : message.action === "disconnect" ? (
-        <Button
-          variant="danger"
-          size="sm"
-          onClick={onGiveUp}
-          disabled={disabled}
-        >
-          {t("settings.backupDrive.offload.disconnect.without")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="danger"
+            size="sm"
+            onClick={onGiveUp}
+            disabled={disabled}
+          >
+            {t("settings.backupDrive.offload.disconnect.without")}
+          </Button>
+        </div>
       ) : null}
     </div>
   );
@@ -296,20 +305,22 @@ function FetchBackProgress({
     .join(" ");
   return (
     <div className="space-y-2">
-      <p className="text-sm leading-6 text-ink tabular-nums">{progress}</p>
-      <div
-        role="progressbar"
-        aria-label={t("settings.backupDrive.offload.back.running")}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={percent}
-        aria-valuetext={progress}
-        className="h-1 w-full bg-rule"
-      >
+      <div className="space-y-2">
+        <p className="yord-body tabular-nums">{progress}</p>
         <div
-          className="h-full bg-ink transition-[width] motion-reduce:transition-none"
-          style={{ width: `${percent}%` }}
-        />
+          role="progressbar"
+          aria-label={t("settings.backupDrive.offload.back.running")}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+          aria-valuetext={progress}
+          className="h-1.5 w-full overflow-hidden rounded-full bg-rule"
+        >
+          <div
+            className="h-full rounded-full bg-signal transition-[width] motion-reduce:transition-none"
+            style={{ width: `${percent}%` }}
+          />
+        </div>
       </div>
       <OffloadLine
         message={message}
@@ -318,9 +329,11 @@ function FetchBackProgress({
         connectBusy={connectBusy}
         {...handlers}
       />
-      <Button variant="quiet" size="sm" onClick={onStop} disabled={disabled}>
-        {t("settings.backupDrive.restore.stop")}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="quiet" size="sm" onClick={onStop} disabled={disabled}>
+          {t("settings.backupDrive.restore.stop")}
+        </Button>
+      </div>
     </div>
   );
 }
@@ -329,8 +342,8 @@ export function DriveLostFiles({ offload }: { offload: DriveOffload }) {
   const { t, locale } = useI18n();
   if (offload.lost_files === 0) return null;
   return (
-    <p className="flex items-start gap-2 text-xs leading-5 text-ink">
-      <AlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-danger" />
+    <p className="yord-notice yord-notice-danger flex items-start gap-2">
+      <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
       <span>
         {t(
           "settings.backupDrive.offload.lost",
@@ -348,7 +361,7 @@ export function DriveUnlinkedFiles({ offload }: { offload: DriveOffload }) {
   return (
     <div className="mt-3 space-y-2">
       {offload.files > 0 ? (
-        <p className="flex items-start gap-2 text-xs leading-5 text-ink">
+        <p className="yord-notice yord-notice-warn flex items-start gap-2 text-ink">
           <AlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-signal" />
           <span>
             {t(
@@ -423,8 +436,8 @@ export function DriveOffloadDisconnectDialog({
       }
     >
       {giveUp ? (
-        <p className="flex items-start gap-2 border-l-2 border-danger pl-3 text-sm font-medium leading-6 text-ink">
-          <AlertIcon className="mt-0.5 h-5 w-5 shrink-0 text-danger" />
+        <p className="yord-notice yord-notice-danger flex items-start gap-2 text-ui font-medium">
+          <AlertIcon className="mt-0.5 h-5 w-5 shrink-0" />
           <span>
             {t(
               pending.lost
@@ -438,25 +451,27 @@ export function DriveOffloadDisconnectDialog({
         </p>
       ) : (
         <div className="space-y-4">
-          <p className="text-sm leading-6 text-ink">
+          <p className="yord-body">
             {t("settings.backupDrive.offload.disconnect.body", amount)}
           </p>
-          <div className="space-y-1.5">
+          <div className="space-y-2">
             <Button variant="primary" onClick={onFetchBack} disabled={busy}>
               {t("settings.backupDrive.offload.disconnect.back")}
             </Button>
-            <p className="text-xs leading-5 text-moss">
+            <p className="yord-meta">
               {t("settings.backupDrive.offload.disconnect.backHint")}
             </p>
           </div>
-          <Button
-            variant="danger"
-            size="sm"
-            onClick={() => setConfirmed(pending)}
-            disabled={busy}
-          >
-            {t("settings.backupDrive.offload.disconnect.without")}
-          </Button>
+          <div>
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={() => setConfirmed(pending)}
+              disabled={busy}
+            >
+              {t("settings.backupDrive.offload.disconnect.without")}
+            </Button>
+          </div>
         </div>
       )}
     </Modal>

@@ -65,30 +65,38 @@ export function DriveDisconnectDialog({
               hint: "settings.backupDrive.disconnectRemoveHint",
             },
           ] as const
-        ).map((option) => (
-          <label
-            key={option.label}
-            className={`flex cursor-pointer items-start gap-3 rounded-control border px-3 py-2.5 ${
-              removeFiles === option.remove ? "border-ink" : "border-rule"
-            }`}
-          >
-            <input
-              type="radio"
-              name={name}
-              checked={removeFiles === option.remove}
-              onChange={() => setRemoveFiles(option.remove)}
-              className="mt-1 accent-current"
-            />
-            <span className="min-w-0">
-              <span className="block text-sm font-medium text-ink">
-                {t(option.label)}
+        ).map((option) => {
+          const selected = removeFiles === option.remove;
+          return (
+            <label
+              key={option.label}
+              className={[
+                "flex min-h-14 cursor-pointer items-start gap-3 rounded-card border p-3.5 transition-colors",
+                "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-signal has-[:focus-visible]:ring-offset-2 has-[:focus-visible]:ring-offset-paper-raised",
+                selected
+                  ? "border-signal bg-wash"
+                  : "border-rule bg-paper-sunk hover:border-edge",
+                busy ? "cursor-not-allowed opacity-45" : "",
+              ].join(" ")}
+            >
+              <input
+                type="radio"
+                name={name}
+                checked={selected}
+                onChange={() => setRemoveFiles(option.remove)}
+                className="mt-1 h-4 w-4 shrink-0 accent-[var(--color-signal)]"
+              />
+              <span className="min-w-0">
+                <span className="block text-ui font-medium text-ink">
+                  {t(option.label)}
+                </span>
+                <span className="mt-0.5 block yord-meta">
+                  {t(option.hint)}
+                </span>
               </span>
-              <span className="block text-xs leading-5 text-moss">
-                {t(option.hint)}
-              </span>
-            </span>
-          </label>
-        ))}
+            </label>
+          );
+        })}
       </fieldset>
     </Modal>
   );

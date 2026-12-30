@@ -51,10 +51,8 @@ export function DriveMediaPanel({
   return (
     <div className="mt-4 space-y-3">
       {media.total_files > 0 ? (
-        <div>
-          <p className="text-sm leading-6 text-ink tabular-nums">
-            {progressText}
-          </p>
+        <div className="space-y-2">
+          <p className="yord-body tabular-nums">{progressText}</p>
           <div
             role="progressbar"
             aria-label={t("settings.backupDrive.media.progressLabel")}
@@ -62,21 +60,23 @@ export function DriveMediaPanel({
             aria-valuemax={100}
             aria-valuenow={percent}
             aria-valuetext={progressText}
-            className="mt-1.5 h-1 w-full bg-rule"
+            className="h-1.5 w-full overflow-hidden rounded-full bg-rule"
           >
             <div
-              className="h-full bg-ink transition-[width] motion-reduce:transition-none"
+              className="h-full rounded-full bg-signal transition-[width] motion-reduce:transition-none"
               style={{ width: `${percent}%` }}
             />
           </div>
         </div>
       ) : null}
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="space-y-2">
         <p
           role="status"
-          className={`flex min-w-0 items-start gap-2 text-xs leading-5 ${
-            message.tone === "warn" ? "text-ink" : "text-moss"
+          className={`yord-notice flex items-start gap-2 ${
+            message.tone === "warn"
+              ? "yord-notice-warn text-ink"
+              : "yord-notice-plain"
           }`}
         >
           {message.tone === "warn" ? (
@@ -90,39 +90,45 @@ export function DriveMediaPanel({
           </span>
         </p>
         {message.action === "reconnect" ? (
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={onReconnect}
-            disabled={connectBusy}
-          >
-            {connectBusy
-              ? t("settings.backupDrive.connecting")
-              : t("settings.backupDrive.reconnect")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={onReconnect}
+              disabled={connectBusy}
+            >
+              {connectBusy
+                ? t("settings.backupDrive.connecting")
+                : t("settings.backupDrive.reconnect")}
+            </Button>
+          </div>
         ) : message.action === "retry" ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => onAction("retry")}
-            disabled={disabled}
-          >
-            <RetryIcon className="h-4 w-4" />
-            {t("common.tryAgain")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => onAction("retry")}
+              disabled={disabled}
+            >
+              <RetryIcon className="h-4 w-4" />
+              {t("common.tryAgain")}
+            </Button>
+          </div>
         ) : control ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => onAction(control)}
-            disabled={disabled}
-          >
-            {t(
-              control === "pause"
-                ? "settings.backupDrive.media.pause"
-                : "settings.backupDrive.media.resume",
-            )}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => onAction(control)}
+              disabled={disabled}
+            >
+              {t(
+                control === "pause"
+                  ? "settings.backupDrive.media.pause"
+                  : "settings.backupDrive.media.resume",
+              )}
+            </Button>
+          </div>
         ) : null}
       </div>
 
@@ -179,7 +185,7 @@ function DriveFailedFiles({
   return (
     <div className="border-t border-rule pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs leading-5 text-danger">
+        <p className="text-meta font-medium text-danger">
           {t("settings.backupDrive.media.failed", {
             count: formatDriveCount(failed, locale),
           })}
@@ -214,27 +220,35 @@ function DriveFailedFiles({
       {open ? (
         <div id={listId} className="mt-2">
           {loadFailed ? (
-            <p role="alert" className="text-xs leading-5 text-danger">
+            <p
+              role="alert"
+              className="yord-notice yord-notice-danger text-meta leading-5"
+            >
               {t("settings.backupDrive.media.failedLoadError")}{" "}
               <button
                 type="button"
                 onClick={() => void load()}
-                className="font-medium underline underline-offset-2"
+                className="rounded-compact font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
               >
                 {t("common.tryAgain")}
               </button>
             </p>
           ) : errors === null ? (
             <div className="space-y-2" aria-busy="true">
-              <div className="skeleton h-3 w-2/3" />
-              <div className="skeleton h-3 w-1/2" />
+              <div className="skeleton h-3 w-2/3 rounded-full" />
+              <div className="skeleton h-3 w-1/2 rounded-full" />
             </div>
           ) : (
             <ul className="max-h-64 divide-y divide-rule overflow-y-auto">
               {errors.map((entry) => (
-                <li key={entry.media_id} className="py-2 text-xs leading-5">
-                  <p className="text-ink">{t(driveFileErrorKey(entry.code))}</p>
-                  <p className="text-moss">
+                <li
+                  key={entry.media_id}
+                  className="space-y-0.5 py-2 first:pt-0 last:pb-0"
+                >
+                  <p className="text-ui leading-5 text-ink">
+                    {t(driveFileErrorKey(entry.code))}
+                  </p>
+                  <p className="yord-meta">
                     {[
                       formatDriveSize(entry.size, locale),
                       formatDriveBackupTime(
