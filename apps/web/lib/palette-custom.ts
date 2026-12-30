@@ -129,6 +129,7 @@ export function parseCustomPalette(value: string): CustomPaletteChoice | null {
 }
 
 export function customScheme(ground: string): PaletteScheme {
+  if (!isHexColor(ground)) return "dark";
   return relativeLuminance(ground) < 0.35 ? "dark" : "light";
 }
 
@@ -250,9 +251,9 @@ function clearsAll(ink: string, surfaces: readonly string[]): boolean {
 }
 
 export function customColors(choice: CustomPaletteChoice): PaletteColors {
-  const scheme = customScheme(choice.colors.ground);
-  const dark = scheme === "dark";
   const ground = normaliseHex(choice.colors.ground, "#141312");
+  const scheme = customScheme(ground);
+  const dark = scheme === "dark";
   const rawSurface = normaliseHex(choice.colors.surface, ground);
   const seedInk = normaliseHex(choice.colors.ink, dark ? "#F2EDE4" : "#111111");
   const seedAccent = normaliseHex(
@@ -334,11 +335,12 @@ export function customColors(choice: CustomPaletteChoice): PaletteColors {
 }
 
 export function deriveCustomPalette(choice: CustomPaletteChoice): Palette {
+  const colors = customColors(choice);
   return {
     id: CUSTOM_PALETTE_ID,
     name: "Custom",
     note: "Your four colours: ground, surface, ink, accent",
-    scheme: customScheme(choice.colors.ground),
-    colors: customColors(choice),
+    scheme: customScheme(colors.ground),
+    colors,
   };
 }

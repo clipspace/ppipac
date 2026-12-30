@@ -54,7 +54,7 @@ import {
   type CustomPaletteChoice,
 } from "@/lib/palette-custom";
 
-interface StoredAppearanceState {
+export interface StoredAppearanceState {
   mode: AppearanceMode;
   schemePreference: SchemePreference;
   paletteSelection: PaletteSelection;
@@ -205,11 +205,21 @@ export function readStoredAppearance(): StoredAppearanceState & {
   };
 }
 
-function paint(
+/**
+ * Applies a complete appearance state to `<html>` (attributes, inline palette
+ * variables, wallpaper and theme-color). Exported for tests; the boot script
+ * performs the same writes before React hydrates.
+ */
+export function applyAppearanceToDocument(
   state: StoredAppearanceState,
   scheme: AppearanceScheme,
+  doc: Pick<Document, "documentElement" | "querySelector"> | null = typeof document ===
+  "undefined"
+    ? null
+    : document,
 ): void {
-  const root = document.documentElement;
+  if (!doc) return;
+  const root = doc.documentElement;
   for (const [name, value] of Object.entries({
     ...appearanceAttributes(state.mode, scheme),
     ...appearanceExtraAttributes(state.extras, state.mode),
@@ -246,10 +256,17 @@ function paint(
     root.style.removeProperty("--appearance-wallpaper");
   }
 
-  const meta = document.querySelector<HTMLMetaElement>(
+  const meta = doc.querySelector<HTMLMetaElement>(
     'meta[name="theme-color"]',
   );
   if (meta) meta.content = tokens.paperSunk;
+}
+
+function paint(
+  state: StoredAppearanceState,
+  scheme: AppearanceScheme,
+): void {
+  applyAppearanceToDocument(state, scheme);
 }
 
 function persistExtras(extras: AppearanceExtras): boolean {
@@ -338,16 +355,18 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
   ]);
 
   const setMode = useCallback((next: AppearanceMode): boolean => {
-    if (!writeKey(APPEARANCE_STORAGE_KEY, next)) return false;
+    const saved = writeKey(APPEARANCE_STORAGE_KEY, next);
+    // Apply in memory even when localStorage is full so the page still
+    // repaints; `false` tells the caller the choice will not survive reload.
     setModeState(next);
-    return true;
+    return saved;
   }, []);
 
   const setSchemePreference = useCallback(
     (next: SchemePreference): boolean => {
-      if (!writeKey(APPEARANCE_SCHEME_STORAGE_KEY, next)) return false;
+      const saved = writeKey(APPEARANCE_SCHEME_STORAGE_KEY, next);
       setSchemePreferenceState(next);
-      return true;
+      return saved;
     },
     [],
   );
@@ -355,9 +374,9 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
   const setPaletteSelection = useCallback(
     (next: PaletteSelection): boolean => {
       if (next === "custom" && !customPalette) return false;
-      if (!writeKey(PALETTE_STORAGE_KEY, next)) return false;
+      const saved = writeKey(PALETTE_STORAGE_KEY, next);
       setPaletteSelectionState(next);
-      return true;
+      return saved;
     },
     [customPalette],
   );
@@ -368,7 +387,6 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
       const parsed = parseCustomPalette(encoded);
       if (!parsed) return false;
       const previousCustom = readKey(CUSTOM_PALETTE_STORAGE_KEY);
-      const previousSelection = readKey(PALETTE_STORAGE_KEY);
       const savedCustom = writeKey(CUSTOM_PALETTE_STORAGE_KEY, encoded);
       const savedSelection =
         savedCustom && writeKey(PALETTE_STORAGE_KEY, "custom");
@@ -389,10 +407,10 @@ export function AppearanceProvider({ children }: { children: React.ReactNode }) 
   const updateExtras = useCallback(
     (patch: Partial<AppearanceExtras>): boolean => {
       const next = { ...extrasRef.current, ...patch };
-      if (!persistExtras(next)) return false;
+      const saved = persistExtras(next);
       extrasRef.current = next;
       setExtrasState(next);
-      return true;
+      return saved;
     },
     [],
   );

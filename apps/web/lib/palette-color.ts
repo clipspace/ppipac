@@ -54,8 +54,8 @@ export interface Palette {
 type Rgb = readonly [number, number, number];
 
 function channels(color: string): Rgb {
-  const hex = color.trim().replace(/^#/, "").slice(0, 6);
-  if (!/^[0-9a-fA-F]{6}$/.test(hex)) {
+  const hex = color.trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(hex)) {
     throw new Error(`palette: not a hex colour: ${color}`);
   }
   return [
@@ -332,9 +332,7 @@ export function schemePalette(
 ): Palette {
   if (palette.scheme === scheme) return palette;
   return {
-    id: palette.id,
-    name: palette.name,
-    note: palette.note,
+    ...palette,
     scheme,
     colors:
       scheme === "light"
