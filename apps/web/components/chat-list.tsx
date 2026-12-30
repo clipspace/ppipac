@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Chat, NotificationLevel } from "@ppipac/contracts";
 
 import { Avatar } from "@/components/avatar";
@@ -9,9 +9,21 @@ import { DriveBackupCard } from "@/components/drive-backup-card";
 import { useConnections } from "@/components/connections-provider";
 import { NewChatDialog } from "@/components/new-chat-dialog";
 import { NotificationLevelPicker } from "@/components/notification-level-picker";
-import { SourceBadge } from "@/components/source-badge";
-import { Button } from "@/components/ui/button";
-import { MoreIcon, SearchIcon } from "@/components/ui/icons";
+import { SourceTag } from "@/components/source-badge";
+import { Button, buttonClass } from "@/components/ui/button";
+import { IconButton } from "@/components/ui/icon-button";
+import {
+  ArchiveIcon,
+  BellOffIcon,
+  BridgeIcon,
+  ClockIcon,
+  CloseIcon,
+  MoreIcon,
+  PencilIcon,
+  PinIcon,
+  PlusIcon,
+  SearchIcon,
+} from "@/components/ui/icons";
 import { useToast } from "@/components/ui/toast";
 import {
   chatSourceId,
@@ -63,6 +75,34 @@ interface ChatListProps {
   className?: string;
 }
 
+function ListEmptyState({
+  title,
+  body,
+  action,
+}: {
+  title: string;
+  body?: string;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-start gap-2.5 px-7 py-12">
+      <span
+        aria-hidden="true"
+        className="mb-0.5 h-0.5 w-[26px] rounded-[1px] bg-signal"
+      />
+      <p className="font-display text-[23px] leading-[32px] font-bold text-ink">
+        {title}
+      </p>
+      {body ? (
+        <p className="max-w-[330px] font-sans text-[15px] leading-[21.75px] text-moss">
+          {body}
+        </p>
+      ) : null}
+      {action ? <div className="mt-2">{action}</div> : null}
+    </div>
+  );
+}
+
 export function ChatList({
   chats,
   loading,
@@ -110,7 +150,12 @@ export function ChatList({
 
   const unreadTotal = chats.reduce(
     (sum, chat) =>
-      sum + (!isSnoozed(chat, nowMs) && chat.unread_count > 0 ? 1 : 0),
+      sum +
+      (!isSnoozed(chat, nowMs) &&
+      effectiveNotificationLevel(chat, nowMs) !== "none" &&
+      chat.unread_count > 0
+        ? 1
+        : 0),
     0,
   );
   const archivedTotal = chats.filter(
@@ -158,13 +203,17 @@ export function ChatList({
     return chats
       .filter((chat) => {
         const snoozed = isSnoozed(chat, nowMs);
+        const muted = effectiveNotificationLevel(chat, nowMs) === "none";
         if (filter === "snoozed") {
           if (!snoozed) return false;
         } else if (snoozed) {
           // Snoozed chats leave the inbox; the Snoozed tab keeps them reachable.
           return false;
         }
-        if (filter === "unread" && chat.unread_count === 0) return false;
+        // Muted chats reveal nothing missed; the unread tab skips them.
+        if (filter === "unread" && (muted || chat.unread_count === 0)) {
+          return false;
+        }
         if (filter === "archived") {
           if (!chat.archived) return false;
         } else if (filter !== "snoozed" && chat.archived) {
@@ -180,6 +229,8 @@ export function ChatList({
         return chatMatchesInboxQuery(chat, needle, previews[chat.id]);
       })
       .sort((a, b) => {
+        const pinDiff = (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0);
+        if (pinDiff !== 0) return pinDiff;
         const at = a.last_message_at ? new Date(a.last_message_at).getTime() : 0;
         const bt = b.last_message_at ? new Date(b.last_message_at).getTime() : 0;
         return bt - at;
@@ -188,105 +239,178 @@ export function ChatList({
 
   return (
     <section
-      className={`flex h-full min-h-0 flex-col border-rule bg-paper-sunk md:border-r ${className}`}
+      className={`flex h-full min-h-0 flex-col border-rule bg-paper md:border-r ${className}`}
       aria-label={t("nav.conversations")}
     >
-      <div className="shrink-0 border-b border-rule px-4 pt-4 pb-2">
-        <div className="flex items-baseline justify-between gap-3">
-          <h2 className="text-xl font-semibold tracking-tight text-ink">
-            {t("nav.conversations")}
-          </h2>
-          <div className="flex items-center gap-3">
+      <div className="shrink-0 border-b border-rule bg-paper pt-3 pb-2">
+        <div className="flex min-h-12 items-center gap-1 pr-2 pl-4">
+          <div className="flex min-w-0 flex-1 items-baseline gap-2">
+            <h2 className="truncate font-sans text-[22px] leading-[27px] font-semibold tracking-[-0.2px] text-signal">
+              {t("nav.conversations")}
+            </h2>
             {unreadTotal > 0 ? (
-              <span className="text-2xs text-moss" aria-live="polite">
+              <span
+                className="shrink-0 text-[11px] leading-[15.4px] text-moss"
+                aria-live="polite"
+              >
                 {t("chat.unread", { count: unreadTotal })}
               </span>
             ) : null}
-            <Link
-              href="/app/sources"
-              className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
-            >
-              {t("nav.sources")}
-            </Link>
+          </div>
+          <div className="flex shrink-0 items-center gap-0.5">
             {onOpenScheduled ? (
-              <button
-                type="button"
+              <IconButton
+                label={t("nav.scheduled")}
+                tooltip={t("nav.later")}
+                icon={<ClockIcon className="h-5 w-5" />}
                 onClick={onOpenScheduled}
-                className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
-              >
-                {t("nav.later")}
-              </button>
+              />
             ) : null}
+            <IconButton
+              label={t("newChat.title")}
+              icon={<PlusIcon className="h-5 w-5" />}
+              onClick={() => setNewChatOpen(true)}
+            />
           </div>
         </div>
 
-        <div className="relative mt-3">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-moss" />
+        <div className="mx-4 mt-2 flex min-h-12 items-center gap-1 rounded-[24px] border border-rule bg-paper-sunk pr-0.5 pl-1 transition-colors focus-within:border-signal focus-within:ring-2 focus-within:ring-signal focus-within:ring-offset-2 focus-within:ring-offset-paper">
+          {onOpenSearch ? (
+            <button
+              type="button"
+              onClick={onOpenSearch}
+              aria-label={t("chat.searchAllMessages")}
+              title={t("chat.searchHint")}
+              className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-moss transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+            >
+              <SearchIcon className="h-[18px] w-[18px]" />
+            </button>
+          ) : (
+            <span
+              aria-hidden="true"
+              className="grid h-11 w-11 shrink-0 place-items-center text-moss"
+            >
+              <SearchIcon className="h-[18px] w-[18px]" />
+            </span>
+          )}
           <input
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={t("chat.searchPlaceholder")}
             aria-label={t("chat.searchPlaceholder")}
-            className="block w-full rounded-control border border-rule bg-paper py-2 pr-2.5 pl-8 text-xs text-ink placeholder:text-moss/80 focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+            className="h-11 min-w-0 flex-1 bg-transparent px-0 text-[15px] leading-[22px] text-ink outline-none placeholder:text-moss focus-visible:outline-none"
           />
+          {query.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label={t("chat.clearSearch")}
+              className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-moss transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+            >
+              <CloseIcon className="h-[18px] w-[18px]" />
+            </button>
+          ) : null}
+          <Link
+            href="/app/sources"
+            aria-label={t("nav.sources")}
+            title={t("nav.sources")}
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-moss transition-colors hover:bg-paper-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+          >
+            <BridgeIcon className="h-[18px] w-[18px]" />
+          </Link>
         </div>
 
-        {onOpenSearch ? (
-          <button
-            type="button"
-            onClick={onOpenSearch}
-            className="mt-2 flex min-h-8 w-full items-center justify-between gap-2 rounded-control border border-dashed border-rule px-2.5 text-2xs text-moss hover:border-edge hover:text-ink"
+        <div className="mt-2.5 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {(["all", "unread", "snoozed", "archived"] as const).map((value) => {
+            const active = filter === value;
+            const count =
+              value === "unread"
+                ? unreadTotal
+                : value === "snoozed"
+                  ? snoozedTotal
+                  : value === "archived"
+                    ? archivedTotal
+                    : 0;
+            return (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setFilter(value)}
+                aria-pressed={active}
+                className={`yord-chip relative min-h-9 shrink-0 gap-1.5 px-3.5 text-[14px] leading-[18px] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] ${
+                  active ? "yord-chip-active" : ""
+                }`}
+              >
+                {t(FILTER_LABELS[value])}
+                {count > 0 ? (
+                  <span
+                    className={`text-[11px] leading-[15.4px] ${
+                      active ? "text-accent-ink" : "text-signal"
+                    }`}
+                  >
+                    {count}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+
+        {sourceOptions.length > 0 ? (
+          <div
+            role="group"
+            aria-label={t("chat.filterBySource")}
+            className="mt-2 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
-            <span className="inline-flex items-center gap-1.5">
-              <SearchIcon className="h-3.5 w-3.5" />
-              {t("chat.searchAllMessages")}
-            </span>
-            <kbd className="rounded border border-rule px-1 py-0.5">⌘K</kbd>
-          </button>
-        ) : null}
-
-        <button
-          type="button"
-          onClick={() => setNewChatOpen(true)}
-          className="mt-2 flex min-h-9 w-full items-center justify-center gap-1.5 rounded-control border border-dashed border-rule px-2.5 text-xs font-medium text-moss hover:border-edge hover:text-ink"
-        >
-          <span aria-hidden="true">＋</span>
-          {t("newChat.title")}
-        </button>
-
-        <div className="mt-2 flex items-center gap-4 border-b border-rule/70">
-          {(["all", "unread", "snoozed", "archived"] as const).map((value) => (
             <button
-              key={value}
               type="button"
-              onClick={() => setFilter(value)}
-              aria-pressed={filter === value}
-              className={`relative -mb-px min-h-9 border-b-2 px-0.5 text-xs font-medium transition-colors max-md:min-h-11 ${
-                filter === value
-                  ? "border-ink text-ink"
-                  : "border-transparent text-moss hover:text-ink"
+              onClick={() => setSourceFilter("all")}
+              aria-pressed={sourceFilter === "all"}
+              className={`yord-chip relative min-h-9 shrink-0 px-3.5 text-[14px] leading-[18px] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] ${
+                sourceFilter === "all" ? "yord-chip-active" : ""
               }`}
             >
-              {t(FILTER_LABELS[value])}
-              {value === "unread" && unreadTotal > 0 ? (
-                <span className="ml-1.5 text-signal">{unreadTotal}</span>
-              ) : null}
-              {value === "snoozed" && snoozedTotal > 0 ? (
-                <span className="ml-1.5 text-moss">{snoozedTotal}</span>
-              ) : null}
-              {value === "archived" && archivedTotal > 0 ? (
-                <span className="ml-1.5 text-moss">{archivedTotal}</span>
-              ) : null}
+              {t("chat.filterAll")}
             </button>
-          ))}
-          {accountOptions.length > 0 ? (
-            <label className="ml-auto flex min-w-0 items-center gap-1.5 text-2xs text-moss">
+            {sourceOptions.map((source) => {
+              const count = chats.filter(
+                (chat) => chatSourceId(chat) === source,
+              ).length;
+              return (
+                <button
+                  key={source}
+                  type="button"
+                  onClick={() => setSourceFilter(source)}
+                  aria-pressed={sourceFilter === source}
+                  className={`yord-chip relative min-h-9 shrink-0 gap-1.5 px-3.5 text-[14px] leading-[18px] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] ${
+                    sourceFilter === source ? "yord-chip-active" : ""
+                  }`}
+                >
+                  {SOURCE_LABELS[source]}
+                  <span
+                    className={`text-[11px] leading-[15.4px] ${
+                      sourceFilter === source
+                        ? "text-accent-ink"
+                        : "text-signal"
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+
+        {accountOptions.length > 0 ? (
+          <div className="mt-2 px-4">
+            <label className="flex min-w-0 items-center gap-2 text-meta text-moss">
               <span className="sr-only">{t("chat.filterByAccount")}</span>
               <select
                 value={accountFilter}
                 onChange={(event) => setAccountFilter(event.target.value)}
-                className="max-w-[9.5rem] rounded-control border border-rule bg-paper py-1 pl-1.5 pr-6 text-2xs text-ink focus-visible:border-signal focus-visible:outline-none"
+                className="h-11 w-full min-w-0 rounded-full border border-rule bg-paper-sunk px-3.5 text-ui text-ink focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
                 aria-label={t("chat.filterByAccount")}
               >
                 <option value="all">{t("chat.allAccounts")}</option>
@@ -298,46 +422,6 @@ export function ChatList({
                 ))}
               </select>
             </label>
-          ) : null}
-        </div>
-
-        {sourceOptions.length > 0 ? (
-          <div
-            role="group"
-            aria-label={t("chat.filterBySource")}
-            className="mt-2 flex gap-1 overflow-x-auto pb-1"
-          >
-            <button
-              type="button"
-              onClick={() => setSourceFilter("all")}
-              aria-pressed={sourceFilter === "all"}
-              className={`min-h-8 shrink-0 border px-2 text-2xs ${
-                sourceFilter === "all"
-                  ? "border-ink bg-ink text-paper"
-                  : "border-rule text-moss hover:border-edge hover:text-ink"
-              } max-md:min-h-11`}
-            >
-              {t("chat.filterAll")}
-            </button>
-            {sourceOptions.map((source) => {
-              const count = chats.filter((chat) => chatSourceId(chat) === source).length;
-              return (
-                <button
-                  key={source}
-                  type="button"
-                  onClick={() => setSourceFilter(source)}
-                  aria-pressed={sourceFilter === source}
-                  className={`min-h-8 shrink-0 border px-2 text-2xs ${
-                    sourceFilter === source
-                      ? "border-ink bg-ink text-paper"
-                      : "border-rule text-moss hover:border-edge hover:text-ink"
-                  } max-md:min-h-11`}
-                >
-                  {SOURCE_LABELS[source]}
-                  <span className="ml-1 opacity-70">{count}</span>
-                </button>
-              );
-            })}
           </div>
         ) : null}
       </div>
@@ -346,183 +430,226 @@ export function ChatList({
         {loading ? (
           <ul aria-label={t("chat.loading")} aria-busy="true">
             {[0, 1, 2, 3, 4, 5].map((row) => (
-              <li key={row} className="flex gap-3 border-b border-rule/70 px-4 py-3.5">
-                <span className="skeleton h-9 w-9 shrink-0 rounded-full" />
-                <span className="min-w-0 flex-1 space-y-2 pt-0.5">
-                  <span className="skeleton block h-3 w-2/5" />
-                  <span className="skeleton block h-2.5 w-4/5" />
+              <li
+                key={row}
+                className="flex min-h-[76px] items-center gap-[13px] border-b border-rule px-5 py-[13px] last:border-b-0"
+              >
+                <span className="skeleton h-[38px] w-[38px] shrink-0 rounded-full" />
+                <span className="min-w-0 flex-1 space-y-2.5">
+                  <span className="skeleton block h-2.5 w-[38%] rounded-[4px]" />
+                  <span className="skeleton block h-2.5 w-[76%] rounded-[4px]" />
                 </span>
               </li>
             ))}
           </ul>
         ) : error ? (
-          <div className="px-4 py-6">
-            <p className="text-sm font-medium text-ink">
-              {serverUnreachable
-                ? t("chat.serverUnreachableTitle")
-                : t("chat.loadFailedTitle")}
-            </p>
-            <p className="mt-1 text-xs leading-5 text-moss">
-              {serverUnreachable
-                ? t("chat.serverUnreachableBody")
-                : error.message}
-            </p>
-            <Button variant="secondary" size="sm" className="mt-3" onClick={onRetry}>
-              {t("common.tryAgain")}
-            </Button>
+          <div role="alert">
+            <ListEmptyState
+              title={
+                serverUnreachable
+                  ? t("chat.serverUnreachableTitle")
+                  : t("chat.loadFailedTitle")
+              }
+              body={
+                serverUnreachable
+                  ? t("chat.serverUnreachableBody")
+                  : error.message
+              }
+              action={
+                <Button variant="secondary" size="sm" onClick={onRetry}>
+                  {t("common.tryAgain")}
+                </Button>
+              }
+            />
           </div>
         ) : chats.length === 0 ? (
-          <div className="px-4 py-6">
-            <p className="text-sm font-medium text-ink">
-              {t("chat.noChatsTitle")}
-            </p>
-            <p className="mt-1 text-xs leading-5 text-moss">
-              {t("chat.noChatsBody")}
-            </p>
-            <Link
-              href="/app/sources"
-              className="mt-3 inline-flex min-h-9 items-center rounded-control border border-edge px-2.5 text-xs font-medium text-ink hover:bg-paper-sunk"
-            >
-              {t("chat.connectSource")}
-            </Link>
-          </div>
+          <ListEmptyState
+            title={t("chat.noChatsTitle")}
+            body={t("chat.noChatsBody")}
+            action={
+              <Link
+                href="/app/sources"
+                className={buttonClass("secondary", "sm")}
+              >
+                {t("chat.connectSource")}
+              </Link>
+            }
+          />
         ) : visible.length === 0 ? (
-          <div className="px-4 py-6">
-            <p className="text-sm font-medium text-ink">
-              {filter === "unread"
+          <ListEmptyState
+            title={
+              filter === "unread"
                 ? t("chat.nothingUnread")
                 : filter === "archived"
                   ? t("chat.nothingArchived")
                   : filter === "snoozed"
                     ? t("chat.nothingSnoozed")
-                    : t("chat.noMatches")}
-            </p>
-            <p className="mt-1 text-xs leading-5 text-moss">
-              {filter === "unread"
+                    : t("chat.noMatches")
+            }
+            body={
+              filter === "unread"
                 ? t("chat.nothingUnreadBody")
                 : filter === "archived"
                   ? t("chat.nothingArchivedBody")
                   : filter === "snoozed"
                     ? t("chat.nothingSnoozedBody")
-                    : t("chat.noMatchesBody", { query: query.trim() })}
-            </p>
-            <Button
-              variant="quiet"
-              size="sm"
-              className="mt-2 -ml-2"
-              onClick={() => {
-                setQuery("");
-                setFilter("all");
-                setSourceFilter("all");
-                setAccountFilter("all");
-              }}
-            >
-              {t("chat.clearFilters")}
-            </Button>
-          </div>
+                    : t("chat.noMatchesBody", { query: query.trim() })
+            }
+            action={
+              <Button
+                variant="quiet"
+                size="sm"
+                onClick={() => {
+                  setQuery("");
+                  setFilter("all");
+                  setSourceFilter("all");
+                  setAccountFilter("all");
+                }}
+              >
+                {t("chat.clearFilters")}
+              </Button>
+            }
+          />
         ) : (
           <ul>
             {visible.map((chat) => {
               const source = chatSourceId(chat);
-              const account = accounts.find(
-                (entry) => entry.id === chatAccountId(chat),
-              );
               const level = effectiveNotificationLevel(chat, nowMs);
+              const muted = level === "none";
+              const mentionsOnly = level === "mentions";
+              const unread = !muted && chat.unread_count > 0;
+              const snoozed = isSnoozed(chat, nowMs);
+              const draft = chat.draft?.trim() ?? "";
+              const labels = chat.labels ?? [];
               const menuOpen = menuChatId === chat.id;
+              const active = activeId === chat.id;
+              const title = chat.title.trim() || t("chat.conversationFallback");
+              const time = chat.last_message_at
+                ? formatRelativeTime(chat.last_message_at)
+                : "";
+              const snoozeLabel =
+                snoozed && chat.snoozed_until
+                  ? t("chat.snoozedUntil", {
+                      time: formatDueTime(chat.snoozed_until),
+                    })
+                  : "";
+              const previewText = draft
+                ? t("chat.draftPrefix", { draft })
+                : muted
+                  ? t("chat.muted")
+                  : chatPreview(chat, previews[chat.id]);
+
               return (
-                <li key={chat.id} className="border-b border-rule/70">
-                  <div className="flex items-stretch">
+                <li
+                  key={chat.id}
+                  className="relative after:pointer-events-none after:absolute after:left-[71px] after:right-0 after:bottom-0 after:h-px after:bg-rule after:content-[''] last:after:hidden"
+                >
                   <Link
                     href={`/app/chat/${chat.id}`}
-                    aria-current={activeId === chat.id ? "page" : undefined}
-                    className={`chat-row flex min-w-0 flex-1 gap-3 px-4 py-3 transition-colors ${
-                      activeId === chat.id
-                        ? "bg-paper"
-                        : "hover:bg-[color-mix(in_srgb,var(--color-paper)_55%,transparent)]"
-                    }`}
+                    aria-current={active ? "page" : undefined}
+                    className={`chat-row group relative flex min-h-[72px] min-w-0 flex-1 items-center gap-3 px-4 transition-colors duration-[120ms] ease-[var(--ease-out)] focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset active:scale-[0.995] ${
+                      active ? "bg-paper-raised" : "bg-paper hover:bg-paper-raised"
+                    } ${onSetNotificationLevel ? "pr-12" : ""}`}
                   >
-                    <Avatar
-                      name={chat.title}
-                      chatId={chat.id}
-                      enabled={sourceHasProfilePhotos(source) || Boolean(chat.avatar_url)}
-                      size={36}
-                      tone={chat.unread_count > 0 ? "unread" : "default"}
-                      className="mt-0.5"
-                    />
+                    {active ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-3 bottom-3 left-0 w-0.5 rounded-full bg-signal"
+                      />
+                    ) : null}
+                    <span className="relative shrink-0">
+                      <Avatar
+                        name={title}
+                        src={chat.avatar_url}
+                        chatId={chat.id}
+                        enabled={sourceHasProfilePhotos(source)}
+                        size={48}
+                      />
+                      <SourceTag source={source} />
+                    </span>
 
                     <span className="min-w-0 flex-1">
-                      <span className="flex items-baseline justify-between gap-2">
+                      <span className="flex items-center gap-1.5">
                         <span
-                          className={`truncate text-sm ${
-                            chat.unread_count > 0
-                              ? "font-semibold text-ink"
-                              : "font-medium text-ink"
+                          className={`min-w-0 flex-1 truncate font-sans text-[16px] leading-[21px] text-ink ${
+                            unread ? "font-semibold" : "font-normal"
                           }`}
                         >
-                          {chat.title}
+                          {title}
                         </span>
-                        <span className="shrink-0 text-2xs text-moss">
-                          {chat.last_message_at
-                            ? formatRelativeTime(chat.last_message_at)
-                            : ""}
-                        </span>
-                      </span>
-
-                      <span className="mt-0.5 flex items-center gap-1.5">
-                        <SourceBadge source={source} />
-                        {account ? (
-                          <span className="min-w-0 truncate text-2xs text-moss">
-                            {account.display_name}
-                            {isMockAccount(account) ? " · mock" : ""}
+                        {chat.pinned ? (
+                          <PinIcon className="h-3 w-3 shrink-0 text-moss" />
+                        ) : null}
+                        {mentionsOnly ? (
+                          <span className="shrink-0 rounded-full border border-rule bg-paper-raised px-1.5 py-px text-[11px] leading-[15.4px] font-medium text-moss">
+                            {t("chat.mentions")}
+                          </span>
+                        ) : null}
+                        {snoozed ? (
+                          <span
+                            className="inline-flex shrink-0 items-center text-signal"
+                            title={snoozeLabel}
+                          >
+                            <ClockIcon className="h-3 w-3" />
+                            <span className="sr-only">{snoozeLabel}</span>
                           </span>
                         ) : null}
                         {chat.archived ? (
-                          <span className="text-2xs text-moss">
-                            · {t("chat.archived")}
+                          <span className="inline-flex shrink-0 items-center text-moss">
+                            <ArchiveIcon className="h-3 w-3" />
+                            <span className="sr-only">{t("chat.archived")}</span>
                           </span>
                         ) : null}
-                        {level === "none" ? (
-                          <span className="text-2xs text-moss">
-                            · {t("chat.muted")}
-                          </span>
-                        ) : level === "mentions" ? (
-                          <span className="text-2xs text-moss">
-                            · {t("chat.mentionsOnly")}
-                          </span>
-                        ) : null}
-                        {chat.snoozed_until && isSnoozed(chat, nowMs) ? (
-                          <span className="min-w-0 truncate text-2xs text-moss">
-                            ·{" "}
-                            {t("chat.snoozedUntil", {
-                              time: formatDueTime(chat.snoozed_until),
-                            })}
-                          </span>
-                        ) : null}
-                        {chat.unread_count > 0 ? (
-                          <span
-                            className="ml-auto inline-flex min-h-4 min-w-4 items-center justify-center bg-signal px-1 text-2xs leading-4 font-semibold text-paper"
-                            aria-label={t("chat.unread", {
-                              count: chat.unread_count,
-                            })}
-                          >
-                            {chat.unread_count > 99 ? "99+" : chat.unread_count}
+                        {time ? (
+                          <span className="shrink-0 text-[11px] leading-[15.4px] tabular-nums text-moss">
+                            {time}
                           </span>
                         ) : null}
                       </span>
 
-                      <span
-                        className={`mt-0.5 block truncate text-xs ${
-                          chat.unread_count > 0 ? "text-ink" : "text-moss"
-                        }`}
-                      >
-                        {chatPreview(chat, previews[chat.id])}
+                      <span className="mt-1 flex min-w-0 items-center gap-1.5">
+                        {draft ? (
+                          <PencilIcon className="h-3 w-3 shrink-0 text-signal" />
+                        ) : muted ? (
+                          <BellOffIcon className="h-3 w-3 shrink-0 text-moss" />
+                        ) : null}
+                        <span
+                          className={`min-w-0 flex-1 truncate font-sans text-[13.5px] leading-[18px] ${
+                            draft ? "text-signal" : "text-moss"
+                          }`}
+                        >
+                          {previewText}
+                        </span>
+                        {labels.slice(0, 2).map((label) => (
+                          <span
+                            key={label}
+                            className="max-w-20 shrink-0 truncate text-[11px] leading-[15.4px] text-signal"
+                            title={label}
+                          >
+                            {label}
+                          </span>
+                        ))}
+                        {unread ? (
+                          <span className="ml-auto inline-flex shrink-0 items-center">
+                            <span
+                              aria-hidden="true"
+                              className="h-2.5 w-2.5 rounded-full bg-signal"
+                            />
+                            <span className="sr-only">
+                              {t("chat.unread", {
+                                count: chat.unread_count,
+                              })}
+                            </span>
+                          </span>
+                        ) : null}
                       </span>
                     </span>
                   </Link>
+
                   {onSetNotificationLevel ? (
                     <div
                       ref={menuOpen ? menuRef : undefined}
-                      className="relative flex shrink-0 items-start pr-1 pt-2.5"
+                      className="absolute top-1/2 right-1 z-10 -translate-y-1/2"
                     >
                       <button
                         type="button"
@@ -534,17 +661,17 @@ export function ChatList({
                         aria-label={t("notifications.title")}
                         aria-haspopup="menu"
                         aria-expanded={menuOpen}
-                        className="grid h-8 w-8 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink max-md:h-11 max-md:w-11"
+                        className="grid h-11 w-11 place-items-center rounded-full text-moss transition-colors hover:bg-paper-sunk hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
                       >
-                        <MoreIcon className="h-4 w-4" />
+                        <MoreIcon className="h-[18px] w-[18px]" />
                       </button>
                       {menuOpen ? (
                         <div
                           role="menu"
                           aria-label={t("notifications.title")}
-                          className="absolute top-10 right-0 z-30 w-56 border border-edge bg-paper-raised py-1 shadow-none"
+                          className="absolute top-full right-0 z-30 mt-1 w-56 rounded-xl border border-rule bg-paper-raised p-1 shadow-[var(--shadow-card)] [&_button]:min-h-11"
                         >
-                          <p className="px-2.5 py-1 text-2xs font-semibold text-ink">
+                          <p className="px-2.5 py-1 text-[11px] leading-[15.4px] font-semibold text-ink">
                             {t("notifications.title")}
                           </p>
                           <NotificationLevelPicker
@@ -569,8 +696,8 @@ export function ChatList({
                       ) : null}
                     </div>
                   ) : null}
-                  </div>
-                  {isSnoozed(chat, nowMs) && onUnsnooze ? (
+
+                  {snoozed && onUnsnooze ? (
                     <div className="flex justify-end px-4 pb-2">
                       <Button
                         variant="quiet"
