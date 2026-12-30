@@ -122,14 +122,17 @@ function UnlockForm() {
     } catch (cause) {
       const decision = decideUnlockKey(cause);
       if (isLockoutError(cause)) {
+        // The dedicated lockout alert below owns this copy; do not duplicate it
+        // through the field error or the retry hint.
         setLockout(true);
-        setError(t("newChat.errRateLimited"));
+        setError(null);
+        setHintVisible(false);
       } else {
         setError(authErrorMessage(cause, t));
+        // A transport failure is not a wrong secret; keep the lock hint quiet
+        // while the offline notice explains what happened.
+        setHintVisible(decision !== "keep");
       }
-      // A transport failure is not a wrong secret; keep the lock hint quiet
-      // while the offline notice explains what happened.
-      setHintVisible(decision !== "keep");
       setPending(false);
     }
   }

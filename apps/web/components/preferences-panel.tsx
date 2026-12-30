@@ -7,7 +7,6 @@ import {
   useEffect,
   useRef,
   useState,
-  type KeyboardEvent,
 } from "react";
 
 import {
@@ -20,6 +19,7 @@ import {
   type UserPreferences,
 } from "@ppipac/contracts";
 
+import { AutoLockPicker } from "@/components/auto-lock-picker";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { api, isApiError } from "@/lib/api";
@@ -31,9 +31,6 @@ import {
 } from "@/lib/custom-emoji-palette";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import {
-  AUTO_LOCK_MAX_MINUTES,
-  AUTO_LOCK_MIN_MINUTES,
-  AUTO_LOCK_STEP_MINUTES,
   mergePreferences,
   PREFERENCE_ENUM_OPTIONS,
   PREFERENCE_GROUPS,
@@ -400,20 +397,21 @@ export function PreferencesPanel() {
                     aria-busy={busy || undefined}
                   >
                     {labelBlock}
-                    <AutoLockInput
-                      value={
-                        typeof value === "number"
-                          ? value
-                          : Number(
-                              PREFERENCE_DEFAULTS["system.auto_lock_minutes"],
-                            )
-                      }
-                      label={label}
-                      disabled={locked}
-                      labelledBy={labelId}
-                      describedBy={describedBy}
-                      onCommit={(next) => void commit(key, next)}
-                    />
+                    <div className="mt-2.5">
+                      <AutoLockPicker
+                        value={
+                          typeof value === "number"
+                            ? value
+                            : Number(
+                                PREFERENCE_DEFAULTS["system.auto_lock_minutes"],
+                              )
+                        }
+                        disabled={locked}
+                        labelledBy={labelId}
+                        describedBy={describedBy}
+                        onCommit={(next) => void commit(key, next)}
+                      />
+                    </div>
                   </div>
                 );
               }
@@ -476,97 +474,3 @@ export function PreferencesPanel() {
   );
 }
 
-interface AutoLockInputProps {
-  value: number;
-  label: string;
-  disabled?: boolean;
-  labelledBy: string;
-  describedBy?: string;
-  onCommit: (next: number) => void;
-}
-
-function AutoLockInput({
-  value,
-  label,
-  disabled,
-  labelledBy,
-  describedBy,
-  onCommit,
-}: AutoLockInputProps) {
-  const [draft, setDraft] = useState(String(value));
-
-  useEffect(() => {
-    setDraft(String(value));
-  }, [value]);
-
-  function commit(raw: string = draft) {
-    const parsed = Number.parseInt(raw, 10);
-    if (!Number.isFinite(parsed)) {
-      setDraft(String(value));
-      return;
-    }
-    const clamped = Math.min(
-      AUTO_LOCK_MAX_MINUTES,
-      Math.max(AUTO_LOCK_MIN_MINUTES, parsed),
-    );
-    setDraft(String(clamped));
-    if (clamped !== value) onCommit(clamped);
-  }
-
-  function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      event.currentTarget.blur();
-    }
-  }
-
-  const stepClass = [
-    "grid h-11 w-11 shrink-0 place-items-center rounded-control border border-edge text-ui text-ink transition-colors",
-    "hover:bg-paper-sunk active:opacity-70",
-    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper",
-    "disabled:cursor-not-allowed",
-  ].join(" ");
-
-  return (
-    <div
-      className={[
-        "mt-2.5 flex shrink-0 items-center gap-1.5",
-        disabled ? "opacity-45" : "",
-      ].join(" ")}
-    >
-      <button
-        type="button"
-        aria-label={`${label} −`}
-        disabled={disabled}
-        onClick={() => commit(String(value - AUTO_LOCK_STEP_MINUTES))}
-        className={stepClass}
-      >
-        −
-      </button>
-      <input
-        type="number"
-        inputMode="numeric"
-        min={AUTO_LOCK_MIN_MINUTES}
-        max={AUTO_LOCK_MAX_MINUTES}
-        step={AUTO_LOCK_STEP_MINUTES}
-        value={draft}
-        disabled={disabled}
-        aria-labelledby={labelledBy}
-        aria-describedby={describedBy}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={() => commit()}
-        onKeyDown={handleKeyDown}
-        className="yord-input h-11 min-h-11 w-20 px-2 text-center tabular-nums disabled:cursor-not-allowed"
-      />
-      <button
-        type="button"
-        aria-label={`${label} +`}
-        disabled={disabled}
-        onClick={() => commit(String(value + AUTO_LOCK_STEP_MINUTES))}
-        className={stepClass}
-      >
-        +
-      </button>
-    </div>
-  );
-}

@@ -57,6 +57,7 @@ import {
 import { useI18n } from "@/lib/i18n";
 import { captionRetryTarget } from "@/lib/media-group";
 import { isOptimisticId } from "@/lib/message-store";
+import { previewUrlForMessage } from "@/lib/link-preview";
 import { resolveReplyQuote } from "@/lib/reply-quote";
 import { isOutboxPausedMessage, outboxWaitReason } from "@/lib/outbox";
 import { isMessagePinnedAt, PIN_DURATIONS } from "@/lib/pinned";
@@ -88,6 +89,8 @@ interface MessageItemProps {
   directChat?: boolean;
   /** True only on the newest outgoing message that carries readers. */
   showSeenBy?: boolean;
+  /** Chat-level muted/archived/snoozed/preview privacy gate. */
+  linkPreviewsDisabled?: boolean;
   threadReplies?: number;
   onJumpToMessage?: (messageId: string) => void;
   onReply: (message: Message) => void;
@@ -136,6 +139,7 @@ export function MessageItem({
   directory = null,
   directChat = false,
   showSeenBy = false,
+  linkPreviewsDisabled = false,
   threadReplies = 0,
   onJumpToMessage,
   onReply,
@@ -293,21 +297,17 @@ export function MessageItem({
           },
         )
       : null;
-  let previewUrl: string | null = null;
-  if (
-    displayText &&
-    !poll &&
-    !message.deleted &&
-    !message.view_once &&
-    !hidden
-  ) {
-    const link = linkify(displayText).find(
-      (part) => part.type === "link" && Boolean(part.href),
-    );
-    if (link?.href && /^https?:\/\//i.test(link.href)) {
-      previewUrl = link.href;
-    }
-  }
+  const previewUrl =
+    previewUrlForMessage(message, {
+      disabled: linkPreviewsDisabled,
+      hidden,
+    }) ??
+    (caption
+      ? previewUrlForMessage(caption, {
+          disabled: linkPreviewsDisabled,
+          hidden,
+        })
+      : null);
 
   async function pinFor(durationSeconds: number) {
     if (!onPin || pinBusy) return;
@@ -786,7 +786,9 @@ export function MessageItem({
             ) : (
               <>
                 {textBody}
-                {previewUrl ? <LinkPreviewCard url={previewUrl} /> : null}
+                {previewUrl ? (
+                  <LinkPreviewCard url={previewUrl} disabled={linkPreviewsDisabled} />
+                ) : null}
                 {threadLink}
               </>
             )}

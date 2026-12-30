@@ -37,7 +37,6 @@ import {
   whatsappStatusWord,
   whatsappUiState,
   type WhatsAppCountry,
-  type WhatsAppPairingCode,
 } from "@/lib/whatsapp-status";
 
 interface WhatsAppPanelProps {
@@ -69,7 +68,14 @@ function browserRegion(): string {
 
 export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
   const { token } = useAuth();
-  const { bridgeStatus, setBridgeStatus, qr, clearQr, subscribe } = useRealtime();
+  const {
+    bridgeStatus,
+    setBridgeStatus,
+    qr,
+    clearQr,
+    pairingCode,
+    clearPairingCode,
+  } = useRealtime();
   const { t, locale } = useI18n();
 
   const [loading, setLoading] = useState(false);
@@ -81,7 +87,6 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
   const [confirmLogout, setConfirmLogout] = useState(false);
 
   const [showQr, setShowQr] = useState(false);
-  const [pairingCode, setPairingCode] = useState<WhatsAppPairingCode | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [codeCopied, setCodeCopied] = useState(false);
   const [openNote, setOpenNote] = useState<string | null>(null);
@@ -180,24 +185,7 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
     };
   }, [open, setBridgeStatus]);
 
-  /* ------------------------------------------- pairing code WS + timer */
-
-  useEffect(() => {
-    if (!open) return;
-    return subscribe((event) => {
-      const record = event as { type?: string; data?: unknown };
-      if (record.type !== "whatsapp.pairing_code") return;
-      const data = record.data as Partial<WhatsAppPairingCode> | null;
-      if (!data || typeof data.code !== "string" || !data.code.trim()) return;
-      if (typeof data.phone_number !== "string" || !data.phone_number) return;
-      if (typeof data.expires_at !== "string" || !data.expires_at) return;
-      setPairingCode({
-        code: data.code.trim(),
-        phone_number: data.phone_number,
-        expires_at: data.expires_at,
-      });
-    });
-  }, [open, subscribe]);
+  /* ------------------------------------------- pairing code timer */
 
   useEffect(() => {
     if (!qr && !pairingCode) return;
@@ -209,15 +197,15 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
   // A failed/connected/stopped attempt leaves no usable code on screen.
   useEffect(() => {
     if (uiState === "connected" || uiState === "disconnected" || uiState === "error") {
-      setPairingCode(null);
+      clearPairingCode();
       refreshedKey.current = null;
     }
-  }, [bridgeStatus, uiState]);
+  }, [bridgeStatus, clearPairingCode, uiState]);
 
   useEffect(() => {
     if (!open) return;
     return () => {
-      setPairingCode(null);
+      clearPairingCode();
       setCodeCopied(false);
       setOpenNote(null);
       setCountryOpen(false);
@@ -233,7 +221,7 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
       }
       clearQr();
     };
-  }, [open, clearQr]);
+  }, [open, clearQr, clearPairingCode]);
 
   /* ------------------------------------------------------------- actions */
 
@@ -242,7 +230,7 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
       setStarting(true);
       setError(null);
       clearQr();
-      setPairingCode(null);
+      clearPairingCode();
       phoneAttempt.current = request?.phoneNumber !== undefined;
       if (request?.phoneNumber !== undefined) setShowQr(false);
       try {
@@ -261,26 +249,26 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
         setStarting(false);
       }
     },
-    [clearQr, setBridgeStatus],
+    [clearQr, clearPairingCode, setBridgeStatus],
   );
 
   const cancelAttempt = useCallback(() => {
     phoneAttempt.current = false;
-    setPairingCode(null);
+    clearPairingCode();
     refreshedKey.current = null;
     void stopWhatsAppSession(tokenRef.current)
       .then((status) => setBridgeStatus(status))
       .catch(() => {
         // The attempt dies with the next start either way.
       });
-  }, [setBridgeStatus]);
+  }, [clearPairingCode, setBridgeStatus]);
 
   const requestCodeFor = useCallback(
     async (digits: string) => {
       setPhoneBusy(true);
       setPhoneError(null);
       refreshedKey.current = null;
-      setPairingCode(null);
+      clearPairingCode();
       await startSession({ phoneNumber: digits });
       setPhoneBusy(false);
     },
@@ -380,7 +368,7 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
     setError(null);
     try {
       await api.logoutWhatsApp();
-      setPairingCode(null);
+      clearPairingCode();
       setShowQr(false);
       clearQr();
       setUnavailable(false);
@@ -669,7 +657,7 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
                   {t("connect.codeInClipboardWeb")}
                 </p>
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="yord-meta" aria-live="polite">
+                  <p className="yord-meta" aria-live="off">
                     {codeView.expiring
                       ? t("connect.newCodeIn", {
                           time: pairingCountdown(codeView.secondsLeft),
@@ -739,7 +727,11 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
                 </button>
               </div>
             ) : showQr ? (
-              qr && !qrExpired ? (
+              <>
+                <span className="sr-only" role="status" aria-live="polite">
+                  {qrExpired ? t("connect.codeExpiredShowNew") : ""}
+                </span>
+                {qr && !qrExpired ? (
                 <div className="space-y-4">
                   <div className="flex justify-center">
                     <div className="qr-frame mx-auto w-full max-w-[17rem] p-4">
@@ -755,7 +747,7 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="yord-meta" aria-live="polite">
+                    <p className="yord-meta" aria-live="off">
                       {t("connect.expiresIn", {
                         time: pairingCountdown(qrSeconds),
                       })}
@@ -805,7 +797,8 @@ export function WhatsAppPanel({ open, onClose }: WhatsAppPanelProps) {
                     {t("connect.usePhoneNumberInstead")}
                   </button>
                 </div>
-              )
+              )}
+              </>
             ) : (
               <div className="space-y-4">
                 <Field

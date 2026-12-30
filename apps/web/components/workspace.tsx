@@ -1620,6 +1620,20 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     }
   }, [authStatus, locked, user?.id]);
 
+  const outboxByChat = useMemo(() => {
+    const grouped = new Map<string, OutboxEntry[]>();
+    for (const entry of outboxEntries) {
+      const list = grouped.get(entry.chat_id);
+      if (list) list.push(entry);
+      else grouped.set(entry.chat_id, [entry]);
+    }
+    const counts: Record<string, ReturnType<typeof outboxCounts>> = {};
+    for (const [chatId, entries] of grouped) {
+      counts[chatId] = outboxCounts(entries);
+    }
+    return counts;
+  }, [outboxEntries]);
+
   const outboxBannerStatus = useMemo(() => {
     const counts = outboxCounts(outboxEntries);
     const waiting = waitingOutboxCount(outboxEntries);
@@ -2910,6 +2924,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             error={chatsError}
             activeId={chatId}
             previews={previews}
+            outboxByChat={outboxByChat}
             nowMs={nowMs}
             onRetry={() => void loadChats()}
             onOpenSearch={() => setPaletteOpen(true)}

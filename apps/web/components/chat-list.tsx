@@ -13,6 +13,7 @@ import { SourceTag } from "@/components/source-badge";
 import { Button, buttonClass } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import {
+  AlertIcon,
   ArchiveIcon,
   BellOffIcon,
   BridgeIcon,
@@ -53,12 +54,21 @@ const FILTER_LABELS: Record<Filter, TranslationKey> = {
   archived: "chat.filterArchived",
 };
 
+export interface ChatOutboxCounts {
+  queued: number;
+  sending: number;
+  failed: number;
+  paused: number;
+}
+
 interface ChatListProps {
   chats: Chat[];
   loading: boolean;
   error: Error | null;
   activeId: string | null;
   previews: Record<string, string>;
+  /** Per-chat local outbox counts (queued/sending/failed/paused). */
+  outboxByChat?: Record<string, ChatOutboxCounts>;
   nowMs: number;
   onRetry: () => void;
   /** Opens the global search palette. */
@@ -109,6 +119,7 @@ export function ChatList({
   error,
   activeId,
   previews,
+  outboxByChat = {},
   nowMs,
   onRetry,
   onOpenSearch,
@@ -538,6 +549,16 @@ export function ChatList({
                 : muted
                   ? t("chat.muted")
                   : chatPreview(chat, previews[chat.id]);
+              const outbox = outboxByChat[chat.id];
+              const outboxFailed = (outbox?.failed ?? 0) > 0;
+              const outboxPending = outbox
+                ? outbox.queued + outbox.sending + outbox.failed + outbox.paused
+                : 0;
+              const outboxLabel = outboxFailed
+                ? t("outbox.willRetry")
+                : outbox && outbox.paused > 0 && outbox.queued === 0
+                  ? t("offline.outboxLockedOther", { count: outboxPending })
+                  : t("offline.outboxQueuedOther", { count: outboxPending });
 
               return (
                 <li
@@ -608,6 +629,22 @@ export function ChatList({
                       </span>
 
                       <span className="mt-1 flex min-w-0 items-center gap-1.5">
+                        {outboxPending > 0 ? (
+                          <span
+                            className={`inline-flex shrink-0 items-center gap-0.5 text-[11px] leading-[15.4px] tabular-nums ${
+                              outboxFailed ? "text-danger" : "text-signal"
+                            }`}
+                            title={outboxLabel}
+                            aria-label={outboxLabel}
+                          >
+                            {outboxFailed ? (
+                              <AlertIcon className="h-3 w-3 shrink-0" />
+                            ) : (
+                              <ClockIcon className="h-3 w-3 shrink-0" />
+                            )}
+                            <span aria-hidden="true">{outboxPending}</span>
+                          </span>
+                        ) : null}
                         {draft ? (
                           <PencilIcon className="h-3 w-3 shrink-0 text-signal" />
                         ) : muted ? (
