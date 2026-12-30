@@ -43,6 +43,7 @@ import {
   DRIVE_RETENTION_MAX,
   DRIVE_RETENTION_MIN,
   cleanDriveCallbackUrl,
+  driveBackupStatusPhase,
   driveCallbackToast,
   driveErrorKey,
   driveErrorKeyFor,
@@ -630,142 +631,149 @@ function DriveBackupAccountSettings() {
   const lastSizeText = formatDriveBackupSize(status?.last_backup_size, appLocale);
   const needsReconnect = status ? driveNeedsReconnect(status) : false;
   const retentionCount = status?.retention_keep ?? DRIVE_RETENTION_DEFAULT;
+  const phase = driveBackupStatusPhase(status);
 
   return (
-    <div className="mt-2 space-y-3">
-      <p className="text-sm leading-6 text-moss">
+    <div
+      className="mt-1 space-y-4"
+      data-drive-state={isPlain ? "off" : phase}
+    >
+      <p className="yord-body text-moss">
         {t("settings.backupDrive.lede")}
       </p>
 
       {otherAccount && status?.configured ? (
         <div
           role="alert"
-          className="space-y-2 rounded-card border border-rule bg-paper-sunk px-4 py-3"
+          className="yord-notice yord-notice-warn flex items-start gap-3"
         >
-          <p className="flex items-start gap-2 text-sm leading-6 text-ink">
-            <AlertIcon className="mt-0.5 h-5 w-5 shrink-0 text-signal" />
-            <span>{t("settings.backupDrive.offload.otherAccount")}</span>
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => void handleConnect()}
-              disabled={connectBusy}
-            >
-              {t("settings.backupDrive.connect")}
-            </Button>
-            <Button
-              variant="quiet"
-              size="sm"
-              onClick={() => void handleConnect(true)}
-              disabled={connectBusy}
-            >
-              {t("settings.backupDrive.offload.otherAccountAction")}
-            </Button>
+          <AlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-signal" />
+          <div className="min-w-0 flex-1 space-y-3">
+            <p className="yord-meta text-ink">
+              {t("settings.backupDrive.offload.otherAccount")}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => void handleConnect()}
+                disabled={connectBusy}
+              >
+                {t("settings.backupDrive.connect")}
+              </Button>
+              <Button
+                variant="quiet"
+                size="sm"
+                onClick={() => void handleConnect(true)}
+                disabled={connectBusy}
+              >
+                {t("settings.backupDrive.offload.otherAccountAction")}
+              </Button>
+            </div>
           </div>
         </div>
       ) : null}
 
       {isPlain ? (
-        <div className="rounded-card border border-rule bg-paper-sunk px-4 py-3 text-ink">
-          <div className="flex items-start gap-2">
-            <AlertIcon className="mt-0.5 h-5 w-5 shrink-0 text-signal" />
-            <div className="min-w-0">
-              <p className="text-sm font-medium text-ink">
-                {t("settings.backupDrive.plainTitle")}
-              </p>
-              <p className="mt-1 text-xs leading-5 text-moss">
-                {t("settings.backupDrive.plainBody")}
-              </p>
-            </div>
+        <div className="yord-notice yord-notice-warn flex items-start gap-3">
+          <AlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-signal" />
+          <div className="min-w-0 space-y-1">
+            <p className="yord-label text-ink">
+              {t("settings.backupDrive.plainTitle")}
+            </p>
+            <p className="yord-meta text-ink">
+              {t("settings.backupDrive.plainBody")}
+            </p>
           </div>
         </div>
       ) : loadState === "loading" ? (
         <div
-          className="space-y-3 rounded-card border border-rule bg-paper-sunk p-4"
+          className="yord-card space-y-3"
           aria-busy="true"
           aria-live="polite"
         >
           <span className="sr-only">{t("settings.backupDrive.loading")}</span>
-          <div className="skeleton h-4 w-1/3" />
-          <div className="skeleton h-3 w-2/3" />
-          <div className="skeleton h-3 w-1/2" />
+          <div className="skeleton h-5 w-2/5 rounded-compact" />
+          <div className="skeleton h-3.5 w-[70%] rounded-compact" />
+          <div className="skeleton h-3.5 w-[52%] rounded-compact" />
           <div className="skeleton h-10 w-36 rounded-full" />
         </div>
       ) : loadState === "error" ? (
         <div className="space-y-3">
           <p
             role="alert"
-            className="flex items-start gap-2 border-l-2 border-danger pl-3 text-sm leading-6 text-danger"
+            className="yord-notice yord-notice-danger flex items-start gap-2"
           >
-            <AlertIcon className="mt-0.5 h-5 w-5 shrink-0" />
-            <span>{t(loadErrorKey ?? "settings.backupDrive.loadError")}</span>
+            <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
+            <span className="yord-meta min-w-0">
+              {t(loadErrorKey ?? "settings.backupDrive.loadError")}
+            </span>
           </p>
-          <Button variant="secondary" onClick={() => void loadStatus()}>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => void loadStatus()}
+          >
             <RetryIcon className="h-4 w-4" />
             {t("common.tryAgain")}
           </Button>
         </div>
-      ) : status && !status.configured ? (
-        <div className="rounded-card border border-rule bg-paper-sunk px-4 py-3">
-          <div className="flex items-start gap-2">
-            <AlertIcon className="mt-0.5 h-5 w-5 shrink-0 text-signal" />
-            <div className="min-w-0">
-              <p className="text-sm font-medium text-ink">
-                {t("settings.backupDrive.notConfiguredTitle")}
-              </p>
-              <p className="mt-1 text-xs leading-5 text-moss">
-                {t("settings.backupDrive.notConfiguredBody")}
-              </p>
-            </div>
+      ) : status && phase === "off" ? (
+        <div className="yord-notice yord-notice-warn flex items-start gap-3">
+          <AlertIcon className="mt-0.5 h-4 w-4 shrink-0 text-signal" />
+          <div className="min-w-0 space-y-1">
+            <p className="yord-label text-ink">
+              {t("settings.backupDrive.notConfiguredTitle")}
+            </p>
+            <p className="yord-meta text-ink">
+              {t("settings.backupDrive.notConfiguredBody")}
+            </p>
           </div>
         </div>
-      ) : status?.disconnecting ? (
+      ) : phase === "disconnecting" ? (
         <div
           role="status"
-          className="flex items-start gap-3 rounded-card border border-rule bg-paper-sunk p-4"
+          className="yord-card flex items-start gap-3"
         >
-          <SyncIcon className="mt-0.5 h-5 w-5 shrink-0 text-signal motion-safe:animate-spin" />
-          <div className="min-w-0">
-            <p className="text-sm font-medium text-ink">
+          <SyncIcon className="mt-0.5 h-5 w-5 shrink-0 text-moss motion-safe:animate-spin" />
+          <div className="min-w-0 space-y-0.5">
+            <p className="yord-label text-ink">
               {t("settings.backupDrive.disconnecting")}
             </p>
-            <p className="mt-0.5 text-xs leading-5 text-moss">
+            <p className="yord-meta">
               {t("settings.backupDrive.disconnectingHint")}
             </p>
           </div>
         </div>
-      ) : status && !status.connected ? (
-        <div className="rounded-card border border-rule bg-paper-sunk p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-sm font-medium text-ink">
-                {t("settings.backupDrive.notConnected")}
-              </p>
-              <p className="mt-0.5 max-w-[52ch] text-xs leading-5 text-moss">
-                {t("settings.backupDrive.settingsHintConnect")}
-              </p>
-            </div>
-            <Button
-              variant="primary"
-              onClick={() => void handleConnect()}
-              disabled={connectBusy}
-            >
-              {connectBusy
-                ? t("settings.backupDrive.connecting")
-                : needsReconnect
-                  ? t("settings.backupDrive.reconnect")
-                  : t("settings.backupDrive.connect")}
-            </Button>
+      ) : status && phase === "disconnected" ? (
+        <div className="yord-card space-y-3">
+          <div className="space-y-1">
+            <p className="yord-label text-ink">
+              {t("settings.backupDrive.notConnected")}
+            </p>
+            <p className="yord-meta max-w-[52ch]">
+              {t("settings.backupDrive.settingsHintConnect")}
+            </p>
           </div>
+          <Button
+            variant="primary"
+            onClick={() => void handleConnect()}
+            disabled={connectBusy}
+            className="max-sm:w-full"
+          >
+            {connectBusy
+              ? t("settings.backupDrive.connecting")
+              : needsReconnect
+                ? t("settings.backupDrive.reconnect")
+                : t("settings.backupDrive.connect")}
+          </Button>
           {status.last_error_code || needsReconnect ? (
             <div
               role="alert"
-              className="mt-3 flex items-start gap-2 border-l-2 border-danger pl-3 text-xs leading-5 text-danger"
+              className="yord-notice yord-notice-danger flex items-start gap-2"
             >
               <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
-              <p>
+              <p className="yord-meta min-w-0">
                 {t(
                   needsReconnect
                     ? "settings.backupDrive.media.accessRevoked"
@@ -780,20 +788,20 @@ function DriveBackupAccountSettings() {
         </div>
       ) : status ? (
         <div className="space-y-3">
-          <div className="rounded-card border border-rule bg-paper-sunk p-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="yord-card space-y-3">
+            <div className="space-y-3">
               <div className="flex min-w-0 items-start gap-3">
                 <span
                   aria-hidden="true"
-                  className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-wash text-signal"
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-signal text-accent-ink"
                 >
                   <CheckIcon className="h-5 w-5" />
                 </span>
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-ink">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <p className="yord-label text-ink">
                     {t("settings.backupDrive.connected")}
                   </p>
-                  <p className="mt-0.5 break-all text-xs leading-5 text-moss">
+                  <p className="yord-meta break-all">
                     {status.google_email ?? "—"}
                   </p>
                 </div>
@@ -803,6 +811,7 @@ function DriveBackupAccountSettings() {
                   variant="primary"
                   onClick={() => void handleBackupNow()}
                   disabled={runBusy || locked || settingsBusy !== null}
+                  className="max-sm:flex-1"
                 >
                   <SyncIcon
                     className={`h-4 w-4 ${
@@ -817,6 +826,7 @@ function DriveBackupAccountSettings() {
                   variant="secondary"
                   onClick={() => setDisconnectOpen(true)}
                   disabled={runBusy || settingsBusy !== null}
+                  className="max-sm:flex-1"
                 >
                   {t("settings.backupDrive.disconnect")}
                 </Button>
@@ -824,9 +834,7 @@ function DriveBackupAccountSettings() {
             </div>
 
             {locked ? (
-              <p className="mt-3 text-xs leading-5 text-moss">
-                {t("settings.backupDrive.lockedNote")}
-              </p>
+              <p className="yord-meta">{t("settings.backupDrive.lockedNote")}</p>
             ) : null}
 
             {status.last_error_code &&
@@ -837,11 +845,11 @@ function DriveBackupAccountSettings() {
             ) ? (
               <div
                 role="alert"
-                className="mt-3 flex flex-wrap items-center justify-between gap-2 border-l-2 border-danger pl-3 text-xs leading-5 text-danger"
+                className="yord-notice yord-notice-danger flex flex-wrap items-start justify-between gap-2"
               >
-                <span className="inline-flex items-start gap-2">
+                <span className="inline-flex min-w-0 items-start gap-2">
                   <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>
+                  <span className="yord-meta min-w-0">
                     <span className="font-medium">
                       {t("settings.backupDrive.lastError")}:
                     </span>{" "}
@@ -849,35 +857,36 @@ function DriveBackupAccountSettings() {
                   </span>
                 </span>
                 {isReconnectCode(status.last_error_code) ? (
-                  <button
-                    type="button"
+                  <Button
+                    variant="quiet"
+                    size="sm"
                     onClick={() => void handleConnect()}
                     disabled={connectBusy}
-                    className="inline-flex min-h-8 shrink-0 items-center rounded-control px-2 text-xs font-medium text-signal underline underline-offset-2 disabled:opacity-50"
+                    className="shrink-0 text-signal underline underline-offset-2"
                   >
                     {connectBusy
                       ? t("settings.backupDrive.connecting")
                       : t("settings.backupDrive.reconnect")}
-                  </button>
+                  </Button>
                 ) : null}
               </div>
             ) : null}
 
-            <dl className="mt-4 grid gap-x-5 gap-y-3 border-t border-rule pt-3 text-sm leading-6 sm:grid-cols-2">
-              <div>
-                <dt className="text-xs leading-5 text-moss">
+            <dl className="space-y-2.5 border-t border-rule pt-3">
+              <div className="space-y-0.5">
+                <dt className="yord-meta">
                   {t("settings.backupDrive.account")}
                 </dt>
-                <dd className="break-all text-ink">
+                <dd className="yord-body break-all text-ink">
                   {status.google_email ?? "—"}
                 </dd>
               </div>
-              <div>
-                <dt className="text-xs leading-5 text-moss">
+              <div className="space-y-0.5">
+                <dt className="yord-meta">
                   {t("settings.backupDrive.lastBackup")}
                 </dt>
                 <dd
-                  className="text-ink"
+                  className="yord-body text-ink tabular-nums"
                   title={
                     status.last_backup_at
                       ? formatFullTimestamp(status.last_backup_at, locale)
@@ -887,12 +896,12 @@ function DriveBackupAccountSettings() {
                   {lastBackupText}
                 </dd>
               </div>
-              <div>
-                <dt className="text-xs leading-5 text-moss">
+              <div className="space-y-0.5">
+                <dt className="yord-meta">
                   {t("settings.backupDrive.lastAttempt")}
                 </dt>
                 <dd
-                  className="text-ink"
+                  className="yord-body text-ink tabular-nums"
                   title={
                     status.last_attempt_at
                       ? formatFullTimestamp(status.last_attempt_at, locale)
@@ -902,23 +911,27 @@ function DriveBackupAccountSettings() {
                   {lastAttemptText ?? "—"}
                 </dd>
               </div>
-              <div>
-                <dt className="text-xs leading-5 text-moss">
+              <div className="space-y-0.5">
+                <dt className="yord-meta">
                   {t("settings.backupDrive.backupCount")}
                 </dt>
-                <dd className="text-ink">{status.backup_count}</dd>
+                <dd className="yord-body text-ink tabular-nums">
+                  {status.backup_count}
+                </dd>
               </div>
-              <div>
-                <dt className="text-xs leading-5 text-moss">
+              <div className="space-y-0.5">
+                <dt className="yord-meta">
                   {t("settings.backupDrive.lastSize")}
                 </dt>
-                <dd className="text-ink">{lastSizeText ?? "—"}</dd>
+                <dd className="yord-body text-ink tabular-nums">
+                  {lastSizeText ?? "—"}
+                </dd>
               </div>
-              <div>
-                <dt className="text-xs leading-5 text-moss">
+              <div className="space-y-0.5">
+                <dt className="yord-meta">
                   {t("settings.backupDrive.dirty")}
                 </dt>
-                <dd className="inline-flex items-center gap-1.5 text-ink">
+                <dd className="yord-body inline-flex items-center gap-1.5 text-ink">
                   <span
                     aria-hidden="true"
                     className={`h-2 w-2 rounded-full ${
@@ -933,44 +946,38 @@ function DriveBackupAccountSettings() {
             </dl>
           </div>
 
-          <div className="space-y-4 rounded-card border border-rule bg-paper-raised p-4">
-            <div className="flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <p id={autoTitleId} className="text-sm font-medium text-ink">
-                  {t("settings.backupDrive.autoTitle")}
-                </p>
-                <p
-                  id={autoHintId}
-                  className="mt-0.5 text-xs leading-5 text-moss"
-                >
-                  {t("settings.backupDrive.autoHint")}
-                </p>
+          <div className="yord-card space-y-4">
+            <div className="yord-row-list">
+              <div className="yord-row min-h-14">
+                <div className="yord-row-copy min-w-0">
+                  <p id={autoTitleId} className="yord-row-title font-medium">
+                    {t("settings.backupDrive.autoTitle")}
+                  </p>
+                  <p id={autoHintId} className="yord-row-subtitle mt-0.5">
+                    {t("settings.backupDrive.autoHint")}
+                  </p>
+                </div>
+                <Switch
+                  checked={status.auto_enabled}
+                  onCheckedChange={(next) =>
+                    void patchSettings({ auto_enabled: next }, "auto_enabled")
+                  }
+                  disabled={settingsBusy !== null}
+                  labelledBy={autoTitleId}
+                  describedBy={autoHintId}
+                />
               </div>
-              <Switch
-                checked={status.auto_enabled}
-                onCheckedChange={(next) =>
-                  void patchSettings({ auto_enabled: next }, "auto_enabled")
-                }
-                disabled={settingsBusy !== null}
-                labelledBy={autoTitleId}
-                describedBy={autoHintId}
-              />
-            </div>
 
-            {status.media_enabled !== undefined ? (
-              <div className="border-t border-rule pt-4">
-                <div className="flex items-start justify-between gap-4">
-                  <div className="min-w-0">
+              {status.media_enabled !== undefined ? (
+                <div className="yord-row min-h-14">
+                  <div className="yord-row-copy min-w-0">
                     <p
                       id={mediaTitleId}
-                      className="text-sm font-medium text-ink"
+                      className="yord-row-title font-medium"
                     >
                       {t("settings.backupDrive.mediaTitle")}
                     </p>
-                    <p
-                      id={mediaHintId}
-                      className="mt-0.5 text-xs leading-5 text-moss"
-                    >
+                    <p id={mediaHintId} className="yord-row-subtitle mt-0.5">
                       {t("settings.backupDrive.mediaHint")}
                     </p>
                   </div>
@@ -987,16 +994,17 @@ function DriveBackupAccountSettings() {
                     describedBy={mediaHintId}
                   />
                 </div>
-                {status.media_enabled && status.media ? (
-                  <DriveMediaPanel
-                    media={status.media}
-                    disabled={mediaBusy || settingsBusy !== null}
-                    connectBusy={connectBusy}
-                    onAction={(action) => void handleMediaAction(action)}
-                    onReconnect={() => void handleConnect()}
-                  />
-                ) : null}
-              </div>
+              ) : null}
+            </div>
+
+            {status.media_enabled && status.media ? (
+              <DriveMediaPanel
+                media={status.media}
+                disabled={mediaBusy || settingsBusy !== null}
+                connectBusy={connectBusy}
+                onAction={(action) => void handleMediaAction(action)}
+                onReconnect={() => void handleConnect()}
+              />
             ) : null}
 
             {status.offload ? (
@@ -1031,21 +1039,18 @@ function DriveBackupAccountSettings() {
 
             <form
               onSubmit={(event) => void handleRetentionSubmit(event)}
-              className="border-t border-rule pt-4"
+              className="space-y-2 border-t border-rule pt-4"
             >
               <label
                 htmlFor={retentionId}
-                className="text-sm font-medium text-ink"
+                className="yord-label block text-ink"
               >
                 {t("settings.backupDrive.retentionTitle")}
               </label>
-              <p
-                id={retentionHintId}
-                className="mt-0.5 text-xs leading-5 text-moss"
-              >
+              <p id={retentionHintId} className="yord-meta">
                 {t("settings.backupDrive.retentionHint")}
               </p>
-              <div className="mt-2 flex flex-wrap items-start gap-2">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <input
                   id={retentionId}
                   type="number"
@@ -1066,7 +1071,7 @@ function DriveBackupAccountSettings() {
                       : retentionHintId
                   }
                   disabled={settingsBusy !== null}
-                  className="block w-24 rounded-control border border-edge bg-paper-raised px-3 py-2 text-right text-sm text-ink focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-1 focus-visible:ring-offset-paper disabled:cursor-not-allowed disabled:opacity-50"
+                  className="block min-h-12 w-24 rounded-control border border-edge bg-paper-raised px-3 py-2 text-right text-base tabular-nums text-ink transition-colors focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper aria-[invalid=true]:border-danger disabled:cursor-not-allowed disabled:opacity-45"
                 />
                 <Button
                   type="submit"
@@ -1083,7 +1088,7 @@ function DriveBackupAccountSettings() {
                 <p
                   id={retentionErrorId}
                   role="alert"
-                  className="mt-1.5 text-xs leading-5 text-danger"
+                  className="yord-meta text-danger"
                 >
                   {t(retentionError)}
                 </p>
@@ -1091,28 +1096,27 @@ function DriveBackupAccountSettings() {
             </form>
           </div>
 
-          <div className="overflow-hidden rounded-card border border-rule bg-paper-raised">
+          <div className="yord-card overflow-hidden p-0">
             <button
               type="button"
               onClick={toggleBackups}
               aria-expanded={listOpen}
               aria-controls={listId}
-              className="flex min-h-12 w-full items-center justify-between gap-2 px-4 py-2 text-left text-sm font-medium text-ink hover:bg-paper-sunk"
+              className="yord-row min-h-14 w-full gap-2 px-4 text-left transition-colors hover:bg-paper-sunk focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
             >
-              <span>{t("settings.backupDrive.backups")}</span>
+              <span className="yord-row-title font-medium">
+                {t("settings.backupDrive.backups")}
+              </span>
               <ChevronDownIcon
-                className={`h-5 w-5 shrink-0 transition-transform ${
+                className={`h-5 w-5 shrink-0 text-moss transition-transform ${
                   listOpen ? "rotate-180" : ""
                 }`}
               />
             </button>
             {listOpen ? (
-              <div
-                id={listId}
-                className="border-t border-rule p-4"
-              >
+              <div id={listId} className="border-t border-rule p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs leading-5 text-moss">
+                  <p className="yord-meta">
                     {t("settings.backupDrive.backups")}
                   </p>
                   <Button
@@ -1130,12 +1134,12 @@ function DriveBackupAccountSettings() {
                     <span className="sr-only">
                       {t("settings.backupDrive.loadingBackups")}
                     </span>
-                    <div className="skeleton h-4 w-2/3" />
-                    <div className="skeleton h-3 w-1/2" />
+                    <div className="skeleton h-4 w-2/3 rounded-compact" />
+                    <div className="skeleton h-3 w-1/2 rounded-compact" />
                   </div>
                 ) : listState === "error" ? (
                   <div role="alert" className="mt-3 space-y-2">
-                    <p className="text-xs leading-5 text-danger">
+                    <p className="yord-meta text-danger">
                       {t(
                         listErrorKey ??
                           "settings.backupDrive.loadBackupsError",
@@ -1150,11 +1154,11 @@ function DriveBackupAccountSettings() {
                     </Button>
                   </div>
                 ) : backups.length === 0 ? (
-                  <p className="mt-3 text-xs leading-5 text-moss">
+                  <p className="yord-meta mt-3">
                     {t("settings.backupDrive.noBackups")}
                   </p>
                 ) : (
-                  <ul className="mt-3 divide-y divide-rule">
+                  <ul className="yord-row-list mt-3">
                     {backups.map((entry) => {
                       const when =
                         formatDriveBackupTime(entry.created_at, now, locale) ??
@@ -1162,13 +1166,16 @@ function DriveBackupAccountSettings() {
                       const size = formatDriveBackupSize(entry.size, appLocale);
                       const meta = [size, when].filter(Boolean).join(" · ");
                       return (
-                        <li key={entry.id} className="py-2.5 first:pt-0 last:pb-0">
-                          <p className="break-all text-sm text-ink">
+                        <li
+                          key={entry.id}
+                          className="py-2.5 first:pt-0 last:pb-0"
+                        >
+                          <p className="yord-body break-all text-ink">
                             {entry.name}
                           </p>
                           {meta ? (
                             <p
-                              className="mt-0.5 text-xs leading-5 text-moss"
+                              className="yord-meta mt-0.5 tabular-nums"
                               title={formatFullTimestamp(entry.created_at, locale)}
                             >
                               {meta}
@@ -1196,12 +1203,12 @@ function DriveBackupAccountSettings() {
         />
       ) : null}
 
-      <div className="rounded-control border border-rule bg-paper-sunk px-4 py-3 text-xs leading-5 text-moss">
-        <p className="mb-1 font-medium text-ink">
+      <div className="yord-card space-y-2">
+        <p className="yord-label text-ink">
           {t("settings.backupDrive.privacyTitle")}
         </p>
         <DrivePrivacy />
-        <p className="mt-2">
+        <p className="yord-meta">
           {t("settings.backupDrive.retentionNote", { count: retentionCount })}
         </p>
       </div>

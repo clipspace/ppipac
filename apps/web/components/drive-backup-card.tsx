@@ -143,24 +143,30 @@ export function DriveBackupCardView({
   return (
     <section
       aria-labelledby={titleId}
-      className="shrink-0 border-t border-rule bg-paper px-4 py-3"
+      className="yord-card mx-3 my-2 shrink-0 space-y-1.5 sm:mx-4"
     >
-      <p id={titleId} className="text-sm font-medium text-ink">
+      <p id={titleId} className="yord-label text-ink">
         {t(
           kind === "restore"
             ? "settings.backupDrive.restore.card.title"
             : "settings.backupDrive.card.title",
         )}
       </p>
-      <p className="mt-1 text-xs leading-5 text-moss">
+      <p className="yord-meta">
         {t(
           kind === "restore"
             ? "settings.backupDrive.restore.card.body"
             : "settings.backupDrive.card.body",
         )}
       </p>
-      <div className="mt-2.5 flex flex-wrap items-center gap-2">
-        <Button variant="primary" size="sm" onClick={onConnect} disabled={busy}>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <Button
+          variant="primary"
+          size="sm"
+          onClick={onConnect}
+          disabled={busy}
+          className="max-sm:flex-1"
+        >
           {t(
             busy
               ? "settings.backupDrive.connecting"
@@ -169,7 +175,13 @@ export function DriveBackupCardView({
                 : "settings.backupDrive.card.connect",
           )}
         </Button>
-        <Button variant="quiet" size="sm" onClick={onDismiss} disabled={busy}>
+        <Button
+          variant="quiet"
+          size="sm"
+          onClick={onDismiss}
+          disabled={busy}
+          className="max-sm:flex-1"
+        >
           {t("settings.backupDrive.card.notNow")}
         </Button>
       </div>

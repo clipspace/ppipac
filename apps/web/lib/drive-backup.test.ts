@@ -7,6 +7,7 @@ import {
   driveErrorCode,
   driveErrorKey,
   driveErrorKeyFor,
+  driveBackupStatusPhase,
   formatDriveBackupSize,
   formatDriveBackupTime,
   isSafeDriveAuthUrl,
@@ -193,6 +194,57 @@ describe("Drive error mappings", () => {
     expect(isSafeDriveAuthUrl("https://evil.example/auth")).toBe(false);
     expect(isSafeDriveAuthUrl("javascript:alert(1)")).toBe(false);
     expect(isSafeDriveAuthUrl("not a url")).toBe(false);
+  });
+});
+
+describe("Drive backup status phases", () => {
+  const connected = {
+    configured: true,
+    connected: true,
+    disconnecting: false,
+    last_error_code: null,
+  };
+
+  it("classifies off, disconnected and disconnecting cards", () => {
+    expect(driveBackupStatusPhase(null)).toBe("off");
+    expect(driveBackupStatusPhase({ ...connected, configured: false })).toBe(
+      "off",
+    );
+    expect(driveBackupStatusPhase({ ...connected, connected: false })).toBe(
+      "disconnected",
+    );
+    expect(
+      driveBackupStatusPhase({
+        ...connected,
+        connected: false,
+        disconnecting: true,
+      }),
+    ).toBe("disconnecting");
+    expect(
+      driveBackupStatusPhase({ ...connected, disconnecting: true }),
+    ).toBe("disconnecting");
+  });
+
+  it("separates a healthy connection from one that needs attention", () => {
+    expect(driveBackupStatusPhase(connected)).toBe("connected");
+    expect(
+      driveBackupStatusPhase({
+        ...connected,
+        last_error_code: "drive_rate_limited",
+      }),
+    ).toBe("needs_attention");
+    expect(
+      driveBackupStatusPhase({
+        ...connected,
+        media: { reason: "access_revoked" },
+      }),
+    ).toBe("needs_attention");
+    expect(
+      driveBackupStatusPhase({
+        ...connected,
+        media: { reason: "rate_limited" },
+      }),
+    ).toBe("connected");
   });
 });
 

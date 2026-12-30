@@ -9,6 +9,38 @@ export const DRIVE_RETENTION_MIN = 1;
 export const DRIVE_RETENTION_MAX = 100;
 export const DRIVE_RETENTION_DEFAULT = 10;
 
+export type DriveBackupStatusPhase =
+  | "off"
+  | "disconnected"
+  | "disconnecting"
+  | "needs_attention"
+  | "connected";
+
+interface DriveBackupPhaseInput {
+  configured: boolean;
+  connected: boolean;
+  disconnecting?: boolean;
+  last_error_code?: string | null;
+  media?: { reason?: string | null } | null;
+}
+
+/**
+ * Which state the Drive backup settings card is in. `needs_attention` is a
+ * connected backup with a problem worth showing (a failed run or revoked
+ * access); it is not the same as a disconnected Drive.
+ */
+export function driveBackupStatusPhase(
+  status: DriveBackupPhaseInput | null | undefined,
+): DriveBackupStatusPhase {
+  if (!status || !status.configured) return "off";
+  if (status.disconnecting) return "disconnecting";
+  if (!status.connected) return "disconnected";
+  if (status.last_error_code || status.media?.reason === "access_revoked") {
+    return "needs_attention";
+  }
+  return "connected";
+}
+
 export type DriveCallbackResult = "connected" | "error";
 
 export const DRIVE_CALLBACK_REASONS = [
