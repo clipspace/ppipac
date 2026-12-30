@@ -1,6 +1,7 @@
 package dev.ppipac.mobile.notifications
 
 import android.content.SharedPreferences
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -292,6 +293,198 @@ class NotificationLogicTest {
 
     assertEquals("m:abc", NotificationLogic.pendingPushKey(push("abc")))
     assertTrue(NotificationLogic.pendingPushKey(push("")).startsWith("c:chat-1:"))
+  }
+
+  private fun mediaPush(
+    id: String = "m-media",
+    mediaId: String = "ca7d2498-2b3e-44ff-bea3-7f2950061c66",
+  ) = PendingPushMessage(
+    chatId = "chat-1",
+    messageId = id,
+    text = "",
+    senderName = "Alice",
+    senderId = "alice",
+    kind = "video",
+    timestamp = 1_700_000_000_123L,
+    source = "whatsapp",
+    picture = "https://example.test/pic",
+    avatar = "https://example.test/chat.png",
+    senderAvatar = "https://example.test/a.png",
+    title = "Alice",
+    isGroup = false,
+    unread = 1,
+    body = "Alice: Video",
+    receivedAt = 1_700_000_001_000L,
+    mediaId = mediaId,
+    mediaKind = "video",
+    mediaMimeType = "video/mp4",
+    mediaSizeBytes = 12_345L,
+    mediaWidth = 720,
+    mediaHeight = 1280,
+    mediaDurationMs = 4_200L,
+    mediaFileName = "clip.mp4",
+    thumbnailAvailable = true,
+  )
+
+  @Test
+  fun pendingPushMediaMetadataRoundTripsThroughPendingListJson() {
+    val original = listOf(mediaPush(), mediaPush(id = "m-text").copy(
+      mediaId = "",
+      mediaKind = "",
+      mediaMimeType = "",
+      mediaSizeBytes = null,
+      mediaWidth = null,
+      mediaHeight = null,
+      mediaDurationMs = null,
+      mediaFileName = "",
+      thumbnailAvailable = false,
+    ))
+
+    val encoded = NotificationStore.encodePendingList(original)
+    val array = JSONArray(encoded)
+    assertEquals(2, array.length())
+    val first = array.getJSONObject(0)
+    assertEquals("ca7d2498-2b3e-44ff-bea3-7f2950061c66", first.getString("media_id"))
+    assertEquals("video", first.getString("media_kind"))
+    assertEquals("video/mp4", first.getString("media_mime_type"))
+    assertEquals(12_345L, first.getLong("media_size_bytes"))
+    assertEquals(720, first.getInt("media_width"))
+    assertEquals(1280, first.getInt("media_height"))
+    assertEquals(4_200L, first.getLong("media_duration_ms"))
+    assertEquals("clip.mp4", first.getString("media_file_name"))
+    assertTrue(first.getBoolean("thumbnail_available"))
+    val second = array.getJSONObject(1)
+    assertEquals("", second.getString("media_id"))
+    assertFalse(second.getBoolean("thumbnail_available"))
+    assertFalse(second.has("media_size_bytes"))
+    assertFalse(second.has("media_width"))
+
+    assertEquals(original, NotificationStore.decodePendingList(encoded))
+  }
+
+  @Test
+  fun legacyPendingListWithoutMediaFieldsDecodesWithDefaults() {
+    val legacy = """
+      [
+        {
+          "chat_id": "chat-1",
+          "message_id": "old-1",
+          "text": "hello",
+          "sender_name": "Alice",
+          "sender_id": "alice",
+          "kind": "text",
+          "timestamp": 1700000000000,
+          "source": "whatsapp",
+          "picture": "",
+          "avatar": "",
+          "sender_avatar": "",
+          "title": "Alice",
+          "is_group": false,
+          "unread": 1,
+          "body": "Alice: hello",
+          "received_at": 1700000000500
+        },
+        {"message_id": "skip-no-chat", "text": "dropped"}
+      ]
+    """.trimIndent()
+    val decoded = NotificationStore.decodePendingList(legacy)
+    assertEquals(1, decoded.size)
+    val message = decoded.single()
+    assertEquals("old-1", message.messageId)
+    assertEquals("hello", message.text)
+    assertEquals("", message.mediaId)
+    assertEquals("", message.mediaKind)
+    assertEquals("", message.mediaMimeType)
+    assertNull(message.mediaSizeBytes)
+    assertNull(message.mediaWidth)
+    assertNull(message.mediaHeight)
+    assertNull(message.mediaDurationMs)
+    assertEquals("", message.mediaFileName)
+    assertFalse(message.thumbnailAvailable)
+    assertTrue(NotificationStore.decodePendingList("not json").isEmpty())
+    assertTrue(NotificationStore.decodePendingList("").isEmpty())
+  }
+
+  @Test
+  fun pendingListDecodeAcceptsStringEncodedMediaMetadataFromOlderBridges() {
+    val raw = """[{
+      "chat_id":"chat-1","message_id":"m-1","text":"","sender_name":"Alice",
+      "sender_id":"alice","kind":"video","timestamp":"1700000000123",
+      "source":"whatsapp","picture":"https://example.test/pic","avatar":"",
+      "sender_avatar":"","title":"Alice","is_group":false,"unread":1,
+      "body":"Alice: Video","received_at":"1700000001000",
+      "media_id":"ca7d2498-2b3e-44ff-bea3-7f2950061c66",
+      "media_kind":"video","media_mime_type":"video/mp4",
+      "media_size_bytes":"12345","media_width":"720","media_height":"1280",
+      "media_duration_ms":"4200","media_file_name":"clip.mp4",
+      "thumbnail_available":"true"
+    }]"""
+    val message = NotificationStore.decodePendingList(raw).single()
+    assertEquals("ca7d2498-2b3e-44ff-bea3-7f2950061c66", message.mediaId)
+    assertEquals("video", message.mediaKind)
+    assertEquals("video/mp4", message.mediaMimeType)
+    assertEquals(12_345L, message.mediaSizeBytes)
+    assertEquals(720, message.mediaWidth)
+    assertEquals(1280, message.mediaHeight)
+    assertEquals(4_200L, message.mediaDurationMs)
+    assertEquals("clip.mp4", message.mediaFileName)
+    assertTrue(message.thumbnailAvailable)
+  }
+
+  @Test
+  fun parseMediaMetadataReadsPushStringsAndDefaultsSafely() {
+    val media = NotificationLogic.parseMediaMetadata(
+      mapOf(
+        "media_id" to " ca7d2498-2b3e-44ff-bea3-7f2950061c66 ",
+        "media_kind" to "video",
+        "media_mime_type" to "video/mp4",
+        "media_size_bytes" to "12345",
+        "media_width" to "720",
+        "media_height" to "1280",
+        "media_duration_ms" to "4200",
+        "media_file_name" to "clip.mp4",
+        "thumbnail_available" to "true",
+      ),
+    )
+    assertEquals("ca7d2498-2b3e-44ff-bea3-7f2950061c66", media.mediaId)
+    assertEquals("video", media.mediaKind)
+    assertEquals("video/mp4", media.mediaMimeType)
+    assertEquals(12_345L, media.mediaSizeBytes)
+    assertEquals(720, media.mediaWidth)
+    assertEquals(1280, media.mediaHeight)
+    assertEquals(4_200L, media.mediaDurationMs)
+    assertEquals("clip.mp4", media.mediaFileName)
+    assertTrue(media.thumbnailAvailable)
+
+    val empty = NotificationLogic.parseMediaMetadata(emptyMap())
+    assertEquals("", empty.mediaId)
+    assertEquals("", empty.mediaKind)
+    assertEquals("", empty.mediaMimeType)
+    assertNull(empty.mediaSizeBytes)
+    assertNull(empty.mediaWidth)
+    assertNull(empty.mediaHeight)
+    assertNull(empty.mediaDurationMs)
+    assertEquals("", empty.mediaFileName)
+    assertFalse(empty.thumbnailAvailable)
+
+    val invalid = NotificationLogic.parseMediaMetadata(
+      mapOf(
+        "media_size_bytes" to "-1",
+        "media_width" to "0",
+        "media_height" to "wide",
+        "media_duration_ms" to "NaN",
+        "thumbnail_available" to "false",
+      ),
+    )
+    assertNull(invalid.mediaSizeBytes)
+    assertNull(invalid.mediaWidth)
+    assertNull(invalid.mediaHeight)
+    assertNull(invalid.mediaDurationMs)
+    assertFalse(invalid.thumbnailAvailable)
+    assertTrue(
+      NotificationLogic.parseMediaMetadata(mapOf("thumbnail_available" to "1"))
+        .thumbnailAvailable,
+    )
   }
 
   @Test

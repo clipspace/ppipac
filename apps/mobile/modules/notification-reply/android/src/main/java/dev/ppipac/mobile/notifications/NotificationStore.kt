@@ -445,32 +445,93 @@ object NotificationStore {
   private fun readPending(context: Context): List<PendingPushMessage> {
     val raw = prefs(context).getString(PENDING_PUSH_KEY, null)?.trim().orEmpty()
     if (raw.isEmpty()) return emptyList()
+    return decodePendingList(raw)
+  }
+
+  private fun writePending(context: Context, list: List<PendingPushMessage>) {
+    val editor = prefs(context).edit()
+    if (list.isEmpty()) {
+      editor.remove(PENDING_PUSH_KEY).apply()
+      return
+    }
+    editor.putString(PENDING_PUSH_KEY, encodePendingList(list)).apply()
+  }
+
+  private fun JSONObject.optText(key: String): String {
+    if (!has(key) || isNull(key)) return ""
+    return optString(key, "")
+  }
+
+  private fun JSONObject.optNullableLong(key: String): Long? {
+    if (!has(key) || isNull(key)) return null
+    return when (val value = opt(key)) {
+      is Number -> value.toLong()
+      is String -> value.trim().toLongOrNull()
+      else -> null
+    }
+  }
+
+  private fun JSONObject.optNullableInt(key: String): Int? {
+    if (!has(key) || isNull(key)) return null
+    return when (val value = opt(key)) {
+      is Number -> value.toInt()
+      is String -> value.trim().toIntOrNull()
+      else -> null
+    }
+  }
+
+  private fun JSONObject.optBoolCompat(key: String): Boolean {
+    if (!has(key) || isNull(key)) return false
+    return when (val value = opt(key)) {
+      is Boolean -> value
+      is Number -> value.toInt() != 0
+      is String -> {
+        val text = value.trim().lowercase()
+        text == "true" || text == "1" || text == "yes"
+      }
+      else -> false
+    }
+  }
+
+  /** Decode the persisted pending list; legacy records without media keys get defaults. */
+  internal fun decodePendingList(raw: String): List<PendingPushMessage> {
+    val value = raw.trim()
+    if (value.isEmpty()) return emptyList()
     return try {
-      val array = JSONArray(raw)
+      val array = JSONArray(value)
       val out = ArrayList<PendingPushMessage>(array.length())
       for (index in 0 until array.length()) {
         val obj = array.optJSONObject(index) ?: continue
-        val chatId = obj.optString("chat_id").trim()
+        val chatId = obj.optText("chat_id").trim()
         if (chatId.isEmpty()) continue
         val timestamp = obj.optLong("timestamp", 0L)
         out.add(
           PendingPushMessage(
             chatId = chatId,
-            messageId = obj.optString("message_id").trim(),
-            text = obj.optString("text"),
-            senderName = obj.optString("sender_name"),
-            senderId = obj.optString("sender_id"),
-            kind = obj.optString("kind"),
+            messageId = obj.optText("message_id").trim(),
+            text = obj.optText("text"),
+            senderName = obj.optText("sender_name"),
+            senderId = obj.optText("sender_id"),
+            kind = obj.optText("kind"),
             timestamp = timestamp,
-            source = obj.optString("source"),
-            picture = obj.optString("picture"),
-            avatar = obj.optString("avatar"),
-            senderAvatar = obj.optString("sender_avatar"),
-            title = obj.optString("title"),
+            source = obj.optText("source"),
+            picture = obj.optText("picture"),
+            avatar = obj.optText("avatar"),
+            senderAvatar = obj.optText("sender_avatar"),
+            title = obj.optText("title"),
             isGroup = obj.optBoolean("is_group", false),
             unread = obj.optInt("unread", 0),
-            body = obj.optString("body"),
+            body = obj.optText("body"),
             receivedAt = obj.optLong("received_at", timestamp),
+            mediaId = obj.optText("media_id").trim(),
+            mediaKind = obj.optText("media_kind").trim(),
+            mediaMimeType = obj.optText("media_mime_type").trim(),
+            mediaSizeBytes = obj.optNullableLong("media_size_bytes")?.takeIf { it >= 0L },
+            mediaWidth = obj.optNullableInt("media_width")?.takeIf { it > 0 },
+            mediaHeight = obj.optNullableInt("media_height")?.takeIf { it > 0 },
+            mediaDurationMs = obj.optNullableLong("media_duration_ms")?.takeIf { it >= 0L },
+            mediaFileName = obj.optText("media_file_name").trim(),
+            thumbnailAvailable = obj.optBoolCompat("thumbnail_available"),
           ),
         )
       }
@@ -480,59 +541,37 @@ object NotificationStore {
     }
   }
 
-  private fun writePending(context: Context, list: List<PendingPushMessage>) {
-    val editor = prefs(context).edit()
-    if (list.isEmpty()) {
-      editor.remove(PENDING_PUSH_KEY).apply()
-      return
-    }
+  /** Encode the pending list as the JSON array JS `extractNotificationPayloads` expects. */
+  internal fun encodePendingList(list: List<PendingPushMessage>): String {
     val array = JSONArray()
     for (message in list) {
-      array.put(
-        JSONObject()
-          .put("chat_id", message.chatId)
-          .put("message_id", message.messageId)
-          .put("text", message.text)
-          .put("sender_name", message.senderName)
-          .put("sender_id", message.senderId)
-          .put("kind", message.kind)
-          .put("timestamp", message.timestamp)
-          .put("source", message.source)
-          .put("picture", message.picture)
-          .put("avatar", message.avatar)
-          .put("sender_avatar", message.senderAvatar)
-          .put("title", message.title)
-          .put("is_group", message.isGroup)
-          .put("unread", message.unread)
-          .put("body", message.body)
-          .put("received_at", message.receivedAt),
-      )
-    }
-    editor.putString(PENDING_PUSH_KEY, array.toString()).apply()
-  }
-
-  private fun encodePendingList(list: List<PendingPushMessage>): String {
-    val array = JSONArray()
-    for (message in list) {
-      array.put(
-        JSONObject()
-          .put("chat_id", message.chatId)
-          .put("message_id", message.messageId)
-          .put("text", message.text)
-          .put("sender_name", message.senderName)
-          .put("sender_id", message.senderId)
-          .put("kind", message.kind)
-          .put("timestamp", message.timestamp)
-          .put("source", message.source)
-          .put("picture", message.picture)
-          .put("avatar", message.avatar)
-          .put("sender_avatar", message.senderAvatar)
-          .put("title", message.title)
-          .put("is_group", message.isGroup)
-          .put("unread", message.unread)
-          .put("body", message.body)
-          .put("received_at", message.receivedAt),
-      )
+      val obj = JSONObject()
+        .put("chat_id", message.chatId)
+        .put("message_id", message.messageId)
+        .put("text", message.text)
+        .put("sender_name", message.senderName)
+        .put("sender_id", message.senderId)
+        .put("kind", message.kind)
+        .put("timestamp", message.timestamp)
+        .put("source", message.source)
+        .put("picture", message.picture)
+        .put("avatar", message.avatar)
+        .put("sender_avatar", message.senderAvatar)
+        .put("title", message.title)
+        .put("is_group", message.isGroup)
+        .put("unread", message.unread)
+        .put("body", message.body)
+        .put("received_at", message.receivedAt)
+        .put("media_id", message.mediaId)
+        .put("media_kind", message.mediaKind)
+        .put("media_mime_type", message.mediaMimeType)
+        .put("media_file_name", message.mediaFileName)
+        .put("thumbnail_available", message.thumbnailAvailable)
+      message.mediaSizeBytes?.let { obj.put("media_size_bytes", it) }
+      message.mediaWidth?.let { obj.put("media_width", it) }
+      message.mediaHeight?.let { obj.put("media_height", it) }
+      message.mediaDurationMs?.let { obj.put("media_duration_ms", it) }
+      array.put(obj)
     }
     return array.toString()
   }

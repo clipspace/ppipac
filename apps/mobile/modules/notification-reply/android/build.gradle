@@ -20,4 +20,7 @@ android {
 dependencies {
   // Plain JVM tests for the pure thread/pending-push bookkeeping.
   testImplementation "junit:junit:4.13.2"
+  // Real org.json implementation for pending-list encode/decode tests (the
+  // Android mockable jar stubs org.json methods out).
+  testImplementation "org.json:json:20180813"
 }

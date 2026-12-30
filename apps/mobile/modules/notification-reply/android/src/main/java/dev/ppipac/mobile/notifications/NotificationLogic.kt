@@ -58,6 +58,29 @@ data class PendingPushMessage(
   val unread: Int,
   val body: String,
   val receivedAt: Long,
+  /** Attachment metadata copied from the FCM data payload (snake_case keys). */
+  val mediaId: String = "",
+  val mediaKind: String = "",
+  val mediaMimeType: String = "",
+  val mediaSizeBytes: Long? = null,
+  val mediaWidth: Int? = null,
+  val mediaHeight: Int? = null,
+  val mediaDurationMs: Long? = null,
+  val mediaFileName: String = "",
+  val thumbnailAvailable: Boolean = false,
+)
+
+/** Media metadata extracted from one FCM data map, all strings as FCM sends them. */
+data class PushMediaMetadata(
+  val mediaId: String = "",
+  val mediaKind: String = "",
+  val mediaMimeType: String = "",
+  val mediaSizeBytes: Long? = null,
+  val mediaWidth: Int? = null,
+  val mediaHeight: Int? = null,
+  val mediaDurationMs: Long? = null,
+  val mediaFileName: String = "",
+  val thumbnailAvailable: Boolean = false,
 )
 
 /**
@@ -348,6 +371,32 @@ object NotificationLogic {
       messageId = remote,
     )
     return (lines + sent).takeLast(maxHistory.coerceAtLeast(1))
+  }
+
+  /**
+   * Parse the server push's media metadata strings (`media_id`, `media_kind`,
+   * `media_mime_type`, `media_size_bytes`, `media_width`, `media_height`,
+   * `media_duration_ms`, `media_file_name`, `thumbnail_available`). Missing,
+   * blank or malformed values become defaults/null instead of throwing.
+   */
+  fun parseMediaMetadata(data: Map<String, String>): PushMediaMetadata {
+    fun value(key: String): String = data[key]?.trim().orEmpty()
+    fun nonNegativeLong(key: String): Long? =
+      value(key).toLongOrNull()?.takeIf { it >= 0L }
+    fun positiveInt(key: String): Int? =
+      value(key).toIntOrNull()?.takeIf { it > 0 }
+    val thumb = value("thumbnail_available").lowercase()
+    return PushMediaMetadata(
+      mediaId = value("media_id"),
+      mediaKind = value("media_kind"),
+      mediaMimeType = value("media_mime_type"),
+      mediaSizeBytes = nonNegativeLong("media_size_bytes"),
+      mediaWidth = positiveInt("media_width"),
+      mediaHeight = positiveInt("media_height"),
+      mediaDurationMs = nonNegativeLong("media_duration_ms"),
+      mediaFileName = value("media_file_name"),
+      thumbnailAvailable = thumb == "true" || thumb == "1" || thumb == "yes",
+    )
   }
 
   fun pendingPushKey(message: PendingPushMessage): String {

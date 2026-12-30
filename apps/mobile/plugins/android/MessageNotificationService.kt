@@ -300,6 +300,7 @@ class MessageNotificationService : FirebaseMessagingService() {
     // it to seed a chat cache after a killed-app cold start (idempotent via
     // message_id). Muted chats are dropped above.
     if (chatId != null) {
+      val media = NotificationLogic.parseMediaMetadata(data)
       NotificationStore.recordPendingPush(
         this,
         PendingPushMessage(
@@ -319,6 +320,15 @@ class MessageNotificationService : FirebaseMessagingService() {
           unread = unread ?: 0,
           body = body,
           receivedAt = System.currentTimeMillis(),
+          mediaId = media.mediaId,
+          mediaKind = media.mediaKind,
+          mediaMimeType = media.mediaMimeType,
+          mediaSizeBytes = media.mediaSizeBytes,
+          mediaWidth = media.mediaWidth,
+          mediaHeight = media.mediaHeight,
+          mediaDurationMs = media.mediaDurationMs,
+          mediaFileName = media.mediaFileName,
+          thumbnailAvailable = media.thumbnailAvailable,
         ),
       )
     }
