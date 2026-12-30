@@ -1,4 +1,11 @@
-import type { Chat, Message, Reaction } from "@ppipac/contracts";
+import type {
+  Chat,
+  ChatParticipant,
+  Message,
+  Reaction,
+} from "@ppipac/contracts";
+
+import { translate, type Locale, type TranslationKey } from "@/lib/i18n/locales";
 
 /**
  * Beta multi-source shapes.
@@ -135,6 +142,10 @@ export interface BridgeAccount {
   capabilities: Partial<Capabilities> | null;
   created_at: string;
   updated_at: string;
+  /** Stable machine reason for `last_error` when the bridge names one. */
+  last_error_code?: string | null;
+  /** Monotonic status sequence on connection events, when the server sends it. */
+  sequence?: number;
   /** Servers may label simulated bridges explicitly. Never hide it. */
   mock?: boolean;
   mode?: string | null;
@@ -286,6 +297,15 @@ export interface VoteRequest {
   option_ids: string[];
 }
 
+/** One reader of an outgoing group message (mobile `MessageRead`}). */
+export interface MessageRead {
+  /** Network id of the reader (`...@s.whatsapp.net` or `...@lid`). */
+  remote_id: string;
+  /** Resolved display name; never show the raw id. */
+  name?: string | null;
+  read_at: string;
+}
+
 /** Message additions. `kind` can be "poll" at runtime; the base union is old. */
 export type BetaMessage = Message & {
   kind: Message["kind"] | "poll";
@@ -296,6 +316,13 @@ export type BetaMessage = Message & {
   account_id?: string | null;
   /** Network id when the server exposes it; absent on pending/dispatched rows. */
   remote_id?: string | null;
+  /** Optional speech-to-text supplied by a bridge or the server. */
+  transcript?: string | null;
+  /** Disappearing-message / ephemeral metadata, when the source exposes it. */
+  ephemeral?: boolean;
+  expires_at?: string | null;
+  /** Readers of an outgoing group message, newest last. */
+  reads?: MessageRead[];
   pending_mentions?: string[];
   pending_mention_all?: boolean;
   pending_media_id?: string | null;
@@ -319,6 +346,30 @@ export type BetaChat = Chat & {
   starred?: boolean | null;
   labels?: string[] | null;
 };
+
+/* -------------------------------------------------------------------------- */
+/* Group administration                                                       */
+/* -------------------------------------------------------------------------- */
+
+export type GroupMemberAction = "promote" | "demote" | "remove";
+export type GroupParticipantAction = "add" | GroupMemberAction;
+
+export interface ChatGroupSettingsPatch {
+  announcement?: boolean;
+  locked?: boolean;
+  approval_required?: boolean;
+}
+
+export interface ChatGroupState {
+  remote_id: string;
+  subject: string | null;
+  description: string | null;
+  announce: boolean;
+  locked: boolean;
+  approval_required: boolean;
+  participants: ChatParticipant[];
+  viewer_admin?: ChatParticipant["admin"];
+}
 
 export function chatFlags(chat: Chat): {
   pinned: boolean;
@@ -478,4 +529,332 @@ export function unwrapPoll(value: unknown): Poll | null {
     return nested as Poll;
   }
   return null;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Account and group normalization                                            */
+/* -------------------------------------------------------------------------- */
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() !== "" ? value : null;
+}
+
+/**
+ * Defensive bridge account normalizer. Keeps the reconnecting state separate
+ * from disconnected, preserves the monotonic sequence / updated_at used to
+ * drop stale connection events, and tolerates camelCase early-server fields.
+ */
+export function normalizeAccount(input: unknown): BridgeAccount | null {
+  const record = asRecord(input);
+  if (!record) return null;
+  const id = nonEmptyString(record.id);
+  if (!id || !isSourceId(record.source)) return null;
+  const source = record.source;
+  const rawStatus = record.status;
+  const status: AccountStatus = isAccountStatus(rawStatus)
+    ? rawStatus
+    : rawStatus === true
+      ? "connected"
+      : rawStatus === false
+        ? "disconnected"
+        : "disconnected";
+  const now = new Date().toISOString();
+  const capabilities =
+    record.capabilities && typeof record.capabilities === "object"
+      ? (record.capabilities as Partial<Capabilities>)
+      : null;
+  const sequence =
+    typeof record.sequence === "number" && Number.isFinite(record.sequence)
+      ? record.sequence
+      : typeof record.seq === "number" && Number.isFinite(record.seq)
+        ? record.seq
+        : undefined;
+  const displayName =
+    nonEmptyString(record.display_name) ??
+    nonEmptyString(record.displayName) ??
+    nonEmptyString(record.remote_account_id) ??
+    nonEmptyString(record.remoteAccountId) ??
+    source;
+  return {
+    ...(record as unknown as BridgeAccount),
+    id,
+    source,
+    display_name: displayName,
+    remote_account_id:
+      nonEmptyString(record.remote_account_id) ??
+      nonEmptyString(record.remoteAccountId),
+    status,
+    last_error:
+      nonEmptyString(record.last_error) ?? nonEmptyString(record.lastError),
+    last_error_code:
+      nonEmptyString(record.last_error_code) ??
+      nonEmptyString(record.lastErrorCode),
+    ...(sequence === undefined ? {} : { sequence }),
+    capabilities,
+    created_at:
+      nonEmptyString(record.created_at) ?? nonEmptyString(record.createdAt) ?? now,
+    updated_at:
+      nonEmptyString(record.updated_at) ?? nonEmptyString(record.updatedAt) ?? now,
+    mode: nonEmptyString(record.mode),
+  };
+}
+
+function groupAdminValue(value: unknown): ChatParticipant["admin"] {
+  return value === "admin" || value === "superadmin" ? value : null;
+}
+
+function normalizeGroupParticipants(value: unknown): ChatParticipant[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    const row = asRecord(entry);
+    const id = nonEmptyString(row?.id);
+    if (!row || !id) return [];
+    return [
+      {
+        id,
+        name: nonEmptyString(row.name),
+        phone_number: nonEmptyString(row.phone_number),
+        admin: groupAdminValue(row.admin),
+      } satisfies ChatParticipant,
+    ];
+  });
+}
+
+/**
+ * Normalize either the flat `GET /chats/{id}/group` response or the
+ * `{ chat, group }` envelope returned by group mutations.
+ */
+export function normalizeChatGroupState(input: unknown): ChatGroupState | null {
+  const outer = asRecord(input);
+  if (!outer) return null;
+  const source = asRecord(outer.group) ?? outer;
+  return {
+    remote_id: nonEmptyString(source.remote_id) ?? "",
+    subject: nonEmptyString(source.subject),
+    description: nonEmptyString(source.description),
+    announce: source.announce === true,
+    locked: source.locked === true,
+    approval_required: source.approval_required === true,
+    participants: normalizeGroupParticipants(source.participants),
+    viewer_admin: groupAdminValue(source.viewer_admin),
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Missing media placeholders (parity with mobile lib/beta.ts)                */
+/* -------------------------------------------------------------------------- */
+
+const MEDIA_PLACEHOLDER_KIND_LABELS: Record<string, TranslationKey> = {
+  image: "media.kind.photo",
+  sticker: "media.kind.sticker",
+  video: "media.kind.video",
+  audio: "media.kind.audio",
+  voice: "media.kind.audio",
+  document: "media.kind.document",
+};
+
+/** Human size for a media placeholder, e.g. `12 MB` or `640 KB`. */
+export function formatMediaSize(bytes: number): string | null {
+  if (!Number.isFinite(bytes) || bytes < 0) return null;
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(kb >= 10 ? 0 : 1)} KB`;
+  const mb = kb / 1024;
+  return `${mb.toFixed(mb >= 10 ? 0 : 1)} MB`;
+}
+
+/** `upload_failed(413)` → `{ reason: "upload_failed", status: 413 }`. */
+function parseMediaReason(value: string): {
+  reason: string;
+  status: number | null;
+} {
+  const match = /^([a-z_]+)(?:\((\d+)\))?$/.exec(value.trim());
+  if (match === null) return { reason: value.trim(), status: null };
+  return {
+    reason: match[1] ?? value.trim(),
+    status: match[2] === undefined ? null : Number(match[2]),
+  };
+}
+
+const MEDIA_BEARING_KINDS: ReadonlySet<string> = new Set([
+  "image",
+  "sticker",
+  "video",
+  "audio",
+  "voice",
+  "document",
+]);
+
+/**
+ * True when a rendered message should show the missing-media placeholder: it
+ * names a media kind (or is view-once) but has no attachment, and is not a
+ * deleted tombstone or an in-flight optimistic send.
+ */
+export function messageMissingMedia(
+  message: Pick<
+    BetaMessage,
+    "media" | "deleted" | "status" | "kind" | "view_once"
+  >,
+): boolean {
+  if (message.media || message.deleted || message.status === "pending") {
+    return false;
+  }
+  return Boolean(message.view_once) || MEDIA_BEARING_KINDS.has(message.kind);
+}
+
+/**
+ * True when a view-once row is really an unavailable stub that must render the
+ * neutral "View-once media" card instead of a generic system notice.
+ */
+export function isUnavailableViewOnceStub(
+  message: Pick<
+    BetaMessage,
+    "media" | "deleted" | "status" | "kind" | "view_once" | "raw_metadata"
+  >,
+): boolean {
+  if (message.deleted || message.status === "pending" || message.media) {
+    return false;
+  }
+  if (!message.view_once) return false;
+  const raw = asRecord(message.raw_metadata) ?? {};
+  const contentType =
+    typeof raw.content_type === "string"
+      ? raw.content_type.trim().toLowerCase()
+      : "";
+  const rawReason =
+    typeof raw.media_unavailable_reason === "string"
+      ? raw.media_unavailable_reason
+      : null;
+  const reason = rawReason === null ? null : parseMediaReason(rawReason).reason;
+  const marked =
+    raw.media_unavailable === true ||
+    contentType === "view_once_unavailable" ||
+    reason === "view_once_unavailable";
+  if (marked) return true;
+  return message.kind !== "system";
+}
+
+export interface MediaUnavailableText {
+  title: string;
+  detail: string;
+  /** The withheld item may be photo or video; draw a neutral icon. */
+  genericViewOnce?: boolean;
+}
+
+/**
+ * What the placeholder for an unarchived media message says. Mirrors the
+ * mobile helper so `raw_metadata.media_unavailable_reason` is not collapsed
+ * into one generic line.
+ */
+export function mediaUnavailableText(
+  kind: string,
+  rawMetadata: Record<string, unknown> | null | undefined,
+  options: { viewOnce?: boolean; locale?: Locale } = {},
+): MediaUnavailableText | null {
+  const raw = rawMetadata ?? {};
+  const locale = options.locale ?? "en";
+  const t = (key: TranslationKey, params?: Record<string, string | number>) =>
+    translate(locale, key, params);
+  const rawReason =
+    typeof raw.media_unavailable_reason === "string"
+      ? raw.media_unavailable_reason
+      : null;
+  const parsed = rawReason === null ? null : parseMediaReason(rawReason);
+  const contentType =
+    typeof raw.content_type === "string"
+      ? raw.content_type.trim().toLowerCase()
+      : "";
+  const kindLabelKey = MEDIA_PLACEHOLDER_KIND_LABELS[kind];
+  const viewOnceMessage = options.viewOnce === true;
+  const viewOnceUnavailable =
+    parsed?.reason === "view_once_unavailable" ||
+    contentType === "view_once_unavailable" ||
+    (viewOnceMessage && (parsed === null || kindLabelKey === undefined));
+  if (kindLabelKey === undefined && !viewOnceUnavailable) return null;
+  if (viewOnceUnavailable) {
+    return {
+      title: t("beta.mediaUnavailableTitle", {
+        label: t("format.viewOnceGeneric"),
+      }),
+      detail: t("media.viewOnceOpenFailed"),
+      genericViewOnce: true,
+    };
+  }
+  if (kindLabelKey === undefined) return null;
+  const label = t(kindLabelKey);
+  const rawSize =
+    typeof raw.media_unavailable_size === "number"
+      ? raw.media_unavailable_size
+      : null;
+  const size = rawSize === null ? null : formatMediaSize(rawSize);
+  const subject = size === null ? label : `${label} (${size})`;
+  if (parsed === null) {
+    return {
+      title: t("beta.mediaUnavailableTitle", { label }),
+      detail: t("beta.mediaUnavailableDetail"),
+    };
+  }
+  const { reason, status } = parsed;
+  switch (reason) {
+    case "history_skipped":
+      return { title: subject, detail: t("beta.mediaHistorySkipped") };
+    case "upload_failed":
+      if (status === 413) {
+        return { title: subject, detail: t("beta.mediaTooLarge") };
+      }
+      if (status === 423) {
+        return { title: subject, detail: t("beta.mediaVaultLocked") };
+      }
+      return {
+        title: subject,
+        detail:
+          status === null
+            ? t("beta.mediaRejected")
+            : t("beta.mediaRejectedStatus", { status }),
+      };
+    case "fetch_failed":
+      if (status === 403 || status === 404 || status === 410) {
+        return { title: subject, detail: t("beta.mediaExpired") };
+      }
+      return { title: subject, detail: t("beta.mediaNotProvided") };
+    case "no_media_url":
+    case "no_media_key":
+      return { title: subject, detail: t("beta.mediaNotProvided") };
+    case "unreadable":
+      return { title: subject, detail: t("beta.mediaUnreadable") };
+    default:
+      return { title: subject, detail: t("beta.mediaUnavailableDetail") };
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Delivery and dispatch-uncertain helpers                                    */
+/* -------------------------------------------------------------------------- */
+
+/** sent/delivered/read are settled delivery states for outgoing rows. */
+export function isSettledDeliveryStatus(status: Message["status"]): boolean {
+  return status === "sent" || status === "delivered" || status === "read";
+}
+
+/**
+ * Whether an outgoing row is explicitly marked dispatch-uncertain by the
+ * server (`dispatch_uncertain: true`), including the raw_metadata/send_error
+ * aliases older payloads used. Keep the outbox entry queued and retry the same
+ * `client_id`.
+ */
+export function isDispatchUncertain(
+  message: Pick<Message, "dispatch_uncertain" | "raw_metadata">,
+): boolean {
+  if (message.dispatch_uncertain === true) return true;
+  const raw = asRecord(message.raw_metadata);
+  if (!raw) return false;
+  if (raw.dispatch_uncertain === true) return true;
+  const sendError = asRecord(raw.send_error);
+  return sendError?.dispatch_uncertain === true;
 }

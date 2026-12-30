@@ -533,8 +533,12 @@ function normalizeSourceDefinition(
         ? null
         : fallback.docs_url;
   const label = asString(record.label) ?? fallback.label;
+  // A live server older than the rename sends `credential_fields`; accept
+  // both names and let a non-empty list win over an empty legacy placeholder.
   const rawCredentials =
-    record.credentials ?? record.credential_fields ?? fallback.credentials;
+    Array.isArray(record.credentials) && record.credentials.length > 0
+      ? record.credentials
+      : record.credential_fields ?? record.credentials ?? fallback.credentials;
   return {
     ...fallback,
     ...record,
@@ -558,12 +562,14 @@ export function mergeSourceDefinitions(
   for (const entry of FALLBACK_SOURCES) byId.set(entry.id, entry);
 
   const merged: SourceDefinition[] = [];
+  const seen = new Set<SourceId>();
   for (const entry of remote as unknown[]) {
     const record = asRecord(entry);
     const id = record?.id;
-    if (!isSourceId(id)) continue;
+    if (!isSourceId(id) || seen.has(id)) continue;
     const fallback = byId.get(id);
     if (!fallback) continue;
+    seen.add(id);
     merged.push(normalizeSourceDefinition(entry, fallback));
   }
 

@@ -122,3 +122,92 @@ describe("Snapchat fallback source metadata", () => {
     ]);
   });
 });
+
+describe("source ordering and visibility parity", () => {
+  it("orders bridge sources like mobile, then SMS and local", () => {
+    const expected = [
+      "whatsapp",
+      "telegram",
+      "discord",
+      "slack",
+      "matrix",
+      "instagram",
+      "facebook",
+      "snapchat",
+      "sms",
+      "local",
+    ] as const;
+    const shuffled = [...expected].reverse();
+    expect(shuffled.sort((a, b) => sourceOrder(a) - sourceOrder(b))).toEqual(
+      expected,
+    );
+    expect(sourceOrder("local")).toBeGreaterThan(sourceOrder("sms"));
+    expect(sourceOrder("unknown" as never)).toBeGreaterThanOrEqual(
+      sourceOrder("local"),
+    );
+  });
+
+  it("sorts merged server metadata and filters unknown or duplicated ids", () => {
+    const merged = mergeSourceDefinitions([
+      source("sms"),
+      source("instagram"),
+      source("whatsapp"),
+      { ...source("whatsapp"), label: "Duplicate WhatsApp" },
+    ]);
+    expect(merged.map((entry) => entry.id)).toEqual([
+      "whatsapp",
+      "instagram",
+      "sms",
+    ]);
+  });
+
+  it("normalizes server credential_fields aliases and keeps metadata visible", () => {
+    const merged = mergeSourceDefinitions([
+      {
+        id: "telegram",
+        label: "Telegram",
+        description: "Telegram bridge",
+        docs_url: null,
+        mock_supported: true,
+        credentials: [],
+        credential_fields: [
+          {
+            name: "phone",
+            label: "Phone",
+            kind: "string",
+            required: true,
+            when: "user",
+            help: "With country code.",
+          },
+        ],
+        capabilities: { text: true, media: false },
+      } as never,
+    ]);
+    const telegram = merged.find((entry) => entry.id === "telegram");
+    expect(telegram).toBeDefined();
+    expect(telegram?.label).toBe("Telegram");
+    expect(telegram?.docs_url).toBeNull();
+    expect((telegram as { mock_supported?: boolean }).mock_supported).toBe(true);
+    expect(telegram?.capabilities.media).toBe(false);
+    expect(telegram?.credentials).toHaveLength(1);
+    expect(telegram?.credentials[0]).toMatchObject({
+      name: "phone",
+      label: "Phone",
+      type: "text",
+      required: true,
+      help: "With country code.",
+      when: "user",
+      placeholder: "+420123456789",
+    });
+  });
+
+  it("keeps server-owned SMS visible but never invents a local connect entry", () => {
+    expect(
+      FALLBACK_SOURCES.some((entry) => (entry.id as string) === "local"),
+    ).toBe(false);
+    expect(FALLBACK_SOURCES.some((entry) => entry.id === "sms")).toBe(true);
+    const merged = mergeSourceDefinitions([source("whatsapp")]);
+    expect(merged.some((entry) => (entry.id as string) === "local")).toBe(false);
+    expect(merged.some((entry) => entry.id === "sms")).toBe(true);
+  });
+});

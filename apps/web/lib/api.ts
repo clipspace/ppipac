@@ -3,6 +3,9 @@ import {
   API_BASE_PATH,
   type AuthResponse,
   type Chat,
+  type ChatMediaFilter,
+  type ChatMediaPage,
+  type ChatMediaQuery,
   type ChatParticipant,
   type ChatParticipantsResponse,
   type ChatsResponse,
@@ -16,9 +19,12 @@ import {
   type Health,
   type InstancePatch,
   type InstanceResponse,
+  type LeaveChatResponse,
   type LockResponse,
   type LoginRequest,
   type LoginResponse,
+  type MarkAllReadRequest,
+  type MarkAllReadResponse,
   type MediaKind,
   type MediaRef,
   type MediaResponse,
@@ -29,6 +35,7 @@ import {
   type MessagePage,
   type MessagePatch,
   type OkResponse,
+  type OpenDirectChatFromMessageRequest,
   type PatchChatResponse,
   type SyncResponse,
   type PreferencePatch,
@@ -84,7 +91,10 @@ import {
   type BetaMessageCreate,
   type BridgeAccount,
   type ChatActionPatch,
+  type ChatGroupSettingsPatch,
+  type ChatGroupState,
   type CreateAccountRequest,
+  type GroupParticipantAction,
   type Poll,
   type PollCreateRequest,
   type SourceDefinition,
@@ -92,7 +102,10 @@ import {
   type UpdateAccountRequest,
   type VoteRequest,
 } from "@/lib/beta";
-import { trustedSnapchatLoginUrl } from "@/lib/beta";
+import {
+  normalizeChatGroupState,
+  trustedSnapchatLoginUrl,
+} from "@/lib/beta";
 import {
   parseDriveFileErrors,
   parseDriveStatusExtras,
@@ -202,6 +215,27 @@ export class ApiError extends Error {
     }
     if (this.code === "login_not_supported") {
       return "This source signs in directly and has no login code. Connect it again with the right credentials.";
+    }
+    if (this.code === "media_restoring") {
+      return "This media is still being restored. Try again in a moment.";
+    }
+    if (this.code === "media_missing" || this.code === "media_lost") {
+      return "This media is no longer available.";
+    }
+    if (this.code === "media_damaged") {
+      return "This media file is damaged.";
+    }
+    if (this.code === "media_drive_unreachable") {
+      return "Google Drive is not responding. Try again.";
+    }
+    if (this.code === "media_drive_access") {
+      return "Connect Google Drive again to open this file.";
+    }
+    if (this.code === "pin_limit") {
+      return "This chat already has 3 pinned messages.";
+    }
+    if (this.code === "rate_limited") {
+      return "Too many requests. Try again in a moment.";
     }
     switch (this.kind) {
       case "unauthorized":
@@ -325,6 +359,47 @@ async function parseError(
 
 function invalidResponse(): ApiError {
   return new ApiError(500, "invalid_response", "The response was not valid");
+}
+
+/** Every WhatsApp start/stop/logout shape wraps status in `{ status }`. */
+function unwrapWhatsAppStatus(value: unknown): WhatsAppStatus | null {
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.state === "string") {
+    return value as WhatsAppStatus;
+  }
+  const nested = record.status;
+  if (
+    nested &&
+    typeof nested === "object" &&
+    typeof (nested as { state?: unknown }).state === "string"
+  ) {
+    return nested as WhatsAppStatus;
+  }
+  return null;
+}
+
+function disconnectedWhatsAppStatus(): WhatsAppStatus {
+  return {
+    state: "disconnected",
+    connected: false,
+    phone_number: null,
+    last_error: null,
+    last_error_code: "logged_out",
+    updated_at: new Date().toISOString(),
+  };
+}
+
+function requireWhatsAppStatus(value: unknown): WhatsAppStatus {
+  const status = unwrapWhatsAppStatus(value);
+  if (!status) throw invalidResponse();
+  return status;
+}
+
+function requireChatGroupState(value: unknown): ChatGroupState {
+  const state = normalizeChatGroupState(value);
+  if (!state) throw invalidResponse();
+  return state;
 }
 
 function restoreStatus(raw: unknown): RestoreStatus | null {
@@ -821,6 +896,90 @@ export const api = {
     ).then((response) => response.participants ?? []);
   },
 
+  /** Mark every chat read, or only one bridge source's chats. */
+  markAllRead(source?: SourceId): Promise<MarkAllReadResponse> {
+    const body: MarkAllReadRequest = source ? { source } : {};
+    return request<ChatsResponse>("/chats/read", { method: "POST", body });
+  },
+
+  /** Open or reuse the 1:1 direct chat with a group message's sender. */
+  openDirectChatFromMessage(messageId: string): Promise<Chat> {
+    const body: OpenDirectChatFromMessageRequest = { message_id: messageId };
+    return request<Chat>("/chats/direct/from-message", {
+      method: "POST",
+      body,
+    });
+  },
+
+  /** Open the caller's 1:1 room with the server's clip pal assistant. */
+  openAssistantChat(): Promise<Chat> {
+    return request<Chat>("/assistant/chat", { method: "POST" });
+  },
+
+  /** Leave a group on its network and tombstone it locally. */
+  async leaveGroup(chatId: string): Promise<void> {
+    await request<LeaveChatResponse | void>(
+      `/chats/${encodeURIComponent(chatId)}/leave`,
+      { method: "POST" },
+    );
+  },
+
+  /** Group metadata and members for admins; normalized to a flat state. */
+  async chatGroup(chatId: string): Promise<ChatGroupState> {
+    return requireChatGroupState(
+      await request<unknown>(`/chats/${encodeURIComponent(chatId)}/group`),
+    );
+  },
+
+  async updateGroupSubject(
+    chatId: string,
+    subject: string,
+  ): Promise<ChatGroupState> {
+    return requireChatGroupState(
+      await request<unknown>(
+        `/chats/${encodeURIComponent(chatId)}/group/subject`,
+        { method: "POST", body: { subject } },
+      ),
+    );
+  },
+
+  async updateGroupDescription(
+    chatId: string,
+    description: string,
+  ): Promise<ChatGroupState> {
+    return requireChatGroupState(
+      await request<unknown>(
+        `/chats/${encodeURIComponent(chatId)}/group/description`,
+        { method: "POST", body: { description } },
+      ),
+    );
+  },
+
+  async updateGroupParticipants(
+    chatId: string,
+    action: GroupParticipantAction,
+    participants: string[],
+  ): Promise<ChatGroupState> {
+    return requireChatGroupState(
+      await request<unknown>(
+        `/chats/${encodeURIComponent(chatId)}/group/participants`,
+        { method: "POST", body: { action, participants } },
+      ),
+    );
+  },
+
+  async updateGroupSettings(
+    chatId: string,
+    settings: ChatGroupSettingsPatch,
+  ): Promise<ChatGroupState> {
+    return requireChatGroupState(
+      await request<unknown>(
+        `/chats/${encodeURIComponent(chatId)}/group/settings`,
+        { method: "POST", body: settings },
+      ),
+    );
+  },
+
   /** Delta sync from a cursor or legacy RFC 3339 timestamp. */
   sync(
     since: string,
@@ -857,7 +1016,7 @@ export const api = {
 
   listMessages(
     chatId: string,
-    query: MessageListQuery & { thread_id?: string } = {},
+    query: MessageListQuery & { thread_id?: string; compact?: boolean } = {},
     signal?: AbortSignal,
   ): Promise<MessagePage> {
     const params = new URLSearchParams();
@@ -865,9 +1024,27 @@ export const api = {
     if (query.limit) params.set("limit", String(query.limit));
     if (query.include_deleted) params.set("include_deleted", query.include_deleted);
     if (query.thread_id) params.set("thread_id", query.thread_id);
+    if (query.compact) params.set("compact", "1");
     const suffix = params.toString() ? `?${params.toString()}` : "";
     return request<MessagePage>(
       `/chats/${encodeURIComponent(chatId)}/messages${suffix}`,
+      { signal },
+    );
+  },
+
+  /** One page of a chat's Media tab: attachments, files, audio and links. */
+  chatMedia(
+    chatId: string,
+    options: ChatMediaQuery & { before?: string | null } = {},
+    signal?: AbortSignal,
+  ): Promise<ChatMediaPage> {
+    const params = new URLSearchParams();
+    const kind: ChatMediaFilter = options.kind ?? "all";
+    params.set("kind", kind);
+    if (options.before) params.set("before", options.before);
+    params.set("limit", String(options.limit ?? 60));
+    return request<ChatMediaPage>(
+      `/chats/${encodeURIComponent(chatId)}/media?${params.toString()}`,
       { signal },
     );
   },
@@ -1297,6 +1474,7 @@ export const api = {
     options: {
       kind?: MediaKind;
       viewOnce?: boolean;
+      voiceNote?: boolean;
       onProgress?: (percent: number) => void;
     } = {},
   ): Promise<MediaRef> {
@@ -1309,6 +1487,7 @@ export const api = {
     form.append("file", file, file.name);
     if (options.kind) form.append("kind", options.kind);
     if (options.viewOnce) form.append("view_once", "true");
+    if (options.voiceNote) form.append("voice_note", "true");
 
     return new Promise<MediaRef>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -1440,12 +1619,25 @@ export const api = {
 
   async mediaBlob(
     mediaId: string,
-    options: { thumbnail?: boolean; reveal?: boolean; open?: boolean } = {},
+    options: {
+      thumbnail?: boolean;
+      reveal?: boolean;
+      open?: boolean;
+      width?: number;
+    } = {},
   ): Promise<Blob> {
     const path = options.thumbnail
       ? `/media/${encodeURIComponent(mediaId)}/thumbnail`
       : `/media/${encodeURIComponent(mediaId)}`;
     const params = new URLSearchParams();
+    if (
+      options.thumbnail &&
+      typeof options.width === "number" &&
+      Number.isFinite(options.width) &&
+      options.width > 0
+    ) {
+      params.set("w", String(Math.round(options.width)));
+    }
     if (options.reveal) params.set("reveal", "1");
     // `open=1` is the deliberate tap that spends a view-once message's view.
     if (options.open) params.set("open", "1");
@@ -1681,16 +1873,51 @@ export const api = {
   /* WhatsApp                                                                */
   /* ----------------------------------------------------------------------- */
 
-  whatsappStatus(): Promise<WhatsAppStatus> {
-    return request<WhatsAppStatus>("/whatsapp/status");
+  async whatsappStatus(): Promise<WhatsAppStatus> {
+    return requireWhatsAppStatus(await request<unknown>("/whatsapp/status"));
   },
 
-  startWhatsApp(): Promise<WhatsAppStatus> {
-    return request<WhatsAppStatus>("/whatsapp/session", { method: "POST" });
+  /**
+   * Start/resume the WhatsApp session. `phoneNumber` asks for a pairing code
+   * (sent over WS as `whatsapp.pairing_code`); `restart`/`replace` opens a
+   * fresh socket and, for an explicit replace, wipes old linked credentials.
+   */
+  async startWhatsApp(options?: {
+    phoneNumber?: string;
+    restart?: boolean;
+    replace?: boolean;
+  }): Promise<WhatsAppStatus> {
+    const body =
+      options &&
+      (options.phoneNumber !== undefined ||
+        options.restart !== undefined ||
+        options.replace !== undefined)
+        ? {
+            ...(options.phoneNumber !== undefined
+              ? { phone_number: options.phoneNumber }
+              : {}),
+            ...(options.restart ? { restart: true } : {}),
+            ...(options.replace ? { replace: true } : {}),
+          }
+        : undefined;
+    return requireWhatsAppStatus(
+      await request<unknown>("/whatsapp/session", {
+        method: "POST",
+        ...(body === undefined ? {} : { body }),
+      }),
+    );
   },
 
-  logoutWhatsApp(): Promise<WhatsAppStatus> {
-    return request<WhatsAppStatus>("/whatsapp/logout", { method: "POST" });
+  /** Abandon an unfinished pairing attempt; a linked account is untouched. */
+  async stopWhatsApp(): Promise<WhatsAppStatus> {
+    return requireWhatsAppStatus(
+      await request<unknown>("/whatsapp/stop", { method: "POST" }),
+    );
+  },
+
+  async logoutWhatsApp(): Promise<WhatsAppStatus> {
+    const raw = await request<unknown>("/whatsapp/logout", { method: "POST" });
+    return unwrapWhatsAppStatus(raw) ?? disconnectedWhatsAppStatus();
   },
 
   whatsappContacts(): Promise<WhatsAppContactsResponse> {

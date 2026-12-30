@@ -175,6 +175,50 @@ export const SOURCE_LABELS: Record<ChatSource, string> = {
   local: "ppipac",
 };
 
+/** Real brand marks available to source badges; SMS/local use monograms. */
+export type SourceBrand =
+  | "whatsapp"
+  | "telegram"
+  | "discord"
+  | "slack"
+  | "matrix"
+  | "instagram"
+  | "facebook"
+  | "snapchat";
+
+const SOURCE_BRANDS: Partial<Record<ChatSource, SourceBrand>> = {
+  whatsapp: "whatsapp",
+  telegram: "telegram",
+  discord: "discord",
+  slack: "slack",
+  matrix: "matrix",
+  instagram: "instagram",
+  facebook: "facebook",
+  snapchat: "snapchat",
+};
+
+/** Fallback letters for source tags where no brand mark is drawn. */
+const SOURCE_MONOGRAMS: Record<ChatSource, string> = {
+  whatsapp: "WA",
+  telegram: "TG",
+  discord: "DC",
+  slack: "SL",
+  matrix: "MX",
+  instagram: "IG",
+  facebook: "FB",
+  snapchat: "SC",
+  sms: "SMS",
+  local: "PP",
+};
+
+export function sourceBrandName(source: ChatSource): SourceBrand | null {
+  return SOURCE_BRANDS[source] ?? null;
+}
+
+export function sourceMonogram(source: ChatSource): string {
+  return SOURCE_MONOGRAMS[source] ?? "PP";
+}
+
 /**
  * The shared server-local lobby is text-only. Attachments arrive as an
  * `[attachment]` placeholder and reactions/replies/edits/receipts do not fan
@@ -253,8 +297,15 @@ export function resolveChatCapabilities(
   source: ChatSource,
   account?: BridgeAccount | null,
   sourceDefinition?: SourceDefinition | null,
+  chatKind?: string | null,
 ): Capabilities {
-  if (source === "local") return { ...LOCAL_CAPABILITIES };
+  if (source === "local") {
+    // A 1:1 local room mirrors photos/receipts/edits/reactions; the shared
+    // lobby has no single peer and stays text-only.
+    return chatKind === "direct"
+      ? { ...LOCAL_DIRECT_CAPABILITIES }
+      : { ...LOCAL_CAPABILITIES };
+  }
   return resolveCapabilities(source, account, sourceDefinition);
 }
 

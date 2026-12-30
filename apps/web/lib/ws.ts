@@ -1,14 +1,65 @@
 import { API_BASE_PATH } from "@ppipac/contracts";
-import type { WsEvent } from "@ppipac/contracts";
+import type { ChatParticipant, WsEvent } from "@ppipac/contracts";
 
 import { API_ORIGIN } from "@/lib/api";
+import type { AccountStatus, ChatSource } from "@/lib/beta";
 
 /** Vault events are announced by the backend but are not in the published type union yet. */
 export type VaultEvent =
   | { type: "vault.locked"; data: Record<string, unknown> }
   | { type: "vault.unlocked"; data: Record<string, unknown> };
 
-export type RealtimeEvent = WsEvent | VaultEvent;
+/**
+ * Events the beta server already emits but the published contracts union does
+ * not list yet. Keeping them here lets the realtime provider narrow safely.
+ */
+export interface WhatsAppPairingCodeEvent {
+  type: "whatsapp.pairing_code";
+  data: {
+    /** 8-character code for "Link with phone number". */
+    code: string;
+    phone_number: string;
+    expires_at: string;
+  };
+}
+
+export interface ChatParticipantsEvent {
+  type: "chat.participants";
+  data: {
+    chat_id: string;
+    participants: ChatParticipant[];
+  };
+}
+
+export interface RealtimePongEvent {
+  type: "pong";
+  data: Record<string, never>;
+}
+
+/** Connection/account payload extras used for monotonic staleness checks. */
+export interface RealtimeConnectionEventData {
+  account_id?: string;
+  source?: ChatSource;
+  status?: AccountStatus;
+  connected?: boolean;
+  last_error?: string | null;
+  last_error_code?: string | null;
+  remote_account_id?: string | null;
+  qr?: string | null;
+  expires_at?: string | null;
+  updated_at?: string;
+  updatedAt?: string;
+  sequence?: number;
+  seq?: number;
+  revision?: number;
+}
+
+export type RealtimeEvent =
+  | WsEvent
+  | VaultEvent
+  | WhatsAppPairingCodeEvent
+  | ChatParticipantsEvent
+  | RealtimePongEvent;
 
 export type RealtimeConnection =
   | "idle"
@@ -38,12 +89,24 @@ export function isVaultEvent(event: RealtimeEvent): event is VaultEvent {
   return event.type === "vault.locked" || event.type === "vault.unlocked";
 }
 
+export function isPairingCodeEvent(
+  event: RealtimeEvent,
+): event is WhatsAppPairingCodeEvent {
+  return event.type === "whatsapp.pairing_code";
+}
+
+export function isChatParticipantsEvent(
+  event: RealtimeEvent,
+): event is ChatParticipantsEvent {
+  return event.type === "chat.participants";
+}
+
 export function parseRealtimeEvent(raw: string): RealtimeEvent | null {
   try {
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== "object") return null;
     const record = value as Record<string, unknown>;
-    if (typeof record.type !== "string") return null;
+    if (typeof record.type !== "string" || record.type.trim() === "") return null;
     return value as RealtimeEvent;
   } catch {
     return null;

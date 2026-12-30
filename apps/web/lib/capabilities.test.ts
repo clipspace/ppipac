@@ -15,6 +15,8 @@ import {
   pollKindCopy,
   resolveCapabilities,
   resolveChatCapabilities,
+  sourceBrandName,
+  sourceMonogram,
   supports,
   supportsNativePollVoting,
   supportsPolls,
@@ -258,6 +260,39 @@ describe("poll creation capability", () => {
     expect(
       canCreatePollInChat({ ...whatsapp, local_polls: true }, false, "whatsapp"),
     ).toBe(true);
+  });
+});
+
+describe("source brand badges", () => {
+  it("maps every network to a real brand mark and keeps SMS/local monograms", () => {
+    for (const source of [
+      "whatsapp",
+      "telegram",
+      "discord",
+      "slack",
+      "matrix",
+      "instagram",
+      "facebook",
+      "snapchat",
+    ] as const) {
+      expect(sourceBrandName(source)).toBe(source);
+    }
+    expect(sourceBrandName("sms")).toBeNull();
+    expect(sourceBrandName("local")).toBeNull();
+    expect(sourceMonogram("snapchat")).toBe("SC");
+    expect(sourceMonogram("sms")).toBe("SMS");
+    expect(sourceMonogram("local")).toBe("PP");
+  });
+});
+
+describe("local direct capabilities", () => {
+  it("resolves the 1:1 room mirror set when the chat kind is direct", () => {
+    expect(
+      resolveChatCapabilities("local", account({ source: "whatsapp" }), null, "direct"),
+    ).toEqual(LOCAL_DIRECT_CAPABILITIES);
+    expect(resolveChatCapabilities("local", null, null, "group")).toEqual(
+      LOCAL_CAPABILITIES,
+    );
   });
 });
 
