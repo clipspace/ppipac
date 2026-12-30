@@ -1,5 +1,6 @@
 "use client";
 //Co-created by ai DeepSeek V4.1 Flash 1017
+//Co-created by ai DeepSeek V4.1 Flash 1214
 
 import {
   useCallback,
@@ -20,6 +21,7 @@ import {
 } from "@ppipac/contracts";
 
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { api, isApiError } from "@/lib/api";
 import {
   normalizeCustomEmojiPalette,
@@ -61,6 +63,7 @@ function CustomEmojiPaletteControl({
   const [enabled, setEnabled] = useState(palette.enabled);
   const [quick, setQuick] = useState(palette.quick.join(" "));
   const [emojis, setEmojis] = useState(palette.emojis.join(" "));
+  const enabledLabelId = "pref-custom-emoji-enabled-label";
 
   useEffect(() => {
     const next = parseCustomEmojiPalette(value);
@@ -79,49 +82,49 @@ function CustomEmojiPaletteControl({
   }
 
   return (
-    <div className="mt-2 space-y-2">
-      <label className="flex items-center gap-2 text-xs text-ink">
-        <input
-          type="checkbox"
+    <div className="mt-2.5 space-y-3">
+      <div className="flex min-h-11 items-center justify-between gap-3">
+        <p id={enabledLabelId} className="yord-row-title">
+          {t("prefs.customEmoji.enabled")}
+        </p>
+        <Switch
           checked={enabled}
+          onCheckedChange={setEnabled}
           disabled={disabled}
-          onChange={(event) => setEnabled(event.target.checked)}
-          className="h-4 w-4 accent-ink"
+          labelledBy={enabledLabelId}
         />
-        {t("prefs.customEmoji.enabled")}
-      </label>
+      </div>
       <div>
-        <label className="block text-2xs font-medium text-moss">
+        <label className="yord-label block">
           {t("prefs.customEmoji.quick")}
           <input
             value={quick}
             disabled={disabled}
             onChange={(event) => setQuick(event.target.value)}
-            className="mt-1 block w-full rounded-control border border-rule bg-paper px-2.5 py-1.5 text-xs text-ink focus-visible:border-signal focus-visible:outline-none"
+            className="yord-input mt-1.5 disabled:cursor-not-allowed disabled:opacity-45"
             placeholder="👍 ❤️ 😂"
           />
         </label>
       </div>
       <div>
-        <label className="block text-2xs font-medium text-moss">
+        <label className="yord-label block">
           {t("prefs.customEmoji.emojis")}
           <input
             value={emojis}
             disabled={disabled}
             onChange={(event) => setEmojis(event.target.value)}
-            className="mt-1 block w-full rounded-control border border-rule bg-paper px-2.5 py-1.5 text-xs text-ink focus-visible:border-signal focus-visible:outline-none"
+            className="yord-input mt-1.5 disabled:cursor-not-allowed disabled:opacity-45"
             placeholder="🔥 🎉"
           />
         </label>
       </div>
-      <p className="text-2xs leading-5 text-moss">
-        {t("prefs.customEmoji.inputHint")}
-      </p>
+      <p className="yord-meta">{t("prefs.customEmoji.inputHint")}</p>
       <Button
         variant="secondary"
         size="sm"
         disabled={disabled}
         onClick={save}
+        className="w-full sm:w-auto"
       >
         {t("prefs.customEmoji.save")}
       </Button>
@@ -240,11 +243,14 @@ export function PreferencesPanel() {
         <p role="status" className="sr-only">
           {t("prefs.loading")}
         </p>
-        <div className="space-y-3" aria-hidden="true">
-          <div className="skeleton h-3 w-24" />
-          <div className="skeleton h-11 w-full" />
-          <div className="skeleton h-11 w-full" />
-          <div className="skeleton h-11 w-2/3" />
+        <div className="space-y-4" aria-hidden="true">
+          <div className="skeleton h-4 w-24 rounded-pill" />
+          <div className="yord-card space-y-3 p-4">
+            <div className="skeleton h-4 w-2/3 rounded-compact" />
+            <div className="skeleton h-4 w-1/2 rounded-compact" />
+          </div>
+          <div className="skeleton h-14 w-full rounded-card" />
+          <div className="skeleton h-14 w-full rounded-card" />
         </div>
       </div>
     );
@@ -253,7 +259,7 @@ export function PreferencesPanel() {
   if (state === "error" || !values) {
     return (
       <div className="mt-3 space-y-3">
-        <p role="alert" className="text-sm leading-6 text-danger">
+        <p role="alert" className="yord-notice yord-notice-danger">
           {t("prefs.loadFailed")}
         </p>
         <Button variant="secondary" onClick={() => void load()}>
@@ -266,18 +272,15 @@ export function PreferencesPanel() {
   const incognito = values["privacy.incognito"] === true;
 
   return (
-    <div className="mt-4 space-y-6">
-      <p className="text-xs leading-5 text-moss">{t("prefs.pendingNote")}</p>
-      {PREFERENCE_GROUPS.map((group, index) => (
-        <fieldset
-          key={group.id}
-          className={index === 0 ? "" : "border-t border-rule pt-5"}
-        >
-          <legend className="text-2xs font-semibold tracking-[0.14em] text-moss uppercase">
+    <div className="mt-4 space-y-7">
+      <p className="yord-meta">{t("prefs.pendingNote")}</p>
+      {PREFERENCE_GROUPS.map((group) => (
+        <fieldset key={group.id} className="min-w-0">
+          <legend className="yord-label mb-1.5">
             {t(`prefs.group.${group.id}` as TranslationKey)}
           </legend>
 
-          <div className="mt-1 divide-y divide-rule">
+          <div className="yord-row-list">
             {group.keys.map((key) => {
               if (key === "messaging.custom_emoji_palette") {
                 const labelId = `${controlId(key)}-label`;
@@ -286,12 +289,16 @@ export function PreferencesPanel() {
                 const busy = saving.includes(key);
                 const locked = busy || isPreferencePending(key);
                 return (
-                  <div key={key} className="py-3">
-                    <p id={labelId} className="text-sm font-medium text-ink">
+                  <div
+                    key={key}
+                    className="py-3"
+                    aria-busy={busy || undefined}
+                  >
+                    <p id={labelId} className="yord-row-title font-medium">
                       {t(`prefs.${key}` as TranslationKey)}
                     </p>
                     {hint ? (
-                      <p id={hintId} className="mt-0.5 text-xs leading-5 text-moss">
+                      <p id={hintId} className="yord-row-subtitle mt-0.5">
                         {hint}
                       </p>
                     ) : null}
@@ -303,7 +310,10 @@ export function PreferencesPanel() {
                       }
                     />
                     {errors[key] ? (
-                      <p role="alert" className="mt-1 text-xs leading-5 text-danger">
+                      <p
+                        role="alert"
+                        className="mt-1 text-micro leading-[0.95rem] text-danger"
+                      >
                         {errors[key]}
                       </p>
                     ) : null}
@@ -331,53 +341,65 @@ export function PreferencesPanel() {
                 [hint ? hintId : null, gated ? INCOGNITO_NOTE_ID : null]
                   .filter(Boolean)
                   .join(" ") || undefined;
-
-              return (
-                <div
-                  key={key}
-                  className="flex items-start justify-between gap-4 py-3"
-                >
-                  <div className="min-w-0">
-                    <p
-                      id={labelId}
-                      className="text-sm font-medium text-ink"
-                    >
-                      {t(`prefs.${key}` as TranslationKey)}
-                      {pending ? (
-                        <span className="ml-2 rounded-full border border-rule px-1.5 py-0.5 align-middle text-2xs font-semibold tracking-[0.08em] text-moss">
-                          0.5.0
-                        </span>
-                      ) : null}
+              const label = t(`prefs.${key}` as TranslationKey);
+              const labelBlock = (
+                <div className="yord-row-copy min-w-0">
+                  <p
+                    id={labelId}
+                    className={`yord-row-title font-medium ${
+                      gated ? "text-moss" : ""
+                    }`}
+                  >
+                    {label}
+                    {pending ? (
+                      <span className="ml-2 inline-flex translate-y-[-1px] items-center rounded-pill border border-rule bg-paper-sunk px-1.5 py-0.5 align-middle text-micro leading-none font-medium text-moss">
+                        0.5.0
+                      </span>
+                    ) : null}
+                  </p>
+                  {hint ? (
+                    <p id={hintId} className="yord-row-subtitle mt-0.5">
+                      {hint}
                     </p>
-                    {hint ? (
-                      <p
-                        id={hintId}
-                        className="mt-0.5 text-xs leading-5 text-moss"
-                      >
-                        {hint}
-                      </p>
-                    ) : null}
-                    {error ? (
-                      <p
-                        role="alert"
-                        className="mt-1 text-xs leading-5 text-danger"
-                      >
-                        {error}
-                      </p>
-                    ) : null}
-                  </div>
+                  ) : null}
+                  {error ? (
+                    <p
+                      role="alert"
+                      className="mt-1 text-micro leading-[0.95rem] text-danger"
+                    >
+                      {error}
+                    </p>
+                  ) : null}
+                </div>
+              );
 
-                  {typeof PREFERENCE_DEFAULTS[key] === "boolean" ? (
+              if (typeof PREFERENCE_DEFAULTS[key] === "boolean") {
+                return (
+                  <div
+                    key={key}
+                    className="yord-row min-h-14"
+                    aria-busy={busy || undefined}
+                  >
+                    {labelBlock}
                     <Switch
-                      id={controlId(key)}
                       checked={value === true}
                       disabled={locked}
-                      busy={busy}
                       labelledBy={labelId}
                       describedBy={describedBy}
-                      onToggle={() => void commit(key, value !== true)}
+                      onCheckedChange={(next) => void commit(key, next)}
                     />
-                  ) : typeof PREFERENCE_DEFAULTS[key] === "number" ? (
+                  </div>
+                );
+              }
+
+              if (typeof PREFERENCE_DEFAULTS[key] === "number") {
+                return (
+                  <div
+                    key={key}
+                    className="py-3"
+                    aria-busy={busy || undefined}
+                  >
+                    {labelBlock}
                     <AutoLockInput
                       value={
                         typeof value === "number"
@@ -386,35 +408,55 @@ export function PreferencesPanel() {
                               PREFERENCE_DEFAULTS["system.auto_lock_minutes"],
                             )
                       }
+                      label={label}
                       disabled={locked}
                       labelledBy={labelId}
                       describedBy={describedBy}
                       onCommit={(next) => void commit(key, next)}
                     />
-                  ) : (
-                    <select
-                      id={controlId(key)}
-                      value={
-                        typeof value === "string"
-                          ? value
-                          : String(PREFERENCE_DEFAULTS[key])
-                      }
-                      disabled={locked}
-                      aria-labelledby={labelId}
-                      aria-describedby={describedBy}
-                      aria-busy={busy || undefined}
-                      onChange={(event) =>
-                        void commit(key, event.target.value)
-                      }
-                      className="rounded-control border border-rule bg-paper py-1.5 pr-6 pl-2 text-xs text-ink focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:cursor-not-allowed"
-                    >
-                      {(PREFERENCE_ENUM_OPTIONS[key] ?? []).map((option) => (
-                        <option key={option} value={option}>
+                  </div>
+                );
+              }
+
+              const selected =
+                typeof value === "string"
+                  ? value
+                  : String(PREFERENCE_DEFAULTS[key]);
+              return (
+                <div
+                  key={key}
+                  className="py-3"
+                  aria-busy={busy || undefined}
+                >
+                  {labelBlock}
+                  <div
+                    role="radiogroup"
+                    aria-labelledby={labelId}
+                    aria-describedby={describedBy}
+                    className="yord-segmented mt-2.5 w-full"
+                  >
+                    {(PREFERENCE_ENUM_OPTIONS[key] ?? []).map((option) => {
+                      const active = selected === option;
+                      return (
+                        <button
+                          key={option}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          disabled={locked}
+                          onClick={() => {
+                            if (!active) void commit(key, option);
+                          }}
+                          className={[
+                            "yord-segment text-meta font-medium transition-colors",
+                            "disabled:cursor-not-allowed disabled:opacity-45",
+                          ].join(" ")}
+                        >
                           {t(`prefs.option.${option}` as TranslationKey)}
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               );
             })}
@@ -423,7 +465,7 @@ export function PreferencesPanel() {
           {group.id === "privacy" && incognito ? (
             <p
               id={INCOGNITO_NOTE_ID}
-              className="mt-2 border-l-2 border-signal pl-3 text-xs leading-5 text-moss"
+              className="yord-notice yord-notice-signal mt-2.5"
             >
               {t("prefs.incognitoNote")}
             </p>
@@ -434,62 +476,9 @@ export function PreferencesPanel() {
   );
 }
 
-interface SwitchProps {
-  id: string;
-  checked: boolean;
-  disabled?: boolean;
-  busy?: boolean;
-  labelledBy: string;
-  describedBy?: string;
-  onToggle: () => void;
-}
-
-/** A small accessible switch; no dependency needed for one control. */
-function Switch({
-  id,
-  checked,
-  disabled,
-  busy,
-  labelledBy,
-  describedBy,
-  onToggle,
-}: SwitchProps) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      id={id}
-      aria-checked={checked}
-      aria-labelledby={labelledBy}
-      aria-describedby={describedBy}
-      aria-busy={busy || undefined}
-      disabled={disabled}
-      onClick={onToggle}
-      className={[
-        "relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper",
-        "disabled:cursor-not-allowed",
-        checked
-          ? "border-signal bg-signal"
-          : "border-edge bg-paper-sunk",
-        disabled ? "opacity-50" : "",
-      ].join(" ")}
-    >
-      <span
-        aria-hidden="true"
-        className={[
-          "inline-block h-4 w-4 transform rounded-full transition-transform",
-          checked
-            ? "translate-x-6 bg-paper"
-            : "translate-x-1 bg-moss",
-        ].join(" ")}
-      />
-    </button>
-  );
-}
-
 interface AutoLockInputProps {
   value: number;
+  label: string;
   disabled?: boolean;
   labelledBy: string;
   describedBy?: string;
@@ -498,6 +487,7 @@ interface AutoLockInputProps {
 
 function AutoLockInput({
   value,
+  label,
   disabled,
   labelledBy,
   describedBy,
@@ -509,8 +499,8 @@ function AutoLockInput({
     setDraft(String(value));
   }, [value]);
 
-  function commit() {
-    const parsed = Number.parseInt(draft, 10);
+  function commit(raw: string = draft) {
+    const parsed = Number.parseInt(raw, 10);
     if (!Number.isFinite(parsed)) {
       setDraft(String(value));
       return;
@@ -530,21 +520,53 @@ function AutoLockInput({
     }
   }
 
+  const stepClass = [
+    "grid h-11 w-11 shrink-0 place-items-center rounded-control border border-edge text-ui text-ink transition-colors",
+    "hover:bg-paper-sunk active:opacity-70",
+    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper",
+    "disabled:cursor-not-allowed",
+  ].join(" ");
+
   return (
-    <input
-      type="number"
-      inputMode="numeric"
-      min={AUTO_LOCK_MIN_MINUTES}
-      max={AUTO_LOCK_MAX_MINUTES}
-      step={AUTO_LOCK_STEP_MINUTES}
-      value={draft}
-      disabled={disabled}
-      aria-labelledby={labelledBy}
-      aria-describedby={describedBy}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={commit}
-      onKeyDown={handleKeyDown}
-      className="block w-24 rounded-control border border-edge bg-paper-raised px-3 py-2 text-right text-sm text-ink focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-1 focus-visible:ring-offset-paper disabled:cursor-not-allowed disabled:opacity-50"
-    />
+    <div
+      className={[
+        "mt-2.5 flex shrink-0 items-center gap-1.5",
+        disabled ? "opacity-45" : "",
+      ].join(" ")}
+    >
+      <button
+        type="button"
+        aria-label={`${label} −`}
+        disabled={disabled}
+        onClick={() => commit(String(value - AUTO_LOCK_STEP_MINUTES))}
+        className={stepClass}
+      >
+        −
+      </button>
+      <input
+        type="number"
+        inputMode="numeric"
+        min={AUTO_LOCK_MIN_MINUTES}
+        max={AUTO_LOCK_MAX_MINUTES}
+        step={AUTO_LOCK_STEP_MINUTES}
+        value={draft}
+        disabled={disabled}
+        aria-labelledby={labelledBy}
+        aria-describedby={describedBy}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={() => commit()}
+        onKeyDown={handleKeyDown}
+        className="yord-input h-11 min-h-11 w-20 px-2 text-center tabular-nums disabled:cursor-not-allowed"
+      />
+      <button
+        type="button"
+        aria-label={`${label} +`}
+        disabled={disabled}
+        onClick={() => commit(String(value + AUTO_LOCK_STEP_MINUTES))}
+        className={stepClass}
+      >
+        +
+      </button>
+    </div>
   );
 }
