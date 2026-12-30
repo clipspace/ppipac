@@ -61,6 +61,7 @@
   --color-moss: #a4a3a6;
   --color-rule: #212121;
   --color-edge: #3a383b;
+  --color-control-edge: #828186;
   --color-signal: #ec2555;
   --color-wash: #161417;
   --color-danger: #ff6b81;
@@ -234,6 +235,7 @@
   --color-ink-2: color-mix(in srgb, var(--color-ink) 82%, var(--color-paper));
   --color-faint: color-mix(in srgb, var(--color-moss) 78%, var(--color-paper));
   --color-rule-soft: color-mix(in srgb, var(--color-rule) 62%, transparent);
+  --color-control-edge: color-mix(in srgb, var(--color-moss) 82%, var(--color-paper-raised));
   --color-fill: var(--color-paper-sunk);
   --color-accent-hover: color-mix(in srgb, var(--color-signal) 84%, #ffffff);
   --color-accent-tint-6: color-mix(in srgb, var(--color-signal) 6%, transparent);
@@ -287,6 +289,7 @@ html[data-appearance="yord"][data-appearance-scheme="dark"] {
   --color-moss: #a4a3a6;
   --color-rule: #212121;
   --color-edge: #3a383b;
+  --color-control-edge: #828186;
   --color-signal: #ec2555;
   --color-wash: #161417;
   --color-danger: #ff6b81;
@@ -346,6 +349,7 @@ html[data-appearance="yord"][data-appearance-scheme="light"] {
   --color-moss: #6b6669;
   --color-rule: #e3e1e2;
   --color-edge: #d6d3d5;
+  --color-control-edge: #8a8588;
   --color-signal: #d4174a;
   --color-wash: #f5f4f5;
   --color-danger: #b8193f;

@@ -2,6 +2,7 @@
 
 import {
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -267,6 +268,9 @@ export function Composer({
   const pendingRef = useRef(false);
   const [mentionRefs, setMentionRefs] = useState<Record<string, string>>({});
   const [mentionAllSelected, setMentionAllSelected] = useState(false);
+  const [mentionActive, setMentionActive] = useState(0);
+  const [mentionClosed, setMentionClosed] = useState(false);
+  const mentionListId = useId();
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pollOpen, setPollOpen] = useState(false);
@@ -447,7 +451,20 @@ export function Composer({
     mentionAll &&
     (mentionQuery === "" || "all".startsWith(mentionQuery));
   const showMentions =
-    mentionQuery !== null && (mentionSuggestions.length > 0 || showMentionAll);
+    mentionQuery !== null &&
+    !mentionClosed &&
+    (mentionSuggestions.length > 0 || showMentionAll);
+  const mentionOptionCount =
+    mentionSuggestions.length + (showMentionAll ? 1 : 0);
+  const activeMentionIndex =
+    mentionOptionCount > 0 ? Math.min(mentionActive, mentionOptionCount - 1) : 0;
+  const mentionOptionId = (index: number) =>
+    `${mentionListId}-option-${index}`;
+
+  useEffect(() => {
+    setMentionActive(0);
+    setMentionClosed(false);
+  }, [mentionQuery]);
 
   const composerEmojis = useMemo(() => {
     const palette = parseCustomEmojiPalette(
@@ -464,6 +481,8 @@ export function Composer({
     const nextText = insertMentionAtQuery(text, label);
     if (nextText === null) return;
     setText(nextText);
+    setMentionClosed(false);
+    setMentionActive(0);
     setMentionRefs((current) => ({
       ...current,
       [participant.id]: label,
@@ -476,7 +495,20 @@ export function Composer({
     if (nextText === null) return;
     setText(nextText);
     setMentionAllSelected(true);
+    setMentionClosed(false);
+    setMentionActive(0);
     requestAnimationFrame(() => textareaRef.current?.focus());
+  }
+
+  function chooseMentionAt(index: number) {
+    const participant = mentionSuggestions[index];
+    if (participant) {
+      chooseMention(participant);
+      return;
+    }
+    if (showMentionAll && index === mentionSuggestions.length) {
+      chooseMentionAll();
+    }
   }
 
   function activeMentions(): string[] {
@@ -639,8 +671,37 @@ export function Composer({
   }
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key !== "Enter" || event.shiftKey) return;
     if (event.nativeEvent.isComposing) return;
+    if (showMentions && mentionOptionCount > 0) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setMentionActive((index) => {
+          const current = Math.min(index, mentionOptionCount - 1);
+          return (current + 1) % mentionOptionCount;
+        });
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setMentionActive((index) => {
+          const current = Math.min(index, mentionOptionCount - 1);
+          return (current - 1 + mentionOptionCount) % mentionOptionCount;
+        });
+        return;
+      }
+      if (event.key === "Enter" || (event.key === "Tab" && !event.shiftKey)) {
+        event.preventDefault();
+        chooseMentionAt(activeMentionIndex);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setMentionClosed(true);
+        return;
+      }
+    }
+    if (event.key !== "Enter" || event.shiftKey) return;
     event.preventDefault();
     void submit();
   }
@@ -884,7 +945,7 @@ export function Composer({
         {voice ? (
           <div className="mx-auto mb-1 w-full max-w-3xl px-2">
             <div className="flex items-center gap-2 rounded-[var(--radius-control)] border border-danger/40 bg-paper-raised px-3 py-1.5">
-              <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-danger" aria-hidden="true" />
+              <span className="h-2.5 w-2.5 shrink-0 motion-safe:animate-pulse rounded-full bg-danger" aria-hidden="true" />
               <span className="shrink-0 text-meta font-medium tabular-nums text-ink">
                 {t("composer.recording")} {formatDuration(voiceSeconds)}
               </span>
@@ -1000,19 +1061,25 @@ export function Composer({
         {showMentions ? (
           <div className="mx-auto w-full max-w-3xl px-2 pb-1">
             <div
+              id={mentionListId}
               role="listbox"
               aria-label={t("composer.mentions")}
-              className="max-h-52 overflow-y-auto rounded-[var(--radius-control)] border border-edge bg-paper-raised py-1 shadow-[var(--shadow-card)]"
+              className="max-h-52 overflow-y-auto rounded-[var(--radius-control)] border border-edge border-control-edge! bg-paper-raised py-1 shadow-[var(--shadow-card)]"
             >
-              {mentionSuggestions.map((participant) => (
+              {mentionSuggestions.map((participant, index) => (
                 <button
                   key={participant.id}
+                  id={mentionOptionId(index)}
                   type="button"
                   role="option"
-                  aria-selected={false}
+                  aria-selected={activeMentionIndex === index}
+                  tabIndex={-1}
+                  onMouseEnter={() => setMentionActive(index)}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => chooseMention(participant)}
-                  className="flex min-h-11 w-full items-center justify-between gap-2 px-3 text-left text-ui text-ink transition-colors hover:bg-paper-sunk focus-visible:outline-none focus-visible:bg-paper-sunk"
+                  className={`flex min-h-11 w-full items-center justify-between gap-2 px-3 text-left text-ui text-ink transition-colors hover:bg-paper-sunk focus-visible:outline-none focus-visible:bg-paper-sunk ${
+                    activeMentionIndex === index ? "bg-paper-sunk" : ""
+                  }`}
                 >
                   <span className="truncate">
                     {usableMentionName(participant) ?? participant.id}
@@ -1026,12 +1093,23 @@ export function Composer({
               ))}
               {showMentionAll ? (
                 <button
+                  id={mentionOptionId(mentionSuggestions.length)}
                   type="button"
                   role="option"
-                  aria-selected={false}
+                  aria-selected={
+                    activeMentionIndex === mentionSuggestions.length
+                  }
+                  tabIndex={-1}
+                  onMouseEnter={() =>
+                    setMentionActive(mentionSuggestions.length)
+                  }
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={chooseMentionAll}
-                  className="flex min-h-11 w-full items-center gap-2 px-3 text-left text-ui font-medium text-ink transition-colors hover:bg-paper-sunk focus-visible:outline-none focus-visible:bg-paper-sunk"
+                  className={`flex min-h-11 w-full items-center gap-2 px-3 text-left text-ui font-medium text-ink transition-colors hover:bg-paper-sunk focus-visible:outline-none focus-visible:bg-paper-sunk ${
+                    activeMentionIndex === mentionSuggestions.length
+                      ? "bg-paper-sunk"
+                      : ""
+                  }`}
                 >
                   @all
                   <span className="text-micro font-normal text-moss">
@@ -1077,6 +1155,7 @@ export function Composer({
               value={text}
               onChange={(event) => {
                 setText(event.target.value);
+                setMentionClosed(false);
                 dirtyDraftRef.current = true;
                 onTyping();
               }}
@@ -1090,6 +1169,15 @@ export function Composer({
               }
               aria-label={
                 editing ? t("composer.editMessageText") : t("composer.messageText")
+              }
+              aria-autocomplete="list"
+              aria-haspopup="listbox"
+              aria-expanded={showMentions}
+              aria-controls={showMentions ? mentionListId : undefined}
+              aria-activedescendant={
+                showMentions && mentionOptionCount > 0
+                  ? mentionOptionId(activeMentionIndex)
+                  : undefined
               }
               maxLength={65536}
               disabled={pending}

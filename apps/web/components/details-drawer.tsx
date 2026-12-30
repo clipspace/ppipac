@@ -125,6 +125,29 @@ const KIND_LABEL: Record<Chat["kind"], string> = {
 const FOCUSABLE =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/** Mark the siblings of the narrow sheet inert while it is modal. */
+function inertSheetBackground(element: HTMLElement): () => void {
+  const changed: HTMLElement[] = [];
+  let current: HTMLElement | null = element;
+  while (current) {
+    const parent: HTMLElement | null = current.parentElement;
+    if (!parent || parent === document.body) break;
+    for (const child of Array.from(parent.children)) {
+      if (child === current || !(child instanceof HTMLElement)) continue;
+      if (child.tagName === "SCRIPT" || child.tagName === "STYLE") continue;
+      if (child.getAttribute("aria-label") === "Notifications") continue;
+      if (child.getAttribute("aria-hidden") === "true") continue;
+      if (child.hasAttribute("inert")) continue;
+      child.setAttribute("inert", "");
+      changed.push(child);
+    }
+    current = parent;
+  }
+  return () => {
+    for (const node of changed) node.removeAttribute("inert");
+  };
+}
+
 function describeError(cause: unknown): string {
   if (isApiError(cause)) return cause.displayMessage;
   if (cause instanceof Error && cause.message) return cause.message;
@@ -217,45 +240,56 @@ export function DetailsDrawer({
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
+    const aside = asideRef.current;
     const onKeyDown = (event: KeyboardEvent) => {
-      const topModal = document.querySelector<HTMLElement>(
-        '[role="dialog"][aria-modal="true"]',
-      );
+      const otherModal = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '[role="dialog"][aria-modal="true"]',
+        ),
+      ).find((node) => node !== aside);
       if (event.key === "Escape") {
         // A modal confirmation, member sheet or photo lightbox on top owns Escape.
-        if (topModal && topModal !== asideRef.current) return;
+        if (otherModal) return;
         onCloseRef.current();
         return;
       }
+      if (event.key !== "Tab" || isDesktop || !aside || otherModal) return;
+      const nodes = Array.from(
+        aside.querySelectorAll<HTMLElement>(FOCUSABLE),
+      ).filter((node) => node.offsetParent !== null);
+      if (nodes.length === 0) {
+        event.preventDefault();
+        aside.focus();
+        return;
+      }
+      const firstNode = nodes[0];
+      const lastNode = nodes.at(-1);
+      if (!firstNode || !lastNode) return;
+      const active = document.activeElement;
       if (
-        event.key === "Tab" &&
-        !isDesktop &&
-        asideRef.current &&
-        (!topModal || topModal === asideRef.current)
+        event.shiftKey &&
+        (active === firstNode || !aside.contains(active))
       ) {
-        const nodes = Array.from(
-          asideRef.current.querySelectorAll<HTMLElement>(FOCUSABLE),
-        ).filter((node) => node.offsetParent !== null);
-        if (nodes.length === 0) return;
-        const firstNode = nodes[0];
-        const lastNode = nodes.at(-1);
-        if (!firstNode || !lastNode) return;
-        if (event.shiftKey && document.activeElement === firstNode) {
-          event.preventDefault();
-          lastNode.focus();
-        } else if (!event.shiftKey && document.activeElement === lastNode) {
-          event.preventDefault();
-          firstNode.focus();
-        }
+        event.preventDefault();
+        lastNode.focus();
+      } else if (
+        !event.shiftKey &&
+        (active === lastNode || !aside.contains(active))
+      ) {
+        event.preventDefault();
+        firstNode.focus();
       }
     };
     document.addEventListener("keydown", onKeyDown);
-    if (!isDesktop && open) {
-      asideRef.current?.focus();
+    let releaseInert: (() => void) | null = null;
+    if (!isDesktop && aside) {
+      aside.focus();
+      releaseInert = inertSheetBackground(aside);
     }
     return () => {
       document.removeEventListener("keydown", onKeyDown);
-      restoreRef.current?.focus();
+      releaseInert?.();
+      if (restoreRef.current?.isConnected) restoreRef.current.focus();
     };
   }, [open, isDesktop]);
 

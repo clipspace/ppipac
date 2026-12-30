@@ -29,27 +29,39 @@ const FOCUSABLE =
 let modalSequence = 0;
 const modalStack: number[] = [];
 
-let appShellInertCount = 0;
-let appShellInertTarget: HTMLElement | null = null;
-
-function inertAppShell(): () => void {
+function inertBackground(panel: HTMLElement | null): () => void {
   if (typeof document === "undefined") return () => {};
-  const shell = document.querySelector<HTMLElement>(".app-shell");
-  if (!shell) return () => {};
-  if (appShellInertCount === 0) {
-    appShellInertTarget = shell;
-    shell.setAttribute("inert", "");
+  const changed: HTMLElement[] = [];
+  let portalRoot: HTMLElement | null = null;
+  let current: HTMLElement | null = panel;
+  while (current && current.parentElement && current.parentElement !== document.body) {
+    current = current.parentElement;
   }
-  appShellInertCount += 1;
+  if (current && current.parentElement === document.body) portalRoot = current;
+
+  const nodes: HTMLElement[] = [];
+  if (portalRoot) {
+    for (const child of Array.from(document.body.children)) {
+      if (child === portalRoot || !(child instanceof HTMLElement)) continue;
+      nodes.push(child);
+    }
+  } else {
+    const shell = document.querySelector<HTMLElement>(".app-shell");
+    if (shell) nodes.push(shell);
+  }
+
+  for (const node of nodes) {
+    if (node.tagName === "SCRIPT" || node.tagName === "STYLE") continue;
+    if (node.getAttribute("aria-label") === "Notifications") continue;
+    if (node.hasAttribute("inert")) continue;
+    node.setAttribute("inert", "");
+    changed.push(node);
+  }
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    appShellInertCount = Math.max(0, appShellInertCount - 1);
-    if (appShellInertCount === 0) {
-      appShellInertTarget?.removeAttribute("inert");
-      appShellInertTarget = null;
-    }
+    for (const node of changed) node.removeAttribute("inert");
   };
 }
 
@@ -114,7 +126,7 @@ export function Modal({
     document.addEventListener("keydown", onKeyDown);
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    const releaseInert = inertAppShell();
+    const releaseInert = inertBackground(panel);
 
     return () => {
       document.removeEventListener("keydown", onKeyDown);
@@ -142,7 +154,7 @@ export function Modal({
         aria-labelledby={titleId}
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
-        className={`relative max-h-[92dvh] w-full max-w-full overflow-y-auto bg-paper shadow-2xl shadow-black/30 max-sm:max-w-none max-sm:rounded-t-2xl max-sm:border-0 sm:my-auto sm:max-h-[85dvh] sm:rounded-2xl sm:border sm:border-edge sm:bg-paper-raised ${WIDTH_CLASS[width]}`}
+        className={`relative max-h-[92dvh] w-full max-w-full overflow-y-auto bg-paper shadow-2xl shadow-black/30 max-sm:max-w-none max-sm:rounded-t-2xl max-sm:border-0 sm:my-auto sm:max-h-[85dvh] sm:rounded-2xl sm:border sm:border-edge sm:border-control-edge! sm:bg-paper-raised ${WIDTH_CLASS[width]}`}
       >
         <div
           aria-hidden="true"
@@ -173,7 +185,13 @@ export function Modal({
             </button>
           ) : null}
         </div>
-        <div className="px-5 py-4 sm:px-6 sm:py-5">{children}</div>
+        <div
+          className={`px-5 py-4 sm:px-6 sm:py-5 ${
+            footer ? "" : "max-sm:pb-[calc(1rem+env(safe-area-inset-bottom))]"
+          }`}
+        >
+          {children}
+        </div>
         {footer ? (
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-rule px-5 py-4 max-sm:pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-6">
             {footer}
