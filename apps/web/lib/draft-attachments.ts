@@ -1,4 +1,12 @@
-import type { MediaKind } from "@ppipac/contracts";
+import type { MediaKind, MediaRef } from "@ppipac/contracts";
+
+import {
+  mediaErrorMessage,
+  mediaFileCardCopy,
+  mediaKindForFile,
+  type MediaFallbackKind,
+} from "@/lib/media";
+import type { OutboxPendingFile } from "@/lib/outbox";
 
 /** An attachment chosen in a composer but not sent yet. */
 export interface DraftAttachment {
@@ -69,4 +77,69 @@ export function heldDraft(
 export function clearDraftAttachments(): void {
   attachments.clear();
   held.clear();
+}
+
+/* -------------------------------------------------------------------------- */
+/* Serialization / file card copy (parity with mobile staged drafts)          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Metadata stored in the outbox for an attachment that has not been uploaded
+ * yet. Never includes the `File` bytes: the blob lives in IndexedDB instead.
+ */
+export type SerializedDraftAttachment = OutboxPendingFile;
+
+export function serializeDraftAttachment(
+  attachment: DraftAttachment,
+): SerializedDraftAttachment {
+  return {
+    name: attachment.file.name,
+    mime_type: attachment.file.type || "application/octet-stream",
+    kind: attachment.kind ?? mediaKindForFile(attachment.file),
+    view_once: attachment.viewOnce,
+    size_bytes: Number.isFinite(attachment.file.size)
+      ? Math.max(0, attachment.file.size)
+      : 0,
+  };
+}
+
+function draftAttachmentKindLabel(kind: MediaRef["kind"]): string {
+  switch (kind) {
+    case "image":
+      return "Photo";
+    case "video":
+      return "Video";
+    case "audio":
+      return "Audio";
+    case "document":
+      return "Document";
+    case "sticker":
+      return "Sticker";
+  }
+}
+
+/**
+ * Compact file-card copy for a staged attachment, matching mobile
+ * `mediaFileCardCopy`: never repeats the kind label and hides `0 B`.
+ */
+export function draftAttachmentCopy(
+  attachment: DraftAttachment,
+  fallbackLabel?: string,
+): { title: string; subtitle: string } {
+  const kind = attachment.kind ?? mediaKindForFile(attachment.file);
+  const media = {
+    kind,
+    file_name: attachment.file.name || null,
+    size_bytes: attachment.file.size,
+    duration_ms: null,
+  } satisfies Pick<MediaRef, "kind" | "file_name" | "size_bytes" | "duration_ms">;
+  return mediaFileCardCopy(media, fallbackLabel ?? draftAttachmentKindLabel(kind));
+}
+
+/** Friendly error copy for a failed attachment upload (never leaks internals). */
+export function draftAttachmentError(
+  cause: unknown,
+  fallbackKind: MediaFallbackKind = "load",
+): string {
+  return mediaErrorMessage(cause, fallbackKind);
 }

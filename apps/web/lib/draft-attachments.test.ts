@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   clearDraftAttachments,
+  draftAttachmentCopy,
+  draftAttachmentError,
   heldDraft,
   holdDraft,
   readDraftAttachment,
+  serializeDraftAttachment,
   writeDraftAttachment,
 } from "./draft-attachments";
 
@@ -83,4 +86,50 @@ it("a reload never brings back a chosen file next to the queued one", async () =
   vi.resetModules();
   const reloaded = await import("./draft-attachments");
   expect(reloaded.readDraftAttachment("chat-a")).toBeNull();
+});
+
+describe("draft attachment serialization and copy", () => {
+  it("serializes metadata without the file bytes and fills fallbacks", () => {
+    const image = new File(["hello"], "photo.png", { type: "image/png" });
+    expect(
+      serializeDraftAttachment({ file: image, kind: null, viewOnce: true }),
+    ).toEqual({
+      name: "photo.png",
+      mime_type: "image/png",
+      kind: "image",
+      view_once: true,
+      size_bytes: 5,
+    });
+    const untyped = new File(["x"], "notes.bin");
+    expect(
+      serializeDraftAttachment({ file: untyped, kind: "sticker", viewOnce: false }),
+    ).toMatchObject({
+      mime_type: "application/octet-stream",
+      kind: "sticker",
+      view_once: false,
+    });
+  });
+
+  it("builds compact copy without duplicate labels or 0 B", () => {
+    const empty = new File([], "clip.mp4", { type: "video/mp4" });
+    expect(
+      draftAttachmentCopy({ file: empty, kind: null, viewOnce: false }),
+    ).toEqual({ title: "clip.mp4", subtitle: "Video" });
+    const doc = new File(["abc"], "report.pdf", { type: "application/pdf" });
+    expect(
+      draftAttachmentCopy({ file: doc, kind: null, viewOnce: false }),
+    ).toEqual({ title: "report.pdf", subtitle: "Document · 3 B" });
+  });
+
+  it("maps raw upload failures to friendly copy", () => {
+    expect(
+      draftAttachmentError(
+        new Error("ExponentFileSystem.getInfoAsync failed: ENOENT /data/x"),
+        "video",
+      ),
+    ).toBe("The video could not be loaded.");
+    expect(draftAttachmentError("Upload refused by bridge", "load")).toBe(
+      "Upload refused by bridge",
+    );
+  });
 });

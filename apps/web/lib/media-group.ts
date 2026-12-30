@@ -51,6 +51,46 @@ export function isLinkedCaptionMessage(
   return mediaGroupInfo(message)?.role === "caption";
 }
 
+/** Whether a caption row explicitly names this media row. */
+export function captionLinksToMedia(
+  media: Pick<Message, "id" | "client_id">,
+  caption: Pick<Message, "raw_metadata">,
+): boolean {
+  const info = mediaGroupInfo(caption);
+  if (!info || info.role !== "caption" || !info.captionOf) return false;
+  return (
+    info.captionOf === media.id ||
+    (media.client_id ? info.captionOf === media.client_id : false)
+  );
+}
+
+/**
+ * Drop the local-only residual caption text from linked media rows once the
+ * real caption row is in the same message list. Done on a copied list, never
+ * in place, so a deleted caption leaves only the media row without a duplicate
+ * caption and the caption's own deleted row.
+ */
+export function stripResidualMediaCaptions<
+  T extends Pick<Message, "text" | "raw_metadata" | "media">,
+>(messages: readonly T[]): T[] {
+  const captionGroups = new Set<string>();
+  for (const message of messages) {
+    if (!isLinkedCaptionMessage(message)) continue;
+    const info = mediaGroupInfo(message);
+    if (info) captionGroups.add(info.groupId);
+  }
+  if (captionGroups.size === 0) return messages as T[];
+  let changed = false;
+  const next = messages.map((message) => {
+    if (!isLinkedMediaMessage(message) || message.text == null) return message;
+    const info = mediaGroupInfo(message);
+    if (!info || !captionGroups.has(info.groupId)) return message;
+    changed = true;
+    return { ...message, text: null };
+  });
+  return changed ? next : (messages as T[]);
+}
+
 /**
  * Keep the optimistic caption text on a text-less linked media row. Split
  * sends return only the media row first (and a failed media send never creates

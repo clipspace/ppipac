@@ -3,6 +3,7 @@ import type { Message } from "@ppipac/contracts";
 
 import {
   canPairMediaCaption,
+  captionLinksToMedia,
   captionRetryTarget,
   findMediaForCaption,
   groupedMediaForDisplay,
@@ -11,6 +12,7 @@ import {
   isReservedClientId,
   pairMediaCaptions,
   preserveLocalMediaCaption,
+  stripResidualMediaCaptions,
 } from "./media-group";
 import {
   buildCaptionRetryBody,
@@ -95,6 +97,41 @@ describe("media caption grouping", () => {
     );
     expect(display.text).toBeNull();
     expect(display.reactions).toHaveLength(1);
+  });
+
+  it("links captions to their media by id or client id", () => {
+    expect(captionLinksToMedia(mediaRow, captionRow)).toBe(true);
+    expect(
+      captionLinksToMedia(
+        { ...mediaRow, id: "other-row" },
+        {
+          ...captionRow,
+          raw_metadata: { ...captionRow.raw_metadata, caption_of: "client-1" },
+        },
+      ),
+    ).toBe(true);
+    expect(
+      captionLinksToMedia(
+        { ...mediaRow, id: "other-row", client_id: null },
+        captionRow,
+      ),
+    ).toBe(false);
+  });
+
+  it("strips residual optimistic caption text once the caption row exists", () => {
+    const residual = { ...mediaRow, text: "optimistic caption" };
+    const stripped = stripResidualMediaCaptions([residual, captionRow]);
+    expect(stripped[0]?.text).toBeNull();
+    // The input rows are untouched.
+    expect(residual.text).toBe("optimistic caption");
+    // A deleted caption still counts as present; no caption row leaves text.
+    const deletedCaption = { ...captionRow, deleted: true };
+    expect(
+      stripResidualMediaCaptions([residual, deletedCaption])[0]?.text,
+    ).toBeNull();
+    expect(stripResidualMediaCaptions([residual])[0]?.text).toBe(
+      "optimistic caption",
+    );
   });
 
   it("retries failed captions through the media send and refuses reserved ids", () => {
