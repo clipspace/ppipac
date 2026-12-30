@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ButtonHTMLAttributes,
+} from "react";
 import type { Reminder, ScheduledMessage } from "@ppipac/contracts";
 
 import { ScheduleMenu } from "@/components/schedule-menu";
@@ -27,10 +33,50 @@ const STATUS_COPY: Record<ScheduledMessage["status"], string> = {
   canceled: "Canceled",
 };
 
+type ActionTone = "ink" | "moss" | "danger";
+
+const ACTION_TONE: Record<ActionTone, string> = {
+  ink: "text-ink hover:text-ink",
+  moss: "text-moss hover:text-ink",
+  danger: "text-danger hover:text-danger",
+};
+
 function describe(error: unknown): string {
   if (isApiError(error)) return error.displayMessage;
   if (error instanceof Error) return error.message;
   return "Something went wrong.";
+}
+
+function RowAction({
+  tone = "ink",
+  className = "",
+  type = "button",
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { tone?: ActionTone }) {
+  return (
+    <button
+      type={type}
+      className={`inline-flex min-h-11 items-center gap-1.5 rounded-[8px] px-2 text-[15px] leading-[19.5px] font-medium transition-opacity hover:opacity-75 active:opacity-55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper disabled:cursor-not-allowed disabled:opacity-45 disabled:active:opacity-45 ${ACTION_TONE[tone]} ${className}`}
+      {...props}
+    />
+  );
+}
+
+function PanelEmptyState({ title, body }: { title: string; body: string }) {
+  return (
+    <div className="flex flex-col items-start gap-2.5 px-1 py-10">
+      <span
+        aria-hidden="true"
+        className="h-[2px] w-[26px] rounded-[1px] bg-signal"
+      />
+      <p className="font-display text-[23px] leading-[32px] font-bold tracking-[-0.01em] text-ink">
+        {title}
+      </p>
+      <p className="max-w-[330px] text-[15px] leading-[21.75px] text-moss">
+        {body}
+      </p>
+    </div>
+  );
 }
 
 export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProps) {
@@ -102,39 +148,42 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
     const canManage =
       item.status === "pending" || item.status === "blocked_locked";
     return (
-      <li key={item.id} className="border-b border-rule/70 px-1 py-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <p className="truncate text-xs font-medium text-ink">
+      <li key={item.id} className="border-b border-rule py-3 last:border-b-0">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="line-clamp-2 break-words text-[15px] leading-[21.75px] text-ink">
               {item.text ?? "Attachment"}
             </p>
-            <p className="mt-0.5 text-2xs text-moss">
+            <p className="mt-1 text-[13px] leading-[18.2px] text-moss tabular-nums">
               {formatDueTime(item.send_at)} · {relativeDueTime(item.send_at)} ·{" "}
               {STATUS_COPY[item.status]}
             </p>
             {item.last_error ? (
-              <p className="mt-0.5 text-2xs text-danger">{item.last_error}</p>
+              <p className="mt-1 text-[11px] leading-[15.4px] text-danger">
+                {item.last_error}
+              </p>
             ) : null}
           </div>
-          <span className="shrink-0 text-2xs text-moss">
-            {item.status === "blocked_locked" ? "Locked" : ""}
-          </span>
+          {item.status === "blocked_locked" ? (
+            <span className="yord-chip min-h-6 shrink-0 px-2 text-[11px] leading-[15.4px]">
+              Locked
+            </span>
+          ) : null}
         </div>
         {canManage || item.status === "failed" ? (
-          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
             {canManage ? (
               <div className="relative">
-                <Button
-                  variant="quiet"
-                  size="sm"
+                <RowAction
+                  tone="moss"
                   disabled={busyId !== null}
                   onClick={() =>
                     setRescheduleId((value) => (value === item.id ? null : item.id))
                   }
                 >
-                  <ClockIcon className="h-3.5 w-3.5" />
+                  <ClockIcon className="h-4 w-4" />
                   Reschedule
-                </Button>
+                </RowAction>
                 <ScheduleMenu
                   open={rescheduleId === item.id}
                   onClose={() => setRescheduleId(null)}
@@ -154,9 +203,8 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
               </div>
             ) : null}
             {canManage ? (
-              <Button
-                variant="quiet"
-                size="sm"
+              <RowAction
+                tone="danger"
                 disabled={busyId !== null}
                 onClick={() => {
                   if (
@@ -173,12 +221,11 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
                 }}
               >
                 Cancel
-              </Button>
+              </RowAction>
             ) : null}
             {item.status === "failed" ? (
-              <Button
-                variant="secondary"
-                size="sm"
+              <RowAction
+                tone="ink"
                 disabled={busyId !== null}
                 onClick={() =>
                   withBusy(item.id, async () => {
@@ -188,21 +235,23 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
                 }
               >
                 Retry now
-              </Button>
+              </RowAction>
             ) : null}
             {item.message_id && onOpenChat ? (
-              <Button
-                variant="quiet"
-                size="sm"
+              <RowAction
+                tone="moss"
                 onClick={() => {
                   onOpenChat(item.chat_id);
                   onClose();
                 }}
               >
                 Open chat
-              </Button>
+              </RowAction>
             ) : null}
           </div>
+        ) : null}
+        {busyId === item.id ? (
+          <p className="mt-1 text-[11px] leading-[15.4px] text-moss">Updating…</p>
         ) : null}
       </li>
     );
@@ -216,93 +265,119 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
       description="Messages queued on the server, plus your reminders. Nothing here is sent while the vault is locked."
       width="md"
     >
-      <div className="flex items-center gap-4 border-b border-rule">
-        {(["scheduled", "reminders"] as const).map((value) => (
-          <button
-            key={value}
-            type="button"
-            onClick={() => setTab(value)}
-            aria-pressed={tab === value}
-            className={`-mb-px min-h-9 border-b-2 px-0.5 text-xs font-medium capitalize ${
-              tab === value
-                ? "border-ink text-ink"
-                : "border-transparent text-moss hover:text-ink"
-            }`}
-          >
-            {value === "scheduled" ? "Scheduled" : "Reminders"}
-            {value === "scheduled" && pending.length > 0 ? (
-              <span className="ml-1.5 text-signal">{pending.length}</span>
-            ) : null}
-            {value === "reminders" && openReminders.length > 0 ? (
-              <span className="ml-1.5 text-signal">{openReminders.length}</span>
-            ) : null}
-          </button>
-        ))}
-        <Button
-          variant="quiet"
-          size="sm"
-          className="ml-auto"
-          onClick={() => void load()}
-          disabled={loading}
-        >
-          Refresh
-        </Button>
-      </div>
-
-      {error ? (
-        <p role="alert" className="mt-2 border-l-2 border-danger pl-2 text-2xs text-danger">
-          {error}
-        </p>
-      ) : null}
-
-      {loading ? (
-        <p className="py-6 text-center text-xs text-moss" aria-live="polite">
-          Loading…
-        </p>
-      ) : tab === "scheduled" ? (
-        scheduled.length === 0 ? (
-          <p className="py-6 text-center text-xs text-moss">
-            Nothing scheduled. Use the clock next to Send to queue a message.
-          </p>
-        ) : (
-          <div className="max-h-[60vh] overflow-y-auto">
-            <ul aria-label="Scheduled messages">{pending.map(renderScheduled)}</ul>
-            {past.length > 0 ? (
-              <details className="mt-2">
-                <summary className="cursor-pointer py-2 text-2xs font-semibold text-moss">
-                  History ({past.length})
-                </summary>
-                <ul aria-label="Scheduled message history">
-                  {past.map(renderScheduled)}
-                </ul>
-              </details>
-            ) : null}
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="yord-segmented min-w-0 flex-1 basis-56 border border-rule bg-paper">
+            {(["scheduled", "reminders"] as const).map((value) => {
+              const active = tab === value;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setTab(value)}
+                  aria-pressed={active}
+                  className={`yord-segment min-h-11 px-3 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper ${
+                    active ? "yord-segment-active" : "text-moss hover:text-ink"
+                  }`}
+                >
+                  {value === "scheduled" ? "Scheduled" : "Reminders"}
+                  {value === "scheduled" && pending.length > 0 ? (
+                    <span
+                      className={`ml-1.5 tabular-nums ${
+                        active ? "text-accent-ink" : "text-signal"
+                      }`}
+                    >
+                      {pending.length}
+                    </span>
+                  ) : null}
+                  {value === "reminders" && openReminders.length > 0 ? (
+                    <span
+                      className={`ml-1.5 tabular-nums ${
+                        active ? "text-accent-ink" : "text-signal"
+                      }`}
+                    >
+                      {openReminders.length}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
           </div>
-        )
-      ) : reminders.length === 0 ? (
-        <p className="py-6 text-center text-xs text-moss">
-          No reminders. Use a message menu to add one.
-        </p>
-      ) : (
-        <ul className="max-h-[60vh] overflow-y-auto" aria-label="Reminders">
-          {reminders.map((reminder) => (
-            <li key={reminder.id} className="border-b border-rule/70 px-1 py-3">
-              <div className="flex items-start justify-between gap-2">
+          <Button
+            variant="quiet"
+            size="sm"
+            className="shrink-0"
+            onClick={() => void load()}
+            disabled={loading}
+          >
+            Refresh
+          </Button>
+        </div>
+
+        {error ? (
+          <p role="alert" className="yord-notice yord-notice-danger">
+            {error}
+          </p>
+        ) : null}
+
+        {loading ? (
+          <p className="yord-meta py-6 text-center" aria-live="polite">
+            Loading…
+          </p>
+        ) : tab === "scheduled" ? (
+          scheduled.length === 0 ? (
+            <PanelEmptyState
+              title="Nothing scheduled"
+              body="Use the clock next to Send to queue a message."
+            />
+          ) : (
+            <div className="max-h-[60vh] overflow-y-auto pr-1">
+              {pending.length > 0 ? (
+                <ul aria-label="Scheduled messages">
+                  {pending.map(renderScheduled)}
+                </ul>
+              ) : null}
+              {past.length > 0 ? (
+                <details className="mt-2">
+                  <summary className="yord-label flex min-h-11 cursor-pointer items-center rounded-[8px] py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper">
+                    History ({past.length})
+                  </summary>
+                  <ul aria-label="Scheduled message history">
+                    {past.map(renderScheduled)}
+                  </ul>
+                </details>
+              ) : null}
+            </div>
+          )
+        ) : reminders.length === 0 ? (
+          <PanelEmptyState
+            title="No reminders"
+            body="Use a message menu to add one."
+          />
+        ) : (
+          <ul
+            className="max-h-[60vh] overflow-y-auto pr-1"
+            aria-label="Reminders"
+          >
+            {reminders.map((reminder) => (
+              <li
+                key={reminder.id}
+                className="border-b border-rule py-3 last:border-b-0"
+              >
                 <div className="min-w-0">
-                  <p className="truncate text-xs font-medium text-ink">
+                  <p className="line-clamp-2 break-words text-[15px] leading-[21.75px] text-ink">
                     {reminder.note ?? "Message reminder"}
                   </p>
-                  <p className="mt-0.5 text-2xs text-moss">
+                  <p className="mt-1 text-[13px] leading-[18.2px] text-moss tabular-nums">
                     {reminder.done_at
                       ? `Done ${formatDueTime(reminder.done_at)}`
                       : `${formatDueTime(reminder.due_at)} · ${relativeDueTime(reminder.due_at)}${reminder.fired_at ? " · Missed" : ""}`}
                   </p>
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                   {!reminder.done_at ? (
-                    <Button
-                      variant="quiet"
-                      size="sm"
+                    <RowAction
+                      tone="ink"
                       disabled={busyId !== null}
                       onClick={() =>
                         withBusy(reminder.id, async () => {
@@ -318,11 +393,10 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
                       }
                     >
                       Done
-                    </Button>
+                    </RowAction>
                   ) : (
-                    <Button
-                      variant="quiet"
-                      size="sm"
+                    <RowAction
+                      tone="ink"
                       disabled={busyId !== null}
                       onClick={() =>
                         withBusy(reminder.id, async () => {
@@ -338,11 +412,10 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
                       }
                     >
                       Reopen
-                    </Button>
+                    </RowAction>
                   )}
-                  <Button
-                    variant="quiet"
-                    size="sm"
+                  <RowAction
+                    tone="danger"
                     disabled={busyId !== null}
                     onClick={() => {
                       if (!window.confirm("Delete this reminder?")) return;
@@ -355,13 +428,18 @@ export function ScheduledPanel({ open, onClose, onOpenChat }: ScheduledPanelProp
                     }}
                   >
                     Delete
-                  </Button>
+                  </RowAction>
                 </div>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
+                {busyId === reminder.id ? (
+                  <p className="mt-1 text-[11px] leading-[15.4px] text-moss">
+                    Updating…
+                  </p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </Modal>
   );
 }

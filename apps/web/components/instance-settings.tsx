@@ -25,32 +25,45 @@ export function InstanceSettings() {
   if (userRole(user) !== "owner") return null;
 
   return (
-    <section className="py-6" aria-labelledby="instance-settings-title">
-      <h2 id="instance-settings-title" className="text-md font-semibold text-ink">
-        Instance
-      </h2>
-      <p className="mt-1 text-xs leading-5 text-moss">
-        These controls are visible only to the owner account.
-      </p>
+    <section className="space-y-3 py-6" aria-labelledby="instance-settings-title">
+      <div>
+        <h2 id="instance-settings-title" className="yord-section">
+          Instance
+        </h2>
+        <p className="mt-1 text-[13px] leading-[18.2px] text-moss">
+          These controls are visible only to the owner account.
+        </p>
+      </div>
 
       {instance ? (
         <InstanceForm instance={instance} onSaved={replace} />
       ) : status === "loading" ? (
-        <p className="mt-3 text-sm leading-6 text-moss">
+        <p className="text-[13px] leading-[18.2px] text-moss" aria-live="polite">
           Reading this server&apos;s settings…
         </p>
       ) : (
-        <div className="mt-3 space-y-3">
-          <p className="text-sm leading-6 text-moss">
+        <div className="space-y-3">
+          <p role="alert" className="yord-notice yord-notice-danger">
             The instance settings could not be read. The server may be
             unreachable.
           </p>
-          <Button variant="secondary" onClick={() => void refresh()}>
+          <Button variant="secondary" size="sm" onClick={() => void refresh()}>
             Try again
           </Button>
         </div>
       )}
     </section>
+  );
+}
+
+function InfoRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2">
+      <dt className="text-[13px] leading-[18px] text-moss">{label}</dt>
+      <dd className="text-right text-[15px] leading-[21px] text-ink tabular-nums">
+        {value}
+      </dd>
+    </div>
   );
 }
 
@@ -121,35 +134,29 @@ function InstanceForm({
   }
 
   return (
-    <div className="mt-3 space-y-5">
-      <dl className="space-y-2 text-sm">
-        <div className="flex flex-wrap justify-between gap-2">
-          <dt className="text-moss">Accounts</dt>
-          <dd className="text-ink">
-            {instance.max_users === 0
+    <div className="space-y-4">
+      <dl className="divide-y divide-rule border-y border-rule">
+        <InfoRow
+          label="Accounts"
+          value={
+            instance.max_users === 0
               ? `${instance.user_count} (unlimited)`
-              : `${instance.user_count} of ${instance.max_users}`}
-          </dd>
-        </div>
-        <div className="flex flex-wrap justify-between gap-2">
-          <dt className="text-moss">Registration</dt>
-          <dd className="text-ink">{registrationLabel}</dd>
-        </div>
+              : `${instance.user_count} of ${instance.max_users}`
+          }
+        />
+        <InfoRow label="Registration" value={registrationLabel} />
         {instance.version ? (
-          <div className="flex flex-wrap justify-between gap-2">
-            <dt className="text-moss">Server version</dt>
-            <dd className="text-ink">{instance.version}</dd>
-          </div>
+          <InfoRow label="Server version" value={instance.version} />
         ) : null}
       </dl>
 
-      <p className="text-xs leading-5 text-moss">
+      <p className="text-[13px] leading-[18.2px] text-moss">
         Leave the limit empty or 0 for unlimited accounts. A positive limit
         blocks new registrations once the account count reaches it; lowering
         it never removes anyone.
       </p>
 
-      <form onSubmit={handleSubmit} className="space-y-5" noValidate>
+      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
         <Field
           label="Public domain"
           htmlFor="instance-public-url"
@@ -205,13 +212,13 @@ function InstanceForm({
         </Field>
 
         {success ? (
-          <p role="status" className="border-l-2 border-ink pl-3 text-sm leading-6 text-ink">
+          <p role="status" className="yord-notice">
             {success}
           </p>
         ) : null}
 
         {error ? (
-          <p role="alert" className="border-l-2 border-danger pl-3 text-sm leading-6 text-danger">
+          <p role="alert" className="yord-notice yord-notice-danger">
             {error}
           </p>
         ) : null}
@@ -219,6 +226,7 @@ function InstanceForm({
         <Button
           type="submit"
           variant="primary"
+          className="w-full sm:w-auto"
           disabled={pending || !publicUrl.trim()}
         >
           {pending ? "Saving instance settings…" : "Save instance settings"}

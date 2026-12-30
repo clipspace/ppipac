@@ -3,7 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Modal } from "@/components/ui/dialog";
+import { inputClass } from "@/components/ui/field";
+import { ClockIcon } from "@/components/ui/icons";
 import {
+  formatDueTime,
   fromDateTimeLocalValue,
   SCHEDULE_PRESETS,
   toDateTimeLocalValue,
@@ -19,9 +23,30 @@ interface ScheduleMenuProps {
   disabled?: boolean;
 }
 
+const PRESET_ROW =
+  "yord-row min-h-12 w-full gap-3 border-b border-rule px-2 text-left transition-colors last:border-b-0 hover:bg-paper-sunk active:opacity-70 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper";
+
+function useIsMobile(): boolean {
+  const [mobile, setMobile] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const media = window.matchMedia("(max-width: 639px)");
+    const update = () => setMobile(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  return mobile;
+}
+
 /**
  * Presets plus a custom picker shared by snooze, send later, and reminders.
- * Rendered as an overlaying panel; the caller owns the trigger button.
+ * Mobile opens it as a bottom sheet; desktop anchors a menu panel to the
+ * caller's trigger (the caller owns the trigger button).
  */
 export function ScheduleMenu({
   open,
@@ -34,10 +59,12 @@ export function ScheduleMenu({
   const panelRef = useRef<HTMLDivElement>(null);
   const [custom, setCustom] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const isMobile = useIsMobile();
 
   useEffect(() => {
     if (!open) return;
     setError(null);
+    if (isMobile) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.stopPropagation();
@@ -55,10 +82,11 @@ export function ScheduleMenu({
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("mousedown", onPointerDown);
     };
-  }, [open, onClose]);
+  }, [open, isMobile, onClose]);
 
   if (!open) return null;
   const now = new Date();
+  const minimum = new Date(now.getTime() + 60_000);
 
   function choose(date: Date | null) {
     if (!date) {
@@ -74,63 +102,106 @@ export function ScheduleMenu({
     onClose();
   }
 
+  const presets = (
+    <div className="-mx-2">
+      {SCHEDULE_PRESETS.map((preset) => {
+        const at = preset.resolve(now);
+        return (
+          <button
+            key={preset.id}
+            type="button"
+            disabled={disabled}
+            onClick={() => choose(at)}
+            className={PRESET_ROW}
+          >
+            <span className="flex min-w-0 flex-1 items-center gap-3">
+              <ClockIcon className="h-[18px] w-[18px] shrink-0 text-moss" />
+              <span className="truncate text-[15px] leading-[21.75px] text-ink">
+                {preset.label}
+              </span>
+            </span>
+            <span className="shrink-0 text-[11px] leading-[15.4px] text-moss tabular-nums">
+              {formatDueTime(at)}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const customTime = (
+    <div>
+      <label className="block yord-label" htmlFor="schedule-custom">
+        Custom time
+      </label>
+      <div className="mt-2 flex items-center gap-2">
+        <input
+          id="schedule-custom"
+          type="datetime-local"
+          value={custom}
+          min={toDateTimeLocalValue(minimum)}
+          onChange={(event) => {
+            setCustom(event.target.value);
+            setError(null);
+          }}
+          className={`${inputClass} min-w-0 flex-1 tabular-nums`}
+        />
+        <Button
+          type="button"
+          size="md"
+          variant="secondary"
+          disabled={disabled || !custom}
+          onClick={() => choose(fromDateTimeLocalValue(custom))}
+        >
+          Set
+        </Button>
+      </div>
+    </div>
+  );
+
+  const errorNotice = error ? (
+    <p role="alert" className="yord-notice yord-notice-danger">
+      {error}
+    </p>
+  ) : null;
+
+  const timezoneNote = (
+    <p className="yord-micro">Times use this device&apos;s timezone.</p>
+  );
+
+  if (isMobile) {
+    return (
+      <Modal open={open} onClose={onClose} title={label}>
+        <div className="space-y-4 pb-[calc(0.5rem+var(--safe-bottom))]">
+          {presets}
+          <div className="h-px w-full bg-rule" />
+          {customTime}
+          {errorNotice}
+          {timezoneNote}
+        </div>
+      </Modal>
+    );
+  }
+
   return (
     <div
       ref={panelRef}
       role="dialog"
       aria-label={label}
-      className={`absolute top-full z-40 mt-1 w-64 border border-edge bg-paper-raised p-2 shadow-none ${
+      className={`absolute top-full z-[70] mt-1.5 w-[19rem] max-w-[calc(100vw-1rem)] rounded-[var(--radius-card)] border border-edge bg-paper-raised p-2 shadow-none ${
         align === "left" ? "left-0" : "right-0"
       }`}
     >
-      <p className="px-2 pt-1 pb-1.5 text-2xs font-semibold tracking-wide text-moss uppercase">
+      <p className="px-2 pt-1 pb-1 text-[13px] leading-[18px] font-medium text-moss">
         {label}
       </p>
-      <div className="grid gap-0.5">
-        {SCHEDULE_PRESETS.map((preset) => (
-          <button
-            key={preset.id}
-            type="button"
-            disabled={disabled}
-            onClick={() => choose(preset.resolve(now))}
-            className="flex min-h-9 w-full items-center justify-between gap-2 px-2 text-left text-xs text-ink hover:bg-paper-sunk disabled:opacity-50 max-md:min-h-11"
-          >
-            <span>{preset.label}</span>
-          </button>
-        ))}
+      {presets}
+      <div className="-mx-2 my-2 h-px bg-rule" />
+      <div className="space-y-2 px-2">
+        {customTime}
+        {errorNotice}
+        {timezoneNote}
       </div>
-      <div className="mt-2 border-t border-rule pt-2">
-        <label className="block px-2 text-2xs text-moss" htmlFor="schedule-custom">
-          Custom time
-        </label>
-        <div className="mt-1 flex items-center gap-1.5 px-2">
-          <input
-            id="schedule-custom"
-            type="datetime-local"
-            value={custom}
-            min={toDateTimeLocalValue(new Date(now.getTime() + 60_000))}
-            onChange={(event) => {
-              setCustom(event.target.value);
-              setError(null);
-            }}
-            className="min-w-0 flex-1 rounded-control border border-rule bg-paper px-1.5 py-1 text-2xs text-ink focus-visible:border-signal focus-visible:outline-none"
-          />
-          <Button
-            type="button"
-            size="sm"
-            variant="secondary"
-            disabled={disabled || !custom}
-            onClick={() => choose(fromDateTimeLocalValue(custom))}
-          >
-            Set
-          </Button>
-        </div>
-      </div>
-      {error ? (
-        <p role="alert" className="px-2 pt-1.5 text-2xs text-danger">
-          {error}
-        </p>
-      ) : null}
     </div>
   );
 }
