@@ -7064,7 +7064,8 @@ async fn send_message(
         broadcast_chat(&state, &storage, session.user.id, chat).await?;
         return Ok((StatusCode::CREATED, Json(message)));
     }
-    let delivery = if crate::local::is_local_chat(&chat) {
+    let local_chat = crate::local::is_local_chat(&chat);
+    let delivery = if local_chat {
         Ok(crate::bridge::SendResult {
             remote_message_id: String::new(),
             timestamp: now().to_rfc3339(),
@@ -7107,32 +7108,33 @@ async fn send_message(
     let mut caption_message: Option<(Message, bool)> = None;
     let message = match delivery {
         Ok(result) => {
+            let remote_id = result.remote_message_id.trim();
+            let accept_status = accepted_send_status(source, local_chat, remote_id);
             // The bridge echo can already own `remote_id`; storage then drops
             // our pending placeholder and returns the echo row, so every later
             // write must target that id instead of the optimistic one.
-            let owner = if result.remote_message_id.is_empty() {
-                // Local delivery is synchronous and gets no receipt.
-                storage.set_status(message.id, DeliveryStatus::Sent).await?;
+            let owner = if remote_id.is_empty() {
                 message.id
             } else {
-                // A bridge id is not an ack; leave it pending for handle_receipt.
-                let owner = storage
-                    .set_remote_id(message.id, &result.remote_message_id)
-                    .await?;
+                storage.set_remote_id(message.id, remote_id).await?
+            };
+            if accept_status == DeliveryStatus::Sent {
+                let _ = storage.promote_status(owner, DeliveryStatus::Sent).await?;
+            }
+            if !remote_id.is_empty() {
                 if let Err(error) = apply_pending_receipt(
                     &state,
                     session.user.id,
                     &storage,
                     message.account_id,
                     owner,
-                    &result.remote_message_id,
+                    remote_id,
                 )
                 .await
                 {
                     tracing::warn!(code = error.code(), "could not apply pending receipt");
                 }
-                owner
-            };
+            }
             clear_send_error(&storage, owner).await?;
             let mut owner_message = load_message(&storage, owner).await?;
             if let (Some(caption_text), Some(group_id)) =
@@ -10832,7 +10834,8 @@ async fn create_chat_poll(
     } else {
         UserStorage::poll_summary(&poll)
     };
-    let delivery = if crate::local::is_local_chat(&chat) {
+    let local_chat = crate::local::is_local_chat(&chat);
+    let delivery = if local_chat {
         Ok(crate::bridge::SendResult {
             remote_message_id: String::new(),
             timestamp: now().to_rfc3339(),
@@ -10874,29 +10877,30 @@ async fn create_chat_poll(
 
     let message = match delivery {
         Ok(result) => {
-            let owner = if result.remote_message_id.is_empty() {
-                // Local delivery is synchronous and gets no receipt.
-                storage.set_status(message.id, DeliveryStatus::Sent).await?;
+            let remote_id = result.remote_message_id.trim();
+            let accept_status = accepted_send_status(source, local_chat, remote_id);
+            let owner = if remote_id.is_empty() {
                 message.id
             } else {
-                // A bridge id is not an ack; leave it pending for handle_receipt.
-                let owner = storage
-                    .set_remote_id(message.id, &result.remote_message_id)
-                    .await?;
+                storage.set_remote_id(message.id, remote_id).await?
+            };
+            if accept_status == DeliveryStatus::Sent {
+                let _ = storage.promote_status(owner, DeliveryStatus::Sent).await?;
+            }
+            if !remote_id.is_empty() {
                 if let Err(error) = apply_pending_receipt(
                     &state,
                     session.user.id,
                     &storage,
                     message.account_id,
                     owner,
-                    &result.remote_message_id,
+                    remote_id,
                 )
                 .await
                 {
                     tracing::warn!(code = error.code(), "could not apply pending receipt");
                 }
-                owner
-            };
+            }
             clear_send_error(&storage, owner).await?;
             load_message(&storage, owner).await?
         }
@@ -12469,29 +12473,31 @@ async fn forward_message(
     let mut caption_message: Option<(Message, bool)> = None;
     let message = match delivery {
         Ok(result) => {
-            let owner = if result.remote_message_id.is_empty() {
-                // Local delivery is synchronous and gets no receipt.
-                storage.set_status(message.id, DeliveryStatus::Sent).await?;
+            let remote_id = result.remote_message_id.trim();
+            let accept_status =
+                accepted_send_status(source, crate::local::is_local_chat(&target), remote_id);
+            let owner = if remote_id.is_empty() {
                 message.id
             } else {
-                // A bridge id is not an ack; leave it pending for handle_receipt.
-                let owner = storage
-                    .set_remote_id(message.id, &result.remote_message_id)
-                    .await?;
+                storage.set_remote_id(message.id, remote_id).await?
+            };
+            if accept_status == DeliveryStatus::Sent {
+                let _ = storage.promote_status(owner, DeliveryStatus::Sent).await?;
+            }
+            if !remote_id.is_empty() {
                 if let Err(error) = apply_pending_receipt(
                     &state,
                     session.user.id,
                     &storage,
                     message.account_id,
                     owner,
-                    &result.remote_message_id,
+                    remote_id,
                 )
                 .await
                 {
                     tracing::warn!(code = error.code(), "could not apply pending receipt");
                 }
-                owner
-            };
+            }
             let owner_message = load_message(&storage, owner).await?;
             if let Some(caption_text) = split_caption.clone() {
                 let extra = json!({"forwarded_from": source_message.id});
@@ -18709,8 +18715,25 @@ async fn handle_bridge_message(
                 if is_transient {
                     storage.exclude_message_from_cloud(existing.id).await?;
                 }
+                let echo_status = event.message.status.unwrap_or_else(|| {
+                    if event.message.direction == Direction::Incoming {
+                        DeliveryStatus::Delivered
+                    } else {
+                        DeliveryStatus::Sent
+                    }
+                });
+                // A pending late echo must not re-point an accepted row: its
+                // remote id stays the send response's id so receipts match.
+                let authoritative_echo = matches!(
+                    echo_status,
+                    DeliveryStatus::Sent | DeliveryStatus::Delivered | DeliveryStatus::Read
+                );
                 let remote_changed = storage
-                    .reconcile_echo_remote_id(existing.id, &event.message.remote_id)
+                    .reconcile_echo_remote_id_with(
+                        existing.id,
+                        &event.message.remote_id,
+                        authoritative_echo,
+                    )
                     .await?;
                 let mut media_changed = false;
                 if let Some(media) = event.message.media.as_ref() {
@@ -18727,13 +18750,6 @@ async fn handle_bridge_message(
                     }
                 }
                 let was_failed = existing.status == DeliveryStatus::Failed;
-                let echo_status = event.message.status.unwrap_or_else(|| {
-                    if event.message.direction == Direction::Incoming {
-                        DeliveryStatus::Delivered
-                    } else {
-                        DeliveryStatus::Sent
-                    }
-                });
                 let effective_status = if was_failed && echo_status == DeliveryStatus::Pending {
                     DeliveryStatus::Sent
                 } else {
@@ -19996,6 +20012,30 @@ async fn handle_receipt_inner(
         }
     }
     Ok(true)
+}
+
+/// Immediate status for an outgoing row after the bridge accepted the send.
+///
+/// A non-empty bridge id means the source accepted and dispatched the message,
+/// so it is `sent` immediately; delivery/read receipts still promote it later.
+/// An empty marker is expected only from synchronous local delivery and
+/// Snapchat's explicit local-sent fallback. Other bridge sources that return no
+/// remote id leave the row `pending` (and `dispatch_uncertain`) until a
+/// receipt or the scheduler's unconfirmed expiry settles it.
+#[must_use]
+pub(crate) fn accepted_send_status(
+    source: Source,
+    local: bool,
+    remote_message_id: &str,
+) -> DeliveryStatus {
+    if !remote_message_id.trim().is_empty()
+        || local
+        || matches!(source, Source::Local | Source::Snapchat)
+    {
+        DeliveryStatus::Sent
+    } else {
+        DeliveryStatus::Pending
+    }
 }
 
 /// Apply a receipt that arrived before this message row had its remote id.
@@ -23677,6 +23717,7 @@ mod tests {
 
     /// Bridge stub that records outgoing text sends, so direct-chat mention
     /// tests can assert on the rewritten text and the mention ids sent over.
+    /// It returns an empty remote id (the local-sent marker).
     async fn mock_bridge_capturing_send() -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
         let captured: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(Default::default());
         let mut app = Router::new();
@@ -23708,8 +23749,45 @@ mod tests {
         (format!("http://{addr}"), captured)
     }
 
+    /// Bridge stub that records outgoing sends and returns a unique bridge id
+    /// per call, so split media/caption pairs do not collide on one remote id.
+    async fn mock_bridge_capturing_send_numbered(
+        prefix: &'static str,
+    ) -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
+        let captured: Arc<std::sync::Mutex<Vec<Value>>> = Arc::new(Default::default());
+        let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut app = Router::new();
+        for path in ["/sessions/{user}/send", "/accounts/{account}/send"] {
+            let sink = Arc::clone(&captured);
+            let counter = Arc::clone(&counter);
+            app = app.route(
+                path,
+                post(move |Json(body): Json<Value>| {
+                    let sink = Arc::clone(&sink);
+                    let counter = Arc::clone(&counter);
+                    async move {
+                        sink.lock().expect("capture lock").push(body);
+                        let index = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                        Json(json!({
+                            "remote_message_id": format!("{prefix}-{index}"),
+                            "timestamp": "2026-12-02T18:00:00Z",
+                        }))
+                    }
+                }),
+            );
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}"), captured)
+    }
+
     /// Bridge stub that records outgoing sends and returns a non-empty bridge
-    /// id, keeping the row `pending` until a receipt arrives.
+    /// id, so accepted rows become `sent` immediately until a receipt arrives.
     async fn mock_bridge_capturing_send_returning(
         remote_message_id: &'static str,
     ) -> (String, Arc<std::sync::Mutex<Vec<Value>>>) {
@@ -25660,9 +25738,11 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::CREATED, "{body}");
-        // The bridge gave us an id, not a receipt: the tick waits for WhatsApp.
-        assert_eq!(body["status"], "pending");
+        // The bridge accepted the send and returned an id: sent immediately,
+        // receipts promote it later.
+        assert_eq!(body["status"], "sent");
         assert_eq!(body["direction"], "outgoing");
+        assert!(body.get("dispatch_uncertain").is_none(), "{body}");
         assert_eq!(body["text"], "hello");
         let outgoing_id = body["id"].as_str().expect("message id").to_owned();
 
@@ -26030,7 +26110,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_sends_with_same_client_id_reach_the_bridge_once() {
-        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let (bridge_url, captured) = mock_bridge_capturing_send_returning("wa-race-1").await;
         let server = TestServer::with_config(|config| {
             config.bridge_url = bridge_url;
         })
@@ -26319,7 +26399,7 @@ mod tests {
 
     #[tokio::test]
     async fn retrying_a_sent_client_id_does_not_resend() {
-        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let (bridge_url, captured) = mock_bridge_capturing_send_returning("wa-sent-1").await;
         let server = TestServer::with_config(|config| {
             config.bridge_url = bridge_url;
         })
@@ -26367,7 +26447,7 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_retries_of_a_failed_client_id_resend_once() {
-        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let (bridge_url, captured) = mock_bridge_capturing_send_returning("wa-retry-race").await;
         let server = TestServer::with_config(|config| {
             config.bridge_url = bridge_url;
         })
@@ -26389,16 +26469,32 @@ mod tests {
         let url = format!("/api/v1/chats/{}/messages", chat.id);
         let body = json!({"text": "once", "client_id": "retry-race-1"});
 
-        let (status, first) = server
-            .json(json_request(Method::POST, &url, &body, Some(&token)))
-            .await;
-        assert_eq!(status, StatusCode::CREATED, "{first}");
-        let id = first["id"].as_str().expect("id").to_owned();
-        let message_id: Uuid = id.parse().expect("uuid");
-        storage
-            .set_status(message_id, DeliveryStatus::Failed)
+        let failed = storage
+            .insert_message(NewMessage {
+                client_id: Some("retry-race-1".to_owned()),
+                id: None,
+                chat_id: chat.id,
+                remote_id: None,
+                sender_id: Some(user.id.to_string()),
+                sender_name: Some(user.username.clone()),
+                sender_avatar: None,
+                direction: Direction::Outgoing,
+                kind: MessageKind::Text,
+                text: Some("once".to_owned()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Failed,
+                raw_metadata: None,
+                poll: None,
+                thread_id: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
             .await
-            .expect("mark failed");
+            .expect("failed row");
+        let id = failed.id.to_string();
 
         let (first, second) = tokio::join!(
             server.json(json_request(Method::POST, &url, &body, Some(&token))),
@@ -26408,8 +26504,10 @@ mod tests {
         assert_eq!(second.0, StatusCode::CREATED, "{}", second.1);
         assert_eq!(first.1["id"], id.as_str());
         assert_eq!(second.1["id"], id.as_str());
+        assert_eq!(first.1["status"], "sent");
+        assert_eq!(second.1["status"], "sent");
         let sends = captured.lock().expect("capture lock").clone();
-        assert_eq!(sends.len(), 2, "{sends:?}");
+        assert_eq!(sends.len(), 1, "{sends:?}");
     }
 
     #[tokio::test]
@@ -26471,9 +26569,9 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::CREATED, "{retried}");
         assert_eq!(retried["id"], pending.id.to_string());
-        assert_eq!(retried["status"], "pending", "{retried}");
-        // The reclaimed row now owns a bridge id, so it is no longer
-        // uncertain and a later replay returns it without another send.
+        assert_eq!(retried["status"], "sent", "{retried}");
+        // The reclaimed row now owns a bridge id, so it is accepted and no
+        // longer uncertain; a later replay returns it without another send.
         assert!(retried.get("dispatch_uncertain").is_none(), "{retried}");
         let sends = captured.lock().expect("capture lock").clone();
         assert_eq!(sends.len(), 1, "{sends:?}");
@@ -26491,7 +26589,7 @@ mod tests {
             .await
             .expect("get")
             .expect("row");
-        assert_eq!(row.status, DeliveryStatus::Pending);
+        assert_eq!(row.status, DeliveryStatus::Sent);
         assert!(!row.dispatch_uncertain);
         assert!(row
             .raw_metadata
@@ -26587,8 +26685,8 @@ mod tests {
         assert_eq!(second.0, StatusCode::CREATED, "{}", second.1);
         assert_eq!(first.1["id"], pending.id.to_string());
         assert_eq!(second.1["id"], pending.id.to_string());
-        assert_eq!(first.1["status"], "pending");
-        assert_eq!(second.1["status"], "pending");
+        assert_eq!(first.1["status"], "sent");
+        assert_eq!(second.1["status"], "sent");
         assert!(first.1.get("dispatch_uncertain").is_none());
         let sends = captured.lock().expect("capture lock").clone();
         assert_eq!(sends.len(), 1, "{sends:?}");
@@ -26677,7 +26775,7 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::CREATED, "{retried}");
         assert_eq!(retried["id"], pending.id.to_string());
-        assert_eq!(retried["status"], "pending", "{retried}");
+        assert_eq!(retried["status"], "sent", "{retried}");
         assert!(retried.get("dispatch_uncertain").is_none(), "{retried}");
         assert!(
             retried["raw_metadata"].get("send_error").is_none(),
@@ -26838,8 +26936,279 @@ mod tests {
         );
     }
 
-    /// A bridge id is not an ack: without a receipt the send stays pending, and
-    /// the scheduler's expiry turns it into a visible failure.
+    #[tokio::test]
+    async fn outgoing_bridge_accept_is_sent_and_receipts_promote() {
+        let (bridge_url, captured) = mock_bridge_capturing_send_returning("wa-accepted-1").await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+            config.scheduler_enabled = false;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "accepted-send").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat_remote = "420123@s.whatsapp.net";
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(chat_remote.to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let url = format!("/api/v1/chats/{}/messages", chat.id);
+        let body = json!({"text": "hello", "client_id": "accepted-1"});
+        let mut ws = server.state.ws.subscribe();
+
+        let (status, sent) = server
+            .json(json_request(Method::POST, &url, &body, Some(&token)))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert_eq!(sent["status"], "sent", "{sent}");
+        assert!(sent.get("dispatch_uncertain").is_none(), "{sent}");
+        let message_id: Uuid = sent["id"].as_str().expect("id").parse().expect("uuid");
+        let row = storage
+            .get_message(message_id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(row.status, DeliveryStatus::Sent);
+        assert!(!row.dispatch_uncertain);
+        assert_eq!(
+            storage
+                .get_remote_id(message_id)
+                .await
+                .expect("remote id")
+                .as_deref(),
+            Some("wa-accepted-1")
+        );
+
+        let mut saw_sent_event = false;
+        while let Ok(event) = ws.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "message.new"
+                && payload["data"]["message"]["id"] == message_id.to_string()
+            {
+                assert_eq!(payload["data"]["message"]["status"], "sent");
+                assert!(payload["data"]["message"]
+                    .get("dispatch_uncertain")
+                    .is_none());
+                saw_sent_event = true;
+            }
+        }
+        assert!(saw_sent_event, "send broadcast must carry sent status");
+
+        // A replay of the same client_id returns the accepted row; no resend.
+        let (status, replay) = server
+            .json(json_request(Method::POST, &url, &body, Some(&token)))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{replay}");
+        assert_eq!(replay["id"], message_id.to_string());
+        assert_eq!(replay["status"], "sent");
+        assert_eq!(captured.lock().expect("capture").len(), 1);
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-accepted-delivered",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-accepted-1"],
+                    "status": "delivered",
+                    "timestamp": recent_timestamp(),
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            storage
+                .get_message(message_id)
+                .await
+                .expect("get")
+                .expect("row")
+                .status,
+            DeliveryStatus::Delivered
+        );
+
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-accepted-read",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-accepted-1"],
+                    "status": "read",
+                    "timestamp": recent_timestamp(),
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            storage
+                .get_message(message_id)
+                .await
+                .expect("get")
+                .expect("row")
+                .status,
+            DeliveryStatus::Read
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_failed_receipt_survives_send_accept() {
+        let (bridge_url, _captured) = mock_bridge_capturing_send_returning("wa-rejected-1").await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+            config.scheduler_enabled = false;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "rejected-send").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat_remote = "420123@s.whatsapp.net";
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some(chat_remote.to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+
+        // The bridge reports a rejection before the HTTP send response assigns
+        // the remote id; accepting the send must not overwrite that failure.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "receipt",
+                user.id,
+                "evt-rejected-before-accept",
+                json!({
+                    "chat_remote_id": chat_remote,
+                    "message_remote_ids": ["wa-rejected-1"],
+                    "status": "failed",
+                    "timestamp": recent_timestamp(),
+                }),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let url = format!("/api/v1/chats/{}/messages", chat.id);
+        let (status, sent) = server
+            .json(json_request(
+                Method::POST,
+                &url,
+                &json!({"text": "rejected", "client_id": "rejected-1"}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert_eq!(sent["status"], "failed", "{sent}");
+        let message_id: Uuid = sent["id"].as_str().expect("id").parse().expect("uuid");
+        assert_eq!(
+            storage
+                .get_message(message_id)
+                .await
+                .expect("get")
+                .expect("row")
+                .status,
+            DeliveryStatus::Failed
+        );
+    }
+
+    #[tokio::test]
+    async fn outgoing_send_without_remote_id_stays_pending_uncertain() {
+        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+            config.scheduler_enabled = false;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "no-remote-send").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("420123@s.whatsapp.net".to_owned()),
+                title: "Anna".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Whatsapp,
+                account_id: None,
+            })
+            .await
+            .expect("chat");
+        let url = format!("/api/v1/chats/{}/messages", chat.id);
+        let body = json!({"text": "once", "client_id": "no-remote-1"});
+
+        let (status, sent) = server
+            .json(json_request(Method::POST, &url, &body, Some(&token)))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{sent}");
+        assert_eq!(sent["status"], "pending", "{sent}");
+        assert_eq!(sent["dispatch_uncertain"], true, "{sent}");
+        let message_id: Uuid = sent["id"].as_str().expect("id").parse().expect("uuid");
+        let row = storage
+            .get_message(message_id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(row.status, DeliveryStatus::Pending);
+        assert!(row.dispatch_uncertain);
+        assert_eq!(
+            storage.get_remote_id(message_id).await.expect("remote"),
+            None
+        );
+
+        // An unconfirmed pending row is reclaimed and reset with the same
+        // client_id; the bridge response still has no id, so it stays
+        // pending/uncertain after the retry.
+        let (status, retried) = server
+            .json(json_request(Method::POST, &url, &body, Some(&token)))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{retried}");
+        assert_eq!(retried["id"], message_id.to_string());
+        assert_eq!(retried["status"], "pending");
+        assert_eq!(retried["dispatch_uncertain"], true);
+        assert_eq!(captured.lock().expect("capture").len(), 2);
+    }
+
+    #[test]
+    fn accepted_send_status_handles_empty_markers_per_source() {
+        assert_eq!(
+            accepted_send_status(Source::Whatsapp, false, "wa-1"),
+            DeliveryStatus::Sent
+        );
+        assert_eq!(
+            accepted_send_status(Source::Whatsapp, false, ""),
+            DeliveryStatus::Pending
+        );
+        assert_eq!(
+            accepted_send_status(Source::Whatsapp, true, ""),
+            DeliveryStatus::Sent
+        );
+        assert_eq!(
+            accepted_send_status(Source::Snapchat, false, ""),
+            DeliveryStatus::Sent
+        );
+        assert_eq!(
+            accepted_send_status(Source::Local, false, ""),
+            DeliveryStatus::Sent
+        );
+    }
+
+    /// Legacy pending rows with a bridge id settle to sent; rows without a
+    /// bridge id expire as unconfirmed; already-sent rows are never touched.
     #[tokio::test]
     async fn an_unacked_outgoing_message_needs_a_receipt_or_expires() {
         let server = TestServer::new().await;
@@ -26898,12 +27267,21 @@ mod tests {
             .expect("row");
         assert_eq!(row.status, DeliveryStatus::Sent);
 
-        // A row with a bridge id but no receipt is dispatched, not failed: it
+        // A legacy pending row with a bridge id is dispatched, not failed: it
         // settles to sent and never becomes a resendable failure.
         let dispatched = storage
             .insert_message(pending(Some("remote-dispatched")))
             .await
             .expect("message");
+        // A row already marked sent (new sends accepted by the bridge) with no
+        // remote id must never be expired as unconfirmed by the ACK timeout.
+        let sent = storage
+            .insert_message(NewMessage {
+                status: DeliveryStatus::Sent,
+                ..pending(None)
+            })
+            .await
+            .expect("sent message");
         // A send whose bridge call never returned an id is the only one that
         // can expire, and it carries a distinct unconfirmed error.
         let unacked = storage
@@ -26946,6 +27324,13 @@ mod tests {
             .expect("get")
             .expect("row");
         assert_eq!(row.status, DeliveryStatus::Sent);
+        let row = storage
+            .get_message(sent.id)
+            .await
+            .expect("get")
+            .expect("row");
+        assert_eq!(row.status, DeliveryStatus::Sent);
+        assert!(row.raw_metadata.is_none());
     }
 
     /// Reading elsewhere (phone, `WhatsApp` Web) clears the badge here, but the
@@ -39636,7 +40021,7 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::CREATED, "{sent}");
-        assert_eq!(sent["status"], "pending", "{sent}");
+        assert_eq!(sent["status"], "sent", "{sent}");
         assert_eq!(sent["client_id"], "snap-cid-1", "{sent}");
         let message_id = sent["id"].as_str().expect("message id").to_owned();
         {
@@ -39688,7 +40073,7 @@ mod tests {
         };
 
         // The observer's own echo arrives before the receipt ack: it reconciles
-        // with the optimistic row and does not duplicate it or clear pending.
+        // with the accepted row and does not duplicate it or regress status.
         let (status, body) = server
             .json(echo_event("snap-echo-1", "snap-message-1", "pending"))
             .await;
@@ -39701,7 +40086,7 @@ mod tests {
             .await;
         assert_eq!(page["messages"].as_array().expect("messages").len(), 1);
         assert_eq!(page["messages"][0]["id"], message_id);
-        assert_eq!(page["messages"][0]["status"], "pending");
+        assert_eq!(page["messages"][0]["status"], "sent");
 
         // The sidecar's post-send receipt settles the row as sent.
         let (status, body) = server
@@ -39822,7 +40207,7 @@ mod tests {
             .expect("scheduled row");
         let message_id = row["id"].as_str().expect("id").to_owned();
         assert!(row.get("client_id").is_none(), "{row}");
-        assert_eq!(row["status"], "pending", "{row}");
+        assert_eq!(row["status"], "sent", "{row}");
         {
             let captured = captured.lock().expect("capture");
             assert_eq!(captured.sends.len(), 1);
@@ -40110,7 +40495,7 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::CREATED, "{sent}");
-        assert_eq!(sent["status"], "pending", "{sent}");
+        assert_eq!(sent["status"], "sent", "{sent}");
         let local_id = sent["id"].as_str().expect("local id").to_owned();
         let count_before = message_count(&server, &user, chat_id).await;
         let (status, body) = server
@@ -57753,7 +58138,7 @@ mod tests {
 
     #[tokio::test]
     async fn instagram_media_caption_splits_into_linked_rows() {
-        let (bridge_url, captured) = mock_bridge_capturing_send().await;
+        let (bridge_url, captured) = mock_bridge_capturing_send_numbered("ig-split-remote").await;
         let server = TestServer::with_config(|config| {
             config.bridge_url = bridge_url.clone();
             config.bridge_meta_url = bridge_url;
@@ -63527,7 +63912,7 @@ mod tests {
             .iter()
             .find(|row| row.kind == MessageKind::Text)
             .expect("caption row");
-        assert_eq!(media_row.status, DeliveryStatus::Pending);
+        assert_eq!(media_row.status, DeliveryStatus::Sent);
         assert_eq!(caption_row.status, DeliveryStatus::Failed);
         assert_eq!(captured.lock().expect("capture").len(), 2);
 

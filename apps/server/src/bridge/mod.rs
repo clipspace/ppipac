@@ -546,6 +546,7 @@ struct PollCloseRequest<'a> {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SendResult {
+    #[serde(default)]
     pub remote_message_id: String,
     pub timestamp: String,
 }

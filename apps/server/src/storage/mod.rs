@@ -4379,6 +4379,19 @@ impl UserStorage {
         id: Uuid,
         remote_id: &str,
     ) -> Result<bool, AppError> {
+        self.reconcile_echo_remote_id_with(id, remote_id, false)
+            .await
+    }
+
+    /// Same as [`Self::reconcile_echo_remote_id`], optionally letting an
+    /// authoritative non-pending echo re-point an immediately-accepted `sent`
+    /// row. Rows already promoted to delivered/read keep their original id.
+    pub async fn reconcile_echo_remote_id_with(
+        &self,
+        id: Uuid,
+        remote_id: &str,
+        replace_sent: bool,
+    ) -> Result<bool, AppError> {
         let row = sqlx::query("SELECT remote_id, status FROM messages WHERE id = ?")
             .bind(id.to_string())
             .fetch_optional(&self.pool)
@@ -4392,7 +4405,8 @@ impl UserStorage {
         let replace = current
             .as_deref()
             .is_none_or(|value| value.trim().is_empty())
-            || matches!(status.as_str(), "failed" | "pending");
+            || matches!(status.as_str(), "failed" | "pending")
+            || (replace_sent && status == DeliveryStatus::Sent.as_str());
         if !replace {
             return Ok(false);
         }

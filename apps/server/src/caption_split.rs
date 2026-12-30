@@ -218,7 +218,8 @@ pub(crate) async fn send_caption_message(
 ) -> Result<Message, AppError> {
     let caption_text = caption.text.clone().unwrap_or_default();
     let (mention_jids, mention_all) = caption_mentions(&caption);
-    let delivery = if crate::local::is_local_chat(context.chat) {
+    let local_chat = crate::local::is_local_chat(context.chat);
+    let delivery = if local_chat {
         Ok(crate::bridge::SendResult {
             remote_message_id: String::new(),
             timestamp: now().to_rfc3339(),
@@ -265,17 +266,21 @@ pub(crate) async fn send_caption_message(
     };
     match delivery {
         Ok(result) => {
-            let owner = if result.remote_message_id.is_empty() {
-                context
-                    .storage
-                    .set_status(caption.id, DeliveryStatus::Sent)
-                    .await?;
+            let remote_id = result.remote_message_id.trim();
+            let accept_status =
+                crate::api::accepted_send_status(context.source, local_chat, remote_id);
+            let owner = if remote_id.is_empty() {
                 caption.id
             } else {
-                let owner = context
+                context.storage.set_remote_id(caption.id, remote_id).await?
+            };
+            if accept_status == DeliveryStatus::Sent {
+                let _ = context
                     .storage
-                    .set_remote_id(caption.id, &result.remote_message_id)
+                    .promote_status(owner, DeliveryStatus::Sent)
                     .await?;
+            }
+            if !remote_id.is_empty() {
                 if let Some(state) = context.state {
                     if let Err(error) = crate::api::apply_pending_receipt(
                         state,
@@ -283,15 +288,14 @@ pub(crate) async fn send_caption_message(
                         context.storage,
                         caption.account_id,
                         owner,
-                        &result.remote_message_id,
+                        remote_id,
                     )
                     .await
                     {
                         tracing::warn!(code = error.code(), "could not apply pending receipt");
                     }
                 }
-                owner
-            };
+            }
             crate::api::clear_send_error(context.storage, owner).await?;
             context
                 .storage

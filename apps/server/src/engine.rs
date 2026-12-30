@@ -828,15 +828,28 @@ impl RuleEngine {
             let mut send_failed = false;
             match delivery {
                 Ok(result) => {
-                    if !result.remote_message_id.is_empty() {
+                    let remote_id = result.remote_message_id.trim();
+                    let accept_status = crate::api::accepted_send_status(
+                        source,
+                        crate::local::is_local_chat(&target),
+                        remote_id,
+                    );
+                    if !remote_id.is_empty() {
                         // A send/echo race drops the pending copy and keeps the
                         // echo row; every later write targets the surviving row.
-                        if let Ok(owner) = storage
-                            .set_remote_id(copy.id, &result.remote_message_id)
-                            .await
-                        {
+                        if let Ok(owner) = storage.set_remote_id(copy.id, remote_id).await {
                             surviving = owner;
                         }
+                    }
+                    // Accepted sends are `sent` immediately; then pending
+                    // receipts apply on top (failed still overrides, and an
+                    // accepted delivered/read receipt is never downgraded).
+                    if accept_status == DeliveryStatus::Sent {
+                        let _ = storage
+                            .promote_status(surviving, DeliveryStatus::Sent)
+                            .await;
+                    }
+                    if !remote_id.is_empty() {
                         if let Some(pending_receipts) = services.pending_receipts {
                             if let Err(error) = crate::api::apply_pending_receipt_with(
                                 services.db,
@@ -846,7 +859,7 @@ impl RuleEngine {
                                 user.id,
                                 copy.account_id,
                                 surviving,
-                                &result.remote_message_id,
+                                remote_id,
                             )
                             .await
                             {
@@ -857,11 +870,6 @@ impl RuleEngine {
                             }
                         }
                     }
-                    // Forward-only promotion: a pending receipt applied above
-                    // (delivered/read) must not be downgraded to sent.
-                    let _ = storage
-                        .promote_status(surviving, DeliveryStatus::Sent)
-                        .await;
                 }
                 Err(error) => {
                     let error: AppError = error.into();

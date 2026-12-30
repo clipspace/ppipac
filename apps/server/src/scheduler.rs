@@ -86,8 +86,8 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
     // happened less than the cutoff before the next restart.
     recover_stale(state, now).await?;
 
-    // A send that only produced a bridge id is still unacked; without a
-    // receipt it must not keep a tick forever.
+    // Accepted sends are already `sent`; legacy pending rows settle to sent
+    // when they carry a bridge id and expire as unconfirmed when they do not.
     expire_unacked(state, now).await?;
 
     let claims = state.db.claim_due_scheduled(now, CLAIM_BATCH).await?;
@@ -143,9 +143,10 @@ pub async fn tick(state: &AppState) -> Result<(), AppError> {
 ///
 /// Opens each user's storage the same way [`process`] does and skips a locked
 /// encrypted vault: there is nothing to read or write for it, and parking is
-/// for queued sends only. Every changed row is broadcast: rows that never got
-/// a bridge id become "Not sent" with `unconfirmed`; rows that did get one but
-/// have no receipt yet settle to "sent" instead of flipping failed.
+/// for queued sends only. Every changed row is broadcast: pending rows that
+/// never got a bridge id become "Not sent" with `unconfirmed`; legacy pending
+/// rows that did get one settle to "sent" instead of flipping failed. Rows
+/// already marked `sent` are never touched.
 async fn expire_unacked(state: &AppState, now: i64) -> Result<(), AppError> {
     let cutoff = now.saturating_sub(ACK_TIMEOUT_MS);
     for user in state.db.list_users().await? {
@@ -338,11 +339,10 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
 
     // The remote send already succeeded on an earlier attempt. Reusing the
     // remote id is the only safe retry; a split caption half may still be
-    // missing or failed and is resumed here without resending the media.
+    // missing or failed and is resumed here without resending the media. A
+    // failed row with no id is claimed back to pending before its retry.
     let remote_id_known = storage.get_remote_id(message.id).await?.is_some();
-    if message.status == DeliveryStatus::Failed && remote_id_known {
-        // A dispatched send must never be resent by a scheduled retry; clear
-        // the false failure and finish with the existing remote id.
+    if message.status == DeliveryStatus::Failed {
         let _ = storage.claim_failed_retry(message.id).await?;
     }
     let message = storage
@@ -452,29 +452,35 @@ async fn process(state: &AppState, claim: ScheduledClaim) -> Result<(), AppError
 
     match delivery {
         Ok(result) => {
-            let owner = if result.remote_message_id.is_empty() {
-                // Local delivery is synchronous and gets no receipt.
-                storage.set_status(message.id, DeliveryStatus::Sent).await?;
+            let remote_id = result.remote_message_id.trim();
+            let accept_status = crate::api::accepted_send_status(
+                source,
+                crate::local::is_local_chat(&chat),
+                remote_id,
+            );
+            let owner = if remote_id.is_empty() {
                 message.id
             } else {
-                // A bridge id is not an ack; leave it pending for handle_receipt.
-                let owner = storage
-                    .set_remote_id(message.id, &result.remote_message_id)
-                    .await?;
+                storage.set_remote_id(message.id, remote_id).await?
+            };
+            if accept_status == DeliveryStatus::Sent {
+                let _ = storage.promote_status(owner, DeliveryStatus::Sent).await?;
+            }
+            if !remote_id.is_empty() {
                 if let Err(error) = crate::api::apply_pending_receipt(
                     state,
                     user.id,
                     &storage,
                     message.account_id,
                     owner,
-                    &result.remote_message_id,
+                    remote_id,
                 )
                 .await
                 {
                     tracing::warn!(code = error.code(), "could not apply pending receipt");
                 }
-                owner
-            };
+            }
+            crate::api::clear_send_error(&storage, owner).await?;
             let message = storage
                 .get_message(owner)
                 .await?
