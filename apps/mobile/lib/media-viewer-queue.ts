@@ -45,6 +45,8 @@ function timeValue(message: BetaMessage): number {
 export function viewerMediaKey(message: BetaMessage): string | null {
   const media = message.media;
   if (!media) return null;
+  const id = typeof media.id === "string" ? media.id.trim() : "";
+  if (!id || id.startsWith("notification-media:")) return null;
   return `${message.id}:${media.id}`;
 }
 
@@ -67,6 +69,7 @@ function isUnopenedViewOnce(message: BetaMessage): boolean {
 function isViewable(message: BetaMessage): boolean {
   const media = message.media;
   if (!media) return false;
+  if (viewerMediaKey(message) === null) return false;
   if (media.kind !== "image" && media.kind !== "video") return false;
   if (isUnopenedViewOnce(message)) return false;
   // Shared Instagram posts have their own carousel viewer; their archived

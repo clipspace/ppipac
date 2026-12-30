@@ -1168,6 +1168,7 @@ export const ko: Record<TranslationKey, string> = {
   "media.kind.audio": "오디오",
   "media.kind.document": "문서",
   "media.kind.media": "미디어",
+  "media.notificationPlaceholder": "This attachment will load when the chat refreshes.",
   "media.loadFailed": "미디어를 불러올 수 없습니다.",
   "media.videoLoadFailed": "동영상을 불러올 수 없습니다.",
   "media.loadingVideoProgress": "동영상 불러오는 중 · {progress}%",

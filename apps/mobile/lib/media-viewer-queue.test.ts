@@ -75,6 +75,32 @@ describe("viewerMediaKey", () => {
     expect(viewerMediaKey(first)).toBe("m1:media-m1");
     expect(viewerMediaKey({ ...first, media: null })).toBeNull();
   });
+
+  it("skips notification placeholder media with no real server id", () => {
+    const first = message("m1");
+    expect(
+      viewerMediaKey({
+        ...first,
+        media: { ...first.media!, id: "" },
+      }),
+    ).toBeNull();
+    expect(
+      viewerMediaKey({
+        ...first,
+        media: { ...first.media!, id: "notification-media:abc" },
+      }),
+    ).toBeNull();
+    const queue = buildViewerQueue(
+      [
+        {
+          ...first,
+          media: { ...first.media!, id: "" },
+        },
+      ],
+      (item) => item.id,
+    );
+    expect(queue).toEqual([]);
+  });
 });
 
 describe("buildViewerQueue", () => {

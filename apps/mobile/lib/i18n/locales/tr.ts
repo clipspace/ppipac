@@ -1225,6 +1225,7 @@ export const tr: Record<TranslationKey, string> = {
   "media.kind.audio": "Ses",
   "media.kind.document": "Belge",
   "media.kind.media": "Medya",
+  "media.notificationPlaceholder": "This attachment will load when the chat refreshes.",
   "media.loadFailed": "Medya yüklenemedi.",
   "media.videoLoadFailed": "Video yüklenemedi.",
   "media.loadingVideoProgress": "Video yükleniyor · {progress}%",

@@ -67,6 +67,9 @@ import {
   explainMediaFailure,
   fetchMediaObjectUrl,
   imageSource,
+  isPlaceholderMedia,
+  mediaErrorMessage,
+  mediaFileCardCopy,
   playMediaFile,
   savePhotoFile,
   shareFile,
@@ -459,11 +462,7 @@ function ViewerMediaSurface({
       })
       .catch((cause: unknown) => {
         if (alive) {
-          setError(
-            cause instanceof Error
-              ? cause.message
-              : t("media.loadFailed"),
-          );
+          setError(mediaErrorMessage(cause, isVideo ? "video" : "image"));
         }
       });
     return () => {
@@ -534,10 +533,7 @@ function ViewerMediaSurface({
       })
       .catch((cause: unknown) => {
         if (!alive) return;
-        const message =
-          cause instanceof Error
-            ? cause.message
-            : t("media.videoLoadFailed");
+        const message = mediaErrorMessage(cause, "video");
         if (leavingRef.current) {
           pendingVideoErrorRef.current = message;
           return;
@@ -998,10 +994,11 @@ const MediaViewBody = memo(function MediaViewBody({
   // for a message not in it, e.g. an unopened view-once photo) the viewer runs
   // as a single-item singleton and horizontal navigation is disabled.
   const queue = useMediaViewerQueue();
-  const ownKey = media ? viewerMediaKey(message) : null;
+  const placeholderMedia = isPlaceholderMedia(media);
+  const ownKey = media && !placeholderMedia ? viewerMediaKey(message) : null;
   const ownItem = useMemo<ViewerMediaItem | null>(
     () =>
-      media && ownKey
+      media && ownKey && !placeholderMedia
         ? {
             key: ownKey,
             messageId: message.id,
@@ -1011,7 +1008,7 @@ const MediaViewBody = memo(function MediaViewBody({
             kind: media.kind === "video" ? "video" : "image",
           }
         : null,
-    [media, message, ownKey, senderLabel],
+    [media, message, ownKey, placeholderMedia, senderLabel],
   );
   const ownQueueIndex = viewerIndexOf(queue, ownKey);
   const queueUsable = queue !== null && ownQueueIndex >= 0;
@@ -1421,6 +1418,7 @@ const MediaViewBody = memo(function MediaViewBody({
   // full-screen viewer photos use, now playing the clip.
   const thumbSource =
     media &&
+    !placeholderMedia &&
     (media.kind === "image" ||
       media.kind === "sticker" ||
       media.kind === "video");
@@ -1477,6 +1475,7 @@ const MediaViewBody = memo(function MediaViewBody({
     if (
       Platform.OS !== "web" ||
       !media ||
+      placeholderMedia ||
       !thumbSource ||
       !inlineAllowed ||
       previewState !== "normal"
@@ -1508,7 +1507,7 @@ const MediaViewBody = memo(function MediaViewBody({
       } catch (cause) {
         if (!active) return;
         // The card already says that it failed; only a real reason adds to it.
-        const reason = cause instanceof Error ? cause.message : null;
+        const reason = mediaErrorMessage(cause, media.kind);
         setImageReason(
           reason === translateCurrent("media.loadFailed") ? null : reason,
         );
@@ -1632,7 +1631,12 @@ const MediaViewBody = memo(function MediaViewBody({
 
   // A native image only reports that it failed; ask the server for the reason.
   const failedMediaId =
-    Platform.OS !== "web" && imageState === "error" ? media?.id : undefined;
+    Platform.OS !== "web" &&
+    imageState === "error" &&
+    media &&
+    !placeholderMedia
+      ? media.id
+      : undefined;
   useEffect(() => {
     if (!failedMediaId) return;
     let current = true;
@@ -1649,6 +1653,23 @@ const MediaViewBody = memo(function MediaViewBody({
 
   if (!media) return null;
   const label = t(mediaKindKey(media.kind));
+  if (placeholderMedia) {
+    // A notification seed from an older server has no real media id: show a
+    // quiet placeholder card and never request a fake `/media/<id>` file.
+    return (
+      <View style={styles.file}>
+        <View style={styles.fileIcon}>
+          <Icon name={kindIcon(media.kind)} size={20} color={colors.text} />
+        </View>
+        <View style={styles.fileBody}>
+          <AppText variant="body" numberOfLines={1} color={colors.text}>
+            {label}
+          </AppText>
+          <AppText variant="micro">{t("media.notificationPlaceholder")}</AppText>
+        </View>
+      </View>
+    );
+  }
 
   // The active queue entry drives the modal's header, actions and surface.
   const activeMessage = activeItem?.message ?? message;
@@ -1673,6 +1694,7 @@ const MediaViewBody = memo(function MediaViewBody({
   const activeLabel = t(mediaKindKey(activeMedia.kind));
   const activeKindLower = activeLabel.toLowerCase();
   const activeSenderLabel = activeItem?.senderLabel ?? senderLabel;
+  const fileCard = mediaFileCardCopy(media, label);
 
   // Save and Share are gated by the same rule: nothing is exportable before a
   // view-once view is spent, and nothing after it unless the archived copy is
@@ -1780,15 +1802,17 @@ const MediaViewBody = memo(function MediaViewBody({
         }
       } catch (cause) {
         if (oneShotUri) releaseOneShot(oneShotUri);
-        const reason =
+        const rawReason =
           cause instanceof Error
             ? cause.message
-            : t("media.openFailed");
-        if (viewOnce && /already been opened|already viewed/i.test(reason)) {
+            : typeof cause === "string"
+              ? cause
+              : "";
+        if (viewOnce && /already been opened|already viewed/i.test(rawReason)) {
           setOpened(true);
           setError(t("media.alreadyViewed"));
         } else {
-          setError(reason);
+          setError(mediaErrorMessage(cause, media!.kind));
           setRetryAction("file");
         }
       } finally {
@@ -1848,11 +1872,7 @@ const MediaViewBody = memo(function MediaViewBody({
         setVideoHint(t("media.noVideoPlayerShare"));
       }
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : t("media.videoOpenFailed"),
-      );
+      setError(mediaErrorMessage(cause, "video"));
     }
   }
 
@@ -1884,11 +1904,7 @@ const MediaViewBody = memo(function MediaViewBody({
         onProgress: applyBubbleProgress,
       });
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : t("media.voiceLoadFailed"),
-      );
+      setError(mediaErrorMessage(cause, "voice"));
       setRetryAction("audio");
       return null;
     } finally {
@@ -1967,12 +1983,14 @@ const MediaViewBody = memo(function MediaViewBody({
         });
       }
     } catch (cause) {
+      const fallback =
+        action === "save"
+          ? t("media.saveKindFailed", { kind })
+          : t("media.shareKindFailed", { kind });
       setExportError(
-        cause instanceof Error && cause.message
-          ? cause.message
-          : action === "save"
-            ? t("media.saveKindFailed", { kind })
-            : t("media.shareKindFailed", { kind }),
+        cause === null || cause === undefined || cause === ""
+          ? fallback
+          : mediaErrorMessage(cause, activeMedia.kind),
       );
       setExportFailed(action);
     } finally {
@@ -2252,7 +2270,10 @@ const MediaViewBody = memo(function MediaViewBody({
           accessibilityLabel={t("media.attachmentLabel", {
             label,
             name: media.file_name ?? t("media.fileFallback"),
-            size: formatBytes(media.size_bytes),
+            size:
+              Number.isFinite(media.size_bytes) && media.size_bytes > 0
+                ? formatBytes(media.size_bytes)
+                : "",
           })}
           accessibilityHint={
             media.kind === "video"
@@ -2269,12 +2290,11 @@ const MediaViewBody = memo(function MediaViewBody({
           </View>
           <View style={styles.fileBody}>
             <AppText variant="body" numberOfLines={1} color={colors.text}>
-              {media.file_name ?? label}
+              {fileCard.title}
             </AppText>
-            <AppText variant="micro">
-              {label} · {formatBytes(media.size_bytes)}
-              {media.duration_ms ? ` · ${formatDuration(media.duration_ms)}` : ""}
-            </AppText>
+            {fileCard.subtitle ? (
+              <AppText variant="micro">{fileCard.subtitle}</AppText>
+            ) : null}
           </View>
           {downloading ? (
             <ActivityIndicator size="small" color={colors.muted} />

@@ -304,7 +304,71 @@ describe("notification seed message", () => {
     expect(message?.raw_metadata).toMatchObject({ notification_seed: true });
   });
 
-  it("builds a media ref for image payloads and defaults missing kind/text safely", () => {
+  it("uses payload media metadata when a real server media_id is present", () => {
+    const mediaId = "ca7d2498-2b3e-44ff-bea3-7f2950061c66";
+    const message = buildNotificationMessage(
+      basePayload({
+        message_id: "ac835802-9c36-4f56-ad54-a1de6195d9b1",
+        kind: "video",
+        text: undefined,
+        body: "Anna: Video",
+        picture: "https://ppipac.test/pic",
+        media_id: mediaId,
+        media_kind: "video",
+        media_mime_type: "video/mp4",
+        media_size_bytes: "12345",
+        media_width: "720",
+        media_height: "1280",
+        media_duration_ms: "4200",
+        media_file_name: "clip.mp4",
+        thumbnail_available: "true",
+      }),
+    );
+    expect(message?.media).toEqual({
+      id: mediaId,
+      kind: "video",
+      mime_type: "video/mp4",
+      file_name: "clip.mp4",
+      size_bytes: 12345,
+      width: 720,
+      height: 1280,
+      duration_ms: 4200,
+      thumbnail_available: true,
+    });
+    expect(message?.raw_metadata).toMatchObject({ notification_seed: true });
+    expect(message?.raw_metadata).not.toHaveProperty(
+      "notification_media_placeholder",
+    );
+  });
+
+  it("accepts camelCase media metadata defensively", () => {
+    const mediaId = "ca7d2498-2b3e-44ff-bea3-7f2950061c66";
+    const message = buildNotificationMessage(
+      basePayload({
+        kind: "document",
+        text: "pdf",
+        mediaId,
+        mediaKind: "document",
+        mediaMimeType: "application/pdf",
+        mediaSizeBytes: 2048,
+        mediaFileName: "notes.pdf",
+        mediaThumbnailAvailable: false,
+      }),
+    );
+    expect(message?.media).toEqual({
+      id: mediaId,
+      kind: "document",
+      mime_type: "application/pdf",
+      file_name: "notes.pdf",
+      size_bytes: 2048,
+      width: null,
+      height: null,
+      duration_ms: null,
+      thumbnail_available: false,
+    });
+  });
+
+  it("keeps a non-downloadable placeholder when the payload has no real media_id", () => {
     const image = buildNotificationMessage(
       basePayload({
         message_id: "msg-image",
@@ -317,10 +381,28 @@ describe("notification seed message", () => {
     expect(image?.kind).toBe("image");
     expect(image?.text).toBeNull();
     expect(image?.media).toMatchObject({
+      id: "",
       kind: "image",
       mime_type: "image/jpeg",
+      size_bytes: 0,
     });
-    expect(image?.media?.id).toContain("msg-image");
+    expect(image?.media?.id).not.toContain("notification-media:");
+    expect(image?.raw_metadata).toMatchObject({
+      notification_seed: true,
+      notification_media_placeholder: true,
+    });
+
+    const syntheticId = buildNotificationMessage(
+      basePayload({
+        kind: "video",
+        text: undefined,
+        media_id: "notification-media:11111111-1111-4111-8111-111111111111",
+      }),
+    );
+    expect(syntheticId?.media?.id).toBe("");
+    expect(syntheticId?.raw_metadata).toMatchObject({
+      notification_media_placeholder: true,
+    });
 
     const fallback = buildNotificationMessage(
       {
@@ -476,6 +558,80 @@ describe("seeding the query cache", () => {
       id: "22222222-2222-4222-8222-222222222222",
       raw_metadata: null,
     });
+  });
+
+  it("canonical insert clears a placeholder seed media even when the row omits it", () => {
+    const seed = buildNotificationMessage(
+      basePayload({
+        message_id: "ac835802-9c36-4f56-ad54-a1de6195d9b1",
+        kind: "video",
+        text: undefined,
+        picture: "https://ppipac.test/pic",
+      }),
+    )!;
+    expect(seed.media?.id).toBe("");
+    expect(seed.raw_metadata).toMatchObject({
+      notification_seed: true,
+      notification_media_placeholder: true,
+    });
+    const pages: MessagePages = {
+      pages: [{ messages: [seed], has_more: false, next_cursor: null }],
+      pageParams: [null],
+    };
+    const sparseCanonical = {
+      ...canonical({
+        id: seed.id,
+        kind: "video",
+        text: null,
+        media: null,
+        raw_metadata: null,
+      }),
+      media: undefined,
+      raw_metadata: undefined,
+    } as unknown as BetaMessage;
+    const next = insertMessage(pages, sparseCanonical);
+    expect(next.pages[0]?.messages).toHaveLength(1);
+    expect(next.pages[0]?.messages[0]).toMatchObject({
+      id: seed.id,
+      media: null,
+      raw_metadata: null,
+    });
+  });
+
+  it("canonical insert replaces a placeholder seed media with the real media id", () => {
+    const mediaId = "ca7d2498-2b3e-44ff-bea3-7f2950061c66";
+    const seed = buildNotificationMessage(
+      basePayload({
+        message_id: "ac835802-9c36-4f56-ad54-a1de6195d9b1",
+        kind: "video",
+        text: undefined,
+      }),
+    )!;
+    const pages: MessagePages = {
+      pages: [{ messages: [seed], has_more: false, next_cursor: null }],
+      pageParams: [null],
+    };
+    const server = canonical({
+      id: seed.id,
+      kind: "video",
+      text: null,
+      media: {
+        id: mediaId,
+        kind: "video",
+        mime_type: "video/mp4",
+        file_name: null,
+        size_bytes: 0,
+        width: 720,
+        height: 1280,
+        duration_ms: 4200,
+        thumbnail_available: true,
+      },
+      raw_metadata: null,
+    });
+    const next = insertMessage(pages, server);
+    expect(next.pages[0]?.messages).toHaveLength(1);
+    expect(next.pages[0]?.messages[0]?.media?.id).toBe(mediaId);
+    expect(next.pages[0]?.messages[0]?.raw_metadata).toBeNull();
   });
 
   it("dedupe drops the seed media/pending flag when the canonical row wins", () => {

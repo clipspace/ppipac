@@ -18,7 +18,8 @@ import {
 import { mediaErrorKeyFromBody } from "./drive-offload";
 import { createShareMutex } from "./export-guard";
 import { api } from "./api";
-import { translateCurrent } from "./i18n/locales";
+import { formatBytes, formatDuration } from "./format";
+import { translateCurrent, type TranslationKey } from "./i18n/locales";
 import type { Capabilities, ChatSource, UploadAsset } from "./types";
 
 export function kindForMime(mime: string): MediaKind {
@@ -183,6 +184,118 @@ export function extensionForMime(mime: string | null | undefined): string {
 }
 
 /**
+ * Cache-file-safe media id: UUIDs stay untouched, while legacy/synthetic ids
+ * (colons, spaces, path separators) become one clean single prefix. Using the
+ * same sanitized id for both the prefix and the fallback filename prevents the
+ * old `notification-media_<uuid>-notification-media_<uuid>.mp4` duplication.
+ */
+export function sanitizeMediaIdForCache(mediaId: string): string {
+  const cleaned = (mediaId ?? "")
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .replace(/^\.+/, "")
+    .slice(-80);
+  return cleaned || "media";
+}
+
+/**
+ * Seed media without a real server id (old push payloads, legacy synthetic
+ * ids) is a display-only placeholder: never issue a `/media/<id>` request or
+ * treat an empty local path as a real cache file.
+ */
+export function isPlaceholderMedia(
+  media: Pick<MediaRef, "id"> | null | undefined,
+): boolean {
+  if (!media) return true;
+  const id = typeof media.id === "string" ? media.id.trim() : "";
+  return !id || id.startsWith("notification-media:");
+}
+
+const INTERNAL_MEDIA_ERROR_PATTERNS: readonly RegExp[] = [
+  /Call to function/i,
+  /ExponentFileSystem/i,
+  /IOException/i,
+  /java\.(?:io|lang)\./i,
+  /ReactNativeJS/i,
+  /ENOENT|EACCES|EPERM|EISDIR|ENOTDIR/i,
+  /isn['’]t readable|not readable|No such file or directory/i,
+  /\bLocation\s+['"`]/i,
+  /\/(?:data|storage|sdcard|system|proc|var|private|tmp)\//i,
+  /\bfile:\/\//i,
+  /\b(?:TypeError|ReferenceError|SyntaxError|Network request failed|Failed to fetch)\b/i,
+  /(?:^|\n)\s*at\s+[\w.$<>@/-]+(?:\([^)]*\)|:\d+:\d+)/m,
+  /getInfoAsync|readAsStringAsync|deleteAsync|makeDirectoryAsync|copyAsync|createDownloadResumable/i,
+  /rejected\.\s*→\s*Caused by/i,
+];
+
+function mediaFallbackKey(fallbackKind?: string | null): TranslationKey {
+  switch ((fallbackKind ?? "").trim().toLowerCase()) {
+    case "video":
+      return "media.videoLoadFailed";
+    case "audio":
+    case "voice":
+      return "media.voiceLoadFailed";
+    case "open":
+      return "media.openFailed";
+    case "download":
+      return "media.downloadFailed";
+    case "photo":
+      return "media.photoDownloadFailed";
+    case "file":
+      return "media.fileOpenFailed";
+    default:
+      return "media.loadFailed";
+  }
+}
+
+/**
+ * Turn any thrown value into copy a person can read. Our own localized errors
+ * pass through; raw Expo/Java/JS errors, filesystem paths and stack traces are
+ * replaced with a localized fallback so the UI never prints internals.
+ */
+export function mediaErrorMessage(
+  cause: unknown,
+  fallbackKind?: string | null,
+): string {
+  const raw =
+    typeof cause === "string"
+      ? cause
+      : cause instanceof Error
+        ? cause.message
+        : "";
+  const trimmed = raw.trim();
+  if (
+    trimmed &&
+    !INTERNAL_MEDIA_ERROR_PATTERNS.some((pattern) => pattern.test(trimmed))
+  ) {
+    return trimmed;
+  }
+  return translateCurrent(mediaFallbackKey(fallbackKind));
+}
+
+/** Title/subtitle for a file card: never duplicate the kind label or show `0 B`. */
+export function mediaFileCardCopy(
+  media: Pick<MediaRef, "kind" | "file_name" | "size_bytes" | "duration_ms">,
+  label: string,
+): { title: string; subtitle: string } {
+  const fileName =
+    typeof media.file_name === "string" ? media.file_name.trim() : "";
+  const title = fileName || label;
+  const parts: string[] = [];
+  if (title.toLowerCase() !== label.toLowerCase()) parts.push(label);
+  if (Number.isFinite(media.size_bytes) && media.size_bytes > 0) {
+    parts.push(formatBytes(media.size_bytes));
+  }
+  if (
+    typeof media.duration_ms === "number" &&
+    Number.isFinite(media.duration_ms) &&
+    media.duration_ms > 0
+  ) {
+    parts.push(formatDuration(media.duration_ms));
+  }
+  return { title, subtitle: parts.join(" · ") };
+}
+
+/**
  * A cache/download file name with a real extension.
  *
  * WhatsApp media rows often arrive with `file_name: null`, and the bridge's
@@ -211,7 +324,7 @@ export function resolveDownloadFileName(media: {
     // No extension or an unknown one (e.g. "file.unknown"): the MIME type is
     // the better source of truth, falling back to the id below.
   }
-  return `${media.id}.${mimeExt}`;
+  return `${sanitizeMediaIdForCache(media.id)}.${mimeExt}`;
 }
 
 /**
@@ -794,6 +907,16 @@ export async function downloadMedia(
     onProgress?: (fraction: number) => void;
   } = {},
 ): Promise<string> {
+  const rawMediaId = typeof media.id === "string" ? media.id.trim() : "";
+  if (
+    rawMediaId.startsWith("local-media:") ||
+    /^(?:file|content):\/\//i.test(rawMediaId)
+  ) {
+    throw new Error(translateCurrent("media.fileUnavailable"));
+  }
+  if (isPlaceholderMedia(media)) {
+    throw new Error(translateCurrent("media.notificationPlaceholder"));
+  }
   if (Platform.OS === "web") {
     options.onProgress?.(0);
     const uri = await fetchMediaObjectUrl(
@@ -812,18 +935,19 @@ export async function downloadMedia(
   const directory = cacheDirectoryFor(ephemeral ? "once" : "media");
   if (!directory) throw new Error(translateCurrent("media.noCacheDir"));
   await ensureCacheDirectory(directory);
-  const resolvedName = resolveDownloadFileName(media);
+  const cacheId = sanitizeMediaIdForCache(rawMediaId);
+  const resolvedName = resolveDownloadFileName({ ...media, id: cacheId });
   const safeName = resolvedName
     .replace(/[^a-zA-Z0-9._-]/g, "_")
     .slice(-80);
-  // When the fallback name is already `<media.id>.<ext>`, do not repeat the
+  // When the fallback name is already `<cacheId>.<ext>`, do not repeat the
   // id in the shared cache path; keep the historical `<id>-<name>` shape for
   // real filenames like `clip.mp4`.
-  const sharedName = safeName.startsWith(`${media.id}.`)
+  const sharedName = safeName.startsWith(`${cacheId}.`)
     ? safeName
-    : `${media.id}-${safeName}`;
+    : `${cacheId}-${safeName}`;
   const target = ephemeral
-    ? `${directory}${media.id}-${nextOneShotName()}-${safeName}`
+    ? `${directory}${cacheId}-${nextOneShotName()}-${safeName}`
     : `${directory}${sharedName}`;
   const epoch = mediaCacheEpoch;
   const key = `${target}|${options.open ? "open" : ""}|${options.reveal ? "reveal" : ""}`;
@@ -857,8 +981,29 @@ export async function downloadMedia(
         taintedMediaTargets.delete(target);
       }
       if (!ephemeral) {
-        const info = await FileSystem.getInfoAsync(target);
-        if (info.exists) {
+        let cached = false;
+        try {
+          const info = await FileSystem.getInfoAsync(target);
+          const emptyCachedFile =
+            "size" in info &&
+            typeof info.size === "number" &&
+            info.size === 0;
+          cached = Boolean(info.exists) && !emptyCachedFile;
+          if (emptyCachedFile) {
+            await FileSystem.deleteAsync(target, { idempotent: true }).catch(
+              () => undefined,
+            );
+          }
+        } catch {
+          // A stale cache entry can make expo-file-system reject with a raw
+          // Java/Expo IOException. Treat it as a miss, delete the bad path and
+          // re-download from the server instead of surfacing the internals.
+          cached = false;
+          await FileSystem.deleteAsync(target, { idempotent: true }).catch(
+            () => undefined,
+          );
+        }
+        if (cached) {
           if (epoch !== mediaCacheEpoch) {
             throw new Error(translateCurrent("media.cacheCleared"));
           }
@@ -914,6 +1059,14 @@ export async function downloadMedia(
       // error body) at the final target path; never let the cache treat it as
       // a complete clip on the next open.
       if (writing) await discardPartial();
+      const raw =
+        typeof cause === "string"
+          ? cause
+          : cause instanceof Error
+            ? cause.message
+            : "";
+      const friendly = mediaErrorMessage(cause, media.kind);
+      if (friendly !== raw.trim()) throw new Error(friendly);
       throw cause;
     }
   })();
@@ -975,8 +1128,24 @@ export async function downloadAuthenticatedFile(
   if (options.refresh) {
     await FileSystem.deleteAsync(target, { idempotent: true });
   } else {
-    const info = await FileSystem.getInfoAsync(target);
-    if (info.exists) {
+    let cached = false;
+    try {
+      const info = await FileSystem.getInfoAsync(target);
+      const emptyCachedFile =
+        "size" in info && typeof info.size === "number" && info.size === 0;
+      cached = Boolean(info.exists) && !emptyCachedFile;
+      if (emptyCachedFile) {
+        await FileSystem.deleteAsync(target, { idempotent: true }).catch(
+          () => undefined,
+        );
+      }
+    } catch {
+      cached = false;
+      await FileSystem.deleteAsync(target, { idempotent: true }).catch(
+        () => undefined,
+      );
+    }
+    if (cached) {
       options.onProgress?.(1);
       return target;
     }
@@ -998,7 +1167,12 @@ export async function downloadAuthenticatedFile(
     },
   );
 
-  const result = await resumable.downloadAsync();
+  let result: Awaited<ReturnType<typeof resumable.downloadAsync>>;
+  try {
+    result = await resumable.downloadAsync();
+  } catch (cause) {
+    throw new Error(mediaErrorMessage(cause, "photo"));
+  }
   if (!result) throw new Error(translateCurrent("media.downloadInterrupted"));
   if (result.status !== 200) {
     throw new Error(

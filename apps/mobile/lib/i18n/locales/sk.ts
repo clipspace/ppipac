@@ -1225,6 +1225,7 @@ export const sk: Record<TranslationKey, string> = {
   "media.kind.audio": "Zvuk",
   "media.kind.document": "Dokument",
   "media.kind.media": "Médium",
+  "media.notificationPlaceholder": "This attachment will load when the chat refreshes.",
   "media.loadFailed": "Médiá sa nepodarilo načítať.",
   "media.videoLoadFailed": "Video sa nepodarilo načítať.",
   "media.loadingVideoProgress": "Načítava sa video · {progress} %",

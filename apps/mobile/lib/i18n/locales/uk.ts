@@ -1239,6 +1239,7 @@ export const uk: Record<TranslationKey, string> = {
   "media.kind.audio": "Аудіо",
   "media.kind.document": "Документ",
   "media.kind.media": "Медіа",
+  "media.notificationPlaceholder": "This attachment will load when the chat refreshes.",
   "media.loadFailed": "Не вдалося завантажити медіа.",
   "media.videoLoadFailed": "Не вдалося завантажити відео.",
   "media.loadingVideoProgress": "Завантаження відео · {progress}%",

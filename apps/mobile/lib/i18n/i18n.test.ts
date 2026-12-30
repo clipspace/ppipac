@@ -108,6 +108,21 @@ describe("dictionary completeness", () => {
       expect(dictionaries[locale]?.["media.kind.photo"]?.trim(), locale).toBeTruthy();
     }
   });
+
+  it("has notification-seed placeholder copy in every locale with Czech translated", () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      expect(
+        dictionaries[locale]?.["media.notificationPlaceholder"]?.trim(),
+        locale,
+      ).toBeTruthy();
+    }
+    expect(dictionaries.cs?.["media.notificationPlaceholder"]).not.toBe(
+      dictionaries.en?.["media.notificationPlaceholder"],
+    );
+    expect(dictionaries.en?.["media.notificationPlaceholder"]).toBe(
+      "This attachment will load when the chat refreshes.",
+    );
+  });
 });
 
 describe("welcome copy", () => {

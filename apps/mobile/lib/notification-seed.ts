@@ -69,6 +69,15 @@ export interface NormalizedNotificationData {
   lockedRemoteId: string | null;
   lockedAccountId: string | null;
   route: string | null;
+  mediaId: string | null;
+  mediaKind: MediaKind | null;
+  mediaMimeType: string | null;
+  mediaSizeBytes: number | null;
+  mediaWidth: number | null;
+  mediaHeight: number | null;
+  mediaDurationMs: number | null;
+  mediaFileName: string | null;
+  mediaThumbnailAvailable: boolean;
 }
 
 // Avoid importing the runtime contract barrel here; only the union is needed.
@@ -128,6 +137,17 @@ const MEDIA_MIME: Record<MediaKind, string> = {
   document: "application/octet-stream",
   sticker: "image/webp",
 };
+
+const MEDIA_KINDS: readonly MediaKind[] = [
+  "image",
+  "video",
+  "audio",
+  "document",
+  "sticker",
+];
+
+/** Server media rows use UUIDs; anything else (e.g. an old synthetic id) is not downloadable. */
+const SERVER_MEDIA_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -191,6 +211,30 @@ function parseBoolean(value: unknown): boolean {
     return normalized === "true" || normalized === "1" || normalized === "yes";
   }
   return false;
+}
+
+function parseNonNegativeInt(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return Math.floor(value);
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const numeric = Number(value.trim());
+    return Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
+  }
+  return null;
+}
+
+function parsePositiveInt(value: unknown): number | null {
+  const parsed = parseNonNegativeInt(value);
+  return parsed !== null && parsed > 0 ? parsed : null;
+}
+
+function normalizeMediaKind(raw: unknown): MediaKind | null {
+  const value = nonEmptyString(raw)?.toLowerCase() ?? "";
+  if (!value) return null;
+  const alias = KIND_ALIASES[value];
+  const candidate = (alias ?? value) as MediaKind;
+  return MEDIA_KINDS.includes(candidate) ? candidate : null;
 }
 
 function parseUnread(value: unknown): number | null {
@@ -276,6 +320,27 @@ export function normalizeNotificationPayload(
   const source = normalizeChatSource(record.source);
   const accountId =
     nonEmptyString(record.account_id) ?? lockedAccountId;
+  const nestedMedia =
+    asRecord(parseMaybeJson(record.media)) ??
+    asRecord(parseMaybeJson(record.media_metadata)) ??
+    asRecord(parseMaybeJson(record.mediaMetadata));
+  const mediaValue = (keys: readonly string[]): unknown => {
+    for (const key of keys) {
+      const value = record[key];
+      if (value !== undefined && value !== null && value !== "") return value;
+    }
+    if (!nestedMedia) return undefined;
+    for (const key of keys) {
+      const value = nestedMedia[key];
+      if (value !== undefined && value !== null && value !== "") return value;
+    }
+    return undefined;
+  };
+  const rawMediaId = nonEmptyString(
+    mediaValue(["media_id", "mediaId"]),
+  );
+  const mediaId =
+    rawMediaId && SERVER_MEDIA_ID.test(rawMediaId) ? rawMediaId : null;
 
   return {
     chatId: nonEmptyString(record.chat_id),
@@ -298,6 +363,41 @@ export function normalizeNotificationPayload(
     lockedRemoteId,
     lockedAccountId,
     route: nonEmptyString(record.route),
+    mediaId,
+    mediaKind: normalizeMediaKind(
+      mediaValue(["media_kind", "mediaKind"]),
+    ),
+    mediaMimeType: nonEmptyString(
+      mediaValue(["media_mime_type", "mediaMimeType", "mime_type", "mimeType"]),
+    ),
+    mediaSizeBytes: parseNonNegativeInt(
+      mediaValue(["media_size_bytes", "mediaSizeBytes", "media_size", "mediaSize"]),
+    ),
+    mediaWidth: parsePositiveInt(
+      mediaValue(["media_width", "mediaWidth", "width"]),
+    ),
+    mediaHeight: parsePositiveInt(
+      mediaValue(["media_height", "mediaHeight", "height"]),
+    ),
+    mediaDurationMs: parseNonNegativeInt(
+      mediaValue([
+        "media_duration_ms",
+        "mediaDurationMs",
+        "duration_ms",
+        "durationMs",
+      ]),
+    ),
+    mediaFileName: nonEmptyString(
+      mediaValue(["media_file_name", "mediaFileName", "file_name", "fileName"]),
+    ),
+    mediaThumbnailAvailable: parseBoolean(
+      mediaValue([
+        "media_thumbnail_available",
+        "mediaThumbnailAvailable",
+        "thumbnail_available",
+        "thumbnailAvailable",
+      ]),
+    ),
   };
 }
 
@@ -447,27 +547,27 @@ function mediaKindForKind(kind: MessageKind): MediaKind | null {
 
 function buildNotificationMedia(
   data: NormalizedNotificationData,
-  chatId: string,
-  timestampMs: number,
 ): MediaRef | null {
   const mediaKind =
+    data.mediaKind ??
     mediaKindForKind(data.kind) ??
     (data.picture ? "image" : null);
   if (!mediaKind) return null;
-  const id = data.messageId
-    ? `notification-media:${data.messageId}`
-    : `notification-media:${chatId}:${timestampMs}`;
-  return {
-    id,
+  const base = {
     kind: mediaKind,
-    mime_type: MEDIA_MIME[mediaKind],
-    file_name: null,
-    size_bytes: 0,
-    width: null,
-    height: null,
-    duration_ms: null,
-    thumbnail_available: false,
+    mime_type: data.mediaMimeType ?? MEDIA_MIME[mediaKind],
+    file_name: data.mediaFileName,
+    size_bytes: data.mediaSizeBytes ?? 0,
+    width: data.mediaWidth,
+    height: data.mediaHeight,
+    duration_ms: data.mediaDurationMs,
+    thumbnail_available: data.mediaThumbnailAvailable,
   };
+  // A real server media id is the only thing we may download from. Older
+  // servers sent no media metadata: keep a non-downloadable placeholder with an
+  // empty id (never a synthetic `/media/<id>` request or zero-byte fake file);
+  // the canonical chat row replaces it with the real media ref on refresh.
+  return data.mediaId ? { id: data.mediaId, ...base } : { id: "", ...base };
 }
 
 export interface BuildNotificationMessageOptions {
@@ -494,10 +594,11 @@ function buildMessageFromData(
   const synthetic = !messageId;
   const id =
     messageId ?? syntheticMessageId(chatId, timestampMs, data);
-  const media = buildNotificationMedia(data, chatId, timestampMs);
+  const media = buildNotificationMedia(data);
   const raw_metadata: BetaMessage["raw_metadata"] = {
     notification_seed: true,
     ...(synthetic ? { notification_synthetic_id: true } : {}),
+    ...(media && !media.id ? { notification_media_placeholder: true } : {}),
     ...(data.picture ? { notification_picture: data.picture } : {}),
   };
   return {

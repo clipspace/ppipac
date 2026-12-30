@@ -44,9 +44,14 @@ import {
   discardMediaDownload,
   downloadMedia,
   extensionForMime,
+  isPlaceholderMedia,
+  mediaErrorMessage,
+  mediaFileCardCopy,
   purgeMediaCache,
   resolveDownloadFileName,
+  sanitizeMediaIdForCache,
 } from "./media";
+import { dictionaries, loadDictionary, setActiveLocale } from "./i18n/locales";
 
 const video: MediaRef = {
   id: "media-1",
@@ -388,5 +393,198 @@ describe("resolveDownloadFileName and extensions", () => {
       mime_type: "image/jpeg",
     });
     expect(generic).toBe("file:///cache/ppipac-media/media-10.jpg");
+  });
+});
+
+
+describe("cache path and file system safety", () => {
+  beforeEach(() => {
+    downloadMocks.getInfoAsync.mockReset();
+    downloadMocks.createDownloadResumable.mockReset();
+    downloadMocks.deleteAsync.mockReset();
+    downloadMocks.makeDirectoryAsync.mockReset();
+    downloadMocks.makeDirectoryAsync.mockResolvedValue(undefined);
+    downloadMocks.deleteAsync.mockResolvedValue(undefined);
+    setActiveLocale("en");
+  });
+
+  it("sanitizes media ids so a colon never reaches the path or duplicates the prefix", () => {
+    const uuid = "ca7d2498-2b3e-44ff-bea3-7f2950061c66";
+    expect(sanitizeMediaIdForCache(uuid)).toBe(uuid);
+    expect(sanitizeMediaIdForCache(`notification-media:${uuid}`)).toBe(
+      `notification-media_${uuid}`,
+    );
+    expect(sanitizeMediaIdForCache("media:1")).not.toContain(":");
+    expect(
+      resolveDownloadFileName({
+        id: `notification-media:${uuid}`,
+        file_name: null,
+        mime_type: "video/mp4",
+      }),
+    ).toBe(`notification-media_${uuid}.mp4`);
+    expect(isPlaceholderMedia({ id: "" })).toBe(true);
+    expect(isPlaceholderMedia({ id: `notification-media:${uuid}` })).toBe(true);
+    expect(isPlaceholderMedia({ id: uuid })).toBe(false);
+  });
+
+  it("downloads a colon id to a single clean cache prefix", async () => {
+    downloadMocks.getInfoAsync.mockResolvedValue({ exists: false });
+    let target = "";
+    downloadMocks.createDownloadResumable.mockImplementation(
+      (_uri: string, nextTarget: string) => {
+        target = nextTarget;
+        return {
+          downloadAsync: async () => ({ status: 200, uri: nextTarget }),
+        };
+      },
+    );
+    await downloadMedia({ ...video, id: "media:1", file_name: null });
+    expect(target).toBe("file:///cache/ppipac-media/media_1.mp4");
+    expect(target.split("/").pop()).toBe("media_1.mp4");
+  });
+
+  it("treats a rejected getInfoAsync as a cache miss, deletes the stale path and re-downloads", async () => {
+    downloadMocks.getInfoAsync.mockRejectedValueOnce(
+      new Error(
+        "Call to function 'ExponentFileSystem.getInfoAsync' has been rejected. → Caused by: java.io.IOException: Location '/data/user/0/dev.ppipac.mobile/cache/ppipac-media/media-1-clip.mp4' isn't readable.",
+      ),
+    );
+    let target = "";
+    downloadMocks.createDownloadResumable.mockImplementation(
+      (uri: string, nextTarget: string) => {
+        target = nextTarget;
+        return {
+          downloadAsync: async () => ({ status: 200, uri: nextTarget }),
+        };
+      },
+    );
+    const result = await downloadMedia(video);
+    expect(result).toBe(target);
+    expect(target).toBe("file:///cache/ppipac-media/media-1-clip.mp4");
+    expect(downloadMocks.deleteAsync).toHaveBeenCalledWith(target, {
+      idempotent: true,
+    });
+    expect(downloadMocks.createDownloadResumable).toHaveBeenCalledTimes(1);
+    expect(
+      (downloadMocks.createDownloadResumable.mock.calls[0] as unknown[])[0],
+    ).toBe("http://example.test/media/media-1");
+  });
+
+  it("re-downloads when getInfoAsync reports an existing zero-byte stale file", async () => {
+    downloadMocks.getInfoAsync.mockResolvedValueOnce({ exists: true, size: 0 });
+    let target = "";
+    downloadMocks.createDownloadResumable.mockImplementation(
+      (_uri: string, nextTarget: string) => {
+        target = nextTarget;
+        return {
+          downloadAsync: async () => ({ status: 200, uri: nextTarget }),
+        };
+      },
+    );
+    const result = await downloadMedia(video);
+    expect(result).toBe(target);
+    expect(downloadMocks.deleteAsync).toHaveBeenCalledWith(target, {
+      idempotent: true,
+    });
+    expect(downloadMocks.createDownloadResumable).toHaveBeenCalledTimes(1);
+  });
+
+  it("maps a raw native download rejection to friendly copy", async () => {
+    downloadMocks.getInfoAsync.mockResolvedValue({ exists: false });
+    downloadMocks.createDownloadResumable.mockImplementation(() => ({
+      downloadAsync: () =>
+        Promise.reject(
+          new Error(
+            "Call to function 'ExponentFileSystem.getInfoAsync' has been rejected. → Caused by: java.io.IOException: Location '/data/user/0/dev.ppipac.mobile/cache/ppipac-media/x.mp4' isn't readable.",
+          ),
+        ),
+    }));
+    await expect(downloadMedia(video)).rejects.toThrow(
+      "The video could not be loaded.",
+    );
+  });
+
+  it("never requests a placeholder or local-only path from /media", async () => {
+    await expect(
+      downloadMedia({
+        ...video,
+        id: "notification-media:ca7d2498-2b3e-44ff-bea3-7f2950061c66",
+      }),
+    ).rejects.toThrow("This attachment will load when the chat refreshes.");
+    await expect(
+      downloadMedia({ ...video, id: "local-media:file:///missing.mp4" }),
+    ).rejects.toThrow("This file is no longer available.");
+    expect(downloadMocks.getInfoAsync).not.toHaveBeenCalled();
+    expect(downloadMocks.createDownloadResumable).not.toHaveBeenCalled();
+  });
+});
+
+describe("mediaErrorMessage", () => {
+  beforeEach(() => {
+    setActiveLocale("en");
+  });
+
+  it("hides raw Expo/Java/JS/path errors behind localized friendly copy", () => {
+    const raw =
+      "Call to function 'ExponentFileSystem.getInfoAsync' has been rejected. → Caused by: java.io.IOException: Location '/data/user/0/dev.ppipac.mobile/cache/ppipac-media/x.mp4' isn't readable.";
+    expect(mediaErrorMessage(new Error(raw), "video")).toBe(
+      "The video could not be loaded.",
+    );
+    expect(mediaErrorMessage(raw, "audio")).toBe(
+      "The voice note could not be loaded.",
+    );
+    expect(
+      mediaErrorMessage(new Error("ENOENT: no such file, open '/data/x'"), "image"),
+    ).toBe("The media could not be loaded.");
+    expect(
+      mediaErrorMessage(
+        new Error("java.lang.IllegalStateException\n    at com.foo.Bar(Bar.java:12)"),
+        "open",
+      ),
+    ).toBe("The media could not be opened.");
+    expect(
+      mediaErrorMessage(new Error("TypeError: Network request failed"), "video"),
+    ).toBe("The video could not be loaded.");
+  });
+
+  it("keeps already-friendly errors and localizes the fallback", async () => {
+    expect(
+      mediaErrorMessage(new Error("The download was interrupted."), "video"),
+    ).toBe("The download was interrupted.");
+    await loadDictionary("cs");
+    setActiveLocale("cs");
+    expect(mediaErrorMessage(new Error("ENOENT"), "video")).toBe(
+      dictionaries.cs?.["media.videoLoadFailed"],
+    );
+    setActiveLocale("en");
+  });
+});
+
+describe("mediaFileCardCopy", () => {
+  it("hides 0 B sizes and never duplicates the kind label", () => {
+    expect(
+      mediaFileCardCopy(
+        { kind: "video", file_name: null, size_bytes: 0, duration_ms: null },
+        "Video",
+      ),
+    ).toEqual({ title: "Video", subtitle: "" });
+    expect(
+      mediaFileCardCopy(
+        { kind: "video", file_name: null, size_bytes: 0, duration_ms: 4200 },
+        "Video",
+      ),
+    ).toEqual({ title: "Video", subtitle: "0:04" });
+    expect(
+      mediaFileCardCopy(
+        { kind: "document", file_name: "notes.pdf", size_bytes: 0, duration_ms: null },
+        "Document",
+      ),
+    ).toEqual({ title: "notes.pdf", subtitle: "Document" });
+    expect(
+      mediaFileCardCopy(
+        { kind: "document", file_name: "notes.pdf", size_bytes: 2048, duration_ms: null },
+        "Document",
+      ),
+    ).toEqual({ title: "notes.pdf", subtitle: "Document · 2.0 KB" });
   });
 });

@@ -121,6 +121,13 @@ function isNotificationSyntheticRow(message: BetaMessage): boolean {
   );
 }
 
+function isNotificationSeedRow(message: BetaMessage): boolean {
+  return (
+    isNotificationSyntheticRow(message) ||
+    message.raw_metadata?.notification_seed === true
+  );
+}
+
 /**
  * Match a synthetic notification-seeded incoming row against its canonical
  * server row when the push carried no message id. Only used for notification
@@ -381,10 +388,26 @@ function mergeSavedMessage(
   existing: BetaMessage,
   incoming: BetaMessage,
 ): BetaMessage {
+  const existingSeeded = isNotificationSeedRow(existing);
+  const incomingSeeded = isNotificationSeedRow(incoming);
+  // A canonical server row always supersedes a notification seed, even when
+  // the compact row omits `media`/`raw_metadata` or says there is no media.
+  // Never let the seed's placeholder/fake media or pending marker survive.
+  const dropSeedExtras = existingSeeded && !incomingSeeded;
   const merged: BetaMessage = {
     ...existing,
     ...incoming,
     client_id: incoming.client_id ?? existing.client_id,
+    media: dropSeedExtras
+      ? (incoming.media ?? null)
+      : incoming.media !== undefined
+        ? incoming.media
+        : existing.media,
+    raw_metadata: dropSeedExtras
+      ? (incoming.raw_metadata ?? null)
+      : incoming.raw_metadata !== undefined
+        ? incoming.raw_metadata
+        : existing.raw_metadata,
     // Compact server rows can omit a sender name/avatar the notification
     // already knew; never blank those while reconciling the same message.
     sender_name: incoming.sender_name ?? existing.sender_name ?? null,
@@ -398,7 +421,7 @@ function mergeSavedMessage(
       mergeSavedReactions(existing.reactions, incoming.reactions) ?? [],
     reads: mergeSavedReads(existing.reads, incoming.reads),
   };
-  return carryLocalPending(merged, existing);
+  return carryLocalPending(merged, dropSeedExtras ? incoming : existing);
 }
 
 function findCompatibleOptimistic(
@@ -546,12 +569,8 @@ function mergeDuplicateMessages(left: BetaMessage, right: BetaMessage): BetaMess
       : right;
   const loser = winner === left ? right : left;
   if (winner === loser) return winner;
-  const winnerSeeded =
-    isNotificationSyntheticRow(winner) ||
-    winner.raw_metadata?.notification_seed === true;
-  const loserSeeded =
-    isNotificationSyntheticRow(loser) ||
-    loser.raw_metadata?.notification_seed === true;
+  const winnerSeeded = isNotificationSeedRow(winner);
+  const loserSeeded = isNotificationSeedRow(loser);
   // A canonical row supersedes the lighter notification seed: never resurrect
   // the seed's fake media ref or pending marker through metadata merging.
   const dropSeedExtras = loserSeeded && !winnerSeeded;
