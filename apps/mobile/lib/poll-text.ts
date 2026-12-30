@@ -13,6 +13,7 @@ import {
   pollIsOpen,
   pollTotals,
   pollVoteCount,
+  votersForOption,
 } from "./beta";
 import { translateCurrent } from "./i18n/locales";
 import type {
@@ -100,19 +101,56 @@ export function pollCountLabel(count: number, tally: PollTally): string {
   return tally.known ? String(count) : "–";
 }
 
+/**
+ * Multi-choice polls keep ppipac's square checkbox; a single-choice poll is a
+ * radio circle. The shape is the one cue that says whether a second tap can
+ * add another option.
+ */
+export type PollChoiceShape = "square" | "circle";
+
+export function pollChoiceShape(
+  poll: Pick<Poll, "multiple">,
+): PollChoiceShape {
+  return poll.multiple ? "square" : "circle";
+}
+
+/** `20 votes` / `1 vote`, or the unknown-tally notice, without extra qualifiers. */
+export function pollVotesCountLabel(tally: PollTally): string {
+  return tally.known
+    ? translateCurrent(
+        tally.total === 1 ? "poll.voteOne" : "poll.voteOther",
+        { count: tally.total },
+      )
+    : translateCurrent("poll.noVotesSeen");
+}
+
+/** `20 votes` plus the subtle partial qualifier when the tally is a lower bound. */
+export function pollVotesLabel(tally: PollTally): string {
+  const count = pollVotesCountLabel(tally);
+  if (!tally.known) return count;
+  return `${count}${
+    tally.partial ? translateCurrent("poll.partialSuffix") : ""
+  }`;
+}
+
+/** Footer link copy: `20 votes ›`, opening the votes sheet. */
+export function pollVotesLinkLabel(tally: PollTally): string {
+  return `${pollVotesLabel(tally)} ›`;
+}
+
+/** Closed/expiry note for the card footer; empty when the poll never expires. */
+export function pollExpiryText(poll: Poll, now = Date.now()): string {
+  return poll.closed || poll.expires_at ? pollExpiryLabel(poll, now) : "";
+}
+
 /** `7 votes`, the unknown tally, plus the closed/expiry state. */
 export function pollFooter(
   poll: Poll,
   tally: PollTally,
   now = Date.now(),
 ): string {
-  const votes = tally.known
-    ? `${translateCurrent(
-        tally.total === 1 ? "poll.voteOne" : "poll.voteOther",
-        { count: tally.total },
-      )}${tally.partial ? translateCurrent("poll.partialSuffix") : ""}`
-    : translateCurrent("poll.noVotesSeen");
-  const expiry = poll.closed || poll.expires_at ? pollExpiryLabel(poll, now) : "";
+  const votes = pollVotesLabel(tally);
+  const expiry = pollExpiryText(poll, now);
   return expiry ? `${votes} · ${expiry}` : votes;
 }
 
@@ -123,6 +161,119 @@ export function pollVoterLabel(
 ): string {
   const name = voter.name?.trim();
   return name ? name : unknownLabel;
+}
+
+/** Optional contact/participant lookup, mirroring `ContactDirectory.nameFor`. */
+export interface PollNameLookup {
+  nameFor(id: string): string | null;
+}
+
+export interface PollAvatar {
+  /** Identity for the sender avatar fetch; never rendered as text. */
+  id: string;
+  /** Display label used for initials and the votes sheet. */
+  label: string;
+}
+
+export interface PollAvatarStack {
+  /** Up to `limit` distinct voters in the order they voted. */
+  avatars: PollAvatar[];
+  /** Distinct voters left off the stack. */
+  overflow: number;
+  /** Distinct voters available in total. */
+  total: number;
+}
+
+function pollAvatarLabel(
+  voter: PollVoter,
+  unknownLabel: string,
+  lookup?: PollNameLookup | null,
+): string {
+  const contact = lookup?.nameFor(voter.id)?.trim();
+  if (contact) return contact;
+  return pollVoterLabel(voter, unknownLabel);
+}
+
+/**
+ * The compact voter stack beside an option count: distinct voters only, capped
+ * at `limit`, with a contact lookup able to fill a name the bridge missed. An
+ * unnamed voter still gets an avatar drawn from initials under the fallback
+ * label; the raw id is never shown.
+ */
+export function pollAvatarStack(
+  voters: readonly PollVoter[],
+  unknownLabel: string,
+  limit = 3,
+  lookup?: PollNameLookup | null,
+): PollAvatarStack {
+  const byId = new Map<string, PollVoter>();
+  for (const voter of voters) {
+    const id = voter.id?.trim();
+    if (!id) continue;
+    const existing = byId.get(id);
+    if (!existing || (!existing.name?.trim() && voter.name?.trim())) {
+      byId.set(id, id === voter.id ? voter : { ...voter, id });
+    }
+  }
+  const unique = [...byId.values()];
+  const room = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
+  const avatars = unique.slice(0, room).map((voter) => ({
+    id: voter.id,
+    label: pollAvatarLabel(voter, unknownLabel, lookup),
+  }));
+  return {
+    avatars,
+    overflow: Math.max(0, unique.length - avatars.length),
+    total: unique.length,
+  };
+}
+
+export interface PollOptionRow {
+  id: string;
+  text: string;
+  count: number;
+  /** The option's bare count or a dash — never a percentage. */
+  countLabel: string;
+  checked: boolean;
+  avatars: PollAvatar[];
+  avatarOverflow: number;
+  voterTotal: number;
+}
+
+/**
+ * The card's option rows as one pure display model: labels, selection, bare
+ * vote counts and the voter stack for each option. Percentages and full voter
+ * name lines stay out of the card; the votes sheet has the full names.
+ */
+export function pollOptionRows(
+  poll: Poll,
+  tally: PollTally,
+  selected: readonly string[],
+  unknownLabel: string,
+  avatarLimit = 3,
+  lookup?: PollNameLookup | null,
+): PollOptionRow[] {
+  const chosen = new Set(selected);
+  return poll.options.map((option) => {
+    const count =
+      tally.counts.find((total) => total.option_id === option.id)?.count ?? 0;
+    const stack = pollAvatarStack(
+      votersForOption(poll, option.id),
+      unknownLabel,
+      avatarLimit,
+      lookup,
+    );
+    return {
+      id: option.id,
+      text: option.text,
+      count,
+      countLabel: pollCountLabel(count, tally),
+      checked: chosen.has(option.id),
+      avatars: stack.avatars,
+      avatarOverflow: stack.overflow,
+      voterTotal: stack.total,
+    };
+  });
 }
 
 export interface PollVoterSummary {

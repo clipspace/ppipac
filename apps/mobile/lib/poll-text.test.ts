@@ -3,14 +3,21 @@ import { describe, expect, it } from "vitest";
 
 import { SOURCE_META } from "./beta";
 import {
+  pollAvatarStack,
+  pollChoiceShape,
   pollCountLabel,
+  pollExpiryText,
   pollFooter,
   pollHint,
+  pollOptionRows,
   pollPrompt,
   pollTally,
   pollVoteAffordance,
   pollVoterLabel,
   pollVoterSummary,
+  pollVotesCountLabel,
+  pollVotesLabel,
+  pollVotesLinkLabel,
 } from "./poll-text";
 import type { Poll } from "./types";
 
@@ -400,5 +407,121 @@ describe("poll copy", () => {
     expect(pollHint(poll({ closed: true }), "read_only")).toBeNull();
     // Open but not votable here: say it once instead of a dead ballot.
     expect(pollHint(poll({ native: true }), "read_only")).toBe("Results only");
+  });
+});
+
+describe("poll card display model", () => {
+  it("keeps the square checkbox for multi-select and a round radio for single choice", () => {
+    expect(pollChoiceShape(poll())).toBe("circle");
+    expect(pollChoiceShape(poll({ multiple: true }))).toBe("square");
+  });
+
+  it("stacks up to three distinct voters and resolves contact names", () => {
+    const voters = [
+      { id: "u1", name: "Ada", options: ["a"] },
+      { id: "u2", options: ["a"] },
+      { id: "u1", name: "Ada", options: ["a"] },
+      { id: "u3", name: "Cy", options: ["a"] },
+      { id: "u4", name: "Dee", options: ["a"] },
+    ];
+    const lookup = {
+      nameFor: (id: string) => (id === "u2" ? "Bea" : null),
+    };
+    const stack = pollAvatarStack(voters, "Unknown voter", 3, lookup);
+    expect(stack.total).toBe(4);
+    expect(stack.overflow).toBe(1);
+    expect(stack.avatars).toEqual([
+      { id: "u1", label: "Ada" },
+      { id: "u2", label: "Bea" },
+      { id: "u3", label: "Cy" },
+    ]);
+    // No contact lookup and no server name still never exposes the raw id.
+    const nameless = pollAvatarStack(
+      [{ id: "1234567890@s.whatsapp.net", options: ["a"] }],
+      "Unknown voter",
+    );
+    expect(nameless.avatars).toEqual([
+      { id: "1234567890@s.whatsapp.net", label: "Unknown voter" },
+    ]);
+    expect(pollAvatarStack([], "Unknown voter")).toEqual({
+      avatars: [],
+      overflow: 0,
+      total: 0,
+    });
+  });
+
+  it("drops percentages and voter name lines from option rows", () => {
+    const p = poll({
+      native: true,
+      options: [
+        { id: "a", text: "Thai" },
+        { id: "b", text: "Pizza" },
+      ],
+      totals: [
+        { option_id: "a", count: 5 },
+        { option_id: "b", count: 6 },
+      ],
+      voters: [
+        { id: "u1", name: "Ada", options: ["a"] },
+        { id: "u2", name: "Bea", options: ["a"] },
+        { id: "u3", name: "Cy", options: ["a"] },
+        { id: "u4", name: "Dee", options: ["a"] },
+        { id: "u5", name: "Eve", options: ["b"] },
+      ],
+    });
+    const rows = pollOptionRows(p, pollTally(p), ["b"], "Unknown voter");
+    expect(rows.map((row) => row.text)).toEqual(["Thai", "Pizza"]);
+    expect(rows.map((row) => row.countLabel)).toEqual(["5", "6"]);
+    expect(rows.map((row) => row.checked)).toEqual([false, true]);
+    expect(rows[0]?.avatars).toHaveLength(3);
+    expect(rows[0]?.avatarOverflow).toBe(1);
+    expect(rows[0]?.voterTotal).toBe(4);
+    expect(rows[1]?.avatars).toHaveLength(1);
+    expect(rows.map((row) => row.countLabel).join(" ")).not.toContain("%");
+    expect(JSON.stringify(rows)).not.toContain("Ada, Bea");
+  });
+
+  it("keeps selected, closed and partial states readable in rows and link copy", () => {
+    const now = Date.parse("2026-12-13T12:00:00.000Z");
+    const closes = new Date(now + 3 * 60 * 60 * 1000).toISOString();
+    const partial = poll({
+      native: true,
+      counts_partial: true,
+      expires_at: closes,
+      totals: [
+        { option_id: "a", count: 7 },
+        { option_id: "b", count: 2 },
+      ],
+      voters: [{ id: "u1", name: "Ada", options: ["a"] }],
+    });
+    const tally = pollTally(partial);
+    expect(pollVotesCountLabel(tally)).toBe("9 votes");
+    expect(pollVotesLabel(tally)).toBe("9 votes · partial");
+    expect(pollVotesLinkLabel(tally)).toBe("9 votes · partial ›");
+
+    // Selected survives a closed poll so the own ballot stays highlighted.
+    const closed = { ...partial, closed: true };
+    const rows = pollOptionRows(closed, tally, ["a"], "Unknown voter");
+    expect(rows[0]?.checked).toBe(true);
+    expect(pollExpiryText(closed, now)).toBe("Closed");
+    expect(pollExpiryText(partial, now)).toBe("Closes in 3 h");
+    expect(pollExpiryText(poll(), now)).toBe("");
+
+    // Unknown tally renders dashes and a no-votes-seen link instead of 0.
+    const unknown = poll({ native: true, counts_partial: true });
+    const hidden = pollTally(unknown);
+    expect(pollVotesLinkLabel(hidden)).toBe("No votes seen on this device ›");
+    expect(
+      pollOptionRows(unknown, hidden, [], "Unknown voter").map(
+        (row) => row.countLabel,
+      ),
+    ).toEqual(["–", "–"]);
+  });
+
+  it("uses singular and plural localized vote labels in the footer link", () => {
+    const one = poll({ totals: [{ option_id: "a", count: 1 }] });
+    expect(pollVotesLinkLabel(pollTally(one))).toBe("1 vote ›");
+    const twenty = poll({ totals: [{ option_id: "a", count: 20 }] });
+    expect(pollVotesLinkLabel(pollTally(twenty))).toBe("20 votes ›");
   });
 });

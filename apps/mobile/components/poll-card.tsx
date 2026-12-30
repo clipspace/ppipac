@@ -1,36 +1,32 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
-import Animated, {
-  useAnimatedStyle,
-  useReducedMotion,
-  useSharedValue,
-  withTiming,
-} from "react-native-reanimated";
 
 import type { Capabilities, ChatSource, Poll } from "@/lib/types";
 import {
   canClosePoll,
-  pollPercent,
   selectedPollOptions,
   votersForOption,
 } from "@/lib/beta";
 import { pollVoteFailure } from "@/lib/poll-error";
 import { ballotToSend, nextPollBallot, sameBallot } from "@/lib/poll-select";
 import {
+  pollChoiceShape,
   pollCountLabel,
-  pollFooter,
+  pollExpiryText,
   pollHint,
+  pollOptionRows,
   pollPrompt,
   pollTally,
   pollVoteAffordance,
   pollVoterLabel,
-  pollVoterSummary,
+  pollVotesLabel,
+  pollVotesLinkLabel,
+  type PollNameLookup,
 } from "@/lib/poll-text";
 import { isOfflineNotice } from "@/lib/offline";
 import { useI18n } from "@/lib/i18n";
-import { motion } from "@/lib/motion";
-import { colors, fonts } from "@/lib/theme";
+import { colors, fonts, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
 import { Icon } from "./ui/icons";
@@ -47,6 +43,8 @@ interface PollCardProps {
   isMine: boolean;
   /** The chat the poll lives in, used for voter avatars in the votes sheet. */
   chatId?: string;
+  /** Optional contact/participant lookup for voter initials and names. */
+  directory?: PollNameLookup | null;
   busy?: boolean;
   /** Awaited so the card can show progress and roll back a failed tap. */
   onVote: (optionIds: string[]) => void | Promise<void>;
@@ -61,6 +59,7 @@ export function PollCard({
   accountBacked = false,
   isMine,
   chatId,
+  directory,
   busy = false,
   onVote,
   onClose,
@@ -77,7 +76,9 @@ export function PollCard({
   }, [mine.join(",")]);
 
   const tally = pollTally(poll);
-  const totalVotes = tally.total;
+  const shape = pollChoiceShape(poll);
+  const unknownVoter = t("poll.unknownVoter");
+  const rows = pollOptionRows(poll, tally, selected, unknownVoter, 3, directory);
   const votersByOption = new Map(
     poll.options.map((option) => [
       option.id,
@@ -101,15 +102,16 @@ export function PollCard({
     accountBacked,
   );
   const acceptingVotes = affordance !== "read_only";
-  const settled = affordance === "settled";
   const canClose = canClosePoll(poll, capabilities, isMine);
   const hint = pollHint(poll, affordance);
+  const expiry = pollExpiryText(poll);
   const submitting = pending || busy;
   // A native single-choice poll is one tap, like the network's own app. The
   // others keep an explicit submit so a multi-select can be finished.
   const instant = acceptingVotes && poll.native && !poll.multiple;
   const changed = !sameBallot(selected, mine);
   const removing = mine.length > 0 && selected.length === 0;
+  const bubbleColor = isMine ? colors.bubbleOut : colors.bubbleIn;
 
   async function cast(optionIds: string[], previous: string[]) {
     if (!acceptingVotes || submitting) return;
@@ -150,29 +152,27 @@ export function PollCard({
       </AppText>
 
       {acceptingVotes ? (
-        <AppText variant="micro" color={colors.muted}>
+        <AppText variant="micro" color={colors.muted} style={styles.prompt}>
           {pollPrompt(poll)}
         </AppText>
       ) : null}
 
       <View style={styles.options}>
-        {poll.options.map((option) => {
-          const count = tally.counts.find((total) => total.option_id === option.id)?.count ?? 0;
-          const percent = tally.known ? pollPercent(count, totalVotes) : 0;
-          const checked = selected.includes(option.id);
-          const voters = votersByOption.get(option.id) ?? [];
-          const voterSummary = pollVoterSummary(voters, t("poll.unknownVoter"));
+        {rows.map((row) => {
+          const checked = row.checked;
           return (
             <Pressable
-              key={option.id}
-              onPress={() => press(option.id)}
+              key={row.id}
+              onPress={() => press(row.id)}
               disabled={!acceptingVotes || submitting}
               accessibilityRole={poll.multiple ? "checkbox" : "radio"}
               accessibilityState={{ checked, disabled: !acceptingVotes || submitting }}
               accessibilityLabel={t("poll.voteA11y", {
-                option: option.text,
+                option: row.text,
                 count: tally.known
-                  ? t(count === 1 ? "poll.voteOne" : "poll.voteOther", { count })
+                  ? t(row.count === 1 ? "poll.voteOne" : "poll.voteOther", {
+                      count: row.count,
+                    })
                   : t("poll.noVotesShort"),
                 vote: checked
                   ? acceptingVotes
@@ -185,85 +185,102 @@ export function PollCard({
               }
               style={({ pressed }) => [
                 styles.option,
-                pressed && acceptingVotes ? { opacity: 0.75 } : null,
+                checked ? styles.optionSelected : null,
+                pressed && acceptingVotes ? { opacity: 0.72 } : null,
               ]}
             >
-              <PollBar percent={percent} />
-              <View style={styles.optionTop}>
-                <View
-                  style={[
-                    styles.check,
-                    poll.multiple ? styles.checkSquare : styles.checkRound,
-                    acceptingVotes ? styles.checkActive : null,
-                    affordance === "read_only" ? styles.checkReadOnly : null,
-                    checked && acceptingVotes ? styles.checkOnActive : null,
-                  ]}
-                >
-                  {checked ? (
-                    <Icon
-                      name="check"
-                      size={10}
-                      color={acceptingVotes ? colors.accentInk : colors.muted}
-                    />
-                  ) : null}
-                </View>
+              <View
+                style={[
+                  styles.check,
+                  shape === "square" ? styles.checkSquare : styles.checkRound,
+                  acceptingVotes ? styles.checkActive : styles.checkReadOnly,
+                  checked ? styles.checkOn : null,
+                ]}
+              >
+                {checked ? (
+                  <Icon name="check" size={13} color={colors.accentInk} />
+                ) : null}
+              </View>
+              <AppText
+                variant="body"
+                color={colors.ink}
+                style={[styles.optionText, checked ? styles.optionTextChecked : null]}
+                numberOfLines={3}
+              >
+                {row.text}
+              </AppText>
+              <View style={styles.trailing}>
+                {row.avatars.length > 0 ? (
+                  <View
+                    style={styles.avatarStack}
+                    accessibilityElementsHidden
+                    importantForAccessibility="no-hide-descendants"
+                  >
+                    {row.avatars.map((avatar, index) => (
+                      <View
+                        key={avatar.id}
+                        style={[
+                          styles.avatarItem,
+                          index > 0 ? styles.avatarOverlap : null,
+                          { borderColor: bubbleColor },
+                        ]}
+                      >
+                        <SenderAvatar
+                          chatId={chatId ?? ""}
+                          senderId={avatar.id}
+                          title={avatar.label}
+                          size={20}
+                          enabled={chatId !== undefined}
+                          enlarge={false}
+                        />
+                      </View>
+                    ))}
+                  </View>
+                ) : null}
                 <AppText
-                  variant="body"
-                  color={colors.ink}
-                  style={[styles.optionText, checked ? styles.optionTextChecked : null]}
-                  numberOfLines={3}
+                  variant="meta"
+                  color={row.count > 0 && tally.known ? colors.ink : colors.muted}
+                  style={styles.count}
                 >
-                  {option.text}
-                </AppText>
-                <AppText
-                  variant="micro"
-                  color={colors.muted}
-                  style={styles.optionCount}
-                >
-                  {pollCountLabel(count, tally)}
-                  {tally.known && totalVotes > 0 ? ` · ${percent}%` : ""}
+                  {row.countLabel}
                 </AppText>
               </View>
-              {checked && settled ? (
-                <AppText variant="micro" color={colors.mutedStrong} style={styles.yourVote}>
-                  {t("poll.yourVote")}
-                </AppText>
-              ) : null}
-              {voters.length > 0 ? (
-                <AppText variant="micro" numberOfLines={1} style={styles.voters}>
-                  {voterSummary.labels.join(", ")}
-                  {voterSummary.extra > 0 ? ` +${voterSummary.extra}` : ""}
-                </AppText>
-              ) : null}
             </Pressable>
           );
         })}
       </View>
 
-      {canViewVotes ? (
-        <TextButton
-          color={colors.moss}
-          style={styles.action}
-          onPress={() => setVotesOpen(true)}
-          accessibilityLabel={t("poll.viewVotes")}
-        >
-          {t("poll.viewVotes")}
-        </TextButton>
-      ) : null}
-
       <View style={styles.footer}>
-        <AppText variant="micro" color={colors.muted}>
-          {pollFooter(poll, tally)}
-        </AppText>
-        {submitting ? (
-          <AppText variant="micro" color={colors.muted}>
-            {t("poll.saving")}
+        {canViewVotes ? (
+          <TextButton
+            color={colors.accent}
+            style={styles.votesLink}
+            onPress={() => setVotesOpen(true)}
+            accessibilityLabel={t("poll.viewVotes")}
+          >
+            {pollVotesLinkLabel(tally)}
+          </TextButton>
+        ) : (
+          <AppText variant="meta" color={colors.muted} style={styles.votesStatic}>
+            {pollVotesLabel(tally)}
           </AppText>
-        ) : hint ? (
-          <AppText variant="micro" color={colors.muted}>
-            {hint}
-          </AppText>
-        ) : null}
+        )}
+        <View style={styles.footerMeta}>
+          {expiry ? (
+            <AppText variant="micro" color={colors.muted}>
+              {expiry}
+            </AppText>
+          ) : null}
+          {submitting ? (
+            <AppText variant="micro" color={colors.muted}>
+              {t("poll.saving")}
+            </AppText>
+          ) : hint ? (
+            <AppText variant="micro" color={colors.muted}>
+              {hint}
+            </AppText>
+          ) : null}
+        </View>
       </View>
 
       {error ? (
@@ -336,7 +353,7 @@ export function PollCard({
                 </AppText>
               </View>
               {voters.map((voter) => {
-                const label = pollVoterLabel(voter, t("poll.unknownVoter"));
+                const label = pollVoterLabel(voter, unknownVoter);
                 return (
                   <View key={voter.id} style={styles.voterRow}>
                     <SenderAvatar
@@ -365,92 +382,69 @@ export function PollCard({
   );
 }
 
-/**
- * The result bar grows with a transform instead of a width change, so a vote
- * never re-lays-out the option row. It is anchored left and settles quickly.
- */
-function PollBar({ percent }: { percent: number }) {
-  const reduced = useReducedMotion();
-  const scale = useSharedValue(percent / 100);
-
-  useEffect(() => {
-    const next = percent / 100;
-    scale.value = reduced
-      ? next
-      : withTiming(next, {
-          duration: motion.duration.base,
-          easing: motion.easing.out,
-        });
-  }, [percent, reduced, scale]);
-
-  const fillStyle = useAnimatedStyle(() => ({
-    transform: [{ scaleX: scale.value }],
-  }));
-
-  return (
-    <View style={styles.barTrack} pointerEvents="none">
-      <Animated.View style={[styles.barFill, fillStyle]} />
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
   // The bubble pins the width; the card always takes all of it.
-  poll: { gap: 5, paddingTop: 1, alignSelf: "stretch" },
-  question: { fontFamily: fonts.uiMedium, fontSize: 16, lineHeight: 21 },
-  options: { gap: 2, marginTop: 1 },
-  // Options are rows on the bubble, not boxes: the result bar is the only fill,
-  // so a poll never reads as a form inside the message.
+  poll: { gap: 6, paddingTop: 1, alignSelf: "stretch" },
+  question: { fontFamily: fonts.uiBold, fontSize: 17, lineHeight: 22 },
+  prompt: { marginTop: -2 },
+  options: { gap: 4, marginTop: 2 },
+  // Rows are compact cards on the bubble: selected keeps a neutral highlight
+  // so the accent tick and the square/round shape carry the selection.
   option: {
-    paddingVertical: 6,
-    paddingHorizontal: 7,
-    borderRadius: 8,
-    overflow: "hidden",
-    gap: 2,
-  },
-  barTrack: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    top: 0,
-    bottom: 0,
-  },
-  // A white wash has to read on the raised incoming bubble and the tinted
-  // outgoing one, so it cannot be a palette surface colour.
-  barFill: {
-    width: "100%",
-    height: "100%",
-    backgroundColor: colors.rule,
-    transformOrigin: "left",
-  },
-  optionTop: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 8,
+    gap: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 8,
+    borderRadius: radius.control,
   },
-  optionText: { flex: 1, minWidth: 0, fontSize: 14, lineHeight: 19 },
-  optionTextChecked: { fontFamily: fonts.uiMedium },
-  // The count stays on the right edge and never gets squeezed by a long option.
-  optionCount: { flexShrink: 0 },
-  check: {
-    width: 15,
-    height: 15,
-    borderWidth: 1,
-    borderColor: colors.edge,
+  optionSelected: { backgroundColor: colors.rule },
+  optionText: {
+    flex: 1,
+    minWidth: 0,
+    fontFamily: fonts.uiSemibold,
+    fontSize: 16,
+    lineHeight: 21,
+  },
+  optionTextChecked: { fontFamily: fonts.uiBold },
+  trailing: {
+    flexShrink: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  avatarStack: { flexDirection: "row", alignItems: "center" },
+  avatarItem: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 2,
     alignItems: "center",
     justifyContent: "center",
+    overflow: "hidden",
   },
-  checkSquare: { borderRadius: 3 },
-  checkRound: { borderRadius: 8 },
+  avatarOverlap: { marginLeft: -7 },
+  count: {
+    minWidth: 15,
+    textAlign: "right",
+    fontFamily: fonts.uiBold,
+    fontVariant: ["tabular-nums"],
+  },
+  check: {
+    width: 20,
+    height: 20,
+    borderWidth: 1.5,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  checkSquare: { borderRadius: radius.compact },
+  checkRound: { borderRadius: 10 },
   // Open: the accent ring is the invitation, and the fill is the tick.
-  checkActive: { borderWidth: 1.5, borderColor: colors.accent },
-  checkOnActive: { backgroundColor: colors.accent, borderColor: colors.accent },
-  // A settled ballot is still a control (a tap moves or clears it), so it keeps
-  // the same tick; the "Your vote" label is what says the tap already counts.
-  // Results only: hollow and muted, never an empty accent ring.
+  checkActive: { borderColor: colors.accent },
+  checkOn: { backgroundColor: colors.accent, borderColor: colors.accent },
+  // Results only: unchecked stays hollow and muted, never an accent ring.
   checkReadOnly: { borderColor: colors.ruleStrong },
-  yourVote: { paddingLeft: 23 },
-  voters: { paddingLeft: 23 },
   votesHeader: { gap: 3, paddingTop: 2 },
   votesGroup: { gap: 7 },
   votesGroupTop: {
@@ -469,6 +463,15 @@ const styles = StyleSheet.create({
     gap: 8,
     flexWrap: "wrap",
     minHeight: 18,
+  },
+  votesLink: { marginVertical: -6 },
+  votesStatic: { flexShrink: 1 },
+  footerMeta: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: 8,
+    flexWrap: "wrap",
   },
   action: { alignSelf: "flex-start" },
 });
