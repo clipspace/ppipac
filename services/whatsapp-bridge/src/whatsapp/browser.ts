@@ -13,6 +13,18 @@ import { Browsers } from "baileys";
 export type WhatsAppBrowser = "web" | "android";
 
 export const DEFAULT_ANDROID_VERSION = "13";
+export const DEFAULT_DEVICE_NAME = "ppipac";
+
+const DEVICE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,31}$/;
+
+/**
+ * Validate the linked-device label (`WA_DEVICE_NAME`). WhatsApp shows it as
+ * the value in parentheses next to the companion type, so keep it short and
+ * limited to printable name characters (no quotes, slashes or control chars).
+ */
+export function isValidDeviceName(value: string): boolean {
+  return DEVICE_NAME_PATTERN.test(value);
+}
 
 /**
  * Build the browser tuple handed to `makeWASocket`.
@@ -27,14 +39,21 @@ export const DEFAULT_ANDROID_VERSION = "13";
  * `DeviceProps.PlatformType.ANDROID_PHONE`; iteration is what the pairing
  * helpers destructure. Yielding the Chrome tuple on iteration keeps the
  * companion platform id at Chrome (1) while registration still claims Android.
+ *
+ * For Android pairing, index 0 is also what Baileys writes to
+ * `DeviceProps.os` and what WhatsApp renders as the linked-device label:
+ * `["13", "Android", ""]` shows up as "Android (13)", while the default
+ * `[deviceName, "Android", androidVersion]` shows up as "Android (ppipac)".
+ * Keep index 1 containing `"Android"` or the companion falls back to web.
  */
 export function whatsAppBrowserTuple(
   browser: WhatsAppBrowser,
   androidVersion: string = DEFAULT_ANDROID_VERSION,
+  deviceName: string = DEFAULT_DEVICE_NAME,
 ): [string, string, string] {
   if (browser === "web") return Browsers.ubuntu("Chrome");
   const companion = Browsers.ubuntu("Chrome");
-  const tuple: [string, string, string] = [androidVersion, "Android", ""];
+  const tuple: [string, string, string] = [deviceName, "Android", androidVersion];
   Object.defineProperty(tuple, Symbol.iterator, {
     configurable: true,
     // Non-enumerable so JSON logging still prints the real indexed tuple.

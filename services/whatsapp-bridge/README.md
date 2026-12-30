@@ -118,7 +118,8 @@ PR #2201), which WhatsApp still delivers view-once media to in reports
 | Env | Values | Default | Meaning |
 | --- | --- | --- | --- |
 | `WA_BROWSER` (alias `WA_PAIRED_AS`) | `web` \| `android` | `web` | Companion identity for **new pairings**. Unknown values fail startup. |
-| `WA_ANDROID_VERSION` | `13`, `14`, `14.0` (1–2 digits per part) | `13` | Android OS version reported when `WA_BROWSER=android`. |
+| `WA_DEVICE_NAME` | 1–32 chars: letters, digits, spaces, `.`, `_`, `-` | `ppipac` | Linked-device label shown by WhatsApp as `Android (<name>)` when `WA_BROWSER=android`. Invalid values fail startup. Ignored for `web`. |
+| `WA_ANDROID_VERSION` | `13`, `14`, `14.0` (1–2 digits per part) | `13` | Android version kept in the Android tuple metadata; WhatsApp renders `WA_DEVICE_NAME` as the linked-device label instead. |
 
 Why the default stays `web`: Android companion pairing is experimental and has
 open upstream reports of pairing/login failures (#3010, #3210), and WhatsApp
@@ -126,19 +127,24 @@ Business accounts reject the Android identity ("You can only link to another
 WhatsApp Business app", #2782). Do **not** switch a working Business session.
 
 Implementation (`src/whatsapp/browser.ts`): the Android tuple exposes indexed
-`[version, "Android", ""]` so Baileys sends `UserAgent.Platform.ANDROID`,
-omits `webInfo`, and registers
-`DeviceProps.PlatformType=ANDROID_PHONE`, while iterating as the Ubuntu/Chrome
-tuple so `companion_platform_id` stays Chrome (1) instead of the rejected
+`[deviceName, "Android", androidVersion]` so Baileys sends
+`UserAgent.Platform.ANDROID`, omits `webInfo`, and registers
+`DeviceProps.PlatformType=ANDROID_PHONE` with `DeviceProps.os=deviceName`
+(WhatsApp displays it as `Android (<deviceName>)` in Linked devices, default
+`Android (ppipac)`), while iterating as the Ubuntu/Chrome tuple so
+`companion_platform_id` stays Chrome (1) instead of the rejected
 `OTHER_WEB_CLIENT` (9). The same tuple is used for both QR and phone-number
 pairing because both share the socket config.
 
-**Pairing identity is fixed at pairing time.** Changing `WA_BROWSER` does not
-migrate an already-linked device, and the bridge never wipes credentials
-automatically; it logs a hint when the stored `creds.platform` makes the
-mismatch clear. To move an existing account to Android:
+**Pairing identity and device name are fixed at pairing time.** Changing
+`WA_BROWSER` or `WA_DEVICE_NAME` does not migrate an already-linked device, and
+the bridge never wipes credentials automatically; it logs a hint when the
+stored `creds.platform` makes the mismatch clear. An existing Android pairing
+keeps showing the old label (for example `Android (13)`) until it is unlinked
+and paired again. To move an existing account to Android with the new label:
 
-1. Put `WA_BROWSER=android` (optionally `WA_ANDROID_VERSION=14`) in
+1. Put `WA_BROWSER=android` (optionally `WA_DEVICE_NAME=ppipac` and
+   `WA_ANDROID_VERSION=14`) in
    `deploy/.env` and rebuild/restart the stack (`deploy/run.sh` or the systemd
    unit; `deploy/run.sh` and `ppipac-stack.sh` export everything from
    `deploy/.env`). Existing paired sessions keep working as web until re-paired.

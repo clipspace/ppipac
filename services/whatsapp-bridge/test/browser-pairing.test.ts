@@ -148,6 +148,7 @@ describe("WA_BROWSER config", () => {
     const config = loadConfig({});
     expect(config.whatsappBrowser).toBe("web");
     expect(config.whatsappAndroidVersion).toBe("13");
+    expect(config.whatsappDeviceName).toBe("ppipac");
   });
 
   it("accepts android via WA_BROWSER and the WA_PAIRED_AS alias", () => {
@@ -188,6 +189,46 @@ describe("WA_BROWSER config", () => {
     expect(config.whatsappBrowser).toBe("web");
     expect(config.whatsappAndroidVersion).toBe("13");
   });
+
+  it("reads WA_DEVICE_NAME for Android pairings and defaults to ppipac", () => {
+    expect(
+      loadConfig({ WA_BROWSER: "android" }).whatsappDeviceName,
+    ).toBe("ppipac");
+    expect(
+      loadConfig({ WA_BROWSER: "android", WA_DEVICE_NAME: "  " })
+        .whatsappDeviceName,
+    ).toBe("ppipac");
+    expect(
+      loadConfig({ WA_BROWSER: "android", WA_DEVICE_NAME: "  My Phone_2  " })
+        .whatsappDeviceName,
+    ).toBe("My Phone_2");
+    expect(
+      loadConfig({ WA_BROWSER: "android", WA_DEVICE_NAME: "ppipac-13" })
+        .whatsappDeviceName,
+    ).toBe("ppipac-13");
+  });
+
+  it("rejects malformed WA_DEVICE_NAME for Android pairings", () => {
+    for (const bad of [
+      "bad(name)",
+      "bad/name",
+      "bad\nname",
+      "-starts-with-dash",
+      "x".repeat(33),
+    ]) {
+      expect(() =>
+        loadConfig({ WA_BROWSER: "android", WA_DEVICE_NAME: bad }),
+      ).toThrow(/WA_DEVICE_NAME/);
+    }
+  });
+
+  it("keeps web pairing unchanged regardless of WA_DEVICE_NAME", () => {
+    const config = loadConfig({
+      WA_BROWSER: "web",
+      WA_DEVICE_NAME: "custom name (ignored)",
+    });
+    expect(config.whatsappDeviceName).toBe("ppipac");
+  });
 });
 
 describe("WhatsApp browser tuple", () => {
@@ -197,12 +238,30 @@ describe("WhatsApp browser tuple", () => {
 
   it("announces Android identity while registering companion_platform_id Chrome", () => {
     const browser = whatsAppBrowserTuple("android", "14");
-    // Indexed access is what validate-connection reads.
-    expect(browser[0]).toBe("14");
+    // Indexed access is what validate-connection reads. Index 0 becomes
+    // DeviceProps.os and the linked-device display name.
+    expect(browser[0]).toBe("ppipac");
     expect(browser[1]).toBe("Android");
-    expect(browser[2]).toBe("");
+    expect(browser[2]).toBe("14");
     expect(Array.isArray(browser)).toBe(true);
     // Iteration/destructuring is what the pairing helpers read.
+    expect([...browser]).toEqual(Browsers.ubuntu("Chrome"));
+    // Pairing-code helpers destructure (iteration), so the wire request keeps
+    // the validated Chrome (Ubuntu) identity; WhatsApp shows Android (ppipac)
+    // from DeviceProps.os/platformType in the registration payload instead.
+    expect(getPairingCodePlatform(browser)).toEqual({
+      id: "1",
+      display: "Chrome (Ubuntu)",
+    });
+    expect(
+      buildPairingQRData("ref", "noise", "identity", "adv", browser),
+    ).toMatch(/,1$/);
+  });
+
+  it("uses a custom linked-device name without changing Android classification", () => {
+    const browser = whatsAppBrowserTuple("android", "13", "My Phone");
+    expect(browser[0]).toBe("My Phone");
+    expect(browser[1]).toBe("Android");
     expect([...browser]).toEqual(Browsers.ubuntu("Chrome"));
     expect(getPairingCodePlatform(browser)).toEqual({
       id: "1",
@@ -211,6 +270,28 @@ describe("WhatsApp browser tuple", () => {
     expect(
       buildPairingQRData("ref", "noise", "identity", "adv", browser),
     ).toMatch(/,1$/);
+    const registration = generateRegistrationNode(
+      {
+        registrationId: 1,
+        signedPreKey: {
+          keyId: 1,
+          keyPair: { public: Buffer.alloc(32), private: Buffer.alloc(32) },
+        },
+        signedIdentityKey: { public: Buffer.alloc(32), private: Buffer.alloc(32) },
+      } as never,
+      {
+        version: [2, 3000, 0] as [number, number, number],
+        browser,
+        syncFullHistory: true,
+      } as never,
+    );
+    const deviceProps = proto.DeviceProps.decode(
+      registration.devicePairingData?.deviceProps ?? new Uint8Array(),
+    );
+    expect(deviceProps.os).toBe("My Phone");
+    expect(deviceProps.platformType).toBe(
+      proto.DeviceProps.PlatformType.ANDROID_PHONE,
+    );
   });
 
   it("produces an Android login/registration payload with no webInfo", () => {
@@ -244,7 +325,7 @@ describe("WhatsApp browser tuple", () => {
     const deviceProps = proto.DeviceProps.decode(
       registration.devicePairingData?.deviceProps ?? new Uint8Array(),
     );
-    expect(deviceProps.os).toBe("13");
+    expect(deviceProps.os).toBe("ppipac");
     expect(deviceProps.platformType).toBe(
       proto.DeviceProps.PlatformType.ANDROID_PHONE,
     );
@@ -290,7 +371,7 @@ describe("socket and pairing flow browser selection", () => {
     try {
       await session.start({ phoneNumber: "+420 777 000 000" });
       const browser = state.config?.browser as unknown as string[];
-      expect(browser[0]).toBe("13");
+      expect(browser[0]).toBe("ppipac");
       expect(browser[1]).toBe("Android");
       const update = state.handlers.get("connection.update");
       if (update === undefined) throw new Error("connection.update not wired");
@@ -308,6 +389,37 @@ describe("socket and pairing flow browser selection", () => {
           String(warning["msg"] ?? warning).includes("experimental Android companion"),
         ) ||
           warnings.some((warning) => "androidVersion" in warning),
+      ).toBe(true);
+    } finally {
+      await session.stop();
+    }
+  });
+
+  it("creates the Android socket with a custom device name for new pairings", async () => {
+    state.config = undefined;
+    state.handlers.clear();
+    const warnings: Array<Record<string, unknown>> = [];
+    const session = new BaileysWhatsAppAdapter().createSession(
+      context(
+        testConfig({
+          whatsappBrowser: "android",
+          whatsappAndroidVersion: "14",
+          whatsappDeviceName: "ppipac test",
+        }),
+        { warnings },
+      ),
+    );
+    try {
+      await session.start();
+      const browser = state.config?.browser as unknown as string[];
+      expect(browser[0]).toBe("ppipac test");
+      expect(browser[1]).toBe("Android");
+      expect(browser[2]).toBe("14");
+      expect([...(state.config?.browser as unknown as string[])]).toEqual(
+        Browsers.ubuntu("Chrome"),
+      );
+      expect(
+        warnings.some((warning) => warning["deviceName"] === "ppipac test"),
       ).toBe(true);
     } finally {
       await session.stop();

@@ -684,16 +684,19 @@ class BaileysSession implements WhatsAppSession {
     const version = await fetchLatestBaileysVersion()
       .then((result) => result.version)
       .catch(() => undefined);
-    const { whatsappBrowser, whatsappAndroidVersion } = this.context.config;
+    const { whatsappBrowser, whatsappAndroidVersion, whatsappDeviceName } =
+      this.context.config;
     const browser = whatsAppBrowserTuple(
       whatsappBrowser,
       whatsappAndroidVersion,
+      whatsappDeviceName,
     );
     if (whatsappBrowser === "android") {
       this.logger.warn(
         {
           env: "WA_BROWSER",
           androidVersion: whatsappAndroidVersion,
+          deviceName: whatsappDeviceName,
         },
         "pairing as an experimental Android companion: view-once media may be delivered, but WhatsApp Business accounts reject this identity and an already-paired session keeps its old identity until it is unlinked and paired again",
       );

@@ -1,6 +1,8 @@
 import { normalizeOrigin, parseAllowedOrigins } from "./urls.js";
 import {
   DEFAULT_ANDROID_VERSION,
+  DEFAULT_DEVICE_NAME,
+  isValidDeviceName,
   type WhatsAppBrowser,
 } from "./whatsapp/browser.js";
 
@@ -51,8 +53,13 @@ export interface BridgeConfig {
    * `web` (default) or experimental `android` for view-once media.
    */
   whatsappBrowser: WhatsAppBrowser;
-  /** Android OS version reported by the Android companion (`WA_ANDROID_VERSION`). */
+  /** Android metadata slot in the Android companion tuple (`WA_ANDROID_VERSION`). */
   whatsappAndroidVersion: string;
+  /**
+   * Linked-device label shown by WhatsApp for new Android pairings
+   * (`WA_DEVICE_NAME`, default `ppipac`). Rendered as `Android (<name>)`.
+   */
+  whatsappDeviceName: string;
 }
 
 export const DEFAULT_BODY_LIMIT_BYTES = 2 * 1024 * 1024;
@@ -117,6 +124,17 @@ function parseAndroidVersion(raw: string | undefined): string {
   if (!/^\d{1,2}(\.\d{1,2}){0,2}$/.test(value)) {
     throw new Error(
       `WA_ANDROID_VERSION must look like "13" or "14.0", got: ${raw}`,
+    );
+  }
+  return value;
+}
+
+function parseDeviceName(raw: string | undefined): string {
+  if (raw === undefined || raw.trim() === "") return DEFAULT_DEVICE_NAME;
+  const value = raw.trim();
+  if (!isValidDeviceName(value)) {
+    throw new Error(
+      `WA_DEVICE_NAME must be 1-32 characters of letters, digits, spaces, ".", "_" or "-", starting with a letter or digit, got: ${raw}`,
     );
   }
   return value;
@@ -204,5 +222,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
       whatsappBrowser === "android"
         ? parseAndroidVersion(env["WA_ANDROID_VERSION"])
         : DEFAULT_ANDROID_VERSION,
+    whatsappDeviceName:
+      whatsappBrowser === "android"
+        ? parseDeviceName(env["WA_DEVICE_NAME"])
+        : DEFAULT_DEVICE_NAME,
   };
 }
