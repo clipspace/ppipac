@@ -231,6 +231,40 @@ export interface MediaBox {
   height: number;
 }
 
+/** A seeded/missing-media card gets a bounded box so Yoga cannot shrink-wrap it. */
+export const PLACEHOLDER_CARD_MAX_WIDTH = 260;
+export const PLACEHOLDER_CARD_MIN_HEIGHT = 64;
+export const PLACEHOLDER_CARD_MAX_HEIGHT = 260;
+/** Fallback aspect (width/height) when the payload carried no dimensions. */
+export const PLACEHOLDER_CARD_FALLBACK_RATIO = 4 / 3;
+
+/**
+ * Bounded box for a placeholder or generic file card inside a shrink-wrapped
+ * message bubble. A `width: "100%"` card had no explicit parent width there,
+ * so Yoga collapsed its text column to one character per line. The card width
+ * is the available media column capped at a realistic card width, and the
+ * height follows the media ratio (clamped both ways) with a readable fallback.
+ */
+export function placeholderCardBox(
+  availableWidth: number,
+  ratio: number = Number.NaN,
+): MediaBox {
+  const safeRatio =
+    Number.isFinite(ratio) && ratio > 0
+      ? Math.min(4, Math.max(0.25, ratio))
+      : PLACEHOLDER_CARD_FALLBACK_RATIO;
+  const available =
+    Number.isFinite(availableWidth) && availableWidth > 0
+      ? Math.floor(availableWidth)
+      : PLACEHOLDER_CARD_MAX_WIDTH;
+  const width = Math.max(0, Math.min(PLACEHOLDER_CARD_MAX_WIDTH, available));
+  const height = Math.max(
+    PLACEHOLDER_CARD_MIN_HEIGHT,
+    Math.min(PLACEHOLDER_CARD_MAX_HEIGHT, Math.round(width / safeRatio)),
+  );
+  return { width, height };
+}
+
 /**
  * Fit an image ratio inside the media box without cropping it: cap the height
  * first, then let the width shrink to keep the ratio. Clamping both sides

@@ -99,7 +99,7 @@ import {
   useI18n,
   type TranslationKey,
 } from "@/lib/i18n";
-import { fitMediaBox, mediaBoxWidth } from "@/lib/bubble-meta";
+import { fitMediaBox, mediaBoxWidth, placeholderCardBox } from "@/lib/bubble-meta";
 import { videoFitRatio } from "@/lib/video-playback";
 import { bubbleTokens, colors, fonts, variant } from "@/lib/theme";
 import { motion } from "@/lib/motion";
@@ -1373,6 +1373,14 @@ const MediaViewBody = memo(function MediaViewBody({
     : fitMediaBox(photoWidth, ratio);
   // A sticker keeps its own aspect but never takes a photo's place in the
   // thread: cap the long edge at the sticker size.
+  // Placeholder/file cards need an explicit bounded width: a `width: "100%"`
+  // row inside a shrink-wrapped bubble collapses to ~40 px in Yoga.
+  const placeholderBox = placeholderCardBox(
+    photoWidth,
+    media?.width && media?.height && media.height > 0
+      ? media.width / media.height
+      : Number.NaN,
+  );
   const stickerMax = Math.min(148, Math.round(screenWidth * 0.34));
   const stickerRatio =
     media?.width && media.height && media.height > 0
@@ -1657,7 +1665,17 @@ const MediaViewBody = memo(function MediaViewBody({
     // A notification seed from an older server has no real media id: show a
     // quiet placeholder card and never request a fake `/media/<id>` file.
     return (
-      <View style={styles.file}>
+      <View
+        style={[
+          styles.file,
+          styles.boundedFile,
+          {
+            width: placeholderBox.width,
+            height: placeholderBox.height,
+            minHeight: 0,
+          },
+        ]}
+      >
         <View style={styles.fileIcon}>
           <Icon name={kindIcon(media.kind)} size={20} color={colors.text} />
         </View>
@@ -1665,7 +1683,9 @@ const MediaViewBody = memo(function MediaViewBody({
           <AppText variant="body" numberOfLines={1} color={colors.text}>
             {label}
           </AppText>
-          <AppText variant="micro">{t("media.notificationPlaceholder")}</AppText>
+          <AppText variant="micro" numberOfLines={2}>
+            {t("media.notificationPlaceholder")}
+          </AppText>
         </View>
       </View>
     );
@@ -2282,6 +2302,8 @@ const MediaViewBody = memo(function MediaViewBody({
           }
           style={({ pressed }) => [
             styles.file,
+            styles.boundedFile,
+            { width: placeholderBox.width },
             pressed ? { opacity: 0.75 } : null,
           ]}
         >
@@ -2293,7 +2315,9 @@ const MediaViewBody = memo(function MediaViewBody({
               {fileCard.title}
             </AppText>
             {fileCard.subtitle ? (
-              <AppText variant="micro">{fileCard.subtitle}</AppText>
+              <AppText variant="micro" numberOfLines={2}>
+                {fileCard.subtitle}
+              </AppText>
             ) : null}
           </View>
           {downloading ? (
@@ -2735,8 +2759,11 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     padding: 8,
     minHeight: 56,
-    width: "100%",
     overflow: "hidden",
+  },
+  boundedFile: {
+    alignSelf: "flex-start",
+    flexShrink: 0,
   },
   fileIcon: {
     width: 36,
@@ -2745,6 +2772,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: colors.tintSoft,
+    flexShrink: 0,
   },
   fileBody: { flex: 1, minWidth: 0, gap: 1 },
   // A sticker that failed to load gets a compact card, not a photo-shaped hole.

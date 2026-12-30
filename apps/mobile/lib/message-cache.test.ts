@@ -111,6 +111,91 @@ describe("isHeadStale", () => {
     ).toBe(true);
   });
 
+  it("is stale when the newest cached row is a notification seed with equal timestamp", () => {
+    const seeded = message("m1", "2026-12-11T18:33:00.000Z");
+    seeded.raw_metadata = { notification_seed: true };
+    expect(
+      isHeadStale(
+        pages(seeded),
+        row(message("m1", "2026-12-11T18:33:00.000Z")),
+      ),
+    ).toBe(true);
+  });
+
+  it("is stale when the newest cached row carries placeholder media", () => {
+    for (const id of ["", "notification-media:11111111-1111-4111-8111-111111111111"]) {
+      const placeholder = message("m1", "2026-12-11T18:33:00.000Z");
+      placeholder.media = { id, kind: "image" } as BetaMessage["media"];
+      expect(
+        isHeadStale(
+          pages(placeholder),
+          row(message("m1", "2026-12-11T18:33:00.000Z")),
+        ),
+      ).toBe(true);
+    }
+    const real = message("m1", "2026-12-11T18:33:00.000Z");
+    real.media = {
+      id: "ca7d2498-2b3e-44ff-bea3-7f2950061c66",
+      kind: "image",
+    } as BetaMessage["media"];
+    expect(
+      isHeadStale(
+        pages(real),
+        row(message("m1", "2026-12-11T18:33:00.000Z")),
+      ),
+    ).toBe(false);
+  });
+
+  it("heals a placeholder seed by replacing it with the canonical row's real media", () => {
+    const seeded = message("m1", "2026-12-11T18:33:00.000Z");
+    seeded.kind = "image";
+    seeded.media = { id: "", kind: "image" } as BetaMessage["media"];
+    seeded.raw_metadata = {
+      notification_seed: true,
+      notification_media_placeholder: true,
+    };
+    const canonical = message("m1", "2026-12-11T18:33:00.000Z");
+    canonical.kind = "image";
+    canonical.media = {
+      id: "ca7d2498-2b3e-44ff-bea3-7f2950061c66",
+      kind: "image",
+    } as BetaMessage["media"];
+    const chatRow = row(message("m1", "2026-12-11T18:33:00.000Z"));
+    expect(isHeadStale(pages(seeded), chatRow)).toBe(true);
+    const healed = mergeMessages(pages(seeded), [canonical]);
+    const newest = healed.pages[0]!.messages[0]!;
+    expect(newest.media?.id).toBe("ca7d2498-2b3e-44ff-bea3-7f2950061c66");
+    expect(newest.raw_metadata?.notification_seed).toBeUndefined();
+    // Once canonical, the same timestamp no longer forces another refresh.
+    expect(isHeadStale(healed, chatRow)).toBe(false);
+  });
+
+  it("replaces a synthetic seed with its matching canonical row on refresh", () => {
+    const seeded = message("notification:c1:1765477980000:abcd1234", "2026-12-11T18:33:00.000Z");
+    seeded.sender_id = "u1";
+    seeded.kind = "image";
+    seeded.text = null;
+    seeded.media = { id: "", kind: "image" } as BetaMessage["media"];
+    seeded.raw_metadata = {
+      notification_seed: true,
+      notification_synthetic_id: true,
+      notification_media_placeholder: true,
+    };
+    const canonical = message("server-m1", "2026-12-11T18:33:00.000Z");
+    canonical.sender_id = "u1";
+    canonical.kind = "image";
+    canonical.text = null;
+    canonical.media = {
+      id: "ca7d2498-2b3e-44ff-bea3-7f2950061c66",
+      kind: "image",
+    } as BetaMessage["media"];
+    const healed = mergeMessages(pages(seeded), [canonical]);
+    const rows = healed.pages[0]!.messages;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.id).toBe("server-m1");
+    expect(rows[0]!.media?.id).toBe("ca7d2498-2b3e-44ff-bea3-7f2950061c66");
+  });
+
   it("has nothing to compare against for an empty or unknown chat", () => {
     const empty = { pages: [], pageParams: [] } as unknown as MessagePages;
     expect(isHeadStale(empty, row(null))).toBe(false);

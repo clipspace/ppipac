@@ -10,6 +10,10 @@ import {
   metaFitsOnLastLine,
   metaReserve,
   nextTimeRowDecision,
+  placeholderCardBox,
+  PLACEHOLDER_CARD_FALLBACK_RATIO,
+  PLACEHOLDER_CARD_MAX_HEIGHT,
+  PLACEHOLDER_CARD_MAX_WIDTH,
   replyQuoteLayout,
   timePlacementFor,
   type CachedBubbleMeasure,
@@ -187,6 +191,52 @@ describe("media aspect fit", () => {
     expect(fitMediaBox(200, 0)).toEqual({ width: 200, height: 200 });
     expect(fitMediaBox(200, Number.NaN)).toEqual({ width: 200, height: 200 });
     expect(fitMediaBox(0, 1)).toEqual({ width: 0, height: 120 });
+  });
+});
+
+describe("placeholder card box", () => {
+  it("uses the available media column without collapsing", () => {
+    const box = placeholderCardBox(229, 1226 / 1280);
+    expect(box.width).toBe(229);
+    expect(box.height).toBe(Math.round(229 / (1226 / 1280)));
+    expect(box.width).toBeGreaterThan(200);
+    expect(box.height).toBeGreaterThan(120);
+    expect(box.height).toBeLessThanOrEqual(PLACEHOLDER_CARD_MAX_HEIGHT);
+  });
+
+  it("caps wide available columns at the card max width", () => {
+    expect(placeholderCardBox(340, 1).width).toBe(PLACEHOLDER_CARD_MAX_WIDTH);
+  });
+
+  it("falls back to 4:3 when dimensions are missing or nonsense", () => {
+    for (const ratio of [0, Number.NaN, Infinity, -2]) {
+      const box = placeholderCardBox(200, ratio);
+      expect(box.width).toBe(200);
+      expect(box.height).toBe(
+        Math.round(200 / PLACEHOLDER_CARD_FALLBACK_RATIO),
+      );
+    }
+    expect(placeholderCardBox(Number.NaN, 1).width).toBe(
+      PLACEHOLDER_CARD_MAX_WIDTH,
+    );
+    expect(placeholderCardBox(0, 1).width).toBe(PLACEHOLDER_CARD_MAX_WIDTH);
+    expect(placeholderCardBox(-50, 1).width).toBe(PLACEHOLDER_CARD_MAX_WIDTH);
+  });
+
+  it("clamps extreme ratios to bounded heights", () => {
+    const tall = placeholderCardBox(240, 0.05);
+    expect(tall.width).toBe(240);
+    expect(tall.height).toBe(PLACEHOLDER_CARD_MAX_HEIGHT);
+    const wide = placeholderCardBox(240, 100);
+    expect(wide.width).toBe(240);
+    expect(wide.height).toBeGreaterThanOrEqual(64);
+    expect(wide.height).toBeLessThan(PLACEHOLDER_CARD_MAX_HEIGHT);
+  });
+
+  it("keeps a tiny available column within it", () => {
+    const box = placeholderCardBox(120, 1);
+    expect(box.width).toBe(120);
+    expect(box.height).toBe(120);
   });
 });
 

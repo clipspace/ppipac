@@ -128,6 +128,26 @@ function isNotificationSeedRow(message: BetaMessage): boolean {
   );
 }
 
+/** A display-only media ref: no server id, so it can never be fetched. */
+function isPlaceholderMediaRef(
+  media: Pick<BetaMessage["media"] & { id?: string }, "id"> | null | undefined,
+): boolean {
+  if (!media) return false;
+  const id = typeof media.id === "string" ? media.id.trim() : "";
+  return !id || id.startsWith("notification-media:");
+}
+
+/**
+ * A notification-seeded row is a paint-first approximation; its placeholder
+ * media (or missing metadata) must be healed by the canonical server row even
+ * when the timestamps match exactly.
+ */
+function needsCanonicalHeal(message: BetaMessage): boolean {
+  if (isNotificationSeedRow(message)) return true;
+  if (message.raw_metadata?.notification_media_placeholder === true) return true;
+  return isPlaceholderMediaRef(message.media ?? null);
+}
+
 /**
  * Match a synthetic notification-seeded incoming row against its canonical
  * server row when the push carried no message id. Only used for notification
@@ -1347,7 +1367,11 @@ export function preserveOptimisticOnPage(
     if (saved.id === message.id) return true;
     const clientId = messageClientId(message);
     if (clientId !== null && messageClientId(saved) === clientId) return true;
-    return sameMessageRemote(message, saved);
+    if (sameMessageRemote(message, saved)) return true;
+    return (
+      isNotificationSyntheticRow(message) &&
+      notificationSeedContentMatches(message, saved)
+    );
   };
   const preserved: BetaMessage[] = [];
   for (const candidate of candidates) {
@@ -1397,8 +1421,12 @@ export function isHeadStale(
   ]
     .filter((value): value is string => value !== null)
     .reduce<number>((latest, value) => Math.max(latest, timeValue(value)), -1);
-  if (knownAt < 0) return false;
   const cached = newestMessage(data);
-  if (cached === null) return true;
+  if (cached === null) return knownAt >= 0;
+  // A notification seed or placeholder media card is not canonical, even when
+  // its timestamp already equals the chat row: force one head refresh so the
+  // server row replaces the placeholder with the real media ref.
+  if (needsCanonicalHeal(cached)) return true;
+  if (knownAt < 0) return false;
   return timeValue(cached.timestamp) < knownAt;
 }
