@@ -1,21 +1,53 @@
 "use client";
 
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import type { Message } from "@ppipac/contracts";
-
-import { Button } from "@/components/ui/button";
 import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ButtonHTMLAttributes,
+  type ChangeEvent,
+  type ReactNode,
+} from "react";
+import type { MediaKind, Message } from "@ppipac/contracts";
+
+import { MediaLightbox } from "@/components/media-lightbox";
+import {
+  MEDIA_MAX_WIDTH,
+  downloadFileName,
+  fitMediaBox,
+  formatClock,
+  friendlyMediaErrorCopy,
+  isPlaceholderMedia,
+  mediaAspectRatio,
+  mediaFileCardCopy,
+  mediaWaveform,
+  placeholderCardBox,
+  type MediaBox,
+} from "@/components/media-helpers";
+import {
+  registerViewerItem,
+  useViewerQueue,
+  viewerKeyForMessage,
+  type ViewerMediaItem,
+} from "@/components/media-viewer-queue";
+import {
+  AlertIcon,
   DownloadIcon,
   EyeIcon,
   FileIcon,
   ImageIcon,
+  MicIcon,
   PauseIcon,
   PlayIcon,
+  RetryIcon,
 } from "@/components/ui/icons";
 import { ApiError, api, apiErrorCode } from "@/lib/api";
 import { SLOW_FILE_MS, mediaErrorKey } from "@/lib/drive-offload";
-import { formatBytes, formatDuration } from "@/lib/format";
+import { formatDuration, mediaKindLabel } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/provider";
+import { outboxUploads } from "@/lib/outbox-upload";
 
 type MediaStatus = "idle" | "loading" | "ready" | "gone" | "locked" | "error";
 
@@ -23,7 +55,18 @@ interface MediaViewProps {
   message: Message;
   senderLabel: string;
   onUpdated: (message: Message) => void;
+  /** Album grid cells use the same loader in a square tile. */
+  presentation?: "bubble" | "tile";
+  /** Hide the filename/dimensions caption under a media bubble. */
+  hideCaption?: boolean;
 }
+
+const BUBBLE_CARD =
+  "rounded-[12px] border border-[color-mix(in_srgb,currentColor_18%,transparent)] bg-[color-mix(in_srgb,currentColor_6%,transparent)]";
+const BUBBLE_SURFACE = "bg-[color-mix(in_srgb,currentColor_8%,transparent)]";
+const BUBBLE_MUTED = "text-[color-mix(in_srgb,currentColor_72%,transparent)]";
+const BUBBLE_BUTTON =
+  "inline-flex min-h-11 select-none items-center justify-center gap-1.5 rounded-[12px] border border-[color-mix(in_srgb,currentColor_28%,transparent)] bg-[color-mix(in_srgb,currentColor_6%,transparent)] px-3.5 text-[13px] font-medium leading-5 text-current transition-colors hover:bg-[color-mix(in_srgb,currentColor_12%,transparent)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-paper)] disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100";
 
 function isGone(error: unknown): boolean {
   return error instanceof ApiError && error.kind === "gone";
@@ -31,6 +74,49 @@ function isGone(error: unknown): boolean {
 
 function isLocked(error: unknown): boolean {
   return error instanceof ApiError && error.kind === "locked";
+}
+
+function kindIconFor(kind: MediaKind) {
+  switch (kind) {
+    case "video":
+      return PlayIcon;
+    case "audio":
+      return MicIcon;
+    case "document":
+      return FileIcon;
+    case "sticker":
+    case "image":
+      return ImageIcon;
+  }
+}
+
+function MaximizeIcon({ className = "h-4 w-4" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" />
+    </svg>
+  );
+}
+
+function BubbleButton({
+  children,
+  className = "",
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { children: ReactNode }) {
+  return (
+    <button type="button" className={`${BUBBLE_BUTTON} ${className}`} {...props}>
+      {children}
+    </button>
+  );
 }
 
 /** A file that cannot be had right now: why, and another try. */
@@ -49,38 +135,166 @@ export function MediaProblem({
   return (
     <div
       role="status"
-      className="space-y-2 border border-rule bg-paper px-3 py-3 text-xs leading-5 text-moss"
+      className={`w-full max-w-[260px] min-h-16 space-y-2 overflow-hidden p-2.5 text-[13px] leading-5 ${BUBBLE_CARD}`}
     >
       {preview ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src={preview.url}
           alt={preview.alt}
-          className="block max-h-60 w-auto max-w-full object-contain"
+          className="block max-h-60 w-auto max-w-full rounded-[8px] object-contain"
         />
-      ) : null}
-      <p>{text}</p>
-      <Button variant="secondary" size="sm" onClick={onRetry} disabled={busy}>
+      ) : (
+        <span
+          className={`grid h-9 w-9 shrink-0 place-items-center rounded-[8px] ${BUBBLE_SURFACE}`}
+        >
+          <AlertIcon className="h-4 w-4" />
+        </span>
+      )}
+      <p className="break-words text-[color-mix(in_srgb,currentColor_84%,transparent)]">
+        {text}
+      </p>
+      <BubbleButton onClick={onRetry} disabled={busy}>
+        <RetryIcon className="h-4 w-4" />
         {t("common.tryAgain")}
-      </Button>
+      </BubbleButton>
     </div>
   );
 }
 
-function SlowFileNote() {
+function SlowFileNote({ onMedia = false }: { onMedia?: boolean }) {
   const { t } = useI18n();
   return (
-    <p role="status" className="px-3 text-center text-2xs leading-5 text-moss">
+    <p
+      role="status"
+      className={`text-center text-[11px] leading-4 ${
+        onMedia ? "text-white/85" : BUBBLE_MUTED
+      }`}
+    >
       {t("settings.backupDrive.offload.file.slow")}
     </p>
   );
 }
 
-export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
+function MediaProgressBar({
+  percent,
+  label,
+  tone = "bubble",
+  className = "",
+}: {
+  percent: number | null;
+  label: string;
+  tone?: "bubble" | "onMedia";
+  className?: string;
+}) {
+  const clamped =
+    percent === null
+      ? null
+      : Math.max(0, Math.min(100, Math.round(percent)));
+  return (
+    <span
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={clamped ?? undefined}
+      aria-valuetext={clamped === null ? label : `${clamped}%`}
+      className={`block h-[3px] w-full overflow-hidden rounded-full ${
+        tone === "onMedia"
+          ? "bg-white/20"
+          : "bg-[color-mix(in_srgb,currentColor_18%,transparent)]"
+      } ${className}`}
+    >
+      <span
+        className={`block h-full rounded-full ${
+          tone === "onMedia" ? "bg-white" : "bg-current"
+        } ${clamped === null ? "w-1/2 animate-pulse motion-reduce:animate-none" : ""}`}
+        style={clamped === null ? undefined : { width: `${clamped}%` }}
+      />
+    </span>
+  );
+}
+
+function MediaUploadProgress({ percent }: { percent: number | null }) {
+  const clamped =
+    percent === null
+      ? null
+      : Math.max(0, Math.min(100, Math.round(percent)));
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="space-y-1 rounded-[10px] bg-[color-mix(in_srgb,var(--color-backdrop)_65%,transparent)] px-2.5 py-2 text-white"
+    >
+      <p className="text-[11px] leading-4 text-white/85">
+        {clamped === null ? "Uploading media…" : `Uploading ${clamped}%`}
+      </p>
+      <MediaProgressBar
+        percent={clamped}
+        label="Upload progress"
+        tone="onMedia"
+      />
+    </div>
+  );
+}
+
+function PlaceholderCard({
+  kind,
+  title,
+  subtitle,
+  box,
+}: {
+  kind: MediaKind;
+  title: string;
+  subtitle: string;
+  box: MediaBox;
+}) {
+  const Icon = kindIconFor(kind);
+  return (
+    <div
+      data-placeholder-card="true"
+      className={`flex w-full min-w-0 items-center gap-2.5 overflow-hidden p-2 ${BUBBLE_CARD}`}
+      style={{
+        width: box.width,
+        maxWidth: "100%",
+        aspectRatio: `${box.width} / ${box.height}`,
+        minHeight: 64,
+      }}
+    >
+      <span
+        className={`grid h-9 w-9 shrink-0 place-items-center rounded-[8px] ${BUBBLE_SURFACE}`}
+      >
+        <Icon className="h-5 w-5 shrink-0" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p
+          className="truncate text-[15px] leading-5 text-current"
+          title={title}
+        >
+          {title}
+        </p>
+        <p
+          className={`line-clamp-2 break-words text-[11px] leading-4 ${BUBBLE_MUTED}`}
+        >
+          {subtitle}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export function MediaView({
+  message,
+  senderLabel,
+  onUpdated,
+  presentation = "bubble",
+  hideCaption = false,
+}: MediaViewProps) {
   const { t } = useI18n();
   const media = message.media;
   const isViewOnce = message.view_once;
   const archivedCopy = message.deleted && Boolean(media);
+  const placeholderMedia = isPlaceholderMedia(media);
   const [status, setStatus] = useState<MediaStatus>("idle");
   const [error, setError] = useState<string | null>(null);
   const [url, setUrl] = useState<string | null>(null);
@@ -90,9 +304,72 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
   const [confirmReveal, setConfirmReveal] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [slow, setSlow] = useState(false);
+  const [viewerOpen, setViewerOpen] = useState(false);
+  const [activeViewerKey, setActiveViewerKey] = useState<string | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   /** Repeats what failed: a load, the one opening, revealing or a download. */
   const retryRef = useRef<(() => void) | null>(null);
+
+  const uploadProgressMap = useSyncExternalStore(
+    outboxUploads.subscribe,
+    outboxUploads.progress,
+    outboxUploads.progress,
+  );
+  const uploadPercent = message.client_id
+    ? uploadProgressMap.get(message.client_id) ?? null
+    : null;
+  const uploadPending =
+    message.status === "pending" && Boolean(media) && !placeholderMedia;
+
+  const queueItems = useViewerQueue();
+  const ownKey =
+    media && !placeholderMedia ? viewerKeyForMessage(message) : null;
+  const unopenedViewOnce = Boolean(
+    isViewOnce && !opened && !revealed && !message.viewed_at && !archivedCopy,
+  );
+  const ownItem = useMemo<ViewerMediaItem | null>(() => {
+    if (!media || !ownKey || placeholderMedia) return null;
+    if (
+      media.kind !== "image" &&
+      media.kind !== "video" &&
+      media.kind !== "sticker"
+    ) {
+      return null;
+    }
+    if (unopenedViewOnce) return null;
+    return {
+      key: ownKey,
+      messageId: message.id,
+      mediaId: media.id,
+      message,
+      senderLabel,
+      kind: media.kind,
+      reveal: archivedCopy || revealed,
+      exportable:
+        !isViewOnce || opened || revealed || Boolean(message.viewed_at),
+    };
+  }, [
+    archivedCopy,
+    isViewOnce,
+    media,
+    message,
+    opened,
+    ownKey,
+    placeholderMedia,
+    revealed,
+    senderLabel,
+    unopenedViewOnce,
+  ]);
+
+  const viewerItems = useMemo<readonly ViewerMediaItem[]>(() => {
+    if (!ownKey || !ownItem) return queueItems;
+    if (queueItems.some((item) => item.key === ownKey)) return queueItems;
+    const time = (item: ViewerMediaItem) => {
+      const value = new Date(item.message.timestamp).getTime();
+      return Number.isNaN(value) ? 0 : value;
+    };
+    return [...queueItems, ownItem].sort((left, right) => time(left) - time(right));
+  }, [ownItem, ownKey, queueItems]);
 
   // A file that is only on Google Drive takes a while the first time.
   const waiting = status === "loading" || busy;
@@ -107,6 +384,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
   // comes from Drive, and the place of one that does not come at all.
   const previewId =
     media?.thumbnail_available &&
+    !placeholderMedia &&
     !isViewOnce &&
     media.kind !== "document" &&
     media.kind !== "audio" &&
@@ -141,6 +419,38 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
     };
   }, []);
 
+  // A recycled row can point at another media id; drop the old bytes first.
+  useEffect(() => {
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+    setUrl(null);
+    setStatus("idle");
+    setError(null);
+    setOpened(false);
+    setRevealed(false);
+    setConfirmReveal(false);
+    setViewerOpen(false);
+    setActiveViewerKey(null);
+    retryRef.current = null;
+  }, [media?.id]);
+
+  useEffect(() => {
+    if (!ownItem || !media) return;
+    if (media.kind !== "image" && media.kind !== "video") return;
+    return registerViewerItem(ownItem);
+  }, [media, ownItem]);
+
+  useEffect(() => {
+    if (
+      viewerOpen &&
+      (status === "error" || status === "gone" || status === "locked")
+    ) {
+      setViewerOpen(false);
+    }
+  }, [status, viewerOpen]);
+
   function setBlob(blob: Blob) {
     if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
     const next = URL.createObjectURL(blob);
@@ -165,13 +475,14 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
       setError(t(known));
       return;
     }
-    setError(cause instanceof Error ? cause.message : "Media could not be loaded.");
+    // Never surface raw API/runtime errors in the bubble.
+    setError(friendlyMediaErrorCopy(media?.kind));
   }
 
   // Auto-load ordinary media. View-once and documents wait for an explicit
   // action so the media endpoint's one-time rules are respected.
   useEffect(() => {
-    if (!media || media.kind === "document") return;
+    if (!media || placeholderMedia || media.kind === "document") return;
     if (isViewOnce && !archivedCopy) return;
     let cancelled = false;
     setStatus("loading");
@@ -191,7 +502,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [media?.id, isViewOnce, archivedCopy, attempt]);
+  }, [media?.id, isViewOnce, archivedCopy, attempt, placeholderMedia]);
 
   async function openOnce() {
     if (!media || busy) return;
@@ -243,7 +554,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
       const objectUrl = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = objectUrl;
-      anchor.download = media.file_name ?? "ppipac-media";
+      anchor.download = downloadFileName(media);
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
       if (isViewOnce) {
@@ -260,20 +571,82 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
 
   if (!media) return null;
 
+  const kindLabel = mediaKindLabel(media.kind);
   const dimensions =
-    media.width && media.height
-      ? `${media.width} × ${media.height}`
-      : null;
+    media.width && media.height ? `${media.width} × ${media.height}` : null;
   const description = media.file_name
     ? `${media.kind === "image" ? "Photo" : "Media"} from ${senderLabel}: ${media.file_name}`
     : `${media.kind === "image" ? "Photo" : "Media"} from ${senderLabel}`;
+  const placeholderBox = placeholderCardBox(
+    MEDIA_MAX_WIDTH,
+    media.width && media.height ? media.width / media.height : Number.NaN,
+  );
+  const mediaRatio = mediaAspectRatio(media, 4 / 3);
+  const mediaBox = fitMediaBox(MEDIA_MAX_WIDTH, mediaRatio, 4 / 3);
+  const stickerRatio = mediaAspectRatio(media, 1, 0.3, 4);
+  const stickerMax = 148;
+  const stickerBox: MediaBox = {
+    width:
+      stickerRatio >= 1
+        ? stickerMax
+        : Math.max(48, Math.round(stickerMax * stickerRatio)),
+    height:
+      stickerRatio <= 1
+        ? stickerMax
+        : Math.max(48, Math.round(stickerMax / stickerRatio)),
+    ratio: stickerRatio,
+  };
+  const displayBox = media.kind === "sticker" ? stickerBox : mediaBox;
+  const isTile = presentation === "tile";
+  const showCaption = !hideCaption && !isTile;
+  const Icon = kindIconFor(media.kind);
+
+  function openViewer() {
+    if (status !== "ready" || !ownKey || !ownItem) return;
+    setActiveViewerKey(ownKey);
+    setViewerOpen(true);
+  }
+
+  const lightbox =
+    viewerOpen && activeViewerKey && ownKey && url ? (
+      <MediaLightbox
+        items={viewerItems}
+        activeKey={activeViewerKey}
+        ownKey={ownKey}
+        ownUrl={url}
+        onActiveKeyChange={setActiveViewerKey}
+        onClose={() => setViewerOpen(false)}
+      />
+    ) : null;
+
+  if (placeholderMedia) {
+    if (isTile) {
+      return (
+        <div
+          className={`grid aspect-square w-full place-items-center rounded-[10px] ${BUBBLE_SURFACE}`}
+        >
+          <Icon className="h-6 w-6 shrink-0 opacity-70" />
+        </div>
+      );
+    }
+    return (
+      <PlaceholderCard
+        kind={media.kind}
+        title={kindLabel}
+        subtitle="This attachment will load when the chat refreshes."
+        box={placeholderBox}
+      />
+    );
+  }
 
   if (status === "gone") {
     if (!isViewOnce) {
       return (
-        <div className="border border-rule bg-paper px-3 py-3">
-          <p className="text-xs text-ink">This media is no longer available.</p>
-          <p className="mt-1 text-2xs leading-5 text-moss">
+        <div
+          className={`w-full max-w-[260px] min-h-16 space-y-1 p-2.5 text-[13px] leading-5 ${BUBBLE_CARD}`}
+        >
+          <p className="text-current">This media is no longer available.</p>
+          <p className={`text-[11px] leading-4 ${BUBBLE_MUTED}`}>
             The server returned 410 Gone. The message remains in the history, but
             the file cannot be downloaded.
           </p>
@@ -281,20 +654,22 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
       );
     }
     return (
-      <div className="border border-rule bg-paper px-3 py-3">
-        <p className="text-xs text-ink">This view-once media has already been opened.</p>
-        <p className="mt-1 text-2xs leading-5 text-moss">
+      <div
+        className={`w-full max-w-[280px] min-h-16 space-y-2 p-2.5 text-[13px] leading-5 ${BUBBLE_CARD}`}
+      >
+        <p className="text-current">
+          This view-once media has already been opened.
+        </p>
+        <p className={`text-[11px] leading-4 ${BUBBLE_MUTED}`}>
           It is archived on the server. Reveal it to keep it in this history.
         </p>
         {!revealed ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            className="mt-2"
+          <BubbleButton
+            className="mt-1"
             onClick={() => setConfirmReveal(true)}
           >
             Reveal archived media
-          </Button>
+          </BubbleButton>
         ) : null}
         {confirmReveal ? (
           <RevealConfirm
@@ -319,45 +694,41 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
 
   if (isViewOnce && !opened && !revealed && !message.viewed_at && !archivedCopy) {
     return (
-      <div className="border border-rule bg-paper px-3 py-4">
-        <p className="flex items-center gap-2 text-xs font-medium text-ink">
-          <EyeIcon className="h-4 w-4" />
+      <div
+        className={`w-full max-w-[280px] space-y-2 p-3 text-[13px] leading-5 ${BUBBLE_CARD}`}
+      >
+        <p className="flex items-center gap-2 text-[13px] font-medium leading-5">
+          <EyeIcon className="h-4 w-4 shrink-0" />
           View once · {media.kind}
         </p>
-        <p className="mt-1 text-2xs leading-5 text-moss">
+        <p className={`text-[11px] leading-4 ${BUBBLE_MUTED}`}>
           Opening records the view. The media is then served once; after that it
           becomes an archived copy you can reveal.
         </p>
-        <Button
-          variant="secondary"
-          size="sm"
-          className="mt-3"
-          onClick={openOnce}
-          disabled={busy}
-        >
+        {busy ? (
+          <MediaProgressBar percent={null} label="Opening media" />
+        ) : null}
+        <BubbleButton onClick={openOnce} disabled={busy}>
           {busy ? "Opening…" : "Open once"}
-        </Button>
+        </BubbleButton>
       </div>
     );
   }
 
   if (isViewOnce && !opened && !revealed && !archivedCopy) {
     return (
-      <div className="border border-rule bg-paper px-3 py-3">
-        <p className="text-xs text-ink">Opened once.</p>
-        <p className="mt-1 text-2xs leading-5 text-moss">
+      <div
+        className={`w-full max-w-[280px] space-y-2 p-2.5 text-[13px] leading-5 ${BUBBLE_CARD}`}
+      >
+        <p className="text-current">Opened once.</p>
+        <p className={`text-[11px] leading-4 ${BUBBLE_MUTED}`}>
           The one-time copy is consumed. You can reveal the archived copy from
           your server.
         </p>
         {!confirmReveal ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            className="mt-2"
-            onClick={() => setConfirmReveal(true)}
-          >
+          <BubbleButton onClick={() => setConfirmReveal(true)}>
             Reveal archived media
-          </Button>
+          </BubbleButton>
         ) : (
           <RevealConfirm
             busy={busy}
@@ -373,15 +744,46 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
     media.kind !== "document" &&
     (status === "loading" || (status === "idle" && !url))
   ) {
+    if (media.kind === "audio") {
+      return (
+        <div className="w-full max-w-[280px] space-y-2 rounded-[12px] p-2">
+          <div className={`flex items-center gap-2 rounded-[12px] p-2 ${BUBBLE_SURFACE}`}>
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-signal text-accent-ink">
+              <MicIcon className="h-4 w-4" />
+            </span>
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <p className={`text-[11px] leading-4 ${BUBBLE_MUTED}`}>
+                Loading voice message…
+              </p>
+              <MediaProgressBar percent={null} label="Loading voice message" />
+            </div>
+          </div>
+          {slow ? <SlowFileNote /> : null}
+        </div>
+      );
+    }
+    const loadingBox = isTile
+      ? { width: 160, height: 160, ratio: 1 }
+      : displayBox;
+    if (isTile) {
+      return (
+        <div
+          className={`relative grid aspect-square w-full place-items-center overflow-hidden rounded-[10px] ${BUBBLE_SURFACE}`}
+          aria-label={`Loading ${media.kind}`}
+          aria-busy="true"
+        >
+          <Icon className="h-6 w-6 shrink-0 animate-pulse opacity-60 motion-reduce:animate-none" />
+        </div>
+      );
+    }
     return (
       <div
-        className="skeleton relative grid w-full place-items-center overflow-hidden border border-rule"
+        role="status"
+        className={`relative grid place-items-center overflow-hidden rounded-[12px] ${BUBBLE_SURFACE}`}
         style={{
-          aspectRatio:
-            media.width && media.height
-              ? `${media.width} / ${media.height}`
-              : "4 / 3",
-          maxHeight: "28rem",
+          width: loadingBox.width,
+          maxWidth: "100%",
+          aspectRatio: `${loadingBox.width} / ${loadingBox.height}`,
         }}
         aria-label={`Loading ${media.kind}`}
         aria-busy="true"
@@ -393,12 +795,17 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
             alt={description}
             className="absolute inset-0 h-full w-full object-contain opacity-60"
           />
-        ) : null}
-        {slow ? (
-          <div className="relative bg-paper py-1">
-            <SlowFileNote />
-          </div>
-        ) : null}
+        ) : (
+          <Icon className="h-7 w-7 shrink-0 animate-pulse opacity-60 motion-reduce:animate-none" />
+        )}
+        <div className="absolute inset-x-0 bottom-0 space-y-1.5 bg-[color-mix(in_srgb,var(--color-backdrop)_50%,transparent)] px-2.5 py-2">
+          <MediaProgressBar
+            percent={null}
+            label={`Loading ${kindLabel.toLowerCase()}`}
+            tone="onMedia"
+          />
+          {slow ? <SlowFileNote onMedia /> : null}
+        </div>
       </div>
     );
   }
@@ -406,7 +813,7 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
   if (status === "error") {
     return (
       <MediaProblem
-        text={error ?? "This media could not be loaded."}
+        text={error ?? friendlyMediaErrorCopy(media.kind)}
         preview={preview ? { url: preview, alt: description } : null}
         busy={busy}
         onRetry={() => retryRef.current?.()}
@@ -415,106 +822,307 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
   }
 
   if (media.kind === "document") {
-    return (
-      <div className="flex items-center gap-3 border border-rule bg-paper px-3 py-3">
-        <span className="grid h-10 w-10 shrink-0 place-items-center border border-rule text-ink">
-          <FileIcon className="h-5 w-5" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm text-ink" title={media.file_name ?? undefined}>
-            {media.file_name ?? "Document"}
-          </p>
-          <p className="text-2xs text-moss">
-            {formatBytes(media.size_bytes)}
-            {dimensions ? ` · ${dimensions}` : ""}
-          </p>
-          {busy && slow ? <SlowFileNote /> : null}
+    const fileCard = mediaFileCardCopy(media, kindLabel);
+    if (isTile) {
+      return (
+        <div
+          className={`relative grid aspect-square w-full place-items-center overflow-hidden rounded-[10px] ${BUBBLE_SURFACE}`}
+        >
+          <FileIcon className="h-6 w-6 shrink-0 opacity-75" />
+          {uploadPending ? (
+            <div className="absolute inset-x-2 bottom-2">
+              <MediaProgressBar percent={uploadPercent} label="Upload progress" />
+            </div>
+          ) : null}
         </div>
-        {url ? (
-          <a
-            href={url}
-            download={media.file_name ?? undefined}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded-control border border-edge px-2.5 text-xs font-medium text-ink hover:bg-paper-sunk"
+      );
+    }
+    return (
+      <div className="w-full max-w-[260px] space-y-1">
+        <div
+          className={`flex min-h-14 min-w-0 items-center gap-2.5 overflow-hidden p-2 ${BUBBLE_CARD}`}
+        >
+          <span
+            className={`grid h-9 w-9 shrink-0 place-items-center rounded-[8px] ${BUBBLE_SURFACE}`}
           >
-            <DownloadIcon className="h-4 w-4" />
-            Download
-          </a>
-        ) : (
-          <Button variant="secondary" size="sm" onClick={downloadDocument} disabled={busy}>
-            <DownloadIcon className="h-4 w-4" />
-            {busy ? "Opening…" : "Download"}
-          </Button>
-        )}
+            <FileIcon className="h-5 w-5 shrink-0" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p
+              className="truncate text-[15px] leading-5 text-current"
+              title={media.file_name ?? undefined}
+            >
+              {fileCard.title}
+            </p>
+            {fileCard.subtitle ? (
+              <p
+                className={`line-clamp-2 break-words text-[11px] leading-4 ${BUBBLE_MUTED}`}
+              >
+                {fileCard.subtitle}
+              </p>
+            ) : null}
+          </div>
+          {url ? (
+            <a
+              href={url}
+              download={downloadFileName(media)}
+              className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-[10px] border border-[color-mix(in_srgb,currentColor_28%,transparent)] px-2.5 text-[11px] font-medium text-current hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+              aria-label={`Download ${fileCard.title}`}
+            >
+              <DownloadIcon className="h-4 w-4 shrink-0" />
+              Download
+            </a>
+          ) : (
+            <BubbleButton
+              className="shrink-0"
+              onClick={downloadDocument}
+              disabled={busy}
+              aria-label={`Download ${fileCard.title}`}
+            >
+              <DownloadIcon className="h-4 w-4 shrink-0" />
+              {busy ? "Opening…" : "Download"}
+            </BubbleButton>
+          )}
+        </div>
+        {busy ? (
+          <MediaProgressBar
+            percent={null}
+            label={`Downloading ${kindLabel.toLowerCase()}`}
+          />
+        ) : null}
+        {busy && slow ? <SlowFileNote /> : null}
+        {uploadPending ? <MediaUploadProgress percent={uploadPercent} /> : null}
       </div>
     );
   }
 
   if (!url) {
     return (
-      <div className="border border-rule bg-paper px-3 py-3 text-xs text-moss">
+      <div
+        className={`w-full max-w-[260px] min-h-16 p-2.5 text-[13px] leading-5 ${BUBBLE_CARD}`}
+      >
         Media is not available.
       </div>
     );
   }
 
-  const aspect =
-    media.width && media.height ? `${media.width} / ${media.height}` : undefined;
+  const uploadOverlay = uploadPending ? (
+    <MediaUploadProgress percent={uploadPercent} />
+  ) : null;
 
   switch (media.kind) {
-    case "image":
+    case "image": {
+      const caption = media.file_name
+        ? `${media.file_name}${dimensions ? ` · ${dimensions}` : ""}`
+        : null;
+      if (isTile) {
+        return (
+          <>
+            <button
+              type="button"
+              onClick={openViewer}
+              className="relative block aspect-square w-full overflow-hidden rounded-[10px] bg-[color-mix(in_srgb,currentColor_8%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+              aria-label={`Open photo from ${senderLabel}`}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={url}
+                alt={description}
+                loading="lazy"
+                decoding="async"
+                draggable={false}
+                className="h-full w-full object-cover"
+              />
+              {uploadPending ? (
+                <span className="absolute inset-x-2 bottom-2 block">
+                  <MediaProgressBar percent={uploadPercent} label="Upload progress" />
+                </span>
+              ) : null}
+            </button>
+            {lightbox}
+          </>
+        );
+      }
       return (
-        <figure className="max-w-full">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={url}
-            alt={description}
-            loading="lazy"
-            className="block max-h-[28rem] w-auto max-w-full border border-rule bg-paper-sunk object-contain"
-            style={aspect ? { aspectRatio: aspect } : undefined}
-          />
-          {media.file_name ? (
-            <figcaption className="mt-1 text-2xs text-moss">
-              {media.file_name}
-              {dimensions ? ` · ${dimensions}` : ""}
-            </figcaption>
-          ) : null}
-        </figure>
+        <>
+          <figure className="m-0 max-w-full">
+            <div
+              className="relative overflow-hidden rounded-[12px] bg-[color-mix(in_srgb,currentColor_8%,transparent)]"
+              style={{
+                width: displayBox.width,
+                maxWidth: "100%",
+                aspectRatio: `${displayBox.width} / ${displayBox.height}`,
+              }}
+            >
+              <button
+                type="button"
+                onClick={openViewer}
+                className="group/media relative block h-full w-full overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset"
+                aria-label={`Open photo from ${senderLabel}`}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={url}
+                  alt={description}
+                  loading="lazy"
+                  decoding="async"
+                  draggable={false}
+                  className="block h-full w-full object-contain transition-opacity duration-200 hover:opacity-95 motion-reduce:transition-none"
+                />
+              </button>
+              {uploadPending ? (
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 p-2">
+                  {uploadOverlay}
+                </div>
+              ) : null}
+            </div>
+            {showCaption && caption ? (
+              <figcaption
+                className={`mt-1 line-clamp-2 break-words text-[11px] leading-4 ${BUBBLE_MUTED}`}
+              >
+                {caption}
+              </figcaption>
+            ) : null}
+          </figure>
+          {lightbox}
+        </>
       );
-    case "sticker":
+    }
+    case "sticker": {
+      if (isTile) {
+        return (
+          <>
+            <button
+              type="button"
+              onClick={openViewer}
+              className="relative grid aspect-square w-full place-items-center overflow-hidden rounded-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+              aria-label={`Open sticker from ${senderLabel}`}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={url}
+                alt={description}
+                loading="lazy"
+                decoding="async"
+                draggable={false}
+                className="h-full w-full object-contain"
+              />
+            </button>
+            {lightbox}
+          </>
+        );
+      }
       return (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={url}
-          alt={description}
-          loading="lazy"
-          className="block max-h-40 w-auto max-w-40 object-contain"
-        />
+        <>
+          <button
+            type="button"
+            onClick={openViewer}
+            className="relative block max-w-full overflow-hidden rounded-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+            style={{
+              width: stickerBox.width,
+              maxWidth: "100%",
+              aspectRatio: `${stickerBox.width} / ${stickerBox.height}`,
+            }}
+            aria-label={`Open sticker from ${senderLabel}`}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={url}
+              alt={description}
+              loading="lazy"
+              decoding="async"
+              draggable={false}
+              className="block h-full w-full object-contain"
+            />
+          </button>
+          {lightbox}
+        </>
       );
-    case "video":
+    }
+    case "video": {
+      const caption = `${media.file_name ?? "Video"}${
+        media.duration_ms ? ` · ${formatDuration(media.duration_ms)}` : ""
+      }`;
+      if (isTile) {
+        return (
+          <>
+            <button
+              type="button"
+              onClick={openViewer}
+              className="relative block aspect-square w-full overflow-hidden rounded-[10px] bg-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+              aria-label={`Open video from ${senderLabel}`}
+            >
+              <video
+                src={url}
+                muted
+                playsInline
+                preload="metadata"
+                className="pointer-events-none h-full w-full object-cover"
+                aria-label={description}
+              />
+              <span className="pointer-events-none absolute inset-0 grid place-items-center">
+                <span className="grid h-11 w-11 place-items-center rounded-full bg-black/55 text-white">
+                  <PlayIcon className="h-5 w-5" />
+                </span>
+              </span>
+            </button>
+            {lightbox}
+          </>
+        );
+      }
       return (
-        <div className="max-w-full border border-rule">
-          <video
-            src={url}
-            controls
-            preload="metadata"
-            className="block max-h-[28rem] w-full bg-black"
-            style={aspect ? { aspectRatio: aspect } : undefined}
-            aria-label={description}
-          />
-          <p className="flex items-center gap-2 border-t border-rule bg-paper px-2 py-1 text-2xs text-moss">
-            <PlayIcon className="h-3 w-3" />
-            {media.file_name ?? "Video"}
-            {media.duration_ms ? ` · ${formatDuration(media.duration_ms)}` : ""}
-          </p>
-        </div>
+        <>
+          <div className="w-full max-w-full space-y-1" style={{ width: displayBox.width, maxWidth: "100%" }}>
+            <div
+              className="relative overflow-hidden rounded-[12px] bg-black"
+              style={{ aspectRatio: `${displayBox.width} / ${displayBox.height}` }}
+            >
+              <video
+                src={url}
+                controls
+                playsInline
+                preload="metadata"
+                className="block h-full w-full object-contain"
+                aria-label={description}
+              />
+              <button
+                type="button"
+                onClick={openViewer}
+                className="absolute right-2 top-2 grid h-11 w-11 place-items-center rounded-[12px] border border-white/20 bg-black/50 text-white hover:bg-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+                aria-label="Open video in viewer"
+              >
+                <MaximizeIcon className="h-4 w-4" />
+              </button>
+              {uploadPending ? (
+                <div className="pointer-events-none absolute left-2 top-2 max-w-[calc(100%-4rem)]">
+                  {uploadOverlay}
+                </div>
+              ) : null}
+            </div>
+            {showCaption ? (
+              <p
+                className={`flex items-start gap-1.5 text-[11px] leading-4 ${BUBBLE_MUTED}`}
+              >
+                <PlayIcon className="mt-0.5 h-3 w-3 shrink-0" />
+                <span className="line-clamp-2 min-w-0 break-words">
+                  {caption}
+                </span>
+              </p>
+            ) : null}
+          </div>
+          {lightbox}
+        </>
       );
+    }
     case "audio": {
       const transcript =
         message.raw_metadata &&
         typeof message.raw_metadata.transcript === "string" &&
         message.raw_metadata.transcript.trim()
           ? message.raw_metadata.transcript.trim()
-          : null;
+          : media.transcription && media.transcription.trim()
+            ? media.transcription.trim()
+            : null;
       return (
         <VoicePlayer
           url={url}
@@ -522,12 +1130,20 @@ export function MediaView({ message, senderLabel, onUpdated }: MediaViewProps) {
           fileName={media.file_name}
           description={description}
           transcript={transcript}
+          mediaId={media.id}
+          waveform={media.waveform ?? null}
+          uploadPending={uploadPending}
+          uploadPercent={uploadPercent}
         />
       );
     }
     default:
       return (
-        <a href={url} download={media.file_name ?? undefined} className="text-sm underline">
+        <a
+          href={url}
+          download={downloadFileName(media)}
+          className={`inline-flex min-h-11 items-center gap-2 px-3 text-[13px] underline decoration-[color-mix(in_srgb,currentColor_40%,transparent)] underline-offset-4 ${BUBBLE_CARD}`}
+        >
           Download {media.file_name ?? "media"}
         </a>
       );
@@ -540,12 +1156,20 @@ function VoicePlayer({
   fileName,
   description,
   transcript,
+  mediaId,
+  waveform,
+  uploadPending,
+  uploadPercent,
 }: {
   url: string;
   durationMs: number | null;
   fileName: string | null;
   description: string;
   transcript: string | null;
+  mediaId: string;
+  waveform: number[] | null;
+  uploadPending: boolean;
+  uploadPercent: number | null;
 }) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
@@ -555,15 +1179,27 @@ function VoicePlayer({
   );
   const [speed, setSpeed] = useState(1);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
 
-  const bars = Array.from({ length: 42 }, (_, index) => 22 + ((index * 19) % 68));
+  const bars = useMemo(
+    () => mediaWaveform({ id: mediaId, waveform }, 28),
+    [mediaId, waveform],
+  );
   const progress = duration > 0 ? Math.min(1, current / duration) : 0;
+  const playedBars = Math.round(progress * bars.length);
 
   function toggle() {
     const audio = audioRef.current;
     if (!audio) return;
+    setPlaybackError(null);
     if (audio.paused) {
-      void audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+      void audio
+        .play()
+        .then(() => setPlaying(true))
+        .catch(() => {
+          setPlaying(false);
+          setPlaybackError("The voice note could not be played.");
+        });
     } else {
       audio.pause();
       setPlaying(false);
@@ -573,8 +1209,9 @@ function VoicePlayer({
   function seek(value: number) {
     const audio = audioRef.current;
     if (!audio || !Number.isFinite(value)) return;
-    audio.currentTime = value;
-    setCurrent(value);
+    const next = Math.max(0, Math.min(value, duration || value));
+    audio.currentTime = next;
+    setCurrent(next);
   }
 
   function cycleSpeed() {
@@ -584,116 +1221,133 @@ function VoicePlayer({
   }
 
   return (
-    <div className="border border-rule bg-paper px-3 py-2">
-      <div className="flex items-center gap-2 text-2xs text-moss">
-        <span className="inline-flex items-center gap-1">
-          <ImageIcon className="h-3.5 w-3.5" />
-          Voice message
-        </span>
-        <span>·</span>
-        <span className="tabular-nums">
-          {formatClock(current)} / {formatClock(duration)}
-        </span>
-      </div>
-
-      <audio
-        ref={audioRef}
-        src={url}
-        preload="metadata"
-        aria-label={description}
-        onLoadedMetadata={(event) => {
-          const value = event.currentTarget.duration;
-          if (Number.isFinite(value) && value > 0) setDuration(value);
-        }}
-        onTimeUpdate={(event) => setCurrent(event.currentTarget.currentTime)}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => {
-          setPlaying(false);
-          setCurrent(0);
-        }}
-        className="sr-only"
-      />
-
-      <div className="mt-1.5 flex items-center gap-2">
-        <button
-          type="button"
-          onClick={toggle}
-          className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-edge text-ink hover:bg-paper-sunk max-md:h-11 max-md:w-11"
-          aria-label={playing ? "Pause voice message" : "Play voice message"}
-        >
-          {playing ? <PauseIcon className="h-4 w-4" /> : <PlayIcon className="h-4 w-4" />}
-        </button>
-
-        <div className="relative min-w-0 flex-1">
-          <div className="flex h-8 items-center gap-[2px]" aria-hidden="true">
-            {bars.map((height, index) => (
-              <span
-                key={index}
-                className={`w-full ${
-                  index / bars.length <= progress ? "bg-ink" : "bg-rule"
-                }`}
-                style={{ height: `${height}%` }}
-              />
-            ))}
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={duration || 0}
-            step={0.05}
-            value={Math.min(current, duration || 0)}
-            onChange={(event: ChangeEvent<HTMLInputElement>) =>
-              seek(Number(event.target.value))
-            }
-            className="absolute inset-0 h-8 w-full cursor-pointer opacity-0"
-            aria-label="Seek voice message"
-          />
-        </div>
-
-        <button
-          type="button"
-          onClick={cycleSpeed}
-          className="min-h-8 shrink-0 rounded-control border border-rule px-1.5 text-2xs tabular-nums text-moss hover:border-edge hover:text-ink max-md:min-h-11"
-          aria-label={`Playback speed ${speed} times. Change speed.`}
-        >
-          {speed}x
-        </button>
-        <a
-          href={url}
-          download={fileName ?? "voice-message"}
-          className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink max-md:h-11 max-md:w-11"
-          aria-label="Download voice message"
-        >
-          <DownloadIcon className="h-4 w-4" />
-        </a>
-      </div>
-
-      {transcript ? (
-        <div className="mt-1.5 border-t border-rule pt-1.5">
+    <div className="w-full max-w-[280px] space-y-1">
+      <div className={`rounded-[12px] p-2 ${BUBBLE_SURFACE}`}>
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setTranscriptOpen((value) => !value)}
-            aria-expanded={transcriptOpen}
-            className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
+            onClick={toggle}
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-signal text-accent-ink transition-transform active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-paper)]"
+            aria-label={playing ? "Pause voice message" : "Play voice message"}
           >
-            {transcriptOpen ? "Hide transcript" : "Show transcript"}
+            {playing ? (
+              <PauseIcon className="h-4 w-4" />
+            ) : (
+              <PlayIcon className="h-4 w-4 translate-x-[1px]" />
+            )}
           </button>
-          {transcriptOpen ? (
-            <p className="mt-1 text-xs leading-5 text-ink">{transcript}</p>
-          ) : null}
+
+          <div className="relative min-w-0 flex-1">
+            <div className="flex h-7 items-center gap-[2px]" aria-hidden="true">
+              {bars.map((height, index) => (
+                <span
+                  key={index}
+                  className={`w-full rounded-full ${
+                    index < playedBars
+                      ? "bg-[color-mix(in_srgb,currentColor_85%,transparent)]"
+                      : "bg-[color-mix(in_srgb,currentColor_30%,transparent)]"
+                  }`}
+                  style={{
+                    height: `${Math.max(8, Math.round(height * 100))}%`,
+                  }}
+                />
+              ))}
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={duration || 0}
+              step={0.05}
+              value={Math.min(current, duration || 0)}
+              onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                seek(Number(event.target.value))
+              }
+              className="absolute inset-0 h-7 w-full cursor-pointer opacity-0"
+              aria-label="Seek voice message"
+            />
+          </div>
+
+          <span className="shrink-0 text-[11px] leading-4 tabular-nums opacity-70">
+            {formatClock(current)} / {formatClock(duration)}
+          </span>
         </div>
+
+        <div className="mt-1 flex items-center justify-between gap-1">
+          <span className={`inline-flex min-w-0 items-center gap-1 text-[11px] leading-4 ${BUBBLE_MUTED}`}>
+            <MicIcon className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Voice message</span>
+          </span>
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              onClick={cycleSpeed}
+              className="min-h-11 min-w-11 shrink-0 rounded-[10px] px-1.5 text-[11px] tabular-nums text-current opacity-75 hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)] hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+              aria-label={`Playback speed ${speed} times. Change speed.`}
+            >
+              {speed}x
+            </button>
+            <a
+              href={url}
+              download={fileName ?? "voice-message"}
+              className="grid h-11 w-11 shrink-0 place-items-center rounded-[10px] text-current opacity-75 hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)] hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+              aria-label="Download voice message"
+            >
+              <DownloadIcon className="h-4 w-4" />
+            </a>
+          </div>
+        </div>
+
+        <audio
+          ref={audioRef}
+          src={url}
+          preload="metadata"
+          aria-label={description}
+          onLoadedMetadata={(event) => {
+            const value = event.currentTarget.duration;
+            if (Number.isFinite(value) && value > 0) setDuration(value);
+          }}
+          onTimeUpdate={(event) => setCurrent(event.currentTarget.currentTime)}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onEnded={() => {
+            setPlaying(false);
+            setCurrent(0);
+          }}
+          onError={() => {
+            setPlaying(false);
+            setPlaybackError("The voice note could not be played.");
+          }}
+          className="sr-only"
+        />
+
+        {transcript ? (
+          <div className="mt-1.5 border-t border-[color-mix(in_srgb,currentColor_16%,transparent)] pt-1.5">
+            <button
+              type="button"
+              onClick={() => setTranscriptOpen((value) => !value)}
+              aria-expanded={transcriptOpen}
+              className="min-h-11 inline-flex items-center text-[11px] leading-4 text-current opacity-70 underline decoration-current/30 underline-offset-4 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+            >
+              {transcriptOpen ? "Hide transcript" : "Show transcript"}
+            </button>
+            {transcriptOpen ? (
+              <p className="mt-1 whitespace-pre-wrap text-[15px] leading-6 text-current">
+                {transcript}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+      {uploadPending ? (
+        <MediaUploadProgress percent={uploadPercent} />
+      ) : null}
+      {playbackError ? (
+        <p role="alert" className="text-[11px] leading-4 text-danger">
+          {playbackError}
+        </p>
       ) : null}
     </div>
   );
-}
-
-function formatClock(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
-  const whole = Math.floor(seconds);
-  const minutes = Math.floor(whole / 60);
-  const rest = whole % 60;
-  return `${minutes}:${String(rest).padStart(2, "0")}`;
 }
 
 function RevealConfirm({
@@ -706,18 +1360,18 @@ function RevealConfirm({
   onCancel: () => void;
 }) {
   return (
-    <div className="mt-3 border-t border-rule pt-3">
-      <p className="text-2xs leading-5 text-moss">
+    <div className="mt-3 space-y-2 border-t border-[color-mix(in_srgb,currentColor_16%,transparent)] pt-3">
+      <p className={`text-[11px] leading-4 ${BUBBLE_MUTED}`}>
         Reveal archived media? This was meant to be viewed once. Revealing keeps
         it in your history and is recorded by the server.
       </p>
-      <div className="mt-2 flex flex-wrap gap-2">
-        <Button variant="secondary" size="sm" onClick={onConfirm} disabled={busy}>
+      <div className="flex flex-wrap gap-2">
+        <BubbleButton onClick={onConfirm} disabled={busy}>
           {busy ? "Revealing…" : "Reveal archived media"}
-        </Button>
-        <Button variant="quiet" size="sm" onClick={onCancel} disabled={busy}>
+        </BubbleButton>
+        <BubbleButton onClick={onCancel} disabled={busy}>
           Keep hidden
-        </Button>
+        </BubbleButton>
       </div>
     </div>
   );

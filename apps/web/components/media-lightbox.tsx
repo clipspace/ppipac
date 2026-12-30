@@ -1,0 +1,908 @@
+"use client";
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+} from "react";
+import { createPortal } from "react-dom";
+
+import {
+  downloadFileName,
+  friendlyMediaErrorCopy,
+  formatClock,
+  mediaKindText,
+} from "@/components/media-helpers";
+import { MediaZoomableImage, type MediaZoomHandle } from "@/components/media-zoom";
+import type { ViewerMediaItem } from "@/components/media-viewer-queue";
+import {
+  AlertIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  CloseIcon,
+  DownloadIcon,
+  PauseIcon,
+  PlayIcon,
+  RetryIcon,
+} from "@/components/ui/icons";
+import { ApiError, api, apiErrorCode } from "@/lib/api";
+import { SLOW_FILE_MS, mediaErrorKey } from "@/lib/drive-offload";
+import { formatFullTimestamp } from "@/lib/format";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
+
+interface MediaLightboxProps {
+  items: readonly ViewerMediaItem[];
+  activeKey: string;
+  ownKey: string | null;
+  ownUrl: string | null;
+  onActiveKeyChange: (key: string) => void;
+  onClose: () => void;
+}
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+const CHROME_VISIBLE_MS = 4000;
+const NOTICE_VISIBLE_MS = 3200;
+
+function ShareIcon({ className = "h-4 w-4" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M12 15V4M8 8l4-4 4 4" />
+      <path d="M5 13v5.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V13" />
+    </svg>
+  );
+}
+
+function VolumeIcon({ className = "h-4 w-4" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
+      <path d="M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11" />
+    </svg>
+  );
+}
+
+function MuteIcon({ className = "h-4 w-4" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" />
+      <path d="m16 9.5 5 5M21 9.5l-5 5" />
+    </svg>
+  );
+}
+
+function ZoomInIcon({ className = "h-4 w-4" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <circle cx="10.5" cy="10.5" r="6" />
+      <path d="m15 15 4.5 4.5M10.5 8v5M8 10.5h5" />
+    </svg>
+  );
+}
+
+function ZoomOutIcon({ className = "h-4 w-4" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <circle cx="10.5" cy="10.5" r="6" />
+      <path d="m15 15 4.5 4.5M8 10.5h5" />
+    </svg>
+  );
+}
+
+const ghostButtonClass =
+  "inline-grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-white/20 bg-black/45 text-white transition-colors hover:bg-white/15 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:opacity-45";
+
+function errorTextFor(
+  cause: unknown,
+  kind: string,
+  t: (key: TranslationKey) => string,
+): string {
+  const key = mediaErrorKey(apiErrorCode(cause));
+  if (key) {
+    const text = t(key);
+    if (text) return text;
+  }
+  if (cause instanceof ApiError && cause.kind === "locked") {
+    return "The media is locked. Unlock it to open this file.";
+  }
+  return friendlyMediaErrorCopy(kind);
+}
+
+function triggerDownload(blob: Blob, fileName: string) {
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = fileName;
+  anchor.rel = "noopener";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
+}
+
+function LightboxVideo({
+  src,
+  label,
+  chromeVisible,
+  onToggleChrome,
+  onPlayingChange,
+}: {
+  src: string;
+  label: string;
+  chromeVisible: boolean;
+  onToggleChrome: () => void;
+  onPlayingChange: (playing: boolean) => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [current, setCurrent] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [ready, setReady] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const autoPlayedRef = useRef(false);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (video) video.pause();
+    setPlaying(false);
+    setMuted(false);
+    setCurrent(0);
+    setDuration(0);
+    setReady(false);
+    setFailed(false);
+    autoPlayedRef.current = false;
+  }, [attempt, src]);
+
+  useEffect(() => {
+    onPlayingChange(playing);
+  }, [onPlayingChange, playing]);
+
+  useEffect(
+    () => () => {
+      videoRef.current?.pause();
+    },
+    [],
+  );
+
+  const togglePlayback = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || failed) return;
+    if (video.paused) {
+      void video.play().catch(() => setPlaying(false));
+    } else {
+      pauseVideo(video);
+    }
+  }, [failed]);
+
+  function pauseVideo(video: HTMLVideoElement) {
+    video.pause();
+    setPlaying(false);
+  }
+
+  function toggleMute() {
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = !video.muted;
+    setMuted(video.muted);
+  }
+
+  function seek(seconds: number) {
+    const video = videoRef.current;
+    if (!video || !Number.isFinite(seconds)) return;
+    const next = Math.min(Math.max(0, seconds), duration || seconds);
+    video.currentTime = next;
+    setCurrent(next);
+  }
+
+  return (
+    <div
+      className="relative flex h-full w-full items-center justify-center bg-black"
+      onPointerDown={(event) => {
+        if (event.target === event.currentTarget) onToggleChrome();
+      }}
+    >
+      <video
+        key={`${src}:${attempt}`}
+        ref={videoRef}
+        src={src}
+        playsInline
+        preload="metadata"
+        className="absolute inset-0 h-full w-full object-contain"
+        aria-label={label}
+        onClick={(event) => {
+          event.stopPropagation();
+          onToggleChrome();
+        }}
+        onLoadedMetadata={(event) => {
+          const video = event.currentTarget;
+          const value = video.duration;
+          if (Number.isFinite(value) && value > 0) {
+            setDuration(value);
+            video.loop = value <= 8;
+          }
+        }}
+        onLoadedData={() => {
+          setReady(true);
+          const video = videoRef.current;
+          if (!video || autoPlayedRef.current) return;
+          autoPlayedRef.current = true;
+          void video.play().catch(() => setPlaying(false));
+        }}
+        onCanPlay={() => setReady(true)}
+        onTimeUpdate={(event) => setCurrent(event.currentTarget.currentTime)}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onEnded={() => {
+          setPlaying(false);
+          setCurrent(0);
+        }}
+        onError={() => {
+          setFailed(true);
+          setReady(false);
+          setPlaying(false);
+        }}
+      />
+
+      {!failed && !ready ? (
+        <div
+          role="status"
+          aria-label="Loading video"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center"
+        >
+          <div className="h-1 w-40 max-w-[60%] overflow-hidden rounded-full bg-white/20">
+            <div className="h-full w-1/2 animate-pulse rounded-full bg-white motion-reduce:animate-none" />
+          </div>
+        </div>
+      ) : null}
+
+      {failed ? (
+        <div className="relative flex max-w-[18rem] flex-col items-center gap-3 px-4 text-center text-white">
+          <AlertIcon className="h-6 w-6" />
+          <p className="text-[13px] leading-5 text-white/80">
+            The video could not be loaded.
+          </p>
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              setFailed(false);
+              setAttempt((value) => value + 1);
+            }}
+            className={ghostButtonClass}
+            aria-label="Try loading the video again"
+          >
+            <RetryIcon className="h-4 w-4" />
+          </button>
+        </div>
+      ) : null}
+
+      {!failed && ready && !playing ? (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            togglePlayback();
+          }}
+          className="absolute grid h-14 w-14 place-items-center rounded-full bg-signal text-accent-ink shadow-[var(--shadow-card)] transition-transform active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+          aria-label="Play video"
+        >
+          <PlayIcon className="h-6 w-6" />
+        </button>
+      ) : null}
+
+      {!failed && (chromeVisible || !playing) ? (
+        <div
+          className="absolute bottom-3 left-3 right-3 z-10 flex items-center gap-2 rounded-xl bg-black/65 px-2 py-1 text-white"
+          onClick={(event) => event.stopPropagation()}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <button
+            type="button"
+            onClick={togglePlayback}
+            className={ghostButtonClass}
+            aria-label={playing ? "Pause video" : "Play video"}
+          >
+            {playing ? <PauseIcon className="h-4 w-4" /> : <PlayIcon className="h-4 w-4" />}
+          </button>
+          <span className="shrink-0 text-[11px] leading-4 tabular-nums text-white/85">
+            {formatClock(current)} / {formatClock(duration)}
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={duration || 0}
+            step={0.05}
+            value={Math.min(current, duration || 0)}
+            onChange={(event: ChangeEvent<HTMLInputElement>) =>
+              seek(Number(event.target.value))
+            }
+            className="h-11 min-w-0 flex-1 cursor-pointer accent-[var(--color-signal)]"
+            aria-label={`Seek ${label}`}
+          />
+          <button
+            type="button"
+            onClick={toggleMute}
+            className={ghostButtonClass}
+            aria-label={muted ? "Unmute video" : "Mute video"}
+          >
+            {muted ? <MuteIcon className="h-4 w-4" /> : <VolumeIcon className="h-4 w-4" />}
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Fullscreen media viewer modelled on mobile `media-view.tsx`: photo zoom/pan,
+ * swipe/keyboard gallery navigation, custom video controls, save/share actions
+ * and auto-hiding chrome with safe-area padding.
+ */
+export function MediaLightbox({
+  items,
+  activeKey,
+  ownKey,
+  ownUrl,
+  onActiveKeyChange,
+  onClose,
+}: MediaLightboxProps) {
+  const { t } = useI18n();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const restoreRef = useRef<HTMLElement | null>(null);
+  const zoomRef = useRef<MediaZoomHandle>(null);
+  const createdUrlsRef = useRef<Set<string>>(new Set());
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const chromeRef = useRef(true);
+
+  const active = useMemo(
+    () => items.find((item) => item.key === activeKey) ?? null,
+    [activeKey, items],
+  );
+  const activeIndex = useMemo(
+    () => items.findIndex((item) => item.key === activeKey),
+    [activeKey, items],
+  );
+  const media = active?.message.media ?? null;
+  const activeIsVideo = active?.kind === "video";
+
+  const [asset, setAsset] = useState<{ key: string; url: string } | null>(() =>
+    ownKey && ownUrl ? { key: ownKey, url: ownUrl } : null,
+  );
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [slow, setSlow] = useState(false);
+  const [chrome, setChrome] = useState(true);
+  const [zoomed, setZoomed] = useState(false);
+  const [videoPlaying, setVideoPlaying] = useState(false);
+  const [exporting, setExporting] = useState<"save" | "share" | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportFailedAction, setExportFailedAction] = useState<
+    "save" | "share" | null
+  >(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  chromeRef.current = chrome;
+
+  const kindLabel = active
+    ? active.kind === "sticker"
+      ? "Sticker"
+      : active.kind === "video"
+        ? "Video"
+        : "Photo"
+    : "Media";
+  const kindLower = kindLabel.toLowerCase();
+  const activeTitle = active ? `${kindLabel} from ${active.senderLabel}` : "Media";
+
+  const goPrevious = useCallback(() => {
+    if (activeIndex > 0) {
+      const previous = items[activeIndex - 1];
+      if (previous) onActiveKeyChange(previous.key);
+    }
+  }, [activeIndex, items, onActiveKeyChange]);
+
+  const goNext = useCallback(() => {
+    if (activeIndex >= 0 && activeIndex < items.length - 1) {
+      const next = items[activeIndex + 1];
+      if (next) onActiveKeyChange(next.key);
+    }
+  }, [activeIndex, items, onActiveKeyChange]);
+  const goPreviousRef = useRef(goPrevious);
+  goPreviousRef.current = goPrevious;
+  const goNextRef = useRef(goNext);
+  goNextRef.current = goNext;
+
+  // Reset per-item transient state when navigating.
+  useEffect(() => {
+    setChrome(true);
+    setZoomed(false);
+    setVideoPlaying(false);
+    setExportError(null);
+    setExportFailedAction(null);
+    setNotice(null);
+    setExporting(null);
+  }, [activeKey]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), NOTICE_VISIBLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  // Load the active item lazily. The original row usually already has bytes.
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    let created: string | null = null;
+    setError(null);
+    setSlow(false);
+    if (active.key === ownKey && ownUrl) {
+      setAsset({ key: active.key, url: ownUrl });
+      return;
+    }
+    setAsset(null);
+    const slowTimer = window.setTimeout(() => setSlow(true), SLOW_FILE_MS);
+    api
+      .mediaBlob(active.mediaId, { reveal: active.reveal })
+      .then((blob) => {
+        if (cancelled) return;
+        created = URL.createObjectURL(blob);
+        createdUrlsRef.current.add(created);
+        setAsset({ key: active.key, url: created });
+      })
+      .catch((cause: unknown) => {
+        if (cancelled) return;
+        setError(errorTextFor(cause, active.kind, t));
+      })
+      .finally(() => {
+        window.clearTimeout(slowTimer);
+      });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(slowTimer);
+      if (created) {
+        createdUrlsRef.current.delete(created);
+        URL.revokeObjectURL(created);
+      }
+    };
+  }, [active, activeKey, attempt, ownKey, ownUrl, t]);
+
+  useEffect(
+    () => () => {
+      for (const url of createdUrlsRef.current) URL.revokeObjectURL(url);
+      createdUrlsRef.current.clear();
+    },
+    [],
+  );
+
+  // Auto-hide chrome after a beat, like mobile; a paused video keeps controls.
+  useEffect(() => {
+    if (!chrome || zoomed) return;
+    if (activeIsVideo && !videoPlaying) return;
+    const timer = window.setTimeout(() => setChrome(false), CHROME_VISIBLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [activeIsVideo, activeKey, chrome, videoPlaying, zoomed]);
+
+  // Modal focus handling, Escape/arrows and app-shell inert.
+  useEffect(() => {
+    restoreRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const shell = document.querySelector<HTMLElement>(".app-shell");
+    shell?.setAttribute("inert", "");
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    closeRef.current?.focus();
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        goPreviousRef.current();
+        return;
+      }
+      if (event.key === "ArrowRight") {
+        event.preventDefault();
+        goNextRef.current();
+        return;
+      }
+      if (event.key === "Tab" && !chromeRef.current) {
+        setChrome(true);
+      }
+      if (event.key === "Tab" && rootRef.current) {
+        const nodes = Array.from(
+          rootRef.current.querySelectorAll<HTMLElement>(FOCUSABLE),
+        ).filter((node) => node.offsetParent !== null && !node.closest("[inert]"));
+        if (nodes.length === 0) return;
+        const first = nodes[0];
+        const last = nodes[nodes.length - 1];
+        if (!first || !last) return;
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+      shell?.removeAttribute("inert");
+      restoreRef.current?.focus();
+    };
+  }, []);
+
+  if (typeof document === "undefined") return null;
+
+  const currentAsset = asset && asset.key === active?.key ? asset : null;
+  const canExport = Boolean(active?.exportable && media);
+
+  async function loadBlobForExport(activeKeyForExport: string): Promise<Blob> {
+    if (currentAsset && currentAsset.key === activeKeyForExport) {
+      const response = await fetch(currentAsset.url);
+      if (response.ok) return response.blob();
+    }
+    if (!active) throw new Error("missing media");
+    return api.mediaBlob(active.mediaId, { reveal: active.reveal });
+  }
+
+  async function runExport(action: "save" | "share") {
+    if (!active || !media || exporting || !active.exportable) return;
+    const itemKey = active.key;
+    const itemMedia = media;
+    setExportError(null);
+    setExportFailedAction(null);
+    setNotice(null);
+    setExporting(action);
+    try {
+      const blob = await loadBlobForExport(itemKey);
+      const fileName = downloadFileName(itemMedia);
+      const mimeType =
+        blob.type || itemMedia.mime_type || "application/octet-stream";
+      if (action === "save") {
+        triggerDownload(blob, fileName);
+        setNotice("Saved.");
+      } else {
+        const file =
+          typeof File !== "undefined"
+            ? new File([blob], fileName, { type: mimeType })
+            : null;
+        const canShareFiles =
+          Boolean(file) &&
+          typeof navigator !== "undefined" &&
+          typeof navigator.share === "function" &&
+          typeof navigator.canShare === "function" &&
+          navigator.canShare({ files: [file as File] });
+        if (canShareFiles && file) {
+          try {
+            await navigator.share({ files: [file], title: fileName });
+            setNotice("Shared.");
+          } catch (cause) {
+            if (cause instanceof DOMException && cause.name === "AbortError") {
+              return;
+            }
+            throw cause;
+          }
+        } else {
+          triggerDownload(blob, fileName);
+          setNotice("Sharing isn't available here, so the file was downloaded.");
+        }
+      }
+    } catch (cause) {
+      if (cause instanceof DOMException && cause.name === "AbortError") return;
+      setExportError(
+        action === "save"
+          ? `The ${kindLower} could not be saved.`
+          : `The ${kindLower} could not be shared.`,
+      );
+      setExportFailedAction(action);
+    } finally {
+      setExporting(null);
+    }
+  }
+
+  function retryLoad() {
+    setError(null);
+    setAttempt((value) => value + 1);
+  }
+
+  const chromeClass = `transition-opacity duration-200 motion-reduce:transition-none ${
+    chrome ? "opacity-100" : "pointer-events-none opacity-0"
+  }`;
+
+  return createPortal(
+    <div
+      ref={rootRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={activeTitle}
+      className="fixed inset-0 z-[80] flex flex-col overflow-hidden bg-black text-white"
+      onFocusCapture={() => {
+        if (!chrome) setChrome(true);
+      }}
+    >
+      <header
+        className={`relative z-20 flex shrink-0 items-center gap-3 bg-black/55 px-4 pb-3 pt-[calc(env(safe-area-inset-top,0px)+0.75rem)] ${chromeClass}`}
+        inert={!chrome}
+      >
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[15px] font-medium leading-5 text-white">
+            {kindLabel}
+          </p>
+          {active ? (
+            <p className="truncate text-[11px] leading-4 text-white/70">
+              {active.senderLabel} · {formatFullTimestamp(active.message.timestamp)}
+            </p>
+          ) : null}
+        </div>
+        <button
+          ref={closeRef}
+          type="button"
+          onClick={onClose}
+          className={ghostButtonClass}
+          aria-label={`Close ${kindLower}`}
+        >
+          <CloseIcon className="h-[18px] w-[18px]" />
+        </button>
+      </header>
+
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        {!active ? (
+          <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+            <AlertIcon className="h-6 w-6 text-white/80" />
+            <p className="text-[13px] leading-5 text-white/80">This media is not available.</p>
+          </div>
+        ) : error ? (
+          <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+            <AlertIcon className="h-6 w-6 text-white/80" />
+            <p className="max-w-[18rem] text-[13px] leading-5 text-white/85">{error}</p>
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                retryLoad();
+              }}
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/25 bg-black/45 px-3.5 text-[13px] font-medium text-white hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+            >
+              <RetryIcon className="h-4 w-4" />
+              {t("common.tryAgain")}
+            </button>
+          </div>
+        ) : !currentAsset ? (
+          <div role="status" className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+            <div className="h-1 w-40 max-w-[60%] overflow-hidden rounded-full bg-white/20">
+              <div className="h-full w-1/2 animate-pulse rounded-full bg-white motion-reduce:animate-none" />
+            </div>
+            <p className="text-[11px] leading-4 text-white/70">
+              {slow
+                ? t("settings.backupDrive.offload.file.slow")
+                : `Loading ${kindLower}…`}
+            </p>
+          </div>
+        ) : activeIsVideo ? (
+            <LightboxVideo
+              key={`${active.key}:${currentAsset.url}`}
+              src={currentAsset.url}
+              label={`${kindLabel} from ${active.senderLabel}`}
+              chromeVisible={chrome}
+              onToggleChrome={() => setChrome((value) => !value)}
+              onPlayingChange={setVideoPlaying}
+            />
+          ) : (
+            <MediaZoomableImage
+              ref={zoomRef}
+              key={active.key}
+              src={currentAsset.url}
+              alt={`${kindLabel} from ${active.senderLabel}`}
+              intrinsicWidth={media?.width ?? null}
+              intrinsicHeight={media?.height ?? null}
+              resetKey={active.key}
+              onZoomChange={(nextZoomed) => {
+                setZoomed(nextZoomed);
+                if (nextZoomed) setChrome(false);
+              }}
+              onTap={() => setChrome((value) => !value)}
+              onSwipe={(direction) => {
+                if (direction === "previous") goPrevious();
+                else goNext();
+              }}
+              onDismiss={onClose}
+              swipeEnabled={items.length > 1}
+              hasPrevious={activeIndex > 0}
+              hasNext={activeIndex >= 0 && activeIndex < items.length - 1}
+            />
+          )
+        }
+      </div>
+
+      <footer
+        className={`relative z-20 shrink-0 space-y-2 bg-black/55 px-4 pt-3 pb-[calc(env(safe-area-inset-bottom,0px)+0.75rem)] ${chromeClass}`}
+        inert={!chrome}
+      >
+        {exportError ? (
+          <div role="alert" className="flex flex-wrap items-center gap-2 text-[11px] leading-4 text-danger">
+            <span>{exportError}</span>
+            {exportFailedAction ? (
+              <button
+                type="button"
+                onClick={() => void runExport(exportFailedAction)}
+                disabled={exporting !== null}
+                className="min-h-11 rounded-lg px-2 text-[13px] font-medium text-white underline decoration-white/40 underline-offset-4 disabled:opacity-45"
+              >
+                {t("common.tryAgain")}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        {exporting ? (
+          <div className="space-y-1" role="status" aria-live="polite">
+            <p className="text-[11px] leading-4 text-white/80">
+              {exporting === "save" ? `Saving ${kindLower}…` : `Preparing ${kindLower}…`}
+            </p>
+            <div
+              className="h-1 w-full overflow-hidden rounded-full bg-white/20"
+              role="progressbar"
+              aria-label={exporting === "save" ? "Saving media" : "Preparing media"}
+            >
+              <div className="h-full w-1/2 animate-pulse rounded-full bg-signal motion-reduce:animate-none" />
+            </div>
+          </div>
+        ) : null}
+
+        {notice ? (
+          <p role="status" className="text-[11px] leading-4 text-signal">
+            {notice}
+          </p>
+        ) : null}
+
+        <div className="flex flex-wrap items-center gap-2">
+          {items.length > 1 ? (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={goPrevious}
+                disabled={activeIndex <= 0}
+                className={ghostButtonClass}
+                aria-label="Previous media"
+              >
+                <ChevronLeftIcon className="h-4 w-4" />
+              </button>
+              <span className="min-w-10 text-center text-[11px] leading-4 tabular-nums text-white/75">
+                {activeIndex + 1} / {items.length}
+              </span>
+              <button
+                type="button"
+                onClick={goNext}
+                disabled={activeIndex < 0 || activeIndex >= items.length - 1}
+                className={ghostButtonClass}
+                aria-label="Next media"
+              >
+                <ChevronRightIcon className="h-4 w-4" />
+              </button>
+            </div>
+          ) : null}
+
+          {!activeIsVideo && active && currentAsset ? (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => zoomRef.current?.zoomOut()}
+                className={ghostButtonClass}
+                aria-label="Zoom out"
+              >
+                <ZoomOutIcon className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => zoomRef.current?.zoomIn()}
+                className={ghostButtonClass}
+                aria-label="Zoom in"
+              >
+                <ZoomInIcon className="h-4 w-4" />
+              </button>
+            </div>
+          ) : null}
+
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            {canExport ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void runExport("save")}
+                  disabled={exporting !== null}
+                  className="inline-flex h-11 items-center gap-2 rounded-xl border border-white/25 bg-black/45 px-3.5 text-[13px] font-medium text-white hover:bg-white/15 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:opacity-45"
+                  aria-label={`Save ${kindLower}`}
+                >
+                  <DownloadIcon className="h-4 w-4" />
+                  <span>Save</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void runExport("share")}
+                  disabled={exporting !== null}
+                  className="inline-flex h-11 items-center gap-2 rounded-xl border border-white/25 bg-black/45 px-3.5 text-[13px] font-medium text-white hover:bg-white/15 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:opacity-45"
+                  aria-label={`Share ${kindLower}`}
+                >
+                  <ShareIcon className="h-4 w-4" />
+                  <span>Share</span>
+                </button>
+              </>
+            ) : (
+              <p className="text-[11px] leading-4 text-white/65">
+                This {kindLower} is not kept on this server.
+              </p>
+            )}
+          </div>
+        </div>
+
+        {active && media ? (
+          <p className="truncate text-[11px] leading-4 text-white/60">
+            {activeIsVideo
+              ? "Tap the video to show controls."
+              : "Double-tap or pinch to zoom. Drag while zoomed. Swipe to browse."}
+            {media.width && media.height ? ` · ${media.width} × ${media.height}` : ""}
+            {media.size_bytes > 0 ? ` · ${mediaKindText(media.kind)}` : ""}
+          </p>
+        ) : null}
+      </footer>
+    </div>,
+    document.body,
+  );
+}
