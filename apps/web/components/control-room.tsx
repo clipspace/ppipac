@@ -11,12 +11,14 @@ import { MobileBar, StatusSheet, StatusSpine } from "@/components/status-spine";
 import { WifiOffIcon } from "@/components/ui/icons";
 import { WhatsAppPanel } from "@/components/whatsapp-panel";
 import { ApiError, api } from "@/lib/api";
+import { outboxBannerVisible } from "@/lib/outbox";
 
 export interface OutboxBannerStatus {
   queued: number;
   paused: number;
   failed: number;
   retrying: boolean;
+  stalled: number;
 }
 
 interface ControlRoomValue {
@@ -30,6 +32,7 @@ const EMPTY_OUTBOX_STATUS: OutboxBannerStatus = {
   paused: 0,
   failed: 0,
   retrying: false,
+  stalled: 0,
 };
 
 const ControlRoomContext = createContext<ControlRoomValue | null>(null);
@@ -59,7 +62,8 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
       current.queued === next.queued &&
       current.paused === next.paused &&
       current.failed === next.failed &&
-      current.retrying === next.retrying
+      current.retrying === next.retrying &&
+      current.stalled === next.stalled
         ? current
         : next,
     );
@@ -113,12 +117,7 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
     [openWhatsApp, registerOutboxFlush, setOutboxStatus],
   );
 
-  const showBanner =
-    !online ||
-    outboxStatus.queued > 0 ||
-    outboxStatus.paused > 0 ||
-    outboxStatus.failed > 0 ||
-    outboxStatus.retrying;
+  const showBanner = outboxBannerVisible(outboxStatus, online);
   const queuedLabel = `${outboxStatus.queued} queued ${
     outboxStatus.queued === 1 ? "message" : "messages"
   }`;
@@ -128,10 +127,11 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
   const failedLabel = `${outboxStatus.failed} failed ${
     outboxStatus.failed === 1 ? "message" : "messages"
   }`;
+  const stalledQueued = outboxStatus.queued > 0 && outboxStatus.stalled > 0;
   const canResume =
     online &&
-    (outboxStatus.queued > 0 || outboxStatus.paused > 0) &&
-    !outboxStatus.retrying;
+    ((outboxStatus.queued > 0 && outboxStatus.stalled > 0) ||
+      outboxStatus.paused > 0);
 
   return (
     <ControlRoomContext.Provider value={contextValue}>
@@ -155,7 +155,7 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
                   outboxStatus.queued > 0
                     ? `You are offline. ${queuedLabel} will send when the connection returns.`
                     : "You are offline. New messages will be queued and sent when the connection returns."
-                ) : outboxStatus.queued > 0 ? (
+                ) : stalledQueued ? (
                   outboxStatus.retrying
                     ? `Sending queued messages… (${outboxStatus.queued} left)`
                     : `${queuedLabel}. ${
@@ -163,14 +163,15 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
                       } will send automatically.`
                 ) : outboxStatus.paused > 0 ? (
                   `${pausedLabel}. Unlock or sign in, then try again.`
-                ) : outboxStatus.retrying ? (
-                  "Retrying queued sends…"
-                ) : (
+                ) : outboxStatus.failed > 0 ? (
                   `${failedLabel}. Retry from the conversation.`
+                ) : (
+                  ""
                 )}
               </span>
               {outboxStatus.paused > 0 &&
-              (outboxStatus.queued > 0 || !online) ? (
+              outboxStatus.queued > 0 &&
+              (!online || stalledQueued) ? (
                 <span className="text-moss">
                   · {pausedLabel} (unlock or sign in)
                 </span>
@@ -181,12 +182,12 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
                   onClick={() => outboxFlushRef.current?.()}
                   className="font-medium text-ink underline decoration-edge underline-offset-3 hover:decoration-signal"
                 >
-                  {outboxStatus.queued > 0 ? "Send now" : "Try again"}
+                  {stalledQueued ? "Send now" : "Try again"}
                 </button>
               ) : null}
-              {outboxStatus.queued > 0 &&
-              outboxStatus.failed > 0 &&
-              online ? (
+              {online &&
+              stalledQueued &&
+              outboxStatus.failed > 0 ? (
                 <span className="text-moss">· {failedLabel}</span>
               ) : null}
             </div>

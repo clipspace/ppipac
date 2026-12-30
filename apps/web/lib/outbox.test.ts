@@ -2,14 +2,17 @@ import { describe, expect, it } from "vitest";
 import type { MediaRef, Message } from "@ppipac/contracts";
 
 import {
+  acceptedServerRow,
   attachOptimisticMedia,
   classifySendFailure,
+  clearOutboxBackoff,
   confirmedOutboxIds,
   createOutboxEntry,
   decideServerFailedMessage,
   decideServerSendResponse,
   findOutboxEntry,
   finishOutboxFlush,
+  isOutboxMessageStalled,
   isOutboxPausedMessage,
   isOutboxQueuedMessage,
   isRetryableFailure,
@@ -26,6 +29,7 @@ import {
   nextOutboxRetryAt,
   optimisticMessageFromEntry,
   outboxBackoffMs,
+  outboxBannerVisible,
   outboxCounts,
   outboxFailureDisposition,
   outboxWaitReason,
@@ -42,10 +46,12 @@ import {
   serializeOutboxEntries,
   serverFailedAutoRequeueCode,
   serverMessageRemoteId,
+  stalledOutboxCount,
   updateOutboxAfterUpload,
   upsertOutboxEntry,
   OUTBOX_MAX_BACKOFF_MS,
   OUTBOX_MAX_UNKNOWN_ATTEMPTS,
+  OUTBOX_STALLED_MS,
   type NewOutboxEntry,
   type OutboxEntry,
 } from "./outbox";
@@ -561,15 +567,111 @@ describe("uncertain pending 201 rows and reconcile", () => {
     expect(confirmedOutboxIds([sent], [queued])).toEqual(["c1"]);
   });
 
-  it("renders an uncertain retry as subtle queued copy", () => {
+  it("renders an uncertain retry as subtle queued copy only once stalled", () => {
     const base = entry();
     const [retry] = markOutboxRetry([base], "client-1", "unconfirmed", 2_000);
     const row = optimisticMessageFromEntry(retry!, "user-1") as Message;
     expect(isOutboxQueuedMessage(row)).toBe(true);
-    expect(outboxWaitReason(row, true)).toBe("retry");
+    expect(outboxWaitReason(row, true, 3_000)).toBeNull();
+    expect(isOutboxMessageStalled(row, 3_000)).toBe(false);
+    expect(outboxWaitReason(row, true, 2_000 + OUTBOX_STALLED_MS)).toBe(
+      "retry",
+    );
+    expect(isOutboxMessageStalled(row, 2_000 + OUTBOX_STALLED_MS)).toBe(true);
     expect(
       (row.raw_metadata as { outbox?: { error?: string } }).outbox?.error,
     ).toBe("unconfirmed");
+  });
+
+  it("presents a pending row with a bridge remote id as sent", () => {
+    const pending = {
+      status: "pending" as const,
+      raw_metadata: null,
+      remote_id: "wa-remote-1",
+    };
+    expect(acceptedServerRow(pending)).toMatchObject({ status: "sent" });
+    expect(
+      acceptedServerRow({
+        ...pending,
+        remote_id: null,
+        raw_metadata: { remote_id: "wa-remote-2" },
+      }),
+    ).toMatchObject({ status: "sent" });
+    expect(acceptedServerRow({ ...pending, remote_id: null }).status).toBe(
+      "pending",
+    );
+    expect(
+      acceptedServerRow({
+        status: "failed" as const,
+        raw_metadata: null,
+        remote_id: "wa-remote-1",
+      }).status,
+    ).toBe("failed");
+  });
+});
+
+describe("outbox backoff and quiet UI", () => {
+  it("ignores queued backoff on reconnect/unlock/foreground", () => {
+    const base = markOutboxRetry([entry()], "client-1", "network_error", 2_000);
+    expect(nextOutboxEntry(base, 2_500)).toBeNull();
+    const cleared = clearOutboxBackoff(base, 2_500);
+    expect(cleared[0]?.next_attempt_at).toBeNull();
+    expect(nextOutboxEntry(cleared, 2_500)?.client_id).toBe("client-1");
+    expect(nextOutboxRetryAt(cleared)).toBeNull();
+
+    const paused = markOutboxPaused([entry()], "client-1", "locked", 2_000);
+    expect(clearOutboxBackoff(paused, 2_500)[0]?.paused).toBe(true);
+  });
+
+  it("counts stalled queued entries and keeps the online banner quiet", () => {
+    const created = entry();
+    const now = Date.parse(created.created_at);
+    expect(stalledOutboxCount([created], now + 1_000)).toBe(0);
+    expect(stalledOutboxCount([created], now + OUTBOX_STALLED_MS)).toBe(1);
+    expect(
+      outboxBannerVisible(
+        { queued: 1, paused: 0, failed: 0, stalled: 0 },
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      outboxBannerVisible(
+        { queued: 1, paused: 0, failed: 0, stalled: 1 },
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      outboxBannerVisible(
+        { queued: 1, paused: 0, failed: 0, stalled: 0 },
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      outboxBannerVisible(
+        { queued: 0, paused: 1, failed: 0, stalled: 0 },
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      outboxBannerVisible(
+        { queued: 0, paused: 0, failed: 1, stalled: 0 },
+        true,
+      ),
+    ).toBe(true);
+  });
+
+  it("settles an accepted send with no retry scheduled", () => {
+    const queued = entry();
+    const accepted = acceptedServerRow({
+      status: "pending" as const,
+      raw_metadata: null,
+      remote_id: "wa-remote-1",
+    });
+    expect(accepted.status).toBe("sent");
+    const remaining = removeOutboxEntry([queued], "client-1");
+    expect(remaining).toEqual([]);
+    expect(nextOutboxEntry(remaining, Date.now())).toBeNull();
+    expect(nextOutboxRetryAt(remaining)).toBeNull();
   });
 });
 
@@ -681,6 +783,10 @@ describe("outbox flush gate", () => {
     expect(done.rerun).toBe(true);
     expect(done.gate).toEqual({ flushing: false, resumePending: false });
     expect(finishOutboxFlush(done.gate).rerun).toBe(false);
+
+    const ignored = requestOutboxFlush(first.gate, { ignoreBackoff: true });
+    expect(ignored.start).toBe(false);
+    expect(ignored.gate.resumePending).toBe(true);
   });
 });
 

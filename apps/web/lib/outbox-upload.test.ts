@@ -368,17 +368,23 @@ describe("what a waiting message says", () => {
 
   it("does not mention the connection for an upload while online", () => {
     const [uploading] = start([photo()], "p1");
-    expect(outboxWaitReason(row(uploading!), true)).toBeNull();
+    expect(outboxWaitReason(row(uploading!), true, 1_000)).toBeNull();
     // Rebuilt after a chat switch or reload, before its turn comes.
-    expect(outboxWaitReason(row(photo()), true)).toBeNull();
-    expect(outboxWaitReason(row(photo()), false)).toBe("connection");
+    expect(outboxWaitReason(row(photo()), true, 1_000)).toBeNull();
+    expect(outboxWaitReason(row(photo()), false, 1_000)).toBe("connection");
+    expect(outboxWaitReason(row(photo()), true, 1_000 + 12_000)).toBe("retry");
   });
 
   it("tells a lost connection from a server that has to be asked again", () => {
-    const [lost] = markOutboxRetry([photo()], "p1", "server_unreachable");
-    const [busy] = markOutboxRetry([photo()], "p1", "rate_limited");
-    expect(outboxWaitReason(row(lost!), true)).toBe("connection");
-    expect(outboxWaitReason(row(busy!), true)).toBe("retry");
+    const [lost] = markOutboxRetry([photo()], "p1", "server_unreachable", 2_000);
+    const [busy] = markOutboxRetry([photo()], "p1", "rate_limited", 2_000);
+    // Healthy online retries stay quiet until they are actually stalled.
+    expect(outboxWaitReason(row(lost!), true, 3_000)).toBeNull();
+    expect(outboxWaitReason(row(busy!), true, 3_000)).toBeNull();
+    expect(outboxWaitReason(row(lost!), true, 2_000 + 12_000)).toBe(
+      "connection",
+    );
+    expect(outboxWaitReason(row(busy!), true, 2_000 + 12_000)).toBe("retry");
     expect(uploadRetryNotice(new ApiError(503, "unavailable", "x"), true)).toBe("outbox.uploadRetry");
     expect(uploadRetryNotice(new ApiError(0, "server_unreachable", "x"), true)).toBe("outbox.noConnection");
   });

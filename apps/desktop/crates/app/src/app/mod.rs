@@ -1002,6 +1002,8 @@ pub struct App {
     pub send_in_flight: bool,
     /// Cached outgoing rows waiting for automatic retry (queued or network failed).
     pub outbox_queued_count: usize,
+    /// Queued rows older than the quiet threshold, shown even while online.
+    pub outbox_stalled_count: usize,
     /// Cached outgoing rows paused after auth/locked failures until unlock/sign-in.
     pub outbox_paused_count: usize,
     /// True while an automatic outbox retry is in flight.
@@ -1196,6 +1198,7 @@ impl App {
             failed_retry_errors: HashMap::new(),
             send_in_flight: false,
             outbox_queued_count: 0,
+            outbox_stalled_count: 0,
             outbox_paused_count: 0,
             outbox_retrying: false,
             outbox_retry_after: HashMap::new(),
@@ -2087,6 +2090,7 @@ impl App {
                 self.outbox_retrying = false;
                 match result {
                     Ok(message) => {
+                        let message = outbox::accepted_server_message(message);
                         let decision = outbox::decide_send_response(&message);
                         let detail = message.safe_send_error_detail();
                         if let Err(error) =
@@ -4335,6 +4339,7 @@ impl App {
                     mark_input();
                     return self.update(Message::LockNow);
                 }
+                self.refresh_outbox_status();
                 let typing = self.typing_stop_task();
                 let retry = self.maybe_auto_retry();
                 Task::batch([typing, retry])
@@ -4355,6 +4360,9 @@ impl App {
                 window::Event::FileDropped(path) => self.update(Message::FileDropped(path)),
                 window::Event::Focused => {
                     if self.screen == Screen::Workspace {
+                        // Foreground is a fresh trigger: ignore remaining
+                        // per-row backoff and flush immediately.
+                        self.outbox_retry_after.clear();
                         self.requeue_cached_failed_outbox();
                         let read = self.mark_read_if_needed();
                         let retry = self.maybe_auto_retry();
@@ -4786,6 +4794,7 @@ impl App {
         self.mute_notice = None;
         self.send_in_flight = false;
         self.outbox_queued_count = 0;
+        self.outbox_stalled_count = 0;
         self.outbox_paused_count = 0;
         self.outbox_retrying = false;
         self.outbox_retry_after.clear();
@@ -4855,6 +4864,7 @@ impl App {
         let Some(api) = self.api.clone() else {
             return Task::none();
         };
+        let retry = self.maybe_auto_retry();
         Task::batch([
             Task::perform(
                 async move { api.bootstrap().await.map_err(|error| error.user_message()) },
@@ -4864,6 +4874,7 @@ impl App {
             self.refresh_accounts(),
             self.refresh_preferences(),
             self.mark_read_if_needed(),
+            retry,
         ])
     }
 
@@ -6072,17 +6083,36 @@ impl App {
 
     fn refresh_outbox_status(&mut self) {
         let mut queued = 0;
+        let mut stalled = 0;
         let mut paused = 0;
-        if let Ok(messages) = self.cache.load_outgoing_unsettled_messages() {
-            for message in &messages {
-                if outbox::is_paused(message) {
-                    paused += 1;
-                } else if auto_retry_eligible(message) {
-                    queued += 1;
+        let messages = self
+            .cache
+            .load_outgoing_unsettled_messages()
+            .unwrap_or_default();
+        let now = Utc::now();
+        for message in &messages {
+            if outbox::is_paused(message) {
+                paused += 1;
+            } else if auto_retry_eligible(message) {
+                queued += 1;
+                if outbox::queued_row_stalled(message, now) {
+                    stalled += 1;
                 }
             }
         }
+        // Reset per-row backoff state once a row settles (success/delete).
+        let unsettled: HashSet<&str> = messages
+            .iter()
+            .flat_map(|message| {
+                std::iter::once(message.id.as_str()).chain(message.client_id.as_deref())
+            })
+            .collect();
+        self.outbox_attempts
+            .retain(|key, _| unsettled.contains(key.as_str()));
+        self.outbox_retry_after
+            .retain(|key, _| unsettled.contains(key.as_str()));
         self.outbox_queued_count = queued;
+        self.outbox_stalled_count = stalled;
         self.outbox_paused_count = paused;
     }
 
@@ -6846,21 +6876,24 @@ impl App {
             RealtimeEvent::Connected => {
                 self.ws_state = WsState::Live;
                 self.sync_state = SyncState::Syncing;
-                // Reconnected: clear per-row backoff so queued sends flush as
-                // soon as the sync pass finishes.
+                // Reconnected: clear per-row backoff so queued sends flush now.
                 self.outbox_retry_after.clear();
                 let Some(api) = self.api.clone() else {
                     return Task::none();
                 };
                 let since = self.cursor.clone();
-                Task::perform(
-                    async move {
-                        api.sync(since.as_deref())
-                            .await
-                            .map_err(|error| error.user_message())
-                    },
-                    Message::SyncDone,
-                )
+                let retry = self.maybe_auto_retry();
+                Task::batch([
+                    Task::perform(
+                        async move {
+                            api.sync(since.as_deref())
+                                .await
+                                .map_err(|error| error.user_message())
+                        },
+                        Message::SyncDone,
+                    ),
+                    retry,
+                ])
             }
             RealtimeEvent::Disconnected { .. } => {
                 self.ws_state = WsState::Offline;
@@ -8242,5 +8275,43 @@ mod tests {
             select_retry_candidate(&rows, &retry_after, now + Duration::from_secs(31))
                 .expect("chat a after backoff");
         assert_eq!(picked_after.id, "local-a");
+
+        // Reconnect/foreground/auth unlock clears the gate, flushing now.
+        retry_after.clear();
+        let immediate = select_retry_candidate(&rows, &retry_after, now).expect("immediate");
+        assert_eq!(immediate.id, "local-a");
+    }
+
+    #[test]
+    fn accepted_pending_rows_settle_and_stay_quiet_online() {
+        let mut accepted = saved("m-accepted");
+        accepted.direction = "outgoing".to_owned();
+        accepted.status = "pending".to_owned();
+        accepted.client_id = Some("client-accepted".to_owned());
+        accepted.remote_id = Some("wa-remote-9".to_owned());
+        assert!(outbox::is_accepted_pending(&accepted));
+        assert!(!auto_retry_eligible(&accepted));
+        assert!(!retry_allowed(&accepted, false));
+        let sent = outbox::accepted_server_message(accepted.clone());
+        assert_eq!(sent.status, "sent");
+
+        let mut queued = saved("local-q");
+        queued.direction = "outgoing".to_owned();
+        queued.status = "pending".to_owned();
+        queued.client_id = Some("client-q".to_owned());
+        queued.timestamp = "2026-12-30T12:00:00Z".to_owned();
+        queued.raw_metadata = Some(serde_json::json!({
+            "optimistic": true,
+            "outbox": { "queued": true, "retryable": true, "code": "unconfirmed", "at": "2026-12-30T12:00:00Z" }
+        }));
+        let fresh = chrono::DateTime::parse_from_rfc3339("2026-12-30T12:00:02Z")
+            .expect("fresh")
+            .with_timezone(&Utc);
+        let stalled = chrono::DateTime::parse_from_rfc3339("2026-12-30T12:00:13Z")
+            .expect("stalled")
+            .with_timezone(&Utc);
+        assert!(!outbox::outbox_wait_detail_visible(&queued, true, fresh));
+        assert!(outbox::outbox_wait_detail_visible(&queued, true, stalled));
+        assert!(outbox::outbox_wait_detail_visible(&queued, false, fresh));
     }
 }

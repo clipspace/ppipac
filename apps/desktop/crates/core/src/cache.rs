@@ -523,6 +523,7 @@ impl Cache {
                 message.direction == "outgoing"
                     && !message.deleted
                     && (message.status == "pending" || message.status == "failed")
+                    && !crate::outbox::is_accepted_pending(message)
             })
             .collect())
     }

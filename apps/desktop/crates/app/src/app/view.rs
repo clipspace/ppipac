@@ -1521,15 +1521,22 @@ impl App {
                 .push(space().height(Length::Fixed(4.0)))
                 .push(label(error.clone(), 10, theme::danger_color()));
         }
-        if self.outbox_queued_count > 0 || self.outbox_paused_count > 0 || self.outbox_retrying {
-            let outbox_text = if self.outbox_retrying {
+        let outbox_online = self.outbox_can_auto_send();
+        let show_queued_outbox = self.outbox_stalled_count > 0 || !outbox_online;
+        if (show_queued_outbox && self.outbox_queued_count > 0)
+            || self.outbox_paused_count > 0
+            || (show_queued_outbox && self.outbox_retrying)
+        {
+            let outbox_text = if !show_queued_outbox {
+                String::new()
+            } else if self.outbox_retrying {
                 if self.outbox_queued_count > 0 {
                     format!(
-                        "Retrying queued sends… ({} queued)",
+                        "Sending queued messages… ({} left)",
                         self.outbox_queued_count
                     )
                 } else {
-                    "Retrying queued send…".to_owned()
+                    "Sending queued message…".to_owned()
                 }
             } else if self.outbox_queued_count > 0 {
                 format!(
@@ -1776,6 +1783,11 @@ impl App {
         caption: Option<&WireMessage>,
     ) -> Element<'static, Message> {
         let outgoing = message.is_outgoing();
+        let outbox_online = self.outbox_can_auto_send();
+        let outbox_now = Utc::now();
+        let queued_like = outbox::is_queued(message) || outbox::is_uncertain_pending(message);
+        let queued_detail =
+            queued_like && outbox::outbox_wait_detail_visible(message, outbox_online, outbox_now);
         // Legacy modes keep using the shared ink/moss/link colours inside both
         // bubbles; YORD's outgoing accent fill gets its own readable ink
         // (mobile's bubbleOutText/metaOut/linkOut).
@@ -1889,7 +1901,7 @@ impl App {
                     " · caption failed".to_owned()
                 } else if outbox::is_paused(message) {
                     " · Paused".to_owned()
-                } else if outbox::is_queued(message) {
+                } else if queued_detail {
                     " · Queued".to_owned()
                 } else {
                     format!(" · {}", status_label(&message.status))
@@ -1996,7 +2008,7 @@ impl App {
                 .spacing(2)
                 .align_y(Alignment::Center),
             );
-        } else if outbox::is_queued(message) {
+        } else if queued_like && queued_detail {
             body = body.push(label(
                 outbox::waiting_outbox_copy(message),
                 11,

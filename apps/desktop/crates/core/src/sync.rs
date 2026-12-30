@@ -111,12 +111,13 @@ pub fn apply_bootstrap(cache: &Cache, bootstrap: &BootstrapResponse) -> Result<S
         cache.upsert_chat_with_last(entry)?;
         report.chats += 1;
         if let Some(last_message) = &entry.last_message {
+            let last_message = crate::outbox::accepted_server_message(last_message.clone());
             // A local paused optimistic row owns its client_id until unlock or
             // sign-in; do not let a failed server echo clear that state.
-            if !(last_message.is_failed() && find_paused_optimistic(cache, last_message).is_some())
+            if !(last_message.is_failed() && find_paused_optimistic(cache, &last_message).is_some())
             {
-                cache.upsert_message(last_message)?;
-                if let Some(code) = crate::outbox::requeueable_failure_code(last_message) {
+                cache.upsert_message(&last_message)?;
+                if let Some(code) = crate::outbox::requeueable_failure_code(&last_message) {
                     let _ = mark_outbox_queued(cache, &last_message.id, &code)?;
                 }
                 report.messages += 1;
@@ -213,7 +214,10 @@ pub fn apply_sync(cache: &Cache, sync: &SyncResponse) -> Result<SyncReport> {
             // its client_id and server-side idempotency claims the row.
             continue;
         }
-        let message = preserve_pending_metadata(message.clone(), optimistic.as_ref());
+        let message = crate::outbox::accepted_server_message(preserve_pending_metadata(
+            message.clone(),
+            optimistic.as_ref(),
+        ));
         if let Some(client_id) = message.client_id.as_deref() {
             cache.remove_optimistic_for_client_id(&message.chat_id, client_id, &message.id)?;
         }
@@ -268,7 +272,10 @@ pub fn apply_ws_event(cache: &Cache, event: &WsEvent) -> Result<bool> {
             {
                 return Ok(false);
             }
-            let message = preserve_pending_metadata(message.clone(), optimistic.as_ref());
+            let message = crate::outbox::accepted_server_message(preserve_pending_metadata(
+                message.clone(),
+                optimistic.as_ref(),
+            ));
             if let Some(client_id) = message.client_id.as_deref() {
                 cache.remove_optimistic_for_client_id(&message.chat_id, client_id, &message.id)?;
             }
@@ -449,7 +456,10 @@ pub fn reconcile_optimistic(cache: &Cache, local_id: &str, server_message: &Mess
                     .filter(is_optimistic)
             })
         });
-    let server_message = preserve_pending_metadata(server_message.clone(), optimistic.as_ref());
+    let server_message = crate::outbox::accepted_server_message(preserve_pending_metadata(
+        server_message.clone(),
+        optimistic.as_ref(),
+    ));
     cache.remove_message(local_id)?;
     if let Some(client_id) = server_message.client_id.as_deref() {
         cache.remove_optimistic_for_client_id(
@@ -968,6 +978,29 @@ mod tests {
             chats[0].last_message.as_ref().map(|m| m.id.as_str()),
             Some("m1")
         );
+    }
+
+    #[test]
+    fn accepted_pending_rows_are_stored_as_sent() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache.upsert_chat(&chat("c1")).expect("chat");
+        let mut dispatched = message("m1", "c1", "2026-12-02T18:00:01Z", "hello");
+        dispatched.direction = "outgoing".to_owned();
+        dispatched.status = "pending".to_owned();
+        dispatched.remote_id = Some("wa-remote-1".to_owned());
+        apply_ws_event(&cache, &WsEvent::MessageNew(dispatched.clone())).expect("ws");
+        let stored = cache.get_message("m1").expect("get").expect("row");
+        assert_eq!(stored.status, "sent");
+
+        let local = optimistic_message("c1", "second", None, false);
+        cache.upsert_message(&local).expect("local");
+        let mut pending = message("m2", "c1", "2026-12-02T18:00:02Z", "second");
+        pending.direction = "outgoing".to_owned();
+        pending.status = "pending".to_owned();
+        pending.remote_id = Some("wa-remote-2".to_owned());
+        reconcile_optimistic(&cache, &local.id, &pending).expect("reconcile");
+        let stored = cache.get_message("m2").expect("get").expect("row");
+        assert_eq!(stored.status, "sent");
     }
 
     #[test]

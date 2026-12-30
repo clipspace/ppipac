@@ -70,8 +70,10 @@ import {
   isReservedClientId,
 } from "@/lib/media-group";
 import {
+  acceptedServerRow,
   attachOptimisticMedia,
   classifySendFailure,
+  clearOutboxBackoff,
   confirmedOutboxIds,
   createOutboxEntry,
   decideServerSendResponse,
@@ -104,6 +106,7 @@ import {
   serverMessageRemoteId,
   isServerMessageConfirmed,
   isUncertainServerPending,
+  stalledOutboxCount,
   upsertOutboxEntry,
   waitingOutboxCount,
   type OutboxEntry,
@@ -239,7 +242,10 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const outboxHydratedForRef = useRef<string | null>(null);
   const outboxTimerRef = useRef<number | null>(null);
   const flushOutboxRef = useRef<
-    ((options?: { resumePaused?: boolean }) => Promise<void>) | null
+    ((options?: {
+      resumePaused?: boolean;
+      ignoreBackoff?: boolean;
+    }) => Promise<void>) | null
   >(null);
   const userRef = useRef(user);
   userRef.current = user;
@@ -361,9 +367,10 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   }, [loadChats]);
 
   // Snoozes expire on the client clock; re-render the list so a due chat
-  // returns to the inbox without a round trip.
+  // returns to the inbox without a round trip. Also lets stalled outbox rows
+  // surface after the quiet threshold.
   useEffect(() => {
-    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    const timer = window.setInterval(() => setNowMs(Date.now()), 5_000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -455,7 +462,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       void loadChats(true);
       void syncChats();
     }
-    void flushOutboxRef.current?.({ resumePaused: true });
+    void flushOutboxRef.current?.({ resumePaused: true, ignoreBackoff: true });
   }, [readyCount, loadChats, syncChats]);
 
   const markRead = useCallback(async (id: string) => {
@@ -709,13 +716,16 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       const uid = outboxUserIdRef.current;
       const currentUser = userRef.current;
       if (!uid || !currentUser) return [...incoming];
-      const result = requeueServerFailedOutbox(incoming, outboxRef.current, {
+      const rows = incoming.map(
+        (raw) => acceptedServerRow(raw as BetaMessage) as Message,
+      );
+      const result = requeueServerFailedOutbox(rows, outboxRef.current, {
         senderId: currentUser.id,
         nowMs: Date.now(),
       });
       if (result.changed) commitOutbox(result.entries);
       let removed = false;
-      for (const raw of incoming) {
+      for (const raw of rows) {
         if (raw.direction !== "outgoing") continue;
         const clientId = raw.client_id?.trim();
         if (!clientId) continue;
@@ -732,7 +742,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         void deleteOutboxMedia(uid, entry.client_id);
         removed = true;
       }
-      const nextMessages = incoming.map((raw) => {
+      const nextMessages = rows.map((raw) => {
         if (raw.direction !== "outgoing") return raw;
         const clientId = raw.client_id?.trim();
         const entry =
@@ -752,7 +762,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         if (typeof navigator !== "undefined" && navigator.onLine === false) {
           scheduleOutboxTimer();
         } else {
-          void flushOutboxRef.current?.();
+          void flushOutboxRef.current?.({ ignoreBackoff: true });
         }
       }
       return nextMessages;
@@ -853,7 +863,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         updateOutboxRows(rowId, entryChatId, (current) =>
           attachOptimisticMedia(current, rowId, outcome.media),
         );
-        void flushOutboxRef.current?.();
+        void flushOutboxRef.current?.({ ignoreBackoff: true });
         return;
       }
       if (outcome.result === "missing" || outcome.result === "fail") {
@@ -897,28 +907,45 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   );
 
   const flushOutbox = useCallback(
-    async (options?: { resumePaused?: boolean }) => {
+    async (options?: { resumePaused?: boolean; ignoreBackoff?: boolean }) => {
       const uid = outboxUserIdRef.current;
       if (!uid || lockedRef.current || !userRef.current) return;
       if (!ownsOutbox(ownerRef.current)) return;
       if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      if (options?.resumePaused) {
+        const pausedEntries = outboxRef.current.filter(
+          (entry) => entry.status === "queued" && entry.paused,
+        );
+        if (pausedEntries.length > 0) {
+          commitOutbox(resumePausedOutboxEntries(outboxRef.current, Date.now()));
+          for (const paused of pausedEntries) {
+            updateOutboxRows(paused.temporary_id, paused.chat_id, (current) =>
+              markOptimisticQueued(current, paused.temporary_id, null),
+            );
+          }
+        }
+      }
+      if (options?.ignoreBackoff) {
+        const before = new Map(
+          outboxRef.current.map((entry) => [entry.client_id, entry]),
+        );
+        const cleared = clearOutboxBackoff(outboxRef.current, Date.now());
+        if (cleared !== outboxRef.current) {
+          commitOutbox(cleared);
+          for (const entry of outboxRef.current) {
+            if (before.get(entry.client_id)?.updated_at === entry.updated_at) {
+              continue;
+            }
+            updateOutboxRows(entry.temporary_id, entry.chat_id, (current) =>
+              reflectOutboxEntry(current, entry),
+            );
+          }
+        }
+      }
       const requested = requestOutboxFlush(outboxFlushGateRef.current, options);
       outboxFlushGateRef.current = requested.gate;
       if (!requested.start) return;
       try {
-        if (options?.resumePaused) {
-          const pausedEntries = outboxRef.current.filter(
-            (entry) => entry.status === "queued" && entry.paused,
-          );
-          if (pausedEntries.length > 0) {
-            commitOutbox(resumePausedOutboxEntries(outboxRef.current, Date.now()));
-            for (const paused of pausedEntries) {
-              updateOutboxRows(paused.temporary_id, paused.chat_id, (current) =>
-                markOptimisticQueued(current, paused.temporary_id, null),
-              );
-            }
-          }
-        }
         // An entry another tab is sending counts too: if that tab goes away,
         // this one is next in line and finishes it.
         if (
@@ -1012,7 +1039,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
               if (decision.action === "reconcile") {
                 commitOutbox(removeOutboxEntry(outboxRef.current, clientId));
                 void deleteOutboxMedia(uid, clientId);
-                reconcileSavedRow(entry, saved);
+                reconcileSavedRow(entry, acceptedServerRow(savedRow));
                 continue;
               }
               if (
@@ -1147,7 +1174,10 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         setOutboxFlushing(false);
         if (finished.rerun) {
           window.setTimeout(() => {
-            void flushOutboxRef.current?.({ resumePaused: true });
+            void flushOutboxRef.current?.({
+              resumePaused: true,
+              ignoreBackoff: true,
+            });
           }, 0);
         } else {
           scheduleOutboxTimer();
@@ -1345,7 +1375,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     outboxRef.current = stored;
     commitOutbox(openOutboxEntries(stored, outboxLock.holds(user.id)));
     void pruneOutboxMedia(user.id);
-    void flushOutboxRef.current?.();
+    void flushOutboxRef.current?.({ resumePaused: true, ignoreBackoff: true });
   }, [commitOutbox, locked, scheduleOutboxTimer, user?.id]);
 
   useEffect(() => {
@@ -1381,13 +1411,14 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     const wasUnlocked = authUnlockedRef.current;
     authUnlockedRef.current = unlocked;
     if (unlocked && !wasUnlocked) {
-      void flushOutboxRef.current?.({ resumePaused: true });
+      void flushOutboxRef.current?.({ resumePaused: true, ignoreBackoff: true });
     }
   }, [authStatus, locked, user?.id]);
 
   useEffect(() => {
     const counts = outboxCounts(outboxEntries);
     const waiting = waitingOutboxCount(outboxEntries);
+    const stalled = stalledOutboxCount(outboxEntries, nowMs);
     const sending = outboxEntries.filter((entry) => entry.status === "sending");
     const retrying =
       outboxFlushing &&
@@ -1400,12 +1431,13 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       paused: counts.paused,
       failed: counts.failed,
       retrying,
+      stalled,
     });
-  }, [outboxEntries, outboxFlushing, setOutboxStatus]);
+  }, [outboxEntries, outboxFlushing, nowMs, setOutboxStatus]);
 
   useEffect(() => {
     registerOutboxFlush(() => {
-      void flushOutboxRef.current?.({ resumePaused: true });
+      void flushOutboxRef.current?.({ resumePaused: true, ignoreBackoff: true });
     });
     return () => registerOutboxFlush(null);
   }, [registerOutboxFlush]);
@@ -1413,12 +1445,12 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   useEffect(() => {
     const onOnline = () => {
       void refreshCurrentServerRows();
-      void flushOutboxRef.current?.({ resumePaused: true });
+      void flushOutboxRef.current?.({ resumePaused: true, ignoreBackoff: true });
     };
     const onVisibility = () => {
       if (document.visibilityState === "visible" && navigator.onLine) {
         void refreshCurrentServerRows();
-        void flushOutboxRef.current?.({ resumePaused: true });
+        void flushOutboxRef.current?.({ resumePaused: true, ignoreBackoff: true });
       }
     };
     window.addEventListener("online", onOnline);
@@ -1655,7 +1687,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           });
           return;
         }
-        void flushOutbox();
+        void flushOutbox({ ignoreBackoff: true });
         return;
       }
       const captionTarget =
@@ -1757,7 +1789,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         });
         return;
       }
-      void flushOutbox();
+      void flushOutbox({ ignoreBackoff: true });
     },
     [
       activeAccount?.id,
@@ -1803,7 +1835,8 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             outboxUploads.forget(id);
             if (user?.id) void deleteOutboxMedia(user.id, id);
           },
-          flush: () => void flushOutboxRef.current?.(),
+          flush: () =>
+            void flushOutboxRef.current?.({ ignoreBackoff: true }),
         },
         message,
       );

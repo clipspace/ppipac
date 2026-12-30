@@ -4,6 +4,7 @@
 //! automatic retry, how long to wait before trying again, and how cached
 //! server errors map to network/transient/auth/locked/permanent buckets.
 
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use crate::error::CoreError;
@@ -11,6 +12,8 @@ use crate::models::Message;
 
 pub const RETRY_BASE_BACKOFF_MS: u64 = 2_000;
 pub const RETRY_MAX_BACKOFF_MS: u64 = 60_000;
+/// A queued row older than this is stuck enough to surface in the UI.
+pub const OUTBOX_STALLED_MS: i64 = 12_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendFailureKind {
@@ -208,6 +211,60 @@ pub fn is_uncertain_pending(message: &Message) -> bool {
         && message_remote_id(message).is_none()
 }
 
+/// A pending row that already carries a bridge remote id was accepted by the
+/// bridge, so it must not be retried or block the chat's FIFO head.
+#[must_use]
+pub fn is_accepted_pending(message: &Message) -> bool {
+    message.status == "pending" && message_remote_id(message).is_some()
+}
+
+/// Present an accepted pending row as sent; other statuses stay untouched.
+#[must_use]
+pub fn accepted_server_message(mut message: Message) -> Message {
+    if is_accepted_pending(&message) {
+        message.status = "sent".to_owned();
+    }
+    message
+}
+
+fn outbox_since_ms(message: &Message) -> Option<i64> {
+    outbox_object(message)
+        .and_then(|outbox| outbox.get("at"))
+        .and_then(Value::as_str)
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|at| at.timestamp_millis())
+        .or_else(|| {
+            DateTime::parse_from_rfc3339(&message.timestamp)
+                .ok()
+                .map(|at| at.timestamp_millis())
+        })
+}
+
+/// A queued (or uncertain pending) row still waiting after the calm threshold.
+#[must_use]
+pub fn queued_row_stalled(message: &Message, now: DateTime<Utc>) -> bool {
+    if !is_queued(message) && !is_uncertain_pending(message) {
+        return false;
+    }
+    let Some(since) = outbox_since_ms(message) else {
+        return false;
+    };
+    now.timestamp_millis().saturating_sub(since) >= OUTBOX_STALLED_MS
+}
+
+/// Online, a healthy send stays quiet; offline, locked, failed or stalled rows
+/// still show their queued copy and Send now action.
+#[must_use]
+pub fn outbox_wait_detail_visible(message: &Message, online: bool, now: DateTime<Utc>) -> bool {
+    if message.is_failed() || is_paused(message) {
+        return true;
+    }
+    if !online {
+        return true;
+    }
+    queued_row_stalled(message, now)
+}
+
 /// True when an outgoing message is a queued grey bubble with a subtle wait reason.
 #[must_use]
 pub fn waiting_outbox_copy(message: &Message) -> &'static str {
@@ -370,7 +427,7 @@ pub fn is_queued(message: &Message) -> bool {
 /// by a crash/interruption.
 #[must_use]
 pub fn can_retry(message: &Message) -> bool {
-    if message.direction != "outgoing" || message.deleted {
+    if message.direction != "outgoing" || message.deleted || is_accepted_pending(message) {
         return false;
     }
     message.is_failed()
@@ -389,7 +446,7 @@ pub fn message_auto_retryable(message: &Message) -> bool {
 /// Whether a cached row should be picked up by the automatic outbox worker.
 #[must_use]
 pub fn should_auto_retry(message: &Message) -> bool {
-    if message.direction != "outgoing" || message.deleted {
+    if message.direction != "outgoing" || message.deleted || is_accepted_pending(message) {
         return false;
     }
     if message
@@ -436,6 +493,7 @@ where
             message.direction == "outgoing"
                 && !message.deleted
                 && (message.status == "pending" || message.status == "failed")
+                && !is_accepted_pending(message)
         })
         .collect();
     ordered.sort_by(|left, right| {
@@ -925,5 +983,87 @@ mod tests {
         let rows = vec![paused_head, c3_later, other_chat];
         let picked = select_auto_retry_head(&rows, should_auto_retry).expect("other chat");
         assert_eq!(picked.id, "local-3");
+    }
+
+    #[test]
+    fn accepted_pending_with_remote_id_settles_as_sent() {
+        let mut pending = message();
+        pending.id = "m1".to_owned();
+        pending.raw_metadata = None;
+        pending.status = "pending".to_owned();
+        pending.remote_id = Some("wa-remote-1".to_owned());
+        assert!(is_accepted_pending(&pending));
+        assert!(accepted_server_message(pending.clone()).status == "sent");
+        assert!(!can_retry(&pending));
+        assert!(!should_auto_retry(&pending));
+
+        let mut failed = pending.clone();
+        failed.status = "failed".to_owned();
+        assert!(!is_accepted_pending(&failed));
+        assert_eq!(accepted_server_message(failed.clone()).status, "failed");
+
+        let mut uncertain = pending.clone();
+        uncertain.remote_id = None;
+        assert!(!is_accepted_pending(&uncertain));
+        assert_eq!(accepted_server_message(uncertain).status, "pending");
+    }
+
+    #[test]
+    fn accepted_pending_head_does_not_block_later_sends() {
+        let mut accepted = message();
+        accepted.id = "m1".to_owned();
+        accepted.chat_id = "c1".to_owned();
+        accepted.timestamp = "2026-12-27T10:00:00Z".to_owned();
+        accepted.raw_metadata = None;
+        accepted.remote_id = Some("wa-remote-1".to_owned());
+
+        let mut later = message();
+        later.id = "local-2".to_owned();
+        later.chat_id = "c1".to_owned();
+        later.client_id = Some("client-2".to_owned());
+        later.timestamp = "2026-12-27T10:00:01Z".to_owned();
+        later.raw_metadata = Some(json!({ "optimistic": true }));
+
+        let rows = vec![accepted, later];
+        let picked = select_auto_retry_head(&rows, should_auto_retry).expect("later row");
+        assert_eq!(picked.id, "local-2");
+    }
+
+    #[test]
+    fn queued_ui_stays_quiet_while_online_unless_stalled() {
+        let now = DateTime::parse_from_rfc3339("2026-12-27T10:00:13Z")
+            .expect("now")
+            .with_timezone(&Utc);
+        let mut queued = message();
+        queued.raw_metadata = Some(json!({
+            "optimistic": true,
+            "outbox": { "queued": true, "retryable": true, "code": "network_error", "at": "2026-12-27T10:00:00Z" }
+        }));
+        assert!(!queued_row_stalled(
+            &queued,
+            now - chrono::Duration::seconds(5)
+        ));
+        assert!(!outbox_wait_detail_visible(
+            &queued,
+            true,
+            now - chrono::Duration::seconds(5)
+        ));
+        assert!(queued_row_stalled(&queued, now));
+        assert!(outbox_wait_detail_visible(&queued, true, now));
+        assert!(outbox_wait_detail_visible(
+            &queued,
+            false,
+            now - chrono::Duration::seconds(5)
+        ));
+
+        let mut paused = queued.clone();
+        paused.raw_metadata = Some(json!({
+            "outbox": { "queued": true, "paused": true, "code": "locked" }
+        }));
+        assert!(outbox_wait_detail_visible(
+            &paused,
+            true,
+            now - chrono::Duration::seconds(5)
+        ));
     }
 }

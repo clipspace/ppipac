@@ -521,19 +521,29 @@ export function MessageItem({
               Paused · unlock or sign in
             </span>
           ) : waitReason ? (
-            <span
-              className="inline-flex items-center gap-1 text-moss"
-              title={
-                waitReason === "connection"
-                  ? t("outbox.sendsOnlineHint")
-                  : t("outbox.willRetryHint")
-              }
-            >
-              <ClockIcon className="h-3 w-3" />
-              {waitReason === "connection"
-                ? t("outbox.sendsOnline")
-                : t("outbox.willRetry")}
-            </span>
+            <>
+              <span
+                className="inline-flex items-center gap-1 text-moss"
+                title={
+                  waitReason === "connection"
+                    ? t("outbox.sendsOnlineHint")
+                    : t("outbox.willRetryHint")
+                }
+              >
+                <ClockIcon className="h-3 w-3" />
+                {waitReason === "connection"
+                  ? t("outbox.sendsOnline")
+                  : t("outbox.willRetry")}
+              </span>
+              <button
+                type="button"
+                onClick={() => onRetry(message)}
+                className="inline-flex min-h-6 items-center gap-1 text-moss underline decoration-edge underline-offset-2 hover:decoration-signal"
+              >
+                <RetryIcon className="h-3 w-3" />
+                Send now
+              </button>
+            </>
           ) : (
             <span
               className="inline-flex items-center gap-1"

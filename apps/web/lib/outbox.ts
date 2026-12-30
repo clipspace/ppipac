@@ -97,6 +97,8 @@ export const OUTBOX_BASE_BACKOFF_MS = 1_000;
 export const OUTBOX_MAX_BACKOFF_MS = 60_000;
 /** Unknown failures retry a few times with backoff, then become permanent. */
 export const OUTBOX_MAX_UNKNOWN_ATTEMPTS = 3;
+/** A queued row older than this is stuck enough to surface in the UI. */
+export const OUTBOX_STALLED_MS = 12_000;
 
 function iso(ms: number): string {
   return new Date(ms).toISOString();
@@ -481,6 +483,27 @@ export function resumePausedOutboxEntries(
         }
       : entry,
   );
+}
+
+/** Clear queued retry delays so a reconnect/unlock/foreground flushes now. */
+export function clearOutboxBackoff(
+  entries: readonly OutboxEntry[],
+  nowMs = Date.now(),
+): OutboxEntry[] {
+  const timestamp = iso(nowMs);
+  let changed = false;
+  const next = entries.map((entry) => {
+    if (
+      entry.status !== "queued" ||
+      entry.paused ||
+      entry.next_attempt_at === null
+    ) {
+      return entry;
+    }
+    changed = true;
+    return { ...entry, next_attempt_at: null, updated_at: timestamp };
+  });
+  return changed ? next : (entries as OutboxEntry[]);
 }
 
 export function outboxBackoffMs(attempts: number): number {
@@ -996,6 +1019,27 @@ export function isUncertainServerPending(
   );
 }
 
+/**
+ * A pending row that carries a bridge remote id was accepted by the bridge:
+ * present it as sent, not as still queued. Failed/sent/delivered rows keep
+ * their own status.
+ */
+export function acceptedServerRow<
+  T extends { status: string; raw_metadata?: Message["raw_metadata"] } & {
+    remote_id?: string | null;
+  },
+>(message: T): T {
+  if (message.status !== "pending") return message;
+  if (
+    serverMessageRemoteId(
+      message as Pick<Message, "raw_metadata"> & { remote_id?: string | null },
+    ) === null
+  ) {
+    return message;
+  }
+  return { ...message, status: "sent" };
+}
+
 export type ServerSendAction =
   | "reconcile"
   | "retry"
@@ -1181,11 +1225,9 @@ export function requeueServerFailedOutbox(
   return { entries: nextEntries, requeued, changed };
 }
 
-/**
- * Queued messages worth announcing. One that only waits for the message before
- * it to finish sending or uploading is on its way, not stuck.
- */
-export function waitingOutboxCount(entries: readonly OutboxEntry[]): number {
+function waitingOutboxEntries(
+  entries: readonly OutboxEntry[],
+): OutboxEntry[] {
   const busyChats = new Set(
     outboxChatHeads(entries)
       .filter((head) => head.status === "sending")
@@ -1194,7 +1236,46 @@ export function waitingOutboxCount(entries: readonly OutboxEntry[]): number {
   return entries.filter(
     (entry) =>
       entry.status === "queued" && !entry.paused && !busyChats.has(entry.chat_id),
-  ).length;
+  );
+}
+
+/**
+ * Queued messages worth announcing. One that only waits for the message before
+ * it to finish sending or uploading is on its way, not stuck.
+ */
+export function waitingOutboxCount(entries: readonly OutboxEntry[]): number {
+  return waitingOutboxEntries(entries).length;
+}
+
+/** Queued rows that have been stuck for longer than the calm threshold. */
+export function stalledOutboxCount(
+  entries: readonly OutboxEntry[],
+  nowMs = Date.now(),
+): number {
+  return waitingOutboxEntries(entries).filter((entry) => {
+    const created = Date.parse(entry.created_at);
+    return Number.isFinite(created) && nowMs - created >= OUTBOX_STALLED_MS;
+  }).length;
+}
+
+export interface OutboxBannerVisibility {
+  queued: number;
+  paused: number;
+  failed: number;
+  stalled: number;
+}
+
+/**
+ * Online, a healthy queue being delivered is quiet. Offline, locked, failed
+ * or genuinely stalled queues still get the banner.
+ */
+export function outboxBannerVisible(
+  status: OutboxBannerVisibility,
+  online: boolean,
+): boolean {
+  if (!online) return true;
+  if (status.paused > 0 || status.failed > 0) return true;
+  return status.queued > 0 && status.stalled > 0;
 }
 
 export interface OutboxMessageOutboxMetadata {
@@ -1224,19 +1305,40 @@ export function isOutboxQueuedMessage(
   return meta?.queued === true && !meta.paused;
 }
 
+function outboxQueuedAtMs(
+  message: Pick<Message, "raw_metadata">,
+): number | null {
+  if (!isRecord(message.raw_metadata)) return null;
+  const outbox = message.raw_metadata.outbox;
+  if (!isRecord(outbox) || typeof outbox.at !== "string") return null;
+  const at = Date.parse(outbox.at);
+  return Number.isFinite(at) ? at : null;
+}
+
+export function isOutboxMessageStalled(
+  message: Pick<Message, "status" | "raw_metadata">,
+  nowMs = Date.now(),
+): boolean {
+  if (!isOutboxQueuedMessage(message)) return false;
+  const at = outboxQueuedAtMs(message);
+  return at !== null && nowMs - at >= OUTBOX_STALLED_MS;
+}
+
 /**
  * Why a queued row is not going out right now: `connection` needs the network
  * back, `retry` waits for the next attempt, `null` means it is simply being
- * sent or uploaded.
+ * sent/uploaded or freshly waiting while online, so the UI stays quiet.
  */
 export function outboxWaitReason(
   message: Pick<Message, "status" | "raw_metadata">,
   online: boolean,
+  nowMs = Date.now(),
 ): "connection" | "retry" | null {
   if (!isOutboxQueuedMessage(message)) return null;
   if (!online) return "connection";
+  if (!isOutboxMessageStalled(message, nowMs)) return null;
   const code = outboxMessageMetadata(message.raw_metadata)?.error;
-  if (!code) return null;
+  if (!code) return "retry";
   return isConnectionFailure({ code }) ? "connection" : "retry";
 }
 
@@ -1399,13 +1501,14 @@ export interface OutboxFlushGate {
  */
 export function requestOutboxFlush(
   gate: OutboxFlushGate,
-  options: { resumePaused?: boolean } = {},
+  options: { resumePaused?: boolean; ignoreBackoff?: boolean } = {},
 ): { gate: OutboxFlushGate; start: boolean } {
+  const resume = options.resumePaused === true || options.ignoreBackoff === true;
   if (gate.flushing) {
     return {
       gate: {
         flushing: true,
-        resumePending: gate.resumePending || options.resumePaused === true,
+        resumePending: gate.resumePending || resume,
       },
       start: false,
     };
