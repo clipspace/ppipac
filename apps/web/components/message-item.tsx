@@ -1,10 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { Message } from "@ppipac/contracts";
 
+import { LinkPreviewCard } from "@/components/link-preview-card";
 import { MediaView } from "@/components/media-view";
+import {
+  MessageReadersSheet,
+  canShowSeenBy,
+  normalizeMessageReaders,
+  seenBySummary,
+} from "@/components/message-readers-sheet";
 import { PollCard } from "@/components/poll-card";
+import type { PollNameLookup } from "@/components/poll-voters";
 import { ReactionPicker } from "@/components/reaction-picker";
 import { ScheduleMenu } from "@/components/schedule-menu";
 import { useToast } from "@/components/ui/toast";
@@ -28,9 +36,24 @@ import {
   TrashIcon,
 } from "@/components/ui/icons";
 import type { Capabilities, ChatSource } from "@/lib/beta";
-import { messagePoll, messageThreadId, type BetaMessage } from "@/lib/beta";
+import {
+  isDispatchUncertain,
+  isUnavailableViewOnceStub,
+  mediaUnavailableText,
+  messageMissingMedia,
+  messagePoll,
+  messageThreadId,
+  type BetaMessage,
+} from "@/lib/beta";
 import { SOURCE_LABELS, supports } from "@/lib/capabilities";
-import { formatFullTimestamp, formatTime, linkify, messageKindLabel, messageSnippet, splitMentions } from "@/lib/format";
+import { isPlainEmojiOnlyMessage } from "@/lib/appearance-choices";
+import {
+  formatFullTimestamp,
+  formatTime,
+  linkify,
+  messageKindLabel,
+  splitMentions,
+} from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { captionRetryTarget } from "@/lib/media-group";
 import { isOptimisticId } from "@/lib/message-store";
@@ -51,10 +74,20 @@ interface MessageItemProps {
   /** Target loaded separately through the context endpoint, when available. */
   replyContextMessage?: Message | null;
   showDelivery: boolean;
+  /** Show this bubble's timestamp (defaults to every bubble; groups stamp the last). */
+  showTimestamp?: boolean;
   capabilities: Capabilities;
   source: ChatSource;
   currentUserId: string;
   accountBacked?: boolean;
+  /** Chat the message lives in (poll voter avatars, reader sheet). */
+  chatId?: string;
+  /** Display-name lookup for poll voters and read receipts. */
+  directory?: PollNameLookup | null;
+  /** Direct chats never repeat sender names or a "Seen by" line. */
+  directChat?: boolean;
+  /** True only on the newest outgoing message that carries readers. */
+  showSeenBy?: boolean;
   threadReplies?: number;
   onJumpToMessage?: (messageId: string) => void;
   onReply: (message: Message) => void;
@@ -83,6 +116,9 @@ const STATUS_COPY = {
   failed: "Not sent",
 } as const;
 
+const MENU_ITEM_CLASS =
+  "flex min-h-11 w-full items-center gap-2.5 px-3 text-left text-meta leading-[18px] text-ink transition-colors hover:bg-paper-sunk focus-visible:bg-paper-sunk focus-visible:outline-none disabled:opacity-50";
+
 export function MessageItem({
   message,
   captionMessage = null,
@@ -91,10 +127,15 @@ export function MessageItem({
   replyMessage,
   replyContextMessage = null,
   showDelivery,
+  showTimestamp = true,
   capabilities,
   source,
   currentUserId,
   accountBacked = false,
+  chatId,
+  directory = null,
+  directChat = false,
+  showSeenBy = false,
   threadReplies = 0,
   onJumpToMessage,
   onReply,
@@ -114,7 +155,7 @@ export function MessageItem({
   highlighted = false,
 }: MessageItemProps) {
   const { pushToast } = useToast();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const preferences = usePreferences();
   const confirmReveal = preferences["archive.confirm_reveal"] !== false;
   const [menuOpen, setMenuOpen] = useState(false);
@@ -123,6 +164,7 @@ export function MessageItem({
   const [pinBusy, setPinBusy] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [revealConfirmOpen, setRevealConfirmOpen] = useState(false);
+  const [readersOpen, setReadersOpen] = useState(false);
   const [deleting, setDeleting] = useState<"me" | "everyone" | null>(null);
   const [revealing, setRevealing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -152,7 +194,11 @@ export function MessageItem({
 
   if (message.kind === "system") {
     return (
-      <li className="my-3 flex items-center gap-3 text-center text-2xs text-moss">
+      <li
+        id={`message-${message.id}`}
+        data-message-id={message.id}
+        className="my-0 flex items-center gap-2.5 px-6 py-2.5 text-center text-micro leading-[15.4px] text-moss"
+      >
         <span className="h-px flex-1 bg-rule" aria-hidden="true" />
         <span className="max-w-[48ch]">
           {message.text ?? "System notice"}
@@ -171,6 +217,7 @@ export function MessageItem({
     typeof navigator === "undefined" || navigator.onLine,
   );
   const pausedOutbox = isOutboxPausedMessage(message);
+  const dispatchUncertain = isDispatchUncertain(message);
   const caption = captionMessage;
   const captionFailed = caption?.status === "failed";
   const captionPending = caption?.status === "pending";
@@ -209,6 +256,58 @@ export function MessageItem({
     !message.deleted &&
     !isOptimisticId(message.id);
   const pinned = isMessagePinnedAt(message);
+  const betaMessage = message as BetaMessage;
+  const readers = normalizeMessageReaders(betaMessage.reads, [
+    currentUserId,
+    message.sender_id,
+  ]);
+  const seenByLine =
+    outgoing && !directChat && canShowSeenBy(message.status)
+      ? seenBySummary(betaMessage.reads, {
+          directory,
+          selfIds: [currentUserId, message.sender_id],
+          t,
+        })
+      : null;
+  const disappearing = Boolean(
+    message.raw_metadata &&
+      (message.raw_metadata.expires_at ||
+        message.raw_metadata.disappearing === true ||
+        message.raw_metadata.ephemeral === true),
+  );
+  const bareEmoji =
+    !message.deleted &&
+    !message.media &&
+    !poll &&
+    isPlainEmojiOnlyMessage(message);
+  const missingMedia = messageMissingMedia(message);
+  const viewOnceStub = isUnavailableViewOnceStub(message);
+  const unavailableCopy =
+    (missingMedia || viewOnceStub) && !message.media
+      ? mediaUnavailableText(
+          message.kind,
+          message.raw_metadata as Record<string, unknown> | null,
+          {
+            viewOnce: Boolean(message.view_once) || viewOnceStub,
+            locale,
+          },
+        )
+      : null;
+  let previewUrl: string | null = null;
+  if (
+    displayText &&
+    !poll &&
+    !message.deleted &&
+    !message.view_once &&
+    !hidden
+  ) {
+    const link = linkify(displayText).find(
+      (part) => part.type === "link" && Boolean(part.href),
+    );
+    if (link?.href && /^https?:\/\//i.test(link.href)) {
+      previewUrl = link.href;
+    }
+  }
 
   async function pinFor(durationSeconds: number) {
     if (!onPin || pinBusy) return;
@@ -288,24 +387,6 @@ export function MessageItem({
     loadedMessage: replyMessage,
     contextMessage: replyContextMessage,
   });
-  const quoteBody = replyQuote ? (
-    <>
-      {replyQuote.author ? (
-        <>
-          <span className="font-medium text-ink">{replyQuote.author}</span>
-          <span className="mx-1.5" aria-hidden="true">
-            /
-          </span>
-        </>
-      ) : null}
-      <span>{replyQuote.snippet}</span>
-      {replyQuote.timestamp ? (
-        <time className="ml-1.5 text-moss" dateTime={replyQuote.timestamp}>
-          {formatTime(replyQuote.timestamp)}
-        </time>
-      ) : null}
-    </>
-  ) : null;
 
   function requestReveal() {
     if (confirmReveal) {
@@ -315,126 +396,423 @@ export function MessageItem({
     void handleReveal();
   }
 
+  const quoteBackground = outgoing
+    ? "color-mix(in srgb, var(--color-bubble-out) 90%, var(--color-bubble-out-ink))"
+    : "color-mix(in srgb, var(--color-bubble-in) 90%, var(--color-bubble-in-ink))";
+
+  const quoteContent = replyQuote ? (
+    <>
+      <span className="flex min-w-0 items-center gap-1.5 text-micro leading-[15.4px]">
+        {replyQuote.author ? (
+          <span className="truncate font-semibold">{replyQuote.author}</span>
+        ) : null}
+        {replyQuote.timestamp ? (
+          <time className="shrink-0 opacity-70" dateTime={replyQuote.timestamp}>
+            {formatTime(replyQuote.timestamp)}
+          </time>
+        ) : null}
+      </span>
+      <span className="line-clamp-2 block text-micro leading-[15.4px] opacity-85">
+        {replyQuote.snippet}
+      </span>
+    </>
+  ) : null;
+
+  const quoteNode = replyQuote ? (
+    replyQuote.targetId && onJumpToMessage ? (
+      <button
+        type="button"
+        onClick={() => {
+          if (replyQuote.targetId) onJumpToMessage(replyQuote.targetId);
+        }}
+        style={{ backgroundColor: quoteBackground }}
+        className="mb-0.5 block w-full max-w-full rounded-[8px] border-l-2 border-signal px-2 py-1 text-left text-inherit transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-paper)]"
+        aria-label={`Jump to quoted message: ${replyQuote.snippet}`}
+      >
+        {quoteContent}
+      </button>
+    ) : (
+      <div
+        style={{ backgroundColor: quoteBackground }}
+        className="mb-0.5 block w-full max-w-full rounded-[8px] border-l-2 border-signal px-2 py-1 text-inherit"
+      >
+        {quoteContent}
+      </div>
+    )
+  ) : null;
+
+  const hasReactions = message.reactions.length > 0;
+  const bubbleStyle: CSSProperties = {
+    borderRadius: "var(--bubble-radius, 16px)",
+    marginBlock: 0,
+  };
+  if (message.media && !displayText && !poll && !hidden) {
+    bubbleStyle.padding = "4px";
+  }
+  if (hasReactions) {
+    const basePadding =
+      message.media && !displayText && !poll && !hidden
+        ? "4px"
+        : "var(--bubble-pad-bottom, 8px)";
+    bubbleStyle.paddingBottom = `calc(${basePadding} + 12px)`;
+  }
+
+  const hasMetaContent =
+    pinned ||
+    Boolean(message.edited_at || caption?.edited_at) ||
+    Boolean(message.deleted && !hidden) ||
+    disappearing ||
+    (outgoing && showDelivery) ||
+    captionPending ||
+    captionFailed ||
+    showTimestamp;
+
+  const deliveryStatusNode =
+    outgoing && showDelivery ? (
+      failed ? (
+        <span className="inline-flex items-center gap-1 text-danger">
+          <span className="h-1.5 w-1.5 rounded-full bg-danger" aria-hidden="true" />
+          {t("message.notSent")}
+        </span>
+      ) : pausedOutbox ? (
+        <span
+          className="inline-flex items-center"
+          title="Unlock the vault or sign in again to send"
+          aria-label="Paused · unlock or sign in"
+        >
+          <ClockIcon className="h-3 w-3" />
+        </span>
+      ) : waitReason ? (
+        <span className="inline-flex items-center gap-0.5">
+          <span
+            className="inline-flex items-center"
+            title={
+              waitReason === "connection"
+                ? t("outbox.sendsOnlineHint")
+                : t("outbox.willRetryHint")
+            }
+            aria-label={
+              waitReason === "connection"
+                ? t("outbox.sendsOnline")
+                : t("outbox.willRetry")
+            }
+          >
+            <ClockIcon className="h-3 w-3" />
+          </span>
+          <button
+            type="button"
+            onClick={() => onRetry(message)}
+            title="Send now"
+            aria-label="Send now"
+            className="-mx-2 -my-2 inline-grid h-11 w-11 place-items-center rounded-[8px] text-inherit transition-opacity hover:opacity-70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+          >
+            <RetryIcon className="h-3.5 w-3.5" />
+          </button>
+        </span>
+      ) : (
+        (() => {
+          const settled = message.status === "sent" || message.status === "delivered" || message.status === "read";
+          const tick = (
+            <span className="inline-flex items-center" title={formatFullTimestamp(message.timestamp)}>
+              {message.status === "read" || message.status === "delivered" ? (
+                <DoubleCheckIcon className="h-3.5 w-3.5" />
+              ) : (
+                <CheckIcon className="h-3.5 w-3.5" />
+              )}
+              <span className="sr-only">
+                {STATUS_COPY[message.status]}
+                {dispatchUncertain && message.status === "pending"
+                  ? ` · ${t("message.sendError.unconfirmed")}`
+                  : ""}
+              </span>
+            </span>
+          );
+          if (!settled) {
+            return (
+              <span
+                className="inline-flex items-center"
+                title={
+                  dispatchUncertain
+                    ? t("message.sendError.unconfirmed")
+                    : undefined
+                }
+              >
+                <ClockIcon className="h-3 w-3" />
+                <span className="sr-only">
+                  {STATUS_COPY[message.status]}
+                  {dispatchUncertain
+                    ? ` · ${t("message.sendError.unconfirmed")}`
+                    : ""}
+                </span>
+              </span>
+            );
+          }
+          return readers.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setReadersOpen(true)}
+              aria-label={seenByLine ?? STATUS_COPY[message.status]}
+              className="-mx-1 -my-2 inline-grid h-11 min-w-6 place-items-center rounded-[8px] px-1 text-inherit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+            >
+              {tick}
+            </button>
+          ) : (
+            tick
+          );
+        })()
+      )
+    ) : null;
+
+  const metaNode = hasMetaContent ? (
+    <div className="msg-meta ml-auto flex max-w-full flex-wrap items-center justify-end gap-x-1 gap-y-0.5 text-micro leading-[15.4px] tabular-nums text-moss">
+      {pinned ? (
+        <PinIcon
+          className="h-3 w-3 shrink-0"
+          aria-label={t("chat.pinnedIndicator")}
+        />
+      ) : null}
+      {message.deleted && !hidden ? (
+        <span className="text-danger">Deleted · revealed</span>
+      ) : null}
+      {message.edited_at || caption?.edited_at ? (
+        <span>{t("message.edited")}</span>
+      ) : null}
+      {disappearing ? (
+        <span title="The bridge reports a disappearing-message timer">
+          Disappearing
+        </span>
+      ) : null}
+      {captionPending ? (
+        <span
+          className="inline-flex items-center"
+          title="Caption Sending"
+          aria-label="Caption Sending"
+        >
+          <ClockIcon className="h-3 w-3" />
+        </span>
+      ) : null}
+      {captionFailed ? (
+        <>
+          <span className="inline-flex items-center gap-1 text-danger">
+            <span className="h-1.5 w-1.5 rounded-full bg-danger" aria-hidden="true" />
+            Caption {STATUS_COPY.failed.toLowerCase()}
+          </span>
+          {captionRetryable ? (
+            <button
+              type="button"
+              onClick={() => caption && onRetry(caption)}
+              className="-my-2 inline-flex min-h-11 items-center gap-1 px-1 text-danger underline decoration-danger/50 underline-offset-2 hover:decoration-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+            >
+              {t("common.tryAgain")}
+            </button>
+          ) : null}
+        </>
+      ) : null}
+      {showTimestamp ? (
+        <time dateTime={message.timestamp}>{formatTime(message.timestamp)}</time>
+      ) : null}
+      {deliveryStatusNode}
+    </div>
+  ) : null;
+
+  const textBody = displayText ? (
+    <div
+      className="message-body min-w-0 max-w-full text-inherit"
+      style={{ lineHeight: "20px" }}
+    >
+      {linkify(displayText).map((part, index) =>
+        part.type === "link" ? (
+          <a
+            key={`${part.value}-${index}`}
+            href={part.href}
+            target="_blank"
+            rel="noreferrer noopener"
+          >
+            {part.value}
+          </a>
+        ) : (
+          splitMentions(part.value).map((piece, pieceIndex) =>
+            piece.type === "mention" ? (
+              <span key={`mention-${index}-${pieceIndex}`} className="mention">
+                {piece.value}
+              </span>
+            ) : (
+              <span key={`text-${index}-${pieceIndex}`}>{piece.value}</span>
+            ),
+          )
+        ),
+      )}
+    </div>
+  ) : null;
+
+  const threadLink =
+    supports(capabilities, "threads") &&
+    Boolean(threadId) &&
+    onOpenThread &&
+    !message.deleted ? (
+      <button
+        type="button"
+        onClick={() => onOpenThread(message)}
+        className="msg-inline-link -my-1.5 inline-flex min-h-11 items-center gap-1 text-left text-micro font-medium leading-[15.4px] underline decoration-current/40 underline-offset-2 opacity-80 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+      >
+        <ThreadIcon className="h-3.5 w-3.5 shrink-0" />
+        {threadReplies > 0
+          ? threadReplies === 1
+            ? t("message.replyCountOne", { count: threadReplies })
+            : t("message.replyCountOther", { count: threadReplies })
+          : t("message.openThread")}
+      </button>
+    ) : null;
+
+  const canInlineMeta =
+    Boolean(displayText) &&
+    Boolean(metaNode) &&
+    !message.media &&
+    !missingMedia &&
+    !poll &&
+    !hidden &&
+    !previewUrl &&
+    !quoteNode &&
+    !threadLink &&
+    !bareEmoji &&
+    message.status !== "failed" &&
+    !message.deleted;
+
+  const bubbleClasses = [
+    "msg-group relative flex min-w-14 max-w-full flex-col gap-[3px] px-3 py-1.5",
+    outgoing
+      ? "msg-group-out ml-auto border-l-2 border-edge bg-wash"
+      : "msg-group-in mr-auto",
+    poll ? "w-full" : "w-fit",
+    bareEmoji ? "msg-emoji-only" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
     <li
       id={`message-${message.id}`}
       data-message-id={message.id}
-      className={`group/message relative scroll-mt-24 py-1 ${
+      className={`group/message relative w-full scroll-mt-24 py-[1px] ${
         highlighted
-          ? "-mx-2 rounded-control bg-signal/10 px-2 ring-1 ring-signal/40 transition-colors"
+          ? "rounded-[var(--bubble-radius)] bg-signal/10 px-1 ring-1 ring-signal/40 transition-colors"
           : ""
       }`}
     >
-      {replyQuote ? (
-        replyQuote.targetId && onJumpToMessage ? (
-          <button
-            type="button"
-            onClick={() => {
-              if (replyQuote.targetId) onJumpToMessage(replyQuote.targetId);
-            }}
-            className="msg-quote mb-1 block w-full border-l-2 border-rule pl-2.5 text-left text-2xs leading-5 text-moss hover:text-ink"
-            aria-label={`Jump to quoted message: ${replyQuote.snippet}`}
-          >
-            {quoteBody}
-          </button>
-        ) : (
-          <div className="msg-quote mb-1 border-l-2 border-rule pl-2.5 text-2xs leading-5 text-moss">
-            {quoteBody}
-          </div>
-        )
-      ) : null}
+      <div className={bubbleClasses} style={bubbleStyle}>
+        {quoteNode}
 
-      {hidden ? (
-        <div className="border-l-2 border-rule py-1 pl-3">
-          <p className="text-sm text-moss">Message deleted</p>
-          <p className="mt-0.5 text-2xs leading-5 text-moss">
-            {message.deleted_reason === "deleted_for_everyone"
-              ? "Deleted for everyone. A copy stays on your server."
-              : "Hidden here. A copy stays on your server."}
-          </p>
-          <Button
-            variant="quiet"
-            size="sm"
-            className="mt-1 -ml-2"
-            onClick={requestReveal}
-            disabled={revealing}
-          >
-            <EyeIcon className="h-3.5 w-3.5" />
-            {revealing ? "Revealing…" : "Reveal archived message"}
-          </Button>
-        </div>
-      ) : (
-        <>
-          {message.media ? (
-            <div className="max-w-[min(30rem,100%)]">
-              <MediaView
-                message={message}
-                senderLabel={senderLabel}
-                onUpdated={onUpdated}
-              />
-            </div>
-          ) : isOptimisticId(message.id) &&
-            ["image", "video", "audio", "document", "sticker"].includes(message.kind) ? (
-            <p className="text-xs text-moss">{messageKindLabel(message.kind)}</p>
-          ) : null}
-
-          {poll && onVotePoll && onClosePoll ? (
-            <PollCard
-              poll={poll}
-              message={message}
-              source={source}
-              capabilities={capabilities}
-              currentUserId={currentUserId}
-              accountBacked={accountBacked}
-              canClose={outgoing}
-              disabled={message.status === "pending"}
-              onVote={(optionIds) => onVotePoll(message, optionIds)}
-              onClosePoll={() => onClosePoll(message)}
-            />
-          ) : null}
-
-          {!poll && (message.kind as string) === "poll" ? (
-            <p className="my-1 border-l-2 border-rule pl-2.5 text-sm text-moss">
-              Poll details are not available in this message payload.
+        {hidden ? (
+          <div className="flex flex-col gap-1.5 py-0.5">
+            <p className="text-meta leading-[18px] text-inherit opacity-80">
+              Message deleted
             </p>
-          ) : null}
+            <p className="text-micro leading-[15.4px] text-inherit opacity-70">
+              {message.deleted_reason === "deleted_for_everyone"
+                ? "Deleted for everyone. A copy stays on your server."
+                : "Hidden here. A copy stays on your server."}
+            </p>
+            <button
+              type="button"
+              onClick={requestReveal}
+              disabled={revealing}
+              className="-mx-1 -my-1 inline-flex min-h-11 items-center gap-1.5 self-start rounded-[12px] px-1 text-meta font-medium text-inherit transition-opacity hover:opacity-75 disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+            >
+              <EyeIcon className="h-3.5 w-3.5" />
+              {revealing ? "Revealing…" : "Reveal archived message"}
+            </button>
+          </div>
+        ) : (
+          <>
+            {message.media ? (
+              <div className="min-w-0 max-w-full">
+                <MediaView
+                  message={message}
+                  senderLabel={senderLabel}
+                  onUpdated={onUpdated}
+                />
+              </div>
+            ) : isOptimisticId(message.id) &&
+              ["image", "video", "audio", "document", "sticker"].includes(
+                message.kind,
+              ) ? (
+              <p className="text-meta text-inherit opacity-75">
+                {messageKindLabel(message.kind)}
+              </p>
+            ) : unavailableCopy ? (
+              <div className="flex min-w-[190px] max-w-full items-center gap-2.5 px-0.5 py-1">
+                <span className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[9px] bg-[color-mix(in_srgb,currentColor_10%,transparent)]">
+                  <AlertIcon className="h-4 w-4" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-meta font-medium leading-[18px]">
+                    {unavailableCopy.title}
+                  </span>
+                  <span className="block text-micro leading-[15.4px] opacity-75">
+                    {unavailableCopy.detail}
+                  </span>
+                </span>
+              </div>
+            ) : null}
 
-          {displayText ? (
-            <div className="message-body">
-              {linkify(displayText).map((part, index) =>
-                part.type === "link" ? (
-                  <a
-                    key={`${part.value}-${index}`}
-                    href={part.href}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                  >
-                    {part.value}
-                  </a>
-                ) : (
-                  splitMentions(part.value).map((piece, pieceIndex) =>
-                    piece.type === "mention" ? (
-                      <span
-                        key={`mention-${index}-${pieceIndex}`}
-                        className="mention"
-                      >
-                        {piece.value}
-                      </span>
-                    ) : (
-                      <span key={`text-${index}-${pieceIndex}`}>
-                        {piece.value}
-                      </span>
-                    ),
-                  )
-                ),
-              )}
-            </div>
-          ) : null}
-        </>
-      )}
+            {poll && onVotePoll && onClosePoll ? (
+              <PollCard
+                poll={poll}
+                message={message}
+                source={source}
+                capabilities={capabilities}
+                currentUserId={currentUserId}
+                accountBacked={accountBacked}
+                canClose={outgoing}
+                disabled={message.status === "pending"}
+                directory={directory}
+                chatId={chatId ?? message.chat_id}
+                onVote={(optionIds) => onVotePoll(message, optionIds)}
+                onClosePoll={() => onClosePoll(message)}
+              />
+            ) : null}
 
-      {message.reactions.length > 0 ? (
-        <div className="mt-1.5 flex flex-wrap gap-1">
+            {!poll && (message.kind as string) === "poll" ? (
+              <p className="my-1 border-l-2 border-signal px-2 py-0.5 text-meta leading-[18px] text-inherit opacity-80">
+                Poll details are not available in this message payload.
+              </p>
+            ) : null}
+
+            {canInlineMeta ? (
+              <div className="flex min-w-0 max-w-full flex-wrap items-end gap-x-1.5 gap-y-0.5">
+                {textBody}
+                {metaNode}
+              </div>
+            ) : (
+              <>
+                {textBody}
+                {previewUrl ? <LinkPreviewCard url={previewUrl} /> : null}
+                {threadLink}
+              </>
+            )}
+          </>
+        )}
+
+        {!canInlineMeta ? metaNode : null}
+
+        {failed ? (
+          <p className="mt-0.5 text-right text-micro leading-[15.4px] text-danger">
+            {t(failedDetailKey ?? "message.sendError.generic")}
+          </p>
+        ) : null}
+        {captionFailed ? (
+          <p className="mt-0.5 text-right text-micro leading-[15.4px] text-danger">
+            {t(captionDetailKey ?? "message.sendError.generic")}
+          </p>
+        ) : null}
+      </div>
+
+      {hasReactions ? (
+        <div
+          className={`relative z-[1] -mt-3 flex flex-wrap gap-1 pb-1 ${
+            outgoing ? "justify-end" : "justify-start"
+          }`}
+        >
           {Object.entries(
             message.reactions.reduce<Record<string, number>>((groups, reaction) => {
               groups[reaction.emoji] = (groups[reaction.emoji] ?? 0) + 1;
@@ -447,14 +825,23 @@ export function MessageItem({
             );
             const canToggle =
               Boolean(onReact) && capabilities.reactions && !message.deleted;
-            const className = `reaction-chip inline-flex items-center gap-1 border px-1.5 py-0.5 text-xs ${
-              mine ? "border-edge bg-paper-sunk" : "border-rule bg-paper"
-            }${canToggle ? " hover:border-edge hover:bg-paper-sunk" : ""}`;
+            const className = [
+              "reaction-chip relative inline-flex min-h-[26px] items-center gap-[3px] rounded-[12px] border px-[7px] py-[3px] text-[13px] leading-none transition-[opacity,transform] duration-150",
+              "after:absolute after:-inset-y-2 after:inset-x-0 after:content-['']",
+              mine
+                ? "border-signal bg-chip text-chip-ink"
+                : "border-transparent bg-chip text-chip-ink",
+              canToggle
+                ? "hover:opacity-80 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" ");
             const label = `${count} ${count === 1 ? "reaction" : "reactions"}${mine ? ", including you" : ""}`;
             const content = (
               <>
                 <span aria-hidden="true">{emoji}</span>
-                <span className="text-2xs text-moss">{count}</span>
+                <span className="text-micro tabular-nums">{count}</span>
                 <span className="sr-only">
                   {label}
                   {mine ? ". Press to remove your reaction." : ""}
@@ -492,120 +879,21 @@ export function MessageItem({
         </div>
       ) : null}
 
-      <div className="msg-foot mt-1 flex min-h-6 items-center gap-2 text-2xs text-moss">
-        {message.deleted && !hidden ? (
-          <span className="text-danger">Deleted · revealed</span>
-        ) : null}
-        {message.edited_at ? <span>Edited</span> : null}
-        {message.raw_metadata &&
-        (message.raw_metadata.expires_at ||
-          message.raw_metadata.disappearing === true ||
-          message.raw_metadata.ephemeral === true) ? (
-          <span title="The bridge reports a disappearing-message timer">
-            Disappearing
-          </span>
-        ) : null}
-
-        {outgoing && showDelivery ? (
-          failed ? (
-            <span className="inline-flex items-center gap-1 text-danger">
-              <AlertIcon className="h-3 w-3" />
-              {STATUS_COPY.failed}
-            </span>
-          ) : pausedOutbox ? (
-            <span
-              className="inline-flex items-center gap-1 text-moss"
-              title="Unlock the vault or sign in again to send"
-            >
-              <ClockIcon className="h-3 w-3" />
-              Paused · unlock or sign in
-            </span>
-          ) : waitReason ? (
-            <>
-              <span
-                className="inline-flex items-center gap-1 text-moss"
-                title={
-                  waitReason === "connection"
-                    ? t("outbox.sendsOnlineHint")
-                    : t("outbox.willRetryHint")
-                }
-              >
-                <ClockIcon className="h-3 w-3" />
-                {waitReason === "connection"
-                  ? t("outbox.sendsOnline")
-                  : t("outbox.willRetry")}
-              </span>
-              <button
-                type="button"
-                onClick={() => onRetry(message)}
-                className="inline-flex min-h-6 items-center gap-1 text-moss underline decoration-edge underline-offset-2 hover:decoration-signal"
-              >
-                <RetryIcon className="h-3 w-3" />
-                Send now
-              </button>
-            </>
-          ) : (
-            <span
-              className="inline-flex items-center gap-1"
-              title={formatFullTimestamp(message.timestamp)}
-            >
-              {message.status === "read" || message.status === "delivered" ? (
-                <DoubleCheckIcon className="h-3.5 w-3.5" />
-              ) : (
-                <CheckIcon className="h-3.5 w-3.5" />
-              )}
-              {STATUS_COPY[message.status]}
-            </span>
-          )
-        ) : null}
-
-        {failed && canRetryMessage(message) ? (
+      {outgoing && showSeenBy && seenByLine ? (
+        <div className="flex justify-end">
           <button
             type="button"
-            onClick={() => onRetry(message)}
-            className="inline-flex min-h-6 items-center gap-1 text-danger underline decoration-danger/50 underline-offset-2 hover:decoration-danger"
+            onClick={() => setReadersOpen(true)}
+            disabled={readers.length === 0}
+            aria-label={seenByLine}
+            className="-mt-1 inline-flex min-h-11 items-center gap-1 px-1 text-micro leading-[15.4px] text-moss transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
           >
-            <RetryIcon className="h-3 w-3" />
-            Retry
+            {seenByLine}
           </button>
-        ) : null}
+        </div>
+      ) : null}
 
-        {captionPending ? (
-          <span className="inline-flex items-center gap-1 text-moss">
-            Caption {STATUS_COPY.pending.toLowerCase()}
-          </span>
-        ) : null}
-
-        {captionFailed ? (
-          <>
-            <span className="inline-flex items-center gap-1 text-danger">
-              <AlertIcon className="h-3 w-3" />
-              Caption {STATUS_COPY.failed.toLowerCase()}
-            </span>
-            {captionRetryable ? (
-              <button
-                type="button"
-                onClick={() => caption && onRetry(caption)}
-                className="inline-flex min-h-6 items-center gap-1 text-danger underline decoration-danger/50 underline-offset-2 hover:decoration-danger"
-              >
-                <RetryIcon className="h-3 w-3" />
-                {t("common.tryAgain")}
-              </button>
-            ) : null}
-          </>
-        ) : null}
-
-        {threadReplies > 0 && onOpenThread && threadId ? (
-          <button
-            type="button"
-            onClick={() => onOpenThread(message)}
-            className="msg-inline-link inline-flex min-h-6 items-center gap-1 text-ink underline decoration-rule underline-offset-2 hover:decoration-signal"
-          >
-            <ThreadIcon className="h-3.5 w-3.5" />
-            {threadReplies} {threadReplies === 1 ? "reply" : "replies"}
-          </button>
-        ) : null}
-
+      <div className="msg-foot mt-0.5 flex min-h-8 items-center justify-end gap-0.5 text-moss max-md:min-h-11">
         <div className="ml-auto flex items-center gap-0.5">
           {capabilities.reactions && onReact && !message.deleted ? (
             <ReactionPicker onReact={(emoji) => onReact(message, emoji)} />
@@ -615,7 +903,7 @@ export function MessageItem({
             <button
               type="button"
               onClick={() => setMenuOpen((value) => !value)}
-              className="grid h-7 w-7 place-items-center rounded-control text-moss opacity-0 transition-opacity hover:bg-paper-sunk hover:text-ink focus-visible:opacity-100 group-hover/message:opacity-100 max-md:h-11 max-md:w-11 max-md:opacity-100"
+              className="grid h-8 w-8 place-items-center rounded-[12px] text-moss opacity-0 transition-[opacity,background-color,color] hover:bg-paper-sunk hover:text-ink focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal group-hover/message:opacity-100 max-md:h-11 max-md:w-11 max-md:opacity-100"
               aria-label="Message actions"
               aria-expanded={menuOpen}
               aria-haspopup="menu"
@@ -626,19 +914,19 @@ export function MessageItem({
             {menuOpen ? (
               <div
                 role="menu"
-                className="absolute right-0 top-full z-20 mt-1 w-48 border border-edge bg-paper-raised py-1 shadow-none"
+                className="absolute right-0 top-full z-30 mt-1 w-52 overflow-hidden rounded-[12px] border border-edge bg-paper-raised py-1 shadow-[var(--shadow-card)]"
               >
                 {canReply ? (
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                    className={MENU_ITEM_CLASS}
                     onClick={() => {
                       onReply(message);
                       setMenuOpen(false);
                     }}
                   >
-                    <ReplyIcon className="h-3.5 w-3.5" />
+                    <ReplyIcon className="h-4 w-4 shrink-0" />
                     Reply
                   </button>
                 ) : null}
@@ -646,13 +934,13 @@ export function MessageItem({
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                    className={MENU_ITEM_CLASS}
                     onClick={() => {
                       onOpenThread(message);
                       setMenuOpen(false);
                     }}
                   >
-                    <ThreadIcon className="h-3.5 w-3.5" />
+                    <ThreadIcon className="h-4 w-4 shrink-0" />
                     Reply in thread
                   </button>
                 ) : null}
@@ -660,14 +948,14 @@ export function MessageItem({
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                    className={MENU_ITEM_CLASS}
                     onClick={() => {
                       setMenuOpen(false);
                       void onStar(message, !message.starred);
                     }}
                   >
                     <StarIcon
-                      className={`h-3.5 w-3.5${message.starred ? " text-signal" : ""}`}
+                      className={`h-4 w-4 shrink-0${message.starred ? " text-signal" : ""}`}
                     />
                     {message.starred ? "Remove from saved" : "Save message"}
                   </button>
@@ -678,10 +966,10 @@ export function MessageItem({
                       type="button"
                       role="menuitem"
                       disabled={pinBusy}
-                      className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk disabled:opacity-50 max-md:min-h-11"
+                      className={MENU_ITEM_CLASS}
                       onClick={() => void unpin()}
                     >
-                      <PinIcon className="h-3.5 w-3.5 text-signal" />
+                      <PinIcon className="h-4 w-4 shrink-0 text-signal" />
                       Unpin
                     </button>
                   ) : onPin ? (
@@ -690,11 +978,11 @@ export function MessageItem({
                         type="button"
                         role="menuitem"
                         disabled={pinBusy}
-                        className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk disabled:opacity-50 max-md:min-h-11"
+                        className={MENU_ITEM_CLASS}
                         onClick={() => setPinOpen((value) => !value)}
                         aria-expanded={pinOpen}
                       >
-                        <PinIcon className="h-3.5 w-3.5" />
+                        <PinIcon className="h-4 w-4 shrink-0" />
                         Pin to chat
                       </button>
                       {pinOpen ? (
@@ -703,7 +991,7 @@ export function MessageItem({
                           aria-label="Pin duration"
                           className="border-t border-rule bg-paper-sunk/50 py-1"
                         >
-                          <p className="px-3 py-1 text-2xs font-semibold tracking-wide text-moss uppercase">
+                          <p className="px-3 py-1 text-micro font-medium text-moss">
                             Pin for
                           </p>
                           {PIN_DURATIONS.map((option) => (
@@ -712,12 +1000,12 @@ export function MessageItem({
                               type="button"
                               role="menuitem"
                               disabled={pinBusy}
-                              className="flex min-h-8 w-full items-center justify-between gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk disabled:opacity-50 max-md:min-h-10"
+                              className="flex min-h-10 w-full items-center justify-between gap-2 px-3 text-left text-meta text-ink transition-colors hover:bg-paper-sunk focus-visible:bg-paper-sunk focus-visible:outline-none disabled:opacity-50 max-md:min-h-11"
                               onClick={() => void pinFor(option.seconds)}
                             >
                               <span>{option.label}</span>
                               {"isDefault" in option && option.isDefault ? (
-                                <span className="text-2xs text-moss">default</span>
+                                <span className="text-micro text-moss">default</span>
                               ) : null}
                             </button>
                           ))}
@@ -731,11 +1019,11 @@ export function MessageItem({
                     <button
                       type="button"
                       role="menuitem"
-                      className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                      className={MENU_ITEM_CLASS}
                       onClick={() => setRemindOpen((value) => !value)}
                       aria-expanded={remindOpen}
                     >
-                      <BellIcon className="h-3.5 w-3.5" />
+                      <BellIcon className="h-4 w-4 shrink-0" />
                       Remind me
                     </button>
                     <ScheduleMenu
@@ -762,7 +1050,7 @@ export function MessageItem({
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                    className={MENU_ITEM_CLASS}
                     onClick={copyText}
                   >
                     Copy text
@@ -772,13 +1060,13 @@ export function MessageItem({
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-ink hover:bg-paper-sunk max-md:min-h-11"
+                    className={MENU_ITEM_CLASS}
                     onClick={() => {
                       onEdit(message);
                       setMenuOpen(false);
                     }}
                   >
-                    <PencilIcon className="h-3.5 w-3.5" />
+                    <PencilIcon className="h-4 w-4 shrink-0" />
                     Edit
                   </button>
                 ) : null}
@@ -786,13 +1074,13 @@ export function MessageItem({
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-xs text-danger hover:bg-paper-sunk max-md:min-h-11"
+                    className={`${MENU_ITEM_CLASS} text-danger`}
                     onClick={() => {
                       setDeleteOpen(true);
                       setMenuOpen(false);
                     }}
                   >
-                    <TrashIcon className="h-3.5 w-3.5" />
+                    <TrashIcon className="h-4 w-4 shrink-0" />
                     Delete
                   </button>
                 ) : null}
@@ -803,20 +1091,20 @@ export function MessageItem({
       </div>
 
       {error ? (
-        <p role="alert" className="mt-1 text-2xs text-danger">
+        <p role="alert" className="mt-1 px-1 text-micro leading-[15.4px] text-danger">
           {error}
         </p>
       ) : null}
-      {failed ? (
-        <p className="mt-0.5 text-2xs leading-5 text-danger">
-          {t(failedDetailKey ?? "message.sendError.generic")}
-        </p>
-      ) : null}
-      {captionFailed ? (
-        <p className="mt-0.5 text-2xs leading-5 text-danger">
-          {t(captionDetailKey ?? "message.sendError.generic")}
-        </p>
-      ) : null}
+
+      <MessageReadersSheet
+        open={readersOpen}
+        onClose={() => setReadersOpen(false)}
+        message={message}
+        chatId={chatId ?? message.chat_id}
+        source={source}
+        directory={directory}
+        selfIds={[currentUserId]}
+      />
 
       <ConfirmDialog
         open={revealConfirmOpen}
@@ -839,12 +1127,12 @@ export function MessageItem({
             type="button"
             onClick={() => void handleDelete(false)}
             disabled={deleting !== null}
-            className="w-full border border-edge px-3 py-3 text-left hover:bg-paper disabled:opacity-50"
+            className="w-full rounded-[12px] border border-edge bg-transparent px-3 py-3 text-left transition-colors hover:bg-paper-sunk disabled:opacity-50"
           >
-            <span className="block text-sm font-medium text-ink">
+            <span className="block text-message font-medium leading-[21px] text-ink">
               {deleting === "me" ? "Deleting…" : "Delete for me"}
             </span>
-            <span className="mt-0.5 block text-xs leading-5 text-moss">
+            <span className="mt-0.5 block text-meta leading-[18px] text-moss">
               Hides it in ppipac. A copy stays on your server.
             </span>
           </button>
@@ -854,14 +1142,14 @@ export function MessageItem({
               type="button"
               onClick={() => void handleDelete(true)}
               disabled={deleting !== null}
-              className="w-full border border-danger/60 px-3 py-3 text-left hover:bg-[color-mix(in_srgb,var(--color-danger)_8%,transparent)] disabled:opacity-50"
+              className="w-full rounded-[12px] border border-danger/60 bg-transparent px-3 py-3 text-left transition-colors hover:bg-[var(--color-danger-bg)] disabled:opacity-50"
             >
-              <span className="block text-sm font-medium text-danger">
+              <span className="block text-message font-medium leading-[21px] text-danger">
                 {deleting === "everyone"
                   ? "Deleting for everyone…"
                   : "Delete for everyone"}
               </span>
-              <span className="mt-0.5 block text-xs leading-5 text-moss">
+              <span className="mt-0.5 block text-meta leading-[18px] text-moss">
                 Also asks {SOURCE_LABELS[source]} to revoke it for other people. A
                 copy stays on your server.
               </span>
@@ -869,7 +1157,7 @@ export function MessageItem({
           ) : null}
 
           {error ? (
-            <p role="alert" className="text-xs leading-5 text-danger">
+            <p role="alert" className="text-meta leading-[18px] text-danger">
               {error}
             </p>
           ) : null}

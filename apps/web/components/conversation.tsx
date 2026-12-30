@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { Chat, ChatParticipant, Message } from "@ppipac/contracts";
 
 import { Avatar } from "@/components/avatar";
@@ -18,14 +18,13 @@ import {
   RetryIcon,
   SearchIcon,
 } from "@/components/ui/icons";
-import {
-  formatTime,
-  groupMessages,
-} from "@/lib/format";
+import { latestSeenByMessageId } from "@/components/message-readers-sheet";
+import type { PollNameLookup } from "@/components/poll-voters";
+import { groupMessages } from "@/lib/format";
 import { messageSenderName } from "@/lib/display-name";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
-import { isPlainEmojiOnlyMessage } from "@/lib/appearance-choices";
 import { isApiError, api } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import {
   groupedMediaForDisplay,
   pairMediaCaptions,
@@ -134,9 +133,20 @@ export function Conversation({
   onOpenThread,
   onCreatePoll,
 }: ConversationProps) {
+  const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
   const previousChatRef = useRef<string | null>(null);
   const previousCountRef = useRef(0);
+  const unreadSnapshotRef = useRef<{ chatId: string | null; count: number }>({
+    chatId: null,
+    count: 0,
+  });
+  if (unreadSnapshotRef.current.chatId !== chatId) {
+    unreadSnapshotRef.current = {
+      chatId,
+      count: chat?.unread_count ?? 0,
+    };
+  }
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Message | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -206,6 +216,47 @@ export function Conversation({
   }, [chatId, capabilities.mentions, chat, source]);
 
   const mediaPairs = useMemo(() => pairMediaCaptions(messages), [messages]);
+
+  const directChat = chat?.kind === "direct";
+  const isGroupChat = chat?.kind === "group" || chat?.kind === "channel";
+  const directory = useMemo<PollNameLookup>(() => {
+    const names = new Map<string, string>();
+    if (chat?.remote_id && chat.title.trim()) {
+      names.set(chat.remote_id, chat.title.trim());
+    }
+    for (const participant of participants) {
+      const name =
+        participant.name?.trim() || participant.phone_number?.trim() || "";
+      if (participant.id && name) names.set(participant.id, name);
+    }
+    for (const message of messages) {
+      const name = message.sender_name?.trim() ?? "";
+      if (message.sender_id && name) names.set(message.sender_id, name);
+    }
+    return { nameFor: (id: string) => names.get(id) ?? null };
+  }, [chat, participants, messages]);
+
+  const latestSeenById = useMemo(
+    () =>
+      latestSeenByMessageId(messages, {
+        direct: directChat,
+        leaveIds: [currentUserId],
+      }),
+    [messages, directChat, currentUserId],
+  );
+
+  const newDividerBeforeId = useMemo(() => {
+    const snapshot = unreadSnapshotRef.current;
+    if (snapshot.chatId !== chatId || snapshot.count <= 0 || loading) {
+      return null;
+    }
+    const index = Math.max(0, messages.length - snapshot.count);
+    for (let cursor = index; cursor < messages.length; cursor += 1) {
+      const candidate = messages[cursor];
+      if (candidate?.direction === "incoming") return candidate.id;
+    }
+    return messages[index]?.id ?? null;
+  }, [chatId, loading, messages]);
 
   const days = useMemo(() => groupMessages(messages), [messages]);
   const messageById = useMemo(() => {
@@ -325,30 +376,51 @@ export function Conversation({
 
   if (!chatId) {
     return (
-      <section className="flex h-full min-h-0 flex-1 flex-col items-center justify-center border-rule bg-paper px-6 py-12 text-center md:border-r xl:border-r-0">
-        <p className="max-w-sm font-serif text-xl leading-relaxed text-ink">
-          Choose a conversation to read and reply.
-        </p>
-        <p className="mt-3 max-w-sm text-sm leading-6 text-moss">
-          Unread counts and source labels stay in the list. The reading column
-          opens here.
-        </p>
-        <Button variant="secondary" size="sm" className="mt-5" onClick={onOpenSources}>
-          Connect a source
-        </Button>
+      <section className="flex h-full min-h-0 flex-1 flex-col items-center justify-center border-rule bg-paper px-7 py-12 md:border-r xl:border-r-0">
+        <div className="w-full max-w-[330px] text-left">
+          <span
+            aria-hidden="true"
+            className="mb-2.5 block h-[2px] w-[26px] rounded-[1px] bg-signal"
+          />
+          <p className="font-display text-[23px] font-bold leading-8 tracking-title text-ink">
+            Choose a conversation to read and reply.
+          </p>
+          <p className="mt-2 text-message leading-[21.75px] text-moss">
+            Unread counts and source labels stay in the list. The reading column
+            opens here.
+          </p>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="mt-4"
+            onClick={onOpenSources}
+          >
+            Connect a source
+          </Button>
+        </div>
       </section>
     );
   }
 
   if (chatsLoading && !chat) {
     return (
-      <section className="flex h-full min-h-0 flex-1 flex-col bg-paper" aria-busy="true">
-        <div className="h-16 shrink-0 border-b border-rule" />
-        <div className="flex-1 space-y-5 px-5 py-8">
-          <div className="skeleton h-3 w-24" />
-          <div className="skeleton h-5 w-3/5" />
-          <div className="skeleton h-5 w-2/3" />
-          <div className="skeleton h-5 w-1/2" />
+      <section
+        className="flex h-full min-h-0 flex-1 flex-col bg-paper"
+        aria-busy="true"
+      >
+        <div className="min-h-[var(--header-height)] shrink-0 border-b border-rule bg-paper-raised pt-safe" />
+        <div className="flex-1 space-y-3 px-3 py-4">
+          <div className="flex items-start gap-2">
+            <div className="skeleton h-7 w-7 shrink-0 rounded-full" />
+            <div className="skeleton h-16 w-[62%] rounded-[16px]" />
+          </div>
+          <div className="flex justify-end">
+            <div className="skeleton h-11 w-[48%] rounded-[16px]" />
+          </div>
+          <div className="flex items-start gap-2">
+            <div className="skeleton h-7 w-7 shrink-0 rounded-full" />
+            <div className="skeleton h-24 w-[70%] rounded-[16px]" />
+          </div>
         </div>
       </section>
     );
@@ -359,46 +431,65 @@ export function Conversation({
       const unreachable =
         isApiError(catalogError) && catalogError.kind === "server_unreachable";
       return (
-        <section className="flex h-full min-h-0 flex-1 flex-col items-center justify-center bg-paper px-6 py-12 text-center">
-          <p className="text-xl font-semibold text-ink">
-            {unreachable ? "The server cannot be reached" : "This conversation could not load"}
-          </p>
-          <p className="mt-2 max-w-sm text-sm leading-6 text-moss">
-            {unreachable
-              ? "This conversation needs the chat list and its messages from the server. Check that ppipac is running, then try again."
-              : catalogError.message}
-          </p>
-          <Button variant="secondary" size="sm" className="mt-5" onClick={onRetry}>
-            <RetryIcon className="h-4 w-4" />
-            Try again
-          </Button>
+        <section className="flex h-full min-h-0 flex-1 flex-col items-center justify-center bg-paper px-7 py-12">
+          <div className="w-full max-w-[330px] text-left">
+            <span
+              aria-hidden="true"
+              className="mb-2.5 block h-[2px] w-[26px] rounded-[1px] bg-signal"
+            />
+            <p className="font-display text-[23px] font-bold leading-8 tracking-title text-ink">
+              {unreachable
+                ? "The server cannot be reached"
+                : "This conversation could not load"}
+            </p>
+            <p className="mt-2 text-message leading-[21.75px] text-moss">
+              {unreachable
+                ? "This conversation needs the chat list and its messages from the server. Check that ppipac is running, then try again."
+                : catalogError.message}
+            </p>
+            <Button variant="secondary" size="sm" className="mt-4" onClick={onRetry}>
+              <RetryIcon className="h-4 w-4" />
+              Try again
+            </Button>
+          </div>
         </section>
       );
     }
     return (
-      <section className="flex h-full min-h-0 flex-1 flex-col items-center justify-center bg-paper px-6 py-12 text-center">
-        <p className="text-xl font-semibold text-ink">Conversation not found</p>
-        <p className="mt-2 max-w-sm text-sm leading-6 text-moss">
-          It may have been removed, or it belongs to a different account. Go
-          back to the list and choose another conversation.
-        </p>
-        <Link
-          href="/app"
-          className="mt-5 inline-flex min-h-11 items-center rounded-control border border-edge px-3.5 text-sm font-medium text-ink hover:bg-paper-sunk"
-        >
-          Back to conversations
-        </Link>
+      <section className="flex h-full min-h-0 flex-1 flex-col items-center justify-center bg-paper px-7 py-12">
+        <div className="w-full max-w-[330px] text-left">
+          <span
+            aria-hidden="true"
+            className="mb-2.5 block h-[2px] w-[26px] rounded-[1px] bg-signal"
+          />
+          <p className="font-display text-[23px] font-bold leading-8 tracking-title text-ink">
+            Conversation not found
+          </p>
+          <p className="mt-2 text-message leading-[21.75px] text-moss">
+            It may have been removed, or it belongs to a different account. Go
+            back to the list and choose another conversation.
+          </p>
+          <Link
+            href="/app"
+            className="mt-4 inline-flex min-h-11 items-center rounded-[12px] border border-edge px-3.5 text-meta font-medium text-ink transition-colors hover:bg-paper-sunk focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+          >
+            Back to conversations
+          </Link>
+        </div>
       </section>
     );
   }
 
   return (
-    <section className="flex h-full min-h-0 flex-1 flex-col bg-paper" aria-label="Conversation">
-      <header className="flex h-16 shrink-0 items-center gap-3 border-b border-rule px-3 sm:px-4">
+    <section
+      className="relative flex h-full min-h-0 flex-1 flex-col bg-paper"
+      aria-label="Conversation"
+    >
+      <header className="flex min-h-[var(--header-height)] shrink-0 items-center gap-2 border-b border-rule bg-paper-raised pl-1 pr-1.5 pt-safe sm:pl-2 sm:pr-2">
         <button
           type="button"
           onClick={onBack}
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink md:hidden"
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-[12px] text-moss transition-colors hover:bg-paper-sunk hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal md:hidden"
           aria-label="Back to conversations"
         >
           <ChevronLeftIcon className="h-5 w-5" />
@@ -408,16 +499,22 @@ export function Conversation({
           name={chat.title}
           chatId={chat.id}
           enabled={sourceHasProfilePhotos(source) || Boolean(chat.avatar_url)}
-          size={36}
+          size={32}
           eager
           viewable
         />
 
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-md font-semibold text-ink" title={chat.title}>
+          <h2
+            className="truncate text-message font-semibold leading-[21px] text-ink"
+            title={chat.title}
+          >
             {chat.title}
           </h2>
-          <p className="truncate text-2xs text-moss" aria-live="polite">
+          <p
+            className="truncate text-micro leading-[15.4px] text-moss"
+            aria-live="polite"
+          >
             {typing ? (
               <span className="text-signal">typing…</span>
             ) : (
@@ -435,9 +532,9 @@ export function Conversation({
           onClick={() => setSearchOpen((value) => !value)}
           aria-expanded={searchOpen}
           aria-label="Search this conversation"
-          className="grid h-11 w-11 place-items-center rounded-control text-moss hover:bg-paper-sunk hover:text-ink"
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-[12px] text-moss transition-colors hover:bg-paper-sunk hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
         >
-          <SearchIcon className="h-4 w-4" />
+          <SearchIcon className="h-[18px] w-[18px]" />
         </button>
 
         <button
@@ -445,10 +542,11 @@ export function Conversation({
           onClick={onToggleDetails}
           aria-expanded={detailsOpen}
           aria-controls="conversation-details"
-          className="inline-flex min-h-11 items-center gap-1.5 rounded-control px-2.5 text-xs font-medium text-moss hover:bg-paper-sunk hover:text-ink"
+          aria-label="Details"
+          className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-[12px] px-2.5 text-meta font-medium text-moss transition-colors hover:bg-paper-sunk hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
         >
           <span className="hidden sm:inline">Details</span>
-          <ChevronRightIcon className="h-4 w-4" />
+          <ChevronRightIcon className="h-[18px] w-[18px]" />
         </button>
       </header>
 
@@ -466,19 +564,19 @@ export function Conversation({
                   : chat.title);
           const snippet = activePin.snippet?.trim() || activePin.kind;
           return (
-            <div className="shrink-0 border-b border-rule bg-paper-sunk px-3 py-1.5 text-xs sm:px-4">
-              <div className="flex items-center gap-1.5">
+            <div className="shrink-0 border-b border-rule bg-paper-sunk px-3 py-1 text-micro leading-[15.4px] sm:px-4">
+              <div className="flex items-center gap-1">
                 <PinIcon className="h-3.5 w-3.5 shrink-0 text-signal" />
                 {pinnedMessages.length > 1 ? (
                   <>
-                    <span className="shrink-0 text-2xs tabular-nums text-moss">
+                    <span className="shrink-0 tabular-nums text-moss">
                       {Math.min(pinIndex, pinnedMessages.length - 1) + 1}/
                       {pinnedMessages.length}
                     </span>
                     <button
                       type="button"
                       aria-label="Previous pinned message"
-                      className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink"
+                      className="grid h-11 w-11 shrink-0 place-items-center rounded-[12px] text-moss transition-colors hover:bg-paper hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
                       onClick={() =>
                         setPinIndex((current) =>
                           cyclePinIndex(current, pinnedMessages.length, -1),
@@ -490,7 +588,7 @@ export function Conversation({
                     <button
                       type="button"
                       aria-label="Next pinned message"
-                      className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink"
+                      className="grid h-11 w-11 shrink-0 place-items-center rounded-[12px] text-moss transition-colors hover:bg-paper hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
                       onClick={() =>
                         setPinIndex((current) =>
                           cyclePinIndex(current, pinnedMessages.length, 1),
@@ -504,7 +602,7 @@ export function Conversation({
                 <button
                   type="button"
                   onClick={() => onJumpToMessage?.(activePin.id)}
-                  className="flex min-h-8 min-w-0 flex-1 items-center gap-1.5 rounded-control px-1.5 text-left hover:bg-paper"
+                  className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-[12px] px-1.5 text-left transition-colors hover:bg-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
                   title={`Jump to pinned message from ${sender}`}
                 >
                   <span className="shrink-0 font-medium text-ink">{sender}</span>
@@ -515,7 +613,7 @@ export function Conversation({
                     type="button"
                     aria-label="Unpin message"
                     title="Unpin message"
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-control text-moss hover:bg-paper hover:text-ink"
+                    className="grid h-11 w-11 shrink-0 place-items-center rounded-[12px] text-moss transition-colors hover:bg-paper hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
                     onClick={() => {
                       setPinError(null);
                       void onUnpinMessage(activePin.id).catch((cause: unknown) => {
@@ -532,7 +630,7 @@ export function Conversation({
                 ) : null}
               </div>
               {pinError ? (
-                <p role="alert" className="mt-1 pl-5 text-2xs text-danger">
+                <p role="alert" className="mt-1 pl-5 text-micro text-danger">
                   {pinError}
                 </p>
               ) : null}
@@ -542,7 +640,7 @@ export function Conversation({
       ) : null}
 
       {source === "local" ? (
-        <div className="shrink-0 border-b border-rule bg-paper-sunk px-4 py-2 text-2xs leading-5 text-moss">
+        <div className="shrink-0 border-b border-rule bg-paper-sunk px-4 py-2 text-micro leading-[15.4px] text-moss">
           <p>
             <span className="font-semibold text-ink">Server-local room.</span>{" "}
             Messages here never leave this server. Every account on this
@@ -553,16 +651,16 @@ export function Conversation({
 
       {searchOpen ? (
         <div className="shrink-0 border-b border-rule bg-paper-sunk px-3 py-2 sm:px-4">
-          <div className="mx-auto flex w-full max-w-[72ch] items-center gap-2">
-            <SearchIcon className="h-4 w-4 shrink-0 text-moss" />
+          <div className="mx-auto flex w-full max-w-[72ch] items-center gap-2 rounded-[22px] border border-rule bg-paper px-3">
+            <SearchIcon className="h-[18px] w-[18px] shrink-0 text-moss" />
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search loaded messages"
               aria-label="Search loaded messages"
-              className="min-h-9 w-full border-0 bg-transparent text-sm text-ink placeholder:text-moss/80 focus-visible:outline-none"
+              className="min-h-11 w-full min-w-0 border-0 bg-transparent text-message text-ink placeholder:text-moss focus-visible:outline-none"
             />
-            <span className="shrink-0 text-2xs text-moss">
+            <span className="hidden shrink-0 text-micro text-moss sm:inline">
               {normalizedQuery
                 ? `${visibleMessages.length} ${visibleMessages.length === 1 ? "match" : "matches"}`
                 : "Loaded messages only"}
@@ -573,7 +671,7 @@ export function Conversation({
                 setQuery("");
                 setSearchOpen(false);
               }}
-              className="min-h-9 shrink-0 rounded-control px-2 text-2xs text-moss hover:bg-paper hover:text-ink"
+              className="min-h-11 shrink-0 rounded-[12px] px-2 text-meta font-medium text-moss transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
             >
               Close
             </button>
@@ -587,29 +685,37 @@ export function Conversation({
         aria-live={loading ? "off" : "polite"}
         aria-relevant="additions"
         aria-label={`Messages with ${chat.title}`}
-        className="chat-wallpaper-surface min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6"
+        className="chat-wallpaper-surface min-h-0 flex-1 overflow-y-auto py-3"
       >
         <div className="mx-auto w-full max-w-[72ch]">
           {loading ? (
-            <div className="space-y-6 py-6" aria-busy="true">
-              <div className="skeleton h-3 w-24" />
-              <div className="space-y-2">
-                <div className="skeleton h-3 w-28" />
-                <div className="skeleton h-5 w-3/4" />
-                <div className="skeleton h-5 w-2/3" />
+            <div className="space-y-3 px-3 py-3" aria-busy="true">
+              <div className="skeleton mx-auto h-3 w-20" />
+              <div className="flex items-start gap-2">
+                <div className="skeleton h-7 w-7 shrink-0 rounded-full" />
+                <div className="skeleton h-20 w-[62%] rounded-[16px]" />
               </div>
-              <div className="space-y-2">
-                <div className="skeleton h-3 w-20" />
-                <div className="skeleton h-5 w-1/2" />
+              <div className="flex justify-end">
+                <div className="skeleton h-11 w-[46%] rounded-[16px]" />
+              </div>
+              <div className="flex items-start gap-2">
+                <div className="skeleton h-7 w-7 shrink-0 rounded-full" />
+                <div className="skeleton h-28 w-[70%] rounded-[16px]" />
               </div>
             </div>
           ) : error ? (
-            <div className="py-8">
-              <p className="text-sm font-medium text-ink">
+            <div className="px-7 py-12">
+              <span
+                aria-hidden="true"
+                className="mb-2.5 block h-[2px] w-[26px] rounded-[1px] bg-signal"
+              />
+              <p className="font-display text-[23px] font-bold leading-8 tracking-title text-ink">
                 This conversation could not load.
               </p>
-              <p className="mt-1 text-xs leading-5 text-moss">{error.message}</p>
-              <Button variant="secondary" size="sm" className="mt-3" onClick={onRetry}>
+              <p className="mt-2 text-message leading-[21.75px] text-moss">
+                {error.message}
+              </p>
+              <Button variant="secondary" size="sm" className="mt-4" onClick={onRetry}>
                 <RetryIcon className="h-4 w-4" />
                 Try again
               </Button>
@@ -617,7 +723,7 @@ export function Conversation({
           ) : (
             <>
               {hasMore ? (
-                <div className="mb-5 flex justify-center">
+                <div className="mb-3 flex justify-center px-3">
                   <Button
                     variant="quiet"
                     size="sm"
@@ -628,19 +734,23 @@ export function Conversation({
                   </Button>
                 </div>
               ) : messages.length > 0 ? (
-                <p className="mb-5 text-center text-2xs text-moss">
+                <p className="mb-2 text-center text-micro text-moss">
                   Beginning of the archived conversation
                 </p>
               ) : null}
 
               {messages.length === 0 && !hasMore ? (
-                <div className="py-10 text-center">
-                  <p className="font-serif text-lg text-ink">
+                <div className="px-7 py-12">
+                  <span
+                    aria-hidden="true"
+                    className="mb-2.5 block h-[2px] w-[26px] rounded-[1px] bg-signal"
+                  />
+                  <p className="font-display text-[23px] font-bold leading-8 tracking-title text-ink">
                     {source === "local"
                       ? "The ppipac lobby is quiet."
                       : "No messages yet."}
                   </p>
-                  <p className="mt-2 text-sm text-moss">
+                  <p className="mt-2 max-w-[330px] text-message leading-[21.75px] text-moss">
                     {source === "local"
                       ? "Write the first message below. Every account on this instance can read it, and it never leaves this server."
                       : `Write the first message below. Replies from ${SOURCE_LABELS[source]} appear here when the bridge is connected.`}
@@ -649,9 +759,11 @@ export function Conversation({
               ) : null}
 
               {normalizedQuery && visibleMessages.length === 0 ? (
-                <div className="py-8 text-center">
-                  <p className="text-sm font-medium text-ink">No loaded messages match.</p>
-                  <p className="mt-1 text-xs leading-5 text-moss">
+                <div className="px-7 py-10">
+                  <p className="text-message font-medium leading-[21px] text-ink">
+                    No loaded messages match.
+                  </p>
+                  <p className="mt-1 text-meta leading-[18px] text-moss">
                     Search covers the messages loaded in this conversation. Load older
                     messages, then search again.
                   </p>
@@ -660,9 +772,11 @@ export function Conversation({
 
               {visibleDays.map((day) => (
                 <div key={day.key}>
-                  <div className="my-5 flex items-center gap-3">
+                  <div className="my-1 flex items-center gap-3 px-6 py-2.5">
                     <span className="h-px flex-1 bg-rule" aria-hidden="true" />
-                    <span className="text-2xs font-medium text-moss">{day.label}</span>
+                    <span className="text-micro leading-[15.4px] text-moss">
+                      {day.label}
+                    </span>
                     <span className="h-px flex-1 bg-rule" aria-hidden="true" />
                   </div>
 
@@ -676,107 +790,136 @@ export function Conversation({
                     const firstMessage =
                       groupMessages[0] ?? groupMessages[lastIndex]!;
                     const sender = messageSenderName(firstMessage, chat);
-                    const emojiOnlyGroup =
-                      groupMessages.length > 0 &&
-                      groupMessages.every((message) =>
-                        isPlainEmojiOnlyMessage(message),
-                      );
                     const showSenderAvatar =
                       !outgoing &&
-                      (chat.kind === "group" || chat.kind === "channel") &&
+                      isGroupChat &&
                       Boolean(firstMessage.sender_id);
+                    const showSenderName = !outgoing && isGroupChat;
                     return (
                       <div
                         key={group.key}
-                        className={`${
-                          outgoing
-                            ? "msg-group msg-group-out my-2 border-l-2 border-edge bg-wash px-3 py-1.5"
-                            : "msg-group msg-group-in my-2 px-0.5 py-1.5"
-                        }${emojiOnlyGroup ? " msg-emoji-only" : ""}`}
+                        className={`mt-2.5 flex items-start gap-2 px-3 first:mt-1 ${
+                          outgoing ? "justify-end" : "justify-start"
+                        }`}
                       >
-                        <div className="msg-meta mb-0.5 flex items-baseline gap-2 text-2xs text-moss">
-                          {showSenderAvatar ? (
-                            <Avatar
-                              name={sender}
-                              chatId={chat.id}
-                              senderId={firstMessage.sender_id}
-                              enabled={sourceHasProfilePhotos(source)}
-                              size={20}
-                              className="self-center"
-                              viewable
-                            />
-                          ) : null}
-                          <span className="msg-sender font-medium text-ink">
-                            {sender}
-                          </span>
-                          <time dateTime={group.timestamp}>
-                            {formatTime(group.timestamp)}
-                          </time>
-                        </div>
-                        <ul className="space-y-0.5">
-                          {groupMessages.map((message, index) => {
-                            const caption =
-                              mediaPairs.pairs.get(message.id)?.caption ?? null;
-                            const displayMessage = caption
-                              ? groupedMediaForDisplay(message, caption)
-                              : message;
-                            return (
-                              <MessageItem
-                                key={message.id}
-                                message={displayMessage}
-                                captionMessage={caption}
-                                chatTitle={chat.title}
-                                senderLabel={messageSenderName(message, chat)}
-                                replyMessage={
-                                  message.reply_to
-                                    ? messageById.get(message.reply_to) ?? null
-                                    : null
-                                }
-                                replyContextMessage={
-                                  message.reply_to
-                                    ? replyContextById[message.reply_to] ?? null
-                                    : null
-                                }
-                                onJumpToMessage={onJumpToMessage}
-                                showDelivery={
-                                  outgoing &&
-                                  (index === lastIndex ||
-                                    displayMessage.status === "failed" ||
-                                    caption?.status === "failed")
-                                }
-                                capabilities={capabilities}
-                                source={source}
-                                currentUserId={currentUserId}
-                                accountBacked={Boolean(account?.id)}
-                                threadReplies={
-                                  threadCounts[messageThreadId(message) ?? ""] ?? 0
-                                }
-                                onReply={setReplyTo}
-                                onEdit={(target) => {
-                                  setEditing(target);
-                                  setReplyTo(null);
-                                }}
-                                onDelete={onDelete}
-                                onReveal={onReveal}
-                                onRetry={onRetryMessage}
-                                onUpdated={onUpdated}
-                                onReact={onReact}
-                                onStar={onStar}
-                                onPin={onPinMessage}
-                                onUnpin={
-                                  onUnpinMessage
-                                    ? (target) => onUnpinMessage(target.id)
-                                    : undefined
-                                }
-                                onRemind={onRemind}
-                                onVotePoll={onVotePoll}
-                                onClosePoll={onClosePoll}
-                                onOpenThread={onOpenThread}
-                                highlighted={highlightMessageId === message.id}
+                        {!outgoing && isGroupChat ? (
+                          <div className="mt-px w-7 shrink-0">
+                            {showSenderAvatar ? (
+                              <Avatar
+                                name={sender}
+                                chatId={chat.id}
+                                senderId={firstMessage.sender_id}
+                                enabled={sourceHasProfilePhotos(source)}
+                                size={28}
+                                viewable
                               />
-                            );
-                          })}
-                        </ul>
+                            ) : null}
+                          </div>
+                        ) : null}
+                        <div
+                          className={`min-w-0 flex-1 ${
+                            outgoing
+                              ? "flex flex-col items-end"
+                              : "flex flex-col items-start"
+                          }`}
+                        >
+                          {showSenderName ? (
+                            <span className="msg-sender mb-0.5 px-[var(--bubble-pad-x,9px)] text-micro font-semibold leading-[15.4px] text-signal">
+                              {sender}
+                            </span>
+                          ) : null}
+                          <ul className="w-full">
+                            {groupMessages.map((message, index) => {
+                              const caption =
+                                mediaPairs.pairs.get(message.id)?.caption ?? null;
+                              const displayMessage = caption
+                                ? groupedMediaForDisplay(message, caption)
+                                : message;
+                              const messageFailed =
+                                displayMessage.status === "failed" ||
+                                caption?.status === "failed";
+                              return (
+                                <Fragment key={message.id}>
+                                  {newDividerBeforeId === message.id ? (
+                                    <li
+                                      role="separator"
+                                      className="my-2 flex list-none items-center gap-2 px-1"
+                                    >
+                                      <span
+                                        className="h-px flex-1 bg-rule"
+                                        aria-hidden="true"
+                                      />
+                                      <span className="rounded-full border border-signal/40 bg-signal/10 px-2.5 py-0.5 text-micro font-medium leading-[15.4px] text-signal">
+                                        {t("chat.newMessage")}
+                                      </span>
+                                      <span
+                                        className="h-px flex-1 bg-rule"
+                                        aria-hidden="true"
+                                      />
+                                    </li>
+                                  ) : null}
+                                  <MessageItem
+                                    message={displayMessage}
+                                    captionMessage={caption}
+                                    chatTitle={chat.title}
+                                    senderLabel={messageSenderName(message, chat)}
+                                    replyMessage={
+                                      message.reply_to
+                                        ? messageById.get(message.reply_to) ?? null
+                                        : null
+                                    }
+                                    replyContextMessage={
+                                      message.reply_to
+                                        ? replyContextById[message.reply_to] ?? null
+                                        : null
+                                    }
+                                    onJumpToMessage={onJumpToMessage}
+                                    showDelivery={
+                                      outgoing &&
+                                      (index === lastIndex || messageFailed)
+                                    }
+                                    showTimestamp={
+                                      index === lastIndex || messageFailed
+                                    }
+                                    capabilities={capabilities}
+                                    source={source}
+                                    currentUserId={currentUserId}
+                                    accountBacked={Boolean(account?.id)}
+                                    chatId={chat.id}
+                                    directory={directory}
+                                    directChat={directChat}
+                                    showSeenBy={latestSeenById === message.id}
+                                    threadReplies={
+                                      threadCounts[messageThreadId(message) ?? ""] ?? 0
+                                    }
+                                    onReply={setReplyTo}
+                                    onEdit={(target) => {
+                                      setEditing(target);
+                                      setReplyTo(null);
+                                    }}
+                                    onDelete={onDelete}
+                                    onReveal={onReveal}
+                                    onRetry={onRetryMessage}
+                                    onUpdated={onUpdated}
+                                    onReact={onReact}
+                                    onStar={onStar}
+                                    onPin={onPinMessage}
+                                    onUnpin={
+                                      onUnpinMessage
+                                        ? (target) => onUnpinMessage(target.id)
+                                        : undefined
+                                    }
+                                    onRemind={onRemind}
+                                    onVotePoll={onVotePoll}
+                                    onClosePoll={onClosePoll}
+                                    onOpenThread={onOpenThread}
+                                    highlighted={highlightMessageId === message.id}
+                                  />
+                                </Fragment>
+                              );
+                            })}
+                          </ul>
+                        </div>
                       </div>
                     );
                   })}
