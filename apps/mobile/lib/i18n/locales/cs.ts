@@ -1855,6 +1855,7 @@ export const cs: Record<TranslationKey, string> = {
   "offline.editMessage": "Jste offline. Úprava vyžaduje připojení.",
   "offline.pin": "Jste offline. Připínání vyžaduje připojení.",
   "offline.unlock": "Jste offline. Odemknutí vyžaduje připojení.",
+  "offline.unlockLocal": "Offline. Odemknutí funguje v tomto zařízení; server ho potvrdí, až budeš znovu online.",
   "offline.emptyTitle": "Offline. V tomto zařízení není nic v mezipaměti.",
   "offline.emptyBody": "Z poslední synchronizace zatím nejsou uložené žádné konverzace. Načtou se, jakmile se připojení vrátí.",
   "offline.bannerSynced": "Offline · naposledy synchronizováno {stamp}",

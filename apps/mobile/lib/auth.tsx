@@ -37,6 +37,7 @@ import type {
 import {
   api,
   getConnectivity,
+  reportNetworkFailure,
   setApiBaseUrl,
   setApiStatusHandlers,
   setApiToken,
@@ -95,8 +96,10 @@ import {
 import {
   BIO_PROMPT_TIMEOUT_MS,
   RESTORE_DEADLINE_MS,
+  RESTORE_NETWORK_PRECHECK_TIMEOUT_MS,
   advanceEpoch,
   createPrefetchScope,
+  decideRestoreFailure,
   epochIsCurrent,
   gatherBootAuth,
   resultWithin,
@@ -196,6 +199,24 @@ export function useAuth(): AuthContextValue {
 
 function hasEncryptedVault(vault: Vault | null): vault is Extract<Vault, { mode: "encrypted" }> {
   return Boolean(vault && vault.mode === "encrypted");
+}
+
+/**
+ * Ask the optional `expo-network` module whether the OS already knows there is
+ * no route. Absent module, a timeout or an unknown answer means "maybe online"
+ * so the request gets its normal (short) restore deadline instead.
+ */
+async function deviceNetworkIsOffline(): Promise<boolean> {
+  try {
+    const network = await import("./update-network-state");
+    const outcome = await resultWithin(
+      network.refreshUpdateNetwork(),
+      RESTORE_NETWORK_PRECHECK_TIMEOUT_MS,
+    );
+    return outcome.status === "done" && outcome.value === "offline";
+  } catch {
+    return false;
+  }
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -597,6 +618,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   /* --------------------------------------------------------------- restore */
 
+  /**
+   * Open what the device already holds without the server. Plain accounts go
+   * straight to the workspace. Encrypted ones prefer the OS-sealed device key;
+   * without it they land on the local unlock screen, which verifies password,
+   * vault PIN, quick PIN or biometrics offline and keeps `serverCheckPending`
+   * until `/auth/unlock` can be confirmed on reconnect.
+   */
+  const enterOfflineSession = useCallback(
+    async (): Promise<"opened" | "no-session" | "no-vault"> => {
+      const session = sessionRef.current;
+      if (!session) return "no-session";
+      setRestoreError(null);
+      if (session.user.storage_mode === "encrypted") {
+        if (!hasEncryptedVault(session.vault)) return "no-vault";
+        setKekSource(vaultKekSource(session.vault));
+        const auto = await openQuickDevice(
+          session.user.username,
+          session.vault,
+        ).catch(() => null);
+        if (sessionRef.current !== session) {
+          if (auto) zeroize(auto);
+          return "opened";
+        }
+        if (!auto) {
+          setAuthStatus("locked");
+          return "opened";
+        }
+        lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
+        zeroize(dekRef.current);
+        dekRef.current = auto;
+        markServerCheckPending(true);
+        setAuthStatus("unlocked");
+        return "opened";
+      }
+      setAuthStatus("unlocked");
+      return "opened";
+    },
+    [markServerCheckPending, setAuthStatus],
+  );
+
   const restore = useCallback(async () => {
     const token = ++restoreToken.current;
     const current = () => restoreToken.current === token;
@@ -659,6 +720,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             (key) => {
               if (key) zeroize(key);
             },
+          );
+        }
+
+        // Skip a doomed `/auth/session` wait when the OS already knows the
+        // device is offline; otherwise the short restore deadline bounds it.
+        const knownOffline =
+          getConnectivity().state === "offline" ||
+          (await deviceNetworkIsOffline());
+        if (!current()) {
+          prefetchedKey?.dispose();
+          return;
+        }
+        if (knownOffline) {
+          reportNetworkFailure({ status: 0, code: "network_error" });
+          throw Object.assign(
+            new Error(translateCurrent("auth.serverUnreachableDetail")),
+            { status: 0, code: "network_error" },
           );
         }
 
@@ -755,6 +833,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           apply("signed_out");
           return;
         }
+        const storedSession = sessionRef.current;
+        const decision = decideRestoreFailure({
+          hasStoredSession: Boolean(storedSession),
+          storageMode: storedSession?.user.storage_mode ?? null,
+          hasEncryptedVault: storedSession
+            ? hasEncryptedVault(storedSession.vault)
+            : false,
+          networkOnline: code >= 100 && code < 500,
+          timedOut: false,
+          authRejected: code >= 400 && code < 500,
+        });
+        if (decision === "continue-offline") {
+          // The shared client already flips connectivity for transport/5xx
+          // failures; make sure the offline banner is up for any other path.
+          reportNetworkFailure(error);
+          if (getConnectivity().state !== "offline") {
+            reportNetworkFailure({ status: 0, code: "network_error" });
+          }
+          const opened = await enterOfflineSession();
+          if (opened === "opened") return;
+          if (opened === "no-vault") {
+            dropSession();
+            apply("signed_out");
+            return;
+          }
+        }
         setRestoreError(translateCurrent("auth.serverUnreachableDetail"));
         apply("restore_failed");
       } finally {
@@ -777,12 +881,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Invalidate the slow work so it cannot overwrite this screen if it
         // happens to finish later.
         restoreToken.current = advanceEpoch(restoreToken.current);
+        const storedSession = sessionRef.current;
+        const decision = decideRestoreFailure({
+          hasStoredSession: Boolean(storedSession),
+          storageMode: storedSession?.user.storage_mode ?? null,
+          hasEncryptedVault: storedSession
+            ? hasEncryptedVault(storedSession.vault)
+            : false,
+          networkOnline: true,
+          timedOut: true,
+          authRejected: false,
+        });
+        if (decision === "continue-offline") {
+          reportNetworkFailure({ status: 0, code: "timeout" });
+          const opened = await enterOfflineSession();
+          if (opened === "opened") return;
+        }
         setRestoreError(translateCurrent("auth.deviceKeyNoAnswer"));
         setAuthStatus("restore_failed");
       }
     }
   }, [
     dropSession,
+    enterOfflineSession,
     markServerCheckPending,
     refreshQuickUnlock,
     setAuthStatus,
@@ -1026,13 +1147,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // An unlock is starting: a lock that is still awaiting the keystore or
       // the server must not apply its results after this point.
       lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
-      let unlockError: unknown = null;
-      try {
-        await unlockOnServer(dek);
-      } catch (error) {
-        unlockError = error;
+      // Known offline: the key is verified locally, so open now and confirm
+      // with the server once a request gets through again.
+      let decision: ReturnType<typeof decideUnlockKey> = "keep";
+      if (getConnectivity().state !== "offline") {
+        let unlockError: unknown = null;
+        try {
+          await unlockOnServer(dek);
+        } catch (error) {
+          unlockError = error;
+        }
+        decision = decideUnlockKey(unlockError);
       }
-      const decision = decideUnlockKey(unlockError);
       if (decision === "zeroize") {
         zeroize(dek);
         throw new VaultUnlockError(
@@ -1151,12 +1277,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
       const dek = await unlockVault(vault, pin, session.user.username);
       let unlockError: unknown = null;
-      try {
-        await unlockOnServer(dek);
-      } catch (error) {
-        unlockError = error;
+      let decision: ReturnType<typeof decideUnlockKey> = "keep";
+      if (getConnectivity().state !== "offline") {
+        try {
+          await unlockOnServer(dek);
+        } catch (error) {
+          unlockError = error;
+        }
+        decision = decideUnlockKey(unlockError);
       }
-      const decision = decideUnlockKey(unlockError);
       if (decision === "zeroize") {
         zeroize(dek);
         throw new VaultUnlockError(
@@ -1347,44 +1476,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * A plain account opens its inbox. An encrypted one opens locally when the
    * device key can verify the vault; the server check stays pending until a
    * request gets through again. Only when nothing local can open it does it
-   * fall back to the locked unlock screen (where the offline line explains why
-   * the button is disabled).
+   * fall back to the locked unlock screen, where password/PIN/biometric unlock
+   * works locally and is confirmed with the server on reconnect.
    */
   const continueOffline = useCallback(async () => {
-    const session = sessionRef.current;
-    if (!session) {
+    const result = await enterOfflineSession();
+    if (result === "no-session") {
+      setRestoreError(null);
       setAuthStatus("signed_out");
       return;
     }
-    setRestoreError(null);
-    if (session.user.storage_mode === "encrypted") {
-      if (!hasEncryptedVault(session.vault)) {
-        dropSession();
-        setAuthStatus("signed_out");
-        return;
-      }
-      setKekSource(vaultKekSource(session.vault));
-      const auto = await openQuickDevice(
-        session.user.username,
-        session.vault,
-      ).catch(() => null);
-      if (sessionRef.current !== session) {
-        if (auto) zeroize(auto);
-        return;
-      }
-      if (!auto) {
-        setAuthStatus("locked");
-        return;
-      }
-      lifecycleEpoch.current = advanceEpoch(lifecycleEpoch.current);
-      zeroize(dekRef.current);
-      dekRef.current = auto;
-      markServerCheckPending(true);
-      setAuthStatus("unlocked");
-      return;
+    if (result === "no-vault") {
+      dropSession();
+      setAuthStatus("signed_out");
     }
-    setAuthStatus("unlocked");
-  }, [dropSession, markServerCheckPending, setAuthStatus]);
+  }, [dropSession, enterOfflineSession, setAuthStatus]);
 
   const changeServer = useCallback(
     async (rawUrl: string) => {

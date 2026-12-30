@@ -45,6 +45,7 @@ vi.mock("./api", () => ({
   setApiStatusHandlers: vi.fn(),
   getConnectivity: vi.fn(() => ({ state: "online", lastContactAt: null })),
   subscribeConnectivity: vi.fn(() => () => undefined),
+  reportNetworkFailure: vi.fn(),
 }));
 
 vi.mock("./haptics", () => ({ success: vi.fn(), warn: vi.fn() }));

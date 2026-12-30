@@ -1857,6 +1857,7 @@ export const tr: Record<TranslationKey, string> = {
   "offline.editMessage": "Çevrimdışısınız. Düzenleme için bağlantı gerekir.",
   "offline.pin": "Çevrimdışısınız. Sabitlemek için bağlantı gerekir.",
   "offline.unlock": "Çevrimdışısınız. Kilidi açmak için bağlantı gerekir.",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "Çevrimdışı. Bu cihazda önbelleğe alınmış hiçbir şey yok.",
   "offline.emptyBody": "Son eşitlemeden bu yana önbelleğe alınmış sohbet yok. Bağlantı geri geldiğinde hemen yüklenirler.",
   "offline.bannerSynced": "Çevrimdışı · son eşitleme {stamp}",

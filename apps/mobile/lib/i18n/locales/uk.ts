@@ -1871,6 +1871,7 @@ export const uk: Record<TranslationKey, string> = {
   "offline.editMessage": "Ви офлайн. Для редагування потрібне з'єднання.",
   "offline.pin": "Ви офлайн. Для закріплення потрібне з'єднання.",
   "offline.unlock": "Ви офлайн. Для розблокування потрібне з'єднання.",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "Офлайн. На цьому пристрої немає кешу.",
   "offline.emptyBody": "Розмови ще не закешовані з останньої синхронізації. Вони завантажаться, щойно повернеться з'єднання.",
   "offline.bannerSynced": "Офлайн · остання синхронізація {stamp}",

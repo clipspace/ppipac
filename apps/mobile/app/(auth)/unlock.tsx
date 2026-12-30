@@ -9,10 +9,9 @@ import { useDialog } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icons";
 import { Field } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
-import { getConnectivity } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useI18n, type I18nValue } from "@/lib/i18n";
-import { offlineCopy } from "@/lib/offline";
+import { unlockControls } from "@/lib/offline";
 import { pendingShareNotice } from "@/lib/share-intent";
 import { useShareIntentValue } from "@/lib/share-intent-native";
 import {
@@ -63,6 +62,7 @@ export default function UnlockScreen() {
   }, [quick?.pin, quick?.bio, mode]);
 
   const inQuickMode = mode === "quick" && quickReady;
+  const controls = unlockControls({ busy, bioBusy, offline });
   const secretLabel = inQuickMode
     ? t("auth.quickPin")
     : usesPassword
@@ -71,10 +71,6 @@ export default function UnlockScreen() {
 
   async function submit() {
     if (busy) return;
-    if (getConnectivity().state === "offline") {
-      setError(offlineCopy("unlock"));
-      return;
-    }
     if (!secret) {
       setError(
         inQuickMode
@@ -107,10 +103,6 @@ export default function UnlockScreen() {
 
   async function unlockWithDevice() {
     if (bioBusy || busy) return;
-    if (getConnectivity().state === "offline") {
-      setError(offlineCopy("unlock"));
-      return;
-    }
     setBioBusy(true);
     setError(null);
     setHintVisible(false);
@@ -196,14 +188,14 @@ export default function UnlockScreen() {
       {inQuickMode && quick?.bio ? (
         <Pressable
           onPress={() => void unlockWithDevice()}
-          disabled={busy || bioBusy || offline}
+          disabled={controls.bioDisabled}
           accessibilityRole="button"
           accessibilityLabel={t("auth.unlockWithDevice", { device: deviceLabel })}
           accessibilityHint={t("auth.devicePromptHint")}
           style={({ pressed }) => [
             styles.bio,
             pressed ? { opacity: 0.72 } : null,
-            busy || bioBusy || offline ? { opacity: 0.6 } : null,
+            controls.bioDisabled ? { opacity: 0.6 } : null,
           ]}
         >
           <View style={styles.bioRing}>
@@ -240,14 +232,14 @@ export default function UnlockScreen() {
             textContentType="none"
             returnKeyType="go"
             onSubmitEditing={() => void submit()}
-            editable={!busy && !bioBusy && !offline}
+            editable={!controls.fieldDisabled}
             error={error}
           />
           <Button
             variant={quick?.bio ? "outline" : "signal"}
             onPress={() => void submit()}
             loading={busy}
-            disabled={bioBusy || offline}
+            disabled={controls.pinButtonDisabled}
           >
             {t("auth.unlockWithPin")}
           </Button>
@@ -274,7 +266,7 @@ export default function UnlockScreen() {
           textContentType="password"
           returnKeyType="go"
           onSubmitEditing={() => void submit()}
-          editable={!busy && !offline}
+          editable={!controls.fieldDisabled}
           error={error}
         />
       ) : null}
@@ -284,19 +276,20 @@ export default function UnlockScreen() {
           variant="signal"
           onPress={() => void submit()}
           loading={busy}
-          disabled={offline}
+          disabled={controls.pinButtonDisabled}
         >
           {t("auth.unlock")}
         </Button>
       ) : null}
 
-      {offline ? (
-        <Notice tone="plain">{offlineCopy("unlock")}</Notice>
-      ) : busy ? (
+      {busy ? (
         <AppText variant="meta" color={colors.moss}>
           {t("auth.unlocking")}
         </AppText>
-      ) : hintVisible && error ? (
+      ) : null}
+      {offline ? (
+        <Notice tone="offline">{t("offline.unlockLocal")}</Notice>
+      ) : !busy && hintVisible && error ? (
         <Notice tone="plain">
           {t("auth.lockHint")}
         </Notice>

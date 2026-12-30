@@ -1800,6 +1800,7 @@ export const ko: Record<TranslationKey, string> = {
   "offline.editMessage": "오프라인 상태입니다. 수정하려면 연결이 필요합니다.",
   "offline.pin": "오프라인 상태입니다. 고정하려면 연결이 필요합니다.",
   "offline.unlock": "오프라인 상태입니다. 잠금을 해제하려면 연결이 필요합니다.",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "오프라인. 이 기기에 캐시된 항목이 없습니다.",
   "offline.emptyBody": "마지막 동기화에서 캐시된 대화가 아직 없습니다. 연결이 돌아오면 바로 불러옵니다.",
   "offline.bannerSynced": "오프라인 · 마지막 동기화 {stamp}",

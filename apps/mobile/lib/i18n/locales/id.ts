@@ -1857,6 +1857,7 @@ export const id: Record<TranslationKey, string> = {
   "offline.editMessage": "Kamu sedang offline. Mengubah memerlukan koneksi.",
   "offline.pin": "Kamu sedang offline. Menyematkan memerlukan koneksi.",
   "offline.unlock": "Kamu sedang offline. Membuka kunci memerlukan koneksi.",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "Offline. Tidak ada yang di-cache di perangkat ini.",
   "offline.emptyBody": "Belum ada percakapan yang di-cache dari sinkronisasi terakhir. Percakapan akan dimuat begitu koneksi kembali.",
   "offline.bannerSynced": "Offline · terakhir disinkronkan {stamp}",

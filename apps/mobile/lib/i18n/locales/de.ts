@@ -1869,6 +1869,7 @@ export const de: Record<TranslationKey, string> = {
   "offline.editMessage": "Du bist offline. Zum Bearbeiten brauchst du eine Verbindung.",
   "offline.pin": "Du bist offline. Zum Anheften brauchst du eine Verbindung.",
   "offline.unlock": "Du bist offline. Zum Entsperren brauchst du eine Verbindung.",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "Offline. Nichts auf diesem Gerät zwischengespeichert.",
   "offline.emptyBody": "Es sind noch keine Unterhaltungen aus der letzten Synchronisierung zwischengespeichert. Sie laden, sobald die Verbindung wieder da ist.",
   "offline.bannerSynced": "Offline · zuletzt synchronisiert {stamp}",

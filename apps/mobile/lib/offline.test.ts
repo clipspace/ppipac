@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -12,6 +14,7 @@ import {
   offlineBanner,
   offlineCopy,
   offlineEmptyCopy,
+  unlockControls,
   type ConnectivitySnapshot,
 } from "./offline";
 
@@ -228,6 +231,40 @@ describe("an empty inbox while offline", () => {
     expect(copy.title).toMatch(/^Offline\./);
     expect(copy.body.toLowerCase()).toContain("cached");
     expect(copy.body.toLowerCase()).toContain("connection");
+  });
+});
+
+describe("unlocking offline", () => {
+  it("never disables the local unlock controls because of connectivity", () => {
+    const online = unlockControls({ busy: false, bioBusy: false, offline: false });
+    const offline = unlockControls({ busy: false, bioBusy: false, offline: true });
+    expect(offline).toEqual({
+      fieldDisabled: false,
+      pinButtonDisabled: false,
+      bioDisabled: false,
+    });
+    expect(offline).toEqual(online);
+  });
+
+  it("still disables the right controls while busy", () => {
+    expect(
+      unlockControls({ busy: true, bioBusy: false, offline: true }),
+    ).toEqual({ fieldDisabled: true, pinButtonDisabled: false, bioDisabled: true });
+    expect(
+      unlockControls({ busy: false, bioBusy: true, offline: false }),
+    ).toEqual({ fieldDisabled: true, pinButtonDisabled: true, bioDisabled: true });
+  });
+
+  it("keeps the unlock screen free of offline refusals and shows local-unlock copy", () => {
+    const mobileRoot = decodeURIComponent(
+      new URL("../", import.meta.url).pathname,
+    );
+    const source = readFileSync(`${mobileRoot}app/(auth)/unlock.tsx`, "utf8");
+    expect(source).not.toContain('offlineCopy("unlock")');
+    expect(source).not.toMatch(/getConnectivity\(\)\.state\s*===\s*["']offline["']/);
+    expect(source).toContain('t("offline.unlockLocal")');
+    expect(source).toContain("unlockControls");
+    expect(source).not.toMatch(/disabled=\{[^}]*\boffline\b/);
   });
 });
 

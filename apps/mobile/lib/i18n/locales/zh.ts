@@ -1800,6 +1800,7 @@ export const zh: Record<TranslationKey, string> = {
   "offline.editMessage": "你处于离线状态。编辑需要连接。",
   "offline.pin": "你处于离线状态。固定需要连接。",
   "offline.unlock": "你处于离线状态。解锁需要连接。",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "离线。此设备上没有缓存内容。",
   "offline.emptyBody": "上次同步尚未缓存任何会话。连接恢复后会立即加载。",
   "offline.bannerSynced": "离线 · 上次同步于 {stamp}",

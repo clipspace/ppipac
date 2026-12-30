@@ -78,6 +78,32 @@ export function decideUnlockKey(error?: unknown): UnlockKeyDecision {
   return isNetworkFailure(error) ? "keep" : "zeroize";
 }
 
+export interface UnlockControlInput {
+  busy: boolean;
+  bioBusy: boolean;
+  offline: boolean;
+}
+
+export interface UnlockControls {
+  fieldDisabled: boolean;
+  pinButtonDisabled: boolean;
+  bioDisabled: boolean;
+}
+
+/**
+ * Which local unlock controls are disabled. Connectivity is deliberately not
+ * part of the answer: password, vault PIN, quick PIN and biometrics all unlock
+ * against the vault/keystore on this device, and the server confirmation is
+ * deferred while offline (`serverCheckPending`, retried on reconnect).
+ */
+export function unlockControls(input: UnlockControlInput): UnlockControls {
+  return {
+    fieldDisabled: input.busy || input.bioBusy,
+    pinButtonDisabled: input.bioBusy,
+    bioDisabled: input.busy || input.bioBusy,
+  };
+}
+
 /**
  * A request either proves contact (something came back, even an error) or
  * failed. A transport failure or a 5xx/server-down answer flips the app

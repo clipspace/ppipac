@@ -1857,6 +1857,7 @@ export const nl: Record<TranslationKey, string> = {
   "offline.editMessage": "Je bent offline. Bewerken vereist een verbinding.",
   "offline.pin": "Je bent offline. Vastmaken vereist een verbinding.",
   "offline.unlock": "Je bent offline. Ontgrendelen vereist een verbinding.",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "Offline. Niets gecachet op dit apparaat.",
   "offline.emptyBody": "Er zijn nog geen gesprekken gecachet van de laatste synchronisatie. Ze laden zodra de verbinding terug is.",
   "offline.bannerSynced": "Offline · laatst gesynchroniseerd {stamp}",

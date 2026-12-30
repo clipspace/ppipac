@@ -1857,6 +1857,7 @@ export const ja: Record<TranslationKey, string> = {
   "offline.editMessage": "オフラインです。編集には接続が必要です。",
   "offline.pin": "オフラインです。ピン留めには接続が必要です。",
   "offline.unlock": "オフラインです。ロック解除には接続が必要です。",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "オフラインです。このデバイスにキャッシュされたものはありません。",
   "offline.emptyBody": "前回の同期からキャッシュされた会話はまだありません。接続が回復するとすぐに読み込まれます。",
   "offline.bannerSynced": "オフライン · 最終同期 {stamp}",

@@ -1870,6 +1870,7 @@ export const ru: Record<TranslationKey, string> = {
   "offline.editMessage": "Вы офлайн. Для изменения нужно подключение.",
   "offline.pin": "Вы офлайн. Для закрепления нужно подключение.",
   "offline.unlock": "Вы офлайн. Для разблокировки нужно подключение.",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "Офлайн. На этом устройстве ничего нет в кэше.",
   "offline.emptyBody": "Разговоров из последней синхронизации ещё нет в кэше. Они загрузятся, как только появится подключение.",
   "offline.bannerSynced": "Офлайн · последняя синхронизация {stamp}",

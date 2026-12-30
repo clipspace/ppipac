@@ -1862,6 +1862,7 @@ export const en = {
   "offline.editMessage": "You're offline. Editing needs a connection.",
   "offline.pin": "You're offline. Pinning needs a connection.",
   "offline.unlock": "You're offline. Unlocking needs a connection.",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "Offline. Nothing cached on this device.",
   "offline.emptyBody": "No conversations are cached from the last sync yet. They load as soon as the connection is back.",
   "offline.bannerSynced": "Offline · last synced {stamp}",

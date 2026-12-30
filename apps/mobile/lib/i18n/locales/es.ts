@@ -1869,6 +1869,7 @@ export const es: Record<TranslationKey, string> = {
   "offline.editMessage": "Estás sin conexión. Para editar hace falta conexión.",
   "offline.pin": "Estás sin conexión. Para fijar hace falta conexión.",
   "offline.unlock": "Estás sin conexión. Para desbloquear hace falta conexión.",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "Sin conexión. No hay nada en caché en este dispositivo.",
   "offline.emptyBody": "Todavía no hay conversaciones en caché de la última sincronización. Se cargarán en cuanto vuelva la conexión.",
   "offline.bannerSynced": "Sin conexión · última sincronización {stamp}",

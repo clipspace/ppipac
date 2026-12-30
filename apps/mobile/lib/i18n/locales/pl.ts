@@ -1871,6 +1871,7 @@ export const pl: Record<TranslationKey, string> = {
   "offline.editMessage": "Jesteś offline. Edytowanie wymaga połączenia.",
   "offline.pin": "Jesteś offline. Przypinanie wymaga połączenia.",
   "offline.unlock": "Jesteś offline. Odblokowanie wymaga połączenia.",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "Offline. Nic nie zapisano na tym urządzeniu.",
   "offline.emptyBody": "Żadne rozmowy z ostatniej synchronizacji nie są jeszcze zapisane. Wczytają się, gdy połączenie wróci.",
   "offline.bannerSynced": "Offline · ostatnia synchronizacja {stamp}",

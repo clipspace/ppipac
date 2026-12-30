@@ -1857,6 +1857,7 @@ export const sk: Record<TranslationKey, string> = {
   "offline.editMessage": "Ste offline. Úprava potrebuje pripojenie.",
   "offline.pin": "Ste offline. Pripínanie potrebuje pripojenie.",
   "offline.unlock": "Ste offline. Odomknutie potrebuje pripojenie.",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "Offline. V tomto zariadení nič nie je uložené.",
   "offline.emptyBody": "Zatiaľ nie sú uložené žiadne konverzácie z poslednej synchronizácie. Načítajú sa hneď, ako bude pripojenie späť.",
   "offline.bannerSynced": "Offline · naposledy synchronizované {stamp}",

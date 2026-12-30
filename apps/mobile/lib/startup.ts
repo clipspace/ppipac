@@ -14,7 +14,10 @@ import type { AuthStatus } from "./auth-route";
 export const BOOT_DEADLINE_MS = 4_000;
 
 /** How long restore() may sit on the server or the device keystore. */
-export const RESTORE_DEADLINE_MS = 10_000;
+export const RESTORE_DEADLINE_MS = 6_000;
+
+/** How long the optional `expo-network` pre-check may delay the restore. */
+export const RESTORE_NETWORK_PRECHECK_TIMEOUT_MS = 1_000;
 
 /** How long the OS biometric prompt may hold the quick-unlock read. */
 export const BIO_PROMPT_TIMEOUT_MS = 20_000;
@@ -156,6 +159,53 @@ export function epochIsCurrent(startedAt: number, current: number): boolean {
  */
 export function shouldRetryRestoreOnActive(status: AuthStatus): boolean {
   return status === "restore_failed";
+}
+
+export type RestoreFailureOutcome = "continue-offline" | "gate";
+
+export interface RestoreFailureInput {
+  /** A stored session exists on this device. */
+  hasStoredSession: boolean;
+  /** Account storage mode of the stored session, when known. */
+  storageMode: string | null;
+  /** An encrypted account still has its wrapped vault on this device. */
+  hasEncryptedVault: boolean;
+  /**
+   * The sealed device key is cached. Informational: without it an encrypted
+   * account still opens the local unlock screen (password, vault PIN, quick
+   * PIN/biometrics verify on this device).
+   */
+  hasDeviceKey?: boolean;
+  /** The native pre-check or last snapshot still saw a route. */
+  networkOnline: boolean;
+  /** The restore deadline expired before `/auth/session` answered. */
+  timedOut: boolean;
+  /** The server answered and rejected the session (401 or other auth error). */
+  authRejected: boolean;
+}
+
+/**
+ * Decide what a failed `/auth/session` or an expired restore deadline means.
+ *
+ * A saved session is local data: plain accounts open straight into the cached
+ * workspace, encrypted ones open with the cached device key or land on the
+ * local unlock screen. A network failure, a 5xx outage or a slow/hung server
+ * must not strand the person on a blocking gate. The gate stays only when
+ * there is nothing local to open: first run/signed out, an auth rejection by
+ * a reachable server, or an encrypted session whose vault is missing here.
+ */
+export function decideRestoreFailure(
+  input: RestoreFailureInput,
+): RestoreFailureOutcome {
+  if (input.authRejected) return "gate";
+  if (!input.hasStoredSession) return "gate";
+  if (input.storageMode === "encrypted" && !input.hasEncryptedVault) {
+    return "gate";
+  }
+  // Already-offline pre-check, timeout, transport error or 5xx all keep the
+  // local session; `networkOnline`/`timedOut`/`hasDeviceKey` only describe
+  // how we got here and which local unlock path will run next.
+  return "continue-offline";
 }
 
 /* ---------------------------------------------------------- boot gathering */

@@ -5,8 +5,10 @@ import {
   BOOT_DEADLINE_MS,
   BOOT_FALLBACK_TEXT,
   RESTORE_DEADLINE_MS,
+  RESTORE_NETWORK_PRECHECK_TIMEOUT_MS,
   advanceEpoch,
   createPrefetchScope,
+  decideRestoreFailure,
   epochIsCurrent,
   gatherBootAuth,
   prefetchValue,
@@ -58,7 +60,10 @@ describe("boot deadline", () => {
     expect(BOOT_DEADLINE_MS).toBeGreaterThan(0);
     expect(BOOT_DEADLINE_MS).toBeLessThanOrEqual(5_000);
     expect(RESTORE_DEADLINE_MS).toBeGreaterThan(0);
-    expect(RESTORE_DEADLINE_MS).toBeLessThanOrEqual(15_000);
+    expect(RESTORE_DEADLINE_MS).toBeLessThanOrEqual(10_000);
+    expect(RESTORE_DEADLINE_MS).toBeLessThanOrEqual(6_000);
+    expect(RESTORE_NETWORK_PRECHECK_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(RESTORE_NETWORK_PRECHECK_TIMEOUT_MS).toBeLessThanOrEqual(2_000);
     expect(BIO_PROMPT_TIMEOUT_MS).toBeGreaterThanOrEqual(15_000);
     expect(BIO_PROMPT_TIMEOUT_MS).toBeLessThanOrEqual(30_000);
   });
@@ -334,5 +339,91 @@ describe("restore on resume", () => {
     expect(shouldRetryRestoreOnActive("locked")).toBe(false);
     expect(shouldRetryRestoreOnActive("signed_out")).toBe(false);
     expect(shouldRetryRestoreOnActive("needs_setup")).toBe(false);
+  });
+});
+
+describe("deciding what a failed restore does", () => {
+  const base = {
+    hasStoredSession: true,
+    storageMode: "plain",
+    hasEncryptedVault: false,
+    networkOnline: true,
+    timedOut: false,
+    authRejected: false,
+  };
+
+  it("auto-continues a plain session after a timeout or transport failure", () => {
+    expect(decideRestoreFailure(base)).toBe("continue-offline");
+    expect(
+      decideRestoreFailure({ ...base, timedOut: true, networkOnline: true }),
+    ).toBe("continue-offline");
+    expect(
+      decideRestoreFailure({ ...base, timedOut: false, networkOnline: false }),
+    ).toBe("continue-offline");
+  });
+
+  it("auto-continues an encrypted session with a cached device key", () => {
+    expect(
+      decideRestoreFailure({
+        ...base,
+        storageMode: "encrypted",
+        hasEncryptedVault: true,
+        hasDeviceKey: true,
+        timedOut: true,
+      }),
+    ).toBe("continue-offline");
+  });
+
+  it("auto-continues an encrypted session without a device key so offline unlock can run", () => {
+    expect(
+      decideRestoreFailure({
+        ...base,
+        storageMode: "encrypted",
+        hasEncryptedVault: true,
+        hasDeviceKey: false,
+        networkOnline: false,
+      }),
+    ).toBe("continue-offline");
+  });
+
+  it("gates an encrypted session whose vault is missing locally", () => {
+    expect(
+      decideRestoreFailure({
+        ...base,
+        storageMode: "encrypted",
+        hasEncryptedVault: false,
+        hasDeviceKey: false,
+      }),
+    ).toBe("gate");
+  });
+
+  it("gates a first run or signed-out device with no stored session", () => {
+    expect(decideRestoreFailure({ ...base, hasStoredSession: false })).toBe(
+      "gate",
+    );
+    expect(
+      decideRestoreFailure({
+        ...base,
+        hasStoredSession: false,
+        storageMode: "encrypted",
+        hasEncryptedVault: true,
+        hasDeviceKey: true,
+      }),
+    ).toBe("gate");
+  });
+
+  it("gates a 401 / auth rejection even when local data exists", () => {
+    expect(
+      decideRestoreFailure({
+        ...base,
+        storageMode: "encrypted",
+        hasEncryptedVault: true,
+        hasDeviceKey: true,
+        authRejected: true,
+      }),
+    ).toBe("gate");
+    expect(
+      decideRestoreFailure({ ...base, timedOut: true, authRejected: true }),
+    ).toBe("gate");
   });
 });

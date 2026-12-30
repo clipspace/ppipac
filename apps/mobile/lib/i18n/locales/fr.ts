@@ -1875,6 +1875,7 @@ export const fr: Record<TranslationKey, string> = {
   "offline.editMessage": "Vous êtes hors ligne. La modification nécessite une connexion.",
   "offline.pin": "Vous êtes hors ligne. L’épinglage nécessite une connexion.",
   "offline.unlock": "Vous êtes hors ligne. Le déverrouillage nécessite une connexion.",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "Hors ligne. Rien n'est mis en cache sur cet appareil.",
   "offline.emptyBody": "Aucune conversation n'est encore en cache depuis la dernière synchronisation. Elles se chargent dès que la connexion revient.",
   "offline.bannerSynced": "Hors ligne · dernière synchro {stamp}",

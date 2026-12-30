@@ -1857,6 +1857,7 @@ export const vi: Record<TranslationKey, string> = {
   "offline.editMessage": "Bạn đang ngoại tuyến. Chỉnh sửa cần có kết nối.",
   "offline.pin": "Bạn đang ngoại tuyến. Ghim tin nhắn cần có kết nối.",
   "offline.unlock": "Bạn đang ngoại tuyến. Mở khóa cần có kết nối.",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "Ngoại tuyến. Không có gì được lưu đệm trên thiết bị này.",
   "offline.emptyBody": "Chưa có cuộc trò chuyện nào được lưu đệm từ lần đồng bộ gần nhất. Chúng sẽ tải ngay khi có kết nối lại.",
   "offline.bannerSynced": "Ngoại tuyến · đồng bộ lần cuối {stamp}",

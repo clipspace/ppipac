@@ -1875,6 +1875,7 @@ export const pt: Record<TranslationKey, string> = {
   "offline.editMessage": "Está offline. Editar precisa de ligação.",
   "offline.pin": "Está offline. Fixar precisa de ligação.",
   "offline.unlock": "Está offline. Desbloquear precisa de ligação.",
+  "offline.unlockLocal": "Offline. Unlocking works on this device; the server confirms once you're back online.",
   "offline.emptyTitle": "Offline. Nada em cache neste dispositivo.",
   "offline.emptyBody": "Ainda não há conversas em cache desde a última sincronização. São carregadas assim que a ligação voltar.",
   "offline.bannerSynced": "Offline · última sincronização {stamp}",

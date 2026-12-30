@@ -25,6 +25,7 @@ const cacheMocks = vi.hoisted(() => ({
 
 const state = vi.hoisted(() => ({
   events: [] as string[],
+  offline: false,
   unlockFails: false,
   unlockNetworkFails: false,
   vaultOpenFails: false,
@@ -78,8 +79,12 @@ vi.mock("./api", () => ({
   }),
   setApiBaseUrl: vi.fn(),
   setApiStatusHandlers: vi.fn(),
-  getConnectivity: vi.fn(() => ({ state: "online", lastContactAt: null })),
+  getConnectivity: vi.fn(() => ({
+    state: state.offline ? "offline" : "online",
+    lastContactAt: null,
+  })),
   subscribeConnectivity: vi.fn(() => () => undefined),
+  reportNetworkFailure: vi.fn(),
 }));
 
 vi.mock("./haptics", () => ({ success: vi.fn(), warn: vi.fn() }));
@@ -233,6 +238,7 @@ function captureAuth(): ReturnType<typeof useAuth> {
 
 beforeEach(() => {
   state.events.length = 0;
+  state.offline = false;
   state.unlockFails = false;
   state.unlockNetworkFails = false;
   state.vaultOpenFails = false;
@@ -351,6 +357,47 @@ describe("offline unlock", () => {
 
     expect(state.events).toContain("open_vault");
     expect(state.events).toContain("unlock");
+    expect(state.events).not.toContain("token:null");
+  });
+
+  it("unlocks locally without a doomed server call when already known offline", async () => {
+    const auth = captureAuth();
+    await auth.signIn("alice", "correct horse");
+    state.events.length = 0;
+    state.offline = true;
+
+    await expect(auth.unlock("correct horse")).resolves.toBeUndefined();
+
+    expect(state.events).toContain("open_vault");
+    expect(state.events).not.toContain("unlock");
+    expect(state.events).not.toContain("token:null");
+  });
+
+  it("unlocks a quick PIN offline locally", async () => {
+    const auth = captureAuth();
+    await auth.signIn("alice", "correct horse");
+    state.events.length = 0;
+    state.offline = true;
+    const { openQuickPin } = await import("./quick-unlock");
+    vi.mocked(openQuickPin).mockResolvedValueOnce(new Uint8Array(32));
+
+    await expect(auth.unlockWithQuickPin("1234")).resolves.toBeUndefined();
+
+    expect(state.events).not.toContain("unlock");
+    expect(state.events).not.toContain("token:null");
+  });
+
+  it("unlocks with biometrics offline locally", async () => {
+    const auth = captureAuth();
+    await auth.signIn("alice", "correct horse");
+    state.events.length = 0;
+    state.offline = true;
+    const { openQuickBio } = await import("./quick-unlock");
+    vi.mocked(openQuickBio).mockResolvedValueOnce(new Uint8Array(32));
+
+    await expect(auth.unlockWithQuickBio()).resolves.toBeUndefined();
+
+    expect(state.events).not.toContain("unlock");
     expect(state.events).not.toContain("token:null");
   });
 });
