@@ -228,8 +228,38 @@ migrated. New sources always have an account.
   are dropped from contacts; all of contacts/participants/notifications/
   mentions/search emit valid names. A backfill migration runs on user DB open
   after vault unlock (idempotent transaction repairing titles/masked
-  `sender_name`/drops/merges). Known limit: 5,501 old history group messages
-  keep empty sender until history replay.
+  `sender_name`/drops/merges). 2026-12-30 (`039bc4d0`, `0f435416`, `33f6ddce`):
+  bridge enforces priority `saved>verified>notify` and emits `name_source`
+  (`saved`/`verified`/`notify`), `saved_name`, `verified_name`, `notify_name`;
+  never overwrite a saved name with notify, never display `username`/opaque
+  tokens; on app-state `critical_unblock_low` contactAction decrypt failure
+  clear only `app-state-sync-version` for the collection and run
+  `resyncAppState` (fresh snapshot, backoff up to 5, retry on connect); server
+  updates contact/direct chat title (except `title_custom`) and existing
+  `messages.sender_name` on saved/verified priority, broadcasts
+  `contact.updated`/`chat.updated`/`message.updated`, exposes
+  `Contact.alias_ids` from `chat_aliases` plus `name_source/saved_name/
+  verified_name/notify_name`, and pushes prewarmed sender avatars at group
+  ingest (`f0ac37c6`, legacy WA incl `account_id=NULL`, 4-way sem, 8 s/20 s
+  timeouts, backoff; absolute signed `sender_avatar`; LID/JID/opaque sender
+  names rejected in notification/resolved paths). Known limit: 5,501 old
+  history group messages keep empty sender until history replay; live 717
+  messages "Damian Losos" become "Wookie" after successful app-state sync
+  (may need re-pair if keys invalid).
+- Quoted reply snapshot (`585b5e8e`, `ae94eff4`): `Message.reply?:
+  MessageReplyPreview { id?, direction?, sender_id?, sender_name?, kind?,
+  text?, media?: {kind,mime_type?,width?,height?}, deleted, created_at? }`
+  hydrated in chunks of 100 same-chat; deleted/hidden → `{id,deleted:true}`,
+  view-once redacted. `raw_metadata.quoted_snapshot` + `reply_to_remote_id`
+  accepted/stored from bridges (WhatsApp `extractQuotedSnapshot` unwraps
+  ephemeral/view-once contextInfo, text cap 200, media kind/MIME only) and in
+  compact allowlist/OpenAPI.
+- GIF comments (`169d6d38`): bridge-meta emits `gif_url?: string|null`
+  extracted from `giphy_media_info` (`first_party_cdn_proxied_images.
+  fixed_height.url` preferred, static fallback, https-only/trimmed/4096 cap;
+  text-only `null`) on comment data; server/contracts/OpenAPI forward it;
+  mobile renders bounded GIF; composer GIF upload unsupported, web/desktop no
+  comments UI.
 - Search: inbox search no longer matches account `display_name`/source labels;
   `GET /api/v1/search` ranks with NFD + special diacritic folding (mobile/web
   mirror via `foldSearchText`), and directory search drops non-matching bridge
@@ -361,6 +391,13 @@ All use the same authenticated protocol (`x-bridge-token`):
   for live/stub view-once use `{conversation:"View-once media"}` with no inner
   media/caption, `video/3gpp`/`video/3g2` are accepted as video, and group
   history authors may arrive in the top-level `message.participant` field.
+  Quoted replies may carry `raw_metadata.quoted_snapshot` (text cap 200, media
+  kind/MIME only, ephemeral/view-once unwrapped; see quoted reply snapshot
+  above). GIF comments may carry `gif_url` (https-only, trimmed, ≤4096 chars).
+  Contact/name payloads may carry `name_source`/`saved_name`/`verified_name`/
+  `notify_name` and `alias_ids`; bridge app-state contact sync failure resets
+  only the collection's `app-state-sync-version` and resyncs fresh snapshots up
+  to 5 retries with backoff.
 - `POST /accounts/:accountId/login/start` and
   `POST /accounts/:accountId/login/verify` (interactive login; Snapchat
   browser/cookie handshake, see below)

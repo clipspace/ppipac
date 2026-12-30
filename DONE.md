@@ -6,6 +6,179 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### 0.9.4 release, notifications, reply quotes, media/Reels/GIF, Wookie names, Google-only backups + Drive merge (2026-12-30)
+
+- **Mobile 0.9.4 / 64 / runtime 0.9.4 released:** commit `63238ca9` (app.json
+  bump `652f9cb1`), tag `mobile-v0.9.4-beta` (tag moved from interrupted
+  `652f9cb1` before publish; no release existed), APK 47,299,470 B sha256
+  `86a43321e6714e97e1086ddf9357a78647dc5aa52101ddb4c287b5b4741bab46`
+  arm64-v8a debug cert `fac61745…b9c`, GitHub release published (URL in
+  TODO deployment notes); APK dex symbols include `clearAllNotifications`,
+  `appendSentMessage`, `clearChatNotification`, `consumePendingMessages`,
+  `replyToken`, `notif-avatars`, `sender-`. OTA runtime 0.9.4 id
+  `e2b32709-9eed-5ba8-a12d-1c5cf9b47c03`, createdAt
+  `2026-12-30T04:44:01.262Z`, bundle 12,070,017 B, sha256-b64url
+  `pPGGD_RXCYY3CD0mDBQRbV2uc7wnlXu4d0MJQ5TC0Q4`, 42 assets; `latest.json` +
+  `/dl` serve 0.9.4 / 64; backups
+  `/tmp/opencode/ota-0.9.4-interrupted-20261230-053742`,
+  `latest.json.bak-20261230-054602-pre-0.9.4`; old 0.9.3/0.9.2/0.9.1
+  manifests 200. Release includes notifications (own inline replies + reply
+  nonce + instant chat message + reliable sender avatars), reply quote
+  snapshots (mobile/web/desktop), photo auto-download + progress bars, Reels
+  preload 5 ahead, GIF comments, saved contact names/Wookie + aliases,
+  Google-only backups + forced server backup move/delete + Drive
+  restore/offload, logout clears notification persistence, update-flow
+  manifest 5xx transient/no same-build reinstall, and carried 0.9.3 items.
+- **Notification system (Android native + JS):**
+  - Native Kotlin `9fd5f48b`, `7b926ae9`, `9c87d0e3`, `63238ca9`: ThreadLine
+    direction/status/clientId/replyToken (backward compatible; dedupe/max 5/
+    TTL 2 h); inline reply no longer removes the thread/cancels the slot,
+    appends outgoing pending "You" row with deterministic clientId + rotates
+    replyToken after accepted reply (identical repeated replies get unique
+    `client_id`, same-action replays reuse), `finishReply` updates sent/failed
+    keeping full MessagingStyle + actions/contentIntent; methods
+    `appendSentMessage(chatId,text,clientId,messageId,timestamp)`,
+    `clearChatNotification(chatId)`, `peekPendingMessages()`,
+    `consumePendingMessages()`, `clearAllNotifications()` (logout/account/
+    server/restore-adopt clears `ppipac.notifications` threads + pending
+    payloads + cancels notifications); pending push payload store (cap 50/TTL
+    24 h/dedupe; fields chat_id, message_id, text, body, sender_name,
+    sender_id, kind, timestamp, source, picture, avatar, sender_avatar, title,
+    is_group, unread, received_at; consume/peek); avatar reliability: every
+    `renderBanner` schedules missing loads, per-sender last-good bitmap cache
+    (`sender-<sha>` disk+memory, prune, seeded on URL cache hit), retry 3
+    attempts 500/1500 ms for 408/425/429/5xx, connect 4 s/read 12 s, 4
+    workers, negative cache 12 s cleared on new push/initial, shortcut
+    `setPerson`; tests `:notification-reply` 16 + `:app:compileDebugKotlin`.
+  - JS `a8571bbd`, `9c87d0e3`, `63238ca9`: `lib/notification-seed.ts`
+    extracts full FCM data (nested/queued), builds pending BetaMessage/
+    synthetic id/media meta, updates chat row preview/unread/order/title,
+    dedupe/reconcile clears pending marker/fake media,
+    `persistQueryCacheNow()`; push-bridge seeds before clearing/navigating
+    cold start+listener, locked payloads persisted in `notification-pending.ts`
+    and seeded on unlock/foreground; inline reply success
+    `cacheSentNotificationMessage(saved,{clientId})`; native pending consume
+    hook optional-safe for old APKs; clear on chat focus/foreground/mark-read/
+    mark-all-read + expo dismiss fallback;
+    `appendSentNotificationForMessage` wired for direct/retry/thread sends/
+    poll/outbox sent/share/feed send (inline replies skipped; preview
+    sanitized/truncated 200/localized media labels/view-once hidden; JS
+    dedupe); clear notifications/pending on logout/account/server change;
+    tests mobile **233 files / 3067 tests**.
+- **Reply quotes/quote snapshots (`585b5e8e`, `ae94eff4`, `1e74dd1b`,
+  `74568b07`):** server `Message.reply?: MessageReplyPreview { id?,
+  direction?, sender_id?, sender_name?, kind?, text?, media?: {kind,
+  mime_type?, width?, height?}, deleted, created_at? }` hydrated in batch
+  (chunks 100, same-chat; list/context/sync/bootstrap/starred/search/export/
+  get_message/broadcasts), deleted/hidden → `{id,deleted:true}`, view-once
+  redacted; `raw_metadata.quoted_snapshot` + `reply_to_remote_id` in
+  contracts/models/compact allowlist/OpenAPI; WhatsApp `extractQuotedSnapshot`
+  (`contextInfo.quotedMessage` participant/stanza/pushName/contact,
+  ephemeral/view-once unwrap, text cap 200, media kind/MIME only); mobile
+  `1e74dd1b` preserves `reply`/snapshot, prefers snapshot, loading→resolved,
+  lazy `messageContext(id,0,0)` concurrency 2/1 retry/404 cache/side map,
+  tapped jump; web+desktop `74568b07` model/render/lazy context; tests.
+- **Chat photo auto-download + progress (`d0409a45`):** default
+  `media.auto_download="wifi"` + Wi-Fi gate caused "Open" placeholders; now
+  `shouldAutoLoadChatMedia`/`shouldAutoDownloadChatPhotoMedia` (chat photos
+  on Wi-Fi/cellular/unknown unless `never`/offline; view-once/deleted/
+  non-image unchanged); visible photos prefetch full-res via bounded queue
+  limit 3, thumbnail/placeholder immediately + determinate/indeterminate
+  progress strip bubble/viewer/video/attachment; `lib/download-progress.ts`
+  clamp/throttle; `ProgressBar` sliding indeterminate; `lib/media.ts` web
+  path XHR progress; tests mobile 221/2906 at commit.
+- **Reels preload (`87602202`):** `REEL_PRELOAD_AHEAD=5`,
+  `REEL_PRELOAD_BEHIND=1`, `REEL_LOAD_MORE_AHEAD=5`, `reelPreloadRange()`,
+  `shouldLoadMoreReels()` (remaining ≤5); feed-media-store priority queue
+  (`high`/`normal`, active-first promotion, in-flight dedupe race fix,
+  `prefetchFeedPostsMedia`); experimental-reels prefetch+pin active/next 5/
+  behind 1, ReelPage cache re-resolve on active, early onLoadMore effect +
+  fallback; players still mounted ±1; tests 221/2911.
+- **GIF comments (`169d6d38`):** field `gif_url?: string|null` from bridge-meta
+  `giphy_media_info` (prefer `first_party_cdn_proxied_images.fixed_height.url`,
+  fallback static, https-only/trim/4096 cap, text-only null) → server/
+  contracts/OpenAPI → mobile normalizer/`commentVisual`/comments-sheet
+  bounded expo-image GIF (200 dp/140 dp rounded, spinner, retry placeholder)
+  alongside text; bridge-meta **25 files / 342 tests**; composer GIF upload
+  unsupported; signed CDN URLs can expire on long-open sheet; web/desktop no
+  comments UI.
+- **Wookie/contact names + aliases (`0f435416` bridge, `039bc4d0`
+  server+contracts, `33f6ddce` mobile, `f0ac37c6` push):** root cause was
+  app-state `critical_unblock_low` contactAction decryption failure after
+  re-pair (saved "Wookie" never arrived) + name collapse/overwrite +
+  username/opaque fallback + alias not exposed; fix bridge priority
+  `saved>verified>notify`, `name_source/saved_name/verified_name/notify_name`,
+  never overwrite saved with notify, never display `username`/opaque token;
+  app-state failure clears only `app-state-sync-version` for the collection +
+  `resyncAppState` fresh snapshot backoff up to 5 + retry on connect; server
+  migration fields, priority saved/verified updates contact/direct chat title
+  (except title_custom)/existing `messages.sender_name` + broadcasts
+  contact.updated/chat.updated/message.updated; `Contact.alias_ids` from
+  `chat_aliases` + OpenAPI; idempotent backfill repairs saved names/opaque
+  tokens; mobile alias matching/refreshes/realtime contact.updated/delta
+  merge, profile/details/member sheets saved name+phone; tests bridge 360 /
+  server 776 / mobile 2942 at commits. Live note: 717 messages currently
+  "Damian Losos"; "Wookie" appears after successful app-state contact sync
+  (may require re-pair if keys invalid); opaque group sender `d5ifz…`
+  repaired. `f0ac37c6` prewarms push sender avatars at group ingest (legacy
+  WA incl `account_id=NULL`; 4-way sem, 8 s/20 s timeouts, backoff; absolute
+  signed `sender_avatar` in push) + rejects LID/JID/opaque sender names in
+  notification/resolved paths.
+- **Google-only backups + Drive restore/offload (`548efc5f` merge Drive
+  branch `f5469b8e`; `f62b30fa`, `639aa025`, `3ee3f40d`):**
+  - Drive branch: restore B endpoints `/backup/drive/restore/{backups,start,
+    status,cancel,retry}` phases download/check/switch/files + media offload C
+    (`offload.rs`/`offload_store.rs`/`drive_offloaded` verified size/MD5/
+    owner/tag + sample download/decrypt/SHA before delete, fetch-back on
+    demand, `keep_old_only_on_drive`); safety fixes incl `c02401cd` empty-DB
+    restore keeps local files.
+  - Backup policy backend `f62b30fa`: removed `backup_messages_db`/
+    `prune_messages_backups`/`MESSAGES_BACKUPS_KEPT`/`report.backup` (LID
+    merge no snapshots), removed restore 7-day `previous` retention
+    (transient staging only); legacy endpoints
+    `GET /api/v1/backup/server/status`, `POST /backup/server/move` (409
+    `vault_locked`/`drive_not_configured`/`drive_not_connected`/
+    `plain_mode_unsupported`/`no_pending_backup`, 502 upload_failed/
+    verify_failed; fresh archive verified Drive metadata SHA/size +
+    `drive_backups` row then delete; single-flight), `POST
+    /backup/server/delete {confirm:true}` (400 `confirm_required`), auto-move
+    after unlock/first verified archive, `/api/v1/export` 409
+    `server_backup_pending` while pending; web UI `639aa025` forced
+    non-dismissible gate (Move/Connect+Move/Delete confirm/logout escape,
+    10 s/foreground refresh, export renamed "Export data", 29 keys 19
+    locales); mobile UI `3ee3f40d` ServerBackupGate in workspace + API
+    helpers/error mapping + settings banner + blocked export + 24
+    `backup.server.*` keys × 19 locales; `63238ca9` old-server 404/405
+    fallback + removed in-repo watermarks.
+  - Live before unlock: only `jachymsolta` has 2 legacy `messages.db.bak-*`
+    (12.5 MB), Drive connected (5 `drive_backups`); after unlock auto-move
+    should verify fresh archive & delete or show forced modal if failure.
+  - Tests server ~838 (flaky isolated) / 1 ignored, mobile **233 / 3067**,
+    web **49 files / 584 tests** + build, desktop **239**.
+- **Final deploy 2026-12-30 06:03 CET** (backup
+  `/tmp/opencode/ppipac-deploy-20261230-055530`, STATE.txt; previous 20261229
+  backup removed): builds server sha `f7d8e57e…`
+  (backup/server/server_backup_pending/gif_url/backup/drive), web BUILD_ID
+  `gPAanGAJmMPIFl_mgdIVY` (`server-backup`/`Export data`), bridge-meta
+  `gif_url`, WA `quotedSnapshot`/`namePriority`/`resyncAppState`; PIDs server
+  608211:18090, WA 608215:18091, chat 608225:18101, meta 608228:18102,
+  snapchat 608231:18103, web 608234:18092, clip 608243; all health 200, logs
+  clean, clip-pal-agent coder on allowlist; public health 200, manifest 0.9.4
+  id `e2b32709…`, latest 0.9.4/64, `/dl` 47,299,470 B sha; backup routes 401
+  unauth; legacy `.bak` `jachymsolta` 2 files still pending unlock; vault
+  locked; DM sent (`deploy-63238ca9`); independent deploy verification all 8
+  groups PASS.
+- **Follow-ups / validation:** unlock vault PIN → verify `.bak` auto-move/
+  forced modal + app-state contact resync/Wookie (+ re-pair if sync keys
+  invalid) + WA/IG reconnect; install APK 0.9.4/device QA (notifications own
+  reply/instant message/avatars, photo auto-download/progress, Reels preload,
+  GIF comments, quote, backup modal/logout clears notif, Wookie); real Google
+  OAuth test/restore/offload; 5,501 old empty-sender history rows need replay;
+  Laravel websites local project `~/ai_slop/clipspace-laravel` awaits DNS/
+  Vercel/Cloudflare switch (`clipspace.*`/`ppipac.*`/`app.ppipac.*`) and
+  deploy; server/web flaky tests under load; Snapchat real-account; live WA
+  pin; mail 550; desktop host offline.
+
 ### Drive file backup part A + Instagram feed fixes 1-6 + OTA (2026-12-28 evening)
 
 - **Live deploy 2026-12-28 18:55 CET** at `127e9c88`: media files upload to

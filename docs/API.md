@@ -90,6 +90,13 @@ bridge protocol (not part of the public API).
 >   WA view-once video neutral stub/quote privacy (`73fba544`/`174aca5`/
 >   `a59194a`). Deployed live 2026-12-28 03:47 CET; see
 >   [Search](#beta-multi-source-api)/[Internal bridge protocol](#internal-bridge-protocol).
+> - 2026-12-30 0.9.4/Drive-merge batch: Google-only backups + legacy server
+>   backup move/delete (`/api/v1/backup/server/{status,move,delete}`, export
+>   `409 server_backup_pending`), Drive restore B + offload C, `Message.reply`/
+>   `raw_metadata.quoted_snapshot`, `gif_url`, `Contact.alias_ids`/`name_source`
+>   (see [Google-only backups](#google-only-backups-and-legacy-server-backups),
+>   [Quoted replies/GIF/aliases](#quoted-replies-gif-comments-and-contact-aliases)).
+>   Deployed live 2026-12-30 06:03 CET; mobile 0.9.4/64 released.
 >
 > Check the OpenAPI file for exact request/response shapes.
 
@@ -163,6 +170,28 @@ larger. The response is decrypted plaintext with
 `Content-Disposition: attachment` and `Cache-Control: no-store`. **This export
 cannot be imported**; a restore works from the
 [Drive backups](#restore-from-google-drive).
+
+### Google-only backups and legacy server backups
+
+Google Drive is the only backup destination (`f62b30fa`): server-side
+`messages.db` backups/restore snapshots were removed (`backup_messages_db`,
+`prune_messages_backups`, `MESSAGES_BACKUPS_KEPT`, `report.backup`; LID merge
+no longer takes snapshots) and restore keeps replaced data only in transient
+staging during the switch (no 7-day `previous` retention). Old
+`messages.db.bak-*` files still found in a user's data dir must be moved to
+Drive or deleted; the server exposes legacy routes for the forced client gate:
+
+| Method | Path | Auth | Body / response |
+| --- | --- | --- | --- |
+| GET | `/api/v1/backup/server/status` | yes | Pending legacy server backup state (legacy `.bak` files; also `404`/`405` on servers without the route; clients fall back gracefully) |
+| POST | `/api/v1/backup/server/move` | yes | Move a fresh verified archive to Drive, then delete legacy files. `409 vault_locked`, `drive_not_configured`, `drive_not_connected`, `plain_mode_unsupported`, `no_pending_backup`; `502 upload_failed`, `verify_failed`; single-flight; fresh archive verified (Drive metadata SHA/size + `drive_backups` row) before delete |
+| POST | `/api/v1/backup/server/delete` | yes | `{"confirm":true}` deletes legacy server backups; `400 confirm_required` without confirm |
+
+While a legacy backup is pending, `GET /api/v1/export` returns `409
+server_backup_pending` (clients block export and show the forced server-backup
+modal: web `639aa025`, mobile `3ee3f40d`; auto-move runs after unlock/first
+verified archive; desktop has no UI). `GET /api/v1/backup/drive/status` and the
+Drive restore/offload endpoints below are the primary backup/restore surface.
 
 ### Drive encrypted backups
 
@@ -401,9 +430,10 @@ visible.
 - `files`: only files that should be on Drive. `failed` = `missing` (no copy on
   Drive) + `damaged`. `never_backed_up` counts view-once and disappearing
   content, which is never uploaded; it is not an error.
-- `previous_copy_until`: with `replace_existing` the replaced data is kept on
-  the server for 7 days after the end (only the server's administrator can put
-  it back, see `docs/DEPLOYMENT.md`).
+- `previous_copy_until`: legacy field (kept null); restore keeps replaced data
+  only in transient staging during the switch — the former 7-day `previous`
+  retention was removed (`f62b30fa`), so replaced data is not kept for
+  post-restore rollback (see `docs/DEPLOYMENT.md`).
 
 `POST /restore/cancel` → `200` status. `409 restore_not_active` when nothing
 runs, `409 restore_switching` in the short phase `switching`.
@@ -687,7 +717,14 @@ The response is `multipart/mixed` with a `manifest` part and an empty
 `runtimeVersion` is the APK's `runtimeVersion` (currently the app version), so
 a bundle is only offered to the build that can run it. `Expo-Current-Update-ID`
 is honoured: the manifest the client already runs is answered with `204`.
-Current OTA releases (2026-12-28): runtime `0.9.3` serves
+Manifest `5xx` responses are treated as transient by clients (mobile
+`80d62aea`); the client does not prompt a same-build reinstall. Current OTA
+releases (2026-12-30): runtime `0.9.4` serves
+`e2b32709-9eed-5ba8-a12d-1c5cf9b47c03` (42 assets, bundle 12,070,017 B,
+sha256-b64url `pPGGD_RXCYY3CD0mDBQRbV2uc7wnlXu4d0MJQ5TC0Q4`, created
+2026-12-30T04:44:01.262Z, built from `63238ca9`; notifications/replies/quotes/
+photo progress/Reels preload/GIF comments/Wookie aliases/Google-only backups/
+Drive restore+offload). Earlier runtime `0.9.3` served
 `182f39ff-2dd3-55e5-a0f7-6c1db9aae1d0` (42 assets, bundle 11,609,069 B,
 sha256-b64url `LvHXIaVAeF1Coxh9IARzlFln6z7QelMWZIXfHa4VD_M`, created
 2026-12-28T20:50:36.711Z, built from `127e9c88`; Instagram feed fixes 1-6 +
@@ -874,6 +911,49 @@ after the bridge accepts it. Expired pins (`pinned_until <= now`) are cleared
 by the scheduler tick and on bootstrap/sync/chat reads, bumping `updated_at`
 and broadcasting `message.updated` + `chat.updated`. Compact sync responses
 keep the pin fields and `pinned_messages` summaries.
+
+### Quoted replies, GIF comments and contact aliases
+
+- **Quoted reply previews (`585b5e8e`, `ae94eff4`):** messages gain
+  `reply?: MessageReplyPreview` hydrated in batches of 100, same-chat, across
+  list/context/sync/bootstrap/starred/search/export/get_message/broadcasts:
+
+```ts
+MessageReplyPreview {
+  id?: uuid
+  direction?: "incoming" | "outgoing"
+  sender_id?: string | null
+  sender_name?: string | null
+  kind?: MessageKind
+  text?: string | null          // capped ~200 chars
+  media?: { kind: string; mime_type?: string | null; width?: number | null; height?: number | null }
+  deleted: boolean
+  created_at?: string | null
+}
+```
+
+  Deleted/hidden quoted messages become `{id, deleted:true}`; view-once
+  content is redacted. `raw_metadata.quoted_snapshot` (and
+  `reply_to_remote_id`) are accepted/stored from bridges (WhatsApp
+  `extractQuotedSnapshot` unwraps ephemeral/view-once, keeps media kind/MIME
+  only), included in the compact allowlist and OpenAPI; clients prefer the
+  snapshot and fall back to lazy `messageContext(id,0,0)` resolution.
+- **GIF comments (`169d6d38`):** `Message.gif_url?: string|null` (or comment
+  payload where applicable) from bridge-meta `giphy_media_info` (prefers
+  `first_party_cdn_proxied_images.fixed_height.url`, falls back to static,
+  https-only, trimmed, 4096 cap; text-only comments have `null`). Rendered by
+  mobile comments sheet; composer GIF upload is unsupported; web/desktop have
+  no comments UI.
+- **Contacts/names (`039bc4d0`, `33f6ddce`, `0f435416`):** contacts gain
+  `alias_ids?: string[]` from `chat_aliases` plus `name_source` (`saved` /
+  `verified` / `notify`), `saved_name`, `verified_name`, `notify_name`;
+  precedence `saved > verified > notify`, never overwrite saved with notify,
+  never display `username`/opaque tokens; saved/verified updates refresh
+  contact/direct chat title (unless `title_custom`) and existing
+  `messages.sender_name` (broadcasts `contact.updated`, `chat.updated`,
+  `message.updated`); idempotent backfill repairs names. Bridge app-state
+  contact sync failure clears only `app-state-sync-version` for the collection
+  + resyncs fresh snapshot up to 5 retries/backoff.
 
 ### Snapchat experimental source
 
@@ -1516,6 +1596,39 @@ Authorization: Bearer pp_…
   - Expo dev: `http://localhost:8081`, `http://127.0.0.1:8081`
 
   Override the whole list with `WEB_ORIGIN` (comma-separated).
+
+### Android notifications (native contract)
+
+The Android notification pipeline (FCM payload → pending store → native
+ThreadLine) exposes these fields/methods (Kotlin `9fd5f48b`, `7b926ae9`,
+`9c87d0e3`, `63238ca9`; JS `a8571bbd`, `9c87d0e3`):
+
+- **Pending push payload store** (cap 50 / TTL 24 h / dedupe): fields
+  `chat_id`, `message_id`, `text`, `body`, `sender_name`, `sender_id`, `kind`,
+  `timestamp`, `source`, `picture`, `avatar`, `sender_avatar`, `title`,
+  `is_group`, `unread`, `received_at`; `peekPendingMessages()` /
+  `consumePendingMessages()`; JS `notification-pending.ts` persists locked
+  payloads and seeds them on unlock/foreground; `lib/notification-seed.ts`
+  extracts full nested/queued FCM data into pending BetaMessage/synthetic
+  id/media meta and updates chat preview/unread/order/title.
+- **Native methods:** `appendSentMessage(chatId,text,clientId,messageId,
+  timestamp)`, `clearChatNotification(chatId)`, `peekPendingMessages()`,
+  `consumePendingMessages()`, `clearAllNotifications()` (logout/account/
+  server/restore-adopt clears `ppipac.notifications` threads + pending
+  payloads + cancels notifications). ThreadLine carries direction/status/
+  clientId/replyToken (dedupe, max 5, TTL 2 h); inline reply appends pending
+  "You" row with deterministic clientId and rotates replyToken after an
+  accepted reply (same-action replays reuse, identical repeated replies get
+  unique client_id); `finishReply` keeps full MessagingStyle/actions/
+  contentIntent.
+- **Sender avatars:** every `renderBanner` schedules missing loads; per-sender
+  last-good bitmap cache (`sender-<sha>` disk+memory, seeded on URL cache hit,
+  prune), retry 3× 500/1500 ms for 408/425/429/5xx, connect 4 s/read 12 s,
+  4 workers, negative cache 12 s cleared on new push, shortcut `setPerson`.
+  JS `appendSentNotificationForMessage` wired for direct/retry/thread/poll/
+  outbox sent/share/feed sends (preview sanitized/truncated 200/localized
+  media labels/view-once hidden); clear on chat focus/foreground/mark-read/
+  mark-all-read and expo dismiss fallback.
 
 ## WebSocket events
 

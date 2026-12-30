@@ -164,7 +164,13 @@ Baking `PUBLIC_URL` in breaks every other hostname through CORS.
   view-once media are retained for the owner until purged.
 - Test a restore on a second host before you need it.
 
-### Encrypted backup to Google Drive (optional)
+### Encrypted backup to Google Drive
+
+Google Drive is the only backup destination. Google-side `messages.db.bak-*`
+snapshots and the 7-day restore rollback copy were removed (`f62b30fa`); legacy
+files still found in a user's data dir are moved to Drive (verified fresh
+archive) or deleted through the forced web/mobile modal after unlock, and
+server backups/restore only use transient staging.
 
 Every user can link their own Google account in the settings. Set it up once
 per server:
@@ -264,17 +270,10 @@ and, when an account with messages is replaced, that account as well. Everything
 is under `DATA/restore/`, readable only by the server, and is removed after
 success, failure, cancelling, and at the next start.
 
-When a user replaces an account that has messages, the old data stays in
-`DATA/restore/<id>/previous/` for 7 days after the end. To put it back:
-
-1. Stop the server.
-2. Move `DATA/users/<username>` away and `DATA/restore/<id>/previous` to
-   `DATA/users/<username>`.
-3. In `server.db`: `UPDATE drive_media_settings SET scan_needed = 1 WHERE
-   user_id = '<user id>';`
-4. Start the server. The password or PIN from before the restore opens the
-   vault. When it wraps with the account password and that was changed since,
-   the password of that time is needed.
+When a user replaces an account that has messages, the replaced data is kept
+only in transient staging during the switch; there is no 7-day
+`DATA/restore/<id>/previous/` retention any more (`f62b30fa`), so the replaced
+account cannot be rolled back after the restore ends.
 
 `DATA/restore/<id>/server-rows.json` has the scheduled messages and reminders
 that were removed because the key changed (still encrypted with the old key).
