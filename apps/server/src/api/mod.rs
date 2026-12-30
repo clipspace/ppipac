@@ -934,6 +934,27 @@ fn broadcast_message(state: &AppState, user_id: Uuid, event: &str, message: &Mes
     );
 }
 
+/// Existing messages whose sender name was filled from group participant
+/// metadata changed for readers and search; drop the stale index (same path as
+/// contact renames) and tell connected clients.
+async fn apply_sender_name_backfills(
+    state: &AppState,
+    storage: &UserStorage,
+    user_id: Uuid,
+    message_ids: &[Uuid],
+) -> Result<(), AppError> {
+    if message_ids.is_empty() {
+        return Ok(());
+    }
+    state.search.drop_user(user_id).await;
+    for message_id in message_ids {
+        if let Some(message) = storage.get_message(*message_id).await? {
+            broadcast_message(state, user_id, "message.updated", &message);
+        }
+    }
+    Ok(())
+}
+
 /// Reusable by the scheduler, which lives outside this module.
 pub(crate) fn broadcast_message_event(
     state: &AppState,
@@ -10400,9 +10421,10 @@ async fn finish_group_action(
                     .map(str::to_owned),
             })
             .collect();
-        storage
+        let backfilled = storage
             .replace_chat_participants(chat.id, &participants)
             .await?;
+        apply_sender_name_backfills(state, storage, user_id, &backfilled).await?;
         storage.list_chat_participants(chat.id).await?
     };
     if chat.kind == ChatKind::Group
@@ -17865,6 +17887,7 @@ async fn bridge_events(
                     })
                     .collect();
                 let previous = storage.list_chat_participants(chat.id).await?;
+                let mut sender_backfills = Vec::new();
                 // A full metadata event replaces the list; a membership change
                 // only carries the people it touched. A join request is not a
                 // membership yet and must not add anybody.
@@ -17876,16 +17899,21 @@ async fn bridge_events(
                         storage.remove_chat_participants(chat.id, &ids).await?;
                     }
                     Some(_) => {
-                        storage
-                            .upsert_chat_participants(chat.id, &participants)
-                            .await?;
+                        sender_backfills.extend(
+                            storage
+                                .upsert_chat_participants(chat.id, &participants)
+                                .await?,
+                        );
                     }
                     None => {
-                        storage
-                            .replace_chat_participants(chat.id, &participants)
-                            .await?;
+                        sender_backfills.extend(
+                            storage
+                                .replace_chat_participants(chat.id, &participants)
+                                .await?,
+                        );
                     }
                 }
+                apply_sender_name_backfills(&state, &storage, user_id, &sender_backfills).await?;
                 // Send the list as it is now, not the delta the bridge named.
                 let current = storage.list_chat_participants(chat.id).await?;
                 let full_metadata = data.action.is_none();
@@ -22550,6 +22578,22 @@ mod tests {
         );
         assert_eq!(title, "Team");
         assert_eq!(body, "Anna: see you at six");
+
+        // Emoji-only sender names are valid banner labels.
+        let (title, body) = notification_text(
+            "Silvestr😝🥂",
+            Some("🥔"),
+            MessageKind::Text,
+            Some("ahoj"),
+            None,
+            None,
+        );
+        assert_eq!(title, "Silvestr😝🥂");
+        assert_eq!(body, "🥔: ahoj");
+        let (title, body) =
+            notification_text("", Some("🥔"), MessageKind::Text, Some("ahoj"), None, None);
+        assert_eq!(title, "🥔");
+        assert_eq!(body, "ahoj");
 
         // A mention nobody could name is shortened, never a fifteen-digit wall.
         let (_, body) = notification_text(
@@ -40978,6 +41022,178 @@ mod tests {
             .expect("history message");
         assert_eq!(history_message["sender_id"], "420111@s.whatsapp.net");
         assert_eq!(history_message["sender_name"], "Anna History");
+    }
+
+    #[tokio::test]
+    async fn instagram_group_emoji_participant_resolves_and_backfills_sender_names() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "ig-emoji").await;
+        let account =
+            make_account(&server, user.id, Source::Instagram, instagram_user_caps()).await;
+        let meta_token = server.state.config.bridge_token_meta.clone();
+        let chat_remote = "ig-emoji-thread";
+        let first = json!({
+            "chat": {"remote_id": chat_remote, "title": "Silvestr😝🥂", "kind": "group"},
+            "message": {
+                "remote_id": "ig-emoji-msg-1",
+                "sender_remote_id": "47404666609",
+                "timestamp": "2026-12-02T18:00:00Z",
+                "direction": "incoming",
+                "kind": "text",
+                "text": "first"
+            }
+        });
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-ig-emoji-1",
+                first,
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let chat_id = body["chats"]
+            .as_array()
+            .expect("chats")
+            .iter()
+            .find(|chat| chat["title"] == "Silvestr😝🥂")
+            .and_then(|chat| chat["id"].as_str())
+            .expect("chat id")
+            .to_owned();
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let first_message = body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|message| message["text"] == "first")
+            .expect("first message");
+        assert!(
+            first_message.get("sender_name").is_none_or(Value::is_null),
+            "{body}"
+        );
+
+        // Group metadata carries the emoji-only participant name; the existing
+        // message is backfilled from it.
+        let group = json!({
+            "remote_id": chat_remote,
+            "participants": [{"remote_id": "47404666609", "name": "🥔"}]
+        });
+        let (status, body) = server
+            .json(account_event_request(
+                "group",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-ig-emoji-2",
+                group,
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let first_message = body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|message| message["text"] == "first")
+            .expect("first message");
+        assert_eq!(first_message["sender_name"], "🥔", "{body}");
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/participants"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["participants"][0]["name"], "🥔", "{body}");
+
+        // New live messages accept emoji names and still reject masked ones.
+        let live = json!({
+            "chat": {"remote_id": chat_remote, "title": "Silvestr😝🥂", "kind": "group"},
+            "message": {
+                "remote_id": "ig-emoji-msg-2",
+                "sender_remote_id": "47404666609",
+                "sender_name": "😜🍾",
+                "timestamp": "2026-12-02T18:01:00Z",
+                "direction": "incoming",
+                "kind": "text",
+                "text": "second"
+            }
+        });
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-ig-emoji-3",
+                live,
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let masked = json!({
+            "chat": {"remote_id": chat_remote, "title": "Silvestr😝🥂", "kind": "group"},
+            "message": {
+                "remote_id": "ig-emoji-msg-3",
+                "sender_remote_id": "88888888888",
+                "sender_name": "+420∙∙∙∙∙∙∙66",
+                "timestamp": "2026-12-02T18:02:00Z",
+                "direction": "incoming",
+                "kind": "text",
+                "text": "third"
+            }
+        });
+        let (status, body) = server
+            .json(account_event_request(
+                "message",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-ig-emoji-4",
+                masked,
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        let second = messages
+            .iter()
+            .find(|message| message["text"] == "second")
+            .expect("second message");
+        assert_eq!(second["sender_name"], "😜🍾", "{body}");
+        let third = messages
+            .iter()
+            .find(|message| message["text"] == "third")
+            .expect("third message");
+        assert!(
+            third.get("sender_name").is_none_or(Value::is_null),
+            "{body}"
+        );
     }
 
     #[tokio::test]

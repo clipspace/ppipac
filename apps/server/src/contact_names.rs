@@ -10,6 +10,113 @@ fn is_mask_character(character: char) -> bool {
     matches!(character, '∙' | '•' | '*' | '●' | '▪' | '…')
 }
 
+/// True for an emoji, pictograph or decorative symbol that can make up a
+/// display name on its own (`🥔`, `🌸`, `😜🍾`, flags, hearts, …).
+///
+/// Uses the Unicode blocks where emoji and pictographs live rather than a
+/// full Unicode emoji property table. ASCII punctuation stays rejected, so
+/// `---`, `???` and bare digits remain "no signal" names.
+fn is_emoji_or_pictograph(character: char) -> bool {
+    let code = character as u32;
+    matches!(
+        code,
+        0x00A9
+            | 0x00AE
+            | 0x203C
+            | 0x2049
+            | 0x2122
+            | 0x2139
+            | 0x2190..=0x21FF
+            | 0x2300..=0x23FF
+            | 0x24C2
+            | 0x2600..=0x27BF
+            | 0x2934..=0x2935
+            | 0x2B00..=0x2BFF
+            | 0x3030
+            | 0x303D
+            | 0x3297
+            | 0x3299
+            | 0x1F000..=0x1FAFF
+    )
+}
+
+/// True for a common web/mail TLD. Two-letter TLDs cover country domains; the
+/// list keeps an ordinary dotted nickname (`J.R.R.Tolkien`) valid.
+fn looks_like_web_tld(tld: &str) -> bool {
+    tld.len() == 2
+        || matches!(
+            tld,
+            "com"
+                | "net"
+                | "org"
+                | "info"
+                | "biz"
+                | "edu"
+                | "gov"
+                | "mil"
+                | "int"
+                | "io"
+                | "ai"
+                | "app"
+                | "dev"
+                | "me"
+                | "ly"
+                | "gg"
+                | "tv"
+                | "co"
+                | "xyz"
+                | "site"
+                | "online"
+                | "store"
+                | "shop"
+                | "tech"
+                | "cloud"
+                | "live"
+                | "media"
+                | "news"
+                | "blog"
+                | "page"
+                | "pro"
+                | "club"
+                | "world"
+                | "today"
+                | "space"
+                | "website"
+        )
+}
+
+/// Conservative URL/domain check so a web address never becomes a sender or
+/// contact name. Handles schemes, `www.`, emails and bare hosts like
+/// `instagram.com/name`, while names with spaces or initials (`J. K.`) stay.
+fn looks_like_url(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("ftp://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("www.")
+        || lower.contains("://")
+    {
+        return true;
+    }
+    if lower.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let host_port = lower.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host_port
+        .rsplit_once('@')
+        .map_or(host_port, |(_, domain)| domain);
+    let host = host.split_once(':').map_or(host, |(name, _)| name);
+    let Some((name, tld)) = host.rsplit_once('.') else {
+        return false;
+    };
+    !name.is_empty()
+        && looks_like_web_tld(tld)
+        && host
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-'))
+}
+
 /// True when the value is a group, broadcast, newsletter or status JID rather
 /// than a person.
 #[must_use]
@@ -52,6 +159,9 @@ const PLACEHOLDER_NAMES: &[&str] = &[
     "na",
     "pending",
     "deleted",
+    "someone",
+    "unknown member",
+    "unknown user",
 ];
 
 /// True for an opaque username/contact handle (`d5ifzkzfxtjnzas5yrrzslrzs`)
@@ -143,8 +253,9 @@ pub fn valid_sender_label(value: &str) -> Option<String> {
 ///
 /// Rejects empty strings, masked phone placeholders (`+420∙∙∙∙∙∙∙66`),
 /// phone-number-only values, digits, JIDs (including group/broadcast/newsletter
-/// ids), opaque usernames (`d5ifzkzfxtjnzas5yrrzslrzs`), values without any
-/// letter and generic placeholders such as `Unknown`.
+/// ids), opaque usernames (`d5ifzkzfxtjnzas5yrrzslrzs`), URLs, values without
+/// any letter or emoji/pictograph, and generic placeholders such as `Unknown`.
+/// Emoji-only names (`🥔`, `🌸`, `😜🍾`) are valid display names.
 #[must_use]
 pub fn valid_contact_name(value: &str) -> Option<String> {
     let trimmed = value.trim();
@@ -154,13 +265,16 @@ pub fn valid_contact_name(value: &str) -> Option<String> {
     if trimmed.chars().any(is_mask_character) {
         return None;
     }
-    if looks_like_lid_or_jid_token(trimmed) {
+    if looks_like_lid_or_jid_token(trimmed) || looks_like_url(trimmed) {
         return None;
     }
     if looks_like_opaque_contact_token(trimmed) {
         return None;
     }
-    if !trimmed.chars().any(char::is_alphabetic) {
+    if !trimmed
+        .chars()
+        .any(|character| character.is_alphabetic() || is_emoji_or_pictograph(character))
+    {
         return None;
     }
     let lower = trimmed.to_lowercase();
@@ -191,6 +305,12 @@ mod tests {
             "Blbýsek 💀",
             "Kubík",
             "A",
+            "🥔",
+            "🌸",
+            "😜🍾",
+            "❤️",
+            "🇨🇿",
+            "A🥔",
         ] {
             assert_eq!(valid_contact_name(name).as_deref(), Some(name));
             assert!(!is_placeholder_name(name), "{name}");
@@ -219,8 +339,15 @@ mod tests {
             "Unknown",
             "Contact",
             "null",
-            "💀💀",
+            "Someone",
+            "Unknown Member",
             "---",
+            "???",
+            "https://instagram.com/someone",
+            "http://example.com",
+            "www.example.com",
+            "instagram.com/someone",
+            "someone@example.com",
             "d5ifzkzfxtjnzas5yrrzslrzs",
             "anna123456789",
             "@d5ifzkzfxtjnzas5yrrzslrzs",
@@ -237,6 +364,7 @@ mod tests {
     #[test]
     fn sender_labels_accept_names_or_formatted_phones_only() {
         assert_eq!(valid_sender_label("Kubík").as_deref(), Some("Kubík"));
+        assert_eq!(valid_sender_label("🥔").as_deref(), Some("🥔"));
         assert_eq!(
             valid_sender_label("+420722716449").as_deref(),
             Some("+420722716449")

@@ -1668,6 +1668,59 @@ async fn apply_contact_name_to_chat_tx(
     Ok((renamed_chats, refreshed_messages))
 }
 
+/// Fill missing/empty/placeholder sender names on a chat's existing messages
+/// from valid `chat_participants` rows for the same chat and sender. Emoji-only
+/// participant names are valid here. Existing valid sender names are never
+/// replaced; higher-priority contact repair runs separately. Returns the
+/// message ids that changed so callers can reindex/broadcast them.
+async fn backfill_chat_sender_names_from_participants_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    chat_id: &str,
+    now: i64,
+) -> Result<Vec<Uuid>, AppError> {
+    let rows = sqlx::query(
+        "SELECT m.id, m.sender_id, m.sender_name, p.name AS participant_name          FROM messages m          JOIN chat_participants p            ON p.chat_id = m.chat_id AND p.remote_id = m.sender_id          WHERE m.chat_id = ?            AND p.name IS NOT NULL AND TRIM(p.name) <> ''",
+    )
+    .bind(chat_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut changed = Vec::new();
+    for row in rows {
+        let id: String = row.try_get("id")?;
+        let sender_id: Option<String> = row.try_get("sender_id")?;
+        let sender_name: Option<String> = row.try_get("sender_name")?;
+        let participant_name: Option<String> = row.try_get("participant_name")?;
+        let Some(sender_id) = sender_id else {
+            continue;
+        };
+        if sender_id.trim().is_empty() || is_non_person_jid(&sender_id) {
+            continue;
+        }
+        if sender_name
+            .as_deref()
+            .and_then(valid_contact_name)
+            .is_some()
+        {
+            continue;
+        }
+        let Some(name) = participant_name.as_deref().and_then(valid_contact_name) else {
+            continue;
+        };
+        sqlx::query("UPDATE messages SET sender_name = ?, updated_at = ? WHERE id = ?")
+            .bind(&name)
+            .bind(now)
+            .bind(&id)
+            .execute(&mut **tx)
+            .await?;
+        let message_id = Uuid::parse_str(&id)
+            .map_err(|error| AppError::internal(format_args!("invalid message id: {error}")))?;
+        if !changed.contains(&message_id) {
+            changed.push(message_id);
+        }
+    }
+    Ok(changed)
+}
+
 pub struct UserStorage {
     pub user_id: Uuid,
     pub username: String,
@@ -8482,36 +8535,82 @@ impl UserStorage {
             None
         };
 
+        // Group participant names are the last fallback for message senders
+        // with no saved contact entry. Instagram groups often only carry the
+        // member's display name here (including emoji-only names like `🥔`).
+        let participant_rows = sqlx::query(
+            "SELECT chat_id, remote_id, name FROM chat_participants \
+             WHERE name IS NOT NULL AND TRIM(name) <> ''",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut participant_names: HashMap<(String, String), String> = HashMap::new();
+        for row in participant_rows {
+            let chat_id: String = row.try_get("chat_id")?;
+            let remote_id: String = row.try_get("remote_id")?;
+            let raw_name: String = row.try_get("name")?;
+            if let Some(valid) = valid_contact_name(&raw_name) {
+                participant_names.insert((chat_id, remote_id), valid);
+            }
+        }
+        let resolve_participant_name = |chat_id: &str, sender_id: &str| -> Option<String> {
+            let sender_id = sender_id.trim();
+            if sender_id.is_empty() {
+                return None;
+            }
+            if let Some(name) = participant_names.get(&(chat_id.to_owned(), sender_id.to_owned())) {
+                return Some(name.clone());
+            }
+            aliases.get(sender_id).and_then(|canonical| {
+                participant_names
+                    .get(&(chat_id.to_owned(), canonical.clone()))
+                    .cloned()
+            })
+        };
+
         let sender_rows = sqlx::query(
-            "SELECT id, sender_id, sender_name FROM messages \
-             WHERE sender_name IS NOT NULL AND TRIM(sender_name) <> ''",
+            "SELECT id, chat_id, sender_id, sender_name FROM messages \
+             WHERE sender_id IS NOT NULL AND TRIM(sender_id) <> ''",
         )
         .fetch_all(&mut *tx)
         .await?;
         for row in sender_rows {
             let id: String = row.try_get("id")?;
+            let chat_id: String = row.try_get("chat_id")?;
             let sender_id: Option<String> = row.try_get("sender_id")?;
             let sender_name: Option<String> = row.try_get("sender_name")?;
-            let Some(sender_name) = sender_name else {
-                continue;
-            };
-            let incoming_valid = valid_contact_name(&sender_name).is_some();
+            let raw_present = sender_name
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty());
+            let existing_valid = sender_name.as_deref().and_then(valid_contact_name);
             let resolved = sender_id
                 .as_deref()
                 .and_then(|sender| resolve_sender_name(sender));
-            let next_name: Option<String> = if incoming_valid {
+            let next_name: Option<String> = if let Some(existing) = existing_valid.as_deref() {
                 match resolved {
                     // A higher-priority saved/verified name replaces a stale
                     // push-name sender label; a legacy/notify name only repairs
                     // placeholders so old chat push names are not churned.
-                    Some((name, priority)) if priority >= 3 && name != sender_name => Some(name),
+                    Some((name, priority)) if priority >= 3 && name != existing => Some(name),
                     _ => continue,
                 }
+            } else if let Some((name, _)) = resolved {
+                // Masked placeholder, missing name or opaque username token:
+                // prefer a resolved valid contact name.
+                Some(name)
+            } else if let Some(name) = sender_id
+                .as_deref()
+                .and_then(|sender| resolve_participant_name(&chat_id, sender))
+            {
+                // No contact entry: a valid group participant name fills the
+                // missing/placeholder sender name.
+                Some(name)
+            } else if raw_present {
+                // Nothing usable: clear the invalid value so the client falls
+                // back to a phone/number instead of printing a placeholder.
+                None
             } else {
-                // Masked placeholder or opaque username token: use a resolved
-                // valid contact name when one exists, otherwise clear the
-                // display name so the client falls back to a phone/number.
-                resolved.map(|(name, _)| name)
+                continue;
             };
             sqlx::query("UPDATE messages SET sender_name = ?, updated_at = ? WHERE id = ?")
                 .bind(next_name.as_deref())
@@ -8871,7 +8970,7 @@ impl UserStorage {
         &self,
         chat_id: Uuid,
         participants: &[ChatParticipant],
-    ) -> Result<(), AppError> {
+    ) -> Result<Vec<Uuid>, AppError> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM chat_participants WHERE chat_id = ?")
             .bind(chat_id.to_string())
@@ -8896,8 +8995,11 @@ impl UserStorage {
             .execute(&mut *tx)
             .await?;
         }
+        let backfilled =
+            backfill_chat_sender_names_from_participants_tx(&mut tx, &chat_id.to_string(), now)
+                .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(backfilled)
     }
 
     /// Merge a membership change (a member was added, promoted or renamed).
@@ -8905,7 +9007,7 @@ impl UserStorage {
         &self,
         chat_id: Uuid,
         participants: &[ChatParticipant],
-    ) -> Result<(), AppError> {
+    ) -> Result<Vec<Uuid>, AppError> {
         let mut tx = self.pool.begin().await?;
         let now = now_ms();
         for participant in participants {
@@ -8931,8 +9033,11 @@ impl UserStorage {
             .execute(&mut *tx)
             .await?;
         }
+        let backfilled =
+            backfill_chat_sender_names_from_participants_tx(&mut tx, &chat_id.to_string(), now)
+                .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(backfilled)
     }
 
     pub async fn remove_chat_participants(
@@ -13059,6 +13164,15 @@ mod tests {
             ),
             "🏋️"
         );
+        // Emoji-only direct titles and participants are valid names too.
+        assert_eq!(
+            preserve_known_title("Unknown", Some("🥔"), Some("47404666609"), ChatKind::Direct),
+            "🥔"
+        );
+        assert_eq!(
+            preserve_known_title("🌸", Some("🥔"), Some("47404666609"), ChatKind::Direct),
+            "🌸"
+        );
     }
 
     #[test]
@@ -16880,6 +16994,225 @@ mod tests {
             .await
             .expect("backfill again");
         assert_eq!(second, ContactNameBackfillReport::default());
+    }
+
+    #[tokio::test]
+    async fn backfill_contact_names_repairs_instagram_emoji_sender_names_on_open() {
+        let (_dir, manager, user, storage) = plain_storage().await;
+        let group = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-thread-47404666609".to_owned()),
+                title: "Silvestr😝🥂".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: None,
+            })
+            .await
+            .expect("group");
+        storage
+            .replace_chat_participants(
+                group.id,
+                &[ChatParticipant {
+                    id: "47404666609".to_owned(),
+                    name: Some("🥔".to_owned()),
+                    phone_number: None,
+                    admin: None,
+                }],
+            )
+            .await
+            .expect("participants");
+
+        let mut null_name = message_with(group.id, "ig-null", "one", 1_000);
+        null_name.sender_id = Some("47404666609".to_owned());
+        null_name.sender_name = None;
+        let null_name = storage.insert_message(null_name).await.expect("null");
+        let mut empty_name = message_with(group.id, "ig-empty", "two", 2_000);
+        empty_name.sender_id = Some("47404666609".to_owned());
+        empty_name.sender_name = Some(String::new());
+        let empty_name = storage.insert_message(empty_name).await.expect("empty");
+        let mut masked_name = message_with(group.id, "ig-masked", "three", 3_000);
+        masked_name.sender_id = Some("47404666609".to_owned());
+        masked_name.sender_name = Some("+420∙∙∙∙∙∙∙66".to_owned());
+        let masked_name = storage.insert_message(masked_name).await.expect("masked");
+        let mut numeric_name = message_with(group.id, "ig-numeric", "four", 4_000);
+        numeric_name.sender_id = Some("47404666609".to_owned());
+        numeric_name.sender_name = Some("47404666609".to_owned());
+        let numeric_name = storage.insert_message(numeric_name).await.expect("numeric");
+        let mut valid_name = message_with(group.id, "ig-valid", "five", 5_000);
+        valid_name.sender_id = Some("47404666609".to_owned());
+        valid_name.sender_name = Some("Karel".to_owned());
+        let valid_name = storage.insert_message(valid_name).await.expect("valid");
+        let mut unknown_sender = message_with(group.id, "ig-unknown", "six", 6_000);
+        unknown_sender.sender_id = Some("99999999999".to_owned());
+        unknown_sender.sender_name = None;
+        let unknown_sender = storage
+            .insert_message(unknown_sender)
+            .await
+            .expect("unknown sender");
+        let mut invalid_only = message_with(group.id, "ig-invalid", "seven", 7_000);
+        invalid_only.sender_id = Some("88888888888".to_owned());
+        invalid_only.sender_name = Some("+420∙∙∙∙∙∙∙12".to_owned());
+        let invalid_only = storage
+            .insert_message(invalid_only)
+            .await
+            .expect("invalid only");
+
+        // Emoji-only contact names survive the same normalization.
+        storage
+            .upsert_contacts(vec![NewContact {
+                remote_id: Some("ig-contact-emoji".to_owned()),
+                name: Some("🌸".to_owned()),
+                phone_number: None,
+                avatar_url: None,
+            }])
+            .await
+            .expect("emoji contact");
+        assert_eq!(
+            storage
+                .get_contact("ig-contact-emoji")
+                .await
+                .expect("contact")
+                .and_then(|contact| contact.name)
+                .as_deref(),
+            Some("🌸")
+        );
+
+        // Reopen: the idempotent backfill fills missing/invalid sender names
+        // from chat_participants and keeps valid names untouched.
+        drop(storage);
+        manager.clear().await;
+        let reopened = manager.open(&user, None).await.expect("reopen");
+        for (id, expected) in [
+            (null_name.id, Some("🥔")),
+            (empty_name.id, Some("🥔")),
+            (masked_name.id, Some("🥔")),
+            (numeric_name.id, Some("🥔")),
+            (valid_name.id, Some("Karel")),
+            (unknown_sender.id, None),
+            (invalid_only.id, None),
+        ] {
+            let message = reopened
+                .get_message(id)
+                .await
+                .expect("message")
+                .expect("row");
+            assert_eq!(message.sender_name.as_deref(), expected, "{id}");
+        }
+        assert_eq!(
+            reopened
+                .notification_sender_name(group.id, "47404666609", None)
+                .await
+                .expect("notification name")
+                .as_deref(),
+            Some("🥔")
+        );
+        let participants = reopened
+            .list_chat_participants(group.id)
+            .await
+            .expect("participants");
+        assert_eq!(participants[0].name.as_deref(), Some("🥔"));
+        let contact = reopened
+            .get_contact("ig-contact-emoji")
+            .await
+            .expect("contact")
+            .expect("row");
+        assert_eq!(contact.name.as_deref(), Some("🌸"));
+
+        let second = reopened
+            .backfill_contact_names()
+            .await
+            .expect("second backfill");
+        assert_eq!(second, ContactNameBackfillReport::default());
+    }
+
+    #[tokio::test]
+    async fn participant_ingest_backfills_missing_sender_names_from_emoji_names() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let group = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: Some("ig-thread-live".to_owned()),
+                title: "Silvestr😝🥂".to_owned(),
+                kind: ChatKind::Group,
+                avatar_url: None,
+                source: Source::Instagram,
+                account_id: None,
+            })
+            .await
+            .expect("group");
+        let mut missing = message_with(group.id, "ig-live-1", "hi", 1_000);
+        missing.sender_id = Some("47404666609".to_owned());
+        missing.sender_name = None;
+        let missing = storage.insert_message(missing).await.expect("missing");
+        let mut placeholder = message_with(group.id, "ig-live-2", "hello", 2_000);
+        placeholder.sender_id = Some("47404666609".to_owned());
+        placeholder.sender_name = Some("d5ifzkzfxtjnzas5yrrzslrzs".to_owned());
+        let placeholder = storage
+            .insert_message(placeholder)
+            .await
+            .expect("placeholder");
+        let mut valid = message_with(group.id, "ig-live-3", "yo", 3_000);
+        valid.sender_id = Some("47404666609".to_owned());
+        valid.sender_name = Some("Karel".to_owned());
+        let valid = storage.insert_message(valid).await.expect("valid");
+
+        let changed = storage
+            .replace_chat_participants(
+                group.id,
+                &[ChatParticipant {
+                    id: "47404666609".to_owned(),
+                    name: Some("🥔".to_owned()),
+                    phone_number: None,
+                    admin: None,
+                }],
+            )
+            .await
+            .expect("participants");
+        assert!(changed.contains(&missing.id), "{changed:?}");
+        assert!(changed.contains(&placeholder.id), "{changed:?}");
+        assert!(!changed.contains(&valid.id), "{changed:?}");
+        for (id, expected) in [
+            (missing.id, Some("🥔")),
+            (placeholder.id, Some("🥔")),
+            (valid.id, Some("Karel")),
+        ] {
+            let message = storage
+                .get_message(id)
+                .await
+                .expect("message")
+                .expect("row");
+            assert_eq!(message.sender_name.as_deref(), expected, "{id}");
+        }
+
+        // A membership delta upserts the participant and the same backfill.
+        let mut missing_delta = message_with(group.id, "ig-live-4", "hey", 4_000);
+        missing_delta.sender_id = Some("555000111".to_owned());
+        missing_delta.sender_name = Some(String::new());
+        let missing_delta = storage
+            .insert_message(missing_delta)
+            .await
+            .expect("missing delta");
+        let changed = storage
+            .upsert_chat_participants(
+                group.id,
+                &[ChatParticipant {
+                    id: "555000111".to_owned(),
+                    name: Some("😜🍾".to_owned()),
+                    phone_number: None,
+                    admin: None,
+                }],
+            )
+            .await
+            .expect("upsert participants");
+        assert_eq!(changed, vec![missing_delta.id]);
+        let message = storage
+            .get_message(missing_delta.id)
+            .await
+            .expect("message")
+            .expect("row");
+        assert_eq!(message.sender_name.as_deref(), Some("😜🍾"));
     }
 
     #[tokio::test]
