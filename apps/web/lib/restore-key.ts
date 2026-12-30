@@ -1,15 +1,44 @@
 import type { EncryptedVault } from "@ppipac/contracts";
 
 import {
+  DEK_BYTES,
+  NONCE_BYTES,
+  TAG_BYTES,
   VaultUnlockError,
+  base64ToBytes,
   bytesToBase64,
   computeVerifier,
-  openBackupKey,
+  openBackupKey as unwrapBackupKey,
   rewrapVault,
   unlockVault,
   zeroize,
   type BackupVault,
 } from "./crypto";
+
+/**
+ * Open the key of a Drive backup, which carries no verifier.
+ *
+ * Same contract as `openBackupKey` in `apps/mobile/lib/restore-key.ts`: a
+ * backup key is one exact wrapped length, so a longer or shorter blob is a
+ * damaged vault (`invalid_vault`) and only a well-formed one with a tag that
+ * does not open is a wrong secret (`wrong_pin`).
+ */
+export async function openBackupKey(
+  vault: BackupVault,
+  secret: string,
+  username: string,
+): Promise<Uint8Array> {
+  let wrapped: Uint8Array;
+  try {
+    wrapped = base64ToBytes(vault.wrapped_dek_b64);
+  } catch {
+    throw new VaultUnlockError("invalid_vault", "The backup key is not readable");
+  }
+  if (wrapped.length !== NONCE_BYTES + DEK_BYTES + TAG_BYTES) {
+    throw new VaultUnlockError("invalid_vault", "The backup key is not readable");
+  }
+  return unwrapBackupKey(vault, secret, username);
+}
 
 /** Which of the two secrets did not fit. */
 export class RestoreSecretError extends Error {

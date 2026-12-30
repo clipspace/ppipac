@@ -1,8 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EncryptedVault } from "@ppipac/contracts";
 
-import { createVault, openBackupKey, unlockVault } from "./crypto";
-import { prepareRestoreKey } from "./restore-key";
+import {
+  base64ToBytes,
+  bytesToBase64,
+  createVault,
+  unlockVault,
+} from "./crypto";
+import {
+  dropRestoreKey,
+  openBackupKey,
+  prepareRestoreKey,
+} from "./restore-key";
 
 // Wrapping again uses the real cost, which takes seconds on a busy machine.
 vi.setConfig({ testTimeout: 60_000 });
@@ -38,6 +47,37 @@ describe("openBackupKey", () => {
     ).rejects.toMatchObject({ code: "wrong_pin" });
     await expect(
       openBackupKey({ ...vault, wrapped_dek_b64: "AAAA" }, "old secret", "alice"),
+    ).rejects.toMatchObject({ code: "invalid_vault" });
+  });
+
+  it("calls a longer wrapped key damaged, not a wrong secret", async () => {
+    const { old } = await accounts();
+    const vault = archived(old.vault);
+    const longer = base64ToBytes(vault.wrapped_dek_b64);
+    const extra = new Uint8Array(longer.length + 1);
+    extra.set(longer);
+    extra[longer.length] = 7;
+    await expect(
+      openBackupKey(
+        { ...vault, wrapped_dek_b64: bytesToBase64(extra) },
+        "old secret",
+        "alice",
+      ),
+    ).rejects.toMatchObject({ code: "invalid_vault" });
+  });
+
+  it("rejects an unreadable backup vault before asking for a secret", async () => {
+    const { old } = await accounts();
+    const vault = archived(old.vault);
+    await expect(
+      openBackupKey({ ...vault, wrapped_dek_b64: "%%%" }, "old secret", "alice"),
+    ).rejects.toMatchObject({ code: "invalid_vault" });
+    await expect(
+      openBackupKey(
+        { ...vault, kdf: { ...vault.kdf, m_cost: 4 } },
+        "old secret",
+        "alice",
+      ),
     ).rejects.toMatchObject({ code: "invalid_vault" });
   });
 });
@@ -91,5 +131,59 @@ describe("prepareRestoreKey", () => {
         oldSecret: "new secret",
       }),
     ).rejects.toMatchObject({ which: "backup" });
+  });
+
+  it("blames the backup for a foreign username", async () => {
+    const { old, now } = await accounts();
+    await expect(
+      prepareRestoreKey({
+        backup: archived(old.vault),
+        current: now.vault,
+        username: "bob",
+        oldSecret: "old secret",
+      }),
+    ).rejects.toMatchObject({ name: "RestoreSecretError", which: "backup" });
+  });
+
+  it("does not report a damaged backup as a wrong secret", async () => {
+    const { old, now } = await accounts();
+    const damaged = { ...archived(old.vault), wrapped_dek_b64: "AAAA" };
+    await expect(
+      prepareRestoreKey({
+        backup: damaged,
+        current: now.vault,
+        username: "alice",
+        oldSecret: "old secret",
+      }),
+    ).rejects.toMatchObject({ code: "invalid_vault" });
+  });
+
+  it("keeps a PIN-wrapped current vault wrapped with its PIN", async () => {
+    const old = await createVault("alice", "old secret", CHEAP, "password");
+    const now = await createVault("alice", "new secret", CHEAP, "pin");
+    const { dek, vault } = await prepareRestoreKey({
+      backup: archived(old.vault),
+      current: now.vault,
+      username: "alice",
+      oldSecret: "old secret",
+      currentSecret: "new secret",
+    });
+    expect(vault.kdf.kek_source).toBe("pin");
+    expect(vault.verifier_b64).not.toBe(now.vault.verifier_b64);
+    expect(await unlockVault(vault, "new secret", "alice")).toEqual(dek);
+  });
+
+  it("drops a key safely, including when there is none", async () => {
+    const { old, now } = await accounts();
+    const key = await prepareRestoreKey({
+      backup: archived(old.vault),
+      current: now.vault,
+      username: "alice",
+      oldSecret: "old secret",
+      currentSecret: "new secret",
+    });
+    dropRestoreKey(key);
+    expect(key.dek.every((byte) => byte === 0)).toBe(true);
+    expect(() => dropRestoreKey(null)).not.toThrow();
   });
 });

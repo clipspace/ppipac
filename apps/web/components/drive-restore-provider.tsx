@@ -143,7 +143,7 @@ export function DriveRestoreProvider({
 
   const watch = useCallback(() => {
     setWatchers((value) => value + 1);
-    return () => setWatchers((value) => value - 1);
+    return () => setWatchers((value) => Math.max(0, value - 1));
   }, []);
 
   useEffect(() => {

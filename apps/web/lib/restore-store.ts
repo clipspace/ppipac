@@ -32,8 +32,11 @@ export function readPendingRestore(userId: string): PendingRestore | null {
 
 export function writePendingRestore(pending: PendingRestore | null): void {
   try {
-    if (pending) {
-      window.sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+    // A restore only ever sends a wrapped encrypted vault; anything else is
+    // stale or damaged and must not replace what is remembered.
+    const valid = pending ? parsePendingRestore(pending) : null;
+    if (valid) {
+      window.sessionStorage.setItem(PENDING_KEY, JSON.stringify(valid));
     } else {
       window.sessionStorage.removeItem(PENDING_KEY);
     }
@@ -85,9 +88,14 @@ export function forgetAccountData(userId: string): void {
     for (const key of Object.keys(sessionStorage)) {
       if (key.startsWith(DRAFT_PREFIX)) sessionStorage.removeItem(key);
     }
-    window.localStorage.removeItem(RECENT_SEARCHES_KEY);
+    sessionStorage.removeItem(PENDING_KEY);
   } catch {
     // Storage can be unavailable in private modes.
+  }
+  try {
+    window.localStorage.removeItem(RECENT_SEARCHES_KEY);
+  } catch {
+    // Keep the other cleanup working when one storage is blocked.
   }
   for (const entry of loadOutboxEntries(userId)) {
     void deleteOutboxMedia(userId, entry.client_id);
