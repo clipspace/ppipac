@@ -6,10 +6,14 @@ import { notFound } from "next/navigation";
 import { DrivePrivacySection } from "@/components/drive-privacy";
 import { LegalMarkdown } from "@/components/legal/markdown";
 import { LegalLinks } from "@/components/legal/legal-links";
+import { ChevronLeftIcon } from "@/components/ui/icons";
 import { getLegalDoc, LEGAL_DOCS } from "@/lib/legal-docs";
 import { readLegalDoc } from "@/lib/legal";
 
 export const dynamicParams = false;
+
+const FOCUS_RING =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper";
 
 export function generateStaticParams() {
   return LEGAL_DOCS.map((doc) => ({ slug: doc.slug }));
@@ -41,19 +45,24 @@ export default async function LegalDocumentPage({
   const source = await readLegalDoc(doc);
 
   return (
-    <main id="main" tabIndex={-1} className="mx-auto w-full max-w-3xl px-5 py-8 sm:px-8 sm:py-12">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
+    <main
+      id="main"
+      tabIndex={-1}
+      className="mx-auto w-full max-w-3xl px-5 pt-4 pb-[max(2.5rem,var(--safe-bottom))] sm:px-8 sm:pt-8 sm:pb-14"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <Link
           href="/legal"
-          className="text-2xs text-moss underline decoration-edge underline-offset-4 hover:text-ink"
+          className={`-ml-1 inline-flex min-h-11 items-center gap-1 rounded-[var(--radius-control)] px-1 text-meta leading-[18px] text-moss transition-colors hover:bg-paper-sunk hover:text-ink ${FOCUS_RING}`}
         >
-          ← All documents
+          <ChevronLeftIcon className="h-4 w-4 shrink-0" />
+          All documents
         </Link>
-        <p className="text-2xs text-moss">{doc.file}</p>
+        <p className="yord-micro text-moss">{doc.file}</p>
       </div>
 
-      <div className="mt-5 border-l-2 border-signal bg-wash px-4 py-3 text-xs leading-5 text-moss">
-        <p>
+      <div className="yord-notice yord-notice-signal mt-4 max-w-[68ch]">
+        <p className="text-[13px] leading-[18.2px] text-moss">
           <span className="font-semibold text-ink">Template, not legal advice.</span>{" "}
           The operator of this instance must replace the placeholders, delete
           what does not apply, and verify that the text matches the deployment.
@@ -62,7 +71,7 @@ export default async function LegalDocumentPage({
         </p>
       </div>
 
-      <article className="mt-8">
+      <article className="mt-8 min-w-0">
         <LegalMarkdown source={source} />
       </article>
 

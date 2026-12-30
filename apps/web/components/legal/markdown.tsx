@@ -18,6 +18,15 @@ const LEGAL_FILES: Record<string, string> = {
   "FSL.MD": "fsl",
 };
 
+const FOCUS_RING =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper";
+
+const LINK_CLASS = [
+  "rounded-[2px] text-ink underline decoration-edge underline-offset-[0.18em] transition-colors",
+  "hover:text-signal hover:decoration-signal",
+  FOCUS_RING,
+].join(" ");
+
 function legalHref(href: string): string | null {
   const value = href.trim();
   const file = value.match(/^(?:\.\/)?([A-Za-z-]+\.md)(#.*)?$/);
@@ -41,7 +50,7 @@ function renderInline(nodes: InlineNode[], keyPrefix: string): ReactNode[] {
         return (
           <code
             key={key}
-            className="rounded-[2px] bg-paper-sunk px-1 py-0.5 font-mono text-[0.8125rem] text-ink"
+            className="rounded-[var(--radius-compact)] border border-rule bg-paper-sunk px-1.5 py-0.5 font-mono text-[0.85em] text-ink"
           >
             {node.value}
           </code>
@@ -64,18 +73,14 @@ function renderInline(nodes: InlineNode[], keyPrefix: string): ReactNode[] {
               href={href}
               target="_blank"
               rel="noreferrer"
-              className="underline decoration-edge underline-offset-[0.18em] hover:decoration-signal"
+              className={LINK_CLASS}
             >
               {renderInline(node.children, key)}
             </a>
           );
         }
         return (
-          <Link
-            key={key}
-            href={href}
-            className="underline decoration-edge underline-offset-[0.18em] hover:decoration-signal"
-          >
+          <Link key={key} href={href} className={LINK_CLASS}>
             {renderInline(node.children, key)}
           </Link>
         );
@@ -85,10 +90,13 @@ function renderInline(nodes: InlineNode[], keyPrefix: string): ReactNode[] {
 }
 
 function headingClass(level: number): string {
-  if (level === 1) return "text-3xl font-semibold tracking-[-0.03em] text-ink";
-  if (level === 2)
-    return "mt-10 border-t border-rule pt-7 text-xl font-semibold tracking-tight text-ink";
-  return "mt-7 text-md font-semibold text-ink";
+  if (level === 1) {
+    return "yord-title text-[26px] leading-[1.15] sm:text-[34px] sm:leading-[1.05]";
+  }
+  if (level === 2) {
+    return "yord-section mt-10 border-t border-rule pt-6";
+  }
+  return "mt-7 text-[16px] leading-[21px] font-semibold text-ink";
 }
 
 function renderBlock(block: BlockNode, index: number): ReactNode {
@@ -118,7 +126,10 @@ function renderBlock(block: BlockNode, index: number): ReactNode {
     }
     case "paragraph":
       return (
-        <p key={key} className="mt-4 text-sm leading-6 text-moss">
+        <p
+          key={key}
+          className="mt-4 max-w-[68ch] text-[16px] leading-[25.6px] text-moss"
+        >
           {renderInline(parseInline(block.text), key)}
         </p>
       );
@@ -127,7 +138,7 @@ function renderBlock(block: BlockNode, index: number): ReactNode {
       return (
         <Tag
           key={key}
-          className={`mt-4 space-y-1.5 pl-5 text-sm leading-6 text-moss ${
+          className={`mt-4 max-w-[68ch] space-y-1.5 pl-5 text-[16px] leading-[25.6px] text-moss marker:text-faint ${
             block.ordered ? "list-decimal" : "list-disc"
           }`}
         >
@@ -143,7 +154,7 @@ function renderBlock(block: BlockNode, index: number): ReactNode {
       return (
         <blockquote
           key={key}
-          className="mt-4 border-l-2 border-signal pl-4 text-sm leading-6 text-moss"
+          className="mt-5 max-w-[68ch] rounded-r-[var(--radius-card)] border-l-2 border-signal bg-wash px-4 py-3 text-[15px] leading-[24px] text-moss"
         >
           {renderInline(parseInline(block.text), key)}
         </blockquote>
@@ -152,21 +163,25 @@ function renderBlock(block: BlockNode, index: number): ReactNode {
       return (
         <pre
           key={key}
-          className="mt-4 overflow-x-auto border border-rule bg-paper-sunk p-3 text-xs leading-5 text-ink"
+          className="mt-5 overflow-x-auto rounded-[var(--radius-card)] border border-rule bg-paper-sunk p-4 font-mono text-[13px] leading-[20px] text-ink"
         >
-          <code>{block.code}</code>
+          <code className="font-mono">{block.code}</code>
         </pre>
       );
     case "table":
       return (
-        <div key={key} className="mt-4 overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs leading-5 text-moss">
-            <thead>
-              <tr className="border-b border-edge">
+        <div
+          key={key}
+          className="mt-5 overflow-x-auto rounded-[var(--radius-card)] border border-rule bg-paper-raised"
+        >
+          <table className="w-full min-w-[34rem] border-collapse text-left text-[13px] leading-[18px] text-moss">
+            <thead className="border-b border-rule bg-paper-sunk">
+              <tr>
                 {block.head.map((cell, cellIndex) => (
                   <th
                     key={`${key}-h-${cellIndex}`}
-                    className="px-2 py-2 align-bottom font-semibold text-ink first:pl-0"
+                    scope="col"
+                    className="px-3 py-2.5 align-bottom font-semibold text-ink first:pl-4 last:pr-4"
                   >
                     {renderInline(parseInline(cell), `${key}-h-${cellIndex}`)}
                   </th>
@@ -175,11 +190,14 @@ function renderBlock(block: BlockNode, index: number): ReactNode {
             </thead>
             <tbody>
               {block.rows.map((row, rowIndex) => (
-                <tr key={`${key}-r-${rowIndex}`} className="border-b border-rule align-top">
+                <tr
+                  key={`${key}-r-${rowIndex}`}
+                  className="border-b border-rule align-top last:border-b-0"
+                >
                   {row.map((cell, cellIndex) => (
                     <td
                       key={`${key}-r-${rowIndex}-${cellIndex}`}
-                      className="px-2 py-2 first:pl-0"
+                      className="px-3 py-2.5 first:pl-4 last:pr-4"
                     >
                       {renderInline(
                         parseInline(cell),
@@ -194,7 +212,7 @@ function renderBlock(block: BlockNode, index: number): ReactNode {
         </div>
       );
     case "hr":
-      return <hr key={key} className="my-8 border-rule" />;
+      return <hr key={key} className="my-8 h-px border-0 bg-rule" />;
   }
 }
 
