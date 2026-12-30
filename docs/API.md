@@ -97,6 +97,12 @@ bridge protocol (not part of the public API).
 >   (see [Google-only backups](#google-only-backups-and-legacy-server-backups),
 >   [Quoted replies/GIF/aliases](#quoted-replies-gif-comments-and-contact-aliases)).
 >   Deployed live 2026-12-30 06:03 CET; mobile 0.9.4/64 released.
+> - 2026-12-30 later batch (deployed 13:28 CET; OTA `c8552e46`): queue-first
+>   sending/reclaim (`Message.dispatch_uncertain`, `claim_pending_retry`/
+>   `claim_failed_retry`, single-flight per `(chat_id, client_id)`), WhatsApp
+>   pairing `replace:true`/`already linked`, `reconnecting` state with
+>   monotonic `sequence` + grace, `WA_DEVICE_NAME` (`Android (ppipac)`), mobile
+>   poll redesign. See [Send a message](#send-a-message), [WhatsApp](#whatsapp).
 >
 > Check the OpenAPI file for exact request/response shapes.
 
@@ -677,6 +683,28 @@ sentence with the next step) plus `last_error_code`, one of `pairing_expired`,
 `pairing_unavailable`, `device_removed`, `logged_out`, `network`. The code is
 transient: after a reload only `last_error` survives.
 
+Pairing semantics (`9253b1a4`): explicit phone pairing or QR restart sends
+`replace:true`, which wipes old registered credentials only on that explicit
+action and issues a fresh code/QR; a direct pair without `replace` when creds
+are already linked returns `400 already linked`; automatic reconnect never
+wipes credentials. Connection states include `reconnecting` for transient
+auto-reconnect/start of registered accounts (`pairing` only unregistered,
+`disconnected` only explicit stop/logout; terminal 401/`device_removed`/
+`logged_out` become `error` with code and wipe). `GET /status` and status
+events carry `last_error_code`, `updated_at` and monotonic `sequence`; the
+server drops stale events by sequence and transitions transient
+`disconnected`→`reconnecting` then `disconnected` after
+`WHATSAPP_DISCONNECT_GRACE_MS` (default 15000 ms), terminal errors immediately.
+`start` is idempotent/live-aware, `stop` protects live connected/reconnecting
+sessions, `resume` uses the live bridge or stored connected/reconnecting
+respecting `logged_out`. Device name (`1defb6ce`): `WA_DEVICE_NAME` defaults
+to `ppipac` (1–32 chars `[A-Za-z0-9 ._-]`, invalid fails android startup; web
+pairing unchanged); with `WA_BROWSER=android` WhatsApp shows the linked device
+as `Android (ppipac)` (tuple `[deviceName,"Android",androidVersion]`, Chrome/
+Ubuntu iteration preserved, `companion_platform_id=1`, view-once
+classification intact); existing pairs keep their old label until fresh
+re-pair.
+
 ### Self-update downloads
 
 The API serves the beta client's update feed itself, so it works on whatever
@@ -696,11 +724,12 @@ manifest at launch and on foreground, then downloads and installs a newer
 into an Install/Later prompt. `apk_url` may be a relative path such as
 `/downloads/app.apk`; the client resolves it against the server that served the
 manifest, and verifies `sha256` before opening the installer. Live manifest
-(2026-12-26): `0.9.3` / versionCode `63`, `required: false`, APK
-`ppipac-mobile-0.9.3-beta.apk` 46,399,658 B, SHA-256
-`087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7` (fixes the
-0.9.2 Android in-app camera-open crash; no APK change for the OTA republishes;
-current `latest.json` sha prefix `8b99d15f…`).
+(2026-12-30): `0.9.4` / versionCode `64`, `required: false`, APK
+`ppipac-mobile-0.9.4-beta.apk` 47,299,470 B, SHA-256
+`86a43321e6714e97e1086ddf9357a78647dc5aa52101ddb4c287b5b4741bab46`
+(previous 0.9.3 / 63, APK 46,399,658 B, SHA-256
+`087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`; fixes the
+0.9.2 Android in-app camera-open crash; no APK change for the OTA republishes).
 
 ### JavaScript updates (expo-updates protocol v1)
 
@@ -719,12 +748,19 @@ a bundle is only offered to the build that can run it. `Expo-Current-Update-ID`
 is honoured: the manifest the client already runs is answered with `204`.
 Manifest `5xx` responses are treated as transient by clients (mobile
 `80d62aea`); the client does not prompt a same-build reinstall. Current OTA
-releases (2026-12-30): runtime `0.9.4` serves
-`e2b32709-9eed-5ba8-a12d-1c5cf9b47c03` (42 assets, bundle 12,070,017 B,
-sha256-b64url `pPGGD_RXCYY3CD0mDBQRbV2uc7wnlXu4d0MJQ5TC0Q4`, created
-2026-12-30T04:44:01.262Z, built from `63238ca9`; notifications/replies/quotes/
+releases (2026-12-30 later): runtime `0.9.4` serves
+`c8552e46-9530-5198-aa16-e232669f1d82` (42 assets, bundle 12,099,322 B,
+sha256-b64url `tIRwBKoCuaH4pdP3TLc6fjiUEAnikD73n6FysiHah2g`, created
+2026-12-30T12:32:23.256Z; queue-first sending/uncertain retries, poll
+redesign, auto-offline + offline unlock, WA reconnecting state; markers
+`message.queued`, poll symbols, `decideRestoreFailure`, `offline.unlockLocal`,
+`Reconnecting…`, `hasSenderIdentity`, `backup.server`, `offline.outboxSendNow`;
+backup `/tmp/opencode/ota-0.9.4-android-backup-pre-offline-poll`). Prior
+`0.9.4` OTA `e2b32709-9eed-5ba8-a12d-1c5cf9b47c03` (createdAt
+2026-12-30T04:44:01.262Z, bundle 12,070,017 B, sha256-b64url
+`pPGGD_RXCYY3CD0mDBQRbV2uc7wnlXu4d0MJQ5TC0Q4`; notifications/replies/quotes/
 photo progress/Reels preload/GIF comments/Wookie aliases/Google-only backups/
-Drive restore+offload). Earlier runtime `0.9.3` served
+Drive restore+offload) and earlier `b0fca453…`. Earlier runtime `0.9.3` served
 `182f39ff-2dd3-55e5-a0f7-6c1db9aae1d0` (42 assets, bundle 11,609,069 B,
 sha256-b64url `LvHXIaVAeF1Coxh9IARzlFln6z7QelMWZIXfHa4VD_M`, created
 2026-12-28T20:50:36.711Z, built from `127e9c88`; Instagram feed fixes 1-6 +
@@ -793,7 +829,7 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | `chat.updated` | `chat` | Title, unread count, last activity, or `pinned_messages` |
 | `chat.deleted` | `chat_id` | Chat removed (for example with its bridge account) |
 | `account.updated` | `account` | Bridge account connection state change |
-| `connection` | `account_id`, `source`, `status`, `connected`, `last_error`, `remote_account_id`, `qr`, `expires_at` | Per-account connection state change |
+| `connection` | `account_id`, `source`, `status` (`connected\|reconnecting\|pairing\|disconnected\|error`), `connected`, `last_error`, `last_error_code`, `updated_at`, `sequence`, `remote_account_id`, `qr`, `expires_at` | Per-account connection state change (including WhatsApp `reconnecting`; stale events dropped by monotonic `sequence`) |
 | `poll.updated` | `message_id`, `chat_id`, `poll` | Poll state change |
 | `receipt` | `chat_id`, `message_ids[]`, `status`, `timestamp` | Sent/delivered/read, or `failed` when the bridge's send was rejected |
 | `presence` | `chat_id`, `user_id`, `status`, `timestamp` | Online/offline |
@@ -1379,7 +1415,18 @@ bridge.
 Note for offline clients: a `201` response whose stored message has
 `status: "failed"` with a retryable error (for example bridge unavailable) is
 still a stored row and should be reconciled/kept queued rather than inserted
-again; retrying with the same `client_id` is safe.
+again; retrying with the same `client_id` is safe. `Message.dispatch_uncertain:
+boolean` (derived, contracts/OpenAPI) is `true` for outgoing non-SMS/non-local
+messages without a bridge remote id that are `pending` or failed
+`unconfirmed` — clients treat these as uncertain (keep queued, retry the same
+`client_id` with backoff, reconcile on sent/WS/sync). Server `bb420e0c`
+reclaims them safely: a per-`(chat_id, client_id)` single-flight gate spans
+lookup/claim/dispatch; `pending`/no-remote rows are reclaimed atomically via
+`claim_pending_retry` (`updated_at` CAS) and redispatched with the same
+`client_id`; failed/no-remote rows via `claim_failed_retry` which clears
+`send_error`; concurrent retries share one result; SMS is excluded. Clients
+should persist the send locally before/independent of the network call; 201
+`pending` rows are uncertain, not failed.
 
 In a local 1:1 room `POST /api/v1/chats/:id/typing` never calls a bridge: it
 broadcasts the standard `typing` WebSocket event to the peer with the peer's own
@@ -1896,7 +1943,7 @@ Event types and data:
 | Type | Data |
 | --- | --- |
 | `qr` | `qr`, `expires_at` |
-| `connection` | `state` (`disconnected\|pairing\|connected\|error`), `phone_number?`, `remote_account_id?`, `display_name?`, `capabilities?`, `last_error?`, `last_error_code?` |
+| `connection` | `state` (`disconnected\|reconnecting\|pairing\|connected\|error`), `phone_number?`, `remote_account_id?`, `display_name?`, `capabilities?`, `last_error?`, `last_error_code?`, `updated_at?`, `sequence?` |
 | `chat` | `remote_id`, `title`, `kind` |
 | `message` | `chat` (`remote_id`, `title`, `kind`), `message` (`remote_id`, `sender_remote_id`, `sender_name`, `timestamp`, `direction`, `kind`, `text?`, `media?`, `view_once`, `reply_to_remote_id?`, `status?`, `historical?`), `raw_metadata?`; top-level `participant?` carries the group history author JID (server treats it as sender context; masked placeholders are rejected/ignored) |
 | `message_update` | `chat_remote_id`, `message_remote_id`, `text?`, `edited_at?`, `status?`, `reactions?` |

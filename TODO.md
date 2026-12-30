@@ -1,6 +1,48 @@
 # ppipac project status
 
-2026-12-30 final batch: **mobile 0.9.4 / versionCode 64 / runtime 0.9.4
+2026-12-30 later batch: **deployed live 2026-12-30 13:28 CET** (backup
+`/tmp/opencode/ppipac-deploy-20261230-132825`, `latest` symlink; server
+136163:18090, WA 136172:18091, chat 136178:18101, meta 136182:18102, snapchat
+136186:18103, web 136189:18092 BUILD_ID `M9uuBRtdQN5gb-JsTAPp52`, clip-pal
+136204; all health 200, public health 200, latest 0.9.4/64, `/dl` 47,299,470
+B sha `86a43321…`, vault locked post-restart; `origin/beta` = `5f138815`;
+DM queued/push). **OTA 0.9.4 republished** id
+`c8552e46-9530-5198-aa16-e232669f1d82`, createdAt
+`2026-12-30T12:32:23.256Z`, bundle 12,099,322 B sha b64url
+`tIRwBKoCuaH4pdP3TLc6fjiUEAnikD73n6FysiHah2g`, 42 assets, prior
+`b0fca453…`/`e2b32709…`, backup
+`/tmp/opencode/ota-0.9.4-android-backup-pre-offline-poll`; markers
+`message.queued`, poll symbols, `decideRestoreFailure`,
+`offline.unlockLocal`, `Reconnecting…`, `hasSenderIdentity`,
+`backup.server`, `offline.outboxSendNow`. Shipped: WA pairing crash fix
+(pino `.level`/WASM Noise) + `replace:true` pairing wipe-old-creds/fresh
+code/`already linked` + `reconnecting` state with monotonic `sequence`/grace
+and subtle clients + `WA_DEVICE_NAME=ppipac` → WhatsApp label `Android
+(ppipac)` (`9253b1a4`, `1f76f666`, `1defb6ce`); mobile Beeper-like poll card
+with square multi-choice/round single-choice (`90fd4cd7`); queue-first
+sending (all sends persist to outbox first; 201 `pending` uncertain kept
+queued same client_id; `unconfirmed`/retryable failed auto-requeue;
+`dispatch_uncertain` + server reclaim `claim_pending_retry`/
+`claim_failed_retry` single-flight; web/desktop parity) (`12e26b99`,
+`bb420e0c`, `e2b6451f`); auto-offline startup + local offline unlock
+(`03710787`); IG group sender avatars/emoji names (`29d714ef`, `c9f7de2b`,
+`b1e4875d`); **desktop 0.2.5 released** `5f138815` (tag `desktop-v0.2.5`,
+14 assets, workflow 52750417672; host offline); power outage ~11:36–12:46
+`ppipac-stack.service` was disabled → user unit now enabled + linger so
+reboots auto-start. Tests: mobile 238 files/3130, server 855/1 ignored,
+whatsapp-bridge 378, bridge-meta 344, bridge-chat 214, snapchat-bridge 140,
+web 50 files/600 + build, desktop core 159 (+21 `api_mock`, +6
+`update_fixture`) / app 44 / ffi 22. **Open:** unlock PIN → test WA pairing
+replace + Android (`ppipac`) label, offline startup/offline unlock, send
+queue outage behavior, poll card, IG avatars/emoji names, Wookie app-state
+resync (+ re-pair if keys invalid); real Google OAuth test/restore/offload;
+Laravel websites `~/ai_slop/clipspace-laravel` awaits DNS/Vercel/Cloudflare
+switch (`clipspace.*`/`ppipac.*`/`app.ppipac.*`); 5,501 old empty-sender rows
+replay; server/web flaky tests; Snapchat real-account; live WA pin; mail 550;
+desktop host offline; web/desktop poll UI gap; accounts OfflineBanner gap;
+poll `directory` prop not wired. Branch `beta` at `5f138815` + docs.
+
+2026-12-30 (06:03 CET batch): **mobile 0.9.4 / versionCode 64 / runtime 0.9.4
 released** (`63238ca9`, tag `mobile-v0.9.4-beta`, APK 47,299,470 B sha256
 `86a43321e6714e97e1086ddf9357a78647dc5aa52101ddb4c287b5b4741bab46`, OTA
 runtime 0.9.4 `e2b32709-9eed-5ba8-a12d-1c5cf9b47c03` createdAt
@@ -117,8 +159,8 @@ fix `e8f224e` + clipped heart/reaction-chip fixes `be6d903`; Snapchat live
 deploy 2026-12-26 ~01:32 CET with all six listeners and WA `WA_BROWSER=android`;
 vault locked pending PIN unlock; Snapchat real-account validation + WA re-pair
 pending)
-Branch: `beta` at `63238ca9` + docs (0.9.4 released + 06:03 CET deploy;
-OTA 0.9.4 `e2b32709`; Google-only backups + Drive restore/offload). Shipped
+Branch: `beta` at `5f138815` + docs (2026-12-30 13:28 CET deploy, OTA 0.9.4
+`c8552e46`, desktop 0.2.5). Shipped
 batches and test/deploy records live in [DONE.md](DONE.md); per-client feature
 parity lives in [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 
@@ -136,7 +178,7 @@ A free, self-hosted Beeper-like messaging hub.
   (Fastify + Playwright Chromium, loopback `18103`; text/media/replies only,
   no read/view receipts).
 - `apps/web` — Next.js web client (YORD appearance restored).
-- `apps/desktop` — pure-Rust iced desktop client (0.2.3, YORD appearance restored).
+- `apps/desktop` — pure-Rust iced desktop client (0.2.5, YORD appearance restored).
 - `apps/mobile` — Expo / React Native client (primary surface; Android SMS
   gateway module; 0.9.4 / versionCode 64 / runtime 0.9.4).
 - `packages/contracts` — shared TypeScript types + OpenAPI.
@@ -225,15 +267,21 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      dex symbols `clearAllNotifications`, `appendSentMessage`,
      `clearChatNotification`, `consumePendingMessages`, `replyToken`,
      `notif-avatars`, `sender-`. Public `latest.json` + `/dl` serve 0.9.4 / 64.
-   - **Current OTA runtime 0.9.4** `e2b32709-9eed-5ba8-a12d-1c5cf9b47c03`,
-     createdAt `2026-12-30T04:44:01.262Z`, bundle 12,070,017 B,
-     sha256-b64url `pPGGD_RXCYY3CD0mDBQRbV2uc7wnlXu4d0MJQ5TC0Q4`, 42 assets;
-     backups `/tmp/opencode/ota-0.9.4-interrupted-20261230-053742`,
+   - **Current OTA runtime 0.9.4** `c8552e46-9530-5198-aa16-e232669f1d82`,
+     createdAt `2026-12-30T12:32:23.256Z`, bundle 12,099,322 B, sha256-b64url
+     `tIRwBKoCuaH4pdP3TLc6fjiUEAnikD73n6FysiHah2g`, 42 assets; prior OTA
+     `b0fca453…` then `e2b32709-9eed-5ba8-a12d-1c5cf9b47c03` (createdAt
+     `2026-12-30T04:44:01.262Z`, bundle 12,070,017 B, sha256-b64url
+     `pPGGD_RXCYY3CD0mDBQRbV2uc7wnlXu4d0MJQ5TC0Q4`); backups
+     `/tmp/opencode/ota-0.9.4-android-backup-pre-offline-poll`,
+     `/tmp/opencode/ota-0.9.4-interrupted-20261230-053742`,
      `latest.json.bak-20261230-054602-pre-0.9.4`; old 0.9.3/0.9.2/0.9.1
-     manifests 200. Contains notifications own reply/instant/avatars, quote
-     snapshots, photo auto-download/progress, Reels preload, GIF comments,
-     Wookie/aliases, Google-only backup gate + Drive restore/offload, update
-     manifest 5xx transient/no same-build reinstall, carried 0.9.3 items.
+     manifests 200. Contains queue-first sending/uncertain retries, poll
+     redesign, auto-offline + offline unlock, WA reconnecting state, plus all
+     0.9.4 items (notifications, quote snapshots, photo auto-download/
+     progress, Reels preload, GIF comments, Wookie/aliases, Google-only backup
+     gate + Drive restore/offload, update manifest 5xx transient/no same-build
+     reinstall).
    - **Superseded 0.9.3 (`320d4ca`)** release published
      2026-12-25T09:30:09Z; APK `ppipac-mobile-0.9.3-beta.apk` 46,399,658 B,
      SHA-256 `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`
@@ -427,7 +475,7 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      decrypt/peek/no-Opened on a second device, rate-limit/ban tolerance.
 
 7. **Remaining user actions / ops.**
-   - **Unlock vault with PIN after the 2026-12-30 06:03 CET restart** (vault
+   - **Unlock vault with PIN after the 2026-12-30 13:28 CET restart** (vault
      is locked post-restart; unlocks run the contact-name backfill migration,
      `.bak` auto-move/forced server-backup modal verification, audio resync and
      WA/IG reconnect); per-user `messages.db` migrations run lazily from
@@ -438,7 +486,10 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      (717 messages currently "Damian Losos"; may require re-pair if sync keys
      invalid); opaque group sender `d5ifz…` repaired. Verify WA/IG reconnect,
      Meta session auto-resume/self-heal, IG voice duration/MIME live, IG call
-     events next real call, Slack/Discord WebView logins live. Note: user DB
+     events next real call, Slack/Discord WebView logins live. Test WA pairing
+     replace flow + Android (`ppipac`) device label (fresh re-pair shows
+     `Android (ppipac)`), offline startup/offline unlock, send queue outage
+     behavior, poll card, IG group sender avatars/emoji names. Note: user DB
      files are not SQLCipher at file level (field-level app encryption), so file
      inspection alone does not verify migration; only `open_messages_pool` runs
      migrations on unlock.
@@ -450,7 +501,11 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      fixes): notification own inline reply/thread/reply nonce/instant message/
      sender avatars, logout clears notification persistence, quote snapshots,
      photo auto-download + progress, Reels preload 5 ahead, GIF comments,
-     Wookie/alias contact names, Google-only backup modal, update-flow 5xx;
+     Wookie/alias contact names, Google-only backup modal, update-flow 5xx,
+     queue-first sending/uncertain retries/outage behavior, Beeper-like poll
+     card (square multi-choice/round single-choice), auto-offline startup +
+     offline unlock, WA reconnecting state/pairing replace/device label
+     `Android (ppipac)`, IG group sender avatars/emoji names;
      camera open + ultra-wide (0.9.2 camera-open crash fixed in 0.9.3; `e8f224e`
      black-preview fix preview/capture), 1280px previews/data saver,
      notification icons/avatars, Stories/Reels, Drive UI, Slack/Discord hideable
@@ -466,8 +521,8 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      bundle discovery, Fidelius text/send, snap media decrypt/peek/no-Opened on
      a second device, rate-limit/ban tolerance; plus device QA on mobile/web/
      desktop.
-   - Desktop host update to 0.2.3 (`ppipac-desktop --self-update` on
-     `jachym-desktop` when online; 0.2.2 was superseded).
+   - Desktop host update to 0.2.5 (`ppipac-desktop --self-update` on
+     `jachym-desktop` when online; 0.2.5 supersedes 0.2.4 `ea1d12a7`/0.2.3).
    - Mail channel broken: msmtp/Resend returns
      `550 API key not authorized for bot.solta.tech` (different from earlier
      unverified-domain error; fix API key/domain). Watchdog tolerates it.
@@ -1165,6 +1220,132 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
       25 files/342.
     - **Open validation:** see 2026-12-30 final block at top and item 7.
 
+15. **WA pairing/reconnecting/device name, poll redesign, queue-first sending,
+    offline auto-start, deploy, OTA and desktop 0.2.5 (deployed 2026-12-30
+    13:28 CET; live QA pending).**
+    - **Deploy/OTA/releases:** deploy 2026-12-30 13:28 CET (backup
+      `/tmp/opencode/ppipac-deploy-20261230-132825`, `latest` symlink): builds
+      server (`dispatch_uncertain`/reclaim), web `M9uuBRtdQN5gb-JsTAPp52`, WA
+      bridge (`WA_DEVICE_NAME`/`Android (ppipac)` tuple), meta/chat/snap;
+      `deploy/.env` `WA_BROWSER=android`, `WA_DEVICE_NAME` unset (default
+      `ppipac`); PIDs server 136163:18090, WA 136172:18091, chat 136178:18101,
+      meta 136182:18102, snapchat 136186:18103, web 136189:18092, clip-pal
+      136204; health 200/logs clean; public health 200, manifest 204 (until OTA
+      update), latest 0.9.4/64, `/dl` 47,299,470 B; vault locked post-restart →
+      unlock PIN; DM queued/push; `origin/beta` = `5f138815`). OTA 0.9.4
+      republished `c8552e46-9530-5198-aa16-e232669f1d82`, createdAt
+      `2026-12-30T12:32:23.256Z`, bundle 12,099,322 B sha b64url
+      `tIRwBKoCuaH4pdP3TLc6fjiUEAnikD73n6FysiHah2g`, 42 assets; prior
+      `b0fca453…`/`e2b32709…`; backup
+      `/tmp/opencode/ota-0.9.4-android-backup-pre-offline-poll`; markers
+      `message.queued`, poll symbols, `decideRestoreFailure`,
+      `offline.unlockLocal`, `Reconnecting…`, `hasSenderIdentity`,
+      `backup.server`, `offline.outboxSendNow`; APK/latest unchanged 0.9.4/64
+      sha `86a43321…`; old manifests 200. Desktop 0.2.5 released `5f138815`
+      (0.2.4 `ea1d12a7` superseded), tag `desktop-v0.2.5`, 14 assets (5
+      archives + 2 debs + sha), workflow 52750417672 success attempt 2
+      (macos-arm64 rerun), linux/macos sha verified, `--help` 0.2.5; host
+      offline self-update pending.
+    - **WA pairing crash fix + reconnecting + device name (`9253b1a4`,
+      `1f76f666`, `1defb6ce`):** crash since 06:03 deploy from
+      `socketLogger()` wrapper missing pino `.level` → Baileys WASM Noise
+      `Cannot read properties of undefined (reading 'length')`; wrapper/child
+      forwards `.level` (fallback `info`), `LoggerLike` level, regression/WASM
+      signature tests. Explicit phone pairing/QR restart sends `replace:true`;
+      bridge wipes old registered creds only on explicit action and issues
+      fresh code/QR; direct pair without replace returns 400 `already linked`;
+      automatic reconnect never wipes creds. Bridge `reconnecting` state for
+      transient auto-reconnect/start of registered accounts; `pairing` only
+      unregistered; `disconnected` only explicit stop/logout; terminal
+      401/device_removed/logged_out → error with code + wipe; socket identity
+      guard; connection events carry `updated_at` + monotonic `sequence`,
+      dispatcher coalesces stale connection retries. Server adds `reconnecting`
+      (models/contracts/DB) + `last_error_code`/`sequence`, monotonic guard
+      drops stale events, transient disconnected→reconnecting then disconnected
+      after grace `WHATSAPP_DISCONNECT_GRACE_MS` default 15000 ms, terminal
+      immediate; `start` idempotent/live-aware, `stop` protects live
+      connected/reconnecting, `resume` uses live bridge or stored
+      connected/reconnecting respecting `logged_out`. Clients mobile/web/desktop
+      (`1f76f666`) subtle "Reconnecting…" state (not alarm/link-device;
+      sends/composer/outbox usable), monotonic timestamp/sequence filter
+      (camelCase aliases, sequence tie-break, missing timestamp compat), pairing
+      copy `pairing.fail.networkBody` en/cs retry guidance, 4 new keys × 19
+      locales. WA linked device name `1defb6ce`: Baileys `browser[0]`→
+      DeviceProps.os / `browser[1]="Android"`; WhatsApp label `Android (<os>)`;
+      Android tuple `[deviceName,"Android",androidVersion]`, Chrome/Ubuntu
+      iteration preserved (`companion_platform_id=1`, view-once classification
+      intact); env `WA_DEVICE_NAME` default `ppipac` (1–32 chars
+      `[A-Za-z0-9 ._-]`, invalid fails android startup; `WA_BROWSER=web`
+      unchanged); existing pair retains old label until fresh re-pair.
+    - **Poll redesign `90fd4cd7`:** Beeper-like clear card
+      (`components/poll-card.tsx`/`lib/poll-text.ts`): bold title/subtitle,
+      larger option rows, selected-row highlight, bare counts, voter avatar
+      stack (up to 3 `SenderAvatar` distinct + bold count, initials fallback,
+      directory prop supported but not wired from message-row), compact footer
+      `N votes ›`/`N votes · partial ›` opening votes sheet; **square checkbox
+      for multiple choice (`poll.multiple`), round radio for single choice**;
+      option logic/API unchanged; reused existing `poll.*` keys; +5 tests;
+      web/desktop poll UI untouched (gap).
+    - **Send queue/outbox outage fixes (`12e26b99` mobile, `bb420e0c` server,
+      `e2b6451f` web+desktop):** mobile persists all sends (composer text/media/
+      voice/polls/thread replies/failed-row retry) to outbox first and resolves
+      after local storage only; optimistic bubbles instant; network send/retry
+      background runner; composer clears/unlocks immediately; send button arrow
+      after local persist (no stuck spinner); 201 `pending` rows treated as
+      uncertain (kept queued, same `client_id` retried with backoff, reconciled
+      on sent/WS/sync); `unconfirmed`/retryable failed server rows auto-requeue
+      from wire/sync/realtime/cache refresh/boot; status-0 `aborted` retryable;
+      5xx/network/timeout flip offline transiently; queued bubbles clock +
+      "Queued — will send when online", retry subtle "Retrying…", legacy
+      unconfirmed copy avoided; new keys `message.queued`,
+      `message.sendError.pending` × 19 locales; linked-caption auto-requeue
+      skipped (manual caption retry enqueues via media `client_id`). Server
+      `bb420e0c`: per-`(chat_id, client_id)` single-flight gate across lookup/
+      claim/dispatch; pending/no-remote rows reclaimed atomically via
+      `claim_pending_retry` (`updated_at` CAS) + redispatched same `client_id`;
+      failed/no-remote via `claim_failed_retry` clears `send_error`; derived
+      `dispatch_uncertain: true` on `Message` (contracts/openapi) for outgoing
+      non-SMS/non-local no-bridge-id `pending` or failed `unconfirmed`;
+      concurrent retries share result; SMS excluded. Web: 201 pending without
+      remote_id stays queued/retrying same `client_id`, unconfirmed/retryable
+      failed auto-requeue on load/sync/WS/visible/retry, abort/fetch/5xx
+      retryable, subtle queued copy + 19-locale `unconfirmed` string,
+      non-blocking send. Desktop: pending no remote auto-retryable,
+      unconfirmed/retryable failed requeued sync/cache/WS/load/focus, abort/5xx
+      retryable, queues immediately via outbox worker, subtle copy.
+    - **Auto-offline startup + offline unlock `03710787`:** `decideRestoreFailure`
+      auto-continues stored plain/encrypted sessions on network failure/5xx/
+      timeout; gate only no session/401 rejection/missing encrypted vault;
+      startup pre-check `expo-network` (≤1 s) skips `/auth/session` when
+      offline; restore deadline 10 s→6 s; timeout/failure marks connectivity
+      offline → cached app (encrypted without device key → offline unlock
+      screen); offline unlock allowed for password/vault PIN/quick PIN/
+      biometrics locally (removed offline guards/`offline.unlock` refusal in
+      unlock.tsx), auth skips doomed `/auth/unlock`, keeps
+      `serverCheckPending`, auto-confirms on reconnect; offline banner inbox/
+      chat with queued-send copy; new `offline.unlockLocal` en+cs/others
+      fallback, `offline.unlock` kept for sign-in failure; accounts screen
+      lacks OfflineBanner (gap).
+    - **IG group sender avatars/emoji names `29d714ef`/`c9f7de2b`/`b1e4875d`:**
+      server accepts emoji display names and backfills Instagram sender names;
+      bridge-meta robust group sender fallback; mobile shows Instagram group
+      sender avatars and emoji names.
+    - **Power outage incident:** machine rebooted ~11:36 CET;
+      `ppipac-stack.service` did not auto-start (unit disabled) → app "Server
+      unreachable"; started manually 12:46, public health 200, **enabled user
+      unit** (`~/.config/systemd/user/default.target.wants/ppipac-stack.service`,
+      linger yes) so future reboots auto-start.
+    - **Tests:** mobile **238 files / 3130 tests**, server **855 / 1 ignored**,
+      whatsapp-bridge **378**, bridge-meta **344**, bridge-chat **214**,
+      snapchat-bridge **140**, web **50 files / 600 tests** + build, desktop
+      core **159** (+21 `api_mock`, +6 `update_fixture`) / app **44** / ffi 22.
+    - **Open validation/gaps:** unlock PIN (see item 7); web/desktop poll UI
+      gap; accounts screen OfflineBanner not mounted; poll `directory` prop not
+      wired; desktop host offline; Laravel websites project awaiting
+      DNS/Vercel/Cloudflare switch; real Google OAuth restore/offload; 5,501
+      old empty-sender rows; flaky tests; Snapchat real account; live WA pin;
+      mail 550.
+
 ### Skipped platforms recorded (same-batch rule)
 
 - Notification inline reply, custom in-app camera (including Android/iOS lens
@@ -1245,7 +1426,19 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   sends no-store for `latest.json`, no-cache for OTA manifests (APK ~4 h
   cache). Devices on 0.9.2/62 or older need manual APK 63 install (Play
   Protect bypass for SMS permissions) then Wi-Fi OTA. Latest full stack
-  deployed 2026-12-30 06:03 CET (backup
+  deployed 2026-12-30 13:28 CET (backup
+  `/tmp/opencode/ppipac-deploy-20261230-132825`, `latest` symlink): server
+  18090 PID 136163 (`dispatch_uncertain`/reclaim), WA 18091 PID 136172
+  (`WA_DEVICE_NAME`/`Android (ppipac)` tuple), chat 18101 PID 136178, meta
+  18102 PID 136182, snapchat 18103 PID 136186, web 18092 PID 136189 (BUILD_ID
+  `M9uuBRtdQN5gb-JsTAPp52`), clip-pal 136204; `deploy/.env` `WA_BROWSER=android`,
+  `WA_DEVICE_NAME` unset (default `ppipac`); health 200/logs clean; public
+  health 200, manifest 204 (until OTA update), latest 0.9.4/64, `/dl`
+  47,299,470 B; vault locked post-restart → unlock PIN; DM queued/push;
+  `origin/beta` = `5f138815`. Power outage ~11:36 CET: `ppipac-stack.service`
+  was disabled and did not auto-start; started manually 12:46, **enabled user
+  unit + linger** so reboots auto-start. Earlier 2026-12-30 06:03 CET deploy
+  (backup
   `/tmp/opencode/ppipac-deploy-20261230-055530`, STATE.txt; prev 20261229
   backup removed): server 18090 PID 608211 (sha `f7d8e57e…`:
   backup/server/`server_backup_pending`/`gif_url`/backup/drive), WA 18091 PID
@@ -1303,7 +1496,13 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   `drive_not_configured`). Previous 2026-12-24 23:23 CET deploy backup
   `/tmp/opencode/ppipac-deploy-20261224-231840/` remains; its hotfix units
   stayed stopped and port 18094 closed.
-- Desktop releases: version 0.2.3 (`a7815b4`, `chore(desktop): 0.2.3`,
+- Desktop releases: version 0.2.5 (`5f138815`, `chore(desktop): 0.2.5`,
+  annotated tag `desktop-v0.2.5`, GitHub release 14 assets: 5 archives + 2
+  debs + `.sha256`, workflow 52750417672 success attempt 2 (macos-arm64
+  rerun), linux/macos sha verified, `--help` 0.2.5; notes outbox uncertain/
+  unconfirmed auto-retry parity). Host `jachym-desktop` offline pending 0.2.5
+  self-update: run `ppipac-desktop --self-update` when online. 0.2.4
+  (`ea1d12a7`) superseded. 0.2.3 (`a7815b4`, `chore(desktop): 0.2.3`,
   annotated tag `desktop-v0.2.3`, GitHub release 10 assets: 5 platforms +
   `.sha256` sidecars; workflow run 52185162147 success; linux binary `--help`
   reports 0.2.3; notes offline queued auto-send parity + FIFO + paused auth/

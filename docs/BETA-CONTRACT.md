@@ -269,6 +269,47 @@ migrated. New sources always have an account.
   `file_name` get a MIME-derived filename (`resolveDownloadFileName`,
   `extensionForMime`), normalized by server `to_ref`/`parse_upload`; bridge
   uploaders send MIME filenames.
+- 2026-12-30 later batch: queue-first sending / uncertain + unconfirmed
+  retries (`12e26b99` mobile, `bb420e0c` server, `e2b6451f` web+desktop):
+  clients persist sends locally first; `201` with `status:"pending"` (no
+  remote id) is uncertain — keep queued, retry the same `client_id` with
+  backoff, reconcile on `sent`/WS/sync; failed/unconfirmed retryable rows
+  auto-requeue; status-0 `aborted` and network/timeout/5xx are retryable.
+  Server derives `dispatch_uncertain: true` on outgoing non-SMS/non-local
+  messages without a bridge remote id that are `pending` or failed
+  `unconfirmed`; per-`(chat_id, client_id)` single-flight gate spans lookup/
+  claim/dispatch; `claim_pending_retry` (`updated_at` CAS) atomically reclaims
+  pending/no-remote rows and redispatches the same `client_id`;
+  `claim_failed_retry` clears `send_error` before retrying failed/no-remote
+  rows; concurrent retries share one result; SMS excluded. Linked-caption
+  auto-requeue is skipped (manual caption retry enqueues via media `client_id`).
+- 2026-12-30 later batch WhatsApp connection/pairing/device name (`9253b1a4`,
+  `1f76f666`, `1defb6ce`): challenge/pairing restart (`POST
+  /api/v1/whatsapp/session` or bridge start/pair) with explicit `replace:true`
+  wipes old registered credentials only on that explicit action and issues a
+  fresh code/QR; direct pair without `replace` when creds exist returns `400
+  already linked`; automatic reconnect never wipes creds. Connection states:
+  `reconnecting` for transient auto-reconnect/start of registered accounts,
+  `pairing` only unregistered, `disconnected` only explicit stop/logout, and
+  terminal 401/`device_removed`/`logged_out` → `error` with code + wipe.
+  Connection events carry `updated_at` + monotonic `sequence`, dispatcher
+  coalesces stale connection retries; server persists `reconnecting` +
+  `last_error_code`/`sequence`, drops stale events, transient
+  disconnected→reconnecting then disconnected after
+  `WHATSAPP_DISCONNECT_GRACE_MS` (default 15000 ms), terminal immediate;
+  `start` idempotent/live-aware, `stop` protects live connected/reconnecting,
+  `resume` uses live bridge or stored connected/reconnecting respecting
+  `logged_out`. Clients mobile/web/desktop show subtle "Reconnecting…" (not
+  alarm/link-device; composer/outbox usable), filter monotonic
+  timestamp/sequence (camelCase aliases, sequence tie-break, missing timestamp
+  compat), pairing copy `pairing.fail.networkBody` en/cs retry guidance, 4
+  keys × 19 locales. Device name: `WA_DEVICE_NAME` defaults to `ppipac`
+  (`[A-Za-z0-9 ._-]` 1–32 chars; invalid fails android startup; web unchanged);
+  `WA_BROWSER=android` tuple `[deviceName,"Android",androidVersion]`,
+  DeviceProps.os/browser[1]="Android", WhatsApp label `Android (ppipac)`,
+  Chrome/Ubuntu iteration preserved (`companion_platform_id=1`, view-once
+  classification intact); existing pairs keep old label until fresh re-pair.
+  Bridge `socketLogger` forwards pino `.level` (fixes Baileys WASM Noise crash).
 - `GET /api/v1/search` is now index-backed per user and accepts extra filters
   (`chat_id`, `kind`, `has_media`, `starred`, `is_group`, `since`, `until`,
   `offset`). `messages` stays for compatibility; `snippets`, `chats`, `mode`,

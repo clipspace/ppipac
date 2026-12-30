@@ -133,6 +133,16 @@ For a reboot-safe install use Docker Compose or a systemd unit:
 - systemd: one unit per process (`ppipac-server`, `ppipac-web`,
   `ppipac-bridge-*`), `Restart=always`, `EnvironmentFile=deploy/.env`,
   `WorkingDirectory` set, and `After=network-online.target`.
+- The production host uses the user unit `ppipac-stack.service` (with linger
+  enabled). It is **enabled** (`~/.config/systemd/user/default.target.wants/`)
+  since 2026-12-30 so reboots auto-start the stack; an outage ~11:36–12:46 CET
+  that day happened because the unit was disabled and `ppipac-stack.service`
+  did not start until run manually. Check `systemctl --user is-enabled
+  ppipac-stack.service` after any unit-file change.
+- WhatsApp Android companion env in `deploy/.env`: `WA_BROWSER=android`
+  (alias `WA_PAIRED_AS`), `WA_ANDROID_VERSION=13`, optional `WA_DEVICE_NAME`
+  (default `ppipac`; 1–32 chars `[A-Za-z0-9 ._-]`, invalid fails android
+  startup; phone label `Android (<name>)`; `WA_BROWSER=web` ignores it).
 
 Build the web with an empty `NEXT_PUBLIC_API_URL`. The client then calls
 same-origin `/api/*`, so sign-in works on every hostname that serves the web.
