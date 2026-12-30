@@ -129,6 +129,104 @@ describe("interpolation", () => {
   });
 });
 
+describe("mobile parity key coverage", () => {
+  const parityKeys: TranslationKey[] = [
+    // Polls (Beeper-style card + composer)
+    "poll.votesTitle",
+    "poll.viewVotes",
+    "poll.selectOne",
+    "poll.selectOneMore",
+    "poll.multipleChoice",
+    "poll.statusClosed",
+    "poll.addOption",
+    "poll.optionYourVote",
+    "poll.noVotesSeen",
+    // Offline unlock, banners and reconnecting states
+    "offline.unlock",
+    "offline.unlockLocal",
+    "offline.bannerSynced",
+    "offline.bannerNoSync",
+    "offline.outboxSendNow",
+    "status.stateReconnecting",
+    "chat.whatsappReconnecting",
+    "pairing.fail.networkTitle",
+    // Seen-by / delivered / readers
+    "seen.by",
+    "seen.title",
+    "seen.empty",
+    "message.deliveryStatus",
+    "message.openReadersHint",
+    // Media placeholders and load errors
+    "media.notificationPlaceholder",
+    "media.loadFailed",
+    "media.videoLoadFailed",
+    "media.voiceLoadFailed",
+    "media.viewOnceOpenFailed",
+    "media.downloadFailed",
+    // Backup / Drive / server backup
+    "backup.server.title",
+    "backup.server.moveToDrive",
+    "backup.server.error.offline",
+    "settings.serverBackup.deleteAction",
+    // WhatsApp phone pairing
+    "connect.openWhatsApp",
+    "connect.showCode",
+    "connect.copyCodeAgain",
+    "pairing.noticeTitle",
+    "pairing.codeLine",
+    // Accounts / offline banner / connections
+    "accounts.waitingForScan",
+    "accounts.pairWhatsApp",
+    "common.back",
+    "common.retry",
+    // Link previews
+    "a11y.linkPreviewOpen",
+    "a11y.linkPreviewHint",
+    "a11y.closeLinkPreview",
+    // Details: members / media / call / labels / wallpaper
+    "details.membersTab",
+    "details.mediaTab",
+    "details.infoTab",
+    "details.editLabels",
+    "details.sectionWallpaper",
+    "details.chooseImage",
+    "call.button",
+    "contact.copyNumber",
+    "member.copyHandle",
+    // Quiet outbox / send states
+    "offline.outboxQueuedOne",
+    "offline.outboxLockedOther",
+    "message.queued",
+    "message.retrying",
+    "composer.staysOnServerTitle",
+    // Saved / rules / scheduled / reminders / thread copy
+    "saved.title",
+    "rules.title",
+    "scheduled.title",
+    "reminders.title",
+    "thread.title",
+  ];
+
+  it("keeps every parity key present and translated in every locale", () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const key of parityKeys) {
+        expect(dictionaries[locale][key]?.trim(), `${locale} ${key}`).toBeTruthy();
+      }
+    }
+  });
+
+  it("preserves interpolation placeholders in Czech translations", () => {
+    const placeholders = (value: string) =>
+      [...value.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
+    for (const key of TRANSLATION_KEYS) {
+      const en = dictionaries.en[key];
+      const cs = dictionaries.cs[key];
+      if (typeof en !== "string" || typeof cs !== "string") continue;
+      expect(placeholders(cs), key).toEqual(placeholders(en));
+    }
+  });
+});
+
 describe("translation feedback URL", () => {
   const input = {
     locale: "cs",
