@@ -1,10 +1,12 @@
 "use client";
 //Co-created by ai DeepSeek V4.1 Flash 1017
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import type { PreferencePatch } from "@ppipac/contracts";
 
 import { Button } from "@/components/ui/button";
+import { PlayIcon } from "@/components/ui/icons";
+import { Switch } from "@/components/ui/switch";
 import { api, isApiError } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -25,6 +27,8 @@ import {
 export function NotificationSoundToggle() {
   const preferences = usePreferences();
   const { t } = useI18n();
+  const labelId = useId();
+  const hintId = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [optimistic, setOptimistic] = useState<boolean | null>(null);
@@ -63,22 +67,34 @@ export function NotificationSoundToggle() {
   }, [busy, enabled, t]);
 
   return (
-    <div className="mt-3 flex flex-wrap items-start justify-between gap-4 border-t border-rule pt-3 first:mt-0 first:border-t-0 first:pt-0">
-      <div className="min-w-0">
-        <p className="text-sm font-medium text-ink">
+    <div className="mt-3 flex flex-wrap items-start justify-between gap-3 border-t border-rule pt-3 first:mt-0 first:border-t-0 first:pt-0">
+      <div className="min-w-0 flex-1">
+        <p
+          id={labelId}
+          className="text-[0.9375rem] leading-snug font-medium text-ink"
+        >
           {t("settings.sound.toggle")}
         </p>
-        <p className="mt-0.5 max-w-[52ch] text-xs leading-5 text-moss">
+        <p
+          id={hintId}
+          className="mt-0.5 max-w-[52ch] text-meta leading-[1.125rem] text-moss"
+        >
           {t("settings.sound.hint")}
         </p>
         {error ? (
-          <p role="alert" className="mt-1 text-xs leading-5 text-danger">
+          <p
+            role="alert"
+            className="yord-notice yord-notice-danger mt-2"
+          >
             {error}
           </p>
         ) : null}
       </div>
 
-      <div className="flex shrink-0 items-center gap-2">
+      <div
+        className="flex shrink-0 items-center gap-1.5"
+        aria-busy={busy || undefined}
+      >
         <Button
           variant="quiet"
           size="sm"
@@ -87,31 +103,16 @@ export function NotificationSoundToggle() {
             playNotificationSound();
           }}
         >
+          <PlayIcon className="h-3.5 w-3.5" />
           {t("settings.sound.preview")}
         </Button>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={enabled}
-          aria-busy={busy || undefined}
-          aria-label={t("settings.sound.toggle")}
+        <Switch
+          checked={enabled}
+          onCheckedChange={() => void toggle()}
           disabled={busy}
-          onClick={() => void toggle()}
-          className={[
-            "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors",
-            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper",
-            "disabled:cursor-not-allowed disabled:opacity-50",
-            enabled ? "border-signal bg-signal" : "border-edge bg-paper-sunk",
-          ].join(" ")}
-        >
-          <span
-            aria-hidden="true"
-            className={[
-              "inline-block h-4 w-4 transform rounded-full transition-transform",
-              enabled ? "translate-x-6 bg-paper" : "translate-x-1 bg-moss",
-            ].join(" ")}
-          />
-        </button>
+          labelledBy={labelId}
+          describedBy={hintId}
+        />
       </div>
     </div>
   );

@@ -7,6 +7,8 @@ import { useAuth } from "@/components/providers";
 import { autoLockDelayMs, isAutoLockDue } from "@/lib/auto-lock";
 import { usePreferences } from "@/lib/use-preferences";
 
+export { AutoLockPicker } from "@/components/auto-lock-picker";
+
 /** Any of these counts as the person still being at the keyboard. */
 const ACTIVITY_EVENTS = [
   "pointerdown",
