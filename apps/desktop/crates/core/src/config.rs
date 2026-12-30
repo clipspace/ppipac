@@ -13,6 +13,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::{CoreError, Result};
 use crate::models::{User, Vault};
+use crate::update::UpdatePrefs;
 
 pub const DEFAULT_SERVER_URL: &str = "https://ppipac.solta.tech";
 pub const CONFIG_FILE: &str = "desktop.json";
@@ -123,10 +124,15 @@ pub struct DesktopConfig {
     /// pre-appearance look, so it is the default for existing configs.
     #[serde(default = "default_true")]
     pub appearance_dark: bool,
-    /// Ask GitHub for a new release on launch. Only `api.github.com` (and the
-    /// asset it points at) is contacted, and only after the window is up.
+    /// Check GitHub for a new release on launch, on focus and hourly, then
+    /// download and verify it in the background. Only `api.github.com` (and the
+    /// release asset it points at) is contacted.
     #[serde(default = "default_true")]
     pub check_updates: bool,
+    /// Skip/snooze/last-check state for the updater ("Later", "Skip this
+    /// version", and the last check timestamp).
+    #[serde(default)]
+    pub update_prefs: UpdatePrefs,
 }
 
 impl std::fmt::Debug for DesktopConfig {
@@ -142,6 +148,7 @@ impl std::fmt::Debug for DesktopConfig {
             .field("appearance_version", &self.appearance_version)
             .field("appearance_dark", &self.appearance_dark)
             .field("check_updates", &self.check_updates)
+            .field("update_prefs", &self.update_prefs)
             .finish()
     }
 }
@@ -159,6 +166,7 @@ impl Default for DesktopConfig {
             appearance_version: CURRENT_APPEARANCE_VERSION,
             appearance_dark: true,
             check_updates: true,
+            update_prefs: UpdatePrefs::default(),
         }
     }
 }
@@ -567,5 +575,54 @@ mod tests {
         assert_eq!(loaded.appearance, AppearanceMode::Yord);
         assert_eq!(loaded.appearance_version, CURRENT_APPEARANCE_VERSION);
         assert!(!loaded.appearance_dark);
+    }
+    #[test]
+    fn update_preferences_round_trip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ConfigStore::new(dir.path().join("desktop.json"));
+        let mut config = DesktopConfig::default();
+        config.check_updates = false;
+        config.update_prefs.mark_checked(1_800_000_000);
+        config.update_prefs.snooze(
+            &crate::update::Version::parse("0.2.7").expect("version"),
+            1_800_000_100,
+        );
+        config
+            .update_prefs
+            .skip(&crate::update::Version::parse("0.2.6").expect("version"));
+        config
+            .update_prefs
+            .dismiss_ready(&crate::update::Version::parse("0.2.5").expect("version"));
+
+        store.save(&config).expect("save");
+        let loaded = store.load().expect("load");
+        assert!(!loaded.check_updates);
+        assert_eq!(loaded.update_prefs.last_checked_at, Some(1_800_000_000));
+        assert_eq!(
+            loaded.update_prefs.snoozed_version.as_deref(),
+            Some("0.2.7")
+        );
+        assert_eq!(loaded.update_prefs.snoozed_at, Some(1_800_000_100));
+        assert_eq!(
+            loaded.update_prefs.skipped_version.as_deref(),
+            Some("0.2.6")
+        );
+        assert_eq!(
+            loaded.update_prefs.dismissed_ready_version.as_deref(),
+            Some("0.2.5")
+        );
+    }
+
+    #[test]
+    fn legacy_config_defaults_updater_preferences() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("desktop.json");
+        std::fs::write(&path, r#"{"server_url":"https://pp.example"}"#).expect("write");
+        let loaded = ConfigStore::new(&path).load().expect("load");
+        assert!(loaded.check_updates);
+        assert_eq!(loaded.update_prefs, UpdatePrefs::default());
+        assert_eq!(loaded.update_prefs.last_checked_at, None);
+        assert_eq!(loaded.update_prefs.skipped_version, None);
+        assert_eq!(loaded.update_prefs.snoozed_version, None);
     }
 }

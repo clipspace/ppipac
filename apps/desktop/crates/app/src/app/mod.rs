@@ -816,12 +816,17 @@ pub enum Message {
     SetAppearance(AppearanceMode),
     SetAppearanceDark(bool),
     // Updates
-    UpdateChecked(Result<Option<update::Release>, String>),
+    UpdateChecked {
+        result: Result<Option<update::Release>, String>,
+        manual: bool,
+    },
     CheckUpdatesNow,
     SetCheckUpdates(bool),
     InstallUpdate,
     UpdateInstalled(Result<(update::Version, PathBuf), String>),
     RestartForUpdate,
+    UpdateLater,
+    UpdateSkip,
     PreferencesLoaded(Result<UserPreferences, String>),
     SetPreference {
         key: String,
@@ -1270,24 +1275,25 @@ impl App {
         };
 
         // A half-applied replace (`*.old.exe`) is recovered first; only then are
-        // leftovers removed. Then, once, a non-blocking check. It is bounded by
-        // `update::CHECK_TIMEOUT` and only ever contacts api.github.com.
+        // leftovers removed. Then, once, a non-blocking startup check. It is
+        // bounded by `update::CHECK_TIMEOUT`, only ever contacts api.github.com,
+        // and auto-downloads a found release in the background like mobile.
+        let mut cleanup_failed = false;
         if let Ok(dir) = update::install_dir() {
             if let Err(error) = update::cleanup_stale(&dir) {
                 // The last good binary could not be put back; that is worth
                 // showing, not hiding behind the next check's result.
                 eprintln!("ppipac: {error}");
                 app.update = UpdateUi::Failed(error.to_string());
+                cleanup_failed = true;
             }
         }
-        let task = if app.config.check_updates {
-            Task::batch([
-                task,
-                Task::perform(check_for_update(), Message::UpdateChecked),
-            ])
+        let update_task = if cleanup_failed {
+            Task::none()
         } else {
-            task
+            app.maybe_check_update(update::CheckTrigger::Startup)
         };
+        let task = Task::batch([task, update_task]);
 
         (app, task)
     }
@@ -1380,6 +1386,40 @@ impl App {
     /* --------------------------------------------------------------------- */
     /* Update                                                               */
     /* --------------------------------------------------------------------- */
+
+    /// Start an automatic check only when the trigger is due and no update
+    /// work is already in flight. Manual checks go through `begin_update_check`
+    /// directly so they are never suppressed by the schedule or a snooze.
+    fn maybe_check_update(&mut self, trigger: update::CheckTrigger) -> Task<Message> {
+        if !update::should_check(
+            trigger,
+            self.config.check_updates,
+            &self.config.update_prefs,
+            unix_now(),
+        ) {
+            return Task::none();
+        }
+        if matches!(
+            self.update,
+            UpdateUi::Checking | UpdateUi::Installing | UpdateUi::Available(_)
+        ) {
+            return Task::none();
+        }
+        // Once a release is staged, GitHub would keep offering it because this
+        // process still runs the old binary until restart. Do not re-download.
+        if matches!(self.update, UpdateUi::Ready { .. }) {
+            return Task::none();
+        }
+        self.begin_update_check(false)
+    }
+
+    fn begin_update_check(&mut self, manual: bool) -> Task<Message> {
+        self.update = UpdateUi::Checking;
+        Task::perform(check_for_update(), move |result| Message::UpdateChecked {
+            result,
+            manual,
+        })
+    }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
@@ -3841,25 +3881,78 @@ impl App {
             Message::SetCheckUpdates(value) => {
                 self.config.check_updates = value;
                 let _ = self.store.save(&self.config);
-                if value && matches!(self.update, UpdateUi::Idle) {
-                    self.update = UpdateUi::Checking;
-                    return Task::perform(check_for_update(), Message::UpdateChecked);
+                if !value {
+                    return Task::none();
                 }
-                Task::none()
+                match &self.update {
+                    // An explicit Download prompt was already waiting: turning
+                    // automatic updates back on downloads it now.
+                    UpdateUi::Available(release) => {
+                        let release = release.clone();
+                        self.update = UpdateUi::Installing;
+                        Task::perform(install_update(release), Message::UpdateInstalled)
+                    }
+                    UpdateUi::Idle | UpdateUi::Failed(_) => self.begin_update_check(false),
+                    UpdateUi::Checking | UpdateUi::Installing | UpdateUi::Ready { .. } => {
+                        Task::none()
+                    }
+                }
             }
             Message::CheckUpdatesNow => {
-                self.update = UpdateUi::Checking;
-                Task::perform(check_for_update(), Message::UpdateChecked)
+                // While a staged binary waits for restart the check would just
+                // re-offer the running (old) version. Settings shows Restart.
+                if matches!(self.update, UpdateUi::Installing | UpdateUi::Ready { .. }) {
+                    return Task::none();
+                }
+                self.begin_update_check(true)
             }
-            Message::UpdateChecked(result) => {
-                self.update = match result {
-                    Ok(Some(release)) => UpdateUi::Available(release),
-                    Ok(None) => UpdateUi::Idle,
-                    // A failed check is not something to interrupt anyone with;
-                    // the settings row explains it when they look.
-                    Err(error) => UpdateUi::Failed(error),
-                };
-                Task::none()
+            Message::UpdateChecked { result, manual } => {
+                let now = unix_now();
+                self.config.update_prefs.mark_checked(now);
+                let _ = self.store.save(&self.config);
+                match result {
+                    Ok(Some(release)) => {
+                        let current = update::Version::parse(update::CURRENT_VERSION);
+                        let action = match current {
+                            Ok(current) => update::decide_update(
+                                &release.version,
+                                &current,
+                                &self.config.update_prefs,
+                                self.config.check_updates,
+                                manual,
+                                now,
+                            ),
+                            Err(_) => update::UpdateAction::Ask,
+                        };
+                        match action {
+                            update::UpdateAction::Ignore => {
+                                self.update = UpdateUi::Idle;
+                                Task::none()
+                            }
+                            update::UpdateAction::Ask => {
+                                self.update = UpdateUi::Available(release);
+                                Task::none()
+                            }
+                            update::UpdateAction::Download => {
+                                // Silent background download + sha256 verify +
+                                // in-place swap; the Ready state then asks for a
+                                // restart (or runs on next launch after Later).
+                                self.update = UpdateUi::Installing;
+                                Task::perform(install_update(release), Message::UpdateInstalled)
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        self.update = UpdateUi::Idle;
+                        Task::none()
+                    }
+                    // A failed automatic check stays quiet in the banner; the
+                    // settings row keeps the error and a retry button.
+                    Err(error) => {
+                        self.update = UpdateUi::Failed(error);
+                        Task::none()
+                    }
+                }
             }
             Message::InstallUpdate => match &self.update {
                 UpdateUi::Available(release) => {
@@ -3870,10 +3963,45 @@ impl App {
                 _ => Task::none(),
             },
             Message::UpdateInstalled(result) => {
-                self.update = match result {
-                    Ok((version, target)) => UpdateUi::Ready { version, target },
-                    Err(error) => UpdateUi::Failed(error),
-                };
+                match result {
+                    Ok((version, target)) => {
+                        // A manual install of a skipped/snoozed version clears
+                        // those markers; the new binary is ready to restart.
+                        self.config.update_prefs.clear_for_installed(&version);
+                        let _ = self.store.save(&self.config);
+                        self.update = UpdateUi::Ready { version, target };
+                    }
+                    Err(error) => self.update = UpdateUi::Failed(error),
+                }
+                Task::none()
+            }
+            Message::UpdateLater => {
+                match self.update.clone() {
+                    UpdateUi::Available(release) => {
+                        // Same three-day per-version snooze as mobile.
+                        self.config
+                            .update_prefs
+                            .snooze(&release.version, unix_now());
+                        let _ = self.store.save(&self.config);
+                        self.update = UpdateUi::Idle;
+                    }
+                    UpdateUi::Ready { version, .. } => {
+                        // The binary is already replaced; hide the restart
+                        // banner for this version, keep Settings -> Restart.
+                        self.config.update_prefs.dismiss_ready(&version);
+                        let _ = self.store.save(&self.config);
+                    }
+                    _ => {}
+                }
+                Task::none()
+            }
+            Message::UpdateSkip => {
+                if let UpdateUi::Available(release) = &self.update {
+                    let version = release.version.clone();
+                    self.config.update_prefs.skip(&version);
+                    let _ = self.store.save(&self.config);
+                    self.update = UpdateUi::Idle;
+                }
                 Task::none()
             }
             Message::RestartForUpdate => {
@@ -4340,9 +4468,10 @@ impl App {
                     return self.update(Message::LockNow);
                 }
                 self.refresh_outbox_status();
+                let update = self.maybe_check_update(update::CheckTrigger::Periodic);
                 let typing = self.typing_stop_task();
                 let retry = self.maybe_auto_retry();
-                Task::batch([typing, retry])
+                Task::batch([update, typing, retry])
             }
             Message::KeyPressed { key, modifiers } => {
                 mark_input();
@@ -4359,6 +4488,7 @@ impl App {
                 }
                 window::Event::FileDropped(path) => self.update(Message::FileDropped(path)),
                 window::Event::Focused => {
+                    let update = self.maybe_check_update(update::CheckTrigger::Foreground);
                     if self.screen == Screen::Workspace {
                         // Foreground is a fresh trigger: ignore remaining
                         // per-row backoff and flush immediately.
@@ -4366,9 +4496,9 @@ impl App {
                         self.requeue_cached_failed_outbox();
                         let read = self.mark_read_if_needed();
                         let retry = self.maybe_auto_retry();
-                        Task::batch([read, retry])
+                        Task::batch([update, read, retry])
                     } else {
-                        Task::none()
+                        update
                     }
                 }
                 _ => Task::none(),
@@ -7533,6 +7663,10 @@ fn activity_key(entry: &ChatWithLastMessage) -> &str {
         .map(|message| message.timestamp.as_str())
         .or(entry.chat.last_message_at.as_deref())
         .unwrap_or("")
+}
+
+fn unix_now() -> i64 {
+    Utc::now().timestamp()
 }
 
 /// Ask GitHub for a newer desktop release. Bounded by [`update::CHECK_TIMEOUT`]

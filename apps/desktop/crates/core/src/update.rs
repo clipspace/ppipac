@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use flate2::read::{DeflateDecoder, GzDecoder};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -273,6 +273,199 @@ fn compare_ident(left: &str, right: &str) -> Ordering {
         (Ok(_), Err(_)) => Ordering::Less,
         (Err(_), Ok(_)) => Ordering::Greater,
         (Err(_), Err(_)) => left.cmp(right),
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Automatic update policy                                                    */
+/* ------------------------------------------------------------------------- */
+
+/// How often a long-running window re-checks GitHub for a release.
+pub const PERIODIC_CHECK_SECS: i64 = 60 * 60;
+
+/// A window focus is a cheap trigger, but not so cheap that alt-tabbing hits
+/// GitHub every few seconds. Matches the mobile foreground cadence closely
+/// while keeping the API polite.
+pub const FOREGROUND_CHECK_SECS: i64 = 5 * 60;
+
+/// How long "Later" hides a voluntary update, matching mobile's update snooze.
+pub const SNOOZE_SECS: i64 = 3 * 24 * 60 * 60;
+
+/// What caused an update check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckTrigger {
+    Startup,
+    Foreground,
+    Periodic,
+    Manual,
+}
+
+/// What the app should do after a check finds a newer release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateAction {
+    /// A newer release exists, but it was skipped or snoozed; stay quiet.
+    Ignore,
+    /// Download, verify and apply in the background, then offer a restart.
+    Download,
+    /// Show the release and let the person choose Download or Later.
+    Ask,
+}
+
+/// Updater state persisted in `desktop.json`.
+///
+/// Timestamps are Unix seconds so they survive restarts and can be compared
+/// without a wall-clock dependency in the pure policy functions.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePrefs {
+    /// A version the person asked never to be prompted about automatically.
+    /// A manual check still offers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_version: Option<String>,
+    /// The version postponed with "Later", and when (Unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_at: Option<i64>,
+    /// A staged release whose restart banner was dismissed with "Later".
+    /// The binary is already replaced; the next launch runs it automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed_ready_version: Option<String>,
+    /// When the last check finished, success or failure (Unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_checked_at: Option<i64>,
+}
+
+fn same_version(saved: Option<&str>, version: &Version) -> bool {
+    saved.is_some_and(|saved| {
+        Version::parse(saved).is_ok_and(|parsed| parsed == *version)
+            || saved.trim() == version.to_string()
+    })
+}
+
+impl UpdatePrefs {
+    pub fn mark_checked(&mut self, now: i64) {
+        self.last_checked_at = Some(now);
+    }
+
+    /// Postpone this exact version for [`SNOOZE_SECS`]. A newer release is
+    /// offered immediately, exactly like the mobile snooze.
+    pub fn snooze(&mut self, version: &Version, now: i64) {
+        self.snoozed_version = Some(version.to_string());
+        self.snoozed_at = Some(now);
+    }
+
+    pub fn skip(&mut self, version: &Version) {
+        self.skipped_version = Some(version.to_string());
+    }
+
+    pub fn dismiss_ready(&mut self, version: &Version) {
+        self.dismissed_ready_version = Some(version.to_string());
+    }
+
+    pub fn is_snoozed(&self, version: &Version, now: i64) -> bool {
+        let Some(at) = self.snoozed_at else {
+            return false;
+        };
+        if !same_version(self.snoozed_version.as_deref(), version) {
+            return false;
+        }
+        now.saturating_sub(at) < SNOOZE_SECS
+    }
+
+    pub fn is_skipped(&self, version: &Version) -> bool {
+        same_version(self.skipped_version.as_deref(), version)
+    }
+
+    pub fn ready_dismissed(&self, version: &Version) -> bool {
+        same_version(self.dismissed_ready_version.as_deref(), version)
+    }
+
+    /// The release is installed; old skip/snooze/dismiss markers no longer
+    /// apply, while a different future version keeps its own state.
+    pub fn clear_for_installed(&mut self, version: &Version) {
+        if same_version(self.skipped_version.as_deref(), version) {
+            self.skipped_version = None;
+        }
+        if same_version(self.snoozed_version.as_deref(), version) {
+            self.snoozed_version = None;
+            self.snoozed_at = None;
+        }
+        if same_version(self.dismissed_ready_version.as_deref(), version) {
+            self.dismissed_ready_version = None;
+        }
+    }
+}
+
+/// Whether an automatic trigger is allowed to contact GitHub right now.
+/// Manual checks always run, even when automatic updates are off.
+#[must_use]
+pub fn should_check(trigger: CheckTrigger, auto: bool, prefs: &UpdatePrefs, now: i64) -> bool {
+    match trigger {
+        CheckTrigger::Manual => true,
+        CheckTrigger::Startup => auto,
+        CheckTrigger::Periodic => auto && due(prefs.last_checked_at, now, PERIODIC_CHECK_SECS),
+        CheckTrigger::Foreground => auto && due(prefs.last_checked_at, now, FOREGROUND_CHECK_SECS),
+    }
+}
+
+fn due(last: Option<i64>, now: i64, interval: i64) -> bool {
+    match last {
+        None => true,
+        // A clock moved backwards must not suppress checks forever.
+        Some(at) => now < at || now.saturating_sub(at) >= interval,
+    }
+}
+
+/// Decide what to do with a release the feed offered.
+///
+/// A manual check overrides a previous skip/snooze, matching mobile's Settings
+/// check. Automatic checks honour both. The returned action selects whether
+/// the app downloads silently or shows the explicit Download/Later prompt
+/// (automatic updates switched off).
+#[must_use]
+pub fn decide_update(
+    release: &Version,
+    current: &Version,
+    prefs: &UpdatePrefs,
+    auto: bool,
+    manual: bool,
+    now: i64,
+) -> UpdateAction {
+    if release <= current {
+        return UpdateAction::Ignore;
+    }
+    if !manual && (prefs.is_skipped(release) || prefs.is_snoozed(release, now)) {
+        return UpdateAction::Ignore;
+    }
+    if auto {
+        UpdateAction::Download
+    } else {
+        UpdateAction::Ask
+    }
+}
+
+/// Whether the "Restart to update" banner should be visible for a staged
+/// release. Settings still offers the Restart button after "Later".
+#[must_use]
+pub fn should_prompt_restart(version: &Version, prefs: &UpdatePrefs) -> bool {
+    !prefs.ready_dismissed(version)
+}
+
+/// Human copy for the last check line in Settings.
+#[must_use]
+pub fn last_checked_label(last_checked_at: Option<i64>, now: i64) -> String {
+    let Some(at) = last_checked_at else {
+        return "never checked".to_owned();
+    };
+    let elapsed = now.saturating_sub(at).max(0);
+    if elapsed < 60 {
+        "checked just now".to_owned()
+    } else if elapsed < 60 * 60 {
+        format!("checked {} min ago", elapsed / 60)
+    } else if elapsed < 24 * 60 * 60 {
+        format!("checked {} h ago", elapsed / 3600)
+    } else {
+        format!("checked {} d ago", elapsed / 86_400)
     }
 }
 
@@ -1764,5 +1957,226 @@ mod tests {
         let out = dir.path().join(STAGED_NAME);
         extract_binary(&zip, "ppipac-desktop.exe", &out).expect("extract");
         assert_eq!(fs::read(&out).expect("read"), body);
+    }
+    #[test]
+    fn automatic_checks_follow_schedule_and_manual_always_runs() {
+        let mut prefs = UpdatePrefs::default();
+        assert!(should_check(CheckTrigger::Startup, true, &prefs, 1_000));
+        assert!(!should_check(CheckTrigger::Startup, false, &prefs, 1_000));
+        assert!(should_check(CheckTrigger::Manual, false, &prefs, 1_000));
+
+        // Never checked: foreground and periodic are due immediately.
+        assert!(should_check(CheckTrigger::Foreground, true, &prefs, 1_000));
+        assert!(should_check(CheckTrigger::Periodic, true, &prefs, 1_000));
+        prefs.mark_checked(1_000);
+
+        // Focus has a shorter cooldown than the hourly poll.
+        assert!(!should_check(
+            CheckTrigger::Foreground,
+            true,
+            &prefs,
+            1_000 + FOREGROUND_CHECK_SECS - 1
+        ));
+        assert!(should_check(
+            CheckTrigger::Foreground,
+            true,
+            &prefs,
+            1_000 + FOREGROUND_CHECK_SECS
+        ));
+        assert!(!should_check(
+            CheckTrigger::Periodic,
+            true,
+            &prefs,
+            1_000 + FOREGROUND_CHECK_SECS
+        ));
+        assert!(should_check(
+            CheckTrigger::Periodic,
+            true,
+            &prefs,
+            1_000 + PERIODIC_CHECK_SECS
+        ));
+        // A backwards clock must not suppress automatic checks forever.
+        assert!(should_check(CheckTrigger::Foreground, true, &prefs, 500));
+        assert!(!should_check(CheckTrigger::Periodic, false, &prefs, 99_999));
+    }
+
+    #[test]
+    fn decide_update_downloads_automatically_or_asks_when_auto_is_off() {
+        let current = Version::parse("0.2.6").expect("version");
+        let release = Version::parse("0.2.7").expect("version");
+        let prefs = UpdatePrefs::default();
+
+        assert_eq!(
+            decide_update(&release, &current, &prefs, true, false, 1_000),
+            UpdateAction::Download
+        );
+        assert_eq!(
+            decide_update(&release, &current, &prefs, false, false, 1_000),
+            UpdateAction::Ask
+        );
+        assert_eq!(
+            decide_update(&release, &current, &prefs, false, true, 1_000),
+            UpdateAction::Ask
+        );
+        assert_eq!(
+            decide_update(&current, &current, &prefs, true, false, 1_000),
+            UpdateAction::Ignore
+        );
+        assert_eq!(
+            decide_update(
+                &Version::parse("0.2.5").expect("version"),
+                &current,
+                &prefs,
+                true,
+                false,
+                1_000
+            ),
+            UpdateAction::Ignore
+        );
+    }
+
+    #[test]
+    fn skip_snooze_later_and_restart_prompt_follow_mobile_rules() {
+        let release = Version::parse("0.2.7").expect("version");
+        let newer = Version::parse("0.2.8").expect("version");
+        let current = Version::parse("0.2.6").expect("version");
+        let mut prefs = UpdatePrefs::default();
+
+        prefs.snooze(&release, 10_000);
+        assert!(prefs.is_snoozed(&release, 10_000 + SNOOZE_SECS - 1));
+        assert_eq!(
+            decide_update(
+                &release,
+                &current,
+                &prefs,
+                true,
+                false,
+                10_000 + SNOOZE_SECS - 1
+            ),
+            UpdateAction::Ignore
+        );
+        // A manual check overrides Later.
+        assert_eq!(
+            decide_update(&release, &current, &prefs, true, true, 10_000),
+            UpdateAction::Download
+        );
+        // A newer version is not hidden by the older snooze.
+        assert_eq!(
+            decide_update(&newer, &current, &prefs, true, false, 10_000),
+            UpdateAction::Download
+        );
+        // The snooze expires after three days.
+        assert_eq!(
+            decide_update(
+                &release,
+                &current,
+                &prefs,
+                true,
+                false,
+                10_000 + SNOOZE_SECS
+            ),
+            UpdateAction::Download
+        );
+
+        prefs.skip(&release);
+        assert!(prefs.is_skipped(&release));
+        assert_eq!(
+            decide_update(&release, &current, &prefs, true, false, 99_999),
+            UpdateAction::Ignore
+        );
+        assert_eq!(
+            decide_update(&release, &current, &prefs, true, true, 99_999),
+            UpdateAction::Download
+        );
+        assert!(!prefs.is_skipped(&newer));
+
+        assert!(should_prompt_restart(&release, &prefs));
+        prefs.dismiss_ready(&release);
+        assert!(!should_prompt_restart(&release, &prefs));
+        assert!(should_prompt_restart(&newer, &prefs));
+        // Settings still reports the staged version as ready; only the banner
+        // is hidden until the next launch runs the replaced binary.
+        prefs.clear_for_installed(&release);
+        assert!(should_prompt_restart(&release, &prefs));
+        assert!(!prefs.is_skipped(&release));
+        assert!(!prefs.is_snoozed(&release, 10_001));
+    }
+
+    #[test]
+    fn last_checked_copy_is_relative_and_never_negative() {
+        let now = 1_800_000_000;
+        assert_eq!(last_checked_label(None, now), "never checked");
+        assert_eq!(last_checked_label(Some(now - 5), now), "checked just now");
+        assert_eq!(
+            last_checked_label(Some(now - 5 * 60), now),
+            "checked 5 min ago"
+        );
+        assert_eq!(
+            last_checked_label(Some(now - 2 * 3600), now),
+            "checked 2 h ago"
+        );
+        assert_eq!(
+            last_checked_label(Some(now - 2 * 86_400), now),
+            "checked 2 d ago"
+        );
+        assert_eq!(last_checked_label(Some(now + 500), now), "checked just now");
+    }
+
+    #[test]
+    fn v0_2_release_feed_selects_github_workflow_assets_and_ignores_extras() {
+        let json = r#"[
+          {
+            "tag_name": "desktop-v0.2.7",
+            "draft": false,
+            "prerelease": false,
+            "html_url": "https://github.com/clipspace/ppipac/releases/tag/desktop-v0.2.7",
+            "assets": [
+              {"name": "ppipac-desktop-linux-x86_64.tar.gz", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.7/ppipac-desktop-linux-x86_64.tar.gz", "size": 28000000},
+              {"name": "ppipac-desktop-linux-x86_64.tar.gz.sha256", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.7/ppipac-desktop-linux-x86_64.tar.gz.sha256", "size": 80},
+              {"name": "ppipac-desktop-linux-aarch64.tar.gz", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.7/ppipac-desktop-linux-aarch64.tar.gz", "size": 28000000},
+              {"name": "ppipac-desktop-linux-aarch64.tar.gz.sha256", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.7/ppipac-desktop-linux-aarch64.tar.gz.sha256", "size": 80},
+              {"name": "ppipac-desktop-windows-x86_64.zip", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.7/ppipac-desktop-windows-x86_64.zip", "size": 29000000},
+              {"name": "ppipac-desktop-windows-x86_64.zip.sha256", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.7/ppipac-desktop-windows-x86_64.zip.sha256", "size": 80},
+              {"name": "ppipac-desktop-macos-arm64.tar.gz", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.7/ppipac-desktop-macos-arm64.tar.gz", "size": 27000000},
+              {"name": "ppipac-desktop-macos-arm64.tar.gz.sha256", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.7/ppipac-desktop-macos-arm64.tar.gz.sha256", "size": 80},
+              {"name": "ppipac-desktop-macos-x86_64.tar.gz", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.7/ppipac-desktop-macos-x86_64.tar.gz", "size": 28000000},
+              {"name": "ppipac-desktop-macos-x86_64.tar.gz.sha256", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.7/ppipac-desktop-macos-x86_64.tar.gz.sha256", "size": 80},
+              {"name": "ppipac-desktop_0.2.7_amd64.deb", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.7/ppipac-desktop_0.2.7_amd64.deb", "size": 20000000},
+              {"name": "ppipac-desktop_0.2.7_arm64.deb", "browser_download_url": "https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.7/ppipac-desktop_0.2.7_arm64.deb", "size": 20000000}
+            ]
+          }
+        ]"#;
+        let releases = parse_all_releases(json.as_bytes()).expect("parse");
+        assert_eq!(releases.len(), 1);
+        for (target, expected) in [
+            (
+                "x86_64-unknown-linux-gnu",
+                "ppipac-desktop-linux-x86_64.tar.gz",
+            ),
+            (
+                "aarch64-unknown-linux-gnu",
+                "ppipac-desktop-linux-aarch64.tar.gz",
+            ),
+            (
+                "x86_64-pc-windows-msvc",
+                "ppipac-desktop-windows-x86_64.zip",
+            ),
+            ("aarch64-apple-darwin", "ppipac-desktop-macos-arm64.tar.gz"),
+            ("x86_64-apple-darwin", "ppipac-desktop-macos-x86_64.tar.gz"),
+        ] {
+            let (asset, checksum) = releases[0].asset_for(target).expect("asset");
+            assert_eq!(asset.name, expected);
+            assert_eq!(checksum.name, format!("{expected}.sha256"));
+            assert!(asset.url.starts_with(
+                "https://github.com/clipspace/ppipac/releases/download/desktop-v0.2.7/"
+            ));
+            assert!(checksum.url.ends_with(".sha256"));
+        }
+        assert_eq!(
+            installable(&releases, "x86_64-unknown-linux-gnu")
+                .expect("installable")
+                .tag,
+            "desktop-v0.2.7"
+        );
     }
 }

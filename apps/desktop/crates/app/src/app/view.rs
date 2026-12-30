@@ -4761,10 +4761,10 @@ impl App {
     fn updates_section(&self) -> Element<'static, Message> {
         let automatic = row![
             column![
-                medium("Check for updates automatically", 14, theme::ink()),
+                medium("Update automatically", 14, theme::ink()),
                 space().height(Length::Fixed(3.0)),
                 label(
-                    "Once per launch, in the background, with a 10 s timeout. Only github.com is contacted.",
+                    "Checks on launch, on focus (at most every 5 min) and hourly, then downloads and verifies the release in the background. Only github.com is contacted.",
                     11,
                     theme::moss()
                 ),
@@ -4777,24 +4777,32 @@ impl App {
         ]
         .align_y(Alignment::Center);
 
+        let last = update::last_checked_label(
+            self.config.update_prefs.last_checked_at,
+            Utc::now().timestamp(),
+        );
         let status: Element<'static, Message> = match &self.update {
-            UpdateUi::Idle => label(
-                if self.config.check_updates {
+            UpdateUi::Idle => {
+                let mut line = if self.config.update_prefs.last_checked_at.is_some() {
                     format!(
-                        "{} · no newer release at the last check",
-                        update::CURRENT_VERSION
+                        "v{} · up to date · {}",
+                        update::CURRENT_VERSION,
+                        last
                     )
                 } else {
-                    format!("{} · automatic checks are off", update::CURRENT_VERSION)
-                },
-                11,
-                theme::moss(),
-            )
-            .into(),
-            UpdateUi::Checking => label("Checking…", 11, theme::moss()).into(),
+                    format!("v{} · {}", update::CURRENT_VERSION, last)
+                };
+                if !self.config.check_updates {
+                    line.push_str(" · automatic updates are off");
+                }
+                label(line, 11, theme::moss()).into()
+            }
+            UpdateUi::Checking => {
+                label(format!("Checking for updates… · {}", last), 11, theme::moss()).into()
+            }
             UpdateUi::Available(release) => column![
                 label(
-                    format!("{} is available ({})", release.version, release.tag),
+                    format!("v{} is available ({})", release.version, release.tag),
                     12,
                     theme::ink()
                 ),
@@ -4805,29 +4813,59 @@ impl App {
                         .style(theme::secondary)
                         .on_press(Message::InstallUpdate),
                     gap(8),
-                    label("Checked against its published sha256.", 10, theme::moss()),
+                    button(label("Later", 11, theme::moss()))
+                        .padding(Padding::from([4, 6]))
+                        .style(theme::ghost)
+                        .on_press(Message::UpdateLater),
+                    gap(4),
+                    button(label("Skip this version", 10, theme::moss()))
+                        .padding(Padding::from([4, 6]))
+                        .style(theme::ghost)
+                        .on_press(Message::UpdateSkip),
                 ]
                 .align_y(Alignment::Center),
+                space().height(Length::Fixed(4.0)),
+                label("Checked against its published sha256.", 10, theme::moss()),
             ]
             .spacing(0)
             .into(),
             UpdateUi::Installing => label(
-                "Downloading, verifying the sha256, and replacing the binary…",
+                "Downloading, verifying the sha256, and installing the update in the background…",
                 11,
                 theme::moss(),
             )
             .into(),
             UpdateUi::Ready { version, .. } => column![
                 label(
-                    format!("{version} is installed. It runs after a restart."),
+                    format!(
+                        "v{version} is installed. Restart now, or it starts automatically the next time you open ppipac."
+                    ),
                     12,
                     theme::ink()
                 ),
                 space().height(Length::Fixed(6.0)),
-                button(label("Restart now", 11, theme::paper_color()))
-                    .padding(Padding::from([6, 9]))
-                    .style(theme::primary)
-                    .on_press(Message::RestartForUpdate),
+                row![
+                    button(label("Restart now", 11, theme::paper_color()))
+                        .padding(Padding::from([6, 9]))
+                        .style(theme::primary)
+                        .on_press(Message::RestartForUpdate),
+                    gap(8),
+                    if update::should_prompt_restart(version, &self.config.update_prefs) {
+                        Element::from(
+                            button(label("Later", 11, theme::moss()))
+                                .padding(Padding::from([4, 6]))
+                                .style(theme::ghost)
+                                .on_press(Message::UpdateLater),
+                        )
+                    } else {
+                        Element::from(label(
+                            "Restart prompt hidden until next launch.",
+                            10,
+                            theme::moss(),
+                        ))
+                    },
+                ]
+                .align_y(Alignment::Center),
             ]
             .spacing(0)
             .into(),
@@ -4855,7 +4893,12 @@ impl App {
                     .on_press(Message::CheckUpdatesNow),
                 gap(8),
                 label(
-                    format!("{} · {}", update::host_target(), update::TAG_PREFIX),
+                    format!(
+                        "v{} · {} · {}",
+                        update::CURRENT_VERSION,
+                        update::host_target(),
+                        update::TAG_PREFIX
+                    ),
                     10,
                     theme::moss()
                 ),
@@ -4872,48 +4915,81 @@ impl App {
         .into()
     }
 
-    /// A single calm line in the conversation list header. It is never a modal,
-    /// never steals focus, and disappears when there is nothing to install.
+    /// The non-blocking update banner in the conversation list header. It
+    /// carries Download/Later/Skip or Restart/Later and disappears when there
+    /// is nothing to do; Settings always keeps the full status and retry.
     fn update_affordance(&self) -> Element<'static, Message> {
-        let (text, action, message) = match &self.update {
-            UpdateUi::Available(release) => (
-                format!("Update available — v{}", release.version),
-                "Install",
-                Message::InstallUpdate,
-            ),
-            UpdateUi::Installing => ("Update downloading…".to_owned(), "Wait", Message::Noop),
-            UpdateUi::Ready { version, .. } => (
-                format!("v{version} installed — restart"),
-                "Restart",
-                Message::RestartForUpdate,
-            ),
+        let content: Element<'static, Message> = match &self.update {
+            UpdateUi::Available(release) => row![
+                label(
+                    format!("Update available — v{}", release.version),
+                    11,
+                    theme::signal_text()
+                ),
+                space().width(Length::Fill),
+                button(label("Later", 11, theme::signal_text()))
+                    .padding(Padding::from([2, 5]))
+                    .style(theme::ghost)
+                    .on_press(Message::UpdateLater),
+                gap(4),
+                button(label("Skip", 10, theme::signal_text()))
+                    .padding(Padding::from([2, 5]))
+                    .style(theme::ghost)
+                    .on_press(Message::UpdateSkip),
+                gap(4),
+                button(label("Download", 11, theme::signal_text()))
+                    .padding(Padding::from([2, 5]))
+                    .style(theme::ghost)
+                    .on_press(Message::InstallUpdate),
+            ]
+            .align_y(Alignment::Center)
+            .into(),
+            UpdateUi::Installing => row![
+                label("Downloading update…", 11, theme::signal_text()),
+                space().width(Length::Fill),
+            ]
+            .align_y(Alignment::Center)
+            .into(),
+            UpdateUi::Ready { version, .. }
+                if update::should_prompt_restart(version, &self.config.update_prefs) =>
+            {
+                row![
+                    label(
+                        format!("v{version} installed — restart"),
+                        11,
+                        theme::signal_text()
+                    ),
+                    space().width(Length::Fill),
+                    button(label("Later", 11, theme::signal_text()))
+                        .padding(Padding::from([2, 5]))
+                        .style(theme::ghost)
+                        .on_press(Message::UpdateLater),
+                    gap(4),
+                    button(label("Restart", 11, theme::signal_text()))
+                        .padding(Padding::from([2, 5]))
+                        .style(theme::ghost)
+                        .on_press(Message::RestartForUpdate),
+                ]
+                .align_y(Alignment::Center)
+                .into()
+            }
             _ => {
                 return space().height(Length::Fixed(0.0)).into();
             }
         };
 
-        container(
-            row![
-                label(text, 11, theme::signal_text()),
-                space().width(Length::Fill),
-                button(label(action, 11, theme::signal_text()))
-                    .padding(Padding::from([2, 5]))
-                    .style(theme::ghost)
-                    .on_press(message),
-            ]
-            .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding(Padding::from([4, 7]))
-        .style(|_theme| iced::widget::container::Style {
-            background: Some(theme::with_alpha(theme::signal(), 0.12).into()),
-            border: iced::Border::default()
-                .color(theme::rule())
-                .width(1)
-                .rounded(2),
-            ..iced::widget::container::Style::default()
-        })
-        .into()
+        container(content)
+            .width(Length::Fill)
+            .padding(Padding::from([4, 7]))
+            .style(|_theme| iced::widget::container::Style {
+                background: Some(theme::with_alpha(theme::signal(), 0.12).into()),
+                border: iced::Border::default()
+                    .color(theme::rule())
+                    .width(1)
+                    .rounded(2),
+                ..iced::widget::container::Style::default()
+            })
+            .into()
     }
 
     /* --------------------------------------------------------------------- */
