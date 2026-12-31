@@ -2410,4 +2410,10 @@ export const nl: Record<TranslationKey, string> = {
   "settings.value.tapToCopy": "Tap to copy",
   "settings.value.unlocked": "Unlocked",
   "settings.value.waiting": "Waiting…",
+  "composer.recordingPaused": "Recording paused",
+  "composer.recordingRemaining": "{time} left",
+  "composer.sendVoiceNote": "Send voice note",
+  "composer.discardRecording": "Discard recording",
+  "composer.recordingMinHint": "Record at least {seconds} s.",
+  "composer.recordingMaxReached": "Maximum length reached.",
 };

@@ -491,4 +491,37 @@ describe("upload failure edge cases", () => {
       "outbox.noConnection",
     );
   });
+
+  it("carries voice note metadata through the queued upload", async () => {
+    const upload = vi.fn<OutboxUploadHost["upload"]>(async () => media);
+    const entry = createOutboxEntry({
+      client_id: "v1",
+      temporary_id: "local:v1",
+      chat_id: "chat-a",
+      body: { client_id: "v1" },
+      sender_id: "me",
+      kind: "audio",
+      pending_file: {
+        name: "voice.webm",
+        mime_type: "audio/webm",
+        kind: "audio",
+        view_once: false,
+        size_bytes: 3,
+        voice_note: true,
+        duration_ms: 4200,
+        waveform: [0, 50, 100],
+      },
+      now: 1_000,
+    });
+    const { host } = workspace(start([entry], "v1"), upload);
+    expect((await uploadOutboxFile(host, "v1", new UploadRegistry())).result).toBe(
+      "uploaded",
+    );
+    expect(upload.mock.calls[0]?.[1]).toMatchObject({
+      kind: "audio",
+      voiceNote: true,
+      durationMs: 4200,
+      waveform: [0, 50, 100],
+    });
+  });
 });

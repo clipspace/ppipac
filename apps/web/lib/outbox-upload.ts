@@ -137,6 +137,9 @@ export interface OutboxUploadHost {
     options: {
       kind: MediaKind;
       viewOnce: boolean;
+      voiceNote?: boolean;
+      durationMs?: number;
+      waveform?: number[];
       onProgress: (percent: number) => void;
     },
   ) => Promise<MediaRef>;
@@ -179,6 +182,13 @@ export async function uploadOutboxFile(
       return host.upload(file, {
         kind: pending.kind,
         viewOnce: pending.view_once,
+        ...(pending.voice_note ? { voiceNote: true } : {}),
+        ...(typeof pending.duration_ms === "number"
+          ? { durationMs: pending.duration_ms }
+          : {}),
+        ...(pending.waveform && pending.waveform.length > 0
+          ? { waveform: pending.waveform }
+          : {}),
         onProgress,
       });
     });

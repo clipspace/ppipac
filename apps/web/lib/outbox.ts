@@ -7,6 +7,7 @@ import {
   isReservedClientId,
 } from "@/lib/media-group";
 import { isOptimisticId, sortMessages } from "@/lib/message-store";
+import { sanitizeWaveformPeaks } from "@/lib/recorder";
 import { buildRetryBody } from "@/lib/send-resilience";
 
 /**
@@ -34,6 +35,10 @@ export interface OutboxPendingFile {
   kind: MediaKind;
   view_once: boolean;
   size_bytes: number;
+  /** Recorded voice note: keep the flag and metadata through the upload. */
+  voice_note?: boolean;
+  duration_ms?: number;
+  waveform?: number[];
 }
 
 export interface OutboxEntry {
@@ -189,6 +194,14 @@ function parseEntry(value: unknown): OutboxEntry | null {
     ? value.mentions.filter((item): item is string => typeof item === "string")
     : [];
   const media = isMediaRef(value.media) ? value.media : null;
+  const pendingDuration = isPendingFile(value.pending_file)
+    ? value.pending_file.duration_ms
+    : undefined;
+  const pendingWaveform = isPendingFile(value.pending_file)
+    ? sanitizeWaveformPeaks(
+        value.pending_file.waveform as number[] | null | undefined,
+      )
+    : [];
   const pendingFile = isPendingFile(value.pending_file)
     ? {
         name: value.pending_file.name,
@@ -199,6 +212,13 @@ function parseEntry(value: unknown): OutboxEntry | null {
           typeof value.pending_file.size_bytes === "number"
             ? value.pending_file.size_bytes
             : 0,
+        ...(value.pending_file.voice_note === true ? { voice_note: true } : {}),
+        ...(typeof pendingDuration === "number" &&
+        Number.isFinite(pendingDuration) &&
+        pendingDuration >= 0
+          ? { duration_ms: Math.round(pendingDuration) }
+          : {}),
+        ...(pendingWaveform.length > 0 ? { waveform: pendingWaveform } : {}),
       }
     : null;
   const rawBody = body as unknown as BetaMessageCreate;

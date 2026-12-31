@@ -2435,4 +2435,10 @@ export const cs: Record<TranslationKey, string> = {
   "settings.value.tapToCopy": "Klepněte pro zkopírování",
   "settings.value.unlocked": "Odemčeno",
   "settings.value.waiting": "Čekání…",
+  "composer.recordingPaused": "Nahrávání pozastaveno",
+  "composer.recordingRemaining": "Zbývá {time}",
+  "composer.sendVoiceNote": "Odeslat hlasovou zprávu",
+  "composer.discardRecording": "Zahodit nahrávku",
+  "composer.recordingMinHint": "Nahraj aspoň {seconds} s.",
+  "composer.recordingMaxReached": "Dosažena maximální délka.",
 };

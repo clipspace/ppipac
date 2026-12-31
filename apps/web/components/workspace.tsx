@@ -1696,6 +1696,15 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
               kind: input.kind ?? mediaKindForFile(input.file),
               view_once: input.viewOnce,
               size_bytes: input.file.size,
+              ...(input.voiceNote ? { voice_note: true } : {}),
+              ...(typeof input.durationMs === "number" &&
+              Number.isFinite(input.durationMs) &&
+              input.durationMs >= 0
+                ? { duration_ms: Math.round(input.durationMs) }
+                : {}),
+              ...(input.waveform && input.waveform.length > 0
+                ? { waveform: input.waveform }
+                : {}),
             }
           : null;
       const common = {
@@ -2100,6 +2109,13 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           mediaRef = await api.uploadMedia(input.file, {
             kind: input.kind ?? mediaKindForFile(input.file),
             viewOnce: input.viewOnce,
+            ...(input.voiceNote ? { voiceNote: true } : {}),
+            ...(typeof input.durationMs === "number"
+              ? { durationMs: input.durationMs }
+              : {}),
+            ...(input.waveform && input.waveform.length > 0
+              ? { waveform: input.waveform }
+              : {}),
             onProgress: input.onProgress,
           });
         } catch (error) {

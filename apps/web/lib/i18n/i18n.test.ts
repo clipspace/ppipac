@@ -194,6 +194,15 @@ describe("mobile parity key coverage", () => {
     "call.button",
     "contact.copyNumber",
     "member.copyHandle",
+    // Voice note recording states
+    "composer.pauseRecording",
+    "composer.resumeRecording",
+    "composer.recordingPaused",
+    "composer.recordingRemaining",
+    "composer.sendVoiceNote",
+    "composer.discardRecording",
+    "composer.recordingMinHint",
+    "composer.recordingMaxReached",
     // Quiet outbox / send states
     "offline.outboxQueuedOne",
     "offline.outboxLockedOther",
@@ -220,6 +229,24 @@ describe("mobile parity key coverage", () => {
       for (const key of parityKeys) {
         expect(dictionaries[locale][key]?.trim(), `${locale} ${key}`).toBeTruthy();
       }
+    }
+  });
+
+  it("translates the new voice recording states in English and Czech", () => {
+    expect(dictionaries.en["composer.recordingPaused"]).toBe("Recording paused");
+    expect(dictionaries.cs["composer.recordingPaused"]).toBe(
+      "Nahrávání pozastaveno",
+    );
+    expect(dictionaries.en["composer.recordingRemaining"]).toContain("{time}");
+    expect(dictionaries.cs["composer.recordingRemaining"]).toContain("{time}");
+    expect(dictionaries.en["composer.recordingMinHint"]).toContain("{seconds}");
+    expect(dictionaries.cs["composer.recordingMinHint"]).toContain("{seconds}");
+    for (const locale of SUPPORTED_LOCALES) {
+      expect(dictionaries[locale]["composer.sendVoiceNote"]?.trim()).toBeTruthy();
+      expect(dictionaries[locale]["composer.discardRecording"]?.trim()).toBeTruthy();
+      expect(
+        dictionaries[locale]["composer.recordingMaxReached"]?.trim(),
+      ).toBeTruthy();
     }
   });
 

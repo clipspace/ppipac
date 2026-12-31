@@ -29,12 +29,15 @@ import {
   LockIcon,
   MicIcon,
   PaperclipIcon,
+  PauseIcon,
+  PlayIcon,
   PlusIcon,
   PollIcon,
   SendIcon,
   SmileIcon,
   StickerIcon,
   ThreadIcon,
+  TrashIcon,
 } from "@/components/ui/icons";
 import { IconButton } from "@/components/ui/icon-button";
 import { PollComposer } from "@/components/poll-composer";
@@ -62,6 +65,27 @@ import { formatBytes } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { mediaKindForFile } from "@/lib/media";
 import {
+  MAX_RECORDING_MS,
+  MIN_RECORDING_MS,
+  WAVEFORM_BARS,
+  WAVEFORM_SAMPLE_INTERVAL_MS,
+  RecordingClock,
+  appendWaveformBar,
+  audioAnalysisSupported,
+  createAnalyserBuffer,
+  fallbackMeterLevel,
+  formatElapsedMs,
+  formatMinSeconds,
+  formatRemainingMs,
+  nextRecorderState,
+  readAnalyserTarget,
+  recentWaveformBars,
+  serializeWaveformPeaks,
+  smoothMeter,
+  staticWaveformBars,
+  supportsRecorderPause,
+} from "@/lib/recorder";
+import {
   containsMentionToken,
   insertMentionAtQuery,
   usableMentionName,
@@ -77,6 +101,10 @@ export interface ComposerSendInput {
   threadId: string | null;
   mentions?: string[];
   mentionAll?: boolean;
+  /** Recorded voice-note metadata carried into the multipart upload. */
+  voiceNote?: boolean;
+  durationMs?: number;
+  waveform?: number[];
   /** Only for sends that keep the composer waiting (scheduling). */
   onProgress?: (percent: number) => void;
 }
@@ -197,13 +225,78 @@ interface VoiceRecording {
   recorder: MediaRecorder;
   stream: MediaStream;
   chunks: Blob[];
-  startedAt: number;
+  clock: RecordingClock;
   cancelled: boolean;
+  stopping: boolean;
+  paused: boolean;
+  pauseSupported: boolean;
+  analyser: AnalyserNode | null;
+  analyserBuffer: Float32Array | null;
+  audioContext: AudioContext | null;
+  meter: number;
+  /** Meter history (0..1) used for the live bars and serialized peaks. */
+  waveform: number[];
+  fallbackStep: number;
+  cleaned: boolean;
 }
 
-function formatDuration(seconds: number): string {
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+interface VoiceNoteMeta {
+  file: File;
+  durationMs: number;
+  waveform: number[];
+}
+
+function nowMs(): number {
+  return typeof performance !== "undefined" &&
+    typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+function createStreamAnalyser(stream: MediaStream): {
+  context: AudioContext;
+  analyser: AnalyserNode;
+} | null {
+  if (!audioAnalysisSupported()) return null;
+  try {
+    const globals = window as unknown as {
+      AudioContext?: typeof AudioContext;
+      webkitAudioContext?: typeof AudioContext;
+    };
+    const Ctor = globals.AudioContext ?? globals.webkitAudioContext;
+    if (!Ctor) return null;
+    const context = new Ctor();
+    const source = context.createMediaStreamSource(stream);
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 1024;
+    analyser.smoothingTimeConstant = 0.2;
+    source.connect(analyser);
+    if (context.state === "suspended") {
+      void context.resume().catch(() => undefined);
+    }
+    return { context, analyser };
+  } catch {
+    // The recorder still works without Web Audio; the pill falls back to a
+    // deterministic breathing waveform.
+    return null;
+  }
+}
+
+function cleanupVoiceCapture(current: VoiceRecording): void {
+  if (current.cleaned) return;
+  current.cleaned = true;
+  try {
+    if (current.audioContext && current.audioContext.state !== "closed") {
+      void current.audioContext.close().catch(() => undefined);
+    }
+  } catch {
+    // Closing a context twice or after navigation is harmless.
+  }
+  try {
+    current.stream.getTracks().forEach((track) => track.stop());
+  } catch {
+    // Tracks may already be ended by the browser.
+  }
 }
 
 function draftStorageKey(key: string | undefined): string | null {
@@ -281,7 +374,13 @@ export function Composer({
   const [dragActive, setDragActive] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [voice, setVoice] = useState<VoiceRecording | null>(null);
-  const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const [voiceElapsedMs, setVoiceElapsedMs] = useState(0);
+  const [voicePaused, setVoicePaused] = useState(false);
+  const [voiceWaveform, setVoiceWaveform] = useState<number[]>([]);
+  const [voiceMinHint, setVoiceMinHint] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [voiceNoteMeta, setVoiceNoteMeta] = useState<VoiceNoteMeta | null>(null);
+  const [reducedMotion, setReducedMotion] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
@@ -333,11 +432,31 @@ export function Composer({
   }, [draftKey, file, kindOverride, viewOnce]);
 
   useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setReducedMotion(query.matches);
+    update();
+    if (typeof query.addEventListener === "function") {
+      query.addEventListener("change", update);
+      return () => query.removeEventListener("change", update);
+    }
+    if (typeof query.addListener === "function") {
+      query.addListener(update);
+      return () => query.removeListener(update);
+    }
+    return;
+  }, []);
+
+  useEffect(() => {
     if (!editing) return;
     setText(editing.text ?? "");
     setFile(null);
     setKindOverride(null);
     setViewOnce(false);
+    setVoiceNoteMeta(null);
+    setVoiceNotice(null);
     setError(null);
     setAttachMenuOpen(false);
     requestAnimationFrame(() => textareaRef.current?.focus());
@@ -544,6 +663,8 @@ export function Composer({
     setFile(selected);
     setKindOverride(kind);
     setViewOnce(false);
+    setVoiceNoteMeta(null);
+    setVoiceNotice(null);
     setError(null);
   }
 
@@ -576,6 +697,8 @@ export function Composer({
     const mentions = activeMentions();
     const mentionAllValue =
       mentionAllSelected && /(^|\s)@all(?=\s|$)/i.test(value);
+    const voiceMeta =
+      file && voiceNoteMeta?.file === file ? voiceNoteMeta : null;
     try {
       const accepted = await onSend({
         text: value,
@@ -584,6 +707,15 @@ export function Composer({
         replyTo: replyTo?.id ?? null,
         kind: kindOverride,
         threadId,
+        ...(voiceMeta
+          ? {
+              voiceNote: true,
+              durationMs: voiceMeta.durationMs,
+              ...(voiceMeta.waveform.length > 0
+                ? { waveform: voiceMeta.waveform }
+                : {}),
+            }
+          : {}),
         ...(mentions.length > 0 ? { mentions } : {}),
         ...(mentionAllValue ? { mentionAll: true } : {}),
       });
@@ -591,10 +723,12 @@ export function Composer({
         // Keep anything typed while the message was being queued.
         setText((current) => (current === text ? "" : current));
         setFile((current) => (current === file ? null : current));
+        if (file && voiceNoteMeta?.file === file) setVoiceNoteMeta(null);
         // Said here too: another chat may be open, so no effect would run.
         writeDraftAttachment(draftKey, null);
         setKindOverride(null);
         setViewOnce(false);
+        setVoiceNotice(null);
         setMentionRefs({});
         setMentionAllSelected(false);
         setError(null);
@@ -623,6 +757,8 @@ export function Composer({
     const mentionAllValue =
       mentionAllSelected && /(^|\s)@all(?=\s|$)/i.test(text.trim());
     const attachment = file ? { file, kind: kindOverride, viewOnce } : null;
+    const voiceMeta =
+      file && voiceNoteMeta?.file === file ? voiceNoteMeta : null;
     try {
       const scheduling = onSchedule(
         {
@@ -632,6 +768,15 @@ export function Composer({
           replyTo: replyTo?.id ?? null,
           kind: kindOverride,
           threadId,
+          ...(voiceMeta
+            ? {
+                voiceNote: true,
+                durationMs: voiceMeta.durationMs,
+                ...(voiceMeta.waveform.length > 0
+                  ? { waveform: voiceMeta.waveform }
+                  : {}),
+              }
+            : {}),
           ...(mentions.length > 0 ? { mentions } : {}),
           ...(mentionAllValue ? { mentionAll: true } : {}),
           onProgress: (percent) => setProgress(percent),
@@ -643,8 +788,10 @@ export function Composer({
       if (accepted) {
         setText("");
         setFile(null);
+        if (file && voiceNoteMeta?.file === file) setVoiceNoteMeta(null);
         setKindOverride(null);
         setViewOnce(false);
+        setVoiceNotice(null);
         setMentionRefs({});
         setMentionAllSelected(false);
         dirtyDraftRef.current = false;
@@ -763,12 +910,56 @@ export function Composer({
 
   useEffect(() => {
     if (!voice) return;
-    setVoiceSeconds(0);
+    setVoiceElapsedMs(voice.clock.elapsed(nowMs()));
     const timer = window.setInterval(() => {
-      setVoiceSeconds(Math.floor((Date.now() - voice.startedAt) / 1000));
-    }, 250);
+      const current = voiceRef.current;
+      if (!current || current.stopping || current.cancelled) return;
+      const now = nowMs();
+      const elapsed = current.clock.elapsed(now);
+      setVoiceElapsedMs(elapsed);
+      if (elapsed >= MIN_RECORDING_MS) setVoiceMinHint(false);
+      if (current.clock.reachedMax(now)) {
+        if (current.recorder.state === "inactive") return;
+        current.stopping = true;
+        current.clock.pause(now);
+        setVoiceElapsedMs(current.clock.elapsed(now));
+        setVoiceNotice(t("composer.recordingMaxReached"));
+        try {
+          current.recorder.stop();
+        } catch {
+          cleanupVoiceCapture(current);
+          voiceRef.current = null;
+          setVoice(null);
+          setVoicePaused(false);
+          setVoiceElapsedMs(0);
+          setVoiceWaveform([]);
+          setError(t("composer.recordingFailed"));
+        }
+        return;
+      }
+      if (current.clock.paused) return;
+      let target: number;
+      if (current.analyser && current.analyserBuffer) {
+        target = readAnalyserTarget(current.analyser, current.analyserBuffer);
+      } else {
+        current.fallbackStep += 1;
+        target = fallbackMeterLevel(current.fallbackStep);
+      }
+      current.meter = smoothMeter(current.meter, target);
+      if (current.analyser || !reducedMotion) {
+        current.waveform = appendWaveformBar(
+          current.waveform,
+          current.meter,
+        );
+      }
+      if (!reducedMotion) {
+        setVoiceWaveform(
+          recentWaveformBars(current.waveform, WAVEFORM_BARS),
+        );
+      }
+    }, WAVEFORM_SAMPLE_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [voice]);
+  }, [voice, reducedMotion, t]);
 
   // Leaving the chat (or the page) must not leave the microphone open.
   useEffect(() => {
@@ -776,38 +967,69 @@ export function Composer({
       const current = voiceRef.current;
       if (!current) return;
       current.cancelled = true;
-      if (current.recorder.state !== "inactive") current.recorder.stop();
-      current.stream.getTracks().forEach((track) => track.stop());
+      current.stopping = true;
+      try {
+        if (current.recorder.state !== "inactive") current.recorder.stop();
+      } catch {
+        // The recorder may already be gone during navigation.
+      }
+      cleanupVoiceCapture(current);
       voiceRef.current = null;
     };
   }, []);
 
   async function startVoiceRecording() {
+    if (voiceRef.current) return;
     setError(null);
+    setVoiceMinHint(false);
+    setVoiceNotice(null);
+    setVoiceWaveform([]);
+    setVoiceElapsedMs(0);
+    setVoicePaused(false);
     if (!recordingSupported()) {
       setError(t("composer.recordingUnsupported"));
       return;
     }
     let stream: MediaStream | null = null;
+    let audioContext: AudioContext | null = null;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mimeType = preferredAudioType();
       const recorder = mimeType
         ? new MediaRecorder(stream, { mimeType })
         : new MediaRecorder(stream);
+      const analysis = createStreamAnalyser(stream);
+      audioContext = analysis?.context ?? null;
+      const analyser = analysis?.analyser ?? null;
       const current: VoiceRecording = {
         recorder,
         stream,
         chunks: [],
-        startedAt: Date.now(),
+        clock: new RecordingClock(nowMs()),
         cancelled: false,
+        stopping: false,
+        paused: false,
+        pauseSupported: supportsRecorderPause(recorder),
+        analyser,
+        analyserBuffer: analyser ? createAnalyserBuffer(analyser.fftSize) : null,
+        audioContext,
+        meter: 0,
+        waveform: [],
+        fallbackStep: 0,
+        cleaned: false,
       };
 
       recorder.addEventListener("dataavailable", (event) => {
         if (event.data.size > 0) current.chunks.push(event.data);
       });
       recorder.addEventListener("stop", () => {
-        stream?.getTracks().forEach((track) => track.stop());
+        cleanupVoiceCapture(current);
+        voiceRef.current = null;
+        setVoice(null);
+        setVoicePaused(false);
+        setVoiceMinHint(false);
+        setVoiceWaveform([]);
+        setVoiceElapsedMs(0);
         if (current.cancelled) return;
         const type = recorder.mimeType || mimeType || "audio/webm";
         const extension = type.includes("ogg")
@@ -817,18 +1039,26 @@ export function Composer({
             : "webm";
         const blob = new Blob(current.chunks, { type });
         if (blob.size === 0) {
-          setVoice(null);
           setError(t("composer.recordingEmpty"));
           return;
         }
-        const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-        setFile(
-          new File([blob], `voice-note-${stamp}.${extension}`, { type }),
+        const durationMs = Math.max(
+          0,
+          Math.round(current.clock.elapsed(nowMs())),
         );
+        const waveform = current.analyser
+          ? serializeWaveformPeaks(current.waveform, WAVEFORM_BARS)
+          : [];
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+        const note = new File(
+          [blob],
+          `voice-note-${stamp}.${extension}`,
+          { type },
+        );
+        setFile(note);
         setKindOverride("audio");
         setViewOnce(false);
-        voiceRef.current = null;
-        setVoice(null);
+        setVoiceNoteMeta({ file: note, durationMs, waveform });
       });
 
       recorder.start(250);
@@ -836,6 +1066,9 @@ export function Composer({
       setVoice(current);
     } catch (cause) {
       stream?.getTracks().forEach((track) => track.stop());
+      if (audioContext && audioContext.state !== "closed") {
+        void audioContext.close().catch(() => undefined);
+      }
       const denied =
         cause instanceof DOMException &&
         (cause.name === "NotAllowedError" || cause.name === "SecurityError");
@@ -846,18 +1079,91 @@ export function Composer({
   }
 
   function stopVoiceRecording() {
-    if (!voice) return;
-    if (voice.recorder.state !== "inactive") voice.recorder.stop();
+    const current = voiceRef.current;
+    if (!current || current.stopping) return;
+    const now = nowMs();
+    if (!current.clock.canStop(now, MIN_RECORDING_MS)) {
+      setVoiceMinHint(true);
+      return;
+    }
+    current.clock.pause(now);
+    setVoiceElapsedMs(current.clock.elapsed(now));
+    current.stopping = true;
+    try {
+      if (current.recorder.state !== "inactive") current.recorder.stop();
+    } catch {
+      cleanupVoiceCapture(current);
+      voiceRef.current = null;
+      setVoice(null);
+      setVoicePaused(false);
+      setVoiceElapsedMs(0);
+      setVoiceWaveform([]);
+      setError(t("composer.recordingFailed"));
+    }
+  }
+
+  function toggleVoicePause() {
+    const current = voiceRef.current;
+    if (
+      !current ||
+      current.stopping ||
+      current.cancelled ||
+      !current.pauseSupported ||
+      current.recorder.state === "inactive"
+    ) {
+      return;
+    }
+    const now = nowMs();
+    if (!current.paused) {
+      const next = nextRecorderState("recording", "pause", {
+        pauseSupported: current.pauseSupported,
+      });
+      if (next !== "paused") return;
+      try {
+        current.recorder.pause();
+      } catch {
+        setError(t("composer.recordingFailed"));
+        return;
+      }
+      current.paused = true;
+      current.clock.pause(now);
+      setVoiceElapsedMs(current.clock.elapsed(now));
+      setVoicePaused(true);
+      return;
+    }
+    const next = nextRecorderState("paused", "resume", {
+      pauseSupported: current.pauseSupported,
+    });
+    if (next !== "recording") return;
+    try {
+      current.recorder.resume();
+    } catch {
+      setError(t("composer.recordingFailed"));
+      return;
+    }
+    current.paused = false;
+    current.clock.resume(now);
+    setVoicePaused(false);
   }
 
   function cancelVoiceRecording() {
-    if (!voice) return;
-    voice.cancelled = true;
-    if (voice.recorder.state !== "inactive") voice.recorder.stop();
-    voice.stream.getTracks().forEach((track) => track.stop());
+    const current = voiceRef.current;
+    if (!current) return;
+    current.cancelled = true;
+    current.stopping = true;
+    try {
+      if (current.recorder.state !== "inactive") current.recorder.stop();
+    } catch {
+      // Cleanup below still releases the microphone.
+    }
+    cleanupVoiceCapture(current);
     voiceRef.current = null;
     setVoice(null);
-    setVoiceSeconds(0);
+    setVoicePaused(false);
+    setVoiceElapsedMs(0);
+    setVoiceWaveform([]);
+    setVoiceMinHint(false);
+    setVoiceNotice(null);
   }
 
   const shownProgress = progress ?? uploadProgress;
@@ -899,6 +1205,10 @@ export function Composer({
       : kindOverride === "sticker"
         ? "Sticker"
         : attachKind;
+  const voiceRemainingMs = Math.max(0, MAX_RECORDING_MS - voiceElapsedMs);
+  const activeVoiceBars = reducedMotion
+    ? staticWaveformBars(WAVEFORM_BARS)
+    : voiceWaveform;
 
   return (
     <>
@@ -936,34 +1246,6 @@ export function Composer({
                   setText("");
                   setError(null);
                 }}
-                className="rounded-full"
-              />
-            </div>
-          </div>
-        ) : null}
-
-        {voice ? (
-          <div className="mx-auto mb-1 w-full max-w-3xl px-2">
-            <div className="flex items-center gap-2 rounded-[var(--radius-control)] border border-danger/40 bg-paper-raised px-3 py-1.5">
-              <span className="h-2.5 w-2.5 shrink-0 motion-safe:animate-pulse rounded-full bg-danger" aria-hidden="true" />
-              <span className="shrink-0 text-meta font-medium tabular-nums text-ink">
-                {t("composer.recording")} {formatDuration(voiceSeconds)}
-              </span>
-              <span className="hidden min-w-0 flex-1 truncate text-micro text-moss sm:inline">
-                {t("composer.recordingHint")}
-              </span>
-              <button
-                type="button"
-                onClick={stopVoiceRecording}
-                className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full bg-signal px-3 text-meta font-medium text-accent-ink transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper active:scale-[0.97]"
-              >
-                <span className="h-2.5 w-2.5 rounded-[3px] bg-current" aria-hidden="true" />
-                {t("composer.stopRecording")}
-              </button>
-              <IconButton
-                label={t("composer.cancelRecording")}
-                icon={<CloseIcon className="h-4 w-4" />}
-                onClick={cancelVoiceRecording}
                 className="rounded-full"
               />
             </div>
@@ -1015,6 +1297,9 @@ export function Composer({
                   <p className="truncate text-ui font-medium text-ink">{file.name}</p>
                   <p className="text-micro text-moss">
                     {formatBytes(file.size)} · {kindLabel}
+                    {voiceNoteMeta && voiceNoteMeta.file === file
+                      ? ` · ${formatElapsedMs(voiceNoteMeta.durationMs)}`
+                      : ""}
                   </p>
                 </div>
                 <IconButton
@@ -1024,6 +1309,8 @@ export function Composer({
                     setFile(null);
                     setKindOverride(null);
                     setViewOnce(false);
+                    setVoiceNoteMeta(null);
+                    setVoiceNotice(null);
                   }}
                   className="rounded-full"
                 />
@@ -1145,11 +1432,151 @@ export function Composer({
         ) : null}
 
         <div className="mx-auto flex w-full max-w-3xl items-end gap-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-1 sm:gap-2">
-          <div
-            className={`flex min-w-0 flex-1 items-end rounded-[var(--radius-composer)] border bg-paper-raised transition-colors focus-within:border-signal focus-within:ring-2 focus-within:ring-signal focus-within:ring-offset-2 focus-within:ring-offset-paper ${
-              dragActive ? "border-signal" : "border-rule"
-            }`}
-          >
+          {voice ? (
+            <div
+              role="group"
+              aria-label={
+                voicePaused
+                  ? t("composer.recordingPaused")
+                  : t("composer.recording")
+              }
+              className={`flex min-h-14 w-full min-w-0 items-center gap-1.5 rounded-[var(--radius-composer)] border bg-paper-raised px-1.5 py-1.5 transition-colors motion-reduce:transition-none sm:gap-2.5 sm:px-2 ${
+                voicePaused ? "border-rule" : "border-danger/40"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={cancelVoiceRecording}
+                aria-label={t("composer.cancelRecording")}
+                title={t("composer.discardRecording")}
+                className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-danger transition-colors motion-reduce:transition-none hover:bg-paper-sunk focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper active:scale-[0.97] motion-reduce:active:scale-100"
+              >
+                <TrashIcon className="h-5 w-5" />
+              </button>
+
+              <div className="min-w-0 flex-1">
+                <div
+                  className={`relative flex h-7 items-center gap-[2px] transition-opacity motion-reduce:transition-none ${
+                    voicePaused ? "opacity-45" : ""
+                  }`}
+                  aria-hidden="true"
+                >
+                  {Array.from({ length: WAVEFORM_BARS }, (_, index) => {
+                    const hasBar = index < activeVoiceBars.length;
+                    const level = hasBar ? activeVoiceBars[index]! : 0.12;
+                    return (
+                      <span
+                        key={index}
+                        className={`min-w-0 flex-1 rounded-full transition-[height] duration-75 motion-reduce:transition-none ${
+                          hasBar
+                            ? "bg-signal"
+                            : voicePaused
+                              ? "bg-rule"
+                              : "bg-rule motion-safe:animate-pulse"
+                        }`}
+                        style={{
+                          height: `${Math.max(14, Math.round(level * 100))}%`,
+                          ...(hasBar
+                            ? {}
+                            : { animationDelay: `${index * 35}ms` }),
+                        }}
+                      />
+                    );
+                  })}
+                  {voicePaused ? (
+                    <span className="pointer-events-none absolute inset-0 flex items-center justify-center gap-1 rounded-[var(--radius-control)] bg-paper-raised/75 px-1 text-[10px] font-medium leading-3 text-moss">
+                      <PauseIcon className="h-3 w-3 shrink-0" />
+                      <span className="truncate">
+                        {t("composer.recordingPaused")}
+                      </span>
+                    </span>
+                  ) : null}
+                </div>
+                <div
+                  className="mt-0.5 flex min-w-0 items-center justify-between gap-1.5 text-[10px] leading-4 tabular-nums sm:text-[11px]"
+                  aria-hidden="true"
+                >
+                  <span className="shrink-0 font-medium text-ink">
+                    {formatElapsedMs(voiceElapsedMs)}
+                  </span>
+                  <span
+                    className={`min-w-0 truncate ${
+                      voiceRemainingMs <= 5_000 ? "text-danger" : "text-moss"
+                    }`}
+                  >
+                    {t("composer.recordingRemaining", {
+                      time: formatRemainingMs(voiceRemainingMs),
+                    })}
+                  </span>
+                </div>
+                <span
+                  className="sr-only"
+                  role="timer"
+                  aria-live="polite"
+                  aria-atomic="true"
+                >
+                  {voicePaused ? `${t("composer.recordingPaused")}. ` : ""}
+                  {formatElapsedMs(voiceElapsedMs)} /{" "}
+                  {t("composer.recordingRemaining", {
+                    time: formatRemainingMs(voiceRemainingMs),
+                  })}
+                </span>
+              </div>
+
+              {voice.pauseSupported ? (
+                <button
+                  type="button"
+                  onClick={toggleVoicePause}
+                  aria-label={
+                    voicePaused
+                      ? t("composer.resumeRecording")
+                      : t("composer.pauseRecording")
+                  }
+                  title={
+                    voicePaused
+                      ? t("composer.resumeRecording")
+                      : t("composer.pauseRecording")
+                  }
+                  aria-pressed={voicePaused}
+                  className={`grid h-11 w-11 shrink-0 place-items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper active:scale-[0.97] motion-reduce:active:scale-100 ${
+                    voicePaused
+                      ? "border-signal bg-signal text-accent-ink hover:bg-accent-hover"
+                      : "border-rule bg-paper-sunk text-ink hover:border-edge hover:bg-paper-raised"
+                  }`}
+                >
+                  {voicePaused ? (
+                    <PlayIcon className="h-5 w-5 translate-x-[1px]" />
+                  ) : (
+                    <PauseIcon className="h-5 w-5" />
+                  )}
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                onClick={stopVoiceRecording}
+                aria-label={t("composer.stopRecording")}
+                title={
+                  voiceElapsedMs < MIN_RECORDING_MS
+                    ? t("composer.recordingMinHint", {
+                        seconds: formatMinSeconds(),
+                      })
+                    : t("composer.stopRecording")
+                }
+                className={`grid h-11 w-11 shrink-0 place-items-center rounded-full bg-signal text-accent-ink transition-colors motion-reduce:transition-none hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper active:scale-[0.97] motion-reduce:active:scale-100 ${
+                  voiceElapsedMs < MIN_RECORDING_MS ? "opacity-70" : ""
+                }`}
+              >
+                <SendIcon className="h-5 w-5" />
+              </button>
+            </div>
+          ) : (
+            <>
+              <div
+                className={`flex min-w-0 flex-1 items-end rounded-[var(--radius-composer)] border bg-paper-raised transition-colors focus-within:border-signal focus-within:ring-2 focus-within:ring-signal focus-within:ring-offset-2 focus-within:ring-offset-paper ${
+                  dragActive ? "border-signal" : "border-rule"
+                }`}
+              >
             <textarea
               ref={textareaRef}
               value={text}
@@ -1271,24 +1698,24 @@ export function Composer({
             </div>
           ) : null}
 
-          {voice ? (
-            <button
-              type="button"
-              onClick={stopVoiceRecording}
-              aria-label={t("composer.stopRecording")}
-              title={t("composer.stopRecording")}
-              className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-signal text-accent-ink transition-colors hover:bg-accent-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper active:scale-[0.97]"
-            >
-              <MicIcon className="h-5 w-5" />
-            </button>
-          ) : editing || hasContent ? (
+          {editing || hasContent ? (
             <button
               type="submit"
               disabled={!canSend}
               aria-label={
-                editing ? t("composer.saveEdit") : t("composer.sendMessage")
+                editing
+                  ? t("composer.saveEdit")
+                  : kindOverride === "audio" && voiceNoteMeta
+                    ? t("composer.sendVoiceNote")
+                    : t("composer.sendMessage")
               }
-              title={editing ? t("composer.saveEdit") : t("composer.sendMessage")}
+              title={
+                editing
+                  ? t("composer.saveEdit")
+                  : kindOverride === "audio" && voiceNoteMeta
+                    ? t("composer.sendVoiceNote")
+                    : t("composer.sendMessage")
+              }
               className={`grid h-11 w-11 shrink-0 place-items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper active:scale-[0.97] disabled:cursor-not-allowed disabled:active:scale-100 ${
                 canSend
                   ? "bg-signal text-accent-ink hover:bg-accent-hover"
@@ -1323,7 +1750,27 @@ export function Composer({
               <SendIcon className="h-5 w-5" />
             </button>
           )}
+            </>
+          )}
         </div>
+
+        {voice && voiceMinHint ? (
+          <p
+            role="status"
+            className="mx-auto w-full max-w-3xl px-4 pt-1 text-micro leading-4 text-danger"
+          >
+            {t("composer.recordingMinHint", { seconds: formatMinSeconds() })}
+          </p>
+        ) : null}
+
+        {voiceNotice ? (
+          <p
+            role="status"
+            className="mx-auto w-full max-w-3xl px-4 pt-1 text-micro leading-4 text-moss"
+          >
+            {voiceNotice}
+          </p>
+        ) : null}
 
         {pollsReadOnly && !canPoll ? (
           <p className="mx-auto w-full max-w-3xl px-4 pt-1 pb-1 text-micro leading-4 text-moss">

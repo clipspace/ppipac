@@ -130,6 +130,7 @@ import {
   type ServerBackupMoveResult,
   type ServerBackupStatus,
 } from "@/lib/server-backup";
+import { sanitizeWaveformPeaks } from "@/lib/recorder";
 
 /**
  * API origin. Empty means "same origin as the web app", which is how a
@@ -682,6 +683,48 @@ export async function deleteServerBackups(): Promise<ServerBackupDeleteResult> {
   const result = parseServerBackupDeleteResult(raw);
   if (!result) throw invalidResponse();
   return result;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Media upload fields                                                       */
+/* ------------------------------------------------------------------------- */
+
+export interface MediaUploadFieldOptions {
+  kind?: MediaKind;
+  viewOnce?: boolean;
+  voiceNote?: boolean;
+  /** Voice-note length in milliseconds, excluding paused time. */
+  durationMs?: number;
+  /** Voice-note peaks as 0..100 integers; sent as a JSON array field. */
+  waveform?: readonly number[] | null;
+}
+
+/**
+ * Multipart fields that accompany a media upload. Kept pure so voice-note
+ * metadata can be tested without XMLHttpRequest or FormData.
+ */
+export function mediaUploadFields(
+  options: MediaUploadFieldOptions,
+): Array<[string, string]> {
+  const fields: Array<[string, string]> = [];
+  if (options.kind) fields.push(["kind", options.kind]);
+  if (options.viewOnce) fields.push(["view_once", "true"]);
+  if (options.voiceNote) fields.push(["voice_note", "true"]);
+  if (
+    options.durationMs !== undefined &&
+    Number.isFinite(options.durationMs) &&
+    options.durationMs >= 0
+  ) {
+    fields.push([
+      "duration_ms",
+      String(Math.max(0, Math.round(options.durationMs))),
+    ]);
+  }
+  const peaks = sanitizeWaveformPeaks(options.waveform);
+  if (peaks.length > 0) {
+    fields.push(["waveform", JSON.stringify(peaks)]);
+  }
+  return fields;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1514,6 +1557,8 @@ export const api = {
       kind?: MediaKind;
       viewOnce?: boolean;
       voiceNote?: boolean;
+      durationMs?: number;
+      waveform?: number[] | null;
       onProgress?: (percent: number) => void;
     } = {},
   ): Promise<MediaRef> {
@@ -1524,9 +1569,9 @@ export const api = {
 
     const form = new FormData();
     form.append("file", file, file.name);
-    if (options.kind) form.append("kind", options.kind);
-    if (options.viewOnce) form.append("view_once", "true");
-    if (options.voiceNote) form.append("voice_note", "true");
+    for (const [name, value] of mediaUploadFields(options)) {
+      form.append(name, value);
+    }
 
     return new Promise<MediaRef>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
