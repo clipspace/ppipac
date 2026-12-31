@@ -163,6 +163,7 @@ describe("mobile parity key coverage", () => {
     "media.voiceLoadFailed",
     "media.viewOnceOpenFailed",
     "media.downloadFailed",
+    "media.tapToUnmute",
     // Backup / Drive / server backup
     "backup.server.title",
     "backup.server.moveToDrive",

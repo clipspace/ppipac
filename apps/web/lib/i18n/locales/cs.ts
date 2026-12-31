@@ -1725,6 +1725,7 @@ export const cs: Record<TranslationKey, string> = {
   "media.stickerLoadFailedRetry": "Samolepku se nepodařilo načíst. Zkusit znovu.",
   "media.tabUnsupported": "Tento server zatím nepodporuje kartu médií.",
   "media.tapToRetry": "Klepnutím to zkusíte znovu",
+  "media.tapToUnmute": "Klepnutím zapnete zvuk",
   "media.tapToViewOnce": "Klepnutím zobrazíte jednou",
   "media.tapVideoForControls": "Klepnutím na video zobrazíte ovládání",
   "media.videoLoadFailed": "Video se nepodařilo načíst.",

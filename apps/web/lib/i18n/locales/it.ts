@@ -1710,6 +1710,7 @@ export const it: Record<TranslationKey, string> = {
   "media.stickerLoadFailedRetry": "Sticker could not be loaded. Retry.",
   "media.tabUnsupported": "This server does not support the media tab yet.",
   "media.tapToRetry": "Tap to retry",
+  "media.tapToUnmute": "Tocca per attivare l'audio",
   "media.tapToViewOnce": "Tap to view once",
   "media.tapVideoForControls": "Tap the video for controls",
   "media.videoLoadFailed": "The video could not be loaded.",

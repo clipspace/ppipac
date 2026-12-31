@@ -20,6 +20,14 @@ import {
 import { MediaZoomableImage, type MediaZoomHandle } from "@/components/media-zoom";
 import type { ViewerMediaItem } from "@/components/media-viewer-queue";
 import {
+  INITIAL_VIDEO_AUDIO,
+  prepareAutoplayAudio,
+  recoverFromAutoplayRejection,
+  toggleManualMute,
+  unmuteOnUserGesture,
+  type VideoAudioState,
+} from "@/lib/media-playback";
+import {
   AlertIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -156,6 +164,18 @@ function errorTextFor(
   return t(mediaErrorCopyKey(kind));
 }
 
+function isAudioControlTarget(target: EventTarget | null): boolean {
+  if (typeof Element === "undefined") return false;
+  return (
+    target instanceof Element &&
+    Boolean(
+      target.closest(
+        "[data-media-mute-control], [data-media-unmute-badge]",
+      ),
+    )
+  );
+}
+
 function LightboxVideo({
   src,
   label,
@@ -169,9 +189,11 @@ function LightboxVideo({
   onToggleChrome: () => void;
   onPlayingChange: (playing: boolean) => void;
 }) {
+  const { t } = useI18n();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playing, setPlaying] = useState(false);
-  const [muted, setMuted] = useState(false);
+  const [audio, setAudio] = useState<VideoAudioState>(INITIAL_VIDEO_AUDIO);
+  const audioRef = useRef<VideoAudioState>(INITIAL_VIDEO_AUDIO);
   const [current, setCurrent] = useState(0);
   const [duration, setDuration] = useState(0);
   const [ready, setReady] = useState(false);
@@ -179,11 +201,22 @@ function LightboxVideo({
   const [attempt, setAttempt] = useState(0);
   const autoPlayedRef = useRef(false);
 
+  const applyAudioState = useCallback((next: VideoAudioState) => {
+    audioRef.current = next;
+    setAudio(next);
+    const video = videoRef.current;
+    if (video) video.muted = next.muted;
+  }, []);
+
   useEffect(() => {
     const video = videoRef.current;
-    if (video) video.pause();
+    if (video) {
+      video.pause();
+      video.muted = false;
+    }
     setPlaying(false);
-    setMuted(false);
+    audioRef.current = INITIAL_VIDEO_AUDIO;
+    setAudio(INITIAL_VIDEO_AUDIO);
     setCurrent(0);
     setDuration(0);
     setReady(false);
@@ -201,6 +234,62 @@ function LightboxVideo({
     },
     [],
   );
+
+  // A blocked unmuted autoplay falls back to muted playback; the first
+  // tap/click/keypress anywhere outside the audio buttons unmutes once.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isAudioControlTarget(event.target)) return;
+      const next = unmuteOnUserGesture(audioRef.current);
+      if (next !== audioRef.current) applyAudioState(next);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [applyAudioState]);
+
+  function unmuteFromGesture() {
+    const next = unmuteOnUserGesture(audioRef.current);
+    if (next === audioRef.current) return;
+    applyAudioState(next);
+  }
+
+  function unmuteFromBadge() {
+    const video = videoRef.current;
+    const next = unmuteOnUserGesture(audioRef.current);
+    if (next === audioRef.current) return;
+    applyAudioState(next);
+    if (video && video.paused && !failed) {
+      void video.play().catch(() => setPlaying(false));
+    }
+  }
+
+  function startAutoplay(video: HTMLVideoElement) {
+    const start = prepareAutoplayAudio(audioRef.current);
+    applyAudioState(start);
+    video.muted = start.muted;
+    let attemptPlay: Promise<void>;
+    try {
+      attemptPlay = video.play();
+    } catch {
+      setPlaying(false);
+      return;
+    }
+    void attemptPlay.catch((cause: unknown) => {
+      if (videoRef.current !== video) return;
+      const recovery = recoverFromAutoplayRejection(audioRef.current, cause);
+      if (!recovery.fallbackToMuted) {
+        setPlaying(false);
+        return;
+      }
+      applyAudioState(recovery.state);
+      video.muted = true;
+      try {
+        void video.play().catch(() => setPlaying(false));
+      } catch {
+        setPlaying(false);
+      }
+    });
+  }
 
   const togglePlayback = useCallback(() => {
     const video = videoRef.current;
@@ -220,8 +309,7 @@ function LightboxVideo({
   function toggleMute() {
     const video = videoRef.current;
     if (!video) return;
-    video.muted = !video.muted;
-    setMuted(video.muted);
+    applyAudioState(toggleManualMute(audioRef.current));
   }
 
   function seek(seconds: number) {
@@ -235,6 +323,12 @@ function LightboxVideo({
   return (
     <div
       className="relative flex h-full w-full items-center justify-center bg-black text-[color:var(--color-viewer-ink)]"
+      onPointerDownCapture={(event) => {
+        if (!isAudioControlTarget(event.target)) unmuteFromGesture();
+      }}
+      onClickCapture={(event) => {
+        if (!isAudioControlTarget(event.target)) unmuteFromGesture();
+      }}
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) onToggleChrome();
       }}
@@ -264,7 +358,7 @@ function LightboxVideo({
           const video = videoRef.current;
           if (!video || autoPlayedRef.current) return;
           autoPlayedRef.current = true;
-          void video.play().catch(() => setPlaying(false));
+          startAutoplay(video);
         }}
         onCanPlay={() => setReady(true)}
         onTimeUpdate={(event) => setCurrent(event.currentTarget.currentTime)}
@@ -284,7 +378,7 @@ function LightboxVideo({
       {!failed && !ready ? (
         <div
           role="status"
-          aria-label="Loading video"
+          aria-label={t("media.loadingVideo")}
           className="pointer-events-none absolute inset-0 flex items-center justify-center"
         >
           <div className="h-1 w-40 max-w-[60%] overflow-hidden rounded-full bg-white/20">
@@ -293,11 +387,26 @@ function LightboxVideo({
         </div>
       ) : null}
 
+      {!failed && audio.needsTapToUnmute ? (
+        <button
+          type="button"
+          data-media-unmute-badge="true"
+          onClick={(event) => {
+            event.stopPropagation();
+            unmuteFromBadge();
+          }}
+          className="absolute left-1/2 top-4 z-20 inline-flex min-h-11 max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-2 rounded-full border border-white/25 bg-black/70 px-3.5 text-[13px] font-medium leading-5 text-white shadow-[var(--shadow-card)] backdrop-blur-sm transition-colors motion-reduce:transition-none hover:bg-black/85 active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-viewer-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+        >
+          <MuteIcon className="h-4 w-4 shrink-0" />
+          <span className="truncate">{t("media.tapToUnmute")}</span>
+        </button>
+      ) : null}
+
       {failed ? (
         <div className="relative flex max-w-[18rem] flex-col items-center gap-3 px-4 text-center text-white">
           <AlertIcon className="h-6 w-6" />
           <p className="text-[13px] leading-5 text-white/80">
-            The video could not be loaded.
+            {t("media.videoLoadFailed")}
           </p>
           <button
             type="button"
@@ -307,7 +416,7 @@ function LightboxVideo({
               setAttempt((value) => value + 1);
             }}
             className={ghostButtonClass}
-            aria-label="Try loading the video again"
+            aria-label={t("common.tryAgain")}
           >
             <RetryIcon className="h-4 w-4" />
           </button>
@@ -322,7 +431,7 @@ function LightboxVideo({
             togglePlayback();
           }}
           className="absolute grid h-14 w-14 place-items-center rounded-full bg-[var(--color-viewer-signal)] text-[var(--color-viewer-accent-ink)] shadow-[var(--shadow-card)] transition-transform motion-reduce:transition-none active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-viewer-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-black"
-          aria-label="Play video"
+          aria-label={t("a11y.playVideoButton")}
         >
           <PlayIcon className="h-6 w-6" />
         </button>
@@ -330,6 +439,8 @@ function LightboxVideo({
 
       {!failed && (chromeVisible || !playing) ? (
         <div
+          role="group"
+          aria-label={t("a11y.videoControls")}
           className="absolute bottom-3 left-3 right-3 z-10 flex items-center gap-2 rounded-xl bg-black/65 px-2 py-1 text-white"
           onClick={(event) => event.stopPropagation()}
           onPointerDown={(event) => event.stopPropagation()}
@@ -338,7 +449,9 @@ function LightboxVideo({
             type="button"
             onClick={togglePlayback}
             className={ghostButtonClass}
-            aria-label={playing ? "Pause video" : "Play video"}
+            aria-label={
+              playing ? t("a11y.pauseVideo") : t("a11y.playVideoButton")
+            }
           >
             {playing ? <PauseIcon className="h-4 w-4" /> : <PlayIcon className="h-4 w-4" />}
           </button>
@@ -355,15 +468,23 @@ function LightboxVideo({
               seek(Number(event.target.value))
             }
             className="h-11 min-w-0 flex-1 cursor-pointer accent-[var(--color-viewer-signal)] focus-visible:outline-[color:var(--color-viewer-focus)]"
-            aria-label={`Seek ${label}`}
+            aria-label={t("a11y.seekLabel", { label })}
           />
           <button
             type="button"
+            data-media-mute-control="true"
             onClick={toggleMute}
             className={ghostButtonClass}
-            aria-label={muted ? "Unmute video" : "Mute video"}
+            aria-label={
+              audio.muted ? t("a11y.unmuteVideo") : t("a11y.muteVideo")
+            }
+            aria-pressed={audio.muted}
           >
-            {muted ? <MuteIcon className="h-4 w-4" /> : <VolumeIcon className="h-4 w-4" />}
+            {audio.muted ? (
+              <MuteIcon className="h-4 w-4" />
+            ) : (
+              <VolumeIcon className="h-4 w-4" />
+            )}
           </button>
         </div>
       ) : null}
