@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en" data-cat-theme="light" data-cat-accent="cobalt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Orbit · Component catalog</title>
+  <meta name="description" content="Orbit puzzle component catalog: live previews, variant controls, copyable HTML snippets, theme, viewport and reduced-motion switches.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='%232457F5'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="catalog.css">
+  <script>
+    /* Paint-time preferences read so the catalog does not flash the wrong theme. */
+    (function () {
+      try {
+        var p = JSON.parse(localStorage.getItem('orbit-catalog-prefs-v1') || '{}') || {};
+        var root = document.documentElement;
+        if (p.theme === 'dark' || p.theme === 'light') root.setAttribute('data-cat-theme', p.theme);
+        if (p.accent && p.accent !== 'cobalt') {
+          root.setAttribute('data-cat-accent', p.accent);
+          if (p.accent === 'custom' && /^#[0-9a-fA-F]{6}$/.test(p.custom || '')) {
+            var h = p.custom.replace('#', '');
+            var r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
+            root.style.setProperty('--cat-accent-fill', p.custom);
+            root.style.setProperty('--cat-accent-on', '#FFFFFF');
+            root.style.setProperty('--cat-accent-press', p.custom);
+            root.style.setProperty('--cat-accent-tint', 'rgba(' + r + ',' + g + ',' + b + ',0.14)');
+            root.style.setProperty('--cat-accent-tint-text', p.custom);
+            root.style.setProperty('--cat-accent-text', p.custom);
+            root.style.setProperty('--cat-accent-meta', 'rgba(255,255,255,0.86)');
+          }
+        }
+      } catch (e) { /* preferences are optional */ }
+    })();
+  </script>
+</head>
+<body class="cat-body">
+  <a class="cat-skip" href="#cat-main">Skip to components</a>
+
+  <div class="cat-app" id="cat-app" data-viewport="desktop" data-reduced-motion="false">
+    <header class="cat-topbar">
+      <div class="cat-brand">
+        <button class="cat-iconbtn cat-menu-btn" id="cat-menu-btn" type="button" aria-label="Open component index" aria-expanded="false" aria-controls="cat-sidebar">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+        </button>
+        <a class="cat-brand__mark" href="index.html" aria-label="Orbit showcase home">orbit</a>
+        <span class="cat-brand__sep" aria-hidden="true"></span>
+        <span class="cat-brand__crumb">component catalog</span>
+      </div>
+
+      <div class="cat-toolbar" role="group" aria-label="Preview controls">
+        <div class="cat-tool">
+          <span class="cat-tool__label" id="cat-theme-label">Theme</span>
+          <div class="cat-seg" role="radiogroup" aria-labelledby="cat-theme-label">
+            <label class="cat-seg__opt"><input type="radio" name="cat-theme" value="light" checked><span>Light</span></label>
+            <label class="cat-seg__opt"><input type="radio" name="cat-theme" value="dark"><span>Dark</span></label>
+          </div>
+        </div>
+        <div class="cat-tool">
+          <span class="cat-tool__label" id="cat-viewport-label">Canvas</span>
+          <div class="cat-seg" role="radiogroup" aria-labelledby="cat-viewport-label">
+            <label class="cat-seg__opt"><input type="radio" name="cat-viewport" value="mobile"><span>Mobile</span></label>
+            <label class="cat-seg__opt"><input type="radio" name="cat-viewport" value="desktop" checked><span>Desktop</span></label>
+          </div>
+        </div>
+        <div class="cat-tool">
+          <span class="cat-tool__label" id="cat-accent-label">Accent</span>
+          <div class="cat-swatches" role="group" aria-labelledby="cat-accent-label">
+            <button class="cat-swatch cat-swatch--cobalt" type="button" data-accent="cobalt" aria-label="Cobalt accent" aria-pressed="true" title="Cobalt #2457F5"></button>
+            <button class="cat-swatch cat-swatch--teal" type="button" data-accent="teal" aria-label="Teal accent" aria-pressed="false" title="Teal #0F766E"></button>
+            <button class="cat-swatch cat-swatch--ember" type="button" data-accent="ember" aria-label="Ember accent" aria-pressed="false" title="Ember #B45309"></button>
+            <button class="cat-swatch cat-swatch--rose" type="button" data-accent="rose" aria-label="Rose accent" aria-pressed="false" title="Rose #BE123C"></button>
+            <button class="cat-swatch cat-swatch--ink" type="button" data-accent="ink" aria-label="Ink accent" aria-pressed="false" title="Ink #334155"></button>
+            <label class="cat-swatch cat-swatch--custom" title="Custom accent colour">
+              <input type="color" id="cat-accent-custom" value="#2457F5" aria-label="Custom accent colour">
+            </label>
+            <button class="cat-btn cat-btn--quiet cat-btn--sm" id="cat-accent-reset" type="button" hidden>Reset</button>
+          </div>
+        </div>
+        <button class="cat-switchbtn" id="cat-reduced" type="button" role="switch" aria-checked="false">
+          <span class="cat-switchbtn__track" aria-hidden="true"><span class="cat-switchbtn__thumb"></span></span>
+          <span>Reduce motion</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="cat-shell">
+      <aside class="cat-sidebar" id="cat-sidebar" aria-label="Component index">
+        <div class="cat-sidebar__head">
+          <div class="cat-searchbox">
+            <svg class="cat-searchbox__icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <label class="cat-sr" for="cat-search">Search components</label>
+            <input class="cat-searchbox__input" id="cat-search" type="search" placeholder="Search components" autocomplete="off" spellcheck="false">
+            <kbd class="cat-kbd" aria-hidden="true">/</kbd>
+          </div>
+          <button class="cat-iconbtn cat-drawer-close" id="cat-drawer-close" type="button" aria-label="Close component index">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+          </button>
+        </div>
+        <p class="cat-sidebar__count" id="cat-count" aria-live="polite">48 components</p>
+        <nav class="cat-nav" id="cat-nav" aria-label="Components by group"></nav>
+        <footer class="cat-sidebar__foot">
+          <p class="cat-keys"><span class="cat-keys__group"><kbd class="cat-kbd">/</kbd> search</span> <span class="cat-keys__group"><kbd class="cat-kbd">j</kbd> <kbd class="cat-kbd">k</kbd> move</span> <span class="cat-keys__group"><kbd class="cat-kbd">Esc</kbd> clear</span></p>
+          <p class="cat-sidebar__links">
+            <a href="index.html">Showcase</a>
+            <a href="prototypes/index.html">Prototypes</a>
+            <a href="catalog-sources.md">Sources &amp; licences</a>
+          </p>
+        </footer>
+      </aside>
+      <div class="cat-scrim" id="cat-scrim" hidden></div>
+
+      <main class="cat-main" id="cat-main" tabindex="-1">
+        <section class="cat-intro" aria-labelledby="cat-title">
+          <p class="cat-intro__eyebrow">Orbit puzzle kit</p>
+          <h1 class="cat-intro__title" id="cat-title">Pick up a piece, tweak it, play with it.</h1>
+          <p class="cat-intro__lead">Every Orbit component is a self-contained module in <code>web/components/</code>. Change a variant or state, flip the theme or canvas width, copy the HTML snippet, and carry the same anatomy to Jetpack Compose or your own stack. <span id="cat-grid-count"></span>.</p>
+          <ul class="cat-intro__facts">
+            <li><strong id="cat-total-count">48</strong><span>puzzle components</span></li>
+            <li><strong id="cat-group-count">10</strong><span>groups</span></li>
+            <li><strong>Zero</strong><span>build steps or dependencies</span></li>
+            <li><strong>ISC + MIT</strong><span>open-source roots, credited per piece</span></li>
+          </ul>
+        </section>
+
+        <noscript>
+          <div class="cat-noscript">
+            <h2>JavaScript is off</h2>
+            <p>The catalog renders its live previews, controls and snippets with JavaScript. Turn it on, or open the source modules directly in <code>web/components/</code>. The design tokens live in <code>web/css/tokens.css</code> and the component styles in <code>web/catalog.css</code>. The full showcase is at <a href="index.html">web/index.html</a>.</p>
+          </div>
+        </noscript>
+
+        <div class="cat-grid" id="cat-grid"></div>
+
+        <section class="cat-empty" id="cat-empty" hidden aria-live="polite">
+          <div class="cat-empty__art" aria-hidden="true">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          </div>
+          <h2 class="cat-empty__title">No components match &ldquo;<span id="cat-empty-query"></span>&rdquo;</h2>
+          <p class="cat-empty__body">Try a shorter word such as chat, media, sheet or button, or clear the search to see all components.</p>
+          <button class="cat-btn cat-btn--primary" type="button" data-empty-clear>Clear search</button>
+        </section>
+
+        <footer class="cat-footer">
+          <p>Orbit “Soft Signal” component catalog. Each piece carries its own module, attributes, tokens, open-source roots and Kotlin Compose porting note. Read the full attribution list in <a href="catalog-sources.md">catalog-sources.md</a>.</p>
+        </footer>
+      </main>
+    </div>
+
+    <div class="cat-toast" id="cat-toast" role="status" aria-live="polite"></div>
+    <div class="cat-sr" id="cat-live" aria-live="polite"></div>
+  </div>
+
+  <!-- Helpers + self-contained component modules. No build step and no network calls. -->
+  <script src="components/_kit.js"></script>
+  <script src="components/button.js"></script>
+  <script src="components/icon-button.js"></script>
+  <script src="components/field.js"></script>
+  <script src="components/search.js"></script>
+  <script src="components/switch.js"></script>
+  <script src="components/checkbox.js"></script>
+  <script src="components/radio.js"></script>
+  <script src="components/slider.js"></script>
+  <script src="components/segmented.js"></script>
+  <script src="components/tabs.js"></script>
+  <script src="components/chip.js"></script>
+  <script src="components/avatar.js"></script>
+  <script src="components/badge.js"></script>
+  <script src="components/chat-bubble.js"></script>
+  <script src="components/chat-row.js"></script>
+  <script src="components/typing-bubble.js"></script>
+  <script src="components/composer.js"></script>
+  <script src="components/voice-note.js"></script>
+  <script src="components/poll-card.js"></script>
+  <script src="components/location-card.js"></script>
+  <script src="components/attachment-sheet.js"></script>
+  <script src="components/sticker-picker.js"></script>
+  <script src="components/album-grid.js"></script>
+  <script src="components/multi-photo-picker.js"></script>
+  <script src="components/thread-panel.js"></script>
+  <script src="components/reaction-tray.js"></script>
+  <script src="components/story-ring.js"></script>
+  <script src="components/story-tray.js"></script>
+  <script src="components/reel-card.js"></script>
+  <script src="components/media-card.js"></script>
+  <script src="components/reel-shell.js"></script>
+  <script src="components/story-viewer.js"></script>
+  <script src="components/gallery-grid.js"></script>
+  <script src="components/sheet.js"></script>
+  <script src="components/dialog.js"></script>
+  <script src="components/snackbar.js"></script>
+  <script src="components/dock.js"></script>
+  <script src="components/rail.js"></script>
+  <script src="components/top-bar.js"></script>
+  <script src="components/skeleton.js"></script>
+  <script src="components/empty-state.js"></script>
+  <script src="components/error-state.js"></script>
+  <script src="components/offline-banner.js"></script>
+  <script src="components/permission-primer.js"></script>
+  <script src="components/call-screen.js"></script>
+  <script src="components/call-log-row.js"></script>
+  <script src="components/settings-row.js"></script>
+  <script src="components/list-row.js"></script>
+  <script src="catalog.js"></script>
+</body>
+</html>
