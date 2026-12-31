@@ -87,7 +87,7 @@ await spring({ from: 0, to: 1, ...Orbit.SPRING_PRESETS.snappy, onUpdate: draw })
 * **Only transform/opacity** are animated; distances are px, velocities px/s.
 * **Reduced motion** (`core/reduced-motion.js`): resolution order `<html data-reduced-motion="on|off">` override, then `prefers-reduced-motion`. `prefersReducedMotion()`, `setReducedMotion(true|false|'system')`, `onReducedMotionChange(cb)`, `motionDuration(ms)` (≤120 ms). `spring`/`tween` jump to the final value; `animate` collapses to an opacity crossfade.
 * **Haptics** (`core/haptic.js`): `haptic('light'|'medium'|'confirm')` → `8 / 14 / 20` ms via `navigator.vibrate` when available, throttled ≥80 ms; `setHapticsEnabled(bool)`, `isHapticsEnabled()`, `HAPTIC_PATTERNS`. Never required.
-* **Focus** (`core/focus.js`): `createFocusTrap(container, {onEscape, initialFocus, returnFocus})`, `getFocusable(root)`, `lockScroll()/unlockScroll()` (nested-safe), `markOverlay(el)` (inert background). Overlays trap Tab, close on Esc, mark background inert and return focus to the trigger.
+* **Focus** (`core/focus.js`): `createFocusTrap(container, {onEscape, initialFocus, returnFocus, returnFocusTarget, autoFocus})`, `getFocusable(root)`, `lockScroll()/unlockScroll()` (nested-safe), `inertBackground(el)`. `dom.markOverlay(el, bool)` / `hasOpenOverlay()` flag open overlays so global shortcuts stand down. Overlays trap Tab, close on Esc, mark the background inert where possible and return focus to the trigger.
 
 ## Gestures (`web/js/gestures/`)
 
@@ -95,13 +95,13 @@ Each exports `attach(el, options)` (attachable) and is registered as `data-gestu
 
 | Gesture | Attributes / options | Events | Notes |
 | --- | --- | --- | --- |
-| `horizontal-swipe` | `data-mode="pager"\|"edge-back"`, `data-index`, `data-commit-ratio="0.25"`, `data-commit-velocity="450"`, `data-edge-zone="48"`, `data-mouse-drag`, `data-keys`. Pager: track `[data-swipe-track]`, indicator `[data-swipe-indicator]`. Edge-back: behind `[data-swipe-behind]`. | `orbit:swipe:start/move/change/end`, `orbit:swipe:edge-back`, `orbit:swipe:cancel` | 1:1 follow, rubber-band at edges, velocity/threshold commit, spring settle, ←/→ keys. |
-| `swipe-reply` | `data-arm-distance="72"`, `data-max-translate="96"`, `data-resistance="0.45"`. Attach to one bubble or a list containing `[data-swipe-reply-item]`. Excludes `[data-no-swipe-reply]`, `[data-kind="image\|album\|reel\|media"]`, `[data-type="media"]` automatically. | `:start`, `:progress`, `:armed` (once per crossing), `:release`, `:arm` (committed), `:cancel` | Incoming right / outgoing left; haptic when armed; spring snap-back d3. |
+| `horizontal-swipe` | `data-mode="pager"\|"edge-back"`, `data-index`, `data-commit-ratio="0.25"`, `data-commit-velocity="450"`, `data-edge-zone="48"`, `data-edge-inset="0"`, `data-mouse-drag`, `data-keys`. Pager: track `[data-swipe-track]`, indicator `[data-swipe-indicator]`. Edge-back: behind `[data-swipe-behind]` inside the element or `data-behind="#id"`. | `orbit:swipe:start/move/change/end`, `orbit:swipe:edge-back`, `orbit:swipe:cancel` | Pager: 1:1 follow, rubber-band at edges, velocity/threshold commit, detent settle, ←/→/Home/End keys, inactive panels inert. Edge-back: drag from the left edge (within `edgeZone`), 35 % or 500 px/s commits, spring-back otherwise. |
+| `swipe-reply` | `data-arm-distance="72"`, `data-max-translate="96"`, `data-resistance="0.45"`, `data-outgoing-selector` (default `[data-side="out"], [data-side="outgoing"], .orbit-msg--out, .lab-msg--out`). Attach to one bubble or a list containing `[data-swipe-reply-item]`. Optional glyph `[data-swipe-reply-icon]` inside the item or its row. Excludes `[data-no-swipe-reply]`, `[data-kind="image\|album\|reel\|media"]`, `[data-type="media"]` automatically. | `:start`, `:progress`, `:armed` (once per crossing), `:release`, `:arm` (committed), `:cancel` | Incoming bubbles swipe right, outgoing swipe left, RTL mirrors; haptic when armed; spring snap-back d3. |
 | `long-press` | `data-duration="320"`, `data-move-tolerance="8"`, `data-contextmenu="true"`, `data-selector` (delegate), `data-ignore-selector`. | `orbit:long-press {x,y,target,source:'pointer'\|'context'\|'keyboard'}`, `orbit:long-press:cancel` | Right-click / Menu key supported; cancels on > tolerance; medium haptic. |
 | `drag-sheet` | Apply to the handle/header: `data-sheet="#id"`, `data-scrim="#id"`, `data-detents="0.45,0.92"`, `data-index="1"`, `data-dismiss-velocity="700"`, `data-dismiss-fraction="0.35"`. | `orbit:drag-sheet:start/move/detent/dismiss/cancel/end` | Spring detents, scrim tracks drag, rubber-band past max, dismiss velocity >700 px/s or >35%. Controller: `openAt(i), setIndex(i), close(), sync()`. |
 | `pinch-zoom` | On viewport containing stage (`[data-zoom-stage]` / first child): `data-min-scale="1"`, `data-max-scale="4"`, `data-double-tap-scale="2.5"`, `data-wheel`, `data-double-tap`. | `orbit:zoom:change/snap/double-tap/pinch-*/tap/drag` | 1–4× pinch, double-tap 1↔2.5× at focal point, bounded pan, wheel. Controller: `zoomTo, zoomBy, toggle, reset, getState`. |
 | `reels-snap` | On scroll-snap container: `data-item-selector="[data-reel]"`, `data-hold-delay="380"`, `data-double-tap-ms="300"`. Progress bar `[data-reel-progress]` is scrubbable. | `orbit:reels:change/snap/tap/like/hold/seek/seek-end/toggle-play` | Vertical pager: snap, single tap, double-tap like, hold pause, drag seek, ↑/↓/Space. |
-| `multi-select` | `data-max="6"`, `data-item-selector="[data-select-item]"`, `data-value='["a"]'`; items `data-id`, `data-selected="true"` preselects. | `orbit:multi-select:change`, `:limit` | Ordered selection, Shift-range, max cap; controller `getSelected(), clear(), selectAll()`. |
+| `multi-select` | `data-max="6"`, `data-item-selector="[data-select-item]"`, `data-value='["a"]'`; items `data-id`, `data-selected="true"` preselects. Programmatic options `{ onChange(detail), onLimit(detail) }`. | `orbit:multi-select:change`, `:limit` | Ordered selection, Shift-range, max cap; controller `getSelected(), setSelected(ids), clear(), selectAll(), count, refresh()`. |
 | `drag-reorder` | `data-item-selector="[data-reorder-item]"`, `data-handle-selector`, `data-axis="x\|y\|grid"`, `data-lift-delay="260"`. | `orbit:reorder:start/move/change/end/cancel` | Pointer drag (handle = immediate, else 260 ms hold), Alt+←/→ keyboard reorder; FLIP settle. |
 
 ## Components (`web/js/components/`)
@@ -130,7 +130,7 @@ All export `attach(el, options)` (attachable), most export a programmatic opener
 ### `menu` — context menu, action menu, reaction tray
 * Trigger markup: `data-component="menu" data-menu-trigger="click|context" data-menu-items='[{"id":"pin","label":"Pin","icon":"pin","danger":false}]'` (or child `[data-menu-item]` templates).
 * Programmatic: `openMenu({ anchor, x, y, title, items, onSelect })`, `openReactionTray({ anchor, x, y, reactions, onPick })`, `REACTIONS` default `❤️ 😂 😮 😢 🙏 🔥`.
-* Events: `orbit:menu:open/select/close`, `orbit:reaction:pick/close`. Keyboard ↑/↓/Home/End, Enter/Space, Esc, outside click; focus returns to trigger.
+* Events: `orbit:menu:open/select/close`, `orbit:reaction:open/pick/close`. Keyboard ↑/↓/Home/End, Enter/Space, Esc, outside click; focus returns to trigger. The tray takes `onMore` for a "more" button that can open a full menu.
 
 ### `toast` — snackbar with action & swipe dismiss
 * `<div data-component="toast" aria-live="polite"></div>` (host optional; a fixed host is created lazily).
@@ -138,12 +138,12 @@ All export `attach(el, options)` (attachable), most export a programmatic opener
 * Events: `orbit:toast:show {id,type,message}`, `orbit:toast:action {id,label}`, `orbit:toast:dismiss {id,reason}`. Hover/focus pauses the timer; swipe left/right dismisses.
 
 ### `picker` — single-choice sheet
-* Trigger: `data-component="picker" data-title="Theme" data-picker-options='[{"id":"light","label":"Light"}]' data-picker-value="light"` → updates `data-value`, emits `orbit:picker:change {value, option}` on the trigger.
-* Programmatic: `openPicker({ title, subtitle, options, value, onSelect, onClose })`.
+* Trigger: `data-component="picker" data-title="Theme" data-picker-options='[{"id":"light","label":"Light"}]' data-picker-value="light"` → updates `data-value`, emits `orbit:picker:change {value, option}` on the trigger. Add `data-picker-update="true"` to also replace the trigger label with the selected option.
+* Programmatic: `openPicker({ title, subtitle, options, value, onSelect, onClose })`. Options are `{id, label, description?, icon?, disabled?}`; icons can be `icon()` names or one/two-character strings.
 
 ### `lightbox` — zoomable album viewer
-* Declarative image: `<img data-component="lightbox" data-lightbox-src="…">` or container `data-lightbox-items='[{src,alt,caption}]'` (children thumbnails `[data-lightbox-item]`).
-* Programmatic: `openLightbox({ items:[{src,alt,caption,name,time}], index, onClose, onChange })` → `{ el, close(reason), goTo(index, opts), index, isOpen }`.
+* Declarative: `<img data-component="lightbox" data-lightbox-src="…">`, optional `data-lightbox-items='[{src,alt,caption,name,time}]'` to make the image the first item of an album; or a container with `data-lightbox-items` / child triggers `[data-lightbox-item data-lightbox-src]`.
+* Programmatic: `openLightbox({ items:[{src,alt,caption,name,time}], index, ariaLabel, onClose, onChange })` → `{ el, close(reason), goTo(index, opts), getZoom(), index, isOpen }`.
 * Gestures: pinch 1–4×, double-tap 1↔2.5× at focal point, bounded pan, horizontal album swipe at 1×, drag-down dismiss at 1× (>96 px or >900 px/s), backdrop click, Esc. Keys ←/→ page, +/− zoom, 0 reset, Home/End. Events: `orbit:lightbox:open/change/close`, `orbit:zoom:*`.
 
 ### `story-viewer` — stories with progress, hold-pause, reply
@@ -163,9 +163,9 @@ All export `attach(el, options)` (attachable), most export a programmatic opener
 * Events: `orbit:location:pick {place, source}`, `orbit:location:error {reason}`.
 
 ### `upload-queue` — progress, retry, cancel
-* Host: `<div data-component="upload-queue" data-simulate="true"></div>` → controller `add({name,size,thumb,failFirst})`, `retry(id)`, `remove(id)`, `clear()`. Pass `uploader(item, {onProgress, signal})` for real uploads.
-* Simulated rows advance ~1.6–2.4 s; `failFirst: true` fails once at 62 % so Retry is testable.
-* Events: `orbit:upload:add/progress/done/error/retry/remove`. Tracks are `role="progressbar"` with `aria-valuenow`.
+* Host: `<div data-component="upload-queue" data-simulate="true"></div>` → controller `add({name,size,thumb,kind,failFirst,durationMs,id})`, `retry(id)`, `remove(id)`, `clear()`, `get(id)`, `entries`. Pass `attach(el, { uploader, onComplete })` for real uploads; `autoStart: false` queues rows without starting.
+* Simulated rows advance ~1.6–2.4 s; `failFirst: true` fails once at 62 % so Retry is testable. A failing row shows a Retry button; the remove button cancels in-flight work.
+* Events: `orbit:upload:add/progress/done/error/retry/remove` (bubble from the row, detail `{id, item, progress?, message?}`). Tracks are `role="progressbar"` with `aria-valuenow`; status text is `aria-live="polite"`.
 
 ### `gallery-multiselect` — multi-photo picker
 ```html
@@ -173,9 +173,9 @@ All export `attach(el, options)` (attachable), most export a programmatic opener
      data-gallery-items='[{"id":"a","src":"assets/photos/valley.webp","thumb":"…"}]'></div>
 ```
 * Also reads children `[data-gallery-item data-id data-src data-thumb data-alt]`.
-* Tap/click select with order badges, Shift range, ordered tray with drag reorder (Alt+←/→ keyboard, Delete removes), swipe preview lightbox, Done button. Controller: `getSelected(), clear(), openPreview(startId)`.
-* Events: `orbit:gallery:change {ids,items,count,max}`, `:reorder`, `:limit`, `:preview`, `:done`.
-* Composes `multi-select` + `drag-reorder` + `lightbox`.
+* Tap/click select with order badges, Shift range, ordered tray with drag reorder (Alt+←/→ keyboard, Delete removes), double-tap tile or Preview button opens the swipeable lightbox, Done button emits the ordered selection. Controller: `getSelected(), selected, getItems(), clear(), select(id), openPreview(startId)`.
+* Events: `orbit:gallery:change {ids,items,count,max}`, `:reorder {order,ids}`, `:limit {max,count}`, `:preview {index,count}`, `:preview-change`, `:preview-close`, `:done {ids,items}`.
+* Composes `multi-select` + `drag-reorder` + `lightbox`. Pass `onDone(ids, items)` to attach the upload queue.
 
 ### `thread-panel` — Slack-style thread side panel
 ```html
@@ -187,8 +187,9 @@ All export `attach(el, options)` (attachable), most export a programmatic opener
   <form data-thread-form><textarea data-thread-input data-composer></textarea><button type="submit">Send</button></form>
 </aside>
 ```
-* Desktop: slides in beside content with resizable width (persisted); compact (≤720 px): modal with focus trap, scroll lock, inert background. Enter sends, Shift+Enter newline, Esc closes, `@` people / `/` commands via `autocomplete`.
-* Events: `orbit:thread:open {id,title}`, `:close {id,reason}`, `:closed`, `:reply {id,text,reply}`.
+* Desktop: slides in beside content with resizable width (drag the left edge of the panel, ←/→ keys; persisted in `localStorage` under `orbit:resize:orbit-thread-width`); `data-width="340"` / `options.width` sets initial width. Compact (window ≤720 px, or `data-compact="true"`): modal with focus trap, scroll lock and focus restore. Enter sends, Shift+Enter newline, Esc closes, `@` people / `/` commands via `autocomplete`.
+* Controller: `open({trigger,title,subtitle,id})`, `close(reason)`, `toggle()`, `send()`, `addReply(text, opts)`, `setThread({title,subtitle,id})`, `input`, `isOpen`.
+* Events: `orbit:thread:open {id,title,compact}`, `:close {id,reason}`, `:closed {id,reason}`, `:reply {id,text,reply,source}`.
 
 ### `command-palette` — ⌘/Ctrl+K search
 * Host: `<div data-component="command-palette" data-palette-items='[{"id":"mira","label":"Mira Chen","section":"People","description":"@mira","icon":"users"}]'></div>` or children `[data-palette-item]`.
@@ -196,10 +197,14 @@ All export `attach(el, options)` (attachable), most export a programmatic opener
 * Events: `orbit:palette:open {count}`, `orbit:palette:select {id,item,index,query}`, `orbit:palette:close {reason}`.
 
 ### `autocomplete` — inline @mention / slash menu for inputs & textareas
-* `attach(input, { triggers, sources, onSelect })` or `data-component="autocomplete"` with `data-*` options. Keyboard ↑/↓, Enter/Tab insert (does not submit the form), Esc closes. Emits `orbit:autocomplete:*`.
+* `attach(input, { people, commands, onSelect })` (aliases: `mentions`/`slashes`, or per-trigger `{'@': [...], '/': [...]}`) or declarative `data-component="autocomplete"` with `data-people='[…]'` / `data-commands='[…]'` JSON. Items: `{id, label, insert?, description?, icon?, hint?, keywords?}`.
+* Trigger: `@` or `/` at a word boundary before the caret. Keyboard ↑/↓/Home/End navigate, Enter/Tab insert (does not submit the host form), Esc closes; click/tap inserts. Controller: `close(), isOpen(), items(), selectIndex(i)`.
+* Events: `orbit:autocomplete:open {trigger,query,count}`, `:close {reason}`, `:select {trigger,query,item}`. Composes into `thread-panel`.
 
 ### `resizable-panes` — draggable divider
-* `attach(handle, { container, pane, min, max, axis, keyboard })` or `data-component="resizable-panes"` on the divider. Pointer drag + keyboard ←/→ (Shift = larger step), double-click resets, ratio persisted. Emits `orbit:resize:change`.
+* `attach(handle, { target, side:'left'|'right'|'top'|'bottom', min=180, max=520, initial=280, step=16, keyboard=true, persistKey })` or declarative `data-component="resizable-panes" data-target="#sidebar" data-side="left" data-min="160" data-max="320" data-initial="240"` on the divider element. `side` is where the pane sits relative to the divider, so dragging away from that edge grows the pane.
+* Pointer drag + keyboard `←/→` or `↑/↓` (Shift = 3× step), Home/End jump to min/max, double-click or Enter resets to `initial`. `persistKey` stores px in `localStorage` (`orbit:resize:<key>`). Controller: `size`, `set(px)`, `reset()`, `target`.
+* Events: `orbit:resize:start`, `:move`, `:end`, `:reset` with `{size, target, source?}`. ARIA `role="separator"` + `aria-valuenow/min/max/text`. Used by `thread-panel`.
 
 ### `shortcuts` — global keyboard shortcuts + help sheet
 * Attach to `<body>` or `<html>`: `<body data-component="shortcuts" data-shortcuts-extra='{"mod+shift+p":"Palette"}'>`.
@@ -207,7 +212,7 @@ All export `attach(el, options)` (attachable), most export a programmatic opener
 * Events: `orbit:shortcuts:search/navigate/open/reply/react/escape/help-open/help-close/space/action`. `DEFAULT_SHORTCUTS` exported.
 
 ### `icons`
-`icon(name, {size=20, className='orbit-icon', strokeWidth=1.75})` returns an inline SVG string; `iconNames()` lists names. 24 grid, 1.75 stroke, round caps.
+`icon(name, {size=20, className='orbit-icon', strokeWidth=1.75})` returns an inline `<svg>` DOM element; `iconNames()` lists names. 24 grid, 1.75 stroke, round caps. Lab/demo markup or `h('span')` can append it directly; no icon font or external sprite.
 
 ## Styling
 
@@ -425,8 +430,4 @@ compress-before-upload file picker, and a cached/coalesced GET demo).
 
 ## Lab
 
-`web/lab.html` is a standalone playground: motion tokens, sheets, menus,
-reaction tray, toasts, picker, lightbox, stories, voice recorder, location
-picker, upload queue, gallery multiselect, thread panel + command palette, and
-theme / reduced-motion / haptics toggles. Serve `web/` over HTTP and open
-`/lab.html`.
+`web/lab.html` is a standalone playground: motion tokens, edge-back / FLIP / hero transitions, low-data mode, pager, multi-select + drag reorder, swipe-to-reply + long-press tray/menu, sheets, menus, reaction tray, toasts, picker, lightbox album + inline pinch-zoom, reels, gallery + upload queue, stories, location picker, UI-ready button showcase, voice recorder, thread panel + autocomplete + command palette, and desktop/mobile-frame, theme, reduced-motion, data-saver and haptics toggles. Serve `web/` over HTTP and open `/lab.html`. See `web/js/OPEN-SOURCE.md` for the dependency/licence provenance policy.

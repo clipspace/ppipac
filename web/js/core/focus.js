@@ -34,7 +34,9 @@ export function focusFirst(root, fallback = null) {
 const trapStack = [];
 
 /**
- * createFocusTrap(container, { initialFocus, returnFocus=true, autoFocus=true, onEscape })
+ * createFocusTrap(container, { initialFocus, returnFocus=true, autoFocus=true, onEscape, returnFocusTarget })
+ * `returnFocusTarget` (element or function) is captured before activation when
+ * the trigger may be made inert while the overlay is open (e.g. bottom sheets).
  * Returns { activate(), deactivate({restore}), active, container }.
  */
 export function createFocusTrap(container, options = {}) {
@@ -43,6 +45,7 @@ export function createFocusTrap(container, options = {}) {
     returnFocus = true,
     autoFocus = true,
     onEscape = null,
+    returnFocusTarget = null,
   } = options;
   let active = false;
   let previous = null;
@@ -113,7 +116,9 @@ export function createFocusTrap(container, options = {}) {
     activate() {
       if (active) return trap;
       active = true;
-      previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const explicit = typeof returnFocusTarget === 'function' ? returnFocusTarget() : returnFocusTarget;
+      if (explicit instanceof HTMLElement && explicit.isConnected) previous = explicit;
+      else previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       trapStack.push(trap);
       document.addEventListener('keydown', onKeydown);
       document.addEventListener('focusin', onFocusIn);

@@ -134,6 +134,7 @@ export const attach = makeAttachable('sheet', (root, options = {}) => {
   let trap = null;
   let drag = null;
   let destroyed = false;
+  let restoreFocus = null;
 
   // Make sure diaglog semantics exist even on hand-written markup.
   if (!sheet.hasAttribute('role')) sheet.setAttribute('role', 'dialog');
@@ -188,8 +189,8 @@ export const attach = makeAttachable('sheet', (root, options = {}) => {
     root.classList.remove('is-open');
     root.dataset.state = 'closed';
     markOverlay(root, false);
-    if (trap) { trap.deactivate({ restore: true }); trap = null; }
     restoreInert();
+    if (trap) { trap.deactivate({ restore: true }); trap = null; }
     unlockScroll();
     emit(root, 'orbit:sheet:closed', { id, sheet });
     options.onClose?.();
@@ -204,12 +205,15 @@ export const attach = makeAttachable('sheet', (root, options = {}) => {
     root.classList.add('is-open');
     root.dataset.state = 'open';
     const index = opts.index != null ? opts.index : opts.detent != null ? detentIndexFor(detents, opts.detent) : initialIndex;
+    // Capture the trigger before inerting siblings (inerting can blur it).
+    restoreFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     lockScroll();
     markOverlay(root, true);
     inertSiblings();
     trap = createFocusTrap(sheet, {
       initialFocus: options.initialFocus || null,
       returnFocus: true,
+      returnFocusTarget: restoreFocus,
       onEscape: () => api.close('escape'),
     });
     // Lazily create drag-sheet once the sheet is visible (needs layout).
