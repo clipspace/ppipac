@@ -143,6 +143,23 @@ fn env_nonempty(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// True when a bare command resolves on PATH or an explicit path exists.
+fn command_available(path: &Path) -> bool {
+    let text = path.as_os_str();
+    if text.is_empty() {
+        return false;
+    }
+    if path.is_absolute() || path.components().count() > 1 {
+        return path.is_file();
+    }
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| {
+            let candidate = dir.join(path);
+            candidate.is_file()
+        })
+    })
+}
+
 fn parse_env_number<T>(name: &str, default: T) -> anyhow::Result<T>
 where
     T: std::str::FromStr,
@@ -279,16 +296,38 @@ impl SttConfig {
         }
     }
 
+    /// Effective input byte limit, including provider-specific sync caps.
+    #[must_use]
+    pub fn effective_max_bytes(&self) -> u64 {
+        match self.provider {
+            // Speech V1 synchronous recognize caps requests at ~10 MB.
+            SttProvider::Google => self.max_bytes.min(10 * 1024 * 1024),
+            _ => self.max_bytes,
+        }
+    }
+
+    /// Effective audio duration limit, including provider-specific sync caps.
+    #[must_use]
+    pub fn effective_max_duration_ms(&self) -> u64 {
+        match self.provider {
+            // Speech V1 synchronous recognize supports ~1 minute per request.
+            SttProvider::Google => self.max_duration_ms.min(60_000),
+            _ => self.max_duration_ms,
+        }
+    }
+
     /// True when the selected provider has the configuration it needs.
     #[must_use]
     pub fn provider_ready(&self) -> bool {
         match self.provider {
             SttProvider::Whisper => {
-                self.whisper_bin.as_ref().is_some_and(|path| path.exists())
+                self.whisper_bin
+                    .as_ref()
+                    .is_some_and(|path| command_available(path))
                     && self
                         .whisper_model
                         .as_ref()
-                        .is_some_and(|path| path.exists())
+                        .is_some_and(|path| path.is_file())
             }
             SttProvider::Gemini => self.gemini_api_key.is_some(),
             SttProvider::Google => {
@@ -385,6 +424,15 @@ impl SttService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard.remove(&message_id);
+    }
+
+    /// True while a background job still owns the single-flight slot.
+    #[must_use]
+    pub fn is_in_flight(&self, message_id: Uuid) -> bool {
+        self.inflight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&message_id)
     }
 
     async fn transcribe(&self, wav: &[u8], duration_ms: u64) -> Result<SttOutput, SttError> {
@@ -618,11 +666,21 @@ pub fn spawn_job(state: Arc<AppState>, user_id: Uuid, message_id: Uuid, media_id
             message_id,
         };
         let timeout = Duration::from_millis(service.config.timeout_ms.max(1));
-        let result =
+        // Queue wait is not part of the provider timeout; once a permit is
+        // held, decode + provider work must finish within the configured cap.
+        let permit = match service.semaphore.clone().acquire_owned().await {
+            Ok(permit) => Some(permit),
+            Err(_) => None,
+        };
+        let result = if permit.is_some() {
             match tokio::time::timeout(timeout, run_limited(&state, user_id, media_id)).await {
                 Ok(result) => result,
                 Err(_) => Err(SttError::new("transcription_timeout")),
-            };
+            }
+        } else {
+            Err(SttError::new("transcription_unavailable"))
+        };
+        drop(permit);
         finalize(&state, user_id, message_id, media_id, result).await;
     });
 }
@@ -633,12 +691,6 @@ async fn run_limited(
     media_id: Uuid,
 ) -> Result<SttOutput, SttError> {
     let service = Arc::clone(&state.stt);
-    let _permit = service
-        .semaphore
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|_| SttError::new("transcription_unavailable"))?;
     let user = state
         .db
         .find_user_by_id(user_id)
@@ -653,14 +705,29 @@ async fn run_limited(
         .read_media_bytes(media_id)
         .await
         .map_err(|_| SttError::new("audio_decode_failed"))?;
-    if media.size_bytes > service.config.max_bytes
-        || u64::try_from(bytes.len()).unwrap_or(u64::MAX) > service.config.max_bytes
+    if media.view_once || media.ephemeral || media.expires_at.is_some() {
+        return Err(SttError::new("transient_media"));
+    }
+    if let Some(message_state) = storage
+        .media_message_state(media_id)
+        .await
+        .map_err(|_| SttError::new("transcription_failed"))?
+    {
+        if message_state.view_once {
+            return Err(SttError::new("transient_media"));
+        }
+        if message_state.deleted_or_hidden || message_state.chat_left {
+            return Err(SttError::new("transcription_failed"));
+        }
+    }
+    if media.size_bytes > service.config.effective_max_bytes()
+        || u64::try_from(bytes.len()).unwrap_or(u64::MAX) > service.config.effective_max_bytes()
     {
         return Err(SttError::new("audio_too_large"));
     }
     if media
         .duration_ms
-        .is_some_and(|duration| duration > service.config.max_duration_ms)
+        .is_some_and(|duration| duration > service.config.effective_max_duration_ms())
     {
         return Err(SttError::new("audio_too_long"));
     }
@@ -672,10 +739,20 @@ async fn run_limited(
         &service.config.ffmpeg_bin,
         &service.config.ffprobe_bin,
         &bytes,
-        service.config.max_duration_ms,
+        service.config.effective_max_duration_ms(),
     )
     .await?;
-    service.transcribe(&decoded.wav, decoded.duration_ms).await
+    let output = service
+        .transcribe(&decoded.wav, decoded.duration_ms)
+        .await?;
+    let text = output.text.trim();
+    if text.is_empty() {
+        return Err(SttError::new("transcription_empty"));
+    }
+    Ok(SttOutput {
+        text: text.to_owned(),
+        language: output.language,
+    })
 }
 
 async fn finalize(
@@ -694,6 +771,22 @@ async fn finalize(
         tracing::debug!("stt job finished while vault was locked; leaving status pending");
         return;
     };
+    let mut result = result;
+    if result.is_ok() {
+        // Re-check transient/deleted state before publishing a transcript.
+        let transient = match storage.get_media(media_id).await {
+            Ok(Some(media)) => media.view_once || media.ephemeral || media.expires_at.is_some(),
+            _ => true,
+        };
+        let hidden = match storage.media_message_state(media_id).await {
+            Ok(Some(state)) => state.view_once || state.deleted_or_hidden || state.chat_left,
+            Ok(None) => false,
+            Err(_) => true,
+        };
+        if transient || hidden {
+            result = Err(SttError::new("transient_media"));
+        }
+    }
     let update = match &result {
         Ok(output) => storage
             .set_media_transcription_ready(media_id, &output.text, output.language.as_deref())
@@ -785,6 +878,8 @@ fn ffprobe_args(input: &Path) -> Vec<OsString> {
     vec![
         "-v".into(),
         "error".into(),
+        "-protocol_whitelist".into(),
+        "file".into(),
         "-show_entries".into(),
         "format=duration".into(),
         "-of".into(),
@@ -801,6 +896,8 @@ fn ffmpeg_decode_args(input: &Path, output: &Path, max_duration_ms: u64) -> Vec<
         "error".into(),
         "-nostdin".into(),
         "-y".into(),
+        "-protocol_whitelist".into(),
+        "file".into(),
         "-i".into(),
         input.as_os_str().to_os_string(),
         "-vn".into(),
@@ -1302,10 +1399,49 @@ mod tests {
         assert_eq!(strings[ac_idx + 1], "1");
         let t_idx = strings.iter().position(|v| v == "-t").expect("-t");
         assert_eq!(strings[t_idx + 1], "300.000");
-        let probe = ffprobe_args(Path::new("/tmp/in.ogg"));
-        assert!(probe
+        let protocol_idx = strings
             .iter()
-            .any(|value| value.to_string_lossy().contains("format=duration")));
+            .position(|v| v == "-protocol_whitelist")
+            .expect("-protocol_whitelist");
+        assert_eq!(strings[protocol_idx + 1], "file");
+        let probe = ffprobe_args(Path::new("/tmp/in.ogg"));
+        let probe_strings: Vec<String> = probe
+            .iter()
+            .map(|value| value.to_string_lossy().into_owned())
+            .collect();
+        assert!(probe_strings
+            .iter()
+            .any(|value| value.contains("format=duration")));
+        let probe_protocol = probe_strings
+            .iter()
+            .position(|v| v == "-protocol_whitelist")
+            .expect("-protocol_whitelist");
+        assert_eq!(probe_strings[probe_protocol + 1], "file");
+    }
+
+    #[test]
+    fn provider_limits_and_bare_command_resolution() {
+        let mut config = SttConfig::test();
+        config.provider = SttProvider::Google;
+        config.max_bytes = 20 * 1024 * 1024;
+        config.max_duration_ms = 300_000;
+        assert_eq!(config.effective_max_bytes(), 10 * 1024 * 1024);
+        assert_eq!(config.effective_max_duration_ms(), 60_000);
+        config.provider = SttProvider::Gemini;
+        assert_eq!(config.effective_max_bytes(), 20 * 1024 * 1024);
+        assert_eq!(config.effective_max_duration_ms(), 300_000);
+
+        assert!(command_available(Path::new("sh")));
+        assert!(!command_available(Path::new(
+            "/definitely/missing/whisper-cli"
+        )));
+        assert!(!command_available(Path::new("")));
+        config.provider = SttProvider::Whisper;
+        config.whisper_bin = Some(PathBuf::from("sh"));
+        config.whisper_model = Some(PathBuf::from("/definitely/missing.bin"));
+        assert!(!config.provider_ready());
+        config.whisper_model = Some(std::env::current_exe().expect("current exe"));
+        assert!(config.provider_ready());
     }
 
     #[test]

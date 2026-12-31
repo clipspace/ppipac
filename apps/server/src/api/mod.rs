@@ -12752,6 +12752,46 @@ fn transcribe_vault_error(error: AppError) -> AppError {
     }
 }
 
+/// View-once, ephemeral, expired, deleted, hidden or tombstoned-chat media
+/// must never be decrypted for STT or have a transcript persisted/broadcast.
+async fn ensure_transcribable_media(
+    storage: &UserStorage,
+    message: &Message,
+    media: &MediaRef,
+) -> Result<(), AppError> {
+    if message.view_once
+        || message.deleted
+        || media.view_once
+        || media.ephemeral
+        || media.expires_at.is_some()
+    {
+        return Err(AppError::bad_request_code(
+            "transient_media",
+            "view-once or ephemeral media cannot be transcribed",
+        ));
+    }
+    if let Some(state) = storage.media_message_state(media.id).await? {
+        if state.view_once {
+            return Err(AppError::bad_request_code(
+                "transient_media",
+                "view-once or ephemeral media cannot be transcribed",
+            ));
+        }
+        if state.deleted_or_hidden || state.chat_left {
+            return Err(AppError::not_found("message not found"));
+        }
+    }
+    Ok(())
+}
+
+fn has_ready_transcript(media: &MediaRef) -> bool {
+    media
+        .transcription
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty())
+        && matches!(media.transcription_status.as_deref(), None | Some("ready"))
+}
+
 async fn transcribe_message(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
@@ -12771,14 +12811,15 @@ async fn transcribe_message(
             "message is not an audio voice note",
         ));
     }
-    if media.transcription_status.as_deref() == Some("ready") && media.transcription.is_some() {
+    ensure_transcribable_media(&storage, &message, media).await?;
+    if has_ready_transcript(media) {
         return Ok((
             StatusCode::OK,
             Json(TranscriptResponse::from_media(id, media)),
         ));
     }
     let limits = state.stt.config();
-    if media.size_bytes > limits.max_bytes {
+    if media.size_bytes > limits.effective_max_bytes() {
         return Err(AppError::payload_too_large_code(
             "audio_too_large",
             "audio is too large to transcribe",
@@ -12786,7 +12827,7 @@ async fn transcribe_message(
     }
     if media
         .duration_ms
-        .is_some_and(|duration| duration > limits.max_duration_ms)
+        .is_some_and(|duration| duration > limits.effective_max_duration_ms())
     {
         return Err(AppError::bad_request_code(
             "audio_too_long",
@@ -12794,6 +12835,24 @@ async fn transcribe_message(
         ));
     }
     if !state.stt.claim(id) {
+        // A job may have persisted its terminal answer just before releasing
+        // the claim; report that answer instead of a stale `pending`.
+        let latest = load_message(&storage, id).await?;
+        if let Some(latest_media) = latest.media.as_ref() {
+            let status = latest_media.transcription_status.as_deref();
+            if status == Some("ready") && has_ready_transcript(latest_media) {
+                return Ok((
+                    StatusCode::OK,
+                    Json(TranscriptResponse::from_media(id, latest_media)),
+                ));
+            }
+            if matches!(status, Some("failed" | "unavailable")) {
+                return Ok((
+                    StatusCode::ACCEPTED,
+                    Json(TranscriptResponse::from_media(id, latest_media)),
+                ));
+            }
+        }
         return Ok((StatusCode::ACCEPTED, Json(TranscriptResponse::pending(id))));
     }
     if let Err(error) = storage.set_media_transcription_pending(media.id).await {
@@ -12822,6 +12881,24 @@ async fn message_transcript(
             "not_audio",
             "message is not an audio voice note",
         ));
+    }
+    ensure_transcribable_media(&storage, &message, media).await?;
+    if media.transcription_status.as_deref() == Some("pending") && !state.stt.is_in_flight(id) {
+        // Server restart or vault lock interrupted the job; settle the stale
+        // pending row to a retryable failure instead of leaving it pending.
+        if storage
+            .set_media_transcription_failed(media.id, "failed", "transcription_interrupted")
+            .await
+            .is_ok()
+        {
+            if let Ok(Some(updated)) = storage.get_message(id).await {
+                broadcast_message_event(&state, session.user.id, "message.updated", &updated);
+            }
+            let settled = load_message(&storage, id).await?;
+            if let Some(settled_media) = settled.media.as_ref() {
+                return Ok(Json(TranscriptResponse::from_media(id, settled_media)));
+            }
+        }
     }
     Ok(Json(TranscriptResponse::from_media(id, media)))
 }
@@ -58059,6 +58136,66 @@ mod tests {
             ))
             .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // View-once / ephemeral audio is refused before decrypting or sending
+        // anything to a provider, and stale `pending` rows settle to failed.
+        let view_once_media = storage
+            .insert_media(
+                NewMedia {
+                    id: None,
+                    kind: MediaKind::Audio,
+                    mime_type: "audio/ogg".to_owned(),
+                    file_name: Some("secret.ogg".to_owned()),
+                    width: None,
+                    height: None,
+                    duration_ms: Some(500),
+                    view_once: true,
+                    ephemeral: false,
+                    expires_at: None,
+                    voice_note: true,
+                    waveform: None,
+                    transcription: None,
+                    transcription_status: None,
+                },
+                &tiny_wav_ms(100),
+            )
+            .await
+            .expect("view-once media");
+        let view_once_message =
+            insert_test_message(&storage, chat.id, "view-once-voice-1", None, now(), |new| {
+                new.kind = MessageKind::Voice;
+                new.media_id = Some(view_once_media.id);
+                new.view_once = true;
+            })
+            .await;
+        for method in [Method::GET, Method::POST] {
+            let uri = if method == Method::GET {
+                format!("/api/v1/messages/{}/transcript", view_once_message.id)
+            } else {
+                format!("/api/v1/messages/{}/transcribe", view_once_message.id)
+            };
+            let (status, body) = server
+                .json(json_request(method, &uri, &json!({}), Some(&token)))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(body["error"]["code"], "transient_media");
+        }
+
+        let (message_id, stale_media_id) =
+            upload_voice_message(&server, &token, &storage, chat.id, None).await;
+        storage
+            .set_media_transcription_pending(stale_media_id)
+            .await
+            .expect("stale pending");
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/messages/{message_id}/transcript"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "failed");
+        assert_eq!(body["error"], "transcription_interrupted");
 
         // Locked encrypted vault answers 423 with `vault_locked` on POST.
         let (locked_token, _locked_user, _key) = register_encrypted(&server, "stt-locked").await;

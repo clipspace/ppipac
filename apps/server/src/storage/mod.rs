@@ -1861,6 +1861,9 @@ impl UserStorage {
         // this user's key, so it runs here rather than in the keyless schema
         // migration.
         storage.migrate_legacy_placeholders().await?;
+        if let Err(error) = storage.migrate_legacy_transcriptions().await {
+            tracing::warn!(%error, "legacy transcript encryption migration failed");
+        }
         // LID merge for every alias this database knows, including the
         // Phase-0 allow-list. Backups live only on the user's Google Drive, so
         // no server copy is taken here: each pair runs in its own SQLite
@@ -1970,6 +1973,43 @@ impl UserStorage {
         crypto::decrypt_field(self.key()?, &aad, &value)
             .map(Some)
             .map_err(|error| AppError::internal(format_args!("could not decrypt {field}: {error}")))
+    }
+
+    /// Encrypt pre-existing plaintext transcripts in encrypted vaults once.
+    /// New rows are always encrypted on write; this upgrades legacy rows.
+    async fn migrate_legacy_transcriptions(&self) -> Result<usize, AppError> {
+        if self.mode != StorageMode::Encrypted {
+            return Ok(0);
+        }
+        let rows = sqlx::query(
+            "SELECT id, transcription FROM media \
+             WHERE transcription IS NOT NULL AND transcription_enc = 0",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut changed = 0usize;
+        for row in rows {
+            let raw_id: String = row.try_get("id")?;
+            let Ok(id) = Uuid::parse_str(&raw_id) else {
+                continue;
+            };
+            let Some(text): Option<String> = row.try_get("transcription")? else {
+                continue;
+            };
+            let aad = self.aad("media.transcription", id);
+            let stored = crypto::encrypt_field(self.key()?, &aad, &text);
+            let result = sqlx::query(
+                "UPDATE media SET transcription = ?, transcription_enc = 1 \
+                 WHERE id = ? AND transcription_enc = 0 AND transcription = ?",
+            )
+            .bind(&stored)
+            .bind(&raw_id)
+            .bind(&text)
+            .execute(&self.pool)
+            .await?;
+            changed += usize::try_from(result.rows_affected()).unwrap_or(0);
+        }
+        Ok(changed)
     }
 
     /* --------------------------------------------------------------------- */
@@ -6257,6 +6297,20 @@ impl UserStorage {
             .await?;
         if transient {
             self.exclude_media_from_cloud(copy.id).await?;
+        }
+        if media.transcription_language.is_some() || media.transcription_error.is_some() {
+            sqlx::query(
+                "UPDATE media SET transcription_language = ?, transcription_error = ? WHERE id = ?",
+            )
+            .bind(media.transcription_language.as_deref())
+            .bind(media.transcription_error.as_deref())
+            .bind(copy.id.to_string())
+            .execute(&self.pool)
+            .await?;
+            return self
+                .get_media(copy.id)
+                .await?
+                .ok_or_else(|| AppError::internal("copied media disappeared"));
         }
         Ok(copy)
     }
@@ -14589,7 +14643,7 @@ mod tests {
         // Legacy plaintext rows (transcription_enc = 0) still read safely.
         sqlx::query(
             "UPDATE media SET transcription = ?, transcription_enc = 0, \
-             transcription_status = 'ready', transcription_language = NULL, \
+             transcription_status = 'ready', transcription_language = 'cs', \
              transcription_error = NULL WHERE id = ?",
         )
         .bind("starý prostý přepis")
@@ -14612,6 +14666,49 @@ mod tests {
             legacy_msg.media.as_ref().unwrap().transcription.as_deref(),
             Some("starý prostý přepis")
         );
+
+        // Opening/migrating a vault re-encrypts legacy plaintext transcripts.
+        assert_eq!(
+            storage
+                .migrate_legacy_transcriptions()
+                .await
+                .expect("migrate"),
+            1
+        );
+        let stored: (String, i64) =
+            sqlx::query_as("SELECT transcription, transcription_enc FROM media WHERE id = ?")
+                .bind(media.id.to_string())
+                .fetch_one(storage.pool())
+                .await
+                .expect("migrated row");
+        assert_eq!(stored.1, 1);
+        assert_ne!(stored.0, "starý prostý přepis");
+        let migrated = storage
+            .get_media(media.id)
+            .await
+            .expect("get")
+            .expect("media");
+        assert_eq!(
+            migrated.transcription.as_deref(),
+            Some("starý prostý přepis")
+        );
+
+        // Forward/copy re-encrypts the transcript and preserves language.
+        let copy = storage
+            .copy_media_reset_transient(&migrated.to_ref(), false)
+            .await
+            .expect("copy");
+        assert_ne!(copy.id, media.id);
+        assert_eq!(copy.transcription.as_deref(), Some("starý prostý přepis"));
+        assert_eq!(copy.transcription_language.as_deref(), Some("cs"));
+        let copy_raw: (String, i64) =
+            sqlx::query_as("SELECT transcription, transcription_enc FROM media WHERE id = ?")
+                .bind(copy.id.to_string())
+                .fetch_one(storage.pool())
+                .await
+                .expect("copy raw row");
+        assert_eq!(copy_raw.1, 1);
+        assert_ne!(copy_raw.0, "starý prostý přepis");
     }
 
     #[tokio::test]

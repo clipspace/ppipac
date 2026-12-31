@@ -2642,8 +2642,9 @@ paths:
         `status=pending`. Retrying a `failed`/`unavailable` row is allowed.
         The finished text is stored encrypted at rest in encrypted vaults and
         broadcast via WebSocket `message.updated`. A locked vault returns 423
-        with code `vault_locked`; non-audio returns 400 `not_audio`; size and
-        duration limits return 413 `audio_too_large` / 400 `audio_too_long`.
+        with code `vault_locked`; non-audio returns 400 `not_audio`;
+        view-once/ephemeral/deleted audio returns 400 `transient_media`; size
+        and duration limits return 413 `audio_too_large` / 400 `audio_too_long`.
       parameters:
         - $ref: "#/components/parameters/MessageId"
       responses:

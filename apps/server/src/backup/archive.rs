@@ -449,6 +449,15 @@ async fn scrub_vanishing(
         )
         .await?;
     }
+    // Transcript hardening columns may also be missing in snapshots of an
+    // account DB that has not been opened since upgrade.
+    for (name, definition) in [
+        ("transcription_enc", "INTEGER NOT NULL DEFAULT 0"),
+        ("transcription_language", "TEXT"),
+        ("transcription_error", "TEXT"),
+    ] {
+        storage::ensure_column(pool, "media", name, definition).await?;
+    }
 
     let mut vanishing: Vec<String> = Vec::new();
     {
