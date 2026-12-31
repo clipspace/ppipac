@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "halo-mobile"
+rootProject.name = "orbit-mobile"
 include(":app")

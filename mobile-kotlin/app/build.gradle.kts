@@ -7,15 +7,15 @@ plugins {
 }
 
 android {
-    namespace = "dev.halo.newdesign"
+    namespace = "dev.orbit.showcase"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.halo.newdesign"
+        applicationId = "dev.orbit.showcase"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "0.2.0"
     }
 
     buildTypes {
@@ -60,7 +60,6 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.material3:material3:1.4.0")
-    implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.1")
