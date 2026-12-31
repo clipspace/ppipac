@@ -47,6 +47,7 @@ use ppipac_desktop_core::polls::{
     next_poll_ballot, poll_can_close, poll_composer_presentation, same_ballot as same_poll_ballot,
 };
 use ppipac_desktop_core::realtime::{RealtimeEvent, RealtimeHandle};
+use ppipac_desktop_core::share::{self, ShareAction, ShareContext, SharePayload};
 use ppipac_desktop_core::sync;
 use ppipac_desktop_core::typing::{self, TypingStore};
 use ppipac_desktop_core::update;
@@ -923,8 +924,10 @@ pub enum Message {
     },
     /// 250ms cadence timer used only while a visible transcript is pending.
     TranscriptPollTick(Instant),
-    /// Copy a transcript and acknowledge it as ready to share.
-    ShareTranscript(String),
+    /// Share a prepared payload (desktop fallback copies it to the clipboard).
+    Share(SharePayload),
+    /// Nothing shareable for the requested item.
+    ShareUnavailable,
     SetReduceMotion(bool),
     SetAppearance(AppearanceMode),
     SetAppearanceDark(bool),
@@ -4835,10 +4838,8 @@ impl App {
                 }
                 self.maybe_transcript_polls(now)
             }
-            Message::ShareTranscript(value) => {
-                self.toast("Transcript copied — paste it to share.", ToastTone::Info);
-                iced::clipboard::write::<Message>(value)
-            }
+            Message::Share(payload) => self.perform_share(Some(payload)),
+            Message::ShareUnavailable => self.perform_share(None),
             Message::SetReduceMotion(value) => {
                 self.reduce_motion = value;
                 self.config.reduce_motion = value;
@@ -6229,6 +6230,218 @@ impl App {
             tone,
             at: Instant::now(),
         });
+    }
+
+    /// Apply a Share result to the toast state with friendly, localized-in-
+    /// English copy. Desktop has no native Linux share sheet, so successful
+    /// shares land as `Copied`.
+    fn apply_share_action(&mut self, action: ShareAction) {
+        let tone = if action.is_error() {
+            ToastTone::Error
+        } else if action.is_confirmation() {
+            ToastTone::Success
+        } else {
+            ToastTone::Info
+        };
+        self.toast(action.toast_text(), tone);
+    }
+
+    /// Copy a share payload to the clipboard asynchronously and acknowledge it.
+    /// Missing payloads produce the `Unavailable` message; clipboard failures
+    /// flow through `apply_share_action(ShareAction::Failed(_))`.
+    fn perform_share(&mut self, payload: Option<SharePayload>) -> Task<Message> {
+        let action = share::clipboard_share(payload.as_ref());
+        self.apply_share_action(action.clone());
+        match (action, payload) {
+            (ShareAction::Copied, Some(payload)) => {
+                iced::clipboard::write::<Message>(payload.clipboard_text())
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn share_sender_and_chat(&self, message: &WireMessage) -> (String, String) {
+        let chat = self
+            .chats
+            .iter()
+            .find(|entry| entry.chat.id == message.chat_id)
+            .map(|entry| &entry.chat);
+        let chat_title = chat.map(|chat| chat.title.clone()).unwrap_or_default();
+        let sender = if message.is_outgoing() {
+            "You".to_owned()
+        } else if chat.is_some_and(|chat| chat.kind == "direct") {
+            if chat_title.trim().is_empty() {
+                "Them".to_owned()
+            } else {
+                chat_title.clone()
+            }
+        } else {
+            message
+                .sender_name()
+                .map(str::to_owned)
+                .or_else(|| {
+                    self.participants
+                        .iter()
+                        .find(|participant| participant.id == message.sender_id)
+                        .and_then(|participant| {
+                            ppipac_desktop_core::sender::valid_display_name(
+                                participant.name.as_deref(),
+                            )
+                        })
+                })
+                .or_else(|| {
+                    self.contacts
+                        .iter()
+                        .find(|contact| contact.id == message.sender_id)
+                        .and_then(|contact| {
+                            ppipac_desktop_core::sender::valid_display_name(contact.name.as_deref())
+                        })
+                })
+                .unwrap_or_else(|| message.sender_id.clone())
+        };
+        (sender, chat_title)
+    }
+
+    fn share_payload_for_text(
+        &self,
+        message: &WireMessage,
+        text: Option<&str>,
+    ) -> Option<SharePayload> {
+        if message.deleted || message.view_once {
+            return None;
+        }
+        let (sender, chat_title) = self.share_sender_and_chat(message);
+        let ctx = ShareContext {
+            chat_id: &message.chat_id,
+            chat_title: &chat_title,
+            sender: &sender,
+            base_url: Some(self.config.server_url.as_str()),
+            message_id: Some(&message.id),
+        };
+        share::share_text(text?, &ctx)
+    }
+
+    fn share_payload_for_media(
+        &self,
+        message: &WireMessage,
+        media: &MediaRef,
+        caption: Option<&str>,
+    ) -> Option<SharePayload> {
+        if message.deleted || message.view_once {
+            return None;
+        }
+        let (sender, chat_title) = self.share_sender_and_chat(message);
+        let ctx = ShareContext {
+            chat_id: &message.chat_id,
+            chat_title: &chat_title,
+            sender: &sender,
+            base_url: Some(self.config.server_url.as_str()),
+            message_id: Some(&message.id),
+        };
+        share::share_media_message(message, media, caption, &ctx)
+    }
+
+    fn share_payload_for_poll(&self, message: &WireMessage, poll: &Poll) -> Option<SharePayload> {
+        if message.deleted || message.view_once {
+            return None;
+        }
+        let (sender, chat_title) = self.share_sender_and_chat(message);
+        let ctx = ShareContext {
+            chat_id: &message.chat_id,
+            chat_title: &chat_title,
+            sender: &sender,
+            base_url: Some(self.config.server_url.as_str()),
+            message_id: Some(&message.id),
+        };
+        share::share_poll(poll, &ctx)
+    }
+
+    fn share_payload_for_transcript(
+        &self,
+        message: &WireMessage,
+        transcript: &str,
+    ) -> Option<SharePayload> {
+        if message.deleted || message.view_once {
+            return None;
+        }
+        let (sender, chat_title) = self.share_sender_and_chat(message);
+        let ctx = ShareContext {
+            chat_id: &message.chat_id,
+            chat_title: &chat_title,
+            sender: &sender,
+            base_url: Some(self.config.server_url.as_str()),
+            message_id: Some(&message.id),
+        };
+        share::share_transcript(transcript, &ctx)
+    }
+
+    fn share_payload_for_link(&self, message: &WireMessage, url: &str) -> Option<SharePayload> {
+        if message.deleted || message.view_once {
+            return None;
+        }
+        let (sender, chat_title) = self.share_sender_and_chat(message);
+        let ctx = ShareContext {
+            chat_id: &message.chat_id,
+            chat_title: &chat_title,
+            sender: &sender,
+            base_url: Some(self.config.server_url.as_str()),
+            message_id: Some(&message.id),
+        };
+        share::share_link_url(url, None, &ctx)
+    }
+
+    fn share_payload_for_message(
+        &self,
+        message: &WireMessage,
+        caption: Option<&WireMessage>,
+    ) -> Option<SharePayload> {
+        if message.deleted || message.view_once {
+            return None;
+        }
+        let caption_text = caption.and_then(|caption| caption.text.as_deref());
+        if let Some(poll) = &message.poll {
+            return self.share_payload_for_poll(message, poll);
+        }
+        if let Some(media) = &message.media {
+            return self.share_payload_for_media(
+                message,
+                media,
+                caption_text.or(message.text.as_deref()),
+            );
+        }
+        self.share_payload_for_text(message, caption_text.or(message.text.as_deref()))
+    }
+
+    fn share_payload_for_contact(
+        &self,
+        chat: &Chat,
+        contact: Option<&Contact>,
+    ) -> Option<SharePayload> {
+        let raw_name = contact
+            .and_then(|contact| contact.name.as_deref())
+            .unwrap_or(chat.title.as_str());
+        let name = raw_name.trim();
+        let phone = contact
+            .and_then(|contact| contact.phone_number.as_deref())
+            .map(str::trim)
+            .filter(|phone| !phone.is_empty());
+        if name.is_empty() && phone.is_none() {
+            return None;
+        }
+        let profile = Contact {
+            id: chat.id.clone(),
+            name: (!name.is_empty()).then(|| name.to_owned()),
+            phone_number: phone.map(str::to_owned),
+            avatar_url: None,
+        };
+        let ctx = ShareContext {
+            chat_id: &chat.id,
+            chat_title: &chat.title,
+            sender: "",
+            base_url: Some(self.config.server_url.as_str()),
+            message_id: None,
+        };
+        share::share_contact(&profile, &ctx)
     }
 
     /// Surface a local SQLite write failure instead of silently pretending the
@@ -11019,6 +11232,206 @@ mod tests {
         assert!(app.voice_transcript_states.is_empty());
         assert!(app.transcripts.is_empty());
         assert!(app.voice_transcript_polls.is_empty());
+    }
+
+    fn share_test_models() -> (Chat, Contact, Poll, WireMessage) {
+        let chat = Chat {
+            id: "c1".to_owned(),
+            title: "Team chat".to_owned(),
+            kind: "group".to_owned(),
+            avatar_url: None,
+            last_message_at: None,
+            unread_count: 0,
+            archived: false,
+            muted: false,
+            notification_level: NotificationLevel::All,
+            muted_until: None,
+            native_polls: None,
+            snoozed_until: None,
+            remote_id: None,
+            source: "local".to_owned(),
+            account_id: None,
+            last_message_preview: None,
+            disappearing_seconds: None,
+            pinned_messages: Vec::new(),
+        };
+        let contact = Contact {
+            id: "alice".to_owned(),
+            name: Some("Alice".to_owned()),
+            phone_number: Some("+420 123".to_owned()),
+            avatar_url: None,
+        };
+        let poll = Poll {
+            id: "poll-1".to_owned(),
+            question: "Lunch?".to_owned(),
+            options: vec![
+                ppipac_desktop_core::models::PollOption {
+                    id: "o1".to_owned(),
+                    text: "Thai".to_owned(),
+                },
+                ppipac_desktop_core::models::PollOption {
+                    id: "o2".to_owned(),
+                    text: "Pizza".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: false,
+            expires_at: None,
+            closed: false,
+            native: false,
+            votes: Vec::new(),
+            voters: Vec::new(),
+            totals: Vec::new(),
+            counts_partial: false,
+        };
+        let mut message = saved("m1");
+        message.chat_id = "c1".to_owned();
+        message.sender_id = "alice".to_owned();
+        message.raw_metadata = Some(serde_json::json!({ "desktop_sender_name": "Alice" }));
+        (chat, contact, poll, message)
+    }
+
+    #[test]
+    fn share_action_toasts_confirmations_and_friendly_errors() {
+        let mut app = test_app();
+
+        app.apply_share_action(ShareAction::Copied);
+        let toast = app.toast.as_ref().expect("toast");
+        assert_eq!(toast.tone, ToastTone::Success);
+        assert!(toast.text.contains("Copied to clipboard"));
+
+        app.apply_share_action(ShareAction::Shared);
+        let toast = app.toast.as_ref().expect("toast");
+        assert_eq!(toast.tone, ToastTone::Success);
+        assert_eq!(toast.text, "Shared.");
+
+        app.apply_share_action(ShareAction::Unavailable);
+        let toast = app.toast.as_ref().expect("toast");
+        assert_eq!(toast.tone, ToastTone::Info);
+        assert_eq!(toast.text, "Nothing to share here.");
+
+        app.apply_share_action(ShareAction::Failed("clipboard busy".to_owned()));
+        let toast = app.toast.as_ref().expect("toast");
+        assert_eq!(toast.tone, ToastTone::Error);
+        assert!(toast.text.contains("Couldn't share: clipboard busy"));
+    }
+
+    #[test]
+    fn share_message_copies_payload_and_marks_confirmation_toast() {
+        let (chat, _, _, message) = share_test_models();
+        let mut app = test_app();
+        app.chats = vec![ChatWithLastMessage {
+            chat,
+            last_message: None,
+        }];
+        app.selected_chat = Some("c1".to_owned());
+        app.messages = vec![message.clone()];
+
+        let payload = app
+            .share_payload_for_message(&message, None)
+            .expect("payload");
+        let clipboard = payload.clipboard_text();
+        assert!(clipboard.contains("Alice in Team chat:"));
+        assert!(clipboard.contains("Saved m1"));
+        assert!(clipboard.contains("https://ppipac.solta.tech/app/chat/c1?message=m1"));
+
+        let _ = app.update(Message::Share(payload));
+        let toast = app.toast.as_ref().expect("toast");
+        assert_eq!(toast.tone, ToastTone::Success);
+        assert!(toast.text.contains("Copied to clipboard"));
+
+        let _ = app.update(Message::ShareUnavailable);
+        let toast = app.toast.as_ref().expect("toast");
+        assert_eq!(toast.tone, ToastTone::Info);
+        assert_eq!(toast.text, "Nothing to share here.");
+    }
+
+    #[test]
+    fn share_payloads_cover_media_poll_transcript_contact_and_link() {
+        let (chat, contact, poll, mut message) = share_test_models();
+        let mut app = test_app();
+        app.chats = vec![ChatWithLastMessage {
+            chat: chat.clone(),
+            last_message: None,
+        }];
+        app.contacts = vec![contact.clone()];
+
+        // Media with caption and filename.
+        let mut media_message = message.clone();
+        media_message.text = None;
+        media_message.kind = "image".to_owned();
+        media_message.media = Some(MediaRef {
+            id: "media-42".to_owned(),
+            kind: "image".to_owned(),
+            mime_type: "image/jpeg".to_owned(),
+            file_name: Some("holiday.jpg".to_owned()),
+            size_bytes: 10,
+            width: None,
+            height: None,
+            duration_ms: None,
+            thumbnail_available: false,
+            voice_note: false,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
+        });
+        let media_payload = app
+            .share_payload_for_media(
+                &media_message,
+                media_message.media.as_ref().unwrap(),
+                Some("Day 1"),
+            )
+            .expect("media payload");
+        let media_text = media_payload.clipboard_text();
+        assert!(media_text.contains("Photo: holiday.jpg"));
+        assert!(media_text.contains("Day 1"));
+        assert!(!media_text.contains("media-42"));
+
+        // Poll.
+        let mut poll_message = message.clone();
+        poll_message.poll = Some(poll.clone());
+        let poll_payload = app
+            .share_payload_for_poll(&poll_message, &poll)
+            .expect("poll payload");
+        let poll_text = poll_payload.clipboard_text();
+        assert!(poll_text.contains("Poll: Lunch?"));
+        assert!(poll_text.contains("1. Thai"));
+        assert!(poll_text.contains("2. Pizza"));
+
+        // Transcript.
+        let transcript_payload = app
+            .share_payload_for_transcript(&message, "Spoken words")
+            .expect("transcript payload");
+        let transcript_text = transcript_payload.clipboard_text();
+        assert!(transcript_text.contains("Voice note transcript"));
+        assert!(transcript_text.contains("Spoken words"));
+
+        // Contact/profile.
+        let contact_payload = app
+            .share_payload_for_contact(&chat, Some(&contact))
+            .expect("contact payload");
+        let contact_text = contact_payload.clipboard_text();
+        assert!(contact_text.contains("FN:Alice"));
+        assert!(contact_text.contains("TEL:+420 123"));
+        assert!(contact_text.contains("/app/chat/c1"));
+
+        // Link extraction/sharing.
+        message.text = Some("Read https://example.com/post.".to_owned());
+        let url = share::first_link(message.text.as_deref().unwrap()).expect("link");
+        let link_payload = app
+            .share_payload_for_link(&message, &url)
+            .expect("link payload");
+        let link_text = link_payload.clipboard_text();
+        assert!(link_text.contains("https://example.com/post"));
+        assert!(link_text.contains("Link from Alice in Team chat"));
+
+        // Deleted and view-once items are not shareable.
+        let mut deleted = message.clone();
+        deleted.deleted = true;
+        assert!(app.share_payload_for_message(&deleted, None).is_none());
+        let mut view_once = message;
+        view_once.view_once = true;
+        assert!(app.share_payload_for_message(&view_once, None).is_none());
     }
 
     #[test]

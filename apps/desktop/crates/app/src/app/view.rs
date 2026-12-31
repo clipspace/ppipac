@@ -32,6 +32,7 @@ use ppipac_desktop_core::sender::{
     has_sender_identity, message_sender_label, sender_initials, sender_key, sender_label,
     valid_display_name, SenderContext, UNKNOWN_MEMBER,
 };
+use ppipac_desktop_core::share;
 use ppipac_desktop_core::sync;
 use ppipac_desktop_core::typing::typing_label;
 use ppipac_desktop_core::update;
@@ -161,6 +162,54 @@ fn quiet_action(
         .style(bubble_ghost(outgoing))
         .on_press(message)
         .into()
+}
+
+/// Share action inside a message bubble/action row: distinct from Copy, with a
+/// 40px hit target and an explanatory tooltip.
+fn share_quiet_action(
+    value: &'static str,
+    color: Color,
+    outgoing: bool,
+    message: Message,
+    tip: &'static str,
+) -> Element<'static, Message> {
+    voice_hint(
+        button(label(value, 11, color))
+            .height(Length::Fixed(40.0))
+            .padding(Padding::from([0, 8]))
+            .style(bubble_ghost(outgoing))
+            .on_press(message)
+            .into(),
+        tip,
+    )
+}
+
+/// Share action on cards/drawers outside a bubble: 40px hit target and tooltip.
+fn share_ghost_button(
+    value: &'static str,
+    color: Color,
+    message: Message,
+    tip: &'static str,
+) -> Element<'static, Message> {
+    voice_hint(
+        button(label(value, 11, color))
+            .height(Length::Fixed(40.0))
+            .padding(Padding::from([0, 10]))
+            .style(theme::ghost)
+            .on_press(message)
+            .into(),
+        tip,
+    )
+}
+
+fn with_share_row(
+    card: Element<'static, Message>,
+    share: Option<Element<'static, Message>>,
+) -> Element<'static, Message> {
+    match share {
+        Some(share) => column![card, share].spacing(3).into(),
+        None => card,
+    }
 }
 
 fn glyph(symbol: &'static str, color: Color) -> Element<'static, Message> {
@@ -2253,7 +2302,7 @@ impl App {
                 if media.kind == "audio" {
                     body = body.push(self.voice_view(message, media));
                 } else {
-                    body = body.push(self.media_view(message, media, revealed));
+                    body = body.push(self.media_view(message, media, revealed, caption));
                 }
                 if message.view_once && self.view_once_open.contains(&message.id) {
                     body = body.push(
@@ -2456,6 +2505,29 @@ impl App {
                 Message::CopyText(message.text.clone().unwrap_or_default()),
             ));
         }
+        let share_text_source = caption
+            .and_then(|caption| caption.text.as_deref())
+            .or(message.text.as_deref());
+        if let Some(payload) = self.share_payload_for_message(message, caption) {
+            actions = actions.push(share_quiet_action(
+                "Share",
+                bubble_muted,
+                outgoing,
+                Message::Share(payload),
+                "Copy this item with chat context and link to share",
+            ));
+        }
+        if let Some(url) = share_text_source.and_then(share::first_link) {
+            if let Some(payload) = self.share_payload_for_link(message, &url) {
+                actions = actions.push(share_quiet_action(
+                    "Share link",
+                    bubble_muted,
+                    outgoing,
+                    Message::Share(payload),
+                    "Copy this link to share",
+                ));
+            }
+        }
         if !message.deleted {
             actions = actions.push(quiet_action(
                 if starred { "Unstar" } else { "Star" },
@@ -2611,22 +2683,57 @@ impl App {
         }
     }
 
+    fn media_share_control(
+        &self,
+        message: &WireMessage,
+        media: &MediaRef,
+        caption: Option<&WireMessage>,
+    ) -> Option<Element<'static, Message>> {
+        let caption_text = caption
+            .and_then(|caption| caption.text.as_deref())
+            .or(message.text.as_deref());
+        let payload = self.share_payload_for_media(message, media, caption_text)?;
+        let outgoing = message.is_outgoing();
+        let color = if outgoing {
+            theme::bubble_out_muted()
+        } else {
+            theme::moss()
+        };
+        Some(
+            row![
+                space().width(Length::Fill),
+                share_quiet_action(
+                    "Share",
+                    color,
+                    outgoing,
+                    Message::Share(payload),
+                    "Copy attachment details, chat context and link to share",
+                ),
+            ]
+            .align_y(Alignment::Center)
+            .into(),
+        )
+    }
+
     fn media_view(
         &self,
         message: &WireMessage,
         media: &MediaRef,
         revealed: bool,
+        caption: Option<&WireMessage>,
     ) -> Element<'static, Message> {
         if !matches!(media.kind.as_str(), "image" | "sticker")
             || !media.mime_type.starts_with("image/")
         {
-            return media_placeholder(media);
+            let share = self.media_share_control(message, media, caption);
+            return with_share_row(media_placeholder(media), share);
         }
 
         let is_view_once = message.view_once;
         let opened = self.view_once_open.contains(&message.id) || revealed;
         if is_view_once && !opened && !message.is_outgoing() {
-            return view_once_placeholder(&message.id, Some(media));
+            let share = self.media_share_control(message, media, caption);
+            return with_share_row(view_once_placeholder(&message.id, Some(media)), share);
         }
 
         let opacity = self
@@ -2637,7 +2744,7 @@ impl App {
 
         let (width, height) = image_size(media);
         let loading_height = height.clamp(96.0, 220.0);
-        match self.media.get(&media.id) {
+        let card: Element<'static, Message> = match self.media.get(&media.id) {
             Some(MediaState::Ready(handle)) | Some(MediaState::Thumb(handle)) => {
                 image(handle.clone())
                     .width(Length::Fixed(width))
@@ -2674,7 +2781,9 @@ impl App {
             .into(),
             Some(MediaState::Gone(text)) => media_unavailable_card(media, true, text),
             Some(MediaState::Failed(text)) => media_unavailable_card(media, false, text),
-        }
+        };
+        let share = self.media_share_control(message, media, caption);
+        with_share_row(card, share)
     }
 
     fn poll_view(
@@ -2882,6 +2991,14 @@ impl App {
                 .style(theme::ghost)
                 .on_press_maybe((!self.poll_busy).then(|| Message::ClosePoll(message.id.clone()))),
             );
+        }
+        if let Some(payload) = self.share_payload_for_poll(message, poll) {
+            card = card.push(share_ghost_button(
+                "Share poll",
+                theme::moss(),
+                Message::Share(payload),
+                "Copy the poll question and options to share",
+            ));
         }
 
         if self.poll_votes_open.as_deref() == Some(message.id.as_str()) && can_view_votes {
@@ -3097,6 +3214,16 @@ impl App {
                             .on_press(Message::DownloadVoice(media.id.clone())),
                     )
                 },
+                if let Some(payload) = self.share_payload_for_media(message, media, None) {
+                    share_ghost_button(
+                        "Share",
+                        theme::moss(),
+                        Message::Share(payload),
+                        "Copy voice note details, chat context and link to share",
+                    )
+                } else {
+                    Element::from(space().width(Length::Fixed(0.0)))
+                },
             ]
             .align_y(Alignment::Center),
         ]
@@ -3136,6 +3263,10 @@ impl App {
                 );
                 if open {
                     let transcript_text = content.clone();
+                    let share_transcript = self
+                        .share_payload_for_transcript(message, &transcript_text)
+                        .map(Message::Share)
+                        .unwrap_or(Message::ShareUnavailable);
                     card = card.push(
                         container(
                             column![
@@ -3167,9 +3298,9 @@ impl App {
                                             .height(Length::Fixed(40.0))
                                             .padding(Padding::from([0, 10]))
                                             .style(theme::ghost)
-                                            .on_press(Message::ShareTranscript(transcript_text,))
+                                            .on_press(share_transcript)
                                             .into(),
-                                        "Copy transcript to share",
+                                        "Copy transcript with chat context and link to share",
                                     ),
                                 ]
                                 .align_y(Alignment::Center)
@@ -6620,6 +6751,10 @@ impl App {
         };
 
         let contact = self.selected_contact();
+        let contact_share = self
+            .share_payload_for_contact(chat, contact)
+            .map(Message::Share)
+            .unwrap_or(Message::ShareUnavailable);
         let name = contact
             .and_then(|contact| contact.name.clone())
             .unwrap_or_else(|| chat.title.clone());
@@ -6701,10 +6836,21 @@ impl App {
             space().height(Length::Fixed(16.0)),
             label(format!("{} unread", chat.unread_count), 11, theme::moss()),
             space().height(Length::Fixed(8.0)),
-            button(label("Copy chat title", 11, theme::moss()))
-                .padding(Padding::from([3, 5]))
-                .style(theme::ghost)
-                .on_press(Message::CopyText(chat.title.clone())),
+            row![
+                button(label("Copy chat title", 11, theme::moss()))
+                    .height(Length::Fixed(40.0))
+                    .padding(Padding::from([0, 8]))
+                    .style(theme::ghost)
+                    .on_press(Message::CopyText(chat.title.clone())),
+                gap(6),
+                share_ghost_button(
+                    "Share contact",
+                    theme::moss(),
+                    contact_share,
+                    "Copy contact details and chat link to share",
+                ),
+            ]
+            .align_y(Alignment::Center),
             space().height(Length::Fixed(14.0)),
             hr(),
             space().height(Length::Fixed(14.0)),

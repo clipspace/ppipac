@@ -13,6 +13,7 @@ pub mod outbox;
 pub mod polls;
 pub mod realtime;
 pub mod sender;
+pub mod share;
 pub mod sources;
 pub mod sync;
 pub mod typing;
