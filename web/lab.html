@@ -358,9 +358,9 @@
           <dl class="policy" id="ds-policy" aria-live="polite"></dl>
           <h3>Lazy images — low-res placeholder until tap in data saver</h3>
           <div class="lab-lazy-grid" id="lazy-grid">
-            <img class="lab-lazy-img" data-src="assets/photos/valley.webp" data-src-low="assets/photos/sq-valley.webp" alt="Valley at dusk" width="320" height="240">
+            <img class="lab-lazy-img" data-src="assets/photos/valley.webp" data-src-low="assets/photos/sq-fjord.webp" alt="Valley at dusk" width="320" height="240">
             <img class="lab-lazy-img" data-src="assets/photos/lighthouse.webp" data-src-low="assets/photos/sq-lighthouse.webp" alt="Lighthouse at the harbour" width="320" height="240">
-            <img class="lab-lazy-img" data-src="assets/photos/cafe.webp" data-src-low="assets/photos/sq-cafe.webp" alt="Café table" width="320" height="240">
+            <img class="lab-lazy-img" data-src="assets/photos/cafe.webp" data-src-low="assets/photos/sq-latte.webp" alt="Café table" width="320" height="240">
             <img class="lab-lazy-img" data-src="assets/photos/lake.webp" data-src-low="assets/photos/sq-waves.webp" alt="Still lake" width="320" height="240">
           </div>
           <p class="hint">Without data saver (or after turning it off) every low-res image upgrades to full size automatically. Tap a low-res tile to upgrade it manually.</p>
@@ -541,14 +541,14 @@
             <p>Tap tiles to select (order badges), Shift-click for a range, reorder the tray by dragging (or Alt+←/→), preview opens the swipeable lightbox. Uploads simulate progress, cancel and Retry.</p>
           </div>
           <div data-component="gallery-multiselect" data-max="5" data-gallery-items='[
-            {"id":"valley","src":"assets/photos/valley.webp","thumb":"assets/photos/sq-valley.webp","alt":"Valley at dusk","caption":"Last light over the ridge"},
+            {"id":"valley","src":"assets/photos/valley.webp","thumb":"assets/photos/sq-fjord.webp","alt":"Valley at dusk","caption":"Last light over the ridge"},
             {"id":"harbour","src":"assets/photos/lighthouse.webp","thumb":"assets/photos/sq-lighthouse.webp","alt":"Lighthouse","caption":"Harbour light"},
             {"id":"latte","src":"assets/photos/latte.webp","thumb":"assets/photos/sq-latte.webp","alt":"Latte","caption":"Slow morning"},
             {"id":"pourover","src":"assets/photos/pourover.webp","thumb":"assets/photos/sq-pourover.webp","alt":"Pour over","caption":"Fresh cup"},
             {"id":"deer","src":"assets/photos/sq-deer.webp","thumb":"assets/photos/sq-deer.webp","alt":"Deer","caption":"Quiet visitor"},
             {"id":"lake","src":"assets/photos/lake.webp","thumb":"assets/photos/sq-waves.webp","alt":"Lake","caption":"Still water"},
-            {"id":"road","src":"assets/photos/road.webp","thumb":"assets/photos/sq-road.webp","alt":"Road","caption":"Open road"},
-            {"id":"cafe","src":"assets/photos/cafe.webp","thumb":"assets/photos/sq-cafe.webp","alt":"Café","caption":"Corner table"}
+            {"id":"road","src":"assets/photos/road.webp","thumb":"assets/photos/road.webp","alt":"Road","caption":"Open road"},
+            {"id":"cafe","src":"assets/photos/cafe.webp","thumb":"assets/photos/sq-latte.webp","alt":"Café","caption":"Corner table"}
           ]'></div>
           <div class="row row--between"><h3>Upload queue</h3>
             <button type="button" class="orbit-btn orbit-btn--primary" id="upload-add">Add upload (one fails once)</button>
@@ -1152,7 +1152,7 @@
     const uploadHost = $('#upload-host');
     const uploadCtl = Orbit.getController(uploadHost, 'component', 'upload-queue');
     let upSeq = 0;
-    const thumbs = ['assets/photos/sq-valley.webp', 'assets/photos/sq-road.webp', 'assets/photos/sq-cafe.webp', 'assets/photos/sq-lighthouse.webp'];
+    const thumbs = ['assets/photos/sq-fjord.webp', 'assets/photos/road.webp', 'assets/photos/sq-latte.webp', 'assets/photos/sq-lighthouse.webp'];
     $('#upload-add').addEventListener('click', () => {
       upSeq += 1;
       uploadCtl?.add?.({
@@ -1167,7 +1167,7 @@
     const photo = (name) => `assets/photos/${name}`;
     const stories = [
       {
-        id: 'mira', name: 'Mira', time: '2h', avatar: 'assets/photos/sq-valley.webp',
+        id: 'mira', name: 'Mira', time: '2h', avatar: 'assets/photos/sq-fjord.webp',
         items: [
           { src: photo('valley.webp'), caption: 'Last light over the ridge.', durMs: 5000 },
           { src: photo('lighthouse.webp'), caption: 'Harbour light.', durMs: 5000 },
@@ -1181,7 +1181,7 @@
         ],
       },
       {
-        id: 'nora', name: 'Nora', time: '6h', avatar: 'assets/photos/sq-cafe.webp',
+        id: 'nora', name: 'Nora', time: '6h', avatar: 'assets/photos/sq-latte.webp',
         items: [
           { src: photo('reel-golden.webp'), caption: 'Golden hour, no filter.', durMs: 5000 },
           { src: photo('road.webp'), caption: 'Open road.', durMs: 5000 },
