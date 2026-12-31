@@ -34,6 +34,7 @@ use ppipac_desktop_core::sender::{
 };
 use ppipac_desktop_core::share;
 use ppipac_desktop_core::sync;
+use ppipac_desktop_core::system_activity::{self, SystemActivity, SystemActivityOutcome};
 use ppipac_desktop_core::typing::typing_label;
 use ppipac_desktop_core::update;
 use ppipac_desktop_core::vault;
@@ -1857,7 +1858,14 @@ impl App {
 
     fn message_list(&self) -> Element<'static, Message> {
         let typing_bubble = self.typing_bubble();
-        if self.messages.is_empty() {
+        let only_hidden_system_rows = !self.messages.is_empty()
+            && !self.loading_messages
+            && !self.has_more
+            && self
+                .messages
+                .iter()
+                .all(|message| matches!(message_row_kind(message), MessageRowKind::Hidden));
+        if self.messages.is_empty() || only_hidden_system_rows {
             let placeholder = container(
                 column![
                     if self.loading_messages {
@@ -1966,12 +1974,25 @@ impl App {
             if paired_captions.contains(&message.id) {
                 continue;
             }
+            let system_row = match message_row_kind(message) {
+                MessageRowKind::Hidden => continue,
+                MessageRowKind::Bubble => None,
+                MessageRowKind::System(activity) => Some(activity),
+            };
             let day = day_key(&message.timestamp);
             if day != previous_day {
                 previous_day.clone_from(&day);
                 content = content.push(day_separator(&message.timestamp));
                 previous = None;
                 previous_sender_key = None;
+            }
+            if let Some(activity) = system_row {
+                content = content.push(system_activity_divider(&activity, &message.timestamp));
+                // A system notice breaks a sender group, matching the other
+                // clients' design language and keeping the next bubble labelled.
+                previous = None;
+                previous_sender_key = None;
+                continue;
             }
 
             let sender_context = SenderContext {
@@ -2110,6 +2131,7 @@ impl App {
         caption: Option<&WireMessage>,
     ) -> Element<'static, Message> {
         let outgoing = message.is_outgoing();
+        let system_row = message.kind == "system";
         let outbox_online = self.outbox_can_auto_send();
         let outbox_now = Utc::now();
         let queued_like = outbox::is_queued(message) || outbox::is_uncertain_pending(message);
@@ -2214,35 +2236,37 @@ impl App {
             );
         }
 
-        if let Some(thread_id) = &message.thread_id {
-            body = body.push(
-                row![
-                    chip("Thread reply", theme::moss(), theme::paper_color()),
-                    gap(5),
-                    button(label("Open thread", 10, bubble_muted))
+        if !system_row {
+            if let Some(thread_id) = &message.thread_id {
+                body = body.push(
+                    row![
+                        chip("Thread reply", theme::moss(), theme::paper_color()),
+                        gap(5),
+                        button(label("Open thread", 10, bubble_muted))
+                            .padding(Padding::from([2, 5]))
+                            .style(bubble_ghost(outgoing))
+                            .on_press(Message::OpenThread(thread_id.clone())),
+                    ]
+                    .align_y(Alignment::Center),
+                );
+            } else if caps.threads {
+                let replies = self
+                    .messages
+                    .iter()
+                    .filter(|candidate| candidate.thread_id.as_deref() == Some(message.id.as_str()))
+                    .count();
+                if replies > 0 {
+                    body = body.push(
+                        button(label(
+                            format!("Thread · {replies} replies"),
+                            10,
+                            bubble_link,
+                        ))
                         .padding(Padding::from([2, 5]))
                         .style(bubble_ghost(outgoing))
-                        .on_press(Message::OpenThread(thread_id.clone())),
-                ]
-                .align_y(Alignment::Center),
-            );
-        } else if caps.threads {
-            let replies = self
-                .messages
-                .iter()
-                .filter(|candidate| candidate.thread_id.as_deref() == Some(message.id.as_str()))
-                .count();
-            if replies > 0 {
-                body = body.push(
-                    button(label(
-                        format!("Thread · {replies} replies"),
-                        10,
-                        bubble_link,
-                    ))
-                    .padding(Padding::from([2, 5]))
-                    .style(bubble_ghost(outgoing))
-                    .on_press(Message::OpenThread(message.id.clone())),
-                );
+                        .on_press(Message::OpenThread(message.id.clone())),
+                    );
+                }
             }
         }
 
@@ -2449,7 +2473,7 @@ impl App {
         }
 
         let mut actions = row![].spacing(2).align_y(Alignment::Center);
-        if caps.replies {
+        if caps.replies && !system_row {
             actions = actions.push(quiet_action(
                 "Reply",
                 bubble_muted,
@@ -2457,7 +2481,7 @@ impl App {
                 Message::Reply(message.id.clone()),
             ));
         }
-        if caps.threads && message.thread_id.is_none() {
+        if caps.threads && message.thread_id.is_none() && !system_row {
             actions = actions.push(quiet_action(
                 "Reply in thread",
                 bubble_muted,
@@ -2466,6 +2490,7 @@ impl App {
             ));
         }
         if outgoing
+            && !system_row
             && !message.deleted
             && message.text.is_some()
             && caps.edits
@@ -2481,6 +2506,7 @@ impl App {
             ));
         }
         if outgoing
+            && !system_row
             && !message.deleted
             && caps.deletes
             && !message.is_failed()
@@ -2497,7 +2523,7 @@ impl App {
                 }),
             ));
         }
-        if message.text.is_some() && !message.deleted {
+        if message.text.is_some() && !message.deleted && !system_row {
             actions = actions.push(quiet_action(
                 "Copy",
                 bubble_muted,
@@ -2508,7 +2534,11 @@ impl App {
         let share_text_source = caption
             .and_then(|caption| caption.text.as_deref())
             .or(message.text.as_deref());
-        if let Some(payload) = self.share_payload_for_message(message, caption) {
+        if let Some(payload) = if system_row {
+            None
+        } else {
+            self.share_payload_for_message(message, caption)
+        } {
             actions = actions.push(share_quiet_action(
                 "Share",
                 bubble_muted,
@@ -2518,7 +2548,11 @@ impl App {
             ));
         }
         if let Some(url) = share_text_source.and_then(share::first_link) {
-            if let Some(payload) = self.share_payload_for_link(message, &url) {
+            if let Some(payload) = if system_row {
+                None
+            } else {
+                self.share_payload_for_link(message, &url)
+            } {
                 actions = actions.push(share_quiet_action(
                     "Share link",
                     bubble_muted,
@@ -2528,7 +2562,7 @@ impl App {
                 ));
             }
         }
-        if !message.deleted {
+        if !message.deleted && !system_row {
             actions = actions.push(quiet_action(
                 if starred { "Unstar" } else { "Star" },
                 bubble_muted,
@@ -2554,7 +2588,7 @@ impl App {
                 ));
             }
         }
-        if caps.reactions && !message.deleted {
+        if caps.reactions && !message.deleted && !system_row {
             actions = actions.push(quiet_action(
                 "React",
                 bubble_muted,
@@ -2579,9 +2613,11 @@ impl App {
                 ));
             }
         }
-        body = body.push(actions);
+        if !system_row {
+            body = body.push(actions);
+        }
 
-        if self.reaction_picker.as_deref() == Some(message.id.as_str()) {
+        if !system_row && self.reaction_picker.as_deref() == Some(message.id.as_str()) {
             let mut picker = row![].spacing(3).align_y(Alignment::Center);
             for emoji in self.custom_quick_emojis() {
                 picker = picker.push(
@@ -2596,7 +2632,8 @@ impl App {
             }
             body = body.push(picker);
         }
-        if !pinned
+        if !system_row
+            && !pinned
             && caps.pin
             && message.can_pin()
             && !sync::is_optimistic(message)
@@ -8048,6 +8085,75 @@ fn day_separator(value: &str) -> Element<'static, Message> {
     .into()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum MessageRowKind {
+    /// A normal bubble (including unavailable view-once stubs and media rows).
+    Bubble,
+    /// A meaningful centered system/activity divider.
+    System(SystemActivity),
+    /// A generic legacy placeholder or reaction-only row: skip without a gap.
+    Hidden,
+}
+
+fn message_row_kind(message: &WireMessage) -> MessageRowKind {
+    if message.kind != "system"
+        || message.deleted
+        || message.media.is_some()
+        || message.view_once
+        || system_activity::is_unavailable_view_once_stub(message)
+    {
+        return MessageRowKind::Bubble;
+    }
+    match system_activity::resolve_message_system_activity(message) {
+        SystemActivityOutcome::Hidden => MessageRowKind::Hidden,
+        SystemActivityOutcome::Activity(activity) => MessageRowKind::System(activity),
+    }
+}
+
+fn system_activity_line(activity: &SystemActivity, timestamp: &str) -> String {
+    let time = format_time(timestamp);
+    if time.is_empty() {
+        activity.label.clone()
+    } else {
+        format!("{} · {time}", activity.label)
+    }
+}
+
+/// Centered activity divider: no avatar or bubble, muted small text, a subtle
+/// decorative icon and hairline rules matching the day separators. Long text
+/// wraps inside a bounded column and is bounded/ellipsized by the core
+/// sanitizer; the visible label carries the full semantics (iced has no a11y
+/// tree), while the icon glyph is decorative.
+fn system_activity_divider(
+    activity: &SystemActivity,
+    timestamp: &str,
+) -> Element<'static, Message> {
+    let content = row![
+        glyph(activity.icon.glyph(), theme::moss()),
+        gap(5),
+        text(system_activity_line(activity, timestamp))
+            .size(11)
+            .font(ui_font())
+            .color(theme::moss())
+            .align_x(Alignment::Center)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+    ]
+    .align_y(Alignment::Center);
+    container(
+        row![
+            rule::horizontal(1).style(theme::rule_line),
+            container(content)
+                .max_width(560.0)
+                .padding(Padding::from([0, 12])),
+            rule::horizontal(1).style(theme::rule_line),
+        ]
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([8, 0]))
+    .width(Length::Fill)
+    .into()
+}
+
 fn deleted_placeholder(message_id: &str) -> Element<'static, Message> {
     container(
         row![
@@ -8798,5 +8904,116 @@ mod tests {
             pinned_banner_parts(&unnamed, "direct", "Alice", None).1,
             "Pinned message"
         );
+    }
+
+    fn system_wire(text: Option<&str>, metadata: Option<serde_json::Value>) -> WireMessage {
+        let mut message: WireMessage = serde_json::from_value(serde_json::json!({
+            "id": "sys-1",
+            "chat_id": "c1",
+            "sender_id": "u1",
+            "sender_name": "Alice",
+            "direction": "incoming",
+            "kind": "system",
+            "text": text,
+            "timestamp": "2026-12-31T10:00:00Z",
+            "raw_metadata": metadata,
+        }))
+        .expect("system message");
+        if text.is_none() {
+            message.text = None;
+        }
+        message
+    }
+
+    #[test]
+    fn message_row_kind_hides_generic_system_placeholders() {
+        for text in [
+            Some("Chat updated."),
+            Some("Chat updated"),
+            Some("  CHAT UPDATED!!! "),
+            Some("❤️"),
+            Some("   "),
+            None,
+        ] {
+            assert_eq!(
+                message_row_kind(&system_wire(text, None)),
+                MessageRowKind::Hidden,
+                "{text:?}"
+            );
+        }
+        let mut normal = system_wire(Some("Chat updated."), None);
+        normal.kind = "text".to_owned();
+        assert_eq!(message_row_kind(&normal), MessageRowKind::Bubble);
+    }
+
+    #[test]
+    fn message_row_kind_renders_centered_system_activity() {
+        let joined = system_wire(
+            Some("Alice joined the group"),
+            Some(serde_json::json!({ "activity_type": "member_joined" })),
+        );
+        assert_eq!(
+            message_row_kind(&joined),
+            MessageRowKind::System(
+                SystemActivity::from_kind(system_activity::SystemActivityKind::MemberJoined)
+                    .with_label("Alice joined the group")
+            )
+        );
+
+        let structured = system_wire(None, Some(serde_json::json!({ "activity_type": "pinned" })));
+        assert_eq!(
+            message_row_kind(&structured),
+            MessageRowKind::System(
+                SystemActivity::from_kind(system_activity::SystemActivityKind::Pinned)
+                    .with_label("Alice pinned a message")
+            )
+        );
+
+        let unknown = system_wire(Some("  Alice\tupdated the chat theme  "), None);
+        match message_row_kind(&unknown) {
+            MessageRowKind::System(activity) => {
+                assert_eq!(activity.label, "Alice updated the chat theme");
+                assert_eq!(activity.icon.key(), "theme");
+            }
+            other => panic!("expected system activity, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn message_row_kind_keeps_view_once_stubs_on_the_media_path() {
+        let mut stub = system_wire(
+            Some("View-once media"),
+            Some(serde_json::json!({
+                "content_type": "view_once_unavailable",
+                "media_unavailable": true
+            })),
+        );
+        stub.view_once = true;
+        assert_eq!(message_row_kind(&stub), MessageRowKind::Bubble);
+
+        let mut unmarked_view_once = system_wire(None, None);
+        unmarked_view_once.view_once = true;
+        assert_eq!(
+            message_row_kind(&unmarked_view_once),
+            MessageRowKind::Bubble
+        );
+
+        let mut media_system = system_wire(Some("Photo attached"), None);
+        media_system.media = Some(test_media("image", Some(640), Some(480)));
+        assert_eq!(message_row_kind(&media_system), MessageRowKind::Bubble);
+
+        let mut deleted_system = system_wire(Some("Chat updated."), None);
+        deleted_system.deleted = true;
+        assert_eq!(message_row_kind(&deleted_system), MessageRowKind::Bubble);
+    }
+
+    #[test]
+    fn system_activity_line_appends_time_only_when_available() {
+        let activity = SystemActivity::from_kind(system_activity::SystemActivityKind::Pinned);
+        assert_eq!(system_activity_line(&activity, ""), activity.label);
+        let with_time = system_activity_line(&activity, "2026-12-31T10:00:00Z");
+        assert!(with_time.starts_with(&activity.label));
+        assert!(with_time.contains(" · "));
+        assert!(with_time.chars().count() > activity.label.chars().count());
     }
 }

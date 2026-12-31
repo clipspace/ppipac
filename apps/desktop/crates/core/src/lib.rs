@@ -16,6 +16,7 @@ pub mod sender;
 pub mod share;
 pub mod sources;
 pub mod sync;
+pub mod system_activity;
 pub mod typing;
 pub mod update;
 pub mod vault;

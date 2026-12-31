@@ -2954,7 +2954,7 @@ impl App {
                                 .cloned()
                         })
                 {
-                    if !sync::is_optimistic(&message) {
+                    if !sync::is_optimistic(&message) && message.kind != "system" {
                         self.reply_to = Some(message);
                         self.editing = None;
                         self.search_focused = false;
@@ -4225,6 +4225,13 @@ impl App {
                 Task::none()
             }
             Message::OpenThread(message_id) => {
+                if self
+                    .messages
+                    .iter()
+                    .any(|message| message.id == message_id && message.kind == "system")
+                {
+                    return Task::none();
+                }
                 let root = self
                     .messages
                     .iter()
@@ -4240,6 +4247,19 @@ impl App {
                 Task::none()
             }
             Message::ToggleReactionPicker(message_id) => {
+                if self
+                    .messages
+                    .iter()
+                    .any(|message| message.id == message_id && message.kind == "system")
+                    || self
+                        .cache
+                        .get_message(&message_id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|message| message.kind == "system")
+                {
+                    return Task::none();
+                }
                 self.reaction_picker = if self.reaction_picker.as_deref() == Some(&message_id) {
                     None
                 } else {
@@ -4251,6 +4271,19 @@ impl App {
                 let Some(api) = self.api.clone() else {
                     return Task::none();
                 };
+                if self
+                    .messages
+                    .iter()
+                    .any(|message| message.id == message_id && message.kind == "system")
+                    || self
+                        .cache
+                        .get_message(&message_id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|message| message.kind == "system")
+                {
+                    return Task::none();
+                }
                 self.reaction_picker = None;
                 let task_id = message_id.clone();
                 Task::perform(
