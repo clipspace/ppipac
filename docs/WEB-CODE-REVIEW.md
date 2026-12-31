@@ -60,8 +60,26 @@ offline workspace opens empty; mobile `entry.cachedChats` keeps cached chats.
 **Fix:** on lock clear only in-memory snapshot/key and keep the sealed cache; purge
 storage on explicit sign-out/account deletion/restore adoption (already covered in
 `providers.tsx:470,1177`/unlock sign-out). **Introduced:** `76a3e95b`.
+### 6. Outbox bodies/media persist in plaintext even for encrypted vault accounts
+`lib/outbox-store.ts:8-20,97-115,239-241,280-300`. **Repro:** on an encrypted account,
+queue an offline text+photo: `localStorage["ppipac.outbox.v1.<userId>"]` contains JSON
+text/reply/mentions and IndexedDB `ppipac-outbox/media` stores the original Blob
+unencrypted. Vault lock only pauses the queue and does not seal/remove bytes.
+**Fix:** seal queued bodies/media under the DEK (decrypt only while unlocked), clear on
+lock if required, or record explicit accepted limitation. Shared-design issue (mobile/
+desktop outbox also plaintext), not web-only. **Introduced:** `607d7150`.
+### 7. `lock()`/`logout()` await unbounded network before clearing local secrets
+`providers.tsx:1111-1132,1162-1180`, `lib/api.ts:773-779,423-489` (no default timeout).
+**Repro:** `/auth/lock` or `/auth/logout` accepts the connection and never replies;
+click Lock/auto-lock or Logout. `await api.lock()/api.logout()` hangs, so
+`zeroize(dekRef.current)`, `clearLocal()`, `purgeChatCache()` and `wipeOutbox()` never
+run; workspace stays unlocked, DEK/session/cache/outbox remain in memory/storage.
+**Fix:** clear/zeroize and commit locked/signed-out state immediately; send the server
+call best-effort with a short timeout/AbortController (capture token before clearing).
+**Introduced:** `1b8a193d`.
+
 ## P2
-### 6. Poll errors lose server codes; `pollVoteErrorMessage` can echo raw errors
+### 8. Poll errors lose server codes; `pollVoteErrorMessage` can echo raw errors
 `poll-card.tsx:205-223`, `workspace.tsx:2311-2335`, `lib/polls.ts:1483-1535`.
 **Repro:** `410 gone`, `409 already_voted`, `502 bridge_unavailable` or offline vote all
 show generic `poll.voteFailed`; `votePoll/closePoll` wrap `ApiError` in
@@ -70,19 +88,7 @@ show generic `poll.voteFailed`; `votePoll/closePoll` wrap `ApiError` in
 **Fix:** rethrow original `ApiError`, use `pollVoteErrorMessage`/`pollVoteFailure` with
 existing `err.*` keys, never pass raw non-ApiError text. **Introduced:** `85f4baba`
 mapper; `6b2484d1` card; generic catch pre-existing.
-### 7. Duplicated poll-voter helpers drifted; validators hardcode English
-`components/poll-voters.ts:1-92` vs `lib/polls.ts:582-935`;
-`poll-composer.tsx:106-126,164-263,304-326`; `poll-votes-sheet.tsx:56`.
-**Repro:** Card/votes-sheet import the component copy; `pollVotersByOption(poll,
-{u1:"Ada"})` ignores map/record/array directories (only `directory?.nameFor`, no
-try/catch). Czech UI shows English “Write a question.” / “Add at least 2 options.”;
-removing option 0 after duplicate error leaves error attached to shifted option;
-native WhatsApp still shows expiry; votes sheet title uses `poll.options` instead of
-`poll.votesTitle`. **Fix:** single implementation from `lib/polls`, map validation to
-`poll.error*` i18n keys, reindex errors on add/remove, hide native expiry, use
-`poll.votesTitle`. **Introduced:** `6b2484d1` component copy; `85f4baba` duplicate;
-keys `294761a0`.
-### 8. New poll helpers unwired; `poll.updated` replaces partial state
+### 9. New poll helpers unwired; `poll.updated` replaces partial state
 `workspace.tsx:2770-2781`, `message-item.tsx:759-772`, `poll-card.tsx:90-100,405-431`,
 `lib/api.ts:1208-1233`; unused `mergePollUpdate`/`pollTally`/`canClosePoll`
 (`lib/polls.ts:276-465,1258-1266`). **Repro:** `poll.updated` with `{message_id,poll}`
@@ -92,16 +98,10 @@ native polls show Close (`canClose={outgoing}`) because `canClosePoll` is unused
 partial native poll with zero totals renders `0`/“0 votes” instead of tally/label.
 **Fix:** use `normalizePoll`, `mergePollUpdate`, `canClosePoll`, `pollTally`/
 `pollCountLabel`/`pollFooter`. **Introduced:** helpers `85f4baba`; wiring pre-existing.
-### 9. `voterNamesForOption` is order-dependent for mixed id/name voters
-`lib/polls.ts:822-849`. **Repro:** `[{option_id:"a",voter_id:"u1",voter_name:"Ada"},
-{option_id:"a",voter_id:"",voter_name:"Ada"}]` returns `["Ada"]`; reversed order
-returns two names. Line 840 unconditionally adds to `seenNames`, contradicting ids-win
-rule and dropping distinct name-only voters. **Fix:** only add to `seenNames` for
-id-less voters; do not consult `seenNames` for id voters; add mixed-order test.
-**Introduced:** `85f4baba`.
 ### 10. Link/URL safety gaps inconsistent with the new helpers
 `lib/legal-markdown.ts:316-323`, `lib/format.ts:499-511`,
-`lib/link-preview.ts:229-306,288-313`, `details-media.tsx:500-505`. **Repro:** markdown
+`lib/link-preview.ts:229-306,288-313`, `details-media.tsx:500-505`, `lib/storage.ts:299-304`.
+**Repro:** markdown
 `[x](//evil.com)` / `[x](/\evil.com)` passes `safeHref` and leaves the site; linkify
 accepts credentialed `https://paypal.com@evil.com/login` while `resolveLinkTarget`
 rejects it; `normalizeUrl("http://127.0.0.1:8080/")`, `isSafeHttpUrl` and
@@ -109,27 +109,11 @@ rejects it; `normalizeUrl("http://127.0.0.1:8080/")`, `isSafeHttpUrl` and
 though bare localhost/IP are rejected (server guards SSRF, defense-in-depth);
 `details-media` `window.open(item.url)` lacks an http(s) scheme check. **Fix:** reject
 `//`, `/\`, control chars in `safeHref` and validate relative URLs with same-origin
-`new URL`; reject credentials in linkify/`parseExplicitUrl` and reuse
+`new URL`; reject backslash/control-char `returnTo` values (same URL-origin check); reject credentials in linkify/`parseExplicitUrl` and reuse
 `resolveLinkTarget`; apply private-host checks to explicit URLs; guard `window.open`.
 **Introduced:** `fecc54e0` legal; `d33444e1` linkify; `34ea1b90` helpers; `2b1ef3a7`
 details media.
-### 11. Outbox bodies/media persist in plaintext even for encrypted vault accounts
-`lib/outbox-store.ts:8-20,97-115,239-241,280-300`. **Repro:** on an encrypted account,
-queue an offline text+photo: `localStorage["ppipac.outbox.v1.<userId>"]` contains JSON
-text/reply/mentions and IndexedDB `ppipac-outbox/media` stores the original Blob
-unencrypted. Vault lock only pauses the queue and does not seal/remove bytes.
-**Fix:** encrypt queued bodies with the DEK (or document accepted limitation in security
-docs); consider clearing/encrypting media on lock. Shared-design issue (mobile/desktop
-outbox also plaintext), not web-only. **Introduced:** `607d7150`.
-### 12. Unlock page hardcodes English even though keys exist
-`app/unlock/page.tsx:22-37,154,200,210,256`. **Repro:** switch to Czech, lock encrypted
-vault: “Enter vault PIN”, offline notice and lock hint stay English. Comment says keys
-missing, but `auth.enterPassword`, `auth.enterVaultPin`, `auth.lockHint`,
-`offline.unlockLocal` exist in `lib/i18n/locales/en.ts:1053-1062,1819` (+ other
-locales); `UNLOCK_COPY.serverCheckPending` has no key. **Fix:** remove `UNLOCK_COPY`,
-use `t(...)` keys (add missing `auth.serverCheckPending` ×19 locales). **Introduced:**
-`4d81c1fe`; keys `294761a0`.
-### 13. Scheduled messages silently drop mentions
+### 11. Scheduled messages silently drop mentions
 `composer.tsx:635-636`, `workspace.tsx:1819-1822`, `lib/api.ts:1403-1412`, server
 `scheduler.rs:422,440`. **Repro:** in a WhatsApp group use message `@all`/mention then
 “Send later”. Composer/workspace pass `mentions`/`mention_all`, but API type omits them
@@ -137,7 +121,7 @@ and server scheduler builds `mentions: Vec::new(), mention_all: false`, so menti
 are lost. **Fix:** add fields to contract/API and persist through scheduler (or hide
 mentions for scheduled sends with copy); add scheduler test. **Introduced:** mentions
 `7570c3cd`; schedule pre-existing `00258c9f`.
-### 14. `chatCacheLock` dead; multi-tab cache writes last-writer-wins
+### 12. `chatCacheLock` dead; multi-tab cache writes last-writer-wins
 `lib/outbox-lock.ts:82-84,243`, `workspace.tsx:409-452`. **Repro:** two tabs of same
 user open different chats; each writes its own pruned whole-user snapshot via
 `saveChatCache` without merging or taking `chatCacheLock`, so the second overwrites the
@@ -145,31 +129,52 @@ first tab’s newly cached chat/messages despite lock comment “serializes cach
 writes/merges across tabs”. **Fix:** wrap writes in `chatCacheLock.run(uid, ...)`,
 re-read/merge under lock, or delete dead lock and document behavior. **Introduced:**
 `4d81c1fe` lock; wiring `76a3e95b`.
-### 15. Raw exception text rendered in several surfaces
+### 13. Raw exception text rendered in several surfaces
 `conversation.tsx:448,716`, `message-item.tsx:322,340,366,378,859,1039`,
-`details-drawer.tsx:130,351,376,391,431,449`, `details-media.tsx:62`. **Repro:**
+`details-drawer.tsx:130,351,376,391,431,449`, `details-media.tsx:62`, `providers.tsx:1241-1257`,
+`lib/instance.ts:285-298`, `secret-settings.tsx:154-164`. **Repro:**
 server/cause returns `TypeError: Failed to fetch` or raw 500 detail; pin/delete/reveal/
 remind/poll/thread errors display `cause.message` verbatim, unbounded and unlocalized
 (React escapes, no XSS). **Fix:** map `ApiError` kinds/statuses to localized copy and
 generic fallback; never render `cause.message` raw. **Introduced:** mostly pre-existing
-(`1b8a193d`, `78c9b4ae`); restyle moved/duplicated into new surfaces (`3c355574`).
-### 16. Media helper duplication/dead code; tests cover unused helpers
-`media-view.tsx:626-631` vs `media-lightbox.tsx:158-168`; duplicate error copy
-`media-helpers.ts:98-146` vs `lib/media.ts:371-411`; unused `components/media-album.tsx`,
-`lib/media-layout.ts` `mediaBoxWidth`/`fitStickerBox`/`fileCardLayout`.
-**Repro:** error kind `"photo"` renders “The photo could not be loaded.” vs
-`mediaFallbackCopy("photo")` “…downloaded.”; document download in `media-view` uses a
-detached `<a>` without append/`rel`, lightbox uses `triggerDownload`; `MediaAlbumGrid`
-never imported; `MediaView` reimplements sticker sizing inline instead of tested
-`fitStickerBox`. **Fix:** one `triggerDownload`, one media-error source, thin
-re-export helpers, wire or delete album/layout helpers; add component smoke tests.
-**Introduced:** `a2c721b8`; `9c58a2cc`.
+(`1b8a193d`, `78c9b4ae`, `9e9fee7c`, `9aeaaa6e`); restyle moved/duplicated into new
+surfaces (`3c355574`).
+### 14. Encrypted chat cache accepts unauthenticated plaintext downgrade
+`lib/storage.ts:219-267`, consumed at `workspace.tsx:351-393,411-440`. **Repro:** for an
+encrypted account write `localStorage["ppipac.chatCache.v1.<userId>"] =
+{"version":1,"savedAt":...,"encrypted":false,"data":"<forged snapshot>"}` and reload;
+`readStoredChatCache(userId, key)` returns plaintext without DEK/AEAD check and
+workspace merges forged chats/messages. **Fix:** require encryption for encrypted
+accounts (`readStoredChatCache(userId, key)` reject `encrypted:false` when key/account
+is encrypted; make plain writes explicit), validate envelope mode matches account mode.
+**Introduced:** `4d81c1fe`.
+
+### 15. Vault/backup KDF costs and base64 fields have no upper bounds
+`lib/crypto.ts:102-121,210-218`, `lib/restore-key.ts:31-40`, `lib/drive-restore.ts:176-190`.
+**Repro:** vault/backup with `kdf.m_cost: 4_000_000_000` or huge `salt_b64` passes
+`assertVaultShape` (only lower bounds) and `argon2idAsync` attempts enormous
+allocation/CPU (tab freeze/OOM); raw `RangeError` can reach UI. **Fix:** cap
+m_cost/t_cost/p_cost and salt/wrapped lengths before decoding in crypto and restore
+paths. **Introduced:** `1b8a193d`; reused `5a77e26b`/`acd75f18`.
+
+### 16. Drive OAuth URL allowlist accepts any `*.google.com` path
+`lib/drive-backup.ts:176-188`, used at `server-backup-provider.tsx:163-169`,
+`drive-backup-settings.tsx:332-341`, `drive-backup-card.tsx:83-87`. **Repro:**
+`isSafeDriveAuthUrl("https://www.google.com/url?q=https://evil.example")` returns true
+for any Google subdomain/path, allowing redirect off-app via a Google open-redirect
+endpoint. **Fix:** exact allowlist (`accounts.google.com`/`oauth2.google.com` + OAuth
+path), reject credentials/non-default ports. **Introduced:** `09c64037`.
+
+### 17. Login fails open when encrypted user response lacks encrypted vault
+`providers.tsx:967-985` (compare boot guard `:734-745`). **Repro:** login response
+`user.storage_mode="encrypted"`, `vault:null`/plain; `encrypted` bool becomes false,
+state commits `status:"unlocked", locked:false, vault:null`, login routes `/app` and
+workspace renders. **Fix:** fail closed on `storage_mode==="encrypted"` without valid
+encrypted vault (stay locked/sign-in error); align with boot/offline restore checks.
+**Introduced:** `1b8a193d`.
+
 ## Tests / coverage notes
-- `lib/polls.test.ts` tests `lib/polls`, but the card uses duplicated
-  `components/poll-voters.ts`; no test covers toggling/retracting a settled ballot or
-  `poll.updated` partial merge.
-- No component tests for view-once kept/consumed states, link-preview privacy gating,
-  unlock lockout copy, or nested modal inert cleanup.
-- `media-layout.test.ts`/`media.test.ts` test helpers that some UI paths duplicate;
-  add component smoke tests or delete unused helpers.
-- Green `tsc` + 935 tests do not detect the wiring/behavior gaps above.
+- `lib/polls.test.ts` exercises `lib/polls`, but the card uses duplicated
+  `components/poll-voters.ts`; no test covers changing/retracting a ballot or `poll.updated`.
+- No component tests cover view-once kept/consumed states, link-preview privacy gating,
+  lock/logout hang, cache downgrade; green `tsc` + 935 tests miss all wiring gaps above.
