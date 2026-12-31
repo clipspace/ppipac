@@ -90,4 +90,51 @@ describe("voice-note component wiring", () => {
     expect(source).toContain("player.seekTo(");
     expect(source).toContain("playedBars");
   });
+
+  it("wires inline transcription with API, WS cache sync and polling bounds", () => {
+    expect(source).toContain("api.transcribeMessage(message.id)");
+    expect(source).toContain("api.getTranscript(message.id)");
+    expect(source).toContain("TRANSCRIPTION_POLL_INTERVAL_MS");
+    expect(source).toContain("TRANSCRIPTION_POLL_TIMEOUT_MS");
+    expect(source).toContain("shouldPollTranscription");
+    expect(source).toContain("AppState.addEventListener");
+    expect(source).toContain("insertMessage(pages, applyTranscriptionToMessage");
+    expect(source).toContain("scheduleQueryCacheSave");
+    expect(source).toContain("useOffline");
+    expect(source).toContain("transcriptionErrorKind(error)");
+    expect(source).toContain("transcriptionErrorMessageKey");
+  });
+
+  it("renders localized transcript states with copy/share and selectable text", () => {
+    for (const key of [
+      "voice.transcribe",
+      "voice.transcribing",
+      "voice.transcript",
+      "voice.transcriptLabel",
+      "voice.showTranscript",
+      "voice.hideTranscript",
+      "voice.transcriptionRetry",
+      "voice.copyTranscript",
+      "voice.shareTranscript",
+      "voice.transcriptCopied",
+      "voice.transcriptionUnavailable",
+      "voice.messageLabel",
+      "voice.openInAudioApp",
+      "offline.transcribe",
+    ]) {
+      expect(source, key).toContain(`"${key}"`);
+    }
+    expect(source).not.toContain("supplied by the bridge");
+    expect(source).not.toContain('"Voice message"');
+    expect(source).not.toContain('"Open in audio app"');
+    expect(source).toContain("Clipboard.setStringAsync(transcript)");
+    expect(source).toContain("Share.share(");
+    expect(source).toContain("selectable");
+    expect(source).toContain("ScrollView");
+    expect(source).toContain("nestedScrollEnabled");
+    expect(source).toContain("writingDirection");
+    expect(source).toContain("accessibilityLiveRegion");
+    expect(source).toContain("accessibilityState");
+    expect(source).toContain("minHeight: layout.touch");
+  });
 });

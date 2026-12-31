@@ -156,6 +156,47 @@ describe("dictionary completeness", () => {
     );
   });
 
+  it("has transcription copy in every locale with Czech translated and no hardcoded bridge label", () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      const dictionary = dictionaries[locale] ?? {};
+      for (const key of [
+        "offline.transcribe",
+        "voice.transcribe",
+        "voice.transcribing",
+        "voice.transcript",
+        "voice.transcriptLabel",
+        "voice.showTranscript",
+        "voice.hideTranscript",
+        "voice.transcriptionFailed",
+        "voice.transcriptionRetry",
+        "voice.transcriptionLocked",
+        "voice.transcriptionNotAudio",
+        "voice.transcriptionUnavailable",
+        "voice.transcriptionUnsupported",
+        "voice.transcriptionTooLarge",
+        "voice.transcriptionRateLimited",
+        "voice.transcriptionTimeout",
+        "voice.copyTranscript",
+        "voice.shareTranscript",
+        "voice.transcriptCopied",
+        "voice.messageLabel",
+        "voice.openInAudioApp",
+      ] as const) {
+        expect(dictionary[key]?.trim(), `${locale} ${key}`).toBeTruthy();
+      }
+      expect(dictionary["voice.transcriptLabel"], locale).not.toMatch(/bridge/i);
+    }
+    expect(dictionaries.en?.["voice.transcribe"]).toBe("Transcribe");
+    expect(dictionaries.cs?.["voice.transcribe"]).toBe("Přepsat");
+    expect(dictionaries.cs?.["voice.transcribing"]).toBe("Přepisuji…");
+    expect(dictionaries.cs?.["voice.transcriptLabel"]).not.toBe(
+      dictionaries.en?.["voice.transcriptLabel"],
+    );
+    expect(dictionaries.cs?.["offline.transcribe"]).not.toBe(
+      dictionaries.en?.["offline.transcribe"],
+    );
+  });
+
   it("has neutral loading placeholder copy in every locale with Czech translated", () => {
     for (const locale of SUPPORTED_LOCALES) {
       expect(

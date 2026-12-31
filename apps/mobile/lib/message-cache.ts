@@ -13,7 +13,12 @@ import type {
 } from "@ppipac/contracts";
 
 import { canonicalAvatarUri } from "./avatars";
-import { normalizeChat, normalizeMessage } from "./beta";
+import {
+  mergeMediaTranscription,
+  messageTranscript,
+  normalizeChat,
+  normalizeMessage,
+} from "./beta";
 import { messageSnippet } from "./format";
 import {
   isLinkedMediaMessage,
@@ -505,15 +510,25 @@ function mergeSavedMessage(
   // the compact row omits `media`/`raw_metadata` or says there is no media.
   // Never let the seed's placeholder/fake media or pending marker survive.
   const dropSeedExtras = existingSeeded && !incomingSeeded;
+  const mergedMedia = dropSeedExtras
+    ? (incoming.media ?? null)
+    : incoming.media !== undefined
+      ? mergeMediaTranscription(existing.media, incoming.media)
+      : existing.media;
+  const mergedTranscript = dropSeedExtras
+    ? (mergedMedia?.transcription ?? "").trim() ||
+      incoming.transcript?.trim() ||
+      null
+    : (mergedMedia?.transcription ?? "").trim() ||
+      incoming.transcript?.trim() ||
+      existing.media?.transcription?.trim() ||
+      existing.transcript?.trim() ||
+      null;
   const merged: BetaMessage = {
     ...existing,
     ...incoming,
     client_id: incoming.client_id ?? existing.client_id,
-    media: dropSeedExtras
-      ? (incoming.media ?? null)
-      : incoming.media !== undefined
-        ? incoming.media
-        : existing.media,
+    media: mergedMedia,
     raw_metadata: dropSeedExtras
       ? (incoming.raw_metadata ?? null)
       : incoming.raw_metadata !== undefined
@@ -541,6 +556,9 @@ function mergeSavedMessage(
     reactions:
       mergeSavedReactions(existing.reactions, incoming.reactions) ?? [],
     reads: mergeSavedReads(existing.reads, incoming.reads),
+    transcript: mergedTranscript,
+    transcript_language:
+      incoming.transcript_language ?? existing.transcript_language ?? null,
   };
   return carryLocalPending(merged, dropSeedExtras ? incoming : existing);
 }
@@ -702,8 +720,9 @@ function mergeDuplicateMessages(left: BetaMessage, right: BetaMessage): BetaMess
   const carried = carryLocalPending(layered, loser);
   const text =
     carried.text ?? (!carried.deleted && !loser.deleted ? loser.text : null);
-  const media =
-    carried.media ?? (dropSeedExtras ? null : loser.media ?? null);
+  const media = dropSeedExtras
+    ? (carried.media ?? null)
+    : mergeMediaTranscription(carried.media, loser.media ?? null);
   return {
     ...carried,
     client_id: carried.client_id ?? loser.client_id,
@@ -738,6 +757,8 @@ function mergeDuplicateMessages(left: BetaMessage, right: BetaMessage): BetaMess
       loser.sender_avatar,
     ),
     transcript: carried.transcript ?? loser.transcript ?? null,
+    transcript_language:
+      carried.transcript_language ?? loser.transcript_language ?? null,
     source: carried.source ?? loser.source,
     account_id: carried.account_id ?? loser.account_id ?? null,
     expires_at: carried.expires_at ?? loser.expires_at ?? null,
@@ -964,11 +985,35 @@ export function applyMessageToChats(
         : current.chat.last_message_preview,
   };
 
+  const mergedLast =
+    sameAsLast && currentLast
+      ? (() => {
+          const mergedMedia = mergeMediaTranscription(
+            currentLast.media,
+            message.media,
+          );
+          const candidate: BetaMessage = {
+            ...message,
+            media: mergedMedia,
+            transcript:
+              messageTranscript(message) ??
+              message.transcript ??
+              currentLast.transcript ??
+              null,
+            transcript_language:
+              message.transcript_language ??
+              currentLast.transcript_language ??
+              null,
+          };
+          const transcript = messageTranscript(candidate);
+          return transcript ? { ...candidate, transcript } : candidate;
+        })()
+      : message;
   const next = [...rows];
   next[index] = {
     chat,
     last_message: sameAsLast
-      ? message
+      ? mergedLast
       : muted
         ? current.last_message
         : isNewest

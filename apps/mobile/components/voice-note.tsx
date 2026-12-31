@@ -1,21 +1,49 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  AppState,
   Pressable,
+  ScrollView,
+  Share,
   StyleSheet,
   View,
   type LayoutChangeEvent,
 } from "react-native";
+import * as Clipboard from "expo-clipboard";
 import { useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 
-import type { BetaMessage } from "@/lib/types";
+import { api } from "@/lib/api";
+import type {
+  BetaMessage,
+  ChatRow,
+  MessageTranscription,
+  TranscriptionStatus,
+} from "@/lib/types";
 import { voiceNoteBars } from "@/lib/beta";
 import { formatDuration } from "@/lib/format";
+import { success as successHaptic, tapLight, warn as warnHaptic } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
+import {
+  insertMessage,
+  readMessagePages,
+} from "@/lib/message-cache";
+import { queryClient, queryKeys, scheduleQueryCacheSave } from "@/lib/query";
 import { seekSecondsFromTap } from "@/lib/recording";
-import { colors, fonts } from "@/lib/theme";
+import { colors, fonts, layout } from "@/lib/theme";
+import {
+  TRANSCRIPTION_POLL_INTERVAL_MS,
+  TRANSCRIPTION_POLL_TIMEOUT_MS,
+  applyTranscriptionToMessage,
+  shouldPollTranscription,
+  transcriptionErrorMessageKey,
+  transcriptionErrorKind,
+  transcriptionResultErrorKind,
+  transcriptionView,
+  type TranscriptionErrorKind,
+} from "@/lib/transcription";
+import { useOffline } from "@/lib/use-offline";
 import { AppText } from "./ui/app-text";
-import { TextButton } from "./ui/button";
+import { IconButton, TextButton } from "./ui/button";
 import { Icon } from "./ui/icons";
 
 /**
@@ -27,6 +55,10 @@ import { Icon } from "./ui/icons";
  * becomes the progress track. A view-once clip has no `onPrepare` on purpose
  * (playing it would spend the one view behind the confirmation) and keeps the
  * honest external card instead of a play button that does nothing.
+ *
+ * Transcription is separate from playback: a saved server audio note can be
+ * transcribed inline, polls only while pending/visible, and updates the same
+ * message cache the WebSocket patches so the bubble settles live.
  */
 export function VoiceNote({
   message,
@@ -47,12 +79,50 @@ export function VoiceNote({
   retrySignal?: number;
 }) {
   const { t } = useI18n();
+  const offline = useOffline().offline;
   const [showTranscript, setShowTranscript] = useState(false);
   const [localUri, setLocalUri] = useState<string | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [waveWidth, setWaveWidth] = useState(0);
+  const [requesting, setRequesting] = useState(false);
+  const [errorKind, setErrorKind] = useState<TranscriptionErrorKind | null>(null);
+  const [pollTimedOut, setPollTimedOut] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [local, setLocal] = useState<{
+    id: string;
+    status?: TranscriptionStatus;
+    text?: string | null;
+    language?: string | null;
+  }>({ id: message.id });
   const player = useAudioPlayer(null, { updateInterval: 250 });
   const status = useAudioPlayerStatus(player);
+
+  const mountedRef = useRef(true);
+  const requestSeq = useRef(0);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previousTranscriptRef = useRef<string | null>(null);
+  const mountedOnceRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    setLocal({ id: message.id });
+    setRequesting(false);
+    setErrorKind(null);
+    setPollTimedOut(false);
+    setShowTranscript(false);
+    setCopied(false);
+    if (copiedTimer.current) {
+      clearTimeout(copiedTimer.current);
+      copiedTimer.current = null;
+    }
+  }, [message.id]);
 
   useEffect(() => {
     if (!status.didJustFinish) return;
@@ -65,13 +135,195 @@ export function VoiceNote({
     if (retrySignal > 0) void toggleRef.current?.();
   }, [retrySignal]);
 
+  const localMatches = local.id === message.id;
+  const localResult: MessageTranscription | null =
+    localMatches && (local.status || local.text)
+      ? {
+          message_id: message.id,
+          status:
+            local.status ?? (local.text ? "ready" : "pending"),
+          text: local.text ?? null,
+          language: local.language ?? null,
+          error: null,
+        }
+      : null;
+  const displayMessage = localResult
+    ? applyTranscriptionToMessage(message, localResult)
+    : message;
+  const view = transcriptionView(displayMessage, {
+    requesting,
+    errorKind,
+    pollTimedOut,
+  });
+  const transcript = view.transcript;
+
+  useEffect(() => {
+    const current = transcript;
+    if (!mountedOnceRef.current) {
+      mountedOnceRef.current = true;
+      previousTranscriptRef.current = current;
+      return;
+    }
+    if (current && current !== previousTranscriptRef.current) {
+      setShowTranscript(true);
+    }
+    previousTranscriptRef.current = current;
+  }, [transcript]);
+
+  function cacheResult(result: MessageTranscription) {
+    const targetId = message.id;
+    const chatId = message.chat_id;
+    const pages = readMessagePages(
+      queryClient.getQueryData(queryKeys.messages(chatId)),
+    );
+    let changed = false;
+    if (pages) {
+      const current =
+        pages.pages
+          .flatMap((page) => page.messages)
+          .find((item) => item.id === targetId) ?? message;
+      queryClient.setQueryData(
+        queryKeys.messages(chatId),
+        insertMessage(pages, applyTranscriptionToMessage(current, result)),
+      );
+      changed = true;
+    }
+    const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats);
+    if (rows) {
+      let rowsChanged = false;
+      const next = rows.map((row) => {
+        if (row.last_message?.id !== targetId) return row;
+        rowsChanged = true;
+        return {
+          ...row,
+          last_message: applyTranscriptionToMessage(row.last_message, result),
+        };
+      });
+      if (rowsChanged) {
+        queryClient.setQueryData(queryKeys.chats, next);
+        changed = true;
+      }
+    }
+    if (changed) scheduleQueryCacheSave();
+  }
+
+  function adoptResult(result: MessageTranscription) {
+    cacheResult(result);
+    setLocal((current) => {
+      const base = current.id === message.id ? current : { id: message.id };
+      return {
+        ...base,
+        status: result.status,
+        text:
+          result.status === "ready"
+            ? result.text
+            : result.text ?? base.text ?? null,
+        language: result.language ?? base.language ?? null,
+      };
+    });
+  }
+
+  const shouldPoll =
+    view.state === "pending" &&
+    !requesting &&
+    !errorKind &&
+    !pollTimedOut;
+
+  useEffect(() => {
+    if (!shouldPoll) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let active = AppState.currentState === "active";
+    let accumulatedMs = 0;
+    let activeSince = active ? Date.now() : 0;
+    const clear = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const pauseClock = () => {
+      if (activeSince) {
+        accumulatedMs += Date.now() - activeSince;
+        activeSince = 0;
+      }
+    };
+    const elapsedMs = () =>
+      accumulatedMs + (activeSince ? Date.now() - activeSince : 0);
+    const schedule = () => {
+      clear();
+      if (cancelled || !active) return;
+      timer = setTimeout(() => {
+        void tick();
+      }, TRANSCRIPTION_POLL_INTERVAL_MS);
+    };
+    const tick = async () => {
+      timer = null;
+      if (cancelled || !active) return;
+      if (
+        !shouldPollTranscription({
+          status: "pending",
+          hasTranscript: false,
+          active,
+          elapsedMs: elapsedMs(),
+        })
+      ) {
+        if (elapsedMs() >= TRANSCRIPTION_POLL_TIMEOUT_MS) {
+          setPollTimedOut(true);
+          setErrorKind("timeout");
+        }
+        return;
+      }
+      try {
+        const result = await api.getTranscript(message.id);
+        if (cancelled) return;
+        adoptResult(result);
+        if (
+          result.status === "pending" ||
+          (result.status === "ready" && !result.text)
+        ) {
+          schedule();
+          return;
+        }
+        if (result.status === "failed") {
+          setErrorKind(transcriptionResultErrorKind(result));
+          warnHaptic();
+        }
+      } catch (error) {
+        if (cancelled) return;
+        setErrorKind(transcriptionErrorKind(error));
+      }
+    };
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      const nextActive = nextState === "active";
+      if (nextActive === active) return;
+      active = nextActive;
+      if (active) {
+        activeSince = Date.now();
+        schedule();
+      } else {
+        pauseClock();
+        clear();
+      }
+    });
+    schedule();
+    return () => {
+      cancelled = true;
+      clear();
+      pauseClock();
+      subscription.remove();
+    };
+    // Adopt/cache helpers read the current cache; id + chat identity define
+    // which note this poll belongs to.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shouldPoll, message.id, message.chat_id]);
+
   const media = message.media;
   if (!media) return null;
   // Real peaks from the server when the note has them; older notes fall back
   // to the deterministic rhythm derived from the media id.
   const bars = voiceNoteBars(media.waveform, media.id, 24);
   const duration = formatDuration(media.duration_ms);
-  const transcript = message.transcript?.trim();
   const inline = Boolean(onPrepare);
   const busy = downloading || preparing;
   const progress =
@@ -82,6 +334,68 @@ export function VoiceNote({
   const elapsed = formatDuration(Math.round(status.currentTime * 1000));
   const timeLabel =
     status.currentTime > 0 ? elapsed : duration || t("media.kind.audio");
+
+  async function startTranscription() {
+    if (requesting || !view.canStart) return;
+    tapLight();
+    setErrorKind(null);
+    setPollTimedOut(false);
+    if (offline) {
+      setErrorKind("offline");
+      return;
+    }
+    const requestId = ++requestSeq.current;
+    setRequesting(true);
+    try {
+      const result = await api.transcribeMessage(message.id);
+      if (!mountedRef.current || requestSeq.current !== requestId) return;
+      adoptResult(result);
+      if (result.status === "failed") {
+        setErrorKind(transcriptionResultErrorKind(result));
+        warnHaptic();
+      } else if (result.status === "ready" && result.text) {
+        setShowTranscript(true);
+        successHaptic();
+      }
+    } catch (error) {
+      if (!mountedRef.current || requestSeq.current !== requestId) return;
+      const kind = transcriptionErrorKind(error);
+      setErrorKind(kind);
+      if (kind !== "offline") warnHaptic();
+    } finally {
+      if (mountedRef.current && requestSeq.current === requestId) {
+        setRequesting(false);
+      }
+    }
+  }
+
+  async function copyTranscript() {
+    if (!transcript) return;
+    try {
+      await Clipboard.setStringAsync(transcript);
+      setCopied(true);
+      tapLight();
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+      copiedTimer.current = setTimeout(() => {
+        if (mountedRef.current) setCopied(false);
+      }, 2200);
+    } catch {
+      // Clipboard refusal is silent; the transcript stays selectable.
+    }
+  }
+
+  async function shareTranscript() {
+    if (!transcript) return;
+    try {
+      await Share.share({
+        message: transcript,
+        title: t("voice.shareTranscript"),
+      });
+      tapLight();
+    } catch {
+      await copyTranscript();
+    }
+  }
 
   async function toggle() {
     if (!onPrepare) {
@@ -191,10 +505,11 @@ export function VoiceNote({
           // waveform and a play triangle that never play anything.
           <View style={styles.openBody}>
             <AppText variant="body" color={colors.text} numberOfLines={1}>
-              Voice message
+              {t("voice.messageLabel")}
             </AppText>
             <AppText variant="micro">
-              Open in audio app{duration ? ` · ${duration}` : ""}
+              {t("voice.openInAudioApp")}
+              {duration ? ` · ${duration}` : ""}
             </AppText>
           </View>
         )}
@@ -205,30 +520,162 @@ export function VoiceNote({
       </View>
 
       {transcript ? (
-        <View style={styles.footer}>
-          <TextButton
-            onPress={() => setShowTranscript((value) => !value)}
-            color={colors.muted}
-            style={styles.transcriptToggle}
-            accessibilityLabel={
-              showTranscript
+        <>
+          <View style={styles.footer}>
+            <TextButton
+              onPress={() => setShowTranscript((value) => !value)}
+              color={colors.muted}
+              style={styles.transcriptToggle}
+              accessibilityLabel={
+                showTranscript
+                  ? t("voice.hideTranscript")
+                  : t("voice.showTranscript")
+              }
+            >
+              {showTranscript
                 ? t("voice.hideTranscript")
-                : t("voice.showTranscript")
-            }
-          >
-            {showTranscript ? t("voice.hideTranscript") : t("voice.transcript")}
-          </TextButton>
-        </View>
-      ) : null}
+                : t("voice.showTranscript")}
+            </TextButton>
+          </View>
 
-      {showTranscript && transcript ? (
-        <View style={styles.transcript}>
-          <AppText variant="micro" color={colors.ink} style={styles.transcriptLabel}>
-            Transcript · supplied by the bridge
+          {showTranscript ? (
+            <View style={styles.transcript}>
+              <View style={styles.transcriptHeader}>
+                <View style={styles.transcriptHeading}>
+                  <AppText
+                    variant="micro"
+                    color={colors.ink}
+                    style={styles.transcriptLabel}
+                  >
+                    {t("voice.transcript")}
+                  </AppText>
+                  <AppText
+                    variant="micro"
+                    color={colors.mutedStrong}
+                    style={styles.transcriptSubLabel}
+                  >
+                    {t("voice.transcriptLabel")}
+                  </AppText>
+                </View>
+                <View style={styles.transcriptActions}>
+                  <IconButton
+                    icon="copy"
+                    label={t("voice.copyTranscript")}
+                    size={15}
+                    color={colors.muted}
+                    onPress={() => void copyTranscript()}
+                    style={styles.transcriptAction}
+                  />
+                  <IconButton
+                    icon="share"
+                    label={t("voice.shareTranscript")}
+                    size={15}
+                    color={colors.muted}
+                    onPress={() => void shareTranscript()}
+                    style={styles.transcriptAction}
+                  />
+                </View>
+              </View>
+              {copied ? (
+                <AppText
+                  variant="micro"
+                  color={colors.accent}
+                  accessibilityLiveRegion="polite"
+                >
+                  {t("voice.transcriptCopied")}
+                </AppText>
+              ) : null}
+              <ScrollView
+                style={styles.transcriptScroll}
+                nestedScrollEnabled
+                showsVerticalScrollIndicator={false}
+                accessibilityLabel={t("voice.transcript")}
+              >
+                <AppText
+                  variant="reading"
+                  selectable
+                  style={styles.transcriptText}
+                >
+                  {transcript}
+                </AppText>
+              </ScrollView>
+            </View>
+          ) : null}
+        </>
+      ) : view.state === "pending" ? (
+        <View
+          style={styles.footer}
+          accessibilityRole="progressbar"
+          accessibilityLabel={t("voice.transcribing")}
+          accessibilityState={{ busy: true }}
+        >
+          <View style={styles.statusRow}>
+            <ActivityIndicator size="small" color={colors.mutedStrong} />
+            <AppText variant="micro" color={colors.mutedStrong}>
+              {t("voice.transcribing")}
+            </AppText>
+          </View>
+        </View>
+      ) : view.state === "failed" ? (
+        <View style={styles.footer}>
+          <View style={styles.statusRow}>
+            <AppText
+              variant="micro"
+              color={colors.danger}
+              accessibilityLiveRegion="polite"
+              style={styles.statusText}
+            >
+              {t(transcriptionErrorMessageKey(view.errorKind))}
+            </AppText>
+            {view.canStart ? (
+              <TextButton
+                onPress={() => void startTranscription()}
+                color={colors.accent}
+                style={styles.retryButton}
+                accessibilityLabel={t("voice.transcriptionRetry")}
+              >
+                {t("voice.transcriptionRetry")}
+              </TextButton>
+            ) : null}
+          </View>
+        </View>
+      ) : view.state === "unavailable" ? (
+        <View style={styles.footer}>
+          <AppText
+            variant="micro"
+            color={colors.mutedStrong}
+            accessibilityLiveRegion="polite"
+          >
+            {t(
+              view.errorKind
+                ? transcriptionErrorMessageKey(view.errorKind)
+                : "voice.transcriptionUnavailable",
+            )}
           </AppText>
-          <AppText variant="reading" style={styles.transcriptText}>
-            {transcript}
-          </AppText>
+        </View>
+      ) : view.state === "idle" ? (
+        <View style={styles.footer}>
+          <Pressable
+            onPress={() => void startTranscription()}
+            accessibilityRole="button"
+            accessibilityLabel={t("voice.transcribe")}
+            accessibilityHint={offline ? t("offline.transcribe") : undefined}
+            accessibilityState={{ disabled: requesting }}
+            hitSlop={4}
+            style={({ pressed }) => [
+              styles.transcribeButton,
+              pressed ? { opacity: 0.65 } : null,
+            ]}
+          >
+            <Icon name="mic" size={14} color={colors.accent} />
+            <AppText
+              variant="micro"
+              color={colors.accent}
+              style={styles.transcribeLabel}
+            >
+              {t("voice.transcribe")}
+            </AppText>
+          </Pressable>
         </View>
       ) : null}
     </View>
@@ -278,10 +725,54 @@ const styles = StyleSheet.create({
   footer: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: 20,
+    minHeight: layout.touch,
   },
-  transcriptToggle: { minHeight: 28, paddingLeft: 2 },
-  transcript: { gap: 2, paddingTop: 4, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.rule },
+  transcriptToggle: { minHeight: layout.touch, paddingLeft: 2 },
+  statusRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    flex: 1,
+    flexWrap: "wrap",
+  },
+  statusText: { flexShrink: 1 },
+  retryButton: {
+    minHeight: layout.touch,
+    paddingHorizontal: 4,
+  },
+  transcribeButton: {
+    minHeight: layout.touch,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 2,
+  },
+  transcribeLabel: { fontFamily: fonts.uiMedium },
+  transcript: {
+    gap: 2,
+    paddingTop: 4,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.rule,
+  },
+  transcriptHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  transcriptHeading: { flex: 1, flexShrink: 1 },
   transcriptLabel: { fontFamily: fonts.uiMedium },
-  transcriptText: { fontSize: 15, lineHeight: 22 },
+  transcriptSubLabel: { fontFamily: fonts.ui },
+  transcriptActions: { flexDirection: "row", alignItems: "center" },
+  transcriptAction: {
+    width: layout.touch,
+    height: layout.touch,
+    borderRadius: layout.touch / 2,
+  },
+  transcriptScroll: { maxHeight: 220 },
+  transcriptText: {
+    fontSize: 15,
+    lineHeight: 22,
+    writingDirection: "auto",
+    textAlign: "auto",
+  },
 });

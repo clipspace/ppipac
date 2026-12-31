@@ -236,6 +236,23 @@ export interface MessageReadNotice extends MessageRead {
   message_id: string;
 }
 
+/** State of a voice/audio note's machine transcription. */
+export type TranscriptionStatus =
+  | "none"
+  | "pending"
+  | "ready"
+  | "failed"
+  | "unavailable";
+
+/** Normalized response of POST /messages/:id/transcribe and GET /transcript. */
+export interface MessageTranscription {
+  message_id: string | null;
+  status: TranscriptionStatus;
+  text: string | null;
+  language: string | null;
+  error: string | null;
+}
+
 /**
  * A message plus polls/threads/source context. All additions are optional.
  * `source` is overridden because the server may label legacy chats `local`.
@@ -247,6 +264,8 @@ export type BetaMessage = Omit<Message, "source"> & {
   account_id?: string | null;
   /** Optional speech-to-text supplied by a bridge or the server. */
   transcript?: string | null;
+  /** Optional language tag reported with the transcription. */
+  transcript_language?: string | null;
   /** Disappearing-message / ephemeral metadata, when the source exposes it. */
   ephemeral?: boolean;
   expires_at?: string | null;

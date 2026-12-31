@@ -36,6 +36,7 @@ import type {
   CapabilityKey,
   ChatSource,
   CredentialField,
+  MessageTranscription,
   Poll,
   PollOption,
   PollTotal,
@@ -45,6 +46,7 @@ import type {
   SourceInfo,
   SourceMeta,
   SignInMode,
+  TranscriptionStatus,
 } from "./types";
 
 export const SOURCE_IDS: Source[] = [
@@ -1244,15 +1246,19 @@ export function normalizeMessage(input: unknown): BetaMessage | null {
   const message = record as unknown as BetaMessage;
   const raw_metadata = trimRawMetadata(record.raw_metadata);
   const raw = raw_metadata ?? {};
-  const media =
-    message.media && "waveform" in message.media
-      ? {
-          ...message.media,
-          waveform: Array.isArray(message.media.waveform)
-            ? normalizeWaveformPeaks(message.media.waveform, 64)
-            : message.media.waveform,
-        }
-      : message.media;
+  const media = normalizeMessageMedia(message.media);
+  const mediaTranscript = media ? transcriptionText(media.transcription) : null;
+  const topTranscript = transcriptionText(record.transcript);
+  const legacyTranscript = transcriptionText(raw.transcript);
+  const transcript = mediaTranscript ?? topTranscript ?? legacyTranscript;
+  const transcript_language =
+    transcriptionText(
+      media && "transcription_language" in (media as unknown as Record<string, unknown>)
+        ? (media as unknown as Record<string, unknown>).transcription_language
+        : null,
+    ) ??
+    transcriptionText(record.transcript_language) ??
+    transcriptionText(raw.transcript_language);
   return {
     ...message,
     ...(media !== undefined ? { media } : {}),
@@ -1266,12 +1272,217 @@ export function normalizeMessage(input: unknown): BetaMessage | null {
     thread_id: stringOrNull(record.thread_id),
     source: record.source ? normalizeSource(record.source) : undefined,
     account_id: stringOrNull(record.account_id),
-    transcript: stringOrNull(record.transcript) ?? stringOrNull(raw.transcript),
+    transcript,
+    ...(transcript_language ? { transcript_language } : {}),
     ephemeral:
       record.ephemeral === true ||
       raw.ephemeral === true ||
       Boolean(stringOrNull(record.expires_at) ?? stringOrNull(raw.expires_at)),
     expires_at: stringOrNull(record.expires_at) ?? stringOrNull(raw.expires_at),
+  };
+}
+
+function transcriptionText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Map server/bridge aliases onto the five transcription states. */
+export function normalizeTranscriptionStatus(
+  value: unknown,
+): TranscriptionStatus | null {
+  if (typeof value !== "string") return null;
+  switch (value.trim().toLowerCase()) {
+    case "none":
+      return "none";
+    case "pending":
+    case "processing":
+    case "transcribing":
+    case "queued":
+      return "pending";
+    case "ready":
+    case "done":
+    case "complete":
+    case "completed":
+      return "ready";
+    case "failed":
+    case "error":
+      return "failed";
+    case "unavailable":
+    case "unsupported":
+      return "unavailable";
+    default:
+      return null;
+  }
+}
+
+function normalizeMessageMedia(
+  input: BetaMessage["media"],
+): BetaMessage["media"] {
+  if (!input) return input;
+  const record = input as unknown as Record<string, unknown>;
+  const hasWaveform = "waveform" in record;
+  const hasTranscription =
+    "transcription" in record ||
+    "transcription_status" in record ||
+    "transcription_language" in record;
+  if (!hasWaveform && !hasTranscription) return input;
+  const next: Record<string, unknown> = { ...record };
+  if (hasWaveform) {
+    next.waveform = Array.isArray(record.waveform)
+      ? normalizeWaveformPeaks(record.waveform, 64)
+      : record.waveform;
+  }
+  if ("transcription" in record) {
+    next.transcription = transcriptionText(record.transcription);
+  }
+  if ("transcription_language" in record) {
+    next.transcription_language = transcriptionText(record.transcription_language);
+  }
+  if ("transcription_status" in record) {
+    const status = normalizeTranscriptionStatus(record.transcription_status);
+    const rawStatus = transcriptionText(record.transcription_status);
+    next.transcription_status = status ?? rawStatus;
+  } else if (transcriptionText(next.transcription)) {
+    next.transcription_status = "ready";
+  }
+  return next as unknown as BetaMessage["media"];
+}
+
+/** Text of a message's transcript, preferring hydrated media over legacy fields. */
+export function messageTranscript(
+  message: Pick<BetaMessage, "transcript" | "media"> | null | undefined,
+): string | null {
+  if (!message) return null;
+  return (
+    transcriptionText(message.media?.transcription) ??
+    transcriptionText(message.transcript)
+  );
+}
+
+/**
+ * Effective transcription state for a message. Text always wins (a legacy
+ * transcript is ready even when the media row predates the status field).
+ */
+export function messageTranscriptionStatus(
+  message: Pick<BetaMessage, "transcript" | "media"> | null | undefined,
+): TranscriptionStatus {
+  if (!message) return "none";
+  if (messageTranscript(message)) return "ready";
+  return (
+    normalizeTranscriptionStatus(message.media?.transcription_status) ?? "none"
+  );
+}
+
+/**
+ * Merge media rows for the same message without dropping a transcript that
+ * an older/compact echo omitted. A ready transcript wins over a stale pending
+ * echo; a new incoming text always applies.
+ */
+export function mergeMediaTranscription(
+  existing: BetaMessage["media"] | null | undefined,
+  incoming: BetaMessage["media"] | null | undefined,
+): BetaMessage["media"] | null {
+  if (!existing) return incoming ?? null;
+  if (!incoming) return existing;
+  if (existing.id && incoming.id && existing.id !== incoming.id) return incoming;
+  const existingRecord = existing as unknown as Record<string, unknown>;
+  const incomingRecord = incoming as unknown as Record<string, unknown>;
+  const existingHas =
+    "transcription" in existingRecord ||
+    "transcription_status" in existingRecord ||
+    "transcription_language" in existingRecord;
+  const incomingHas =
+    "transcription" in incomingRecord ||
+    "transcription_status" in incomingRecord ||
+    "transcription_language" in incomingRecord;
+  if (!existingHas && !incomingHas) return incoming;
+
+  const existingText = transcriptionText(existing.transcription);
+  const incomingText = transcriptionText(incoming.transcription);
+  const existingStatus = normalizeTranscriptionStatus(existing.transcription_status);
+  const incomingStatus = normalizeTranscriptionStatus(incoming.transcription_status);
+  let transcription = incomingText ?? existingText;
+  let status: TranscriptionStatus | null =
+    incomingStatus ?? existingStatus;
+  if (incomingText) {
+    transcription = incomingText;
+    status =
+      incomingStatus && incomingStatus !== "none" ? incomingStatus : "ready";
+  } else if (existingText) {
+    transcription = existingText;
+    status = "ready";
+  } else if (!("transcription_status" in incomingRecord)) {
+    status = existingStatus;
+  }
+  const merged: Record<string, unknown> = {
+    ...incoming,
+    ...(transcription !== null || "transcription" in incomingRecord
+      ? { transcription }
+      : {}),
+    ...(status !== null ? { transcription_status: status } : {}),
+  };
+  if (
+    "transcription_language" in existingRecord &&
+    !("transcription_language" in incomingRecord)
+  ) {
+    merged.transcription_language = existingRecord.transcription_language;
+  }
+  return merged as unknown as BetaMessage["media"];
+}
+
+/** Parse POST /transcribe and GET /transcript responses. */
+export function normalizeTranscriptResponse(
+  input: unknown,
+): MessageTranscription | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const outer = input as Record<string, unknown>;
+  const wrapped =
+    outer.transcript && typeof outer.transcript === "object" && !Array.isArray(outer.transcript)
+      ? (outer.transcript as Record<string, unknown>)
+      : outer.result && typeof outer.result === "object" && !Array.isArray(outer.result)
+        ? (outer.result as Record<string, unknown>)
+        : null;
+  const record = wrapped ?? outer;
+  const rawStatus =
+    typeof record.status === "string"
+      ? record.status
+      : typeof record.transcription_status === "string"
+        ? record.transcription_status
+        : null;
+  const text =
+    transcriptionText(record.text) ?? transcriptionText(record.transcription);
+  const language = transcriptionText(record.language);
+  const errorValue = record.error;
+  let error: string | null = null;
+  if (typeof errorValue === "string") {
+    error = transcriptionText(errorValue);
+  } else if (errorValue && typeof errorValue === "object" && !Array.isArray(errorValue)) {
+    const errorRecord = errorValue as Record<string, unknown>;
+    error =
+      transcriptionText(errorRecord.code) ??
+      transcriptionText(errorRecord.message);
+  }
+  if (!error) error = transcriptionText(record.detail);
+  const message_id =
+    transcriptionText(record.message_id) ?? transcriptionText(record.id);
+  let status = normalizeTranscriptionStatus(rawStatus);
+  if (!status) {
+    if (rawStatus !== null) return null;
+    if (text) status = "ready";
+    else if (error) status = "failed";
+    else if (message_id && ("text" in record || "error" in record || "status" in record)) {
+      status = "pending";
+    }
+  }
+  if (!status) return null;
+  return {
+    message_id,
+    status,
+    text,
+    language,
+    error,
   };
 }
 

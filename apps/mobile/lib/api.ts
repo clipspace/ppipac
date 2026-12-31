@@ -80,6 +80,7 @@ import {
   normalizeMessage,
   normalizePoll,
   normalizeSources,
+  normalizeTranscriptResponse,
   pollFromResponse,
   type ChatGroupSettingsPatch,
   type ChatGroupState,
@@ -158,6 +159,7 @@ import type {
   InstagramMediaLikeResult,
   InstagramReelsPage,
   InstagramStoriesPage,
+  MessageTranscription,
   MessageContext,
   Poll,
   PollCreate,
@@ -593,10 +595,25 @@ export function describeError(error: unknown): string {
         return translateCurrent("err.plainModeUnsupported");
       case "index_building":
         return translateCurrent("err.indexBuilding");
+      case "not_audio":
+      case "transcription_not_audio":
+        return translateCurrent("voice.transcriptionNotAudio");
+      case "transcription_failed":
+      case "transcribe_failed":
+        return translateCurrent("voice.transcriptionFailed");
+      case "transcription_unavailable":
+      case "transcription_unsupported":
+        return translateCurrent("voice.transcriptionUnsupported");
       default:
         break;
     }
     switch (error.status) {
+      case 400:
+      case 422:
+        if (error.code.toLowerCase().includes("audio")) {
+          return translateCurrent("voice.transcriptionNotAudio");
+        }
+        return error.message || translateCurrent("err.requestFailed");
       case 401:
         return translateCurrent("err.sessionEnded");
       case 403:
@@ -1166,6 +1183,46 @@ export const api = {
         `${API}/messages/${encodeURIComponent(messageId)}/viewed`,
       ),
     ),
+
+  /**
+   * Ask the server to transcribe a voice/audio message. Answers 200 `ready`
+   * with the text or 202 `pending` while the bridge/server works asynchronously.
+   */
+  transcribeMessage: async (messageId: string): Promise<MessageTranscription> => {
+    const raw = await guarded(() =>
+      requireClient().post<unknown>(
+        `${API}/messages/${encodeURIComponent(messageId)}/transcribe`,
+        {},
+      ),
+    );
+    const result = normalizeTranscriptResponse(raw);
+    if (!result) {
+      throw new ApiError(
+        500,
+        "invalid_response",
+        "Transcription response was invalid",
+      );
+    }
+    return result;
+  },
+
+  /** Read the current transcription state/text for a message. */
+  getTranscript: async (messageId: string): Promise<MessageTranscription> => {
+    const raw = await guarded(() =>
+      requireClient().get<unknown>(
+        `${API}/messages/${encodeURIComponent(messageId)}/transcript`,
+      ),
+    );
+    const result = normalizeTranscriptResponse(raw);
+    if (!result) {
+      throw new ApiError(
+        500,
+        "invalid_response",
+        "Transcription response was invalid",
+      );
+    }
+    return result;
+  },
 
   /** Optional endpoints; a 404/405 means this server has not shipped them. */
   async markRead(chatId: string): Promise<void> {
