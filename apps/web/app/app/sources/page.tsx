@@ -29,7 +29,7 @@ function SourcesBody() {
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-paper">
-      <div className="mx-auto w-full max-w-3xl px-5 pt-5 pb-[calc(4rem+env(safe-area-inset-bottom))] sm:px-8 sm:pt-8 md:pb-12">
+      <div className="mx-auto w-full max-w-3xl px-5 pt-5 pb-[calc(2rem+env(safe-area-inset-bottom))] sm:px-8 sm:pt-8 md:pb-12">
         <header className="mb-6 space-y-2.5 border-b border-rule pb-5">
           <div className="flex items-center gap-1">
             <Link

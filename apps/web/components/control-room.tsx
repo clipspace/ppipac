@@ -1,13 +1,14 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 
 import { useAuth } from "@/components/providers";
 import { useRealtime } from "@/components/realtime-provider";
 import { ServerBackupGate } from "@/components/server-backup-actions";
 import { ServerBackupProvider } from "@/components/server-backup-provider";
 import { GenZModeRuntime } from "@/components/settings-gen-z";
+import { ShellDock } from "@/components/shell-dock";
 import { MobileBar, StatusSheet, StatusSpine } from "@/components/status-spine";
 import { WifiOffIcon } from "@/components/ui/icons";
 import { WhatsAppPanel } from "@/components/whatsapp-panel";
@@ -51,6 +52,16 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
   const { lock } = useAuth();
   const { readyCount, setBridgeStatus } = useRealtime();
   const router = useRouter();
+  const pathname = usePathname() ?? "";
+
+  // The workspace owns the dock on /app, and conversations own the bottom
+  // edge. Every other top-level app route gets the same dock from here so
+  // mobile navigation never disappears.
+  const showShellDock =
+    pathname !== "/app" &&
+    pathname !== "/app/" &&
+    pathname !== "/app/chat" &&
+    !pathname.startsWith("/app/chat/");
 
   const [whatsappOpen, setWhatsappOpen] = useState(false);
   const [statusOpen, setStatusOpen] = useState(false);
@@ -210,6 +221,7 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
           <main id="main" tabIndex={-1} className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {children}
           </main>
+          {showShellDock ? <ShellDock /> : null}
         </div>
 
         <WhatsAppPanel open={whatsappOpen} onClose={() => setWhatsappOpen(false)} />

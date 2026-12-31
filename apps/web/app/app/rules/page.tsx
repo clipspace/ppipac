@@ -469,7 +469,7 @@ function RulesBody() {
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-paper">
-      <div className="mx-auto w-full max-w-3xl px-5 pb-28 pt-4 sm:px-8 sm:pb-12 sm:pt-6">
+      <div className="mx-auto w-full max-w-3xl px-5 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-4 sm:px-8 sm:pb-12 sm:pt-6">
         <header className="flex items-center gap-2 border-b border-rule pb-4">
           <Link
             href="/app"

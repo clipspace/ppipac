@@ -205,7 +205,7 @@ function SavedBody() {
           </div>
         ) : (
           <>
-            <ul className="mt-3 divide-y divide-rule px-5 pb-6 sm:px-8">
+            <ul className="mt-3 divide-y divide-rule px-5 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:px-8">
               {messages.map((message) => {
                 const chat = chatById.get(message.chat_id);
                 const source = chat ? chatSourceId(chat) : "whatsapp";

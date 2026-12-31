@@ -26,7 +26,6 @@ import {
   ChatIcon,
   DeviceIcon,
   SettingsInfoRow,
-  SettingsSectionCard,
   SettingsSubheading,
   ShieldIcon,
   UserIcon,
@@ -363,7 +362,7 @@ function SettingsBody() {
           "custom emoji",
           "yord",
         ],
-        bodyClassName: "px-4 pb-4 pt-1 sm:px-5 sm:pb-5 sm:pt-1",
+        bodyClassName: "px-1 pb-1 pt-1",
         body: (
           <div className="space-y-5">
             <AppearancePicker />
@@ -420,7 +419,7 @@ function SettingsBody() {
           "auto-lock",
           "update channel",
         ],
-        bodyClassName: "px-4 pb-4 pt-1 sm:px-5 sm:pb-5 sm:pt-1",
+        bodyClassName: "px-1 pb-1 pt-1",
         body: (
           <div className="space-y-3">
             <p className="yord-meta">{t("settings.preferences.lede")}</p>
@@ -760,10 +759,10 @@ function SettingsBody() {
             </nav>
           </div>
 
-          <div className="flex-1 px-5 pt-4 pb-[calc(3rem+env(safe-area-inset-bottom))] sm:px-8 sm:pt-5">
+          <div className="flex-1 px-5 pt-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] sm:px-8 sm:pt-5">
             <p className="yord-meta">{t("settings.lede")}</p>
 
-            <div className="mt-3 flex items-center gap-1.5 rounded-pill border border-rule bg-paper-sunk pr-1 pl-3.5 transition-colors focus-within:border-signal focus-within:ring-2 focus-within:ring-signal/35">
+            <div className="mt-3 flex items-center gap-1.5 rounded-pill border border-rule bg-paper-sunk pr-1 pl-3.5 transition-colors focus-within:ring-2 focus-within:ring-signal focus-within:ring-offset-2 focus-within:ring-offset-paper">
               <SearchIcon
                 className="h-[18px] w-[18px] shrink-0 text-moss"
                 aria-hidden="true"
@@ -802,7 +801,7 @@ function SettingsBody() {
             ) : null}
 
             <div
-              className="mt-5 space-y-7"
+              className="mt-5 space-y-8"
               hidden={visibleSections.length === 0}
             >
               {groups.map((group) => {
@@ -816,20 +815,38 @@ function SettingsBody() {
                     hidden={!groupVisible}
                   >
                     <h2 className="yord-label px-1">{group.label}</h2>
-                    <div className="space-y-4">
+                    <div className="divide-y divide-rule border-y border-rule">
                       {group.sections.map((section) => (
-                        <SettingsSectionCard
+                        <section
                           key={section.id}
-                          id={section.id}
-                          titleId={section.titleId}
-                          title={section.title}
-                          icon={section.icon}
-                          danger={section.danger}
+                          id={`settings-section-${section.id}`}
+                          data-settings-section={section.id}
+                          aria-labelledby={section.titleId}
                           hidden={matches.get(section.id) !== true}
-                          bodyClassName={section.bodyClassName}
+                          className="scroll-mt-36 py-4"
                         >
-                          {section.body}
-                        </SettingsSectionCard>
+                          <header className="flex min-h-11 items-center gap-3 px-1">
+                            <span
+                              className={`yord-row-icon [&_svg]:h-5 [&_svg]:w-5 ${
+                                section.danger ? "text-danger" : ""
+                              }`}
+                              aria-hidden="true"
+                            >
+                              {section.icon}
+                            </span>
+                            <h2
+                              id={section.titleId}
+                              className={`yord-section min-w-0 flex-1 scroll-mt-36 truncate ${
+                                section.danger ? "text-danger" : ""
+                              }`}
+                            >
+                              {section.title}
+                            </h2>
+                          </header>
+                          <div className={section.bodyClassName ?? "px-1 pt-2 pb-1"}>
+                            {section.body}
+                          </div>
+                        </section>
                       ))}
                     </div>
                   </div>
