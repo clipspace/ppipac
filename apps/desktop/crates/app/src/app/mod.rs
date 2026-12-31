@@ -39,8 +39,8 @@ use ppipac_desktop_core::models::{
     LoginResponse, MediaRef, MediaResponse, MentionRef, Message as WireMessage, MessageContext,
     MessageCreate, MessagePage, NotificationLevel, Poll, PollActionResult, PollCreateRequest,
     SavedMessages, ServerBackupDeleteResult, ServerBackupMoveResult, ServerBackupStatus,
-    SessionResponse, SourceInfo, SourcesResponse, StorageMode, SyncResponse, User, UserPreferences,
-    Vault, WhatsAppStatus, WsEvent,
+    SessionResponse, SourceInfo, SourcesResponse, StorageMode, SyncResponse, TranscriptResponse,
+    User, UserPreferences, Vault, WhatsAppStatus, WsEvent,
 };
 use ppipac_desktop_core::outbox;
 use ppipac_desktop_core::polls::{
@@ -55,7 +55,9 @@ use ppipac_desktop_core::vault::{self, SecretDek, VaultError};
 use crate::qr::QrCanvas;
 use crate::sound::Chime;
 use crate::theme;
-use crate::voice::{self, DecodedVoice, PlaybackClock, VoicePlayback, VoicePlayer, VoiceReady};
+use crate::voice::{
+    self, DecodedVoice, PlaybackClock, TranscriptUiState, VoicePlayback, VoicePlayer, VoiceReady,
+};
 
 const TYPING_DEBOUNCE: Duration = Duration::from_millis(1500);
 const TYPING_TTL: Duration = typing::TYPING_TTL;
@@ -67,6 +69,15 @@ const RESTORE_TIMEOUT: Duration = Duration::from_secs(6);
 /// Local unlock's server-confirmation timeout before keeping the key for a
 /// later `serverCheckPending` retry.
 const UNLOCK_CONFIRM_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// State for one in-flight background transcript poll.
+#[derive(Debug, Clone)]
+pub struct VoiceTranscriptPoll {
+    pub chat_id: String,
+    pub attempts: u32,
+    pub next_at: Instant,
+    pub in_flight: bool,
+}
 
 /// Process-relative clock for idle detection. Mouse movement is recorded here
 /// instead of as a message, so moving the cursor never forces a redraw.
@@ -896,6 +907,24 @@ pub enum Message {
         result: Result<DecodedVoice, String>,
     },
     ToggleTranscript(String),
+    /// Ask the server to transcribe a voice message (async; may return pending).
+    TranscribeVoice(String),
+    /// First transcribe response (ready or pending) for a voice message.
+    TranscribeVoiceDone {
+        message_id: String,
+        epoch: u64,
+        result: Result<TranscriptResponse, CoreError>,
+    },
+    /// Background `GET /transcript` poll result while a transcription is pending.
+    TranscriptPolled {
+        message_id: String,
+        epoch: u64,
+        result: Result<TranscriptResponse, CoreError>,
+    },
+    /// 250ms cadence timer used only while a visible transcript is pending.
+    TranscriptPollTick(Instant),
+    /// Copy a transcript and acknowledge it as ready to share.
+    ShareTranscript(String),
     SetReduceMotion(bool),
     SetAppearance(AppearanceMode),
     SetAppearanceDark(bool),
@@ -1080,6 +1109,16 @@ pub struct App {
     pub reply_context_requested: HashSet<String>,
     pub voice_downloads: HashMap<String, String>,
     pub transcripts: HashSet<String>,
+    /// Local transcribing / error / unavailable overlay keyed by message id.
+    pub voice_transcript_states: HashMap<String, TranscriptUiState>,
+    /// Active bounded transcript polls keyed by message id.
+    pub voice_transcript_polls: HashMap<String, VoiceTranscriptPoll>,
+    /// Poll attempts per message, preserved across focus/chat pauses so a
+    /// permanently pending row still hits the hard cap.
+    pub voice_transcript_attempts: HashMap<String, u32>,
+    /// Bumped whenever transcription polling stops (chat switch, lock, hide)
+    /// so late responses cannot mutate the next view/session.
+    pub voice_transcript_epoch: u64,
     /// Inline voice-note playback state keyed by media id.
     pub voice_playback: HashMap<String, VoicePlayback>,
     /// Bumped whenever playback is stopped (chat switch, lock, logout) so a
@@ -1174,6 +1213,9 @@ pub struct App {
 
     // Layout
     pub window_size: iced::Size,
+    /// False while the window is unfocused/hidden; background transcript
+    /// polling and its redraw timer pause until focus returns.
+    pub window_focused: bool,
 
     // Motion
     pub now: Instant,
@@ -1300,6 +1342,10 @@ impl App {
             reply_context_requested: HashSet::new(),
             voice_downloads: HashMap::new(),
             transcripts: HashSet::new(),
+            voice_transcript_states: HashMap::new(),
+            voice_transcript_polls: HashMap::new(),
+            voice_transcript_attempts: HashMap::new(),
+            voice_transcript_epoch: 0,
             voice_playback: HashMap::new(),
             voice_epoch: 0,
             new_chat_query: String::new(),
@@ -1361,6 +1407,7 @@ impl App {
             revealed: HashSet::new(),
             view_once_reveal: HashMap::new(),
             window_size: iced::Size::new(1280.0, 800.0),
+            window_focused: true,
             now: Instant::now(),
             anim_origin: Instant::now(),
             reduce_motion,
@@ -1486,6 +1533,11 @@ impl App {
 
         if self.screen == Screen::Workspace {
             subscriptions.push(iced::time::every(Duration::from_secs(1)).map(Message::Tick));
+            if self.window_focused && self.pending_transcript_visible() {
+                subscriptions.push(
+                    iced::time::every(Duration::from_millis(250)).map(Message::TranscriptPollTick),
+                );
+            }
 
             if let (Some(token), true) = (self.config.token.clone(), self.api.is_some()) {
                 subscriptions.push(
@@ -1504,12 +1556,31 @@ impl App {
         Subscription::batch(subscriptions)
     }
 
+    /// True when the selected chat has a visible voice row still transcribing.
+    fn pending_transcript_visible(&self) -> bool {
+        let visible: HashSet<&str> = self
+            .messages
+            .iter()
+            .map(|message| message.id.as_str())
+            .collect();
+        self.voice_transcript_states
+            .iter()
+            .any(|(message_id, state)| {
+                matches!(state, TranscriptUiState::Pending) && visible.contains(message_id.as_str())
+            })
+            || self
+                .voice_transcript_polls
+                .keys()
+                .any(|message_id| visible.contains(message_id.as_str()))
+    }
+
     pub fn needs_frames(&self) -> bool {
         let voice_playing = self.voice_playback.values().any(VoicePlayback::is_playing);
         if self.reduce_motion {
             // Transport progress still needs frames even with reduced motion.
             return voice_playing;
         }
+        let transcribing = self.window_focused && self.pending_transcript_visible();
         let typing = self.remote_typing.has_active(Instant::now(), TYPING_TTL);
         let arriving = self
             .arrivals
@@ -1528,6 +1599,7 @@ impl App {
             || view_once
             || connecting
             || voice_playing
+            || transcribing
             || self.rail.is_animating(self.now)
             || self.drawer.is_animating(self.now)
             || self.screen_fade.is_animating(self.now)
@@ -4630,6 +4702,143 @@ impl App {
                 }
                 Task::none()
             }
+            Message::TranscribeVoice(message_id) => {
+                if self.screen != Screen::Workspace {
+                    return Task::none();
+                }
+                if matches!(
+                    self.voice_transcript_states.get(&message_id),
+                    Some(TranscriptUiState::Pending)
+                ) || self.voice_transcript_polls.contains_key(&message_id)
+                {
+                    return Task::none();
+                }
+                let Some(message) = self
+                    .messages
+                    .iter()
+                    .find(|message| message.id == message_id)
+                    .cloned()
+                else {
+                    return Task::none();
+                };
+                let Some(media) = message.media.as_ref() else {
+                    return Task::none();
+                };
+                if media.kind != "audio" {
+                    return Task::none();
+                }
+                // Local/outbound unsent rows have no server id to transcribe.
+                if sync::is_optimistic(&message)
+                    || message.id.starts_with("local-")
+                    || (message.is_outgoing()
+                        && message.is_pending()
+                        && message.remote_id.is_none())
+                {
+                    return Task::none();
+                }
+                let Some(api) = self.api.clone() else {
+                    self.fail_voice_transcript(
+                        &message_id,
+                        voice::TranscriptFailure::new(
+                            "Sign in again to transcribe voice notes.",
+                            false,
+                        ),
+                    );
+                    return Task::none();
+                };
+                self.voice_transcript_states
+                    .insert(message_id.clone(), TranscriptUiState::Pending);
+                self.transcripts.insert(message_id.clone());
+                self.voice_transcript_polls.remove(&message_id);
+                self.voice_transcript_attempts.remove(&message_id);
+                let epoch = self.voice_transcript_epoch;
+                let task_id = message_id.clone();
+                Task::perform(
+                    async move { api.transcribe_message(&message_id).await },
+                    move |result| Message::TranscribeVoiceDone {
+                        message_id: task_id,
+                        epoch,
+                        result,
+                    },
+                )
+            }
+            Message::TranscribeVoiceDone {
+                message_id,
+                epoch,
+                result,
+            } => {
+                if epoch != self.voice_transcript_epoch || self.screen != Screen::Workspace {
+                    return Task::none();
+                }
+                if !self.messages.iter().any(|message| message.id == message_id) {
+                    return Task::none();
+                }
+                match result {
+                    Ok(response) => self.apply_transcript_response(&message_id, response, false),
+                    Err(error) => {
+                        let failure = voice::transcript_failure_from_error(&error);
+                        self.fail_voice_transcript(&message_id, failure);
+                        Task::none()
+                    }
+                }
+            }
+            Message::TranscriptPolled {
+                message_id,
+                epoch,
+                result,
+            } => {
+                if epoch != self.voice_transcript_epoch || self.screen != Screen::Workspace {
+                    return Task::none();
+                }
+                let Some(poll) = self.voice_transcript_polls.get(&message_id).cloned() else {
+                    return Task::none();
+                };
+                if self.selected_chat.as_deref() != Some(poll.chat_id.as_str()) {
+                    return Task::none();
+                }
+                match result {
+                    Ok(response) => {
+                        if response.is_pending() {
+                            let attempts = poll.attempts.saturating_add(1);
+                            self.voice_transcript_attempts
+                                .insert(message_id.clone(), attempts);
+                            if attempts >= voice::TRANSCRIPT_MAX_POLLS {
+                                self.fail_voice_transcript(
+                                    &message_id,
+                                    voice::TranscriptFailure::new(
+                                        voice::transcript_timeout_message(),
+                                        true,
+                                    ),
+                                );
+                            } else if let Some(active) =
+                                self.voice_transcript_polls.get_mut(&message_id)
+                            {
+                                active.attempts = attempts;
+                                active.in_flight = false;
+                                active.next_at = Instant::now() + voice::TRANSCRIPT_POLL_INTERVAL;
+                            }
+                            Task::none()
+                        } else {
+                            self.apply_transcript_response(&message_id, response, false)
+                        }
+                    }
+                    Err(error) => {
+                        let failure = voice::transcript_failure_from_error(&error);
+                        self.fail_voice_transcript(&message_id, failure);
+                        Task::none()
+                    }
+                }
+            }
+            Message::TranscriptPollTick(now) => {
+                if !self.window_focused || self.screen != Screen::Workspace {
+                    return Task::none();
+                }
+                self.maybe_transcript_polls(now)
+            }
+            Message::ShareTranscript(value) => {
+                self.toast("Transcript copied — paste it to share.", ToastTone::Info);
+                iced::clipboard::write::<Message>(value)
+            }
             Message::SetReduceMotion(value) => {
                 self.reduce_motion = value;
                 self.config.reduce_motion = value;
@@ -5254,7 +5463,8 @@ impl App {
                 let media = self.ensure_media(MediaRefreshReason::Automatic);
                 let check = self.maybe_confirm_server_check();
                 let backup = self.maybe_server_backup_poll();
-                Task::batch([update, typing, retry, media, check, backup])
+                let transcripts = self.maybe_transcript_polls(now);
+                Task::batch([update, typing, retry, media, check, backup, transcripts])
             }
             Message::KeyPressed { key, modifiers } => {
                 mark_input();
@@ -5280,6 +5490,7 @@ impl App {
                     }
                 }
                 window::Event::Focused => {
+                    self.window_focused = true;
                     let update = self.maybe_check_update(update::CheckTrigger::Foreground);
                     if self.screen == Screen::Workspace {
                         // Foreground is a fresh trigger: ignore remaining
@@ -5289,11 +5500,20 @@ impl App {
                         let read = self.mark_read_if_needed();
                         let retry = self.maybe_auto_retry();
                         let media = self.ensure_media(MediaRefreshReason::UserInitiated);
+                        self.resume_transcript_polls();
+                        let transcripts = self.maybe_transcript_polls(Instant::now());
                         let sync = self.update(Message::ForceSync);
-                        Task::batch([update, read, retry, media, sync])
+                        Task::batch([update, read, retry, media, transcripts, sync])
                     } else {
                         update
                     }
+                }
+                window::Event::Unfocused => {
+                    // Hidden/unfocused: stop background transcript polls and
+                    // the redraw timer; Focused resumes pending rows.
+                    self.window_focused = false;
+                    self.stop_transcript_polls();
+                    Task::none()
                 }
                 _ => Task::none(),
             },
@@ -5632,6 +5852,356 @@ impl App {
         self.voice_playback.clear();
     }
 
+    /// Stop background transcription polls and invalidate late responses.
+    /// Local pending/error overlays stay so the card still explains itself.
+    fn stop_transcript_polls(&mut self) {
+        self.voice_transcript_epoch = self.voice_transcript_epoch.wrapping_add(1);
+        self.voice_transcript_polls.clear();
+    }
+
+    /// Stop polls and drop transcript overlays/open panels (lock/logout).
+    fn clear_transcript_state(&mut self) {
+        self.stop_transcript_polls();
+        self.voice_transcript_states.clear();
+        self.voice_transcript_attempts.clear();
+        self.transcripts.clear();
+    }
+
+    fn arm_transcript_poll(&mut self, message_id: &str, chat_id: &str, delay: Duration) {
+        if self.screen != Screen::Workspace || !self.window_focused {
+            return;
+        }
+        let attempts = self
+            .voice_transcript_attempts
+            .get(message_id)
+            .copied()
+            .unwrap_or(0);
+        self.voice_transcript_polls.insert(
+            message_id.to_owned(),
+            VoiceTranscriptPoll {
+                chat_id: chat_id.to_owned(),
+                attempts,
+                next_at: Instant::now() + delay,
+                in_flight: false,
+            },
+        );
+    }
+
+    /// Re-arm polls for visible pending transcripts after the window regains
+    /// focus (Unfocused stops polling so a hidden app does no background work).
+    fn resume_transcript_polls(&mut self) {
+        if self.screen != Screen::Workspace || !self.window_focused {
+            return;
+        }
+        let now = Instant::now();
+        let pending: Vec<(String, String)> = self
+            .messages
+            .iter()
+            .filter(|message| {
+                let local_pending = matches!(
+                    self.voice_transcript_states.get(&message.id),
+                    Some(TranscriptUiState::Pending)
+                );
+                let media_pending = message.media.as_ref().is_some_and(|media| {
+                    media.kind == "audio"
+                        && voice::normalize_transcript_status(media.transcription_status.as_deref())
+                            == "pending"
+                });
+                (local_pending || media_pending)
+                    && !self.voice_transcript_polls.contains_key(&message.id)
+            })
+            .map(|message| (message.id.clone(), message.chat_id.clone()))
+            .collect();
+        for (message_id, chat_id) in pending {
+            let attempts = self
+                .voice_transcript_attempts
+                .get(&message_id)
+                .copied()
+                .unwrap_or(0);
+            self.voice_transcript_polls.insert(
+                message_id,
+                VoiceTranscriptPoll {
+                    chat_id,
+                    attempts,
+                    next_at: now,
+                    in_flight: false,
+                },
+            );
+        }
+    }
+
+    fn persist_message_transcript(&mut self, message_id: &str, text: Option<&str>, status: &str) {
+        let mut message = self
+            .messages
+            .iter()
+            .find(|message| message.id == message_id)
+            .cloned()
+            .or_else(|| self.cache.get_message(message_id).ok().flatten());
+        let Some(media) = message.as_mut().and_then(|message| message.media.as_mut()) else {
+            return;
+        };
+        if let Some(text) = text.map(str::trim).filter(|text| !text.is_empty()) {
+            media.transcription = Some(text.to_owned());
+        }
+        media.transcription_status = Some(status.to_owned());
+        let Some(message) = message else {
+            return;
+        };
+        let _ = self.cache.upsert_message(&message);
+        if let Some(slot) = self
+            .messages
+            .iter_mut()
+            .find(|existing| existing.id == message_id)
+        {
+            *slot = message;
+        }
+    }
+
+    fn fail_voice_transcript(&mut self, message_id: &str, failure: voice::TranscriptFailure) {
+        self.voice_transcript_polls.remove(message_id);
+        self.voice_transcript_attempts.remove(message_id);
+        self.voice_transcript_states
+            .insert(message_id.to_owned(), failure.to_state());
+    }
+
+    fn apply_transcript_response(
+        &mut self,
+        message_id: &str,
+        response: TranscriptResponse,
+        reveal_ready: bool,
+    ) -> Task<Message> {
+        let status = response.status_kind();
+        if status == "ready" {
+            if let Some(text) = response.normalized_text() {
+                self.persist_message_transcript(message_id, Some(&text), "ready");
+                self.voice_transcript_states.remove(message_id);
+                self.voice_transcript_polls.remove(message_id);
+                self.voice_transcript_attempts.remove(message_id);
+                if reveal_ready {
+                    self.transcripts.insert(message_id.to_owned());
+                }
+            } else {
+                self.persist_message_transcript(message_id, None, "failed");
+                self.fail_voice_transcript(
+                    message_id,
+                    voice::TranscriptFailure::new(
+                        "The server returned an empty transcript. Try again.",
+                        true,
+                    ),
+                );
+            }
+            return Task::none();
+        }
+        if status == "none" {
+            self.persist_message_transcript(message_id, None, "none");
+            self.voice_transcript_states.remove(message_id);
+            self.voice_transcript_polls.remove(message_id);
+            self.voice_transcript_attempts.remove(message_id);
+            return Task::none();
+        }
+        if response.is_pending() {
+            self.voice_transcript_states
+                .insert(message_id.to_owned(), TranscriptUiState::Pending);
+            self.transcripts.insert(message_id.to_owned());
+            self.persist_message_transcript(message_id, None, "pending");
+            let chat_id = self
+                .messages
+                .iter()
+                .find(|message| message.id == message_id)
+                .map(|message| message.chat_id.clone())
+                .or_else(|| self.selected_chat.clone())
+                .unwrap_or_default();
+            if !chat_id.is_empty() {
+                self.arm_transcript_poll(message_id, &chat_id, voice::TRANSCRIPT_POLL_INTERVAL);
+            }
+            return Task::none();
+        }
+        if response.is_failed() {
+            self.persist_message_transcript(message_id, None, "failed");
+            let failure =
+                voice::transcript_failure_from_server(response.failure_detail().as_deref());
+            self.fail_voice_transcript(message_id, failure);
+            return Task::none();
+        }
+        self.persist_message_transcript(message_id, None, "unavailable");
+        self.voice_transcript_polls.remove(message_id);
+        self.voice_transcript_attempts.remove(message_id);
+        self.voice_transcript_states.insert(
+            message_id.to_owned(),
+            TranscriptUiState::Unavailable {
+                message: voice::transcript_unavailable_message().to_owned(),
+            },
+        );
+        Task::none()
+    }
+
+    /// Adopt WS/refetch transcription fields from one canonical message.
+    /// Ready transitions from a local pending state auto-open the transcript;
+    /// historical already-ready rows stay collapsed.
+    fn adopt_voice_transcript_from_message(&mut self, message: &WireMessage) {
+        let Some(media) = message.media.as_ref() else {
+            return;
+        };
+        if media.kind != "audio" {
+            return;
+        }
+        let status = voice::normalize_transcript_status(media.transcription_status.as_deref());
+        let text = media
+            .transcription
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if let Some(_text) = text {
+            let was_pending = matches!(
+                self.voice_transcript_states.get(&message.id),
+                Some(TranscriptUiState::Pending)
+            ) || self.voice_transcript_polls.contains_key(&message.id);
+            self.voice_transcript_states.remove(&message.id);
+            self.voice_transcript_polls.remove(&message.id);
+            self.voice_transcript_attempts.remove(&message.id);
+            if was_pending {
+                self.transcripts.insert(message.id.clone());
+            }
+            return;
+        }
+        match status {
+            "ready" => {}
+            "pending" => {
+                if !matches!(
+                    self.voice_transcript_states.get(&message.id),
+                    Some(TranscriptUiState::Failed { .. } | TranscriptUiState::Unavailable { .. })
+                ) {
+                    self.voice_transcript_states
+                        .insert(message.id.clone(), TranscriptUiState::Pending);
+                    if !self.voice_transcript_polls.contains_key(&message.id) {
+                        self.arm_transcript_poll(
+                            &message.id,
+                            &message.chat_id,
+                            voice::TRANSCRIPT_POLL_INTERVAL,
+                        );
+                    }
+                }
+            }
+            "failed" => {
+                // An active local retry wins over a stale snapshot; the poll
+                // response carries the detailed failure text.
+                if matches!(
+                    self.voice_transcript_states.get(&message.id),
+                    Some(TranscriptUiState::Pending | TranscriptUiState::Failed { .. })
+                ) {
+                    return;
+                }
+                self.voice_transcript_polls.remove(&message.id);
+                self.voice_transcript_attempts.remove(&message.id);
+                let failure = voice::transcript_failure_from_server(None);
+                self.voice_transcript_states
+                    .insert(message.id.clone(), failure.to_state());
+            }
+            "unavailable" => {
+                if matches!(
+                    self.voice_transcript_states.get(&message.id),
+                    Some(TranscriptUiState::Pending | TranscriptUiState::Unavailable { .. })
+                ) {
+                    return;
+                }
+                self.voice_transcript_polls.remove(&message.id);
+                self.voice_transcript_attempts.remove(&message.id);
+                self.voice_transcript_states.insert(
+                    message.id.clone(),
+                    TranscriptUiState::Unavailable {
+                        message: voice::transcript_unavailable_message().to_owned(),
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn merge_transcripts_from_messages(&mut self) {
+        let messages = self.messages.clone();
+        for message in &messages {
+            self.adopt_voice_transcript_from_message(message);
+        }
+        // Re-arm visible local pending states that survived a chat switch or
+        // unfocus pause even when the media status was never persisted.
+        if self.screen == Screen::Workspace && self.window_focused {
+            let pending: Vec<(String, String)> = self
+                .messages
+                .iter()
+                .filter(|message| {
+                    matches!(
+                        self.voice_transcript_states.get(&message.id),
+                        Some(TranscriptUiState::Pending)
+                    ) && !self.voice_transcript_polls.contains_key(&message.id)
+                })
+                .map(|message| (message.id.clone(), message.chat_id.clone()))
+                .collect();
+            for (message_id, chat_id) in pending {
+                self.arm_transcript_poll(&message_id, &chat_id, voice::TRANSCRIPT_POLL_INTERVAL);
+            }
+        }
+    }
+
+    fn maybe_transcript_polls(&mut self, now: Instant) -> Task<Message> {
+        if self.screen != Screen::Workspace || !self.window_focused {
+            return Task::none();
+        }
+        // Drop polls for rows no longer visible in the selected chat.
+        let selected = self.selected_chat.clone();
+        let visible: HashSet<String> = self
+            .messages
+            .iter()
+            .map(|message| message.id.clone())
+            .collect();
+        self.voice_transcript_polls.retain(|message_id, poll| {
+            selected.as_deref() == Some(poll.chat_id.as_str())
+                && visible.contains(message_id)
+                && matches!(
+                    self.voice_transcript_states.get(message_id),
+                    Some(TranscriptUiState::Pending)
+                )
+        });
+        let due: Vec<String> = self
+            .voice_transcript_polls
+            .iter()
+            .filter(|(_, poll)| !poll.in_flight && poll.next_at <= now)
+            .map(|(message_id, _)| message_id.clone())
+            .collect();
+        if due.is_empty() {
+            return Task::none();
+        }
+        let Some(api) = self.api.clone() else {
+            for message_id in due {
+                self.fail_voice_transcript(
+                    &message_id,
+                    voice::TranscriptFailure::new(
+                        "Sign in again to transcribe voice notes.",
+                        false,
+                    ),
+                );
+            }
+            return Task::none();
+        };
+        let epoch = self.voice_transcript_epoch;
+        let mut tasks = Vec::with_capacity(due.len());
+        for message_id in due {
+            if let Some(poll) = self.voice_transcript_polls.get_mut(&message_id) {
+                poll.in_flight = true;
+            }
+            let api = api.clone();
+            let request_id = message_id.clone();
+            tasks.push(Task::perform(
+                async move { api.message_transcript(&request_id).await },
+                move |result| Message::TranscriptPolled {
+                    message_id: message_id.clone(),
+                    epoch,
+                    result,
+                },
+            ));
+        }
+        Task::batch(tasks)
+    }
+
     fn voice_media_mime(&self, media_id: &str) -> Option<String> {
         self.messages
             .iter()
@@ -5759,6 +6329,7 @@ impl App {
         self.revealed.clear();
         self.view_once_reveal.clear();
         self.voice_downloads.clear();
+        self.clear_transcript_state();
         self.stop_voice_playback();
         self.reset_backup_state();
         self.close_drawer();
@@ -5787,6 +6358,7 @@ impl App {
     fn session_lost(&mut self) {
         self.auth_epoch = self.auth_epoch.wrapping_add(1);
         self.stop_voice_playback();
+        self.clear_transcript_state();
         self.remote_typing.clear();
         self.cache.set_seal(None, None);
         self.dek = None;
@@ -5818,6 +6390,7 @@ impl App {
         self.revealed.clear();
         self.view_once_reveal.clear();
         self.voice_downloads.clear();
+        self.clear_transcript_state();
         self.stop_voice_playback();
         self.dek = None;
         self.user = None;
@@ -7232,6 +7805,7 @@ impl App {
 
     fn select_chat(&mut self, chat_id: String) -> Task<Message> {
         self.stop_voice_playback();
+        self.stop_transcript_polls();
         if let Some(previous) = self.selected_chat.clone() {
             let text = self.composer.text();
             let _ = self.cache.set_draft(&previous, &text);
@@ -7287,6 +7861,7 @@ impl App {
             .unwrap_or_default();
         self.messages = self.cache.load_all_messages(&chat_id).unwrap_or_default();
         sync::sort_messages(&mut self.messages);
+        self.merge_transcripts_from_messages();
         self.has_more = true;
         self.loading_messages = true;
         let task = self.ensure_media(MediaRefreshReason::UserInitiated);
@@ -7362,8 +7937,49 @@ impl App {
             self.messages.clear();
             return;
         };
+        let previous_ready: HashMap<String, String> = self
+            .messages
+            .iter()
+            .filter_map(|message| {
+                let media = message.media.as_ref()?;
+                let text = media
+                    .transcription
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())?;
+                Some((message.id.clone(), text.to_owned()))
+            })
+            .collect();
         self.messages = self.cache.load_all_messages(&chat_id).unwrap_or_default();
         sync::sort_messages(&mut self.messages);
+        // Older servers or stale in-flight pages may omit transcription
+        // fields; keep an already visible local transcript instead of
+        // downgrading the card back to "Transcribe".
+        let mut restored = Vec::new();
+        for message in &mut self.messages {
+            let Some(text) = previous_ready.get(&message.id) else {
+                continue;
+            };
+            let Some(media) = message.media.as_mut() else {
+                continue;
+            };
+            if media.kind != "audio" {
+                continue;
+            }
+            let has_text = media
+                .transcription
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty());
+            if !has_text {
+                media.transcription = Some(text.clone());
+                media.transcription_status = Some("ready".to_owned());
+                restored.push(message.clone());
+            }
+        }
+        for message in restored {
+            let _ = self.cache.upsert_message(&message);
+        }
+        self.merge_transcripts_from_messages();
     }
 
     /// True when the workspace has been idle long enough to lock the vault.
@@ -10112,5 +10728,342 @@ mod tests {
         );
         assert!(trusted_browser_url("https://evil.test/auth").is_none());
         assert!(trusted_browser_url("javascript:alert(1)").is_none());
+    }
+
+    fn voice_wire(id: &str) -> WireMessage {
+        let mut message = saved(id);
+        message.kind = "audio".to_owned();
+        message.text = None;
+        message.source = "whatsapp".to_owned();
+        message.media = Some(MediaRef {
+            id: format!("media-{id}"),
+            kind: "audio".to_owned(),
+            mime_type: "audio/ogg".to_owned(),
+            file_name: Some("voice.ogg".to_owned()),
+            size_bytes: 128,
+            width: None,
+            height: None,
+            duration_ms: Some(2_000),
+            thumbnail_available: false,
+            voice_note: true,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
+        });
+        message
+    }
+
+    fn transcript_response(
+        message_id: &str,
+        status: &str,
+        text: Option<&str>,
+        error: Option<&str>,
+    ) -> TranscriptResponse {
+        TranscriptResponse {
+            message_id: message_id.to_owned(),
+            status: status.to_owned(),
+            text: text.map(str::to_owned),
+            language: None,
+            error: error.map(str::to_owned),
+        }
+    }
+
+    fn app_with_voice(id: &str) -> (App, WireMessage) {
+        let mut app = test_app();
+        app.screen = Screen::Workspace;
+        app.selected_chat = Some("c1".to_owned());
+        let message = voice_wire(id);
+        app.cache.upsert_message(&message).expect("cache");
+        app.messages = vec![message.clone()];
+        (app, message)
+    }
+
+    #[test]
+    fn transcribe_voice_pending_polls_to_ready_and_persists_cache() {
+        let (mut app, _) = app_with_voice("v1");
+        let epoch = app.voice_transcript_epoch;
+        let _ = app.update(Message::TranscribeVoiceDone {
+            message_id: "v1".to_owned(),
+            epoch,
+            result: Ok(transcript_response("v1", "pending", None, None)),
+        });
+        assert!(matches!(
+            app.voice_transcript_states.get("v1"),
+            Some(TranscriptUiState::Pending)
+        ));
+        assert!(app.voice_transcript_polls.contains_key("v1"));
+        assert!(app.transcripts.contains("v1"));
+        assert_eq!(
+            app.messages[0]
+                .media
+                .as_ref()
+                .and_then(|media| media.transcription_status.as_deref()),
+            Some("pending")
+        );
+
+        let _ = app.update(Message::TranscriptPolled {
+            message_id: "v1".to_owned(),
+            epoch,
+            result: Ok(transcript_response("v1", "pending", None, None)),
+        });
+        let poll = app.voice_transcript_polls.get("v1").expect("poll");
+        assert_eq!(poll.attempts, 1);
+        assert!(!poll.in_flight);
+        assert!(poll.next_at > Instant::now());
+
+        let _ = app.update(Message::TranscriptPolled {
+            message_id: "v1".to_owned(),
+            epoch,
+            result: Ok(transcript_response(
+                "v1",
+                "ready",
+                Some("  hello world "),
+                None,
+            )),
+        });
+        assert!(app.voice_transcript_states.get("v1").is_none());
+        assert!(!app.voice_transcript_polls.contains_key("v1"));
+        assert!(app.transcripts.contains("v1"));
+        let media = app.messages[0].media.as_ref().expect("media");
+        assert_eq!(media.transcription.as_deref(), Some("hello world"));
+        assert_eq!(media.transcription_status.as_deref(), Some("ready"));
+        let cached = app.cache.get_message("v1").expect("cache").expect("row");
+        let cached_media = cached.media.expect("cached media");
+        assert_eq!(cached_media.transcription.as_deref(), Some("hello world"));
+        assert_eq!(cached_media.transcription_status.as_deref(), Some("ready"));
+    }
+
+    #[test]
+    fn transcript_errors_are_friendly_bounded_and_retryable() {
+        let (mut app, _) = app_with_voice("v2");
+        let epoch = app.voice_transcript_epoch;
+        let _ = app.update(Message::TranscribeVoiceDone {
+            message_id: "v2".to_owned(),
+            epoch,
+            result: Err(CoreError::Locked),
+        });
+        match app.voice_transcript_states.get("v2") {
+            Some(TranscriptUiState::Failed { message, retryable }) => {
+                assert!(!retryable);
+                assert!(message.to_lowercase().contains("locked"));
+            }
+            other => panic!("unexpected state: {other:?}"),
+        }
+
+        let _ = app.update(Message::TranscribeVoiceDone {
+            message_id: "v2".to_owned(),
+            epoch,
+            result: Err(CoreError::Network("offline".into())),
+        });
+        assert!(matches!(
+            app.voice_transcript_states.get("v2"),
+            Some(TranscriptUiState::Failed {
+                retryable: true,
+                ..
+            })
+        ));
+
+        let _ = app.update(Message::TranscribeVoiceDone {
+            message_id: "v2".to_owned(),
+            epoch,
+            result: Err(CoreError::Http {
+                status: 400,
+                code: "not_audio".into(),
+                message: "not a voice note".into(),
+            }),
+        });
+        match app.voice_transcript_states.get("v2") {
+            Some(TranscriptUiState::Failed { message, retryable }) => {
+                assert!(!retryable);
+                assert!(message.contains("voice notes"));
+            }
+            other => panic!("unexpected state: {other:?}"),
+        }
+
+        let _ = app.update(Message::TranscribeVoiceDone {
+            message_id: "v2".to_owned(),
+            epoch,
+            result: Ok(transcript_response("v2", "unavailable", None, None)),
+        });
+        assert!(matches!(
+            app.voice_transcript_states.get("v2"),
+            Some(TranscriptUiState::Unavailable { .. })
+        ));
+
+        let _ = app.update(Message::TranscribeVoiceDone {
+            message_id: "v2".to_owned(),
+            epoch,
+            result: Ok(transcript_response("v2", "failed", None, Some("no speech"))),
+        });
+        match app.voice_transcript_states.get("v2") {
+            Some(TranscriptUiState::Failed { message, retryable }) => {
+                assert!(retryable);
+                assert!(message.contains("no speech"));
+            }
+            other => panic!("unexpected failed state: {other:?}"),
+        }
+
+        let _ = app.update(Message::TranscribeVoiceDone {
+            message_id: "v2".to_owned(),
+            epoch,
+            result: Ok(transcript_response("v2", "none", None, None)),
+        });
+        assert!(app.voice_transcript_states.get("v2").is_none());
+        assert!(!app.voice_transcript_polls.contains_key("v2"));
+        assert_eq!(
+            app.messages[0]
+                .media
+                .as_ref()
+                .and_then(|media| media.transcription_status.as_deref()),
+            Some("none")
+        );
+
+        // A pending poll is bounded and ends with a retryable timeout error.
+        let _ = app.update(Message::TranscribeVoiceDone {
+            message_id: "v2".to_owned(),
+            epoch,
+            result: Ok(transcript_response("v2", "pending", None, None)),
+        });
+        app.voice_transcript_polls
+            .get_mut("v2")
+            .expect("poll")
+            .attempts = voice::TRANSCRIPT_MAX_POLLS - 1;
+        let _ = app.update(Message::TranscriptPolled {
+            message_id: "v2".to_owned(),
+            epoch,
+            result: Ok(transcript_response("v2", "pending", None, None)),
+        });
+        assert!(!app.voice_transcript_polls.contains_key("v2"));
+        match app.voice_transcript_states.get("v2") {
+            Some(TranscriptUiState::Failed {
+                retryable: true, ..
+            }) => {}
+            other => panic!("unexpected timeout state: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn transcript_polls_stop_on_hide_chat_switch_lock_and_merge_ws() {
+        let (mut app, _) = app_with_voice("v3");
+        let epoch = app.voice_transcript_epoch;
+        let _ = app.update(Message::TranscribeVoiceDone {
+            message_id: "v3".to_owned(),
+            epoch,
+            result: Ok(transcript_response("v3", "pending", None, None)),
+        });
+        assert!(app.voice_transcript_polls.contains_key("v3"));
+
+        // One pending poll records its attempt count.
+        let _ = app.update(Message::TranscriptPolled {
+            message_id: "v3".to_owned(),
+            epoch,
+            result: Ok(transcript_response("v3", "pending", None, None)),
+        });
+        assert_eq!(app.voice_transcript_attempts.get("v3").copied(), Some(1));
+
+        // Hidden/unfocused window stops polling and rejects late replies.
+        let _ = app.update(Message::WindowEvent(window::Event::Unfocused));
+        assert!(!app.window_focused);
+        assert!(app.voice_transcript_polls.is_empty());
+        assert_ne!(app.voice_transcript_epoch, epoch);
+        let _ = app.update(Message::TranscriptPolled {
+            message_id: "v3".to_owned(),
+            epoch,
+            result: Ok(transcript_response("v3", "ready", Some("late"), None)),
+        });
+        assert_eq!(
+            app.messages[0]
+                .media
+                .as_ref()
+                .and_then(|media| media.transcription.as_deref()),
+            None
+        );
+
+        // Focus restores the pending poll and preserves the attempt budget.
+        app.window_focused = true;
+        app.resume_transcript_polls();
+        assert_eq!(
+            app.voice_transcript_polls
+                .get("v3")
+                .expect("resumed poll")
+                .attempts,
+            1
+        );
+
+        // Switching away stops polls; returning re-arms local pending rows
+        // even if the initial POST result never landed.
+        let _ = app.update(Message::SelectChat("c2".to_owned()));
+        assert!(app.voice_transcript_polls.is_empty());
+        let _ = app.update(Message::SelectChat("c1".to_owned()));
+        assert!(app.voice_transcript_polls.contains_key("v3"));
+
+        // WS/refetch merge adopts a ready transcript and opens the panel.
+        let (mut app, mut message) = app_with_voice("v4");
+        let epoch = app.voice_transcript_epoch;
+        let _ = app.update(Message::TranscribeVoiceDone {
+            message_id: "v4".to_owned(),
+            epoch,
+            result: Ok(transcript_response("v4", "pending", None, None)),
+        });
+        let media = message.media.as_mut().expect("media");
+        media.transcription = Some("from websocket".to_owned());
+        media.transcription_status = Some("ready".to_owned());
+        let task = app.handle_ws_event(WsEvent::MessageUpdated(message));
+        drop(task);
+        assert!(app.voice_transcript_states.get("v4").is_none());
+        assert!(!app.voice_transcript_polls.contains_key("v4"));
+        assert!(app.transcripts.contains("v4"));
+
+        // Lock/logout clears transcript overlays and open panels.
+        app.enter_locked_state();
+        assert!(app.voice_transcript_states.is_empty());
+        assert!(app.transcripts.is_empty());
+        assert!(app.voice_transcript_polls.is_empty());
+    }
+
+    #[test]
+    fn transcript_reload_preserves_ready_text_and_failure_detail() {
+        let (mut app, _) = app_with_voice("v5");
+        // Local ready text survives a refetch snapshot that lacks transcription.
+        app.messages[0].media.as_mut().expect("media").transcription =
+            Some("already transcribed".to_owned());
+        app.messages[0]
+            .media
+            .as_mut()
+            .expect("media")
+            .transcription_status = Some("ready".to_owned());
+        app.reload_selected_messages();
+        let media = app.messages[0].media.as_ref().expect("media");
+        assert_eq!(media.transcription.as_deref(), Some("already transcribed"));
+        assert_eq!(media.transcription_status.as_deref(), Some("ready"));
+        let cached = app.cache.get_message("v5").expect("cache").expect("row");
+        assert_eq!(
+            cached.media.expect("media").transcription.as_deref(),
+            Some("already transcribed")
+        );
+
+        // Detailed local failure copy is not replaced by generic server copy.
+        app.voice_transcript_states.insert(
+            "v5".to_owned(),
+            TranscriptUiState::Failed {
+                message: "detailed failure".to_owned(),
+                retryable: true,
+            },
+        );
+        let mut failed = app.messages[0].clone();
+        let failed_media = failed.media.as_mut().expect("media");
+        failed_media.transcription = None;
+        failed_media.transcription_status = Some("failed".to_owned());
+        app.cache.upsert_message(&failed).expect("cache");
+        // Reload from cache would drop local ready text; restore it first,
+        // then exercise adoption of the failed media status.
+        app.messages[0] = failed.clone();
+        app.adopt_voice_transcript_from_message(&failed);
+        match app.voice_transcript_states.get("v5") {
+            Some(TranscriptUiState::Failed { message, .. }) => {
+                assert_eq!(message, "detailed failure");
+            }
+            other => panic!("unexpected state: {other:?}"),
+        }
     }
 }

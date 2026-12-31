@@ -3001,9 +3001,18 @@ impl App {
             "Voice note".to_owned()
         };
         let peaks = waveform_peaks(message, media);
-        let transcript = voice_transcript(message, media);
         let open = self.transcripts.contains(&message.id);
         let downloaded = self.voice_downloads.get(&media.id).cloned();
+        let can_transcribe = voice_can_transcribe(message);
+        let transcript_state = if can_transcribe {
+            voice_transcript_view_state(
+                message,
+                media,
+                self.voice_transcript_states.get(&message.id),
+            )
+        } else {
+            VoiceTranscriptViewState::Idle
+        };
 
         let play_label = if loading {
             "Loading…"
@@ -3094,36 +3103,162 @@ impl App {
         .spacing(0)
         .width(Length::Fill);
 
-        if transcript.is_some() {
-            card = card.push(
-                button(label(
-                    if open {
-                        "Hide transcript"
-                    } else {
-                        "Show transcript"
-                    },
-                    10,
-                    theme::moss(),
-                ))
-                .padding(Padding::from([2, 5]))
-                .style(theme::ghost)
-                .on_press(Message::ToggleTranscript(message.id.clone())),
-            );
-        }
-        if open {
-            card = card.push(
-                container(label(
-                    transcript.unwrap_or_else(|| "No transcript was provided.".to_owned()),
-                    12,
-                    theme::ink(),
-                ))
-                .padding(Padding::from([5, 7]))
-                .style(|_theme| iced::widget::container::Style {
-                    background: Some(theme::paper_color().into()),
-                    border: iced::Border::default().rounded(2),
-                    ..iced::widget::container::Style::default()
-                }),
-            );
+        match transcript_state {
+            VoiceTranscriptViewState::Ready(content) => {
+                card = card.push(
+                    row![
+                        chip("Machine-generated", theme::signal_text(), theme::wash()),
+                        space().width(Length::Fill),
+                        voice_hint(
+                            button(label(
+                                if open {
+                                    "Hide transcript"
+                                } else {
+                                    "Show transcript"
+                                },
+                                10,
+                                theme::moss(),
+                            ))
+                            .height(Length::Fixed(40.0))
+                            .padding(Padding::from([0, 10]))
+                            .style(theme::ghost)
+                            .on_press(Message::ToggleTranscript(message.id.clone()))
+                            .into(),
+                            if open {
+                                "Collapse the transcript"
+                            } else {
+                                "Show the machine-generated transcript"
+                            },
+                        ),
+                    ]
+                    .align_y(Alignment::Center)
+                    .spacing(4),
+                );
+                if open {
+                    let transcript_text = content.clone();
+                    card = card.push(
+                        container(
+                            column![
+                                text(transcript_text.clone())
+                                    .size(12)
+                                    .font(ui_font())
+                                    .color(theme::ink())
+                                    .width(Length::Fill)
+                                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                                row![
+                                    label(
+                                        "Machine-generated · check important details.",
+                                        9,
+                                        theme::moss(),
+                                    ),
+                                    space().width(Length::Fill),
+                                    voice_hint(
+                                        button(label("Copy", 10, theme::moss()))
+                                            .height(Length::Fixed(40.0))
+                                            .padding(Padding::from([0, 10]))
+                                            .style(theme::ghost)
+                                            .on_press(Message::CopyText(transcript_text.clone()))
+                                            .into(),
+                                        "Copy transcript",
+                                    ),
+                                    gap(4),
+                                    voice_hint(
+                                        button(label("Share", 10, theme::moss()))
+                                            .height(Length::Fixed(40.0))
+                                            .padding(Padding::from([0, 10]))
+                                            .style(theme::ghost)
+                                            .on_press(Message::ShareTranscript(transcript_text,))
+                                            .into(),
+                                        "Copy transcript to share",
+                                    ),
+                                ]
+                                .align_y(Alignment::Center)
+                                .spacing(0),
+                            ]
+                            .spacing(2)
+                            .width(Length::Fill),
+                        )
+                        .width(Length::Fill)
+                        .padding(Padding::from([5, 7]))
+                        .style(|_theme| iced::widget::container::Style {
+                            background: Some(theme::paper_color().into()),
+                            border: iced::Border::default().rounded(2),
+                            ..iced::widget::container::Style::default()
+                        }),
+                    );
+                }
+            }
+            VoiceTranscriptViewState::Idle if can_transcribe => {
+                card = card.push(voice_hint(
+                    button(label("Transcribe", 10, theme::signal_text()))
+                        .height(Length::Fixed(40.0))
+                        .padding(Padding::from([0, 12]))
+                        .style(theme::secondary)
+                        .on_press(Message::TranscribeVoice(message.id.clone()))
+                        .into(),
+                    "Generate a machine transcript for this voice note",
+                ));
+            }
+            VoiceTranscriptViewState::Idle => {}
+            VoiceTranscriptViewState::Pending => {
+                let phase = if self.reduce_motion {
+                    0.5
+                } else {
+                    self.now
+                        .saturating_duration_since(self.anim_origin)
+                        .as_secs_f32()
+                        * 3.2
+                };
+                card = card.push(
+                    row![
+                        canvas(TypingDots {
+                            phase,
+                            color: theme::moss(),
+                        })
+                        .width(Length::Fixed(22.0))
+                        .height(Length::Fixed(12.0)),
+                        gap(4),
+                        label("Transcribing…", 10, theme::moss()),
+                        space().width(Length::Fill),
+                        label("Machine transcript in progress", 9, theme::moss()),
+                    ]
+                    .align_y(Alignment::Center),
+                );
+            }
+            VoiceTranscriptViewState::Failed {
+                message: error,
+                retryable,
+            } => {
+                let mut failure_row = row![text(error)
+                    .size(10)
+                    .font(ui_font())
+                    .color(theme::danger_color())
+                    .width(Length::Fill)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)]
+                .align_y(Alignment::Center);
+                if retryable {
+                    failure_row = failure_row.push(voice_hint(
+                        button(label("Retry", 10, theme::moss()))
+                            .height(Length::Fixed(40.0))
+                            .padding(Padding::from([0, 10]))
+                            .style(theme::ghost)
+                            .on_press(Message::TranscribeVoice(message.id.clone()))
+                            .into(),
+                        "Try transcribing this voice note again",
+                    ));
+                }
+                card = card.push(failure_row);
+            }
+            VoiceTranscriptViewState::Unavailable { message: error } => {
+                card = card.push(
+                    text(error)
+                        .size(10)
+                        .font(ui_font())
+                        .color(theme::moss())
+                        .width(Length::Fill)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                );
+            }
         }
 
         container(card)
@@ -7371,6 +7506,73 @@ fn waveform_peaks(message: &WireMessage, media: &MediaRef) -> Vec<f32> {
     voice::resolve_peaks(media.waveform.as_deref(), &media.id, voice::DEFAULT_BARS)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum VoiceTranscriptViewState {
+    Ready(String),
+    Idle,
+    Pending,
+    Failed { message: String, retryable: bool },
+    Unavailable { message: String },
+}
+
+fn voice_transcript_view_state(
+    message: &WireMessage,
+    media: &MediaRef,
+    local: Option<&voice::TranscriptUiState>,
+) -> VoiceTranscriptViewState {
+    if let Some(text) = voice_transcript(message, media) {
+        return VoiceTranscriptViewState::Ready(text);
+    }
+    if let Some(local) = local {
+        return match local {
+            voice::TranscriptUiState::Pending => VoiceTranscriptViewState::Pending,
+            voice::TranscriptUiState::Failed { message, retryable } => {
+                VoiceTranscriptViewState::Failed {
+                    message: message.clone(),
+                    retryable: *retryable,
+                }
+            }
+            voice::TranscriptUiState::Unavailable { message } => {
+                VoiceTranscriptViewState::Unavailable {
+                    message: message.clone(),
+                }
+            }
+        };
+    }
+    match voice::normalize_transcript_status(media.transcription_status.as_deref()) {
+        "pending" => VoiceTranscriptViewState::Pending,
+        "failed" => {
+            let failure = voice::transcript_failure_from_server(None);
+            VoiceTranscriptViewState::Failed {
+                message: failure.message,
+                retryable: failure.retryable,
+            }
+        }
+        "unavailable" => VoiceTranscriptViewState::Unavailable {
+            message: voice::transcript_unavailable_message().to_owned(),
+        },
+        _ => VoiceTranscriptViewState::Idle,
+    }
+}
+
+fn voice_can_transcribe(message: &WireMessage) -> bool {
+    !message.id.is_empty()
+        && !sync::is_optimistic(message)
+        && !message.id.starts_with("local-")
+        && !(message.is_outgoing() && message.is_pending() && message.remote_id.is_none())
+}
+
+fn voice_hint(content: Element<'static, Message>, tip: &'static str) -> Element<'static, Message> {
+    iced::widget::tooltip(
+        content,
+        container(label(tip, 10, theme::paper_color()))
+            .padding(Padding::from([4, 7]))
+            .style(theme::tooltip),
+        iced::widget::tooltip::Position::Top,
+    )
+    .into()
+}
+
 fn voice_transcript(message: &WireMessage, media: &MediaRef) -> Option<String> {
     let metadata_transcript = message
         .raw_metadata
@@ -8322,6 +8524,81 @@ mod tests {
         );
         media.transcription = Some("   ".to_owned());
         assert_eq!(voice_transcript(&message, &media), None);
+    }
+
+    #[test]
+    fn voice_transcript_view_state_covers_every_action_state() {
+        let mut media = test_media("audio", None, None);
+        let message = voice_message(None);
+        assert_eq!(
+            voice_transcript_view_state(&message, &media, None),
+            VoiceTranscriptViewState::Idle
+        );
+        assert_eq!(
+            voice_transcript_view_state(&message, &media, Some(&voice::TranscriptUiState::Pending)),
+            VoiceTranscriptViewState::Pending
+        );
+        assert_eq!(
+            voice_transcript_view_state(
+                &message,
+                &media,
+                Some(&voice::TranscriptUiState::Failed {
+                    message: "Offline".to_owned(),
+                    retryable: true,
+                })
+            ),
+            VoiceTranscriptViewState::Failed {
+                message: "Offline".to_owned(),
+                retryable: true,
+            }
+        );
+        media.transcription_status = Some("pending".to_owned());
+        assert_eq!(
+            voice_transcript_view_state(&message, &media, None),
+            VoiceTranscriptViewState::Pending
+        );
+        media.transcription_status = Some("unavailable".to_owned());
+        assert!(matches!(
+            voice_transcript_view_state(&message, &media, None),
+            VoiceTranscriptViewState::Unavailable { .. }
+        ));
+        media.transcription_status = Some("none".to_owned());
+        assert_eq!(
+            voice_transcript_view_state(&message, &media, None),
+            VoiceTranscriptViewState::Idle
+        );
+        media.transcription_status = Some("failed".to_owned());
+        assert!(matches!(
+            voice_transcript_view_state(&message, &media, None),
+            VoiceTranscriptViewState::Failed {
+                retryable: true,
+                ..
+            }
+        ));
+        media.transcription = Some("  ready text ".to_owned());
+        assert_eq!(
+            voice_transcript_view_state(&message, &media, None),
+            VoiceTranscriptViewState::Ready("ready text".to_owned())
+        );
+    }
+
+    #[test]
+    fn voice_can_transcribe_hides_local_and_unsent_outbound_rows() {
+        let normal = voice_message(None);
+        assert!(voice_can_transcribe(&normal));
+
+        let mut local = voice_message(None);
+        local.id = "local-1".to_owned();
+        assert!(!voice_can_transcribe(&local));
+
+        let mut unsent = voice_message(None);
+        unsent.direction = "outgoing".to_owned();
+        unsent.status = "pending".to_owned();
+        unsent.remote_id = None;
+        assert!(!voice_can_transcribe(&unsent));
+
+        unsent.remote_id = Some("wa-remote-1".to_owned());
+        assert!(voice_can_transcribe(&unsent));
     }
 
     #[test]

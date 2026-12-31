@@ -800,6 +800,93 @@ pub struct MediaRef {
     pub transcription_status: Option<String>,
 }
 
+/// Server answer for `POST /messages/{id}/transcribe` and
+/// `GET /messages/{id}/transcript`.
+///
+/// `status` is one of `none`, `pending`, `ready`, `failed` or `unavailable`.
+/// `text` is present when ready, `error` carries a short failure detail when
+/// failed, and `language` is an optional detected language hint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscriptResponse {
+    pub message_id: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl TranscriptResponse {
+    /// Trimmed transcript text, or `None` when the server sent no text.
+    #[must_use]
+    pub fn normalized_text(&self) -> Option<String> {
+        self.text
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    }
+
+    /// Normalised status, lower-cased and trimmed.
+    #[must_use]
+    pub fn normalized_status(&self) -> String {
+        self.status.trim().to_ascii_lowercase()
+    }
+
+    /// Canonical state: `none`, `pending`, `ready`, `failed` or `unavailable`.
+    /// Accepts common server synonyms and treats text without a status as
+    /// ready (legacy payloads).
+    #[must_use]
+    pub fn status_kind(&self) -> &'static str {
+        match self.normalized_status().as_str() {
+            "pending" | "queued" | "processing" => "pending",
+            "ready" | "completed" | "done" => "ready",
+            "failed" | "error" => "failed",
+            "unavailable" | "unsupported" => "unavailable",
+            _ if self.normalized_text().is_some() => "ready",
+            _ => "none",
+        }
+    }
+
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
+        self.status_kind() == "pending"
+    }
+
+    #[must_use]
+    pub fn is_ready(&self) -> bool {
+        self.status_kind() == "ready" && self.normalized_text().is_some()
+    }
+
+    #[must_use]
+    pub fn is_failed(&self) -> bool {
+        self.status_kind() == "failed"
+    }
+
+    #[must_use]
+    pub fn is_unavailable(&self) -> bool {
+        self.status_kind() == "unavailable"
+    }
+
+    #[must_use]
+    pub fn is_none(&self) -> bool {
+        self.status_kind() == "none"
+    }
+
+    /// Short server failure detail, when present.
+    #[must_use]
+    pub fn failure_detail(&self) -> Option<String> {
+        self.error
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reaction {
     pub emoji: String,
@@ -3338,6 +3425,73 @@ mod tests {
         }))
         .expect("legacy chat");
         assert!(legacy.pinned_messages.is_empty());
+    }
+
+    #[test]
+    fn transcript_response_parses_states_and_helpers() {
+        let pending: TranscriptResponse = serde_json::from_value(serde_json::json!({
+            "message_id": "v1",
+            "status": "pending"
+        }))
+        .expect("pending");
+        assert!(pending.is_pending());
+        assert!(pending.normalized_text().is_none());
+        assert!(pending.language.is_none());
+
+        let ready: TranscriptResponse = serde_json::from_value(serde_json::json!({
+            "message_id": "v1",
+            "status": "ready",
+            "text": "  hello there  ",
+            "language": "en"
+        }))
+        .expect("ready");
+        assert!(ready.is_ready());
+        assert_eq!(ready.normalized_text().as_deref(), Some("hello there"));
+        assert_eq!(ready.language.as_deref(), Some("en"));
+
+        let failed: TranscriptResponse = serde_json::from_value(serde_json::json!({
+            "message_id": "v1",
+            "status": "failed",
+            "error": "provider timeout"
+        }))
+        .expect("failed");
+        assert!(failed.is_failed());
+        assert_eq!(failed.failure_detail().as_deref(), Some("provider timeout"));
+
+        let unavailable: TranscriptResponse = serde_json::from_value(serde_json::json!({
+            "message_id": "v1",
+            "status": "unavailable"
+        }))
+        .expect("unavailable");
+        assert!(unavailable.is_unavailable());
+        assert!(!unavailable.is_none());
+        assert!(!unavailable.is_ready());
+
+        let none: TranscriptResponse = serde_json::from_value(serde_json::json!({
+            "message_id": "v1",
+            "status": "none"
+        }))
+        .expect("none");
+        assert!(none.is_none());
+        assert!(!none.is_unavailable());
+
+        let legacy: TranscriptResponse = serde_json::from_value(serde_json::json!({
+            "message_id": "v1",
+            "text": "legacy text"
+        }))
+        .expect("legacy");
+        assert_eq!(legacy.status_kind(), "ready");
+        assert!(legacy.is_ready());
+        let done: TranscriptResponse = serde_json::from_value(serde_json::json!({
+            "message_id": "v1", "status": "completed", "text": "done"
+        }))
+        .expect("done");
+        assert_eq!(done.status_kind(), "ready");
+        let error: TranscriptResponse = serde_json::from_value(serde_json::json!({
+            "message_id": "v1", "status": "error"
+        }))
+        .expect("error");
+        assert_eq!(error.status_kind(), "failed");
     }
 
     #[test]

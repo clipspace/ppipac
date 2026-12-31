@@ -25,7 +25,8 @@ use crate::models::{
     MessageCreate, MessagePage, MessagePatch, PinRequest, PollActionResult, PollCreateRequest,
     PollVoteRequest, ReactionCreate, RegisterRequest, SavedMessages, ServerBackupDeleteResult,
     ServerBackupMoveResult, ServerBackupStatus, SessionResponse, SourcesResponse, StarRequest,
-    SyncResponse, UnlockRequest, UserPreferences, UsernameCheck, WhatsAppStatus,
+    SyncResponse, TranscriptResponse, UnlockRequest, UserPreferences, UsernameCheck,
+    WhatsAppStatus,
 };
 
 const API_PREFIX: &str = "api/v1";
@@ -565,6 +566,19 @@ impl ApiClient {
         self.execute_empty(request).await
     }
 
+    /// Ask the server to transcribe a voice message. Returns `ready` with the
+    /// text, or `pending` while the asynchronous job runs.
+    pub async fn transcribe_message(&self, message_id: &str) -> Result<TranscriptResponse> {
+        self.execute(self.request(Method::POST, &format!("messages/{message_id}/transcribe"))?)
+            .await
+    }
+
+    /// Read the current status/transcript for a voice message.
+    pub async fn message_transcript(&self, message_id: &str) -> Result<TranscriptResponse> {
+        self.execute(self.request(Method::GET, &format!("messages/{message_id}/transcript"))?)
+            .await
+    }
+
     pub async fn reveal_message(&self, message_id: &str) -> Result<Message> {
         self.execute(self.request(Method::POST, &format!("messages/{message_id}/reveal"))?)
             .await
@@ -1061,5 +1075,112 @@ mod tests {
         assert!(matches!(error, CoreError::Conflict { .. }));
         assert_eq!(error.code(), Some("pin_limit"));
         assert!(error.user_message().contains("at most 3"));
+    }
+
+    #[tokio::test]
+    async fn transcribe_routes_parse_states_and_map_errors() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/messages/m-pending/transcribe"))
+            .respond_with(ResponseTemplate::new(202).set_body_json(serde_json::json!({
+                "message_id": "m-pending",
+                "status": "pending"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/messages/m-pending/transcript"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message_id": "m-pending",
+                "status": "ready",
+                "text": "  hi from the server  ",
+                "language": "en"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/messages/m-ready/transcribe"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message_id": "m-ready",
+                "status": "ready",
+                "text": "instant text"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/messages/m-locked/transcribe"))
+            .respond_with(ResponseTemplate::new(423).set_body_json(serde_json::json!({
+                "error": { "code": "locked", "message": "vault is locked" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/messages/m-note/transcribe"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": { "code": "not_audio", "message": "message is not a voice note" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/messages/m-failed/transcript"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "message_id": "m-failed",
+                "status": "failed",
+                "error": "provider timeout"
+            })))
+            .mount(&server)
+            .await;
+
+        let client = ApiClient::new(&server.uri()).expect("client");
+        let pending = client
+            .transcribe_message("m-pending")
+            .await
+            .expect("pending post");
+        assert!(pending.is_pending());
+        let ready = client
+            .message_transcript("m-pending")
+            .await
+            .expect("ready get");
+        assert!(ready.is_ready());
+        assert_eq!(
+            ready.normalized_text().as_deref(),
+            Some("hi from the server")
+        );
+        assert_eq!(ready.language.as_deref(), Some("en"));
+        let instant = client
+            .transcribe_message("m-ready")
+            .await
+            .expect("ready post");
+        assert!(instant.is_ready());
+        assert_eq!(instant.normalized_text().as_deref(), Some("instant text"));
+        let failed = client
+            .message_transcript("m-failed")
+            .await
+            .expect("failed get");
+        assert!(failed.is_failed());
+        assert_eq!(failed.failure_detail().as_deref(), Some("provider timeout"));
+
+        let locked = client
+            .transcribe_message("m-locked")
+            .await
+            .expect_err("locked");
+        assert!(matches!(locked, CoreError::Locked));
+        assert_eq!(locked.http_status(), Some(423));
+        let not_audio = client
+            .transcribe_message("m-note")
+            .await
+            .expect_err("not audio");
+        assert_eq!(not_audio.code(), Some("not_audio"));
+        assert_eq!(not_audio.http_status(), Some(400));
+
+        let offline = ApiClient::new("http://127.0.0.1:1").expect("client");
+        let network = offline
+            .message_transcript("m-pending")
+            .await
+            .expect_err("offline");
+        assert!(matches!(network, CoreError::Network(_)));
     }
 }

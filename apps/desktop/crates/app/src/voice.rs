@@ -9,8 +9,10 @@
 
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use oxideav_sysaudio::{Stream, StreamRequest};
+use ppipac_desktop_core::error::CoreError;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
@@ -30,6 +32,183 @@ pub const UNSUPPORTED_FORMAT: &str =
     "This audio format isn't supported here — download it to play.";
 pub const UNPLAYABLE_AUDIO: &str = "The voice note couldn't be played — download it to play.";
 pub const NO_AUDIO_OUTPUT: &str = "No audio output is available — download to play.";
+
+/// How often a pending server transcription is polled.
+pub const TRANSCRIPT_POLL_INTERVAL: Duration = Duration::from_millis(1750);
+/// Hard cap on background polls (about 50 seconds at the default interval),
+/// after which the card offers a manual Retry instead of polling forever.
+pub const TRANSCRIPT_MAX_POLLS: u32 = 30;
+
+/// Local UI state layered over the server's media transcription fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TranscriptUiState {
+    Pending,
+    Failed { message: String, retryable: bool },
+    Unavailable { message: String },
+}
+
+/// A mapped transcription failure with retry eligibility for the voice card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranscriptFailure {
+    pub message: String,
+    pub retryable: bool,
+}
+
+impl TranscriptFailure {
+    #[must_use]
+    pub fn new(message: impl Into<String>, retryable: bool) -> Self {
+        Self {
+            message: message.into(),
+            retryable,
+        }
+    }
+
+    #[must_use]
+    pub fn to_state(&self) -> TranscriptUiState {
+        TranscriptUiState::Failed {
+            message: self.message.clone(),
+            retryable: self.retryable,
+        }
+    }
+}
+
+/// Map core transport/server errors into friendly inline voice-card copy.
+/// Locked vaults, unsupported servers, non-audio rows and offline/transient
+/// failures each get a distinct retry policy.
+#[must_use]
+pub fn transcript_failure_from_error(error: &CoreError) -> TranscriptFailure {
+    let code = error.code().unwrap_or_default();
+    match error {
+        CoreError::Locked => TranscriptFailure::new(
+            "The vault is locked. Unlock to transcribe voice notes.",
+            false,
+        ),
+        CoreError::Unauthorized => {
+            TranscriptFailure::new("Your session ended. Sign in again to transcribe.", false)
+        }
+        CoreError::NotFound => TranscriptFailure::new(
+            "Transcription isn't supported by this server, or the voice note is unavailable.",
+            false,
+        ),
+        CoreError::Gone => TranscriptFailure::new("This voice note is no longer available.", false),
+        CoreError::UnsupportedCapability(message) => {
+            if message.trim().is_empty() {
+                TranscriptFailure::new("Transcription isn't supported by this server.", false)
+            } else {
+                TranscriptFailure::new(message.trim().to_owned(), false)
+            }
+        }
+        CoreError::Network(_) | CoreError::Io(_) | CoreError::BridgeUnavailable => {
+            TranscriptFailure::new(
+                "You're offline or the server can't be reached. Try again when connected.",
+                true,
+            )
+        }
+        _ if matches!(code, "not_audio" | "transcription_not_audio") => {
+            TranscriptFailure::new("Only voice notes can be transcribed.", false)
+        }
+        _ if matches!(
+            code,
+            "unsupported_capability" | "transcription_unsupported" | "transcription_unavailable"
+        ) =>
+        {
+            TranscriptFailure::new("Transcription isn't supported by this server.", false)
+        }
+        _ if matches!(
+            code,
+            "locked" | "vault_locked" | "transcription_locked" | "transcribe_locked"
+        ) =>
+        {
+            TranscriptFailure::new(
+                "The vault is locked. Unlock to transcribe voice notes.",
+                false,
+            )
+        }
+        _ if matches!(
+            code,
+            "unauthorized" | "transcription_auth" | "transcribe_auth"
+        ) =>
+        {
+            TranscriptFailure::new("Your session ended. Sign in again to transcribe.", false)
+        }
+        _ if matches!(code, "transcription_timeout" | "transcribe_timeout") => {
+            TranscriptFailure::new(transcript_timeout_message(), true)
+        }
+        _ if matches!(code, "transcription_failed" | "transcribe_failed") => {
+            TranscriptFailure::new("Transcription failed. Try again.", true)
+        }
+        _ if matches!(
+            code,
+            "rate_limited" | "too_many_requests" | "transcription_busy"
+        ) || error.http_status().is_some_and(|status| status == 429) =>
+        {
+            TranscriptFailure::new(
+                "Transcription is busy right now. Try again in a moment.",
+                true,
+            )
+        }
+        _ if error
+            .http_status()
+            .is_some_and(|status| matches!(status, 405 | 501)) =>
+        {
+            TranscriptFailure::new("Transcription isn't supported by this server.", false)
+        }
+        _ if error.http_status().is_some_and(|status| status >= 500) => TranscriptFailure::new(
+            "The server couldn't transcribe this right now. Try again.",
+            true,
+        ),
+        _ if error
+            .http_status()
+            .is_some_and(|status| matches!(status, 400 | 422)) =>
+        {
+            TranscriptFailure::new(error.user_message(), false)
+        }
+        _ => TranscriptFailure::new(error.user_message(), false),
+    }
+}
+
+/// Canonical media/response transcription status: `none`, `pending`, `ready`,
+/// `failed` or `unavailable`, accepting common server synonyms.
+#[must_use]
+pub fn normalize_transcript_status(value: Option<&str>) -> &'static str {
+    match value
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "pending" | "queued" | "processing" => "pending",
+        "ready" | "completed" | "done" => "ready",
+        "failed" | "error" => "failed",
+        "unavailable" | "unsupported" => "unavailable",
+        _ => "none",
+    }
+}
+
+/// Failure copy for a server transcript response that reports `failed`.
+#[must_use]
+pub fn transcript_failure_from_server(detail: Option<&str>) -> TranscriptFailure {
+    match detail.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(detail) if detail.eq_ignore_ascii_case("timeout") => {
+            TranscriptFailure::new(transcript_timeout_message(), true)
+        }
+        Some(detail) => TranscriptFailure::new(format!("Transcription failed: {detail}"), true),
+        None => TranscriptFailure::new("Transcription failed. Try again.", true),
+    }
+}
+
+/// Copy shown when the server says transcription is unavailable (e.g. missing
+/// STT provider or unsupported source audio).
+#[must_use]
+pub fn transcript_unavailable_message() -> &'static str {
+    "Transcription isn't available for this voice note."
+}
+
+/// Max-poll timeout copy for the card.
+#[must_use]
+pub fn transcript_timeout_message() -> &'static str {
+    "Transcription is taking longer than expected. Try again."
+}
 
 /// Format milliseconds as `m:ss` (or `h:mm:ss` for long recordings).
 #[must_use]
@@ -791,5 +970,73 @@ mod tests {
         assert_eq!(mime_extension("application/octet-stream"), None);
         assert_eq!(download_extension("audio/mp4"), "m4a");
         assert_eq!(download_extension("application/octet-stream"), "audio");
+    }
+
+    #[test]
+    fn transcript_errors_map_to_friendly_retry_policies() {
+        let locked = transcript_failure_from_error(&CoreError::Locked);
+        assert!(!locked.retryable);
+        assert!(locked.message.to_lowercase().contains("locked"));
+
+        let offline = transcript_failure_from_error(&CoreError::Network("refused".into()));
+        assert!(offline.retryable);
+        assert!(offline.message.to_lowercase().contains("offline"));
+
+        let not_audio = transcript_failure_from_error(&CoreError::Http {
+            status: 400,
+            code: "not_audio".into(),
+            message: "not a voice note".into(),
+        });
+        assert!(!not_audio.retryable);
+        assert!(not_audio.message.contains("voice notes"));
+
+        let unsupported =
+            transcript_failure_from_error(&CoreError::UnsupportedCapability(String::new()));
+        assert!(!unsupported.retryable);
+        assert!(unsupported.message.contains("isn't supported"));
+
+        let failed = transcript_failure_from_error(&CoreError::Http {
+            status: 502,
+            code: "transcription_failed".into(),
+            message: "upstream failed".into(),
+        });
+        assert!(failed.retryable);
+
+        let server_failed = transcript_failure_from_server(Some("no speech detected"));
+        assert!(server_failed.retryable);
+        assert!(server_failed.message.contains("no speech detected"));
+        let timed_out = transcript_failure_from_server(Some("timeout"));
+        assert!(timed_out.retryable);
+        assert!(timed_out.message.contains("taking longer"));
+        let alias_not_audio = transcript_failure_from_error(&CoreError::Http {
+            status: 400,
+            code: "transcription_not_audio".into(),
+            message: "nope".into(),
+        });
+        assert!(!alias_not_audio.retryable);
+        assert!(alias_not_audio.message.contains("voice notes"));
+        let unsupported_501 = transcript_failure_from_error(&CoreError::Http {
+            status: 501,
+            code: "request_failed".into(),
+            message: "not implemented".into(),
+        });
+        assert!(!unsupported_501.retryable);
+        assert!(unsupported_501.message.contains("isn't supported"));
+        assert_eq!(normalize_transcript_status(Some("Completed")), "ready");
+        assert_eq!(normalize_transcript_status(Some("error")), "failed");
+        assert_eq!(
+            normalize_transcript_status(Some("unsupported")),
+            "unavailable"
+        );
+        assert_eq!(normalize_transcript_status(Some("none")), "none");
+        assert_eq!(normalize_transcript_status(None), "none");
+        let server_failed_empty = transcript_failure_from_server(None);
+        assert!(server_failed_empty.retryable);
+        assert!(server_failed_empty.message.contains("Try again"));
+        assert!(transcript_unavailable_message().contains("isn't available"));
+        assert!(transcript_timeout_message().contains("taking longer"));
+        assert!(TRANSCRIPT_POLL_INTERVAL >= Duration::from_millis(1500));
+        assert!(TRANSCRIPT_POLL_INTERVAL <= Duration::from_millis(2000));
+        assert!(TRANSCRIPT_MAX_POLLS > 0);
     }
 }
