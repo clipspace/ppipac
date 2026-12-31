@@ -138,6 +138,12 @@
    * @param {Function} [opts.WebSocketImpl]
    * @param {Function} [opts.EventSourceImpl]
    * @param {Function} [opts.random] for reconnect jitter
+   * @param {boolean|object} [opts.cache=true] GET cache {ttlMs, namespace, storage, maxEntries}; false disables
+   * @param {number} [opts.timeoutMs=15000] per-request AbortController timeout (20 s in data saver)
+   * @param {number} [opts.retries=2] retryable GET attempts (1 in data saver)
+   * @param {boolean} [opts.queueOffline=true] queue non-GET mutations while offline
+   * @param {Function} [opts.sleep] injectable backoff sleep (tests)
+   * @param {Function} [opts.isDataSaver] override data-saver detection
    */
   function createHttpAdapter(opts) {
     opts = opts || {};
@@ -146,8 +152,131 @@
     var WSImpl = opts.WebSocketImpl || global.WebSocket;
     var ESImpl = opts.EventSourceImpl || global.EventSource;
     var random = opts.random || Math.random;
+    var sleep = opts.sleep || function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };
     var memory = { access: '', refresh: '' };
     var storageKey = 'orbit.auth.tokens';
+
+    /* ---------------- data saver + cache + offline queue ---------------- */
+    var cacheEnabled = opts.cache !== false;
+    var cacheOpts = typeof opts.cache === 'object' && opts.cache ? opts.cache : {};
+    var cachePrefix = cacheOpts.namespace || 'orbit.api.cache:';
+    var cacheStorage = cacheOpts.storage === false ? null : (cacheOpts.storage || null);
+    var cacheMaxEntries = Math.max(4, Number(cacheOpts.maxEntries) || 40);
+    var cacheMemory = {};
+    var cacheMemMaxEntries = 0;
+    function safeStorage() {
+      if (cacheStorage && typeof cacheStorage.getItem === 'function') return cacheStorage;
+      try { if (global.localStorage && typeof global.localStorage.getItem === 'function') return global.localStorage; } catch (_) {}
+      return null;
+    }
+    function detectDataSaver() {
+      if (typeof opts.isDataSaver === 'function') return !!opts.isDataSaver();
+      try { if (global.OrbitDataSaver && typeof global.OrbitDataSaver.isDataSaver === 'function') return !!global.OrbitDataSaver.isDataSaver(); } catch (_) {}
+      try {
+        var st = safeStorage();
+        var pref = st && st.getItem('orbit-data-saver');
+        if (pref === 'on') return true;
+        if (pref === 'off') return false;
+      } catch (_) {}
+      try {
+        var nav = global.navigator;
+        if (nav && nav.connection) {
+          if (nav.connection.saveData) return true;
+          var et = nav.connection.effectiveType;
+          if (et === 'slow-2g' || et === '2g' || et === '3g') return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+    function cacheGet(key) {
+      var k = String(key);
+      if (cacheMemory[k]) return cacheMemory[k];
+      var st = safeStorage();
+      if (!st) return null;
+      try {
+        var raw = st.getItem(cachePrefix + k);
+        if (!raw) return null;
+        var entry = JSON.parse(raw);
+        if (entry && typeof entry.ts === 'number') { cacheMemory[k] = entry; return entry; }
+      } catch (_) {}
+      return null;
+    }
+    function cacheSet(key, entry) {
+      var k = String(key);
+      var keys = Object.keys(cacheMemory);
+      if (keys.length >= cacheMaxEntries && !cacheMemory[k]) {
+        keys.sort(function (a, b) { return (cacheMemory[a].ts || 0) - (cacheMemory[b].ts || 0); });
+        while (keys.length >= cacheMaxEntries) { var old = keys.shift(); delete cacheMemory[old]; }
+      }
+      cacheMemory[k] = entry;
+      var st = safeStorage();
+      if (st) { try { st.setItem(cachePrefix + k, JSON.stringify(entry)); } catch (_) {} }
+    }
+    function cacheClear() {
+      Object.keys(cacheMemory).forEach(function (k) { delete cacheMemory[k]; });
+      var st = safeStorage();
+      if (!st) return;
+      try {
+        var keys = [];
+        for (var i = 0; i < st.length; i += 1) { var key = st.key(i); if (key && key.indexOf(cachePrefix) === 0) keys.push(key); }
+        keys.forEach(function (key) { st.removeItem(key); });
+      } catch (_) {}
+    }
+    function cacheStats() { return { entries: Object.keys(cacheMemory).length, namespace: cachePrefix, enabled: cacheEnabled }; }
+
+    var offlineKey = opts.offlineKey || 'orbit.api.offline-queue';
+    function offlineRead() {
+      var st = safeStorage();
+      if (!st) return [];
+      try { var raw = st.getItem(offlineKey); var list = raw ? JSON.parse(raw) : []; return Array.isArray(list) ? list : []; } catch (_) { return []; }
+    }
+    function offlineWrite(list) {
+      var st = safeStorage();
+      if (st) { try { st.setItem(offlineKey, JSON.stringify(list)); } catch (_) {} }
+    }
+    var isOnline = function () {
+      if (typeof opts.isOnline === 'function') return !!opts.isOnline();
+      try { return !(typeof global.navigator !== 'undefined' && global.navigator && global.navigator.onLine === false); } catch (_) { return true; }
+    };
+    function enqueueOffline(method, path, o) {
+      var list = offlineRead();
+      var entry = {
+        id: 'q-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7),
+        method: method, path: path, query: o.query || null, body: o.body === undefined ? null : o.body,
+        headers: o.headers || null, createdAt: Date.now(), attempts: 0,
+      };
+      list.push(entry);
+      if (list.length > 50) list.shift();
+      offlineWrite(list);
+      return entry.id;
+    }
+    var inflight = {};
+    function getPolicy() {
+      var saver = detectDataSaver();
+      return {
+        saver: saver,
+        timeoutMs: opts.timeoutMs != null ? opts.timeoutMs : (saver ? 20000 : 15000),
+        retries: opts.retries != null ? opts.retries : (saver ? 1 : 2),
+        retryBaseMs: opts.retryBaseMs != null ? opts.retryBaseMs : (saver ? 600 : 300),
+        ttlMs: cacheOpts.ttlMs != null ? cacheOpts.ttlMs : (saver ? 900000 : 300000),
+      };
+    }
+    function retryDelay(attempt, baseMs) {
+      var raw = Math.min(8000, baseMs * Math.pow(2, attempt));
+      return Math.max(0, Math.round(raw * (0.8 + random() * 0.4)));
+    }
+    function isRetryable(err) {
+      if (!err) return true;
+      if (err.name === 'AbortError') return false;
+      if (err.retryable === false) return false;
+      if (err.status === 0 || err.status === 408 || err.status === 425 || err.status === 429 || err.status >= 500) return true;
+      return !err.status;
+    }
+    function makeTimeoutError(ms) {
+      var e = new ApiError({ code: 'timeout', message: 'Request timed out.', retryable: true }, 0);
+      e.name = 'ApiError'; e.isTimeout = true; e.timeoutMs = ms;
+      return e;
+    }
     var tokenStore = opts.tokens || {
       get: function () {
         try {
@@ -177,22 +306,49 @@
       var headers = Object.assign({ Accept: 'application/json' }, o.headers || {});
       var token = tokenStore.get();
       if (o.auth !== false && token && token.access) headers.Authorization = 'Bearer ' + token.access;
-      var init = { method: method, headers: headers, signal: o.signal };
+      if (o.ifNoneMatch) headers['If-None-Match'] = o.ifNoneMatch;
+      var init = { method: method, headers: headers };
       if (o.formData) {
         init.body = o.formData;
       } else if (o.body !== undefined) {
         headers['Content-Type'] = 'application/json';
-        init.body = JSON.stringify(o.body);
+        // Compact JSON — no pretty-printing whitespace over slow links.
+        init.body = typeof o.body === 'string' ? o.body : JSON.stringify(o.body);
+      }
+      // Timeout + caller abort combined into one AbortController.
+      var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var timeoutMs = o.timeoutMs != null ? o.timeoutMs : getPolicy().timeoutMs;
+      var timedOut = false;
+      var timer = 0;
+      var external = o.signal;
+      function onExternalAbort() { try { controller && controller.abort(); } catch (_) {} }
+      if (external) {
+        if (external.aborted) { var ab = new Error('Aborted'); ab.name = 'AbortError'; return Promise.reject(ab); }
+        if (external.addEventListener) external.addEventListener('abort', onExternalAbort, { once: true });
+      }
+      if (controller) {
+        init.signal = controller.signal;
+        if (timeoutMs > 0) timer = setTimeout(function () { timedOut = true; try { controller.abort(); } catch (_) {} }, timeoutMs);
+      } else if (external) {
+        init.signal = external;
+      }
+      function cleanup() {
+        if (timer) clearTimeout(timer);
+        if (external && external.removeEventListener) external.removeEventListener('abort', onExternalAbort);
       }
       return fetchImpl(resolveUrl(path, o.query), init).then(function (res) {
-        if (res.status === 204) return { status: 204, body: null, res: res };
+        if (res.status === 304) { cleanup(); return { status: 304, body: null, res: res }; }
+        if (res.status === 204) { cleanup(); return { status: 204, body: null, res: res }; }
         return res.text().then(function (text) {
+          cleanup();
           var body = null;
           if (text) { try { body = JSON.parse(text); } catch (_) { body = null; } }
           if (!res.ok) throw normalizeError(res.status, body);
           return { status: res.status, body: body, res: res };
         });
       }, function (err) {
+        cleanup();
+        if (timedOut) throw makeTimeoutError(timeoutMs);
         if (err && err.name === 'AbortError') throw err;
         throw new ApiError({ code: 'network', message: "Can't reach your server.", retryable: true }, 0);
       });
@@ -219,14 +375,105 @@
 
     function request(method, path, o) {
       o = o || {};
-      return rawRequest(method, path, o).then(function (out) { return out.body; }, function (err) {
-        if (err && err.status === 401 && o.auth !== false && !o._retried && tokenStore.get().refresh) {
-          return refreshTokens().then(function () {
-            return rawRequest(method, path, Object.assign({}, o, { _retried: true }));
-          }).then(function (r2) { return r2.body; });
+      method = String(method || 'GET').toUpperCase();
+      var isGet = method === 'GET' || method === 'HEAD';
+      var url = resolveUrl(path, o.query);
+      var key = o.cacheKey || url;
+      var policy = getPolicy();
+      var cacheable = isGet && cacheEnabled && o.cache !== false && !o.formData;
+
+      // Offline mutation queue: never lose a send/post when the tunnel drops.
+      if (!isGet && o.queueOffline !== false && opts.queueOffline !== false && !isOnline()) {
+        var qid = enqueueOffline(method, path, o);
+        return Promise.resolve({ queued: true, id: qid });
+      }
+
+      var cached = cacheable ? cacheGet(key) : null;
+      if (cacheable && cached && !o.force && !o.reload) {
+        var ttl = cached.ttl != null ? cached.ttl : policy.ttlMs;
+        if (Date.now() - cached.ts <= ttl) return Promise.resolve(clone(cached.body));
+      }
+
+      var token = tokenStore.get();
+      var coalesceKey = method + ' ' + url + ' ' + (o.auth !== false ? (token && token.access ? token.access : 'anon') : 'public');
+      if (isGet && o.coalesce !== false && !o.force && !o.reload && inflight[coalesceKey]) return inflight[coalesceKey];
+
+      var promise = (function () {
+        var retries = isGet || o.retryUnsafe ? policy.retries : 0;
+        function once(reqOpts) {
+          return rawRequest(method, path, reqOpts).catch(function (err) {
+            if (err && err.status === 401 && o.auth !== false && !o._retried && tokenStore.get().refresh) {
+              return refreshTokens().then(function () {
+                return rawRequest(method, path, Object.assign({}, reqOpts, { _retried: true, ifNoneMatch: null }));
+              });
+            }
+            throw err;
+          });
         }
-        throw err;
-      });
+        function attempt(n) {
+          var reqOpts = Object.assign({}, o, {
+            ifNoneMatch: cached && cached.etag ? cached.etag : null,
+            timeoutMs: o.timeoutMs != null ? o.timeoutMs : policy.timeoutMs,
+          });
+          if (n > 0) reqOpts.ifNoneMatch = null;
+          return once(reqOpts).then(function (out) {
+            if (out.status === 304 && cached) {
+              cached.ts = Date.now();
+              cached.ttl = policy.ttlMs;
+              cacheSet(key, cached);
+              return clone(cached.body);
+            }
+            var body = out.body;
+            if (cacheable && out.status === 200 && body !== null) {
+              var etag = '';
+              try { etag = (out.res && out.res.headers && out.res.headers.get && out.res.headers.get('ETag')) || ''; } catch (_) {}
+              cacheSet(key, { body: body, etag: etag, ts: Date.now(), ttl: policy.ttlMs });
+            }
+            return body;
+          }).catch(function (err) {
+            if (n < retries && !(err && err.status === 401) && isRetryable(err)) {
+              return sleep(retryDelay(n, policy.retryBaseMs)).then(function () { return attempt(n + 1); });
+            }
+            // Stale-if-error: a cached GET beats an error screen on a flaky link.
+            if (cacheable && cached) return clone(cached.body);
+            throw err;
+          });
+        }
+        return attempt(0);
+      })();
+
+      if (isGet && o.coalesce !== false && !o.force && !o.reload) {
+        inflight[coalesceKey] = promise;
+        var clear = function () { if (inflight[coalesceKey] === promise) delete inflight[coalesceKey]; };
+        promise.then(clear, clear);
+      }
+      return promise;
+    }
+
+    /** Flush queued offline mutations in order (stops on first failure). */
+    function flushOfflineQueue() {
+      var sent = 0;
+      function step() {
+        var list = offlineRead();
+        if (!list.length) return Promise.resolve({ sent: sent, remaining: 0 });
+        var item = list[0];
+        return rawRequest(item.method, item.path, { body: item.body == null ? undefined : item.body, headers: item.headers || undefined, query: item.query || undefined })
+          .then(function () {
+            sent += 1;
+            offlineWrite(offlineRead().filter(function (x) { return x.id !== item.id; }));
+            return step();
+          }, function (err) {
+            item.attempts = (item.attempts || 0) + 1;
+            var cur = offlineRead();
+            for (var i = 0; i < cur.length; i += 1) { if (cur[i].id === item.id) { cur[i] = item; break; } }
+            offlineWrite(cur);
+            return { sent: sent, remaining: offlineRead().length, error: err && (err.code || err.message) };
+          });
+      }
+      return step();
+    }
+    if (typeof global.addEventListener === 'function') {
+      global.addEventListener('online', function () { flushOfflineQueue(); });
     }
 
     function ep(name, vars, o) {
@@ -242,6 +489,9 @@
       setTokens: tokenStore.set,
       clearTokens: tokenStore.clear,
       getTokens: tokenStore.get,
+      clearCache: cacheClear,
+      cacheStats: cacheStats,
+      offlineQueue: { list: offlineRead, flush: flushOfflineQueue, size: function () { return offlineRead().length; } },
 
       /* auth */
       register: function (payload) { return ep('register', null, { body: payload, auth: false }); },

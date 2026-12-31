@@ -174,6 +174,310 @@ orbit.detachNow(fake, 'component', 'toast');
 check('icon() is exported', typeof orbit.icon === 'function');
 check('iconNames() lists icons', orbit.iconNames().length >= 20);
 
+// --- 6. data saver + policy ------------------------------------------------
+for (const name of [
+  'isDataSaver', 'connectionInfo', 'setDataSaver', 'toggleDataSaver', 'cycleDataSaver', 'dataSaverPolicy',
+  'createNetClient', 'createCacheStore', 'createOfflineQueue', 'debounceAsync', 'retryWithBackoff',
+  'compactJSON', 'initLazy', 'createLazyList', 'createMediaPool', 'compressImage', 'uploadCompressionPlan',
+  'dataSaver', 'lazy', 'net', 'imageOptimize', 'destroyApp',
+]) check(`orbit.js exports ${name}`, typeof orbit[name] !== 'undefined');
+
+const memStore = (() => {
+  const m = new Map();
+  return {
+    get length() { return m.size; },
+    key: (i) => Array.from(m.keys())[i] ?? null,
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => { m.set(String(k), String(v)); },
+    removeItem: (k) => { m.delete(k); },
+    clear: () => m.clear(),
+  };
+})();
+const hadLocalStorage = Object.prototype.hasOwnProperty.call(globalThis, 'localStorage');
+if (!hadLocalStorage) {
+  try { Object.defineProperty(globalThis, 'localStorage', { value: memStore, configurable: true, writable: true }); } catch (_) {}
+}
+
+try { orbit.setDataSaver('auto'); } catch (_) {}
+const savedConstraint = orbit.setDataSaver(true);
+check('setDataSaver(true) enables data saver', savedConstraint.enabled === true);
+check('isDataSaver reflects manual override', orbit.isDataSaver() === true);
+const persisted = globalThis.localStorage ? globalThis.localStorage.getItem('orbit-data-saver') : 'on';
+check('override persisted under orbit-data-saver', persisted === 'on');
+const policyOn = orbit.dataSaverPolicy();
+check('policy: light animations in data saver', policyOn.lightAnimations === true && policyOn.animations === 'light');
+check('policy: backdrop blur off', policyOn.backdropBlur === false);
+check('policy: autoplay + preload off', policyOn.autoplayMedia === false && policyOn.preloadMedia === false);
+check('policy: reduced concurrency', policyOn.maxConcurrentUploads === 1 && policyOn.maxConcurrentRequests === 2);
+check('policy: smaller list batches', policyOn.listBatchSize === 6);
+check('policy: fewer retries + longer timeout', policyOn.maxRetries === 1 && policyOn.requestTimeoutMs >= 15000);
+check('policy: longer cache TTL', policyOn.cacheTtlMs > 300000);
+check('policy: smaller uploads', policyOn.uploadMaxWidth === 720 && policyOn.uploadQuality === 0.5);
+check('pickQuality uses low variant in data saver', orbit.pickQuality('hi.webp', 'lo.webp') === 'lo.webp');
+
+const toggledOff = orbit.toggleDataSaver();
+check('toggleDataSaver flips to off', toggledOff.enabled === false && toggledOff.mode === 'off');
+check('pickQuality uses high variant when off', orbit.pickQuality('hi.webp', 'lo.webp') === 'hi.webp');
+const policyOff = orbit.dataSaverPolicy();
+check('policy off: full animations + autoplay', policyOff.animations === 'full' && policyOff.autoplayMedia === true && policyOff.backdropBlur === true);
+check('policy off: standard upload', policyOff.uploadMaxWidth === 1280 && policyOff.uploadQuality === 0.75);
+check('policy off: 3 concurrent uploads', policyOff.maxConcurrentUploads === 3);
+const cycled = orbit.cycleDataSaver(); // off → auto
+check('cycleDataSaver(off) → auto', cycled.mode === 'auto');
+orbit.setDataSaver('auto');
+try { globalThis.localStorage?.removeItem('orbit-data-saver'); } catch (_) {}
+check('orbit:datasaver event name is documented', typeof orbit.dataSaver.onDataSaverChange === 'function');
+
+// lazy batch math
+const batchItems = Array.from({ length: 20 }, (_, i) => i);
+const b1 = orbit.nextLazyBatch(batchItems, 0, 10, false);
+check('lazy batch full size normally', b1.items.length === 10 && !b1.done);
+const b2 = orbit.nextLazyBatch(batchItems, 0, 10, true);
+check('lazy batch halved in data saver', b2.items.length === 5);
+const b3 = orbit.nextLazyBatch(batchItems, 18, 10, false);
+check('lazy batch marks done at end', b3.items.length === 2 && b3.done === true);
+check('no DOM helpers are safe in Node', (() => {
+  try {
+    orbit.initLazy(null); orbit.createLazyList(null, {}); orbit.createMediaPool(null);
+    return true;
+  } catch (_) { return false; }
+})());
+
+// image compression plan + passthrough
+const planSaver = orbit.uploadCompressionPlan({ enabled: true });
+const planFull = orbit.uploadCompressionPlan({ enabled: false });
+check('upload plan saver 720px q0.5', planSaver.maxWidth === 720 && planSaver.quality === 0.5 && planSaver.dataSaver === true);
+check('upload plan normal 1280px q0.75', planFull.maxWidth === 1280 && planFull.quality === 0.75);
+check('formatBytes', orbit.formatBytes(1840000) === '1.8 MB' && orbit.formatBytes(2048) === '2 KB');
+const nonImage = await orbit.compressImage({ size: 100, type: 'text/plain', name: 'a.txt' });
+check('compressImage passes non-images through', nonImage.skipped === true && nonImage.ratio === 1 && nonImage.reason === 'not-image');
+check('canCompressImages is false in Node', orbit.canCompressImages() === false);
+
+// --- 7. net.js: cache, coalescing, ETag, retry, timeout, offline queue ------
+orbit.setDataSaver(false);
+check('compactJSON removes whitespace', orbit.compactJSON({ a: 1, b: [1, 2] }) === '{"a":1,"b":[1,2]}');
+check('queryString skips empty values', orbit.queryString({ a: 1, b: '', c: null, d: 'x y' }) === '?a=1&d=x%20y');
+
+const cacheStore = orbit.createCacheStore({ storage: memStore, namespace: 'test.cache:', maxEntries: 3 });
+cacheStore.set('k1', { body: { v: 1 }, etag: 'e1', ttl: 60000 });
+check('cache store returns fresh entry', cacheStore.getFresh('k1').body.v === 1 && cacheStore.getFresh('k1').etag === 'e1');
+cacheStore.set('k2', { body: { v: 2 }, ttl: 1 });
+await new Promise((r) => setTimeout(r, 15));
+check('cache store expires stale entry', cacheStore.getFresh('k2') === null);
+check('cache store persists to storage', memStore.getItem('test.cache:k1') !== null);
+cacheStore.touch('k1');
+check('cache touch refreshes timestamp', Date.now() - cacheStore.get('k1').ts < 50);
+cacheStore.set('k3', { body: 3 }); cacheStore.set('k4', { body: 4 });
+check('cache store evicts past maxEntries', cacheStore.keys().length <= 3);
+cacheStore.clear();
+check('cache clear empties keys', cacheStore.keys().length === 0);
+
+// coalescing + fresh cache hit
+let netCalls = 0;
+let lastInit = null;
+const fakeFetchOk = async (url, init) => {
+  netCalls += 1;
+  lastInit = init;
+  await new Promise((r) => setTimeout(r, 12));
+  return {
+    status: 200, ok: true,
+    headers: { get: (h) => (h === 'ETag' ? '"v1"' : h === 'content-type' ? 'application/json' : null) },
+    text: async () => JSON.stringify({ url, ok: true }),
+  };
+};
+const netClient = orbit.createNetClient({
+  baseUrl: 'https://api.test', fetchImpl: fakeFetchOk, storage: false,
+  getPolicy: () => ({ enabled: false, requestTimeoutMs: 500, maxRetries: 2, retryBaseMs: 1, cacheTtlMs: 60000, maxConcurrentRequests: 6 }),
+  sleep: () => Promise.resolve(), random: () => 0.5,
+});
+const [n1, n2, n3] = await Promise.all([netClient.get('/feed'), netClient.get('/feed'), netClient.get('/feed')]);
+check('parallel identical GETs coalesce into 1 fetch', netCalls === 1, `calls=${netCalls}`);
+check('coalesced results share payload', n1.data.url === 'https://api.test/feed' && n2.data.ok && n3.data.ok);
+check('JSON body encoded compactly for POST', await (async () => {
+  netClient.post('/echo', { a: 1, b: 'x' });
+  await new Promise((r) => setTimeout(r, 5));
+  return lastInit.body === '{"a":1,"b":"x"}' && lastInit.method === 'POST';
+})());
+    const callsBeforeCache = netCalls;
+const cachedRes = await netClient.get('/feed');
+check('second GET served from cache', netCalls === callsBeforeCache && cachedRes.fromCache === true);
+await netClient.request('/feed', { cacheMode: 'reload' });
+check('reload sends If-None-Match with stored ETag', lastInit.headers['If-None-Match'] === '"v1"');
+
+// ETag 304 revalidation
+const etagSeen = [];
+let etagCalls = 0;
+const etagClient = orbit.createNetClient({
+  baseUrl: 'https://api.test',
+  storage: false,
+  fetchImpl: async (url, init) => {
+    etagCalls += 1;
+    if (init.headers['If-None-Match']) { etagSeen.push(init.headers['If-None-Match']); return { status: 304, ok: false, headers: { get: () => null } }; }
+    return { status: 200, ok: true, headers: { get: (h) => (h === 'ETag' ? '"abc"' : null) }, text: async () => '{"items":[1]}' };
+  },
+  getPolicy: () => ({ enabled: false, requestTimeoutMs: 500, maxRetries: 0, cacheTtlMs: 0, maxConcurrentRequests: 6 }),
+  sleep: () => Promise.resolve(),
+});
+const first = await etagClient.get('/list');
+check('first ETag GET fills cache', first.fromCache === false && etagCalls === 1);
+const second = await etagClient.get('/list');
+check('expired cache revalidates with 304', second.revalidated === true && second.data.items[0] === 1 && etagSeen[0] === '"abc"');
+check('304 revalidation uses 2 total fetches', etagCalls === 2);
+
+// stale-if-error fallback
+const staleClient = orbit.createNetClient({
+  baseUrl: 'https://api.test', storage: false,
+  fetchImpl: async () => ({ status: 200, ok: true, headers: { get: () => null }, text: async () => '{"cached":true}' }),
+  getPolicy: () => ({ enabled: false, requestTimeoutMs: 200, maxRetries: 0, cacheTtlMs: 0, maxConcurrentRequests: 6 }),
+  sleep: () => Promise.resolve(),
+});
+await staleClient.get('/offlineable');
+const staleRes = await staleClient.get('/offlineable').catch((e) => e);
+// the same fetchImpl still succeeds; swap to a failing one for the fallback check
+const staleClient2 = orbit.createNetClient({
+  baseUrl: 'https://api.test', storage: false,
+  fetchImpl: (() => { let firstCall = true; return async () => { if (firstCall) { firstCall = false; return { status: 200, ok: true, headers: { get: () => null }, text: async () => '{"cached":true}' }; } const e = new Error('offline'); e.retryable = true; throw e; }; })(),
+  getPolicy: () => ({ enabled: false, requestTimeoutMs: 200, maxRetries: 0, cacheTtlMs: 0, maxConcurrentRequests: 6 }),
+  sleep: () => Promise.resolve(),
+});
+await staleClient2.get('/x');
+const staleFallback = await staleClient2.get('/x');
+check('network failure falls back to stale cache', staleFallback.fromCache === true && staleFallback.stale === true && staleFallback.data.cached === true);
+void staleRes;
+
+// retry with backoff (injectable sleep)
+const retryDelays = [];
+let retryCount = 0;
+const retryClient = orbit.createNetClient({
+  baseUrl: 'https://api.test', storage: false, cache: false,
+  fetchImpl: async () => {
+    retryCount += 1;
+    if (retryCount < 3) { const e = new Error('flaky'); e.retryable = true; throw e; }
+    return { status: 200, ok: true, headers: { get: () => null }, text: async () => '{"ok":true}' };
+  },
+  getPolicy: () => ({ enabled: false, requestTimeoutMs: 200, maxRetries: 2, retryBaseMs: 10, maxConcurrentRequests: 6 }),
+  sleep: (ms) => { retryDelays.push(ms); return Promise.resolve(); },
+  random: () => 0.5,
+});
+const retried = await retryClient.get('/flaky');
+check('retryWithBackoff succeeds after 2 failures', retried.data.ok === true && retryCount === 3);
+check('backoff delays grow', retryDelays.length === 2 && retryDelays[1] > retryDelays[0], retryDelays.join(','));
+const retryCheck = await orbit.retryWithBackoff(async () => { throw Object.assign(new Error('nope'), { retryable: false }); }, { retries: 3, sleep: () => Promise.resolve() }).catch((e) => e);
+check('non-retryable errors are not retried', retryCheck && retryCheck.message === 'nope');
+let retryCalls = 0;
+await orbit.retryWithBackoff(async () => { retryCalls += 1; if (retryCalls < 2) throw Object.assign(new Error('x'), { retryable: true }); return 'ok'; }, { retries: 2, baseMs: 1, sleep: () => Promise.resolve(), random: () => 0.5 });
+check('retryWithBackoff standalone works', retryCalls === 2);
+
+// timeout via AbortController
+const timeoutClient = orbit.createNetClient({
+  baseUrl: 'https://api.test', storage: false, cache: false,
+  fetchImpl: (url, init) => new Promise((resolve, reject) => {
+    init.signal.addEventListener('abort', () => { const e = new Error('aborted'); e.name = 'AbortError'; reject(e); });
+  }),
+  getPolicy: () => ({ enabled: false, requestTimeoutMs: 20, maxRetries: 0, maxConcurrentRequests: 6 }),
+  sleep: () => Promise.resolve(),
+});
+const timeoutErr = await timeoutClient.get('/slow').catch((e) => e);
+check('timeout aborts with TimeoutError', timeoutErr && timeoutErr.code === 'timeout' && timeoutErr.isTimeout === true);
+
+// debounceAsync (latest wins)
+let debounceCalls = 0;
+let debounceArg = null;
+const debounced = orbit.debounceAsync(async (v) => { debounceCalls += 1; debounceArg = v; return v * 2; }, 8);
+const p1 = debounced(1);
+const p2 = debounced(2);
+const p3 = debounced(3);
+const p1Result = await p1;
+const p2Result = await p2;
+const dres = await p3;
+check('debounceAsync collapses rapid calls to the latest', debounceArg === 3 && debounceCalls === 1 && dres === 6);
+check('superseded debounce promises resolve undefined', p1Result === undefined && p2Result === undefined);
+check('debounceAsync resolves with policy-driven delay', (() => { const d = orbit.debounceAsync(() => {}, () => 123); const ok = d.delay === 123; d.cancel(); return ok; })());
+
+// offline queue
+const queueStorage = orbit.createMemoryStorage();
+const sent = [];
+let failNext = true;
+const events = [];
+const queue = orbit.createOfflineQueue({
+  storage: queueStorage, send: async (item) => {
+    if (failNext) { failNext = false; throw Object.assign(new Error('offline'), { code: 'network' }); }
+    sent.push(item.id);
+  },
+  onEvent: (type, detail) => events.push([type, detail]),
+  autoFlush: false,
+});
+const q1 = queue.enqueue({ method: 'POST', url: 'https://api.test/messages', body: { text: 'hi' } });
+const q2 = queue.enqueue({ method: 'PATCH', url: 'https://api.test/messages/2', body: { text: 'edit' } });
+check('offline queue persists items', queue.size() === 2 && queueStorage.getItem('orbit-offline-queue') !== null);
+const f1 = await queue.flush();
+check('offline flush stops at first failure', f1.sent === 0 && f1.remaining === 2 && sent.length === 0);
+check('offline queue keeps attempts count', queue.list()[0].attempts === 1);
+const f2 = await queue.flush();
+check('offline flush sends everything when online', f2.sent === 2 && f2.remaining === 0 && sent[0] === q1 && sent[1] === q2);
+check('offline queue emits events', events.some(([t]) => t === 'orbit:net:offline-queued') && events.some(([t]) => t === 'orbit:net:flush-fail') && events.some(([t]) => t === 'orbit:net:flush-done'));
+const q3 = queue.enqueue({ method: 'POST', url: 'https://api.test/x', body: {} });
+check('offline queue remove/clear', queue.remove(q3) === 0 && queue.size() === 0);
+
+// --- 8. api.js adapter: cache + ETag + coalescing + timeout + offline -------
+await import('../api.js');
+const OrbitAPI = globalThis.OrbitAPI;
+check('api.js exposes OrbitAPI', !!OrbitAPI && typeof OrbitAPI.createHttpAdapter === 'function');
+const apiMem = orbit.createMemoryStorage();
+let apiCalls = 0;
+let apiEtag = null;
+const apiFetch = async (url, init) => {
+  apiCalls += 1;
+  if (init.headers['If-None-Match']) { apiEtag = init.headers['If-None-Match']; return { status: 304, ok: false, headers: { get: () => null } }; }
+  await new Promise((r) => setTimeout(r, 8));
+  return { status: 200, ok: true, headers: { get: (h) => (h === 'ETag' ? '"api-v1"' : null) }, text: async () => JSON.stringify({ items: [{ id: 'x' }], nextCursor: null }) };
+};
+const httpApi = OrbitAPI.createHttpAdapter({
+  baseUrl: 'https://api.test/api/v1',
+  fetchImpl: apiFetch,
+  tokens: { get: () => ({ access: 't' }), set() {}, clear() {} },
+  cache: { storage: apiMem, ttlMs: 60000 },
+  sleep: () => Promise.resolve(), random: () => 0.5,
+});
+const [fa, fb, fc] = await Promise.all([httpApi.getFeed(), httpApi.getFeed(), httpApi.getFeed()]);
+check('api.js coalesces parallel GETs', apiCalls === 1 && fa.items[0].id === 'x' && fb.items[0].id === fc.items[0].id);
+const beforeCache = apiCalls;
+await httpApi.getFeed();
+check('api.js serves fresh cache without fetch', apiCalls === beforeCache);
+const revalidated = await httpApi.request('GET', '/feed', { force: true });
+check('api.js revalidates with ETag / 304', apiCalls === beforeCache + 1 && apiEtag === '"api-v1"' && revalidated.items[0].id === 'x');
+check('api.js cacheStats', httpApi.cacheStats().entries >= 1);
+httpApi.clearCache();
+check('api.js clearCache empties entries', httpApi.cacheStats().entries === 0);
+
+let apiRetryCalls = 0;
+const retryApi = OrbitAPI.createHttpAdapter({
+  baseUrl: 'https://api.test/api/v1', cache: false, sleep: () => Promise.resolve(), random: () => 0.5, retries: 2,
+  fetchImpl: async () => {
+    apiRetryCalls += 1;
+    if (apiRetryCalls < 3) throw new TypeError('network down');
+    return { status: 200, ok: true, headers: { get: () => null }, text: async () => '{"ok":true}' };
+  },
+});
+check('api.js retries retryable GET failures', (await retryApi.getMe()).ok === true && apiRetryCalls === 3);
+
+const timeoutApi = OrbitAPI.createHttpAdapter({
+  baseUrl: 'https://api.test/api/v1', cache: false, timeoutMs: 20, retries: 0, sleep: () => Promise.resolve(),
+  fetchImpl: (url, init) => new Promise((resolve, reject) => {
+    init.signal.addEventListener('abort', () => { const e = new Error('aborted'); e.name = 'AbortError'; reject(e); });
+  }),
+});
+const apiTimeoutErr = await timeoutApi.getMe().catch((e) => e);
+check('api.js timeout produces ApiError code=timeout', apiTimeoutErr && apiTimeoutErr.code === 'timeout' && apiTimeoutErr.isTimeout === true);
+
+const offlineApi = OrbitAPI.createHttpAdapter({
+  baseUrl: 'https://api.test/api/v1', fetchImpl: apiFetch, cache: { storage: apiMem }, queueOffline: true,
+  isOnline: () => false, tokens: { get: () => ({ access: 't' }), set() {}, clear() {} },
+});
+const queued = await offlineApi.sendMessage('chat-1', { clientId: 'c-1', body: 'queued over a tunnel' });
+check('api.js queues mutations while offline', queued.queued === true && !!queued.id && offlineApi.offlineQueue.size() === 1);
+offlineApi.clearCache();
+
 // --- summary ---------------------------------------------------------------
 if (failures.length) {
   console.error(`\n${failures.length} check(s) failed, ${passed} passed.`);

@@ -175,6 +175,21 @@
     .orbit-gallery { min-width: 0; }
     .orbit-uploads { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 
+    /* Low-data lab */
+    html[data-data-saver="on"] .topbar { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--bg, #F5F6F8); }
+    .lab-lazy-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+    .lab-lazy-img { width: 100%; aspect-ratio: 4 / 3; height: auto; object-fit: cover; border-radius: 14px; display: block; background: linear-gradient(135deg, var(--surface-2, #ECEFF4), var(--surface-3, #E4E8EE)); }
+    .lab-lazy-img.is-upgradeable { cursor: pointer; }
+    .lab-lazy-list { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 6px; border-radius: 16px; background: var(--surface-2, #ECEFF4); overscroll-behavior: contain; }
+    .lab-list-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 12px; background: var(--surface, #fff); font: 500 13px/18px var(--font-ui, sans-serif); color: var(--text, #101318); }
+    .lab-list-row__dot { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 999px; background: var(--cobalt-tint, #E8EEFF); color: var(--cobalt-text, #1E46C7); font: 600 11px/1 var(--font-ui, sans-serif); }
+    .lab-list-row small { margin-left: auto; color: var(--text-3, #5F6979); font: 500 12px/16px var(--font-ui, sans-serif); font-variant-numeric: tabular-nums; }
+    .policy { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 8px; margin: 0; }
+    .policy > div { padding: 8px 10px; border-radius: 12px; background: var(--surface-2, #ECEFF4); min-width: 0; }
+    .policy dt { font: 500 11px/14px var(--font-ui, sans-serif); color: var(--text-3, #5F6979); }
+    .policy dd { margin: 0; font: 600 13px/18px var(--font-ui, sans-serif); color: var(--text, #101318); overflow-wrap: anywhere; }
+    .lab-file { font: 500 13px/1.2 var(--font-ui, sans-serif); color: var(--text-2, #4B5563); max-width: 100%; }
+
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
     }
@@ -194,6 +209,7 @@
       </div>
       <button type="button" class="lab-toggle" id="rm-toggle" aria-pressed="false" title="Toggle prefers-reduced-motion override">Reduced motion</button>
       <button type="button" class="lab-toggle" id="hap-toggle" aria-pressed="true" title="Toggle navigator.vibrate haptics">Haptics</button>
+      <button type="button" class="lab-toggle" data-data-saver-toggle aria-pressed="false" title="Low-data mode: auto-detect slow connection or force on/off"><span data-data-saver-toggle-label>Data saver: Auto</span></button>
     </div>
   </header>
 
@@ -203,6 +219,7 @@
       <p>Every gesture, motion token and overlay in the Orbit engine, running on real DOM. Every control here is declarative markup (<code>data-component</code>, <code>data-gesture</code>) or a tiny call into <code>js/orbit.js</code> — copy any block into a page.</p>
       <nav class="hero__chips" aria-label="Sections">
         <a href="#sec-motion">Motion</a>
+        <a href="#sec-lowdata">Low-data</a>
         <a href="#sec-swipe">Swipe &amp; pager</a>
         <a href="#sec-chat">Chat gestures</a>
         <a href="#sec-overlays">Sheets &amp; menus</a>
@@ -247,6 +264,45 @@
             <button type="button" class="orbit-btn orbit-btn--secondary" data-spring="sheet">spring sheet</button>
             <button type="button" class="orbit-btn orbit-btn--secondary" data-spring="gentle">spring gentle</button>
           </div>
+        </section>
+
+        <!-- LOW-DATA LAB -->
+        <section class="card" id="sec-lowdata" aria-labelledby="h-lowdata">
+          <div class="card__head">
+            <span class="card__tag">Low-data mode</span>
+            <h2 id="h-lowdata">Data saver, lazy media &amp; upload compression</h2>
+            <p>Auto-detects <code>navigator.connection.saveData</code> or 2g/3g, or force it with the topbar toggle (persisted as <code>orbit-data-saver</code>, emits <code>orbit:datasaver</code>). In data saver: low-res images load first and upgrade on tap, lazy-list batches shrink, backdrop blur turns off, uploads are downscaled to 720 px / quality 0.5, and requests retry less but cache longer.</p>
+          </div>
+          <div class="row row--between">
+            <div class="row">
+              <button type="button" class="orbit-btn orbit-btn--secondary" data-data-saver-toggle aria-pressed="false"><span data-data-saver-toggle-label>Data saver: Auto</span></button>
+              <span class="hint" data-data-saver-status>Data saver: Auto · 4g</span>
+            </div>
+            <span class="hint">cycles Auto → On → Off</span>
+          </div>
+          <dl class="policy" id="ds-policy" aria-live="polite"></dl>
+          <h3>Lazy images — low-res placeholder until tap in data saver</h3>
+          <div class="lab-lazy-grid" id="lazy-grid">
+            <img class="lab-lazy-img" data-src="assets/photos/valley.webp" data-src-low="assets/photos/sq-valley.webp" alt="Valley at dusk" width="320" height="240">
+            <img class="lab-lazy-img" data-src="assets/photos/lighthouse.webp" data-src-low="assets/photos/sq-lighthouse.webp" alt="Lighthouse at the harbour" width="320" height="240">
+            <img class="lab-lazy-img" data-src="assets/photos/cafe.webp" data-src-low="assets/photos/sq-cafe.webp" alt="Café table" width="320" height="240">
+            <img class="lab-lazy-img" data-src="assets/photos/lake.webp" data-src-low="assets/photos/sq-waves.webp" alt="Still lake" width="320" height="240">
+          </div>
+          <p class="hint">Without data saver (or after turning it off) every low-res image upgrades to full size automatically. Tap a low-res tile to upgrade it manually.</p>
+          <h3>Lazy list — renders batches as the sentinel scrolls in</h3>
+          <div class="lab-lazy-list" id="lazy-list" aria-label="Lazy list demo"></div>
+          <p class="hint" id="lazy-list-status">Rendering first batch…</p>
+          <h3>Compress before upload</h3>
+          <div class="row">
+            <input type="file" id="compress-input" class="lab-file" accept="image/*" aria-label="Choose a photo to compress">
+            <span class="hint" id="compress-out">Pick a photo — it is downscaled + re-encoded in-browser (smaller in data saver).</span>
+          </div>
+          <h3>Request cache &amp; coalescing</h3>
+          <div class="row">
+            <button type="button" class="orbit-btn orbit-btn--secondary" id="net-demo-btn">Run 4 parallel cached GETs</button>
+            <span class="hint" id="net-out">Idle — first click coalesces into 1 fetch, second click is a cache hit.</span>
+          </div>
+          <p class="hint">Offline mutations queue in <code>localStorage</code> and flush on the <code>online</code> event; GETs fall back to stale cache when the network fails. See <code>core/net.js</code> and <code>api.js</code>.</p>
         </section>
 
         <!-- SWIPE + PAGER -->
@@ -294,12 +350,12 @@
           </div>
           <div class="bubbles" id="bubbles-demo" data-gesture="swipe-reply" data-arm-distance="72" aria-label="Demo conversation">
             <div class="lab-msg lab-msg--in">
-              <span class="lab-swipe-icon lab-swipe-icon--left" aria-hidden="true">↩</span>
+              <span class="lab-swipe-icon lab-swipe-icon--left" data-swipe-reply-icon aria-hidden="true">↩</span>
               <div class="lab-bubble" data-swipe-reply-item data-id="m1" data-gesture="long-press" data-selector="[data-id]" tabindex="0">Morning! Did you see the sunrise over the harbour?<span class="lab-bubble__meta">09:32</span></div>
             </div>
             <div class="lab-msg lab-msg--out">
               <div class="lab-bubble" data-swipe-reply-item data-id="m2" data-side="out" tabindex="0">Just opened it. That light is unreal.<span class="lab-bubble__meta">09:38</span></div>
-              <span class="lab-swipe-icon lab-swipe-icon--right" aria-hidden="true">↩</span>
+              <span class="lab-swipe-icon lab-swipe-icon--right" data-swipe-reply-icon aria-hidden="true">↩</span>
             </div>
             <div class="lab-msg lab-msg--in">
               <div class="lab-bubble lab-bubble--media" data-kind="image" data-swipe-reply-item data-id="m3" tabindex="0">
@@ -345,7 +401,7 @@
           ]'></div>
           <div id="tray-anchor-wrap" style="display:flex;justify-content:center;padding:8px 0">
             <span class="hint">Long-press or right-click this bubble for the reaction tray + menu →</span>
-            <div id="tray-anchor" class="lab-bubble" style="margin-left:10px" tabindex="0">“Send me the edit when it’s up!”</div>
+            <div id="tray-anchor" class="lab-bubble" style="margin-left:10px" tabindex="0" data-gesture="long-press">“Send me the edit when it’s up!”</div>
           </div>
           <p class="hint">Try dragging the sheet handle down halfway and releasing, or flick it down fast.</p>
         </section>
@@ -360,7 +416,8 @@
           <div class="row" style="align-items:flex-start">
             <div style="flex:1 1 220px;min-width:0">
               <img class="lab-photo" src="assets/photos/valley.webp" alt="Evening ridge over the valley" width="1080" height="1350"
-                   data-component="lightbox" data-lightbox-src="assets/photos/valley.webp" data-lightbox-alt="Evening ridge over the valley">
+                   data-component="lightbox" data-lightbox-src="assets/photos/valley.webp" data-lightbox-alt="Evening ridge over the valley"
+                   data-lightbox-items='[{"src":"assets/photos/valley.webp","alt":"Evening ridge over the valley","caption":"Last light over the ridge","name":"Mira","time":"2h ago"},{"src":"assets/photos/lighthouse.webp","alt":"Harbour lighthouse","caption":"Harbour light","name":"Mira","time":"2h ago"},{"src":"assets/photos/lake.webp","alt":"Still lake","caption":"Still water","name":"Mira","time":"2h ago"}]'>
               <p class="hint" style="margin-top:6px">Click the photo → album lightbox with 3 photos.</p>
             </div>
             <div style="flex:1 1 220px;min-width:0">
@@ -623,6 +680,8 @@
       'orbit:long-press', 'orbit:reels:change', 'orbit:reels:snap', 'orbit:reels:tap', 'orbit:reels:like', 'orbit:reels:hold', 'orbit:reels:seek-end',
       'orbit:zoom:snap', 'orbit:zoom:double-tap', 'orbit:multi-select:change', 'orbit:multi-select:limit', 'orbit:reorder:change',
       'orbit:attached', 'orbit:detached',
+      'orbit:datasaver', 'orbit:lazy:load', 'orbit:lazy:upgrade', 'orbit:lazy-list:batch', 'orbit:lazy-list:done',
+      'orbit:image:compressed', 'orbit:net:cache-hit', 'orbit:net:coalesced', 'orbit:net:revalidated', 'orbit:net:retry', 'orbit:net:stale', 'orbit:lazy:module',
     ].forEach((type) => {
       seenTypes.add(type);
       const handler = (e) => { if (e.target && e.target.closest && e.target.closest('#event-log')) return; logEvent(type, e.detail); };
@@ -633,7 +692,95 @@
     // ---------- boot (auto-init declarative components & gestures) ----------
     Orbit.init(document);
     Orbit.observe(document.body);
+    const labLazy = Orbit.initLazy(document, { dataSaver: true });
+    const labMedia = Orbit.createMediaPool(document);
     logEvent('orbit:boot', { count: Orbit.registry.listAttached(document).length ?? 'ready' });
+
+    // ---------- low-data lab ----------
+    const policyEl = $('#ds-policy');
+    function paintPolicy() {
+      const info = Orbit.connectionInfo();
+      const p = Orbit.dataSaverPolicy(info);
+      const rows = [
+        ['Mode', info.enabled ? `On · ${p.reason}` : `Off · ${p.reason}`],
+        ['Effective type', `${info.effectiveType}${info.saveData ? ' · saveData' : ''}${info.supported ? '' : ' (API n/a)'}`],
+        ['Animations', p.lightAnimations ? 'Light (≤120 ms fades)' : 'Full'],
+        ['Backdrop blur', p.backdropBlur ? 'On' : 'Off'],
+        ['Autoplay / preload', p.autoplayMedia ? 'Allowed' : 'Disabled'],
+        ['Lazy list batch', String(p.listBatchSize)],
+        ['Concurrent requests', String(p.maxConcurrentRequests)],
+        ['Cache TTL', `${Math.round(p.cacheTtlMs / 60000)} min`],
+        ['Retries / timeout', `${p.maxRetries} · ${Math.round(p.requestTimeoutMs / 1000)} s`],
+        ['Upload plan', `${p.uploadMaxWidth} px · q ${p.uploadQuality}`],
+      ];
+      policyEl.textContent = '';
+      rows.forEach(([label, value]) => {
+        const wrap = document.createElement('div');
+        const dt = document.createElement('dt'); dt.textContent = label;
+        const dd = document.createElement('dd'); dd.textContent = value;
+        wrap.append(dt, dd);
+        policyEl.appendChild(wrap);
+      });
+    }
+    paintPolicy();
+    Orbit.onDataSaverChange(() => paintPolicy());
+    document.addEventListener('orbit:datasaver', () => paintPolicy());
+
+    // Lazy list: 80 rows rendered in batches as the sentinel scrolls in.
+    const lazyItems = Array.from({ length: 80 }, (_, i) => ({ id: i + 1, name: `Message ${i + 1}`, meta: `${(i % 23) + 1} min ago` }));
+    const lazyListEl = $('#lazy-list');
+    const lazyListStatus = $('#lazy-list-status');
+    const lazyList = Orbit.createLazyList(lazyListEl, {
+      items: lazyItems,
+      batchSize: 10,
+      onBatch({ start, count, total, done }) {
+        lazyListStatus.textContent = `Rendered ${start + count} of ${total} rows${done ? ' — all done' : ' — scroll for more'}`;
+      },
+    });
+    void labMedia;
+
+    // Compress-before-upload hook.
+    const compressInput = $('#compress-input');
+    const compressOut = $('#compress-out');
+    compressInput.addEventListener('change', async () => {
+      const file = compressInput.files && compressInput.files[0];
+      if (!file) return;
+      compressOut.textContent = 'Compressing…';
+      try {
+        const out = await Orbit.compressImage(file);
+        compressOut.textContent = out.skipped
+          ? `${file.name}: ${Orbit.formatBytes(file.size)} kept as-is (${out.reason || 'no change'}). Canvas compression needs a browser.`
+          : `${file.name}: ${Orbit.formatBytes(out.originalSize)} → ${Orbit.formatBytes(out.size)} (${Math.round(out.ratio * 100)}%) · ${out.width}×${out.height} · ${out.dataSaver ? 'data saver' : 'standard'} plan.`;
+      } catch (err) {
+        compressOut.textContent = `Couldn't compress: ${err.message}`;
+      }
+    });
+
+    // Cache + coalescing demo against a local JSON file (js/package.json).
+    let netFetchCount = 0;
+    const netClient = Orbit.createNetClient({
+      baseUrl: '',
+      fetchImpl: (...args) => { netFetchCount += 1; return fetch(...args); },
+      namespace: 'orbit.lab.cache:',
+    });
+    const netBtn = $('#net-demo-btn');
+    const netOut = $('#net-out');
+    netBtn.addEventListener('click', async () => {
+      const before = netFetchCount;
+      netBtn.disabled = true;
+      try {
+        const results = await Promise.all([1, 2, 3, 4].map(() => netClient.get('js/package.json')));
+        const fetches = netFetchCount - before;
+        const cached = results.filter((r) => r.fromCache).length;
+        netOut.textContent = fetches === 0
+          ? `4 requests → 0 fetches (cache hit, ${cached}/4 from cache) · ${results[0].data?.name || 'JSON'} ${results[0].data?.version || ''}`
+          : `4 requests → ${fetches} fetch${fetches === 1 ? '' : 'es'} (${4 - fetches} coalesced) · cache entries: ${netClient.cache.stats().keys}`;
+      } catch (err) {
+        netOut.textContent = `Request failed: ${err.message}`;
+      } finally {
+        netBtn.disabled = false;
+      }
+    });
 
     // ---------- theme / reduced motion / haptics ----------
     const rootEl = document.documentElement;
@@ -733,12 +880,16 @@
       pendingReply = null;
     });
     const trayAnchor = $('#tray-anchor');
-    function openBubbleMenu(anchor, x, y, trigger) {
+    function openReaction(anchor, x, y, trigger) {
       Orbit.openReactionTray({
         anchor, x, y,
         reactions: Orbit.REACTIONS,
         onPick(emoji) { Orbit.haptic('light'); Orbit.toast(`Reacted ${emoji}`, { duration: 1800 }); },
+        onMore() { openBubbleMenu(anchor, x, y, trigger); },
       });
+      Orbit.haptic('medium');
+    }
+    function openBubbleMenu(anchor, x, y, trigger) {
       Orbit.openMenu({
         anchor, x, y, title: 'Message actions', trigger: trigger || anchor,
         items: [
@@ -754,10 +905,19 @@
     }
     bubbles.addEventListener('orbit:long-press', (e) => {
       const bubble = e.target.closest('[data-swipe-reply-item]') || e.target;
-      openBubbleMenu(bubble, e.detail.clientX ?? e.detail.x, e.detail.clientY ?? e.detail.y, bubble);
-      Orbit.haptic('medium');
+      if (e.detail.source === 'context') openBubbleMenu(bubble, e.detail.clientX ?? e.detail.x, e.detail.clientY ?? e.detail.y, bubble);
+      else openReaction(bubble, e.detail.clientX ?? e.detail.x, e.detail.clientY ?? e.detail.y, bubble);
     });
-    trayAnchor.addEventListener('orbit:long-press', (e) => openBubbleMenu(trayAnchor, e.detail.clientX ?? e.detail.x, e.detail.clientY ?? e.detail.y, trayAnchor));
+    bubbles.addEventListener('contextmenu', (e) => {
+      const bubble = e.target.closest('[data-swipe-reply-item]');
+      if (!bubble) return;
+      e.preventDefault();
+      openBubbleMenu(bubble, e.clientX, e.clientY, bubble);
+    });
+    trayAnchor.addEventListener('orbit:long-press', (e) => {
+      if (e.detail.source === 'context') openBubbleMenu(trayAnchor, e.detail.clientX ?? e.detail.x, e.detail.clientY ?? e.detail.y, trayAnchor);
+      else openReaction(trayAnchor, e.detail.clientX ?? e.detail.x, e.detail.clientY ?? e.detail.y, trayAnchor);
+    });
     trayAnchor.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       openBubbleMenu(trayAnchor, e.clientX, e.clientY, trayAnchor);
@@ -942,7 +1102,7 @@
     document.addEventListener('orbit:thread:open', (e) => logEvent('orbit:thread:open', e.detail));
 
     // ---------- expose for tests / console tinkering ----------
-    window.OrbitLab = { Orbit, logEvent, gallery: galleryCtl, uploads: uploadCtl, palette: Orbit.getController(paletteHost, 'component', 'command-palette') };
+    window.OrbitLab = { Orbit, logEvent, gallery: galleryCtl, uploads: uploadCtl, palette: Orbit.getController(paletteHost, 'component', 'command-palette'), lazyList, netClient, labLazy };
   </script>
 </body>
 </html>

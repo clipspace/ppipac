@@ -8,7 +8,8 @@ page and let `app.js` auto-initialise it. No build step, no globals, no network.
 ```
 web/js/
   core/         one job per file: dom, raf, pointer, spring, haptic, focus,
-                reduced-motion, flip, registry
+                reduced-motion, flip, registry, data-saver, lazy, net,
+                image-optimize
   gestures/     horizontal-swipe, swipe-reply, long-press, drag-sheet,
                 pinch-zoom, reels-snap, multi-select, drag-reorder
   components/   sheet, menu (+ reaction tray), toast, picker, lightbox,
@@ -216,6 +217,172 @@ with safe fallbacks, so it also works standalone. Glass (`backdrop-filter`) is
 limited to sheets, menu/reaction tray, autocomplete; everything else is flat
 with hairlines. Reduced-motion overrides live in `orbit.css` and `tokens.css`.
 
+## Performance & low-data mode (slow mobile networks)
+
+Everything here is dependency-free and additive: import only the piece you
+need, or use the shortcuts re-exported from `orbit.js`. Nothing loads in
+data-saver mode that doesn't have to.
+
+### 1. Data saver — `core/data-saver.js`
+
+Resolution order: manual override in `localStorage` under **`orbit-data-saver`**
+(`'on' | 'off' | 'auto'`, default `auto`) → `navigator.connection.saveData` →
+`navigator.connection.effectiveType` in `slow-2g | 2g | 3g`.
+
+```js
+import { isDataSaver, setDataSaver, toggleDataSaver, onDataSaverChange,
+         dataSaverPolicy, connectionInfo, pickQuality } from './js/orbit.js';
+
+if (isDataSaver()) loadLowRes();
+setDataSaver(true);      // 'on' | 'off' | 'auto' (or boolean)
+toggleDataSaver();       // flips effective state
+onDataSaverChange((enabled, info, policy) => { /* adapt UI */ });
+pickQuality('hi.webp', 'lo.webp'); // → 'lo.webp' only in data saver
+```
+
+* **Event**: `orbit:datasaver` on `<html>` and `document` with
+  `{ enabled, mode, reason, info, policy }`. Reasons: `manual-on`, `manual-off`,
+  `save-data`, `effective-type:2g|3g|slow-2g`, `fast`.
+* **DOM mirror**: `<html data-data-saver="on|off" data-effective-type="4g"
+  data-connection-save-data="false">` — CSS hooks:
+  `html[data-data-saver="on"] .topbar { backdrop-filter: none; }`.
+* **Declarative UI**: `data-data-saver-toggle` on any button cycles
+  auto → on → off (auto-wired by the module); `[data-data-saver-toggle-label]`
+  gets the label, `[data-data-saver-status]` gets `Data saver: Auto · 4g`.
+* **`dataSaverPolicy()`** (re-read at call time; toggles apply live):
+
+| Policy key | Normal | Data saver |
+| --- | --- | --- |
+| `animations` / `lightAnimations` | `full` / false | `light` (≤120 ms fades) / true |
+| `backdropBlur` / `backgroundBlur` | true | false |
+| `autoplayMedia` / `preloadMedia` | true | false |
+| `imageQuality` | `high` | `low` |
+| `maxConcurrentUploads` / `maxConcurrentRequests` | 3 / 6 | 1 / 2 |
+| `requestTimeoutMs` / `maxRetries` | 15 000 / 3 | 20 000 / 1 |
+| `debounceMs` | 180 | 420 |
+| `lazyRootMargin` / `listBatchSize` | 500 px / 12 | 250 px / 6 |
+| `cacheTtlMs` | 5 min | 15 min |
+| `uploadMaxWidth` / `uploadQuality` | 1280 px / 0.75 | 720 px / 0.5 |
+
+### 2. Lazy media & lists — `core/lazy.js`
+
+* **`initLazy(root, {dataSaver:true})`** — loads `[data-src]`, `[data-srcset]`,
+  `[data-bg]` when near the viewport (IntersectionObserver, margin from the
+  policy). In data saver the **low-res** variant (`data-src-low`, `data-low`,
+  `data-bg-low`) loads first; tapping upgrades to full size, and turning data
+  saver off upgrades every visible low-res element automatically. Sets
+  `decoding="async"`, `loading="lazy"`, `fetchpriority="low"` for low-res.
+  `loadLazyElement(el)`, `upgradeLazyElement(el)`; events `orbit:lazy:load`
+  `{src, low, deferred}`, `orbit:lazy:upgrade`.
+  ```html
+  <img data-src="hi.webp" data-src-low="lo.webp" alt="…" width="640" height="480">
+  <div data-bg="hi.webp" data-bg-low="lo.webp"></div>
+  ```
+* **`createMediaPool(root, opts)`** — pauses offscreen `<video data-autoplay>`
+  and everything on `visibilitychange`; disables autoplay + forces
+  `preload="none"` in data saver (or reduced motion); `play(el)` allows a
+  user-initiated play in data saver; `pauseAll()`, `refresh()`, `destroy()`.
+* **`createLazyList(container, {items, renderItem, batchSize})`** — append-only
+  batches as a sentinel scrolls into view; batched via DocumentFragment; batch
+  size halved in data saver; events `orbit:lazy-list:batch` / `:done`;
+  `nextLazyBatch()` is the pure helper. Returns `{loadMore, reset, refresh,
+  destroy, rendered}`.
+* **Object URLs**: `createObjectURL(blob)` / `revokeObjectURL(url)` /
+  `revokeAllObjectURLs()` — tracked so blob URLs never leak.
+* **Idle & code splitting**: `deferTask(fn, {timeout})` (requestIdleCallback,
+  skipped in data saver) and `loadOptionalModule(() => import('./heavy.js'))`
+  (skipped under data saver unless `{force:true}`, emits `orbit:lazy:module`).
+* `initApp()` calls `initLazy(document)` + `createMediaPool(document)`
+  automatically; `destroyApp()` tears both down.
+
+### 3. Network toolkit — `core/net.js`
+
+* **`createNetClient({baseUrl, fetchImpl, cache, storage, getPolicy})`** →
+  `request/get/post/put/patch/delete(path, opts)` returning
+  `{ok, status, data, fromCache, stale, revalidated, etag, cachedAt}`.
+  * **GET cache** with TTL (policy-driven) persisted to `localStorage`
+    (`orbit.net.cache:*`, LRU eviction, max entry size guard).
+  * **ETag / Last-Modified revalidation**: stale entries send `If-None-Match` /
+    `If-Modified-Since`; `304 Not Modified` refreshes the cache timestamp and
+    returns cached data (`revalidated: true`).
+  * **Stale-if-error**: a failed GET with a cached copy returns the stale entry
+    (`stale: true`) instead of an error screen; emits `orbit:net:stale`.
+  * **In-flight coalescing**: identical parallel GETs share one fetch
+    (`orbit:net:coalesced`).
+  * **Timeout** via `AbortController` (`timeoutMs`, policy default) →
+    `TimeoutError` with `code:'timeout'`, `isTimeout:true`.
+  * **Retry with exponential backoff + jitter** for retryable failures
+    (network, 408/425/429/5xx); GET/HEAD only unless `retryUnsafe:true`;
+    `retries` from the policy (3 normal / 1 data saver).
+  * **Concurrency gate** from `maxConcurrentRequests`.
+  * Options: `cacheMode: 'default'|'no-store'|'reload'|'force'`, `cacheKey`,
+    `coalesce:false`, `query`, `headers`, `signal`, `responseType:
+    'auto'|'json'|'text'|'blob'`, `formData`; JSON bodies are compact.
+  * Events: `orbit:net:cache-hit`, `:revalidated`, `:coalesced`, `:retry`,
+    `:stale`.
+* **`createCacheStore({namespace, maxEntries, storage})`** — `get`,
+  `getFresh(key, now)`, `set(key, {body, etag, lastModified, ttl, ts})`,
+  `touch`, `delete`, `clear`, `keys`, `stats`.
+* **`debounceAsync(fn, msOrFn)`** — search / autocomplete / typing debounce;
+  latest call wins, superseded calls resolve `undefined`; `flush()`,
+  `cancel()`, `pending()`, `.delay` (can be a function returning
+  `dataSaverPolicy().debounceMs`).
+* **`retryWithBackoff(fn, {retries, baseMs, maxMs, factor, jitter, shouldRetry, sleep, random})`**
+  and `createCoalescer()`.
+* **`compactJSON(value)`**, `queryString(params)`, `createMemoryStorage()`.
+* **`createOfflineQueue({storage, key, max, send, autoFlush})`** — persisted
+  FIFO of mutations made offline (`enqueue`, `list`, `size`, `remove`, `clear`,
+  `flush`); flushes in order on the `online` event, stops at the first failure
+  and keeps the rest; events `orbit:net:offline-queued`, `:flush-start`,
+  `:flush-item`, `:flush-fail`, `:flush-done`.
+
+### 4. Compress before upload — `core/image-optimize.js`
+
+```js
+import { compressImage, formatBytes, uploadCompressionPlan } from './js/orbit.js';
+const out = await compressImage(file); // { blob, width, height, originalSize, size, ratio, mimeType }
+```
+
+Downscales with canvas (`imageSmoothingQuality:'high'`) and re-encodes JPEG:
+normal plan 1280 px / q 0.75, data saver 720 px / q 0.5. If the re-encode is
+not smaller, the original blob is returned (`ratio: 1`). Non-images / no canvas
+return `{skipped:true, reason}`. Emits `orbit:image:compressed`. Helpers:
+`uploadCompressionPlan()`, `canCompressImages()`, `formatBytes()`.
+
+### 5. `api.js` caching, retries & offline queue
+
+`createHttpAdapter` (classic `window.OrbitAPI`) now accepts
+`{cache:true|{ttlMs, namespace, storage, maxEntries}, timeoutMs, retries,
+queueOffline, isOnline, isDataSaver, sleep}` and adds:
+
+* GET cache (localStorage `orbit.api.cache:*`, policy TTL: 15 min in data
+  saver, 5 min otherwise) with `ETag` / `If-None-Match` + `304` revalidation;
+* in-flight GET coalescing, `AbortController` timeout (20 s saver / 15 s
+  normal), retry/backoff for retryable GETs (1 saver / 2 normal), stale cache
+  fallback on network errors;
+* offline mutation queue (`orbit.api.offline-queue`): non-GET requests made
+  while `navigator.onLine === false` resolve `{queued:true, id}` and flush on
+  the `online` event; `api.offlineQueue.list/flush/size`, `api.clearCache()`,
+  `api.cacheStats()`;
+* compact JSON request bodies (`JSON.stringify`, no whitespace).
+
+### 6. Performance rules used across the engine
+
+* Pointer Events only, passive listeners unless `preventDefault` is required;
+  drag/scroll handlers coalesce into one rAF (`core/raf.js` `rafThrottle`,
+  `createTicker`); layout is read once at gesture start, never in move loops.
+* Animate **transform / opacity only**; `will-change` only while a gesture or
+  transition is active; no heavy libraries (zero dependencies, no CDN).
+* `IntersectionObserver` + `visibilitychange` drive lazy media and media
+  pools; `requestIdleCallback` (`deferTask`) for non-critical work; optional
+  modules can be dynamic-imported with `loadOptionalModule` and are skipped in
+  data saver.
+* Backdrop blur is whitelisted to glass surfaces and disabled by policy in
+  data saver (CSS mirror attr + `policy.backdropBlur`).
+* Tests guard no-network / no-third-party imports in every module and exercise
+  the cache, coalescing, ETag, timeout, retry, offline queue and data-saver
+  policy logic without a browser.
+
 ## Keyboard, a11y & performance checklist
 
 * Focus rings on every interactive control; overlays use `role="dialog"`,
@@ -244,9 +411,17 @@ node web/js/tests/smoke.mjs     # or: cd web/js && npm test
 ```
 
 Checks module reachability from `orbit.js`, registry wiring, token values,
-spring/tween physics, reduced-motion shortcuts, idempotent attach/detach, and
-absence of network/third-party imports. Browser behaviour is exercised by
-`web/lab.html` and the catalog/prototypes in `web/`.
+spring/tween physics, reduced-motion shortcuts, idempotent attach/detach,
+data-saver detection/policy/persistence, lazy batching, image-compression plan,
+cache store TTL + eviction, in-flight coalescing, ETag/304 revalidation,
+stale-if-error fallback, timeout + retry/backoff, debounced search, offline
+queue flushing, `api.js` adapter cache/offline behavior, and absence of
+network/third-party imports. Browser behaviour is exercised by `web/lab.html`
+and the catalog/prototypes in `web/`.
+
+The lab includes a **Low-data** section (data-saver toggle, live policy
+readout, lazy images with low-res → tap-to-upgrade, lazy list batches,
+compress-before-upload file picker, and a cached/coalesced GET demo).
 
 ## Lab
 

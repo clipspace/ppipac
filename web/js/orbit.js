@@ -18,6 +18,10 @@ import * as focus from './core/focus.js';
 import * as reducedMotion from './core/reduced-motion.js';
 import * as flipLib from './core/flip.js';
 import * as registry from './core/registry.js';
+import * as dataSaver from './core/data-saver.js';
+import * as lazy from './core/lazy.js';
+import * as net from './core/net.js';
+import * as imageOptimize from './core/image-optimize.js';
 
 import * as horizontalSwipe from './gestures/horizontal-swipe.js';
 import * as swipeReply from './gestures/swipe-reply.js';
@@ -75,6 +79,24 @@ registerComponent('resizable-panes', resizablePanes.attach);
 /* --------------------------- public namespaces --------------------------- */
 export { dom, raf, pointer, focus, reducedMotion, registry };
 export { springLib as springCore, hapticLib as hapticCore, flipLib as flipCore };
+export { dataSaver, lazy, net, imageOptimize };
+
+/* ---------------------- data saver + perf helpers ----------------------- */
+export {
+  isDataSaver, connectionInfo, getDataSaverMode, setDataSaver, toggleDataSaver,
+  cycleDataSaver, onDataSaverChange, dataSaverPolicy, pickQuality, initDataSaver,
+} from './core/data-saver.js';
+export {
+  initLazy, loadLazyElement, upgradeLazyElement, createMediaPool, createLazyList,
+  nextLazyBatch, deferTask, loadOptionalModule, createObjectURL, revokeObjectURL,
+  revokeAllObjectURLs, trackedObjectURLCount,
+} from './core/lazy.js';
+export {
+  createNetClient, createCacheStore, createCoalescer, createOfflineQueue,
+  debounceAsync, retryWithBackoff, compactJSON, queryString, isRetryableError,
+  createMemoryStorage,
+} from './core/net.js';
+export { compressImage, compressImageBlob, uploadCompressionPlan, formatBytes, canCompressImages } from './core/image-optimize.js';
 export const gestures = {
   horizontalSwipe, swipeReply, longPress, dragSheet, pinchZoom, reelsSnap, multiSelect, dragReorder,
 };
@@ -126,24 +148,41 @@ export { icon, iconNames } from './components/icons.js';
  * document, mark <html data-orbit-ready="true"> and start observing the body
  * for dynamically added elements. Idempotent.
  */
+let _appLazy = null;
+let _appMediaPool = null;
+
 export function initApp(options = {}) {
   const root = document.documentElement;
   let count = 0;
   try {
     count = registry.init(document, options.overrides || {});
     if (options.observe !== false && document.body) registry.observe(document.body);
+    if (options.lazy !== false && !_appLazy) _appLazy = lazy.initLazy(document, { dataSaver: true });
+    if (options.mediaPool !== false && !_appMediaPool) _appMediaPool = lazy.createMediaPool(document);
     root.dataset.orbitReady = 'true';
   } catch (error) {
     console.warn('[orbit] initApp failed', error);
   }
-  return { count, ready: true };
+  return { count, ready: true, dataSaver: dataSaver.isDataSaver() };
+}
+
+/** Tear down the app-level lazy loader + media pool (and attached controllers). */
+export function destroyApp() {
+  if (_appLazy) { _appLazy.destroy(); _appLazy = null; }
+  if (_appMediaPool) { _appMediaPool.destroy(); _appMediaPool = null; }
+  return registry.destroy(document);
 }
 
 export default {
   init: registry.init,
   initApp,
   destroy: registry.destroy,
+  destroyApp,
   observe: registry.observe,
+  dataSaver,
+  net,
+  lazy,
+  imageOptimize,
   openSheet: sheet.openSheet,
   openLightbox: lightbox.openLightbox,
   openStoryViewer: storyViewer.openStoryViewer,
