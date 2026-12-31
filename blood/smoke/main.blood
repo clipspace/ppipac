@@ -1,0 +1,24 @@
+namespace ppipac.blood.smoke
+
+/// Number of options a poll must have (ppipac supports 2..=10).
+pub type OptionCount = u64 where self >= 2 && self <= 10
+
+@derive(Copy, Eq, Show)
+pub struct Poll {
+    id: u64
+    option_count: OptionCount
+}
+
+@derive(Eq, std.Json)
+pub struct ChatMessage {
+    id: str
+    text: str
+}
+
+pub fn Poll.new(id: u64, option_count: OptionCount) -> Poll {
+    Poll { id, option_count }
+}
+
+pub fn Poll.option_count(p: Poll) -> u64 { p.option_count }
+
+pub fn main() -> u8 { 0 }

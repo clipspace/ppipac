@@ -1,0 +1,5 @@
+Package {
+    name: "smoke"
+    version: "0.0.1"
+    entry: "ppipac.blood.smoke.main"
+}

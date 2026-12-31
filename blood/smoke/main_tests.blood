@@ -1,0 +1,15 @@
+namespace ppipac.blood.smoke
+
+test "poll refinement accepts 2..=10" {
+    let p = Poll.new(7, 4)
+    assert p.id == 7
+    assert p.option_count() == 4
+}
+
+test "chat message JSON round-trips" {
+    let msg = ChatMessage { id: "m1", text: "ahoj" }
+    let encoded = std.json.encode<ChatMessage>(msg)
+    assert encoded == "{\"id\":\"m1\",\"text\":\"ahoj\"}"
+    let decoded = std.json.decode<ChatMessage>(encoded)?
+    assert decoded == msg
+}
