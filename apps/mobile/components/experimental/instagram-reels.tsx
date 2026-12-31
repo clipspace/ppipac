@@ -3,8 +3,10 @@
  *
  * Read-only and deliberately thin: the server returns `{ items, next_cursor }`
  * and media URLs point straight at Instagram's CDN. One reel owns the screen at
- * a time; it autoplays muted while its page is active, the app is foregrounded
- * and the screen is focused, and pauses the moment any of those stops.
+ * a time; it autoplays with sound unless the person explicitly muted reels
+ * (a device-local choice that persists) while its page is active, the app is
+ * foregrounded and the screen is focused, and pauses the moment any of those
+ * stops.
  */
 
 import {
@@ -46,6 +48,7 @@ import {
 } from "@/lib/experimental-instagram";
 import { initials, truncate } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { useFeedSound } from "@/lib/use-feed-sound";
 import { colors, fonts, radius, space } from "@/lib/theme";
 import type { InstagramReelItem } from "@/lib/types";
 import { createPlaybackArbiter } from "@/lib/video-playback";
@@ -606,7 +609,7 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [pageHeight, setPageHeight] = useState(0);
-  const [muted, setMuted] = useState(true);
+  const { muted, toggleMuted } = useFeedSound();
   const [appActive, setAppActive] = useState(
     () => AppState.currentState === "active" || AppState.currentState === null,
   );
@@ -793,7 +796,6 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
     loadingMoreRef.current = false;
     loadMoreBlockedRef.current = false;
     setRefreshing(false);
-    setMuted(true);
     void loadFirstPage("initial");
   }, [accountId, loadFirstPage]);
 
@@ -835,9 +837,7 @@ export function InstagramReelsView({ accountId }: { accountId: string }) {
     itemVisiblePercentThreshold: 60,
   }).current;
 
-  const handleToggleMute = useCallback(() => {
-    setMuted((current) => !current);
-  }, []);
+  const handleToggleMute = toggleMuted;
 
   const handleEndReached = useCallback(() => {
     void loadMore();

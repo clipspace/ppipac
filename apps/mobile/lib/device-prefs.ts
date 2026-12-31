@@ -26,6 +26,12 @@ export interface DevicePrefs {
    * default. Device-local until the server grows a matching preference key.
    */
   experimentalInstagramFeed: boolean;
+  /**
+   * Sound choice shared by reels; absent until the person presses the sound
+   * button, which means sound on. Never reset by opening, closing or switching
+   * accounts.
+   */
+  experimentalFeedMuted?: boolean;
 }
 
 export const HAPTIC_STRENGTHS: readonly HapticStrength[] = [
@@ -87,5 +93,8 @@ export function mergeDevicePrefs(value: unknown): DevicePrefs {
     experimentalInstagramFeed: normalizeExperimentalInstagramFeed(
       record.experimentalInstagramFeed,
     ),
+    ...(typeof record.experimentalFeedMuted === "boolean"
+      ? { experimentalFeedMuted: record.experimentalFeedMuted }
+      : {}),
   };
 }

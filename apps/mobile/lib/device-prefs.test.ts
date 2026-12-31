@@ -83,3 +83,45 @@ describe("device preference values", () => {
     expect(DEFAULT_DEVICE_PREFS.haptics).toBe("medium");
   });
 });
+
+describe("reels sound", () => {
+  it("stays unset, meaning sound on, until there is a real choice", () => {
+    expect(DEFAULT_DEVICE_PREFS.experimentalFeedMuted).toBeUndefined();
+    for (const value of ["true", 1, null, undefined]) {
+      expect(
+        mergeDevicePrefs({ experimentalFeedMuted: value }).experimentalFeedMuted,
+      ).toBeUndefined();
+    }
+  });
+
+  it("keeps an explicit choice across a stored round trip", () => {
+    for (const muted of [true, false]) {
+      const stored = JSON.stringify(
+        mergeDevicePrefs({ experimentalFeedMuted: muted }),
+      );
+      expect(mergeDevicePrefs(JSON.parse(stored)).experimentalFeedMuted).toBe(
+        muted,
+      );
+    }
+  });
+
+  it("keeps sound on by default and never resets an explicit choice on reopen", () => {
+    const fresh = mergeDevicePrefs(null);
+    expect(fresh.experimentalFeedMuted).not.toBe(true);
+
+    const muted = mergeDevicePrefs({ ...fresh, experimentalFeedMuted: true });
+    const afterReopenMuted = mergeDevicePrefs(
+      JSON.parse(JSON.stringify(muted)),
+    );
+    expect(afterReopenMuted.experimentalFeedMuted).toBe(true);
+
+    const unmuted = mergeDevicePrefs({
+      ...afterReopenMuted,
+      experimentalFeedMuted: false,
+    });
+    const afterReopenUnmuted = mergeDevicePrefs(
+      JSON.parse(JSON.stringify(unmuted)),
+    );
+    expect(afterReopenUnmuted.experimentalFeedMuted).toBe(false);
+  });
+});
