@@ -205,6 +205,13 @@ describe("mobile parity key coverage", () => {
     "scheduled.title",
     "reminders.title",
     "thread.title",
+    // Offline unlock confirmation + settings hub search/groups/sections
+    "auth.serverCheckPending",
+    "settings.group.personal",
+    "settings.section.chats.title",
+    "settings.searchPlaceholder",
+    "settings.searchClear",
+    "settings.searchNoMatchTitle",
   ];
 
   it("keeps every parity key present and translated in every locale", () => {
