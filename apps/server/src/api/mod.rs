@@ -238,8 +238,16 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(notify_chat_avatar),
         )
         .route(
+            "/notify/avatar/ref/{user_id}/{source}/{account}/{chat}/{token}",
+            get(notify_chat_avatar_ref),
+        )
+        .route(
             "/notify/sender/{user_id}/{chat_id}/{sender}/{token}",
             get(notify_sender_avatar),
+        )
+        .route(
+            "/notify/sender/ref/{user_id}/{source}/{account}/{chat}/{sender}/{token}",
+            get(notify_sender_avatar_ref),
         )
         .route(
             "/notify/media/{user_id}/{media_id}/{token}",
@@ -2604,11 +2612,15 @@ fn is_group_kind(kind: ChatKind) -> bool {
 
 /// Sources whose bridge can serve a participant photo through the signed
 /// notification sender route.
-fn supports_sender_avatar_notifications(chat: &Chat) -> bool {
+fn source_supports_sender_avatar(source: Source) -> bool {
     matches!(
-        chat.source,
+        source,
         Source::Whatsapp | Source::Instagram | Source::Snapchat
     )
+}
+
+fn supports_sender_avatar_notifications(chat: &Chat) -> bool {
+    source_supports_sender_avatar(chat.source)
 }
 
 /// Identity spellings of the signed-in user for per-chat `mentions` gating.
@@ -3150,6 +3162,11 @@ pub(crate) async fn notify_locked_local(
         pending.text.as_deref(),
         false,
     );
+    // Local accounts have no bridged per-sender photo. The room icon can still
+    // resolve from the lock-safe cache (for example the assistant DM) using
+    // the remote room ref, because the locked vault cannot look up its UUID.
+    let avatar = notification_chat_ref_url(state, user, Source::Local, None, &pending.room);
+    let is_group = crate::local::dm_participants(&pending.room).is_none();
     deliver_push(
         state,
         user,
@@ -3158,7 +3175,7 @@ pub(crate) async fn notify_locked_local(
         title,
         body,
         self_mentioned,
-        None,
+        avatar,
         None,
         BannerMeta {
             text: Some(content),
@@ -3172,7 +3189,7 @@ pub(crate) async fn notify_locked_local(
                 remote_id: pending.room.clone(),
                 account_id: None,
             }),
-            is_group: None,
+            is_group: Some(is_group),
             source: Some(Source::Local.as_str().to_owned()),
             unread: None,
         },
@@ -3324,6 +3341,28 @@ async fn queue_locked_event(
         let self_mentioned = fallback_mentions_self(user, None, mention_text.as_deref(), is_direct);
         // No chat or message ids while the vault is locked, and no picture:
         // the signed media route resolves through storage that is not open.
+        // Avatars use the remote-ref signed routes, which can serve cached
+        // bytes without opening the vault (and resolve normally once unlocked).
+        let chat_ref = event.chat.remote_id.as_str();
+        let avatar =
+            notification_chat_ref_url(state, user, context.source, context.account_id, chat_ref);
+        let sender_avatar = event
+            .message
+            .sender_remote_id
+            .as_deref()
+            .filter(|sender| {
+                !sender.trim().is_empty() && source_supports_sender_avatar(context.source)
+            })
+            .and_then(|sender| {
+                notification_sender_ref_url(
+                    state,
+                    user,
+                    context.source,
+                    context.account_id,
+                    chat_ref,
+                    sender,
+                )
+            });
         deliver_push(
             state,
             user,
@@ -3332,7 +3371,7 @@ async fn queue_locked_event(
             title,
             body,
             self_mentioned,
-            None,
+            avatar,
             None,
             BannerMeta {
                 text: Some(content),
@@ -3340,13 +3379,13 @@ async fn queue_locked_event(
                 sender_id: event.message.sender_remote_id.clone(),
                 kind: Some(event.message.kind.as_str().to_owned()),
                 timestamp: Some(timestamp_ms.to_string()),
-                sender_avatar: None,
+                sender_avatar,
                 media: push_media_meta(event.message.view_once, media.as_ref()),
                 locked_chat: Some(crate::push::LockedChat {
                     remote_id: event.chat.remote_id.clone(),
                     account_id: context.account_id,
                 }),
-                is_group: None,
+                is_group: Some(is_group_kind(event.chat.kind)),
                 source: Some(source_name),
                 unread: None,
             },
@@ -3425,6 +3464,26 @@ async fn queue_locked_call_event(
     );
     let banner_text = notification_content(MessageKind::Call, None, None, Some(&metadata));
     let call_timestamp_ms = parse_timestamp(&event.timestamp).timestamp_millis();
+    let avatar = notification_chat_ref_url(
+        state,
+        user,
+        context.source,
+        context.account_id,
+        &event.chat_remote_id,
+    );
+    let sender_avatar = (!event.sender_remote_id.trim().is_empty()
+        && source_supports_sender_avatar(context.source))
+    .then(|| {
+        notification_sender_ref_url(
+            state,
+            user,
+            context.source,
+            context.account_id,
+            &event.chat_remote_id,
+            &event.sender_remote_id,
+        )
+    })
+    .flatten();
     deliver_push(
         state,
         user,
@@ -3433,7 +3492,7 @@ async fn queue_locked_call_event(
         title,
         body,
         false,
-        None,
+        avatar,
         None,
         BannerMeta {
             text: Some(banner_text),
@@ -3441,7 +3500,7 @@ async fn queue_locked_call_event(
             sender_id: Some(event.sender_remote_id.clone()),
             kind: Some(MessageKind::Call.as_str().to_owned()),
             timestamp: Some(call_timestamp_ms.to_string()),
-            sender_avatar: None,
+            sender_avatar,
             media: None,
             locked_chat: Some(crate::push::LockedChat {
                 remote_id: event.chat_remote_id.clone(),
@@ -13194,6 +13253,7 @@ async fn chat_avatar(
         avatar_refresh_requested(&query),
     )
     .await?;
+    store_notification_chat_avatar_ref(&state, &session.user, &chat, &base);
     if full {
         let target = AvatarVariantTarget::Chat(chat.id);
         return Ok(full_avatar_response(
@@ -14657,6 +14717,7 @@ async fn resolve_direct_chat_avatar_locked(
             storage.mark_chat_avatar_removed(chat.id);
         }
         storage.delete_chat_avatar(chat.id);
+        remove_notification_chat_avatar_ref(state, user, chat);
         storage.mark_avatar_missing(chat.id, AvatarMissKind::NoAvatar);
         return Err(AppError::not_found("avatar not available"));
     }
@@ -14764,9 +14825,83 @@ async fn notify_chat_avatar(
         avatar_refresh_requested(&query),
     )
     .await?;
+    store_notification_chat_avatar_ref(&state, &user, &chat, &base);
     let bytes =
         apply_avatar_variant(&storage, AvatarVariantTarget::Chat(chat.id), size, base).await;
     Ok(avatar_response(&headers, bytes))
+}
+
+/// Lock-safe chat photo route used by locked-vault notification banners.
+///
+/// While the vault is locked there is no local chat UUID in the bridge event,
+/// so the signed token is bound to the source/account/remote conversation ref
+/// instead. The route resolves the chat normally once storage is readable, and
+/// otherwise serves the lock-safe copy cached when the photo was last resolved.
+async fn notify_chat_avatar_ref(
+    State(state): State<Arc<AppState>>,
+    Path((user_id, source_raw, account_raw, chat_raw, token)): Path<(
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+    )>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let unavailable = || AppError::not_found("avatar not available");
+    let source = Source::parse(&source_raw).ok_or_else(unavailable)?;
+    let account_id = parse_notification_ref_account(&account_raw).ok_or_else(unavailable)?;
+    let chat_remote = hex_decode(&chat_raw).ok_or_else(unavailable)?;
+    if chat_remote.trim().is_empty() {
+        return Err(unavailable());
+    }
+    let expected = notification_chat_ref_token(
+        &state.config.bridge_token,
+        user_id,
+        source,
+        account_id,
+        &chat_remote,
+    );
+    if token.len() != expected.len() || !bool::from(token.as_bytes().ct_eq(expected.as_bytes())) {
+        return Err(unavailable());
+    }
+    let user = state
+        .db
+        .find_user_by_id(user_id)
+        .await?
+        .ok_or_else(unavailable)?;
+    let size = avatar_size_param(&query)?;
+    match state.storage_for(&user).await {
+        Ok(storage) => {
+            let chat = lookup_notification_ref_chat(&storage, source, account_id, &chat_remote)
+                .await?
+                .ok_or_else(unavailable)?;
+            let base = resolve_chat_avatar(
+                &state,
+                &user,
+                &storage,
+                &chat,
+                avatar_refresh_requested(&query),
+            )
+            .await?;
+            store_notification_chat_avatar_ref(&state, &user, &chat, &base);
+            let bytes =
+                apply_avatar_variant(&storage, AvatarVariantTarget::Chat(chat.id), size, base)
+                    .await;
+            Ok(avatar_response(&headers, bytes))
+        }
+        Err(error) if error.code() == "locked" => {
+            let bytes =
+                read_notification_chat_avatar_ref(&state, &user, source, account_id, &chat_remote)
+                    .ok_or_else(unavailable)?;
+            Ok(avatar_response(
+                &headers,
+                resize_locked_avatar(bytes, size).await,
+            ))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The sender's photo behind a notification banner.
@@ -14811,6 +14946,90 @@ async fn notify_sender_avatar(
     Ok(avatar_response(&headers, bytes))
 }
 
+/// Lock-safe sender photo route for locked-vault notification banners.
+///
+/// Same HMAC contract as [`notify_sender_avatar_ref`]'s chat sibling, bound to
+/// the conversation ref and sender id. With storage open it resolves through
+/// the normal bridge/cache pipeline; while locked it serves the cached sender
+/// photo bytes directly from the user's avatar directory.
+async fn notify_sender_avatar_ref(
+    State(state): State<Arc<AppState>>,
+    Path((user_id, source_raw, account_raw, chat_raw, sender_raw, token)): Path<(
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+        String,
+    )>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let unavailable = || AppError::not_found("avatar not available");
+    let source = Source::parse(&source_raw).ok_or_else(unavailable)?;
+    let account_id = parse_notification_ref_account(&account_raw).ok_or_else(unavailable)?;
+    let chat_remote = hex_decode(&chat_raw).ok_or_else(unavailable)?;
+    let sender = hex_decode(&sender_raw).ok_or_else(unavailable)?;
+    if chat_remote.trim().is_empty() || sender.trim().is_empty() {
+        return Err(unavailable());
+    }
+    let expected = notification_sender_ref_token(
+        &state.config.bridge_token,
+        user_id,
+        source,
+        account_id,
+        &chat_remote,
+        &sender,
+    );
+    if token.len() != expected.len() || !bool::from(token.as_bytes().ct_eq(expected.as_bytes())) {
+        return Err(unavailable());
+    }
+    let user = state
+        .db
+        .find_user_by_id(user_id)
+        .await?
+        .ok_or_else(unavailable)?;
+    let size = avatar_size_param(&query)?;
+    match state.storage_for(&user).await {
+        Ok(storage) => {
+            let chat = lookup_notification_ref_chat(&storage, source, account_id, &chat_remote)
+                .await?
+                .ok_or_else(unavailable)?;
+            if !source_supports_sender_avatar(chat.source) {
+                return Err(unavailable());
+            }
+            let refresh = avatar_refresh_requested(&query);
+            let base =
+                resolve_sender_avatar(&state, &user, &storage, &chat, &sender, refresh).await?;
+            if !refresh && storage.cached_sender_avatar_is_stale(&sender) {
+                spawn_sender_avatar_refresh(
+                    Arc::clone(&state),
+                    user.clone(),
+                    Arc::clone(&storage),
+                    chat.clone(),
+                    sender.clone(),
+                );
+            }
+            let bytes =
+                apply_avatar_variant(&storage, AvatarVariantTarget::Sender(&sender), size, base)
+                    .await;
+            Ok(avatar_response(&headers, bytes))
+        }
+        Err(error) if error.code() == "locked" => {
+            if !source_supports_sender_avatar(source) {
+                return Err(unavailable());
+            }
+            let bytes =
+                read_locked_sender_avatar_ref(&state, &user, &sender).ok_or_else(unavailable)?;
+            Ok(avatar_response(
+                &headers,
+                resize_locked_avatar(bytes, size).await,
+            ))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// 24 hex characters (96 bits) of an HMAC over both ids: long enough that a
 /// stranger cannot walk the space, short enough to keep the notification small.
 fn notification_avatar_token(secret: &str, user_id: Uuid, chat_id: Uuid) -> String {
@@ -14833,6 +15052,84 @@ fn notification_sender_token(secret: &str, user_id: Uuid, chat_id: Uuid, sender:
         let _ = write!(token, "{byte:02x}");
     }
     token
+}
+
+/// Domain-separated HMAC for the remote-ref notification avatar routes used
+/// while the vault is locked, when no local chat UUID can be looked up.
+fn notification_ref_token(
+    secret: &str,
+    domain: &[u8],
+    user_id: Uuid,
+    source: Source,
+    account_id: Option<Uuid>,
+    chat_remote_id: &str,
+    sender: Option<&str>,
+) -> String {
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes())
+        .expect("HMAC accepts a key of any length");
+    mac.update(domain);
+    mac.update(&[0]);
+    mac.update(user_id.as_bytes());
+    mac.update(&[0]);
+    mac.update(source.as_str().as_bytes());
+    mac.update(&[0]);
+    match account_id {
+        Some(account) => {
+            mac.update(b"1");
+            mac.update(account.as_bytes());
+        }
+        None => mac.update(b"0"),
+    }
+    mac.update(&[0]);
+    mac.update(chat_remote_id.as_bytes());
+    if let Some(sender) = sender {
+        mac.update(&[0]);
+        mac.update(sender.as_bytes());
+    }
+    let digest = mac.finalize().into_bytes();
+    let mut token = String::with_capacity(24);
+    for byte in &digest[..12] {
+        use std::fmt::Write as _;
+        let _ = write!(token, "{byte:02x}");
+    }
+    token
+}
+
+fn notification_chat_ref_token(
+    secret: &str,
+    user_id: Uuid,
+    source: Source,
+    account_id: Option<Uuid>,
+    chat_remote_id: &str,
+) -> String {
+    notification_ref_token(
+        secret,
+        b"ppipac-notify-chat-ref-v1",
+        user_id,
+        source,
+        account_id,
+        chat_remote_id,
+        None,
+    )
+}
+
+fn notification_sender_ref_token(
+    secret: &str,
+    user_id: Uuid,
+    source: Source,
+    account_id: Option<Uuid>,
+    chat_remote_id: &str,
+    sender: &str,
+) -> String {
+    notification_ref_token(
+        secret,
+        b"ppipac-notify-sender-ref-v1",
+        user_id,
+        source,
+        account_id,
+        chat_remote_id,
+        Some(sender),
+    )
 }
 
 /// Notification banners live for at most an hour (`push.rs` TTL); a leaked
@@ -14920,12 +15217,17 @@ async fn notification_avatar_url(
     let chat_id = chat.id;
     let token = notification_avatar_token(&state.config.bridge_token, user.id, chat_id);
     let version = if is_assistant_chat(state, chat).await.unwrap_or(false) {
-        avatar_version(crate::assistant::AVATAR_PNG)
+        let bytes = crate::assistant::AVATAR_PNG;
+        store_notification_chat_avatar_ref(state, user, chat, bytes);
+        avatar_version(bytes)
+    } else if let Some(bytes) = storage.cached_avatar(chat_id) {
+        store_notification_chat_avatar_ref(state, user, chat, &bytes);
+        avatar_version(&bytes)
     } else {
-        storage
-            .cached_avatar(chat_id)
-            .map(|bytes| avatar_version(&bytes))
-            .unwrap_or_else(|| "0".to_owned())
+        if storage.chat_avatar_marked_removed(chat_id) || storage.avatar_known_missing(chat_id) {
+            remove_notification_chat_avatar_ref(state, user, chat);
+        }
+        "0".to_owned()
     };
     Some(format!(
         "{base}/api/v1/notify/avatar/{}/{chat_id}/{token}?v={version}",
@@ -14955,6 +15257,245 @@ fn notification_sender_avatar_url(
         user.id,
         hex_encode(sender)
     ))
+}
+
+fn parse_notification_ref_account(raw: &str) -> Option<Option<Uuid>> {
+    if raw == "none" {
+        Some(None)
+    } else {
+        Uuid::parse_str(raw).ok().map(Some)
+    }
+}
+
+fn notification_ref_account_segment(account_id: Option<Uuid>) -> String {
+    account_id
+        .map(|id| id.to_string())
+        .unwrap_or_else(|| "none".to_owned())
+}
+
+/// Stable key for the lock-safe chat avatar copy, derived from the same remote
+/// ref the locked-vault notification carries (no local chat UUID needed).
+fn notification_chat_ref_key(
+    source: Source,
+    account_id: Option<Uuid>,
+    chat_remote_id: &str,
+) -> String {
+    let raw = format!(
+        "ppipac-notify-chat-ref-v1\0{}\0{}\0{}",
+        source.as_str(),
+        notification_ref_account_segment(account_id),
+        chat_remote_id
+    );
+    crypto::sha256_hex(raw.as_bytes())[..32].to_owned()
+}
+
+fn notification_chat_ref_file(
+    state: &AppState,
+    user: &User,
+    source: Source,
+    account_id: Option<Uuid>,
+    chat_remote_id: &str,
+) -> Option<std::path::PathBuf> {
+    let paths = UserPaths::new(&state.config.data_dir, &user.username).ok()?;
+    let key = notification_chat_ref_key(source, account_id, chat_remote_id);
+    Some(paths.avatar_dir().join(format!("notify-chat-{key}.jpg")))
+}
+
+fn store_notification_chat_avatar_ref(state: &AppState, user: &User, chat: &Chat, bytes: &[u8]) {
+    let Some(remote) = chat
+        .remote_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    else {
+        return;
+    };
+    if bytes.is_empty() {
+        return;
+    }
+    let Some(path) = notification_chat_ref_file(state, user, chat.source, chat.account_id, remote)
+    else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(error) = atomic_write_private(&path, bytes) {
+        tracing::debug!(%error, "could not cache the lock-safe chat avatar");
+    }
+}
+
+fn remove_notification_chat_avatar_ref(state: &AppState, user: &User, chat: &Chat) {
+    let Some(remote) = chat
+        .remote_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    else {
+        return;
+    };
+    let Some(path) = notification_chat_ref_file(state, user, chat.source, chat.account_id, remote)
+    else {
+        return;
+    };
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::debug!(%error, "could not remove the lock-safe chat avatar"),
+    }
+}
+
+fn read_notification_chat_avatar_ref(
+    state: &AppState,
+    user: &User,
+    source: Source,
+    account_id: Option<Uuid>,
+    chat_remote_id: &str,
+) -> Option<Vec<u8>> {
+    let path = notification_chat_ref_file(state, user, source, account_id, chat_remote_id)?;
+    let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+    let age = std::time::SystemTime::now()
+        .duration_since(modified)
+        .unwrap_or_default();
+    if age > Duration::from_secs(30 * 24 * 60 * 60) {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
+fn read_locked_sender_avatar_ref(state: &AppState, user: &User, sender: &str) -> Option<Vec<u8>> {
+    let paths = UserPaths::new(&state.config.data_dir, &user.username).ok()?;
+    if paths
+        .sender_avatar_removed_file(sender)
+        .is_some_and(|path| path.exists())
+    {
+        return None;
+    }
+    let path = paths.sender_avatar_file(sender)?;
+    let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+    let age = std::time::SystemTime::now()
+        .duration_since(modified)
+        .unwrap_or_default();
+    if age > Duration::from_secs(30 * 24 * 60 * 60) {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
+fn cached_sender_avatar_disk_version(state: &AppState, user: &User, sender: &str) -> String {
+    let Some(path) = UserPaths::new(&state.config.data_dir, &user.username)
+        .ok()
+        .and_then(|paths| paths.sender_avatar_file(sender))
+    else {
+        return "0".to_owned();
+    };
+    std::fs::read(path)
+        .map(|bytes| avatar_version(&bytes))
+        .unwrap_or_else(|_| "0".to_owned())
+}
+
+async fn resize_locked_avatar(bytes: Vec<u8>, size: Option<u32>) -> Vec<u8> {
+    let Some(size) = size else {
+        return bytes;
+    };
+    if crate::storage::sniff_image_mime(&bytes).is_none() {
+        return bytes;
+    }
+    match shrink_image_fit(bytes.clone(), size, 82).await {
+        Ok(Some((resized, _))) => resized,
+        _ => bytes,
+    }
+}
+
+/// The chat photo URL a locked-vault banner can carry without a local chat id.
+fn notification_chat_ref_url(
+    state: &AppState,
+    user: &User,
+    source: Source,
+    account_id: Option<Uuid>,
+    chat_remote_id: &str,
+) -> Option<String> {
+    let base = state.config.public_url.trim_end_matches('/');
+    if base.is_empty() || chat_remote_id.trim().is_empty() {
+        return None;
+    }
+    let token = notification_chat_ref_token(
+        &state.config.bridge_token,
+        user.id,
+        source,
+        account_id,
+        chat_remote_id,
+    );
+    let version = notification_chat_ref_file(state, user, source, account_id, chat_remote_id)
+        .and_then(|path| std::fs::read(path).ok())
+        .map(|bytes| avatar_version(&bytes))
+        .unwrap_or_else(|| "0".to_owned());
+    let account = notification_ref_account_segment(account_id);
+    Some(format!(
+        "{base}/api/v1/notify/avatar/ref/{}/{}/{}/{}/{}?v={version}",
+        user.id,
+        source.as_str(),
+        account,
+        hex_encode(chat_remote_id),
+        token
+    ))
+}
+
+/// The sender photo URL a locked-vault banner can carry without a local chat id.
+fn notification_sender_ref_url(
+    state: &AppState,
+    user: &User,
+    source: Source,
+    account_id: Option<Uuid>,
+    chat_remote_id: &str,
+    sender: &str,
+) -> Option<String> {
+    let base = state.config.public_url.trim_end_matches('/');
+    if base.is_empty()
+        || !source_supports_sender_avatar(source)
+        || chat_remote_id.trim().is_empty()
+        || sender.trim().is_empty()
+    {
+        return None;
+    }
+    let token = notification_sender_ref_token(
+        &state.config.bridge_token,
+        user.id,
+        source,
+        account_id,
+        chat_remote_id,
+        sender,
+    );
+    let version = cached_sender_avatar_disk_version(state, user, sender);
+    let account = notification_ref_account_segment(account_id);
+    Some(format!(
+        "{base}/api/v1/notify/sender/ref/{}/{}/{}/{}/{}/{}?v={version}",
+        user.id,
+        source.as_str(),
+        account,
+        hex_encode(chat_remote_id),
+        hex_encode(sender),
+        token
+    ))
+}
+
+async fn lookup_notification_ref_chat(
+    storage: &UserStorage,
+    source: Source,
+    account_id: Option<Uuid>,
+    chat_remote_id: &str,
+) -> Result<Option<Chat>, AppError> {
+    let remote = storage
+        .canonical_remote_id(chat_remote_id, account_id)
+        .await?
+        .unwrap_or_else(|| chat_remote_id.to_owned());
+    let Some(chat) = storage
+        .get_chat_by_remote_id_scoped(&remote, account_id)
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok((chat.source == source).then_some(chat))
 }
 
 /// Hex keeps a network sender id (a JID, a LID, ...) inside one path segment.
@@ -17527,6 +18068,7 @@ async fn apply_chat_avatar_event_change(
             if cache_dirty {
                 gate.epoch.fetch_add(1, AtomicOrdering::SeqCst);
                 storage.delete_chat_avatar(chat.id);
+                remove_notification_chat_avatar_ref(state, user, &current);
                 need_prewarm = is_composite_group_chat(&current);
             }
         }
@@ -59492,6 +60034,69 @@ mod tests {
         bytes
     }
 
+    fn colored_jpeg(rgb: [u8; 3]) -> Vec<u8> {
+        use image::ImageEncoder as _;
+        let image = image::RgbImage::from_pixel(24, 24, image::Rgb(rgb));
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85)
+            .write_image(image.as_raw(), 24, 24, image::ExtendedColorType::Rgb8)
+            .expect("jpeg encode");
+        bytes
+    }
+
+    /// Fetch a signed notification image the way Android does: no session,
+    /// the dedicated `ppipac-notifications` user agent, strong ETag validation
+    /// and the avatar Cache-Control header.
+    async fn assert_signed_notification_jpeg(server: &TestServer, url: &str, expected: &[u8]) {
+        let base = server.state.config.public_url.trim_end_matches('/');
+        let path = url
+            .strip_prefix(base)
+            .unwrap_or_else(|| panic!("signed URL is not under public_url: {url}"));
+        let request = || {
+            Request::builder()
+                .method(Method::GET)
+                .uri(path)
+                .header(axum::http::header::USER_AGENT, "ppipac-notifications")
+                .body(Body::empty())
+                .expect("signed image request")
+        };
+        let (status, headers, bytes) = server.raw(request()).await;
+        assert_eq!(status, StatusCode::OK, "{url}");
+        assert_eq!(
+            headers
+                .get(CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("image/jpeg"),
+            "{url}"
+        );
+        assert_eq!(bytes, expected, "{url}");
+        assert_eq!(
+            headers
+                .get(CACHE_CONTROL)
+                .and_then(|value| value.to_str().ok()),
+            Some("private, max-age=86400"),
+            "{url}"
+        );
+        let etag = headers
+            .get(ETAG)
+            .and_then(|value| value.to_str().ok())
+            .expect("avatar ETag")
+            .to_owned();
+        let (status, _headers, bytes) = server
+            .raw(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(path)
+                    .header(axum::http::header::USER_AGENT, "ppipac-notifications")
+                    .header(IF_NONE_MATCH, etag)
+                    .body(Body::empty())
+                    .expect("conditional avatar request"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_MODIFIED, "{url}");
+        assert!(bytes.is_empty(), "{url}");
+    }
+
     #[test]
     fn composite_group_avatar_composes_1_to_4_photos_and_skips_bad_ones() {
         for count in 1..=4usize {
@@ -62284,6 +62889,490 @@ mod tests {
         assert!(!banner.body.contains(opaque));
         assert!(!banner.body.contains("166279759564999"));
         assert!(!banner.title.contains(opaque));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn instagram_group_push_carries_distinct_signed_sender_and_chat_avatars() {
+        let group_photo = colored_jpeg([90, 30, 120]);
+        let jan_photo = colored_jpeg([30, 120, 210]);
+        let olikk_photo = colored_jpeg([210, 120, 30]);
+        let group_cdn = group_photo.clone();
+        let jan_cdn = jan_photo.clone();
+        let olikk_cdn = olikk_photo.clone();
+        let cdn = Router::new()
+            .route(
+                "/group.jpg",
+                get(move || {
+                    let bytes = group_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/jpeg")], bytes) }
+                }),
+            )
+            .route(
+                "/jan.jpg",
+                get(move || {
+                    let bytes = jan_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/jpeg")], bytes) }
+                }),
+            )
+            .route(
+                "/olikk.jpg",
+                get(move || {
+                    let bytes = olikk_cdn.clone();
+                    async move { ([(CONTENT_TYPE, "image/jpeg")], bytes) }
+                }),
+            );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let group_remote = "ig-group-avatars";
+        let jan = "69153036398";
+        let olikk = "48777809425";
+        let group_url = format!("http://{cdn_addr}/group.jpg");
+        let jan_url = format!("http://{cdn_addr}/jan.jpg");
+        let olikk_url = format!("http://{cdn_addr}/olikk.jpg");
+        let group_bridge_url = group_url.clone();
+        let jan_bridge_url = jan_url.clone();
+        let olikk_bridge_url = olikk_url.clone();
+        let bridge = Router::new().route(
+            "/accounts/{account}/profile-picture",
+            get(move |Query(query): Query<HashMap<String, String>>| {
+                let group_url = group_bridge_url.clone();
+                let jan_url = jan_bridge_url.clone();
+                let olikk_url = olikk_bridge_url.clone();
+                async move {
+                    let remote_id = query.get("remote_id").cloned().unwrap_or_default();
+                    let url = if remote_id == group_remote {
+                        Some(group_url)
+                    } else if remote_id == jan {
+                        Some(jan_url)
+                    } else if remote_id == olikk {
+                        Some(olikk_url)
+                    } else {
+                        None
+                    };
+                    Json(json!({"remote_id": remote_id, "url": url}))
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{bridge_addr}");
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (_token, user) = register_plain(&server, "iggroupavatars").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let meta_token = server.state.config.bridge_token_meta.clone();
+        let _ = push_test_capture::take(user.id);
+        let event = |event_id: &str,
+                     remote: &str,
+                     sender: &str,
+                     sender_name: &str,
+                     raw_avatar: &str,
+                     text: &str| {
+            account_event_request(
+                "message",
+                user.id,
+                account.id,
+                Source::Instagram,
+                event_id,
+                json!({
+                    "chat": {
+                        "remote_id": group_remote,
+                        "title": "Šulc už nespí s Epštajnem",
+                        "kind": "group",
+                    },
+                    "message": {
+                        "remote_id": remote,
+                        "sender_remote_id": sender,
+                        "sender_name": sender_name,
+                        "sender_avatar": raw_avatar,
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": text,
+                        "view_once": false,
+                    }
+                }),
+                &meta_token,
+            )
+        };
+
+        let (status, body) = server
+            .json(event(
+                "evt-ig-group-avatars-1",
+                "ig-group-msg-1",
+                jan,
+                "Jan Kováč",
+                &jan_url,
+                "hello from Jan",
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let banners = push_test_capture::take(user.id);
+        let jan_banner = banners
+            .iter()
+            .rev()
+            .find(|banner| banner.text.as_deref() == Some("hello from Jan"))
+            .expect("Jan push banner");
+        assert_eq!(jan_banner.title, "Šulc už nespí s Epštajnem");
+        assert_eq!(jan_banner.is_group, Some(true));
+        let chat_avatar = jan_banner
+            .avatar
+            .clone()
+            .expect("group chat icon must be signed");
+        let jan_avatar = jan_banner
+            .sender
+            .avatar
+            .clone()
+            .expect("Jan signed sender avatar");
+        assert_ne!(chat_avatar, jan_avatar);
+        for signed in [&chat_avatar, &jan_avatar] {
+            assert!(
+                signed.starts_with(&server.state.config.public_url),
+                "{signed}"
+            );
+            assert!(
+                !signed.contains(&cdn_addr.to_string()),
+                "raw CDN leaked: {signed}"
+            );
+            assert!(
+                !signed.contains(&jan_url),
+                "raw sender URL leaked: {signed}"
+            );
+        }
+        assert!(
+            chat_avatar.contains("/api/v1/notify/avatar/"),
+            "{chat_avatar}"
+        );
+        assert!(
+            jan_avatar.contains(&format!("/api/v1/notify/sender/")),
+            "{jan_avatar}"
+        );
+        assert!(jan_avatar.contains(&hex_encode(jan)), "{jan_avatar}");
+        assert!(!jan_banner.body.contains("http://"), "{}", jan_banner.body);
+
+        assert_signed_notification_jpeg(&server, &chat_avatar, &group_photo).await;
+        assert_signed_notification_jpeg(&server, &jan_avatar, &jan_photo).await;
+
+        // A second sender in the same group keeps their own signed URL; the
+        // conversation icon stays the group's.
+        let _ = push_test_capture::take(user.id);
+        let (status, body) = server
+            .json(event(
+                "evt-ig-group-avatars-2",
+                "ig-group-msg-2",
+                olikk,
+                "Olikk",
+                &olikk_url,
+                "hello from Olikk",
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let banners = push_test_capture::take(user.id);
+        let olikk_banner = banners
+            .iter()
+            .rev()
+            .find(|banner| banner.text.as_deref() == Some("hello from Olikk"))
+            .expect("Olikk push banner");
+        let olikk_avatar = olikk_banner
+            .sender
+            .avatar
+            .clone()
+            .expect("Olikk signed sender avatar");
+        assert_eq!(olikk_banner.avatar.as_deref(), Some(chat_avatar.as_str()));
+        assert_ne!(
+            olikk_avatar, jan_avatar,
+            "group senders must not share a face URL"
+        );
+        assert!(olikk_avatar.contains(&hex_encode(olikk)), "{olikk_avatar}");
+        assert_signed_notification_jpeg(&server, &olikk_avatar, &olikk_photo).await;
+
+        // A live missed call in the same group carries the caller's own signed
+        // avatar and the group icon, just like a message push.
+        let _ = push_test_capture::take(user.id);
+        let (status, body) = server
+            .json(account_event_request(
+                "call",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-ig-group-live-call-1",
+                json!({
+                    "chat_remote_id": group_remote,
+                    "call_id": "CALL-IG-LIVE",
+                    "sender_remote_id": jan,
+                    "timestamp": recent_timestamp(),
+                    "status": "timeout",
+                    "is_video": true,
+                    "is_group": true,
+                    "offline": false,
+                }),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let banners = push_test_capture::take(user.id);
+        let call_banner = banners
+            .iter()
+            .rev()
+            .find(|banner| banner.sender.kind.as_deref() == Some("call"))
+            .expect("live call push banner");
+        assert_eq!(call_banner.sender.id.as_deref(), Some(jan));
+        assert_eq!(call_banner.is_group, Some(true));
+        assert_eq!(call_banner.avatar.as_deref(), Some(chat_avatar.as_str()));
+        let call_sender_avatar = call_banner
+            .sender
+            .avatar
+            .clone()
+            .expect("live call sender avatar");
+        assert!(
+            call_sender_avatar.contains(&hex_encode(jan)),
+            "{call_sender_avatar}"
+        );
+        assert!(
+            !call_sender_avatar.contains(&cdn_addr.to_string()),
+            "{call_sender_avatar}"
+        );
+        assert_signed_notification_jpeg(&server, &call_sender_avatar, &jan_photo).await;
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn locked_vault_group_and_call_pushes_carry_signed_avatars() {
+        let group_photo = colored_jpeg([90, 30, 120]);
+        let jan_photo = colored_jpeg([30, 120, 210]);
+        let olikk_photo = colored_jpeg([210, 120, 30]);
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ntfy_url = mock_ntfy(Arc::clone(&hits)).await;
+        let server = TestServer::with_config(|config| {
+            config.ntfy_url = Some(ntfy_url);
+            config.ntfy_topic = Some("ppipac-test".to_owned());
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "lockedigavatars").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let group_remote = "ig-locked-group-avatars";
+        let jan = "69153036398";
+        let olikk = "48777809425";
+        {
+            let storage = server.state.storage_for(&user).await.expect("storage");
+            let group = storage
+                .upsert_chat(NewChat {
+                    id: None,
+                    remote_id: Some(group_remote.to_owned()),
+                    title: "Šulc už nespí s Epštajnem".to_owned(),
+                    kind: ChatKind::Group,
+                    avatar_url: None,
+                    source: Source::Instagram,
+                    account_id: Some(account.id),
+                })
+                .await
+                .expect("group");
+            storage
+                .store_avatar(group.id, &group_photo)
+                .expect("group avatar");
+            storage
+                .store_sender_avatar(jan, &jan_photo)
+                .expect("Jan avatar");
+            storage
+                .store_sender_avatar(olikk, &olikk_photo)
+                .expect("Olikk avatar");
+            // The lock-safe chat avatar copy is cached when the avatar URL is
+            // minted while the vault is readable (as live pushes do).
+            let _ = notification_avatar_url(&server.state, &user, &storage, &group)
+                .await
+                .expect("chat avatar URL");
+        }
+        set_vault(&server, &token, None).await;
+        let meta_token = server.state.config.bridge_token_meta.clone();
+        let _ = push_test_capture::take(user.id);
+        let event = |event_id: &str, remote: &str, sender: &str, sender_name: &str, text: &str| {
+            account_event_request(
+                "message",
+                user.id,
+                account.id,
+                Source::Instagram,
+                event_id,
+                json!({
+                    "chat": {
+                        "remote_id": group_remote,
+                        "title": "Šulc už nespí s Epštajnem",
+                        "kind": "group",
+                    },
+                    "message": {
+                        "remote_id": remote,
+                        "sender_remote_id": sender,
+                        "sender_name": sender_name,
+                        "sender_avatar": "https://scontent.cdninstagram.com/raw-private.jpg",
+                        "timestamp": recent_timestamp(),
+                        "direction": "incoming",
+                        "kind": "text",
+                        "text": text,
+                        "view_once": false,
+                    }
+                }),
+                &meta_token,
+            )
+        };
+
+        let (status, body) = server
+            .json(event(
+                "evt-ig-locked-avatars-1",
+                "ig-locked-msg-1",
+                jan,
+                "Jan Kováč",
+                "locked hello from Jan",
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["queued"], true, "{body}");
+        let banners = push_test_capture::take(user.id);
+        let jan_banner = banners
+            .iter()
+            .rev()
+            .find(|banner| {
+                banner
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("locked hello from Jan"))
+            })
+            .expect("locked Jan push banner");
+        assert_eq!(jan_banner.is_group, Some(true));
+        let chat_avatar = jan_banner
+            .avatar
+            .clone()
+            .expect("locked group chat icon must be signed");
+        let jan_avatar = jan_banner
+            .sender
+            .avatar
+            .clone()
+            .expect("locked sender avatar must be signed");
+        assert!(
+            chat_avatar.contains("/api/v1/notify/avatar/ref/"),
+            "{chat_avatar}"
+        );
+        assert!(
+            jan_avatar.contains("/api/v1/notify/sender/ref/"),
+            "{jan_avatar}"
+        );
+        assert_ne!(chat_avatar, jan_avatar);
+        for signed in [&chat_avatar, &jan_avatar] {
+            assert!(
+                !signed.contains("cdninstagram.com") && !signed.contains("raw-private"),
+                "raw private URL leaked: {signed}"
+            );
+            assert!(
+                signed.starts_with(&server.state.config.public_url),
+                "{signed}"
+            );
+        }
+        // Both ref routes serve cached bytes without opening the locked vault.
+        assert_signed_notification_jpeg(&server, &chat_avatar, &group_photo).await;
+        assert_signed_notification_jpeg(&server, &jan_avatar, &jan_photo).await;
+
+        let _ = push_test_capture::take(user.id);
+        let (status, body) = server
+            .json(event(
+                "evt-ig-locked-avatars-2",
+                "ig-locked-msg-2",
+                olikk,
+                "Olikk",
+                "locked hello from Olikk",
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["queued"], true, "{body}");
+        let banners = push_test_capture::take(user.id);
+        let olikk_banner = banners
+            .iter()
+            .rev()
+            .find(|banner| {
+                banner
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("locked hello from Olikk"))
+            })
+            .expect("locked Olikk push banner");
+        let olikk_avatar = olikk_banner
+            .sender
+            .avatar
+            .clone()
+            .expect("locked Olikk sender avatar");
+        assert_eq!(olikk_banner.avatar.as_deref(), Some(chat_avatar.as_str()));
+        assert_ne!(olikk_avatar, jan_avatar);
+        assert_signed_notification_jpeg(&server, &olikk_avatar, &olikk_photo).await;
+
+        // A terminal call arrives while locked: the missed-call banner carries
+        // the caller's signed avatar and the group icon too.
+        let _ = push_test_capture::take(user.id);
+        let (status, body) = server
+            .json(account_event_request(
+                "call",
+                user.id,
+                account.id,
+                Source::Instagram,
+                "evt-ig-locked-call-1",
+                json!({
+                    "chat_remote_id": group_remote,
+                    "call_id": "CALL-IG-LOCKED",
+                    "sender_remote_id": jan,
+                    "timestamp": recent_timestamp(),
+                    "status": "timeout",
+                    "is_video": true,
+                    "is_group": true,
+                    "offline": false,
+                }),
+                &meta_token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["queued"], true, "{body}");
+        let banners = push_test_capture::take(user.id);
+        let call_banner = banners
+            .iter()
+            .rev()
+            .find(|banner| banner.sender.kind.as_deref() == Some("call"))
+            .expect("locked call push banner");
+        assert_eq!(call_banner.sender.id.as_deref(), Some(jan));
+        assert_eq!(call_banner.is_group, Some(true));
+        assert_eq!(call_banner.avatar.as_deref(), Some(chat_avatar.as_str()));
+        assert_eq!(
+            call_banner.sender.avatar.as_deref(),
+            Some(jan_avatar.as_str())
+        );
+        assert!(call_banner.body.contains("call"), "{}", call_banner.body);
+        assert!(
+            !call_banner.body.contains("cdninstagram.com"),
+            "{}",
+            call_banner.body
+        );
     }
 
     #[tokio::test]
