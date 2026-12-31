@@ -469,6 +469,74 @@ describe("offline chat cache", () => {
     expect(loadChatCache("user-1", null)).toBeNull();
   });
 
+  it("keeps system kind, text and activity metadata across cache and merge", () => {
+    const cachedSystem = message({
+      id: "system-activity",
+      kind: "system",
+      text: "Alice joined the group",
+      raw_metadata: {
+        platform: "instagram",
+        activity_type: "member_joined",
+        activity_actor_ids: ["7"],
+        activity_target_ids: ["99"],
+        huge_unknown_blob: "ignored",
+        actor_name: "Alice",
+      },
+    });
+    const sanitized = sanitizeMessageForCache(cachedSystem);
+    expect(sanitized.kind).toBe("system");
+    expect(sanitized.text).toBe("Alice joined the group");
+    expect(sanitized.raw_metadata).toEqual({
+      activity_type: "member_joined",
+      activity_actor_ids: ["7"],
+      activity_target_ids: ["99"],
+      actor_name: "Alice",
+    });
+
+    const placeholder = message({
+      id: "legacy-placeholder",
+      kind: "system",
+      text: "Chat updated.",
+    });
+    const merged = mergeCachedMessages([placeholder, cachedSystem], []);
+    expect(merged.map((item) => item.id)).toEqual([
+      "legacy-placeholder",
+      "system-activity",
+    ]);
+    expect(merged[0]).toMatchObject({
+      kind: "system",
+      text: "Chat updated.",
+      raw_metadata: null,
+    });
+    expect(merged[1]).toMatchObject({
+      kind: "system",
+      text: "Alice joined the group",
+      raw_metadata: {
+        activity_type: "member_joined",
+        activity_actor_ids: ["7"],
+        activity_target_ids: ["99"],
+        actor_name: "Alice",
+      },
+    });
+
+    const incoming = message({
+      id: "system-activity",
+      kind: "system",
+      text: "Alice joined the group",
+      raw_metadata: {
+        activity_type: "member_joined",
+        actor_name: "Alice",
+        activity_actor_ids: ["7"],
+      },
+    });
+    const refreshed = mergeCachedMessages([sanitized], [incoming]);
+    expect(refreshed).toHaveLength(1);
+    expect(refreshed[0]?.raw_metadata).toMatchObject({
+      activity_type: "member_joined",
+      actor_name: "Alice",
+    });
+  });
+
   it("sanitizes and bounds cached messages and chats", () => {
     const raw = message({
       id: "m1",

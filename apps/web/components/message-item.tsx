@@ -26,15 +26,19 @@ import {
   ClockIcon,
   DoubleCheckIcon,
   EyeIcon,
+  ImageIcon,
   MoreIcon,
   PencilIcon,
+  PhoneIcon,
   PinIcon,
   ReplyIcon,
   RetryIcon,
+  SettingsIcon,
   ShareIcon,
   StarIcon,
   ThreadIcon,
   TrashIcon,
+  UsersIcon,
 } from "@/components/ui/icons";
 import { isApiError } from "@/lib/api";
 import type { Capabilities, ChatSource } from "@/lib/beta";
@@ -65,6 +69,10 @@ import { isOutboxPausedMessage, outboxWaitReason } from "@/lib/outbox";
 import { isMessagePinnedAt, PIN_DURATIONS } from "@/lib/pinned";
 import { canRetryMessage } from "@/lib/send-resilience";
 import { sendErrorTranslationKey } from "@/lib/send-error";
+import {
+  resolveSystemMessage,
+  type SystemNoticeIcon,
+} from "@/lib/system-message";
 import {
   buildMessageSharePayload,
   shareOrCopy,
@@ -128,6 +136,28 @@ const STATUS_COPY = {
   read: "Read",
   failed: "Not sent",
 } as const;
+
+function SystemActivityGlyph({ icon }: { icon: SystemNoticeIcon }) {
+  const className = "h-[14px] w-[14px] shrink-0";
+  switch (icon) {
+    case "users":
+      return <UsersIcon className={className} />;
+    case "edit":
+      return <PencilIcon className={className} />;
+    case "image":
+      return <ImageIcon className={className} />;
+    case "clock":
+      return <ClockIcon className={className} />;
+    case "pin":
+      return <PinIcon className={className} />;
+    case "sliders":
+      return <SettingsIcon className={className} />;
+    case "chat":
+      return <ThreadIcon className={className} />;
+    case "phone":
+      return <PhoneIcon className={className} />;
+  }
+}
 
 const MENU_ITEM_CLASS =
   "flex min-h-11 w-full items-center gap-2.5 px-3 text-left text-meta leading-[18px] text-ink transition-colors hover:bg-paper-sunk focus-visible:bg-paper-sunk focus-visible:outline-none disabled:opacity-50";
@@ -237,16 +267,32 @@ export function MessageItem({
   }, [menuOpen]);
 
   if (message.kind === "system") {
+    const notice = resolveSystemMessage(message, t);
+    if (notice.hidden) return null;
     return (
       <li
         id={`message-${message.id}`}
         data-message-id={message.id}
-        className="my-0 flex items-center gap-2.5 px-6 py-2.5 text-center text-micro leading-[15.4px] text-moss"
+        role="status"
+        aria-label={`${t("message.systemNotice")}: ${notice.text}`}
+        className="my-0 flex min-w-0 items-center gap-2.5 px-6 py-2.5 text-center text-micro leading-[15.4px] text-moss"
       >
         <span className="h-px flex-1 bg-rule" aria-hidden="true" />
-        <span className="max-w-[48ch]">
-          {message.text ?? "System notice"}
-          <span className="ml-2 text-moss/80">{formatTime(message.timestamp)}</span>
+        <span
+          dir="auto"
+          className="inline-flex min-w-0 max-w-[48ch] items-center justify-center gap-1.5"
+        >
+          {notice.icon ? (
+            <span className="inline-flex shrink-0" aria-hidden="true">
+              <SystemActivityGlyph icon={notice.icon} />
+            </span>
+          ) : null}
+          <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+            {notice.text}
+            <span className="ms-2 whitespace-nowrap text-moss/80">
+              {formatTime(message.timestamp)}
+            </span>
+          </span>
         </span>
         <span className="h-px flex-1 bg-rule" aria-hidden="true" />
       </li>

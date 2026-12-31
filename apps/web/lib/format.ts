@@ -8,7 +8,13 @@ import type {
 
 import { chatSourceId, messagePoll } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
+import { translate } from "@/lib/i18n/locales";
 import { resolveLinkTarget } from "@/lib/link-preview";
+import {
+  isGenericSystemPlaceholder,
+  isHiddenSystemMessage,
+  resolveSystemMessage,
+} from "@/lib/system-message";
 
 const DEFAULT_LOCALE = "en-GB";
 
@@ -252,6 +258,13 @@ export function messageKindLabel(kind: MessageKind | "poll"): string {
 /** A short, truthful line for a chat row or a reply preview. */
 export function messageSnippet(message: Message): string {
   if (message.deleted) return "Message deleted";
+  if (message.kind === "system") {
+    if (isHiddenSystemMessage(message)) return "";
+    const resolved = resolveSystemMessage(message, (key, params) =>
+      translate("en", key, params),
+    );
+    return resolved.hidden ? "" : resolved.text;
+  }
   const poll = messagePoll(message);
   if (poll) return `Poll: ${truncate(poll.question, 120)}`;
   if (message.view_once) {
@@ -295,6 +308,9 @@ export function groupMessages(
   const days: MessageDay[] = [];
 
   for (const message of messages) {
+    // Generic/empty legacy system placeholders are not timeline rows: skip
+    // them before day keys and groups so they leave no date or blank chip.
+    if (isHiddenSystemMessage(message)) continue;
     const key = dayKey(message.timestamp);
     let day = days.at(-1);
     if (!day || day.key !== key) {
@@ -511,11 +527,12 @@ export function chatSource(chat: Chat): string {
 
 export function chatPreview(chat: Chat, fallback?: string | null): string {
   const extra = chat as ChatWithPreview;
-  const preview =
+  const rawPreview =
     (typeof extra.last_message_preview === "string" &&
       extra.last_message_preview.trim()) ||
     (fallback && fallback.trim()) ||
     "";
+  const preview = isGenericSystemPlaceholder(rawPreview) ? "" : rawPreview;
   if (preview) return truncate(preview.replace(/\s+/g, " "), 96);
   if (!chat.last_message_at) return "No messages yet";
   if (chat.unread_count > 0) {

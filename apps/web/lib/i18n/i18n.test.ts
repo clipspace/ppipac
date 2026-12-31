@@ -327,3 +327,72 @@ describe("translation feedback URL", () => {
     expect(new URL(url).searchParams.get("body")).toContain('a "quoted"');
   });
 });
+
+describe("system activity copy", () => {
+  const keys = [
+    "system.activity.unknownActor",
+    "system.activity.unknownTarget",
+    "system.activity.memberJoined",
+    "system.activity.memberAdded",
+    "system.activity.memberLeft",
+    "system.activity.titleChanged",
+    "system.activity.photoChanged",
+    "system.activity.disappearingChanged",
+    "system.activity.pinnedMessage",
+    "system.activity.themeChanged",
+    "system.activity.nicknameChanged",
+    "system.activity.created",
+    "system.activity.call",
+  ] as const;
+
+  it("ships every activity label in every locale with actors and Czech translated", () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      const dictionary = dictionaries[locale];
+      for (const key of keys) {
+        expect(dictionary[key]?.trim(), `${locale} ${key}`).toBeTruthy();
+      }
+      for (const key of keys.slice(2)) {
+        expect(dictionary[key], `${locale} ${key}`).toContain("{name}");
+      }
+      expect(dictionary["system.activity.memberAdded"], locale).toContain(
+        "{target}",
+      );
+      expect(dictionary["system.activity.memberAdded"], locale).not.toContain(
+        "{actor}",
+      );
+      // English fallback for locales that do not translate activity copy yet.
+      if (locale !== "cs") {
+        expect(dictionary["system.activity.memberAdded"], locale).toBe(
+          dictionaries.en["system.activity.memberAdded"],
+        );
+      }
+    }
+    expect(dictionaries.en["system.activity.unknownActor"]).toBe("Someone");
+    expect(dictionaries.cs["system.activity.unknownActor"]).toBe("Někdo");
+    expect(dictionaries.cs["system.activity.memberJoined"]).not.toBe(
+      dictionaries.en["system.activity.memberJoined"],
+    );
+    expect(dictionaries.cs["system.activity.memberAdded"]).not.toBe(
+      dictionaries.en["system.activity.memberAdded"],
+    );
+    for (const locale of SUPPORTED_LOCALES) {
+      expect(
+        dictionaries[locale]["message.systemNotice"]?.trim(),
+        `${locale} message.systemNotice`,
+      ).toBeTruthy();
+    }
+  });
+
+  it("never ships the legacy Chat updated placeholder as copy", () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const key of TRANSLATION_KEYS) {
+        expect(dictionaries[locale][key]?.trim().toLowerCase(), `${locale} ${key}`).not.toBe(
+          "chat updated.",
+        );
+        expect(dictionaries[locale][key]?.trim().toLowerCase(), `${locale} ${key}`).not.toBe(
+          "chat updated",
+        );
+      }
+    }
+  });
+});

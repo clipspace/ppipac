@@ -95,6 +95,63 @@ describe("conversation grouping", () => {
     const days = groupMessages(messages, new Date(2026, 11, 2, 13, 0));
     expect(days[0]?.groups.map((group) => group.messages.length)).toEqual([1, 1, 1]);
   });
+
+  it("drops generic Chat updated rows and their orphan day separator", () => {
+    const messages = [
+      message({
+        id: "updated",
+        kind: "system",
+        timestamp: at(3, 9, 0),
+        text: "Chat updated.",
+      }),
+      message({ id: "visible", timestamp: at(2, 12, 0) }),
+    ];
+    const days = groupMessages(messages, new Date(2026, 11, 3, 12, 0));
+    expect(days).toHaveLength(1);
+    expect(days[0]?.key).toBe("2026-12-02");
+    expect(days[0]?.groups.flatMap((group) => group.messages).map((m) => m.id)).toEqual([
+      "visible",
+    ]);
+  });
+
+  it("hides generic system snippets and stale previews", () => {
+    for (const text of ["Chat updated.", "Thread updated.", "[xma_clip message]"]) {
+      expect(
+        messageSnippet(message({ id: "s", kind: "system", text })),
+        text,
+      ).toBe("");
+    }
+    const stale = {
+      ...chat(),
+      last_message_preview: "Chat updated.",
+    } as unknown as Chat;
+    expect(chatPreview(stale)).not.toContain("Chat updated.");
+    expect(
+      chatPreview({ ...stale, last_message_preview: "Thread updated." }),
+    ).not.toContain("Thread updated.");
+  });
+
+  it("renders structured system snippets with the resolver copy", () => {
+    expect(
+      messageSnippet(
+        message({
+          id: "joined",
+          kind: "system",
+          text: "Chat updated.",
+          raw_metadata: { activity_type: "member_joined", actor_name: "Alice" },
+        }),
+      ),
+    ).toBe("Alice joined the group");
+    expect(
+      messageSnippet(
+        message({
+          id: "unknown",
+          kind: "system",
+          text: "  Alice \n changed   things ",
+        }),
+      ),
+    ).toBe("Alice changed things");
+  });
 });
 
 describe("chat helpers", () => {
