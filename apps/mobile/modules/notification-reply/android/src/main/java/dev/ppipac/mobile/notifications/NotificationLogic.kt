@@ -14,7 +14,12 @@ const val PENDING_TEXT_RECONCILE_MS = 2 * 60 * 1000L
 /** Bounded avatar fetch retry policy shared by the native notification loader. */
 const val AVATAR_MAX_RETRIES = 2
 private val AVATAR_RETRY_DELAYS_MS = longArrayOf(500L, 1500L)
+/** Bounded deferred retries after the immediate attempts fail transiently. */
+const val AVATAR_MAX_DEFERRED_RETRIES = 2
+private val AVATAR_DEFERRED_RETRY_DELAYS_MS = longArrayOf(5_000L, 20_000L)
 const val AVATAR_NEGATIVE_CACHE_TTL_MS = 12L * 1000
+/** Transient failures cool down briefly instead of being treated as permanent. */
+const val AVATAR_TRANSIENT_NEGATIVE_TTL_MS = 3L * 1000
 
 /** One message row kept in a conversation notification. */
 data class ThreadLine(
@@ -101,6 +106,34 @@ object NotificationLogic {
     return chatAvatar?.trim().orEmpty()
   }
 
+  /**
+   * Resolve the sender-row avatar for a stored [ThreadLine]. A line's own URL
+   * wins. If it is empty (older stored rows or pushes that omitted
+   * `sender_avatar`), use the matching push sender's URL, then the persisted
+   * per-sender URL, and only for a 1:1 chat the chat photo. A group row never
+   * borrows the group photo as a member's face.
+   */
+  fun senderRowAvatarUrlForLine(
+    isGroup: Boolean,
+    lineAvatar: String?,
+    lineSenderId: String,
+    chatAvatar: String?,
+    latestSenderId: String? = null,
+    latestSenderAvatar: String? = null,
+    persistedSenderAvatarUrl: String? = null,
+  ): String {
+    val own = lineAvatar?.trim().orEmpty()
+    if (own.isNotEmpty()) return own
+    val latestId = latestSenderId?.trim().orEmpty()
+    val latest = latestSenderAvatar?.trim().orEmpty()
+    if (latest.isNotEmpty() && lineSenderId.trim().isNotEmpty() && lineSenderId.trim() == latestId) {
+      return latest
+    }
+    val persisted = persistedSenderAvatarUrl?.trim().orEmpty()
+    if (persisted.isNotEmpty()) return persisted
+    return senderRowAvatarUrl(isGroup, null, chatAvatar)
+  }
+
   /** The conversation icon URL: group photo, or the 1:1 contact photo. */
   fun conversationAvatarUrl(
     isGroup: Boolean,
@@ -150,14 +183,25 @@ object NotificationLogic {
     chatAvatar: String?,
     urlCached: (String) -> Boolean,
     senderLastGoodExists: (String) -> Boolean,
+    latestSenderId: String? = null,
+    latestSenderAvatar: String? = null,
+    persistedSenderAvatarUrl: (String) -> String? = { null },
   ): List<SenderAvatarNeed> {
     val needs = LinkedHashMap<String, SenderAvatarNeed>()
     val latestBySender = LinkedHashMap<String, SenderAvatarNeed>()
     for (line in lines) {
       if (line.isOutgoing) continue
-      val url = senderRowAvatarUrl(isGroup, line.avatar, chatAvatar)
-      if (url.isEmpty()) continue
       val cacheKey = senderAvatarCacheKey(chatId.orEmpty(), line.senderId, line.sender)
+      val url = senderRowAvatarUrlForLine(
+        isGroup = isGroup,
+        lineAvatar = line.avatar,
+        lineSenderId = line.senderId,
+        chatAvatar = chatAvatar,
+        latestSenderId = latestSenderId,
+        latestSenderAvatar = latestSenderAvatar,
+        persistedSenderAvatarUrl = cacheKey?.let(persistedSenderAvatarUrl),
+      )
+      if (url.isEmpty()) continue
       val need = SenderAvatarNeed(url, line.senderId, line.sender, cacheKey)
       if (cacheKey != null) latestBySender[cacheKey] = need
       if (urlCached(url)) continue
@@ -171,9 +215,39 @@ object NotificationLogic {
     return needs.values.toList()
   }
 
+  /**
+   * Whether an avatar completion may silently re-post a banner. The token is
+   * the ownership generation: a newer banner/placeholder blocks the update,
+   * while a slot drift from a silent placeholder/confirmation no longer
+   * strands the real photo behind initials. A dismissed banner is never
+   * resurrected.
+   */
+  fun shouldRepostBanner(
+    expectedChatId: String?,
+    currentChatId: String?,
+    expectedBannerToken: Long,
+    currentBannerToken: Long,
+    expectedSlot: Long,
+    currentSlot: Long,
+    hasPendingPlaceholder: Boolean,
+    bannerActive: Boolean,
+  ): Boolean {
+    if (!bannerActive) return false
+    if (expectedChatId != currentChatId) return false
+    if (hasPendingPlaceholder) return false
+    if (expectedBannerToken > 0L) {
+      return expectedBannerToken == currentBannerToken
+    }
+    return expectedSlot <= 0L || expectedSlot == currentSlot
+  }
+
   /** Whether an HTTP status from an image fetch is worth retrying. */
   fun isRetryableImageStatus(code: Int): Boolean =
-    code == 408 || code == 425 || code == 429 || code in 500..599
+    code == 403 ||
+      code == 408 ||
+      code == 425 ||
+      code == 429 ||
+      code in 500..599
 
   /** Backoff before retry [retryIndex] (0-based): 500ms, then 1500ms. */
   fun avatarRetryDelayMs(retryIndex: Int): Long {
@@ -181,11 +255,29 @@ object NotificationLogic {
     return AVATAR_RETRY_DELAYS_MS.getOrElse(index) { AVATAR_RETRY_DELAYS_MS.last() }
   }
 
+  /** Backoff before deferred retry [retryIndex]: 5s, then 20s. */
+  fun avatarDeferredRetryDelayMs(retryIndex: Int): Long {
+    val index = retryIndex.coerceAtLeast(0)
+    return AVATAR_DEFERRED_RETRY_DELAYS_MS.getOrElse(index) {
+      AVATAR_DEFERRED_RETRY_DELAYS_MS.last()
+    }
+  }
+
   fun shouldRetryAvatar(
     retryable: Boolean,
     retriesDone: Int,
     maxRetries: Int = AVATAR_MAX_RETRIES,
   ): Boolean = retryable && retriesDone < maxRetries.coerceAtLeast(0)
+
+  fun shouldRetryAvatarLater(
+    retryable: Boolean,
+    deferredRetriesDone: Int,
+    maxRetries: Int = AVATAR_MAX_DEFERRED_RETRIES,
+  ): Boolean = retryable && deferredRetriesDone < maxRetries.coerceAtLeast(0)
+
+  /** Negative-cache cooldown: permanent failures wait longer than transient ones. */
+  fun avatarNegativeTtlMs(retryableFailure: Boolean): Long =
+    if (retryableFailure) AVATAR_TRANSIENT_NEGATIVE_TTL_MS else AVATAR_NEGATIVE_CACHE_TTL_MS
 
   /** Text shown in the MessagingStyle row, including send state for own rows. */
   fun lineDisplayText(line: ThreadLine): String = when {

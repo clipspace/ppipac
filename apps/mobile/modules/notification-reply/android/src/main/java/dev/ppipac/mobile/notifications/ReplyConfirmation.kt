@@ -96,11 +96,22 @@ object ReplyConfirmation {
     synchronized(LOCK) {
       val prefs = prefs(context)
       val current = prefs.getLong(BANNER_GEN_PREFIX + chatId, 0L)
-      if (token > 0L && token != current) return false
-      if (expectedSlot > 0L && prefs.getLong(SLOT_GEN_PREFIX + chatId, 0L) != expectedSlot) {
+      val slot = prefs.getLong(SLOT_GEN_PREFIX + chatId, 0L)
+      val placeholder = prefs.contains(PLACEHOLDER_SLOT_PREFIX + chatId)
+      if (
+        !NotificationLogic.shouldRepostBanner(
+          expectedChatId = chatId,
+          currentChatId = chatId,
+          expectedBannerToken = token,
+          currentBannerToken = current,
+          expectedSlot = expectedSlot,
+          currentSlot = slot,
+          hasPendingPlaceholder = placeholder,
+          bannerActive = true,
+        )
+      ) {
         return false
       }
-      if (prefs.contains(PLACEHOLDER_SLOT_PREFIX + chatId)) return false
       update()
       return true
     }

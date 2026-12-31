@@ -627,12 +627,248 @@ class NotificationLogicTest {
     assertTrue(second > first)
     assertEquals(second, NotificationLogic.avatarRetryDelayMs(99))
 
-    for (code in listOf(408, 425, 429, 500, 502, 503, 599)) {
+    for (code in listOf(403, 408, 425, 429, 500, 502, 503, 599)) {
       assertTrue("HTTP $code should retry", NotificationLogic.isRetryableImageStatus(code))
     }
-    for (code in listOf(400, 401, 403, 404, 410, 304, 200)) {
+    for (code in listOf(400, 401, 404, 410, 304, 200)) {
       assertFalse("HTTP $code should not retry", NotificationLogic.isRetryableImageStatus(code))
     }
+  }
+
+  @Test
+  fun avatarDeferredRetryPolicyIsBoundedAndBacksOff() {
+    assertTrue(NotificationLogic.shouldRetryAvatarLater(retryable = true, deferredRetriesDone = 0))
+    assertTrue(
+      NotificationLogic.shouldRetryAvatarLater(
+        retryable = true,
+        deferredRetriesDone = AVATAR_MAX_DEFERRED_RETRIES - 1,
+      ),
+    )
+    assertFalse(
+      NotificationLogic.shouldRetryAvatarLater(
+        retryable = true,
+        deferredRetriesDone = AVATAR_MAX_DEFERRED_RETRIES,
+      ),
+    )
+    assertFalse(NotificationLogic.shouldRetryAvatarLater(retryable = false, deferredRetriesDone = 0))
+    val first = NotificationLogic.avatarDeferredRetryDelayMs(0)
+    val second = NotificationLogic.avatarDeferredRetryDelayMs(1)
+    assertTrue(first >= 5_000L)
+    assertTrue(second > first)
+    assertEquals(second, NotificationLogic.avatarDeferredRetryDelayMs(99))
+    assertTrue(
+      NotificationLogic.avatarNegativeTtlMs(retryableFailure = true) <
+        NotificationLogic.avatarNegativeTtlMs(retryableFailure = false),
+    )
+  }
+
+  @Test
+  fun senderRowAvatarForLineFallsBackToLatestPushAndPersistedSenderOnly() {
+    val line = ThreadLine(
+      at = 1_000L,
+      sender = "Jan Kováč",
+      senderId = "jan",
+      avatar = "",
+      text = "ahoj",
+    )
+    // Latest push's sender_avatar repairs a stored group line with empty avatar.
+    assertEquals(
+      "https://example.test/jan.jpg",
+      NotificationLogic.senderRowAvatarUrlForLine(
+        isGroup = true,
+        lineAvatar = line.avatar,
+        lineSenderId = line.senderId,
+        chatAvatar = "https://example.test/group.jpg",
+        latestSenderId = "jan",
+        latestSenderAvatar = "https://example.test/jan.jpg",
+      ),
+    )
+    // A different member never borrows the latest sender's face or group icon.
+    assertEquals(
+      "",
+      NotificationLogic.senderRowAvatarUrlForLine(
+        isGroup = true,
+        lineAvatar = "",
+        lineSenderId = "olikk",
+        chatAvatar = "https://example.test/group.jpg",
+        latestSenderId = "jan",
+        latestSenderAvatar = "https://example.test/jan.jpg",
+      ),
+    )
+    // Persisted per-sender URL refetches an older empty line.
+    assertEquals(
+      "https://example.test/persisted.jpg",
+      NotificationLogic.senderRowAvatarUrlForLine(
+        isGroup = true,
+        lineAvatar = "",
+        lineSenderId = "olikk",
+        chatAvatar = "https://example.test/group.jpg",
+        persistedSenderAvatarUrl = "https://example.test/persisted.jpg",
+      ),
+    )
+    // 1:1 keeps the contact/chat photo fallback, a line's own URL always wins.
+    assertEquals(
+      "https://example.test/chat.jpg",
+      NotificationLogic.senderRowAvatarUrlForLine(
+        isGroup = false,
+        lineAvatar = "",
+        lineSenderId = "jan",
+        chatAvatar = "https://example.test/chat.jpg",
+      ),
+    )
+    assertEquals(
+      "https://example.test/own.jpg",
+      NotificationLogic.senderRowAvatarUrlForLine(
+        isGroup = true,
+        lineAvatar = "https://example.test/own.jpg",
+        lineSenderId = "jan",
+        chatAvatar = "https://example.test/group.jpg",
+        persistedSenderAvatarUrl = "https://example.test/persisted.jpg",
+      ),
+    )
+  }
+
+  @Test
+  fun senderAvatarNeedsRepairsEmptyGroupLinesFromPushAndPersistedUrls() {
+    val lines = listOf(
+      ThreadLine(
+        at = 1_000L,
+        sender = "Olikk",
+        senderId = "olikk",
+        avatar = "",
+        text = "old",
+      ),
+      ThreadLine(
+        at = 2_000L,
+        sender = "Jan Kováč",
+        senderId = "jan",
+        avatar = "",
+        text = "new",
+      ),
+    )
+    val needs = NotificationLogic.senderAvatarNeeds(
+      chatId = "chat-1",
+      isGroup = true,
+      lines = lines,
+      chatAvatar = "https://example.test/group.jpg",
+      urlCached = { false },
+      senderLastGoodExists = { false },
+      latestSenderId = "jan",
+      latestSenderAvatar = "https://example.test/jan.jpg",
+      persistedSenderAvatarUrl = { key ->
+        if (key == NotificationLogic.senderAvatarCacheKey("chat-1", "olikk")) {
+          "https://example.test/olikk.jpg"
+        } else {
+          null
+        }
+      },
+    )
+    assertEquals(
+      setOf("https://example.test/olikk.jpg", "https://example.test/jan.jpg"),
+      needs.map { it.url }.toSet(),
+    )
+    // Group icon is never requested as a sender row.
+    assertTrue(needs.none { it.url == "https://example.test/group.jpg" })
+  }
+
+  @Test
+  fun repostGateAllowsIconRefreshOnlyForCurrentActiveBannerAndSlotDrift() {
+    assertTrue(
+      NotificationLogic.shouldRepostBanner(
+        expectedChatId = "chat-1",
+        currentChatId = "chat-1",
+        expectedBannerToken = 7L,
+        currentBannerToken = 7L,
+        expectedSlot = 2L,
+        currentSlot = 3L,
+        hasPendingPlaceholder = false,
+        bannerActive = true,
+      ),
+    )
+    assertFalse(
+      NotificationLogic.shouldRepostBanner(
+        expectedChatId = "chat-1",
+        currentChatId = "chat-1",
+        expectedBannerToken = 7L,
+        currentBannerToken = 8L,
+        expectedSlot = 2L,
+        currentSlot = 3L,
+        hasPendingPlaceholder = false,
+        bannerActive = true,
+      ),
+    )
+    assertFalse(
+      NotificationLogic.shouldRepostBanner(
+        expectedChatId = "chat-1",
+        currentChatId = "chat-1",
+        expectedBannerToken = 7L,
+        currentBannerToken = 7L,
+        expectedSlot = 2L,
+        currentSlot = 2L,
+        hasPendingPlaceholder = true,
+        bannerActive = true,
+      ),
+    )
+    assertFalse(
+      NotificationLogic.shouldRepostBanner(
+        expectedChatId = "chat-1",
+        currentChatId = "chat-1",
+        expectedBannerToken = 7L,
+        currentBannerToken = 7L,
+        expectedSlot = 2L,
+        currentSlot = 2L,
+        hasPendingPlaceholder = false,
+        bannerActive = false,
+      ),
+    )
+    // Legacy tokenless banner keeps the strict slot guard.
+    assertFalse(
+      NotificationLogic.shouldRepostBanner(
+        expectedChatId = "chat-1",
+        currentChatId = "chat-1",
+        expectedBannerToken = 0L,
+        currentBannerToken = 0L,
+        expectedSlot = 2L,
+        currentSlot = 3L,
+        hasPendingPlaceholder = false,
+        bannerActive = true,
+      ),
+    )
+    assertFalse(
+      NotificationLogic.shouldRepostBanner(
+        expectedChatId = "chat-1",
+        currentChatId = "chat-2",
+        expectedBannerToken = 7L,
+        currentBannerToken = 7L,
+        expectedSlot = 2L,
+        currentSlot = 2L,
+        hasPendingPlaceholder = false,
+        bannerActive = true,
+      ),
+    )
+  }
+
+  @Test
+  fun pendingPushAvatarFieldsRoundTripAndLegacyDecodeDefaults() {
+    val original = listOf(
+      mediaPush().copy(
+        avatar = "https://example.test/chat.jpg",
+        senderAvatar = "https://example.test/sender.jpg",
+      ),
+    )
+    val encoded = NotificationStore.encodePendingList(original)
+    val obj = JSONArray(encoded).getJSONObject(0)
+    assertEquals("https://example.test/chat.jpg", obj.getString("avatar"))
+    assertEquals("https://example.test/sender.jpg", obj.getString("sender_avatar"))
+    val decoded = NotificationStore.decodePendingList(encoded).single()
+    assertEquals("https://example.test/chat.jpg", decoded.avatar)
+    assertEquals("https://example.test/sender.jpg", decoded.senderAvatar)
+
+    val legacy = NotificationStore.decodePendingList(
+      """[{"chat_id":"chat-1","message_id":"m-1","text":"hi"}]""",
+    ).single()
+    assertEquals("", legacy.avatar)
+    assertEquals("", legacy.senderAvatar)
   }
 
   @Test

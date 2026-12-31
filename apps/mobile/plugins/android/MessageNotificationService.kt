@@ -148,6 +148,9 @@ private const val LINE_TTL_MS = 2 * 60 * 60 * 1000L
 /** Persisted builder inputs so an async avatar can silently re-render a banner. */
 private const val BANNER_STATE_PREFIX = "banner."
 private const val MAX_BANNER_STATES = 48
+/** Last signed avatar URL per `chatId + senderId`, seeded by pushes. */
+private const val SENDER_AVATAR_URL_PREFIX = "sender-url."
+private const val MAX_SENDER_AVATAR_URLS = 64
 
 /** Serialises thread/pref edits between the service and the receivers. */
 private val STORE_LOCK = Any()
@@ -284,13 +287,22 @@ class MessageNotificationService : FirebaseMessagingService() {
     }
     val timestamp = data["timestamp"]?.toLongOrNull() ?: System.currentTimeMillis()
     val isGroup = data["is_group"] == "true"
-    val senderAvatar = data["sender_avatar"]?.trim()?.ifEmpty { null }
+    val rawSenderAvatar = data["sender_avatar"]?.trim()?.ifEmpty { null }
     val chatAvatar = data["avatar"]?.trim()?.ifEmpty { null }
+    // A direct chat's sender is the conversation itself, so the chat photo is
+    // a valid fallback when the payload omits sender_avatar. A group row must
+    // never borrow the group icon as one member's face.
+    val senderAvatar = rawSenderAvatar ?: if (!isGroup) chatAvatar else null
     val pictureUrl = data["picture"]?.trim()?.ifEmpty { null }
     // A fresh push invalidates any recent fetch failure for these URLs so the
     // newest avatar is retried immediately instead of staying behind a stale
     // negative-cache entry.
-    AssetLoader.clearNegativeForUrls(listOf(senderAvatar, chatAvatar, pictureUrl))
+    AssetLoader.clearNegativeForUrls(listOf(rawSenderAvatar, senderAvatar, chatAvatar, pictureUrl))
+    if (chatId != null && senderAvatar != null) {
+      NotificationLogic.senderAvatarCacheKey(chatId, senderId, senderName)?.let { key ->
+        rememberSenderAvatarUrl(this, key, senderAvatar)
+      }
+    }
     val source = data["source"]?.trim()?.lowercase().orEmpty()
     val unread = data["unread"]?.toIntOrNull()?.takeIf { it > 0 }
     val dataMessageId = data["message_id"]?.trim().orEmpty()
@@ -492,12 +504,21 @@ private fun renderBanner(
           Person.Builder()
             .setName(line.sender)
             .setKey(line.senderId.ifEmpty { line.sender })
+            .setImportant(true)
             .apply {
-              val rowUrl = senderRowAvatar(thread.isGroup, line.avatar, state.chatAvatar)
               val senderKey = NotificationLogic.senderAvatarCacheKey(
                 chatId.orEmpty(),
                 line.senderId,
                 line.sender,
+              )
+              val rowUrl = NotificationLogic.senderRowAvatarUrlForLine(
+                isGroup = thread.isGroup,
+                lineAvatar = line.avatar,
+                lineSenderId = line.senderId,
+                chatAvatar = state.chatAvatar,
+                latestSenderId = state.senderId,
+                latestSenderAvatar = state.senderAvatar,
+                persistedSenderAvatarUrl = senderKey?.let { cachedSenderAvatarUrl(context, it) },
               )
               var icon = if (rowUrl.isEmpty()) null else cachedAvatar(context, rowUrl)
               if (icon != null) {
@@ -626,6 +647,9 @@ private fun renderBanner(
         chatAvatar = state.chatAvatar,
         urlCached = { url -> cachedAvatar(context, url) != null },
         senderLastGoodExists = { key -> cachedSenderLastGoodAvatar(context, key) != null },
+        latestSenderId = state.senderId,
+        latestSenderAvatar = state.senderAvatar,
+        persistedSenderAvatarUrl = { key -> cachedSenderAvatarUrl(context, key) },
       )
       for (need in rowNeeds) {
         AssetLoader.load(
@@ -665,7 +689,8 @@ private fun renderBanner(
     if (state.chatId != chatId || state.bannerToken != bannerToken) return
     val update = {
       if (isBannerActive(context, state)) {
-        renderBanner(context, state, expo = null, initial = false)
+        val rendered = renderBanner(context, state, expo = null, initial = false)
+        if (rendered) updateSummary(context)
       }
     }
     if (chatId != null && bannerToken > 0L) {
@@ -689,7 +714,12 @@ private fun renderBanner(
     } catch (error: Exception) {
       null
     } ?: return false
-    return active.any { it.tag == state.tag && it.id == CHILD_ID }
+    if (active.any { it.tag == state.tag && it.id == CHILD_ID }) return true
+    // Some OEM builds briefly report an empty list for the app's own active
+    // notifications while the banner state/token is still current. Treat only
+    // that empty-list case as "query unavailable" so the real photo can still
+    // replace initials; a non-empty list without our slot means dismissed.
+    return active.isEmpty() && state.chatId != null
   }
 
   /**
@@ -790,6 +820,9 @@ private class AssetFetchJob(
   val lastGoodChatIds = LinkedHashSet<String>()
   val lastGoodSenderKeys = LinkedHashSet<String>()
   val callbacks = ArrayList<() -> Unit>()
+  @Volatile var running: Boolean = false
+  @Volatile var deferredDone: Int = 0
+  @Volatile var pendingDeferred: Runnable? = null
 }
 
 /**
@@ -828,13 +861,30 @@ private object AssetLoader {
 
   /** Forget recent failures for URLs carried by a new push so they retry now. */
   fun clearNegativeForUrls(rawUrls: Collection<String?>) {
+    val toRun = ArrayList<Pair<String, AssetFetchJob>>()
     synchronized(LOCK) {
+      val urls = HashSet<String>()
       for (rawUrl in rawUrls) {
         val url = rawUrl?.trim().orEmpty()
         if (url.isEmpty()) continue
+        urls.add(url)
         negativeCache.clear("$MAX_AVATAR_BYTES|$url")
         negativeCache.clear("$MAX_IMAGE_BYTES|$url")
       }
+      if (urls.isEmpty()) return
+      for ((key, job) in inFlight) {
+        if (job.url.trim() !in urls) continue
+        val pending = job.pendingDeferred
+        if (pending != null && !job.running) {
+          mainHandler.removeCallbacks(pending)
+          job.pendingDeferred = null
+          job.deferredDone = 0
+          toRun.add(key to job)
+        }
+      }
+    }
+    for ((key, job) in toRun) {
+      executor.execute { runJob(job, key) }
     }
   }
 
@@ -883,12 +933,18 @@ private object AssetLoader {
   }
 
   private fun runJob(job: AssetFetchJob, jobKey: String) {
-    val bitmap = try {
+    synchronized(LOCK) {
+      if (inFlight[jobKey] !== job) return
+      if (job.running) return
+      job.running = true
+    }
+    val outcome = try {
       fetchBitmapWithRetry(job.url, job.maxBytes)
     } catch (error: Exception) {
       Log.w(TAG, "could not download a notification image", error)
-      null
+      FetchOutcome(null, retryable = true)
     }
+    val bitmap = outcome.bitmap
     var callbacks: List<() -> Unit> = emptyList()
     if (bitmap != null) {
       rememberFace(job.url, bitmap)
@@ -900,14 +956,41 @@ private object AssetLoader {
         rememberSenderLastGoodAvatar(job.context, senderKey, bitmap)
       }
       callbacks = synchronized(LOCK) {
-        inFlight.remove(jobKey)
+        if (inFlight[jobKey] === job) inFlight.remove(jobKey)
+        job.running = false
+        job.pendingDeferred?.let { mainHandler.removeCallbacks(it) }
+        job.pendingDeferred = null
         negativeCache.clear(jobKey)
-        job.callbacks.toList()
+        val pendingCallbacks = job.callbacks.toList()
+        job.callbacks.clear()
+        pendingCallbacks
       }
+    } else if (NotificationLogic.shouldRetryAvatarLater(outcome.retryable, job.deferredDone)) {
+      val delayMs = NotificationLogic.avatarDeferredRetryDelayMs(job.deferredDone)
+      val delayed = Runnable {
+        synchronized(LOCK) {
+          if (inFlight[jobKey] !== job) return@Runnable
+          job.pendingDeferred = null
+        }
+        executor.execute { runJob(job, jobKey) }
+      }
+      synchronized(LOCK) {
+        if (inFlight[jobKey] !== job) return
+        job.running = false
+        job.deferredDone++
+        job.pendingDeferred = delayed
+        mainHandler.postDelayed(delayed, delayMs)
+      }
+      return
     } else {
       synchronized(LOCK) {
-        inFlight.remove(jobKey)
-        negativeCache.markFailed(jobKey)
+        if (inFlight[jobKey] === job) inFlight.remove(jobKey)
+        job.running = false
+        job.pendingDeferred = null
+        negativeCache.markFailed(
+          jobKey,
+          ttl = NotificationLogic.avatarNegativeTtlMs(outcome.retryable),
+        )
       }
     }
     if (callbacks.isNotEmpty()) {
@@ -923,19 +1006,19 @@ private object AssetLoader {
     }
   }
 
-  private fun fetchBitmapWithRetry(url: String, maxBytes: Int): Bitmap? {
+  private fun fetchBitmapWithRetry(url: String, maxBytes: Int): FetchOutcome {
     var retriesDone = 0
     while (true) {
       val outcome = fetchBitmapOnce(url, maxBytes)
-      if (outcome.bitmap != null) return outcome.bitmap
-      if (!NotificationLogic.shouldRetryAvatar(outcome.retryable, retriesDone)) return null
+      if (outcome.bitmap != null) return outcome
+      if (!NotificationLogic.shouldRetryAvatar(outcome.retryable, retriesDone)) return outcome
       val delayMs = NotificationLogic.avatarRetryDelayMs(retriesDone)
       retriesDone++
       try {
         java.lang.Thread.sleep(delayMs)
       } catch (error: InterruptedException) {
         java.lang.Thread.currentThread().interrupt()
-        return null
+        return FetchOutcome(null, retryable = true)
       }
     }
   }
@@ -1209,6 +1292,40 @@ private fun rememberSenderLastGoodAvatar(
 ) {
   synchronized(FACE_CACHE) { FACE_CACHE[SENDER_LAST_GOOD_CACHE_PREFIX + senderKey] = bitmap }
   writeAvatarFile(context, AVATAR_CACHE_SENDER_PREFIX, senderKey, bitmap)
+}
+
+/** Persist the latest signed sender-avatar URL for a `chatId + senderId` key. */
+private fun rememberSenderAvatarUrl(context: Context, senderKey: String, url: String) {
+  val trimmed = url.trim()
+  if (senderKey.isEmpty() || trimmed.isEmpty()) return
+  try {
+    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val target = SENDER_AVATAR_URL_PREFIX + cacheKey(senderKey)
+    val editor = prefs.edit().putString(target, trimmed)
+    val existing = prefs.all.keys
+      .filter { it.startsWith(SENDER_AVATAR_URL_PREFIX) && it != target }
+    if (existing.size >= MAX_SENDER_AVATAR_URLS) {
+      for (old in existing.take(existing.size - MAX_SENDER_AVATAR_URLS + 1)) {
+        editor.remove(old)
+      }
+    }
+    editor.apply()
+  } catch (error: Exception) {
+    Log.w(TAG, "could not persist a sender avatar URL", error)
+  }
+}
+
+/** Last signed avatar URL seen for one sender, used to refetch empty stored lines. */
+private fun cachedSenderAvatarUrl(context: Context, senderKey: String): String? {
+  if (senderKey.isEmpty()) return null
+  return try {
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      .getString(SENDER_AVATAR_URL_PREFIX + cacheKey(senderKey), null)
+      ?.trim()
+      ?.ifEmpty { null }
+  } catch (error: Exception) {
+    null
+  }
 }
 
 /** Seed the sender fallback when a URL-cache hit already produced the face. */
@@ -1533,6 +1650,8 @@ private fun publishConversationShortcut(
         Person.Builder()
           .setName(label)
           .setKey(chatId)
+          .setImportant(true)
+          .setIcon(icon)
           .build(),
       )
       .setIntent(launch)
@@ -1611,6 +1730,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
     if (intentAction == NotificationStore.ACTION_REFRESH_CHAT) {
       val chatId = intent.getStringExtra(EXTRA_CHAT_ID) ?: return
       refreshConversationNotification(context, chatId)
+      updateSummary(context)
       return
     }
     if (intentAction == NotificationStore.ACTION_CLEAR_CHAT) {
@@ -1986,10 +2106,11 @@ private fun updateSummary(
   expo: ExpoNotification? = null,
   chatId: String? = null,
 ) {
-  val threads = readThreads(context)
-    .values
-    .filter { it.lines.isNotEmpty() }
-    .sortedByDescending { it.lines.last().at }
+  val entries = readThreads(context)
+    .entries
+    .filter { it.value.lines.isNotEmpty() }
+    .sortedByDescending { it.value.lines.last().at }
+  val threads = entries.map { it.value }
 
   val manager = NotificationManagerCompat.from(context)
   if (threads.isEmpty()) {
@@ -2025,6 +2146,13 @@ private fun updateSummary(
     .setGroupSummary(true)
     .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
     .setAutoCancel(true)
+  // The summary takes the newest conversation's real photo (never a sender
+  // face for a group) so the collapsed stack does not fall back to the app icon.
+  val newestChatId = entries.first().key
+  val newestState = readBannerState(context, newestChatId)
+  cachedLastGoodAvatar(context, newestChatId)?.let { avatar ->
+    builder.setLargeIcon(conversationAvatar(context, avatar, newestState?.source.orEmpty()))
+  }
   val totalUnread = threads.count { it.unread > 0 }
   if (totalUnread > 0) builder.setNumber(totalUnread)
   summaryIntent(context)?.let(builder::setContentIntent)
