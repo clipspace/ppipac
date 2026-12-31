@@ -65,9 +65,9 @@ interface MediaViewProps {
 const BUBBLE_CARD =
   "rounded-[12px] border border-[color-mix(in_srgb,currentColor_18%,transparent)] bg-[color-mix(in_srgb,currentColor_6%,transparent)]";
 const BUBBLE_SURFACE = "bg-[color-mix(in_srgb,currentColor_8%,transparent)]";
-const BUBBLE_MUTED = "text-[color-mix(in_srgb,currentColor_72%,transparent)]";
+const BUBBLE_MUTED = "media-bubble-muted";
 const BUBBLE_BUTTON =
-  "inline-flex min-h-11 select-none items-center justify-center gap-1.5 rounded-[12px] border border-[color-mix(in_srgb,currentColor_28%,transparent)] bg-[color-mix(in_srgb,currentColor_6%,transparent)] px-3.5 text-[13px] font-medium leading-5 text-current transition-colors hover:bg-[color-mix(in_srgb,currentColor_12%,transparent)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-paper)] disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100";
+  "inline-flex min-h-11 select-none items-center justify-center gap-1.5 rounded-[12px] border border-[color-mix(in_srgb,currentColor_28%,transparent)] bg-[color-mix(in_srgb,currentColor_6%,transparent)] px-3.5 text-[13px] font-medium leading-5 text-current transition-colors motion-reduce:transition-none hover:bg-[color-mix(in_srgb,currentColor_12%,transparent)] active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-paper)] disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100";
 
 function isGone(error: unknown): boolean {
   return error instanceof ApiError && error.kind === "gone";
@@ -152,7 +152,7 @@ export function MediaProblem({
           <AlertIcon className="h-4 w-4" />
         </span>
       )}
-      <p className="break-words text-[color-mix(in_srgb,currentColor_84%,transparent)]">
+      <p className="break-words text-current">
         {text}
       </p>
       <BubbleButton onClick={onRetry} disabled={busy}>
@@ -208,7 +208,9 @@ function MediaProgressBar({
     >
       <span
         className={`block h-full rounded-full ${
-          tone === "onMedia" ? "bg-white" : "bg-current"
+          tone === "onMedia"
+            ? "bg-[var(--color-viewer-ink)]"
+            : "bg-current"
         } ${clamped === null ? "w-1/2 animate-pulse motion-reduce:animate-none" : ""}`}
         style={clamped === null ? undefined : { width: `${clamped}%` }}
       />
@@ -225,9 +227,9 @@ function MediaUploadProgress({ percent }: { percent: number | null }) {
     <div
       role="status"
       aria-live="polite"
-      className="space-y-1 rounded-[10px] bg-[color-mix(in_srgb,var(--color-backdrop)_65%,transparent)] px-2.5 py-2 text-white"
+      className="space-y-1 rounded-[10px] bg-[var(--color-viewer-scrim)] px-2.5 py-2 text-[color:var(--color-viewer-ink)]"
     >
-      <p className="text-[11px] leading-4 text-white/85">
+      <p className="text-[11px] leading-4 text-[color:var(--color-viewer-soft)]">
         {clamped === null ? "Uploading media…" : `Uploading ${clamped}%`}
       </p>
       <MediaProgressBar
@@ -303,7 +305,7 @@ function MediaTileState({
         onClick={onClick}
         disabled={disabled}
         aria-label={label}
-        className={`${className} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-50`}
+        className={`${className} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor] disabled:opacity-50`}
       >
         {children}
       </button>
@@ -935,7 +937,7 @@ export function MediaView({
         ) : (
           <Icon className="h-7 w-7 shrink-0 animate-pulse opacity-60 motion-reduce:animate-none" />
         )}
-        <div className="absolute inset-x-0 bottom-0 space-y-1.5 bg-[color-mix(in_srgb,var(--color-backdrop)_50%,transparent)] px-2.5 py-2">
+        <div className="absolute inset-x-0 bottom-0 space-y-1.5 bg-[var(--color-viewer-scrim)] px-2.5 py-2">
           <MediaProgressBar
             percent={null}
             label={`Loading ${kindLabel.toLowerCase()}`}
@@ -1017,7 +1019,7 @@ export function MediaView({
             <a
               href={url}
               download={downloadFileName(media)}
-              className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-[10px] border border-[color-mix(in_srgb,currentColor_28%,transparent)] px-2.5 text-[11px] font-medium text-current hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+              className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-[10px] border border-[color-mix(in_srgb,currentColor_28%,transparent)] px-2.5 text-[11px] font-medium text-current hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor]"
               aria-label={`Download ${fileCard.title}`}
             >
               <DownloadIcon className="h-4 w-4 shrink-0" />
@@ -1082,7 +1084,7 @@ export function MediaView({
             <button
               type="button"
               onClick={openViewer}
-              className="relative block aspect-square w-full overflow-hidden rounded-[10px] bg-[color-mix(in_srgb,currentColor_8%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+              className="relative block aspect-square w-full overflow-hidden rounded-[10px] bg-[color-mix(in_srgb,currentColor_8%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor]"
               aria-label={`Open photo from ${senderLabel}`}
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -1118,7 +1120,7 @@ export function MediaView({
               <button
                 type="button"
                 onClick={openViewer}
-                className="group/media relative block h-full w-full overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset"
+                className="group/media relative block h-full w-full overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor] focus-visible:ring-inset"
                 aria-label={`Open photo from ${senderLabel}`}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -1156,7 +1158,7 @@ export function MediaView({
             <button
               type="button"
               onClick={openViewer}
-              className="relative grid aspect-square w-full place-items-center overflow-hidden rounded-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+              className="relative grid aspect-square w-full place-items-center overflow-hidden rounded-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor]"
               aria-label={`Open sticker from ${senderLabel}`}
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -1178,7 +1180,7 @@ export function MediaView({
           <button
             type="button"
             onClick={openViewer}
-            className="relative block max-w-full overflow-hidden rounded-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+            className="relative block max-w-full overflow-hidden rounded-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor]"
             style={{
               width: stickerBox.width,
               maxWidth: "100%",
@@ -1210,7 +1212,7 @@ export function MediaView({
             <button
               type="button"
               onClick={openViewer}
-              className="relative block aspect-square w-full overflow-hidden rounded-[10px] bg-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+              className="relative block aspect-square w-full overflow-hidden rounded-[10px] bg-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor]"
               aria-label={`Open video from ${senderLabel}`}
             >
               <video
@@ -1249,7 +1251,7 @@ export function MediaView({
               <button
                 type="button"
                 onClick={openViewer}
-                className="absolute right-2 top-2 grid h-11 w-11 place-items-center rounded-[12px] border border-white/20 bg-black/50 text-white hover:bg-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+                className="absolute right-2 top-2 grid h-11 w-11 place-items-center rounded-[12px] border border-white/20 bg-black/50 text-white hover:bg-black/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor]"
                 aria-label="Open video in viewer"
               >
                 <MaximizeIcon className="h-4 w-4" />
@@ -1410,7 +1412,7 @@ function VoicePlayer({
           <button
             type="button"
             onClick={toggle}
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-signal text-accent-ink transition-transform active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-paper)]"
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-signal text-accent-ink transition-transform active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-paper)]"
             aria-label={playing ? "Pause voice message" : "Play voice message"}
           >
             {playing ? (
@@ -1445,12 +1447,12 @@ function VoicePlayer({
               onChange={(event: ChangeEvent<HTMLInputElement>) =>
                 seek(Number(event.target.value))
               }
-              className="absolute inset-0 h-7 w-full cursor-pointer opacity-0"
+              className="absolute inset-x-0 top-1/2 h-11 w-full -translate-y-1/2 cursor-pointer opacity-0 focus-visible:opacity-100 motion-reduce:transition-none"
               aria-label="Seek voice message"
             />
           </div>
 
-          <span className="shrink-0 text-[11px] leading-4 tabular-nums opacity-70">
+          <span className="shrink-0 text-[11px] leading-4 tabular-nums media-bubble-muted">
             {formatClock(current)} / {formatClock(duration)}
           </span>
         </div>
@@ -1464,7 +1466,7 @@ function VoicePlayer({
             <button
               type="button"
               onClick={cycleSpeed}
-              className="min-h-11 min-w-11 shrink-0 rounded-[10px] px-1.5 text-[11px] tabular-nums text-current opacity-75 hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)] hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+              className="min-h-11 min-w-11 shrink-0 rounded-[10px] px-1.5 text-[11px] tabular-nums text-current hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor] motion-reduce:transition-none"
               aria-label={`Playback speed ${speed} times. Change speed.`}
             >
               {speed}x
@@ -1472,7 +1474,7 @@ function VoicePlayer({
             <a
               href={url}
               download={fileName ?? "voice-message"}
-              className="grid h-11 w-11 shrink-0 place-items-center rounded-[10px] text-current opacity-75 hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)] hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+              className="grid h-11 w-11 shrink-0 place-items-center rounded-[10px] text-current hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor] motion-reduce:transition-none"
               aria-label="Download voice message"
             >
               <DownloadIcon className="h-4 w-4" />
@@ -1509,7 +1511,7 @@ function VoicePlayer({
               type="button"
               onClick={() => setTranscriptOpen((value) => !value)}
               aria-expanded={transcriptOpen}
-              className="min-h-11 inline-flex items-center text-[11px] leading-4 text-current opacity-70 underline decoration-current/30 underline-offset-4 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
+              className="min-h-11 inline-flex items-center text-[11px] leading-4 text-current underline decoration-current/30 underline-offset-4 hover:bg-[color-mix(in_srgb,currentColor_8%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor]"
             >
               {transcriptOpen ? "Hide transcript" : "Show transcript"}
             </button>
@@ -1525,7 +1527,7 @@ function VoicePlayer({
         <MediaUploadProgress percent={uploadPercent} />
       ) : null}
       {playbackError ? (
-        <p role="alert" className="text-[11px] leading-4 text-danger">
+        <p role="alert" className="text-[11px] leading-4 bubble-danger">
           {playbackError}
         </p>
       ) : null}

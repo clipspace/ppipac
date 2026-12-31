@@ -137,7 +137,7 @@ function ZoomOutIcon({ className = "h-4 w-4" }: { className?: string }) {
 }
 
 const ghostButtonClass =
-  "inline-grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-white/20 bg-black/45 text-white transition-colors hover:bg-white/15 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:opacity-45";
+  "inline-grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-white/20 bg-black/45 text-white transition-colors motion-reduce:transition-none hover:bg-white/15 active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-viewer-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:opacity-45";
 
 function errorTextFor(
   cause: unknown,
@@ -245,7 +245,7 @@ function LightboxVideo({
 
   return (
     <div
-      className="relative flex h-full w-full items-center justify-center bg-black"
+      className="relative flex h-full w-full items-center justify-center bg-black text-[color:var(--color-viewer-ink)]"
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) onToggleChrome();
       }}
@@ -332,7 +332,7 @@ function LightboxVideo({
             event.stopPropagation();
             togglePlayback();
           }}
-          className="absolute grid h-14 w-14 place-items-center rounded-full bg-signal text-accent-ink shadow-[var(--shadow-card)] transition-transform active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+          className="absolute grid h-14 w-14 place-items-center rounded-full bg-[var(--color-viewer-signal)] text-[var(--color-viewer-accent-ink)] shadow-[var(--shadow-card)] transition-transform motion-reduce:transition-none active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-viewer-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-black"
           aria-label="Play video"
         >
           <PlayIcon className="h-6 w-6" />
@@ -365,7 +365,7 @@ function LightboxVideo({
             onChange={(event: ChangeEvent<HTMLInputElement>) =>
               seek(Number(event.target.value))
             }
-            className="h-11 min-w-0 flex-1 cursor-pointer accent-[var(--color-signal)]"
+            className="h-11 min-w-0 flex-1 cursor-pointer accent-[var(--color-viewer-signal)] focus-visible:outline-[color:var(--color-viewer-focus)]"
             aria-label={`Seek ${label}`}
           />
           <button
@@ -694,7 +694,7 @@ export function MediaLightbox({
       aria-modal="true"
       aria-label={activeTitle}
       tabIndex={-1}
-      className="fixed inset-0 z-[80] flex flex-col overflow-hidden bg-black text-white focus:outline-none"
+      className="fixed inset-0 z-[80] flex flex-col overflow-hidden bg-black text-[color:var(--color-viewer-ink)] focus:outline-none"
       onFocusCapture={() => {
         if (!chrome) setChrome(true);
       }}
@@ -741,7 +741,7 @@ export function MediaLightbox({
                 event.stopPropagation();
                 retryLoad();
               }}
-              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/25 bg-black/45 px-3.5 text-[13px] font-medium text-white hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+              className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/25 bg-black/45 px-3.5 text-[13px] font-medium text-white hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-viewer-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-black"
             >
               <RetryIcon className="h-4 w-4" />
               {t("common.tryAgain")}
@@ -800,7 +800,7 @@ export function MediaLightbox({
         inert={!chrome}
       >
         {exportError ? (
-          <div role="alert" className="flex flex-wrap items-center gap-2 text-[11px] leading-4 text-danger">
+          <div role="alert" className="flex flex-wrap items-center gap-2 text-[11px] leading-4 text-[color:var(--color-viewer-danger)]">
             <span>{exportError}</span>
             {exportFailedAction ? (
               <button
@@ -825,13 +825,13 @@ export function MediaLightbox({
               role="progressbar"
               aria-label={exporting === "save" ? "Saving media" : "Preparing media"}
             >
-              <div className="h-full w-1/2 animate-pulse rounded-full bg-signal motion-reduce:animate-none" />
+              <div className="h-full w-1/2 animate-pulse rounded-full bg-[var(--color-viewer-signal)] motion-reduce:animate-none" />
             </div>
           </div>
         ) : null}
 
         {notice ? (
-          <p role="status" className="text-[11px] leading-4 text-signal">
+          <p role="status" className="text-[11px] leading-4 text-[color:var(--color-viewer-signal)]">
             {notice}
           </p>
         ) : null}
@@ -891,7 +891,7 @@ export function MediaLightbox({
                   type="button"
                   onClick={() => void runExport("save")}
                   disabled={exporting !== null}
-                  className="inline-flex h-11 items-center gap-2 rounded-xl border border-white/25 bg-black/45 px-3.5 text-[13px] font-medium text-white hover:bg-white/15 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:opacity-45"
+                  className="inline-flex h-11 items-center gap-2 rounded-xl border border-white/25 bg-black/45 px-3.5 text-[13px] font-medium text-white hover:bg-white/15 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-viewer-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:opacity-45"
                   aria-label={`Save ${kindLower}`}
                 >
                   <DownloadIcon className="h-4 w-4" />
@@ -901,7 +901,7 @@ export function MediaLightbox({
                   type="button"
                   onClick={() => void runExport("share")}
                   disabled={exporting !== null}
-                  className="inline-flex h-11 items-center gap-2 rounded-xl border border-white/25 bg-black/45 px-3.5 text-[13px] font-medium text-white hover:bg-white/15 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:opacity-45"
+                  className="inline-flex h-11 items-center gap-2 rounded-xl border border-white/25 bg-black/45 px-3.5 text-[13px] font-medium text-white hover:bg-white/15 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-viewer-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:opacity-45"
                   aria-label={`Share ${kindLower}`}
                 >
                   <ShareIcon className="h-4 w-4" />

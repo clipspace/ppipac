@@ -201,6 +201,18 @@ export const MediaZoomableImage = forwardRef<MediaZoomHandle, MediaZoomableImage
     const [natural, setNatural] = useState<Size | null>(null);
     const [transform, setTransform] = useState<Transform>({ scale: 1, x: 0, y: 0 });
     const [interacting, setInteracting] = useState(false);
+    const [reducedMotion, setReducedMotion] = useState(false);
+
+    useEffect(() => {
+      if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+        return;
+      }
+      const query = window.matchMedia("(prefers-reduced-motion: reduce)");
+      const update = () => setReducedMotion(query.matches);
+      update();
+      query.addEventListener?.("change", update);
+      return () => query.removeEventListener?.("change", update);
+    }, []);
 
     const containerSizeRef = useRef<Size>({ width: 0, height: 0 });
     const naturalRef = useRef<Size | null>(null);
@@ -644,9 +656,10 @@ export const MediaZoomableImage = forwardRef<MediaZoomHandle, MediaZoomableImage
           className="flex h-full w-full items-center justify-center motion-reduce:transition-none"
           style={{
             transform: `translate3d(${transform.x}px, ${transform.y}px, 0) scale(${transform.scale})`,
-            transition: interacting
-              ? "none"
-              : "transform var(--motion-base) var(--ease-out)",
+            transition:
+              interacting || reducedMotion
+                ? "none"
+                : "transform var(--motion-base) var(--ease-out)",
             willChange: zoomed || interacting ? "transform" : "auto",
           }}
         >

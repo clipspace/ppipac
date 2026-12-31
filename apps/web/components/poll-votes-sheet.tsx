@@ -57,7 +57,7 @@ export function PollVotesSheet({
       description={poll.question}
       width="sm"
     >
-      <div className="space-y-5">
+      <div className="space-y-5 pb-[max(0.5rem,var(--safe-bottom))]">
         {groups.map(({ option, voters }) => {
           const count = counts[option.id] ?? 0;
           const countLabel =

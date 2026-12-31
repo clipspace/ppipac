@@ -11,7 +11,6 @@ import {
 } from "@/components/poll-voters";
 import { PollVotesSheet } from "@/components/poll-votes-sheet";
 import { ConfirmDialog } from "@/components/ui/confirm";
-import { Button } from "@/components/ui/button";
 import { CheckIcon } from "@/components/ui/icons";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import type { Capabilities, ChatSource, Poll } from "@/lib/beta";
@@ -148,8 +147,8 @@ export function PollCard({
       ? "var(--color-bubble-out-ink)"
       : "var(--color-bubble-in-ink)",
     "--poll-soft": outgoing
-      ? "var(--color-bubble-out-soft)"
-      : "var(--color-bubble-in-soft)",
+      ? "var(--color-bubble-out-muted)"
+      : "var(--color-bubble-in-muted)",
     "--poll-fill": outgoing
       ? "var(--color-bubble-out)"
       : "var(--color-bubble-in)",
@@ -162,7 +161,12 @@ export function PollCard({
     "--poll-link": outgoing
       ? "var(--color-bubble-out-ink)"
       : "var(--color-signal)",
+    "--poll-danger": outgoing
+      ? "var(--color-bubble-out-danger)"
+      : "var(--color-danger)",
   } as CSSProperties;
+  const pollCardButton =
+    "inline-flex min-h-11 select-none items-center justify-center gap-2 rounded-xl border px-3.5 text-xs font-medium transition-[color,background-color,border-color,transform] motion-reduce:transition-none active:scale-[0.98] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--poll-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[color:var(--poll-fill)] disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100";
 
   function voteHint(): string {
     if (poll.closed) return t("poll.hintClosed");
@@ -266,7 +270,7 @@ export function PollCard({
           const checkedNow = checked.includes(option.id);
           const entries = votersByOption[option.id] ?? [];
           const optionClass = [
-            "group flex min-h-11 items-center gap-2.5 rounded-[12px] px-2 py-2 transition-[background-color,opacity] duration-150",
+            "group flex min-h-11 items-center gap-2.5 rounded-[12px] px-2 py-2 transition-[background-color,opacity] duration-150 motion-reduce:transition-none",
             acceptingVotes ? "cursor-pointer active:opacity-75" : "cursor-default",
             checkedNow
               ? "bg-[color-mix(in_srgb,var(--poll-ink)_14%,transparent)]"
@@ -289,7 +293,7 @@ export function PollCard({
                 : "border-[color:var(--color-edge)] bg-transparent text-transparent",
           ].join(" ");
           const optionTextClass = [
-            "block break-words text-base leading-[21px] text-[color:var(--poll-ink)]",
+            "block break-words text-message leading-[21px] text-[color:var(--poll-ink)]",
             checkedNow ? "font-bold" : "font-semibold",
           ].join(" ");
           return (
@@ -410,24 +414,24 @@ export function PollCard({
 
       <div className="flex flex-wrap items-center gap-2">
         {showSubmit ? (
-          <Button
-            variant="secondary"
-            size="sm"
+          <button
+            type="button"
             onClick={() => void castVote(selected)}
             disabled={pending || selected.length === 0}
+            className={`${pollCardButton} border-[color:color-mix(in_srgb,var(--poll-ink)_70%,transparent)] bg-transparent text-[color:var(--poll-ink)] hover:bg-[color-mix(in_srgb,var(--poll-ink)_10%,transparent)]`}
           >
             {pending ? t("poll.recording") : t("poll.vote")}
-          </Button>
+          </button>
         ) : null}
         {canClose && !closed ? (
-          <Button
-            variant="quiet"
-            size="sm"
+          <button
+            type="button"
             onClick={() => setCloseOpen(true)}
             disabled={closing}
+            className={`${pollCardButton} border-transparent bg-transparent text-[color:var(--poll-soft)] hover:bg-[color-mix(in_srgb,var(--poll-ink)_10%,transparent)] hover:text-[color:var(--poll-ink)]`}
           >
             {closing ? t("poll.closing") : t("poll.close")}
-          </Button>
+          </button>
         ) : null}
         {closed ? (
           <span className="text-micro leading-[15.4px] text-[color:var(--poll-soft)]">
@@ -439,7 +443,7 @@ export function PollCard({
       {error ? (
         <p
           role="alert"
-          className="text-micro leading-[15.4px] text-danger"
+          className="text-micro leading-[15.4px] text-[color:var(--poll-danger)]"
         >
           {error}
         </p>

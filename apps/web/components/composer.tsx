@@ -134,7 +134,7 @@ const DEFAULT_COMPOSER_EMOJIS = [
 ] as const;
 
 const GHOST_ICON_BUTTON =
-  "grid h-11 w-11 shrink-0 place-items-center rounded-full text-moss transition-colors hover:bg-paper-sunk hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper disabled:cursor-not-allowed disabled:opacity-40 active:scale-[0.97] disabled:active:scale-100";
+  "grid h-11 w-11 shrink-0 place-items-center rounded-full text-moss transition-colors motion-reduce:transition-none hover:bg-paper-sunk hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper disabled:cursor-not-allowed disabled:opacity-40 active:scale-[0.97] motion-reduce:active:scale-100 disabled:active:scale-100";
 
 /** One square action in the mobile-style attach sheet above the pill. */
 function ComposerMenuTile({
@@ -1144,7 +1144,7 @@ export function Composer({
           </div>
         ) : null}
 
-        <div className="mx-auto flex w-full max-w-3xl items-end gap-2 px-2 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        <div className="mx-auto flex w-full max-w-3xl items-end gap-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-1 sm:gap-2">
           <div
             className={`flex min-w-0 flex-1 items-end rounded-[var(--radius-composer)] border bg-paper-raised transition-colors focus-within:border-signal focus-within:ring-2 focus-within:ring-signal focus-within:ring-offset-2 focus-within:ring-offset-paper ${
               dragActive ? "border-signal" : "border-rule"
@@ -1181,7 +1181,7 @@ export function Composer({
               }
               maxLength={65536}
               disabled={pending}
-              className="block max-h-[7.5rem] min-h-11 min-w-0 flex-1 resize-none border-0 bg-transparent py-[11px] pl-3 pr-1 text-base leading-[22px] text-ink placeholder:text-moss focus-visible:outline-none disabled:opacity-60"
+              className="block min-h-11 min-w-[4rem] max-h-[7.5rem] flex-1 resize-none border-0 bg-transparent py-[11px] pl-3 pr-1 text-message leading-[22px] text-ink placeholder:text-moss focus-visible:outline-none disabled:opacity-60"
             />
             <button
               ref={emojiButtonRef}
@@ -1194,7 +1194,7 @@ export function Composer({
               title="Emoji"
               aria-expanded={emojiOpen}
               aria-haspopup="dialog"
-              className={GHOST_ICON_BUTTON}
+              className={`${GHOST_ICON_BUTTON} ${hasComposerMenu ? "hidden sm:grid" : ""}`}
             >
               <SmileIcon className="h-5 w-5" />
             </button>
@@ -1388,6 +1388,14 @@ export function Composer({
             className="absolute bottom-full left-2 right-2 z-30 mb-2 rounded-[var(--radius-sheet)] border border-edge bg-paper-raised p-2.5 shadow-[var(--shadow-card)] sm:left-2 sm:right-auto sm:w-80"
           >
             <div className="grid grid-cols-3 gap-1">
+              <ComposerMenuTile
+                icon={<SmileIcon className="h-5 w-5" />}
+                label="Emoji"
+                onClick={() => {
+                  setAttachMenuOpen(false);
+                  setEmojiOpen(true);
+                }}
+              />
               {canAttachMedia ? (
                 <ComposerMenuTile
                   icon={<ImageIcon className="h-5 w-5" />}

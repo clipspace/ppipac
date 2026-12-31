@@ -197,6 +197,24 @@
   --focus-ring-width: 2px;
   --focus-ring-offset: 2px;
 
+  /* Fixed always-dark viewer palette. Independent of data-appearance-scheme
+     so controls/status never disappear on black in light modes. */
+  --color-viewer-surface: #000000;
+  --color-viewer-ink: #ffffff;
+  --color-viewer-soft: #e6e6e6;
+  --color-viewer-muted: #b3b3b3;
+  --color-viewer-scrim: rgb(0 0 0 / 0.55);
+  --color-viewer-signal: #ec2555;
+  --color-viewer-accent-ink: #000000;
+  --color-viewer-danger: #ff9a9a;
+  --color-viewer-focus: #ffffff;
+
+  /* Derived bubble ink tokens: full-opacity, WCAG-AA-safe on each bubble.
+     The registry tokens above stay pinned; these only feed readable text. */
+  --color-bubble-in-muted: var(--color-bubble-in-soft);
+  --color-bubble-out-muted: var(--color-bubble-out-soft);
+  --color-bubble-out-danger: #000000;
+
   /* Mobile motion vocabulary (ms). */
   --motion-press: 120ms;
   --motion-quick: 160ms;
@@ -206,6 +224,7 @@
   /* Layout geometry shared with mobile theme.ts / variant.ts. */
   --bubble-radius: 16px;
   --bubble-tail-radius: 0px;
+  --bubble-tail-corner: var(--bubble-radius);
   --bubble-max-width: 79%;
   --bubble-pad-x: 9px;
   --bubble-pad-y: 6px;
@@ -615,6 +634,59 @@ html[data-appearance-scheme="light"] {
   --color-press: rgb(0 0 0 / 0.06);
 }
 
+/* AA-safe derived bubble copy. These target bubble descendants instead of the
+   registry blocks above, so the appearance parity tests keep seeing the exact
+   mirrored tokens from lib/appearance.ts. */
+html[data-appearance="yord"][data-appearance-scheme="light"] .msg-group,
+html[data-appearance="yord"][data-appearance-scheme="light"] .yord-bubble {
+  --color-bubble-out-danger: #ffffff;
+}
+html[data-appearance="ppipac"][data-appearance-scheme="dark"] .msg-group,
+html[data-appearance="ppipac"][data-appearance-scheme="dark"] .yord-bubble {
+  --color-bubble-out-danger: #ffb3a8;
+}
+html[data-appearance="ppipac"][data-appearance-scheme="light"] .msg-group,
+html[data-appearance="ppipac"][data-appearance-scheme="light"] .yord-bubble {
+  --color-bubble-out-danger: #b3261e;
+}
+html[data-appearance="whatsapp"][data-appearance-scheme="dark"] .msg-group,
+html[data-appearance="whatsapp"][data-appearance-scheme="dark"] .yord-bubble {
+  --color-bubble-out-danger: #ffd6d6;
+}
+html[data-appearance="whatsapp"][data-appearance-scheme="light"] .msg-group,
+html[data-appearance="whatsapp"][data-appearance-scheme="light"] .yord-bubble {
+  --color-bubble-out-danger: #b3261e;
+}
+html[data-appearance="beeper"][data-appearance-scheme="dark"] .msg-group,
+html[data-appearance="beeper"][data-appearance-scheme="dark"] .yord-bubble,
+html[data-appearance="beeper"][data-appearance-scheme="light"] .msg-group,
+html[data-appearance="beeper"][data-appearance-scheme="light"] .yord-bubble,
+html[data-appearance="instagram"][data-appearance-scheme="dark"] .msg-group,
+html[data-appearance="instagram"][data-appearance-scheme="dark"] .yord-bubble,
+html[data-appearance="instagram"][data-appearance-scheme="light"] .msg-group,
+html[data-appearance="instagram"][data-appearance-scheme="light"] .yord-bubble {
+  --color-bubble-out-danger: #ffffff;
+}
+
+/* Some client soft tokens fall below 4.5:1 on their own bubble fill; promote
+   only those bubbles' muted copy to the full-passing ink token. */
+html[data-appearance="whatsapp"][data-appearance-scheme="dark"] .msg-group-out,
+html[data-appearance="whatsapp"][data-appearance-scheme="dark"] .yord-bubble-out,
+html[data-appearance="beeper"][data-appearance-scheme="dark"] .msg-group-out,
+html[data-appearance="beeper"][data-appearance-scheme="dark"] .yord-bubble-out,
+html[data-appearance="beeper"][data-appearance-scheme="light"] .msg-group-out,
+html[data-appearance="beeper"][data-appearance-scheme="light"] .yord-bubble-out,
+html[data-appearance="instagram"][data-appearance-scheme="dark"] .msg-group-out,
+html[data-appearance="instagram"][data-appearance-scheme="dark"] .yord-bubble-out,
+html[data-appearance="instagram"][data-appearance-scheme="light"] .msg-group-out,
+html[data-appearance="instagram"][data-appearance-scheme="light"] .yord-bubble-out {
+  --color-bubble-out-muted: var(--color-bubble-out-ink);
+}
+html[data-appearance="instagram"][data-appearance-scheme="light"] .msg-group-in,
+html[data-appearance="instagram"][data-appearance-scheme="light"] .yord-bubble-in {
+  --color-bubble-in-muted: var(--color-bubble-in-ink);
+}
+
 /* Non-YORD modes keep Instrument Sans + Bricolage Grotesque. Default theme is
    YORD, so restore the older pair for every other look. */
 html[data-appearance]:not([data-appearance="yord"]) {
@@ -631,6 +703,7 @@ html[data-appearance]:not([data-appearance="yord"]) {
 html[data-appearance="yord"] {
   --bubble-radius: 16px;
   --bubble-tail-radius: 0px;
+  --bubble-tail-corner: var(--bubble-radius);
   --bubble-pad-x: 9px;
   --bubble-pad-y: 6px;
   --bubble-pad-bottom: 8px;
@@ -641,6 +714,7 @@ html[data-appearance="yord"] {
 html[data-appearance="ppipac"] {
   --bubble-radius: 16px;
   --bubble-tail-radius: 4px;
+  --bubble-tail-corner: var(--bubble-tail-radius);
   --bubble-pad-x: 11px;
   --bubble-pad-y: 8px;
   --bubble-pad-bottom: 10px;
@@ -650,6 +724,7 @@ html[data-appearance="ppipac"] {
 html[data-appearance="whatsapp"] {
   --bubble-radius: 10px;
   --bubble-tail-radius: 0px;
+  --bubble-tail-corner: var(--bubble-radius);
   --bubble-pad-x: 10px;
   --bubble-pad-y: 6px;
   --bubble-pad-bottom: 6px;
@@ -662,6 +737,7 @@ html[data-appearance="whatsapp"] {
 html[data-appearance="beeper"] {
   --bubble-radius: 18px;
   --bubble-tail-radius: 0px;
+  --bubble-tail-corner: var(--bubble-radius);
   --bubble-pad-x: 11px;
   --bubble-pad-y: 8px;
   --bubble-pad-bottom: 10px;
@@ -671,6 +747,7 @@ html[data-appearance="beeper"] {
 html[data-appearance="instagram"] {
   --bubble-radius: 18px;
   --bubble-tail-radius: 0px;
+  --bubble-tail-corner: var(--bubble-radius);
   --bubble-pad-x: 11px;
   --bubble-pad-y: 8px;
   --bubble-pad-bottom: 10px;
@@ -978,12 +1055,12 @@ html[data-appearance="instagram"] {
     width: 100%;
     min-height: 2.75rem;
     padding: 0.625rem 0.75rem;
-    border: 1px solid transparent;
+    border: 1px solid var(--color-control-edge);
     border-radius: var(--radius-card);
     background: var(--color-paper-raised);
     color: var(--color-ink);
     font-family: var(--font-sans);
-    font-size: 0.9375rem;
+    font-size: 1rem;
     line-height: 1.4;
     transition: border-color var(--motion-press) var(--ease-out);
   }
@@ -995,7 +1072,8 @@ html[data-appearance="instagram"] {
   .yord-input:focus,
   .yord-input:focus-visible {
     border-color: var(--color-signal);
-    outline: none;
+    outline: 2px solid var(--color-signal);
+    outline-offset: 2px;
   }
 
   .yord-input[aria-invalid="true"] {
@@ -1250,14 +1328,14 @@ html[data-appearance="instagram"] {
     margin-right: auto;
     background: var(--color-bubble-in);
     color: var(--color-bubble-in-ink);
-    border-bottom-left-radius: var(--bubble-tail-radius);
+    border-bottom-left-radius: var(--bubble-tail-corner, var(--bubble-radius));
   }
 
   .yord-bubble-out {
     margin-left: auto;
     background: var(--color-bubble-out);
     color: var(--color-bubble-out-ink);
-    border-bottom-right-radius: var(--bubble-tail-radius);
+    border-bottom-right-radius: var(--bubble-tail-corner, var(--bubble-radius));
   }
 
   .yord-bubble-meta {
@@ -1540,14 +1618,14 @@ html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-in {
   margin-right: auto;
   background: var(--color-bubble-in);
   color: var(--color-bubble-in-ink);
-  border-bottom-left-radius: var(--bubble-tail-radius, 0px);
+  border-bottom-left-radius: var(--bubble-tail-corner, var(--bubble-radius)) !important;
 }
 
 html[data-appearance]:not([data-appearance="ppipac"]) .msg-group-out {
   margin-left: auto;
   background: var(--color-bubble-out);
   color: var(--color-bubble-out-ink);
-  border-bottom-right-radius: var(--bubble-tail-radius, 0px);
+  border-bottom-right-radius: var(--bubble-tail-corner, var(--bubble-radius)) !important;
 }
 
 html[data-appearance]:not([data-appearance="ppipac"]) .msg-meta {
@@ -1632,11 +1710,20 @@ html[data-appearance="yord"][data-appearance-scheme] .msg-group.msg-group {
 }
 
 html[data-appearance="yord"][data-appearance-scheme] .msg-group.msg-group-in {
-  border-bottom-left-radius: var(--bubble-tail-radius);
+  border-bottom-left-radius: var(--bubble-tail-corner, var(--bubble-radius));
 }
 
 html[data-appearance="yord"][data-appearance-scheme] .msg-group.msg-group-out {
-  border-bottom-right-radius: var(--bubble-tail-radius);
+  border-bottom-right-radius: var(--bubble-tail-corner, var(--bubble-radius));
+}
+
+/* ppipac keeps its 4 px tail corner via --bubble-tail-corner, while YORD and
+   the other zero-tail looks stay fully rounded (16/10/18 px). */
+html[data-appearance="ppipac"] .msg-group-in {
+  border-bottom-left-radius: var(--bubble-tail-corner, var(--bubble-radius)) !important;
+}
+html[data-appearance="ppipac"] .msg-group-out {
+  border-bottom-right-radius: var(--bubble-tail-corner, var(--bubble-radius)) !important;
 }
 
 html[data-appearance="yord"] .dialog-panel {
@@ -1721,4 +1808,38 @@ html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .reaction-chip 
   border-color: color-mix(in srgb, currentColor 34%, transparent);
   background: color-mix(in srgb, currentColor 12%, transparent);
   border-radius: 999px;
+}
+
+/* Bubble-aware text helpers: media captions/errors and poll errors never fall
+   back to dimmed currentColor or theme danger on the outgoing bubble. */
+.media-bubble-muted {
+  color: var(--color-bubble-in-muted);
+}
+.msg-group-out .media-bubble-muted,
+.yord-bubble-out .media-bubble-muted {
+  color: var(--color-bubble-out-muted);
+}
+.bubble-danger {
+  color: var(--color-danger);
+}
+.msg-group-out .bubble-danger,
+.yord-bubble-out .bubble-danger,
+.msg-group-out .text-danger,
+.yord-bubble-out .text-danger {
+  color: var(--color-bubble-out-danger);
+}
+.msg-group-out .bg-danger,
+.yord-bubble-out .bg-danger {
+  background-color: var(--color-bubble-out-danger);
+}
+
+/* iOS Safari zooms focused form fields under 16 px; keep mobile fields at
+   16 px without changing the desktop type scale. Unlayered so it also wins
+   over legacy `text-base` utility classes at this breakpoint. */
+@media (max-width: 767px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: 1rem;
+  }
 }
