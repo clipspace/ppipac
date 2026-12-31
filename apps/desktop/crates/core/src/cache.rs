@@ -26,6 +26,7 @@ const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
+PRAGMA secure_delete = ON;
 
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -273,6 +274,10 @@ impl Cache {
     fn purge_unsealed_content(&self) -> Result<()> {
         let pattern = format!("{SEALED_PREFIX}%");
         let connection = self.lock();
+        connection
+            .execute_batch("PRAGMA secure_delete = ON;")
+            .map_err(cache_error)?;
+        let mut removed = 0_usize;
         for sql in [
             "DELETE FROM chats WHERE json NOT LIKE ?1 OR (last_message_json IS NOT NULL AND last_message_json NOT LIKE ?1)",
             "DELETE FROM messages WHERE json NOT LIKE ?1",
@@ -283,8 +288,15 @@ impl Cache {
             "DELETE FROM chat_meta WHERE json NOT LIKE ?1",
             "DELETE FROM drafts WHERE text NOT LIKE ?1",
         ] {
-            connection
+            removed += connection
                 .execute(sql, params![pattern])
+                .map_err(cache_error)?;
+        }
+        if removed > 0 {
+            // Overwrite freed pages and drop old WAL frames so pre-upgrade
+            // plaintext cannot linger in the SQLite file.
+            connection
+                .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
                 .map_err(cache_error)?;
         }
         Ok(())
@@ -1749,6 +1761,35 @@ mod tests {
         cache.set_seal(None, None);
         assert!(!cache.has_seal());
         assert!(cache.get_message("local-1").expect("locked read").is_none());
+    }
+
+    #[test]
+    fn enabling_seal_purges_legacy_plaintext_from_disk_and_wal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("cache.sqlite3");
+        {
+            let cache = Cache::open(&path).expect("cache");
+            cache.upsert_chat(&chat("c1")).expect("chat");
+            cache
+                .upsert_message(&message("legacy-secret", "c1", "2026-12-02T18:00:01Z"))
+                .expect("message");
+            cache.set_draft("c1", "old plaintext draft").expect("draft");
+        }
+        let (dek, _) = test_dek();
+        {
+            let cache = Cache::open(&path).expect("cache");
+            cache.set_seal(Some(&dek), Some("alice"));
+            assert!(cache.load_chats().expect("chats").is_empty());
+            assert!(cache.get_message("legacy-secret").expect("get").is_none());
+        }
+        let mut raw = std::fs::read(&path).expect("main");
+        if let Ok(wal) = std::fs::read(path.with_extension("sqlite3-wal")) {
+            raw.extend_from_slice(&wal);
+        }
+        let text = String::from_utf8_lossy(&raw);
+        assert!(!text.contains("legacy-secret"));
+        assert!(!text.contains("Chat c1"));
+        assert!(!text.contains("old plaintext draft"));
     }
 
     #[test]

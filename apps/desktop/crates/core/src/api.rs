@@ -860,7 +860,7 @@ async fn check_response(response: Response) -> Result<Response> {
         "account_not_found" => CoreError::AccountNotFound,
         "poll_closed" => CoreError::PollClosed,
         "already_voted" => CoreError::AlreadyVoted,
-        "bridge_unavailable" => CoreError::BridgeUnavailable,
+        "bridge_unavailable" | "bad_gateway" => CoreError::BridgeUnavailable,
         _ => match status {
             StatusCode::UNAUTHORIZED => CoreError::Unauthorized,
             StatusCode::FORBIDDEN => CoreError::Http {
@@ -875,7 +875,6 @@ async fn check_response(response: Response) -> Result<Response> {
             StatusCode::GONE => CoreError::Gone,
             StatusCode::LOCKED => CoreError::Locked,
             StatusCode::CONFLICT => CoreError::Conflict { code, message },
-            StatusCode::BAD_GATEWAY => CoreError::BridgeUnavailable,
             _ => CoreError::Http {
                 status: status.as_u16(),
                 code,

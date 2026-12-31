@@ -1004,7 +1004,7 @@ async fn server_backup_routes_and_conflict_code_roundtrip() {
 }
 
 #[tokio::test]
-async fn server_backup_409_pending_and_unsupported_404_are_typed() {
+async fn server_backup_409_pending_and_502_codes_and_unsupported_404_are_typed() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/v1/export"))
@@ -1022,7 +1022,7 @@ async fn server_backup_409_pending_and_unsupported_404_are_typed() {
         .await;
     Mock::given(method("POST"))
         .and(path("/api/v1/backup/server/move"))
-        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+        .respond_with(ResponseTemplate::new(502).set_body_json(json!({
             "error": {"code": "verify_failed", "message": "bad"}
         })))
         .mount(&server)
@@ -1031,8 +1031,8 @@ async fn server_backup_409_pending_and_unsupported_404_are_typed() {
     let client = ApiClient::new(&server.uri()).expect("client");
     let status_error = client.server_backup_status().await.expect_err("404");
     assert!(ppipac_desktop_core::backup::is_server_backup_unsupported_error(&status_error));
-    let move_error = client.move_server_backups().await.expect_err("409");
-    assert!(matches!(move_error, CoreError::Conflict { .. }));
+    let move_error = client.move_server_backups().await.expect_err("502");
+    assert!(matches!(move_error, CoreError::Http { status: 502, .. }));
     assert_eq!(move_error.code(), Some("verify_failed"));
     assert_eq!(
         ppipac_desktop_core::backup::server_backup_error_message(&move_error),

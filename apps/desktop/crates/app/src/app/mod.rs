@@ -261,10 +261,19 @@ fn trusted_login_url(raw: &str) -> Option<String> {
     }
 }
 
-/// Open a validated Snapchat sign-in URL in the user's default browser.
+/// Trusted browser target: Snapchat sign-in pages or Google's exact OAuth
+/// page (Drive connect).
+fn trusted_browser_url(raw: &str) -> Option<String> {
+    if let Some(url) = trusted_login_url(raw) {
+        return Some(url);
+    }
+    backup::is_safe_drive_auth_url(raw).then(|| raw.trim().to_owned())
+}
+
+/// Open a validated sign-in URL in the user's default browser.
 fn open_login_url(raw: &str) -> Result<(), String> {
-    let url = trusted_login_url(raw)
-        .ok_or_else(|| "The sign-in link is not a Snapchat HTTPS URL.".to_owned())?;
+    let url = trusted_browser_url(raw)
+        .ok_or_else(|| "The sign-in link is not a trusted HTTPS URL.".to_owned())?;
     let mut command = if cfg!(target_os = "windows") {
         // rundll32 receives args directly (no cmd.exe shell metacharacters).
         let mut command = std::process::Command::new("rundll32");
@@ -574,9 +583,19 @@ pub enum Message {
     RegisterDone(Result<RegisterOutcome, String>),
     PinInput(String),
     SubmitUnlock,
-    UnlockDone(Result<UnlockOutcome, UnlockFailure>),
+    UnlockDone {
+        epoch: u64,
+        result: Result<UnlockOutcome, UnlockFailure>,
+    },
     SessionRestored(Result<SessionResponse, CoreError>),
-    ServerCheckDone(Result<(), CoreError>),
+    ServerCheckDone {
+        epoch: u64,
+        result: Result<(), CoreError>,
+    },
+    ServerCheckSessionChecked {
+        epoch: u64,
+        result: Result<(), CoreError>,
+    },
     ServerBackupRefresh,
     ServerBackupStatusLoaded(Result<ServerBackupStatus, CoreError>),
     ServerBackupMove,
@@ -940,6 +959,9 @@ pub struct App {
     pub dek: Option<SecretDek>,
     /// Non-error notice on the unlock screen (offline unlock, pending check).
     pub unlock_notice: Option<String>,
+    /// Bumped on every session/lock transition so late unlock or server-check
+    /// completions cannot mutate a newer session.
+    pub auth_epoch: u64,
     pub server_check_in_flight: bool,
     pub server_check_retry_at: Option<Instant>,
     /// Legacy server-backup gate state. `None` before the first status reply.
@@ -1183,6 +1205,7 @@ impl App {
             vault: None,
             dek: None,
             unlock_notice: None,
+            auth_epoch: 0,
             server_check_in_flight: false,
             server_check_retry_at: None,
             server_backup: None,
@@ -1613,6 +1636,7 @@ impl App {
                 self.auth_busy = false;
                 match result {
                     Ok(login) => {
+                        self.auth_epoch = self.auth_epoch.wrapping_add(1);
                         self.login_password.clear();
                         self.user = Some(login.user.clone());
                         self.vault = Some(login.vault.clone());
@@ -1764,6 +1788,7 @@ impl App {
                 self.auth_busy = false;
                 match result {
                     Ok(outcome) => {
+                        self.auth_epoch = self.auth_epoch.wrapping_add(1);
                         self.register_pin.clear();
                         self.register_pin_confirm.clear();
                         self.register_password.clear();
@@ -1804,6 +1829,7 @@ impl App {
                     return Task::none();
                 };
                 let pin = self.pin_input.clone();
+                let epoch = self.auth_epoch;
                 self.pin_input.clear();
                 self.auth_busy = true;
                 self.auth_error = None;
@@ -1877,10 +1903,13 @@ impl App {
                             server_check_pending,
                         })
                     },
-                    Message::UnlockDone,
+                    move |result| Message::UnlockDone { epoch, result },
                 )
             }
-            Message::UnlockDone(result) => {
+            Message::UnlockDone { epoch, result } => {
+                if epoch != self.auth_epoch {
+                    return Task::none();
+                }
                 self.auth_busy = false;
                 match result {
                     Ok(outcome) => {
@@ -1914,6 +1943,7 @@ impl App {
             }
             Message::SessionRestored(result) => match result {
                 Ok(session) => {
+                    self.auth_epoch = self.auth_epoch.wrapping_add(1);
                     self.user = Some(session.user.clone());
                     self.config.user = Some(session.user.clone());
                     self.config.username = Some(session.user.username.clone());
@@ -1959,7 +1989,10 @@ impl App {
                     self.restore_offline_session(&error)
                 }
             },
-            Message::ServerCheckDone(result) => {
+            Message::ServerCheckDone { epoch, result } => {
+                if epoch != self.auth_epoch {
+                    return Task::none();
+                }
                 self.server_check_in_flight = false;
                 match result {
                     Ok(()) => {
@@ -1979,24 +2012,52 @@ impl App {
                         }
                         vault::UnlockKeyDecision::Zeroize => {
                             if error.is_unauthorized() {
-                                self.session_lost();
-                            } else {
-                                self.cache.set_seal(None, None);
-                                self.dek = None;
-                                self.config.server_check_pending = false;
-                                let _ = self.store.save(&self.config);
-                                self.screen = Screen::Unlock;
-                                self.pin_input.clear();
-                                self.unlock_notice = None;
-                                self.auth_error = Some(
-                                    "The server rejected this vault key. Unlock again.".to_owned(),
+                                // `/auth/unlock` returns 401 for a rejected key
+                                // as well as an expired session. Disambiguate
+                                // with `/auth/session` before signing out.
+                                let Some(api) = self.api.clone() else {
+                                    self.session_lost();
+                                    return Task::none();
+                                };
+                                self.server_check_in_flight = true;
+                                return Task::perform(
+                                    async move {
+                                        api.session_with_timeout(UNLOCK_CONFIRM_TIMEOUT)
+                                            .await
+                                            .map(|_| ())
+                                    },
+                                    move |result| Message::ServerCheckSessionChecked {
+                                        epoch,
+                                        result,
+                                    },
                                 );
-                                self.reset_backup_state();
-                                self.close_drawer();
-                                self.start_screen_fade();
                             }
+                            self.enter_locked_state();
+                            self.auth_error = Some(
+                                "The server rejected this vault key. Unlock again.".to_owned(),
+                            );
                         }
                     },
+                }
+                Task::none()
+            }
+            Message::ServerCheckSessionChecked { epoch, result } => {
+                if epoch != self.auth_epoch {
+                    return Task::none();
+                }
+                self.server_check_in_flight = false;
+                match result {
+                    Err(error) if error.is_unauthorized() => self.session_lost(),
+                    Ok(()) => {
+                        self.enter_locked_state();
+                        self.auth_error =
+                            Some("The server rejected this vault key. Unlock again.".to_owned());
+                    }
+                    Err(_) => {
+                        // Could not disambiguate (transport/other); keep the
+                        // local session and retry later.
+                        self.server_check_retry_at = Some(Instant::now() + Duration::from_secs(10));
+                    }
                 }
                 Task::none()
             }
@@ -5363,6 +5424,16 @@ impl App {
     /// pretending a locked or ended session is still usable.
     fn report_error(&mut self, error: String) {
         if error.contains("vault is locked") || error.contains("Unlock to continue") {
+            if self.config.server_check_pending
+                && self.dek.is_some()
+                && self.screen == Screen::Workspace
+            {
+                // A server session that has not confirmed our locally opened
+                // key answers 423 until `/auth/unlock` succeeds; retry the
+                // confirmation instead of dropping the verified key.
+                self.server_check_retry_at = None;
+                return;
+            }
             self.enter_locked_state();
             self.toast(error, ToastTone::Info);
         } else if error.contains("session ended") || error.contains("Sign in again") {
@@ -5405,6 +5476,8 @@ impl App {
     /// Websocket lock notice). Purges cached conversations/drafts while the
     /// seal is still active so queued outgoing rows stay encrypted.
     fn enter_locked_state(&mut self) {
+        self.auth_epoch = self.auth_epoch.wrapping_add(1);
+        self.purge_media_cache();
         let _ = self.cache.purge_chat_cache();
         self.config.server_check_pending = false;
         let _ = self.store.save(&self.config);
@@ -5426,12 +5499,38 @@ impl App {
         self.thread_root = None;
         self.server_check_in_flight = false;
         self.server_check_retry_at = None;
+        self.media.clear();
+        self.view_once_open.clear();
+        self.view_once_opened.clear();
+        self.revealed.clear();
+        self.view_once_reveal.clear();
+        self.voice_downloads.clear();
         self.reset_backup_state();
         self.close_drawer();
         self.start_screen_fade();
     }
 
+    /// Remove decrypted attachment bytes cached on disk. Media caching is
+    /// shared across locks, so lock/logout must not leave plaintext files.
+    fn purge_media_cache(&self) {
+        let Some(dir) = &self.media_dir else {
+            return;
+        };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let _ = std::fs::remove_dir_all(&path);
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+
     fn session_lost(&mut self) {
+        self.auth_epoch = self.auth_epoch.wrapping_add(1);
         self.cache.set_seal(None, None);
         self.dek = None;
         self.config.token = None;
@@ -5452,6 +5551,14 @@ impl App {
     }
 
     fn clear_local_session(&mut self) {
+        self.auth_epoch = self.auth_epoch.wrapping_add(1);
+        self.purge_media_cache();
+        self.media.clear();
+        self.view_once_open.clear();
+        self.view_once_opened.clear();
+        self.revealed.clear();
+        self.view_once_reveal.clear();
+        self.voice_downloads.clear();
         self.dek = None;
         self.user = None;
         self.vault = None;
@@ -5733,6 +5840,7 @@ impl App {
         let (Some(dek), Some(api)) = (self.dek.clone(), self.api.clone()) else {
             return Task::none();
         };
+        let epoch = self.auth_epoch;
         self.server_check_in_flight = true;
         self.server_check_retry_at = None;
         Task::perform(
@@ -5741,7 +5849,7 @@ impl App {
                 api.unlock_with_timeout(encoded.as_str(), UNLOCK_CONFIRM_TIMEOUT)
                     .await
             },
-            Message::ServerCheckDone,
+            move |result| Message::ServerCheckDone { epoch, result },
         )
     }
 
@@ -9291,5 +9399,19 @@ mod tests {
         assert!(!form.multiple);
         assert!(!form.anonymous);
         assert!(form.expires_hours.is_empty());
+    }
+    #[test]
+    fn trusted_browser_url_accepts_snapchat_and_google_oauth_only() {
+        assert!(trusted_browser_url("https://accounts.snapchat.com/v2/login").is_some());
+        assert!(
+            trusted_browser_url("https://accounts.google.com/o/oauth2/v2/auth?client_id=x")
+                .is_some()
+        );
+        assert!(trusted_browser_url("http://accounts.google.com/o/oauth2/v2/auth").is_none());
+        assert!(
+            trusted_browser_url("https://accounts.google.com.evil.test/o/oauth2/v2/auth").is_none()
+        );
+        assert!(trusted_browser_url("https://evil.test/auth").is_none());
+        assert!(trusted_browser_url("javascript:alert(1)").is_none());
     }
 }

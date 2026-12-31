@@ -411,7 +411,9 @@ pub fn decide_unlock_key(error: Option<&CoreError>) -> UnlockKeyDecision {
             UnlockKeyDecision::Keep
         }
         CoreError::Http { status, code, .. } => {
-            if *status >= 500 || code.to_ascii_lowercase().starts_with("http_5") {
+            // 429 is a temporary unlock-attempt cap, not proof the key is
+            // wrong (mirrors web `shouldKeepUnlockKey`).
+            if *status >= 500 || *status == 429 || code.to_ascii_lowercase().starts_with("http_5") {
                 UnlockKeyDecision::Keep
             } else {
                 UnlockKeyDecision::Zeroize
@@ -731,6 +733,14 @@ mod tests {
                 message: "no".to_owned(),
             })),
             UnlockKeyDecision::Zeroize
+        );
+        assert_eq!(
+            decide_unlock_key(Some(&CoreError::Http {
+                status: 429,
+                code: "rate_limited".to_owned(),
+                message: "slow down".to_owned(),
+            })),
+            UnlockKeyDecision::Keep
         );
     }
 

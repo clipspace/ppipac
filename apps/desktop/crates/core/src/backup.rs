@@ -85,87 +85,71 @@ fn code_of(error: &CoreError) -> String {
 /// Friendly, stable error copy for a failed backup action.
 #[must_use]
 pub fn server_backup_error_message(error: &CoreError) -> String {
+    let known = match code_of(error).as_str() {
+        "drive_not_configured" => Some("Google Drive backup is not configured on this server yet. You can only delete the server backup."),
+        "plain_mode" | "plain_mode_unsupported" => Some("Google Drive backup is only available for encrypted vaults. This server backup can only be deleted."),
+        "vault_locked" | "locked" => Some("Unlock the ppipac vault first, then try again."),
+        "drive_not_connected" => Some("Connect Google Drive first, then try moving the backup again."),
+        "reconnect_required" | "drive_auth_failed" => Some("Google Drive needs to be reconnected. Connect Google Drive again."),
+        "upload_failed" | "drive_upload_failed" => Some("The backup could not be uploaded to Google Drive. Nothing was deleted; try again."),
+        "verify_failed" => Some("The uploaded backup could not be verified. Nothing was deleted; try again."),
+        "no_pending_backup" => Some("There is no server backup left to move."),
+        "confirm_required" => Some("Confirm the deletion first."),
+        "server_backup_pending" => Some(COPY_EXPORT_BLOCKED),
+        "unauthorized" | "session_expired" => Some("Your session has ended. Sign in again."),
+        "cannot_move" => Some("This server backup can't be moved to Google Drive right now."),
+        _ => None,
+    };
+    if let Some(copy) = known {
+        return copy.to_owned();
+    }
     if error.is_network_or_server_failure() {
         return "The server cannot be reached. Check your connection and try again.".to_owned();
     }
-    let code = code_of(error);
-    match code.as_str() {
-        "drive_not_configured" => {
-            "Google Drive backup is not configured on this server yet. You can only delete the server backup.".to_owned()
-        }
-        "plain_mode" | "plain_mode_unsupported" => {
-            "Google Drive backup is only available for encrypted vaults. This server backup can only be deleted.".to_owned()
-        }
-        "vault_locked" | "locked" => {
-            "Unlock the ppipac vault first, then try again.".to_owned()
-        }
-        "drive_not_connected" => {
-            "Connect Google Drive first, then try moving the backup again.".to_owned()
-        }
-        "reconnect_required" | "drive_auth_failed" => {
-            "Google Drive needs to be reconnected. Connect Google Drive again.".to_owned()
-        }
-        "upload_failed" | "drive_upload_failed" => {
-            "The backup could not be uploaded to Google Drive. Nothing was deleted; try again.".to_owned()
-        }
-        "verify_failed" => {
-            "The uploaded backup could not be verified. Nothing was deleted; try again.".to_owned()
-        }
-        "no_pending_backup" => "There is no server backup left to move.".to_owned(),
-        "confirm_required" => "Confirm the deletion first.".to_owned(),
-        "server_backup_pending" => COPY_EXPORT_BLOCKED.to_owned(),
-        "unauthorized" | "session_expired" => {
-            "Your session has ended. Sign in again.".to_owned()
-        }
-        "cannot_move" => {
-            "This server backup can't be moved to Google Drive right now.".to_owned()
-        }
-        _ => {
-            if matches!(error, CoreError::NotFound) {
-                "The server backup could not be resolved. Try again.".to_owned()
-            } else {
-                "Something went wrong with the server backup. Try again.".to_owned()
-            }
-        }
+    if matches!(error, CoreError::NotFound) {
+        "The server backup could not be resolved. Try again.".to_owned()
+    } else {
+        "Something went wrong with the server backup. Try again.".to_owned()
     }
 }
 
 /// Friendly error copy for Drive connect / status / run.
 #[must_use]
 pub fn drive_error_message(error: &CoreError) -> String {
-    if error.is_network_or_server_failure() {
-        return "The server cannot be reached. Check your connection and try again.".to_owned();
-    }
-    let code = code_of(error);
-    match code.as_str() {
-        "drive_not_configured" => {
-            "Google Drive backup is not configured on this server yet.".to_owned()
-        }
+    let known = match code_of(error).as_str() {
+        "drive_not_configured" => Some("Google Drive backup is not configured on this server yet."),
         "plain_mode" | "plain_mode_unsupported" => {
-            "Google Drive backup is only available for encrypted vaults.".to_owned()
+            Some("Google Drive backup is only available for encrypted vaults.")
         }
         "vault_locked" | "locked" => {
-            "Unlock the ppipac vault first, then try the backup again.".to_owned()
+            Some("Unlock the ppipac vault first, then try the backup again.")
         }
-        "drive_not_connected" => "Connect Google Drive first.".to_owned(),
+        "drive_not_connected" => Some("Connect Google Drive first."),
         "reconnect_required"
         | "google_reconnect_required"
         | "invalid_grant"
         | "drive_auth_failed" => {
-            "Google Drive needs to be reconnected. Connect Google Drive again.".to_owned()
+            Some("Google Drive needs to be reconnected. Connect Google Drive again.")
         }
         "drive_unavailable" => {
-            "Google Drive is not reachable right now. Try again in a moment.".to_owned()
+            Some("Google Drive is not reachable right now. Try again in a moment.")
         }
         "drive_rate_limited" => {
-            "Google Drive rate-limited the request. Wait a moment and try again.".to_owned()
+            Some("Google Drive rate-limited the request. Wait a moment and try again.")
         }
         "drive_upload_failed" | "archive_failed" => {
-            "The encrypted backup could not be uploaded to Google Drive.".to_owned()
+            Some("The encrypted backup could not be uploaded to Google Drive.")
         }
-        "unauthorized" | "session_expired" => "Your session has ended. Sign in again.".to_owned(),
-        _ => "Something went wrong with Google Drive backup. Try again.".to_owned(),
+        "unauthorized" | "session_expired" => Some("Your session has ended. Sign in again."),
+        _ => None,
+    };
+    if let Some(copy) = known {
+        return copy.to_owned();
     }
+    if error.is_network_or_server_failure() {
+        return "The server cannot be reached. Check your connection and try again.".to_owned();
+    }
+    "Something went wrong with Google Drive backup. Try again.".to_owned()
 }
 
 /// What the primary gate/settings action should do for the current status.
@@ -288,9 +272,13 @@ pub fn server_backup_summary(status: &ServerBackupStatus) -> String {
     format!("{count} files · {size}")
 }
 
-/// Simple safety check for the OAuth URL returned by the server.
+/// Only follow Google's exact HTTPS OAuth page from the server-supplied
+/// `auth_url`. Mirrors web `isSafeDriveAuthUrl`: credentials, non-default
+/// ports, other hosts and other paths are rejected.
 #[must_use]
 pub fn is_safe_drive_auth_url(raw: &str) -> bool {
+    const HOSTS: [&str; 2] = ["accounts.google.com", "oauth2.google.com"];
+    const PATHS: [&str; 3] = ["/o/oauth2/v2/auth", "/o/oauth2/auth", "/auth"];
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return false;
@@ -298,7 +286,19 @@ pub fn is_safe_drive_auth_url(raw: &str) -> bool {
     let Ok(url) = url::Url::parse(trimmed) else {
         return false;
     };
-    matches!(url.scheme(), "https" | "http") && url.host_str().is_some()
+    if url.scheme() != "https" {
+        return false;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    if url.port().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    HOSTS.contains(&host.to_ascii_lowercase().as_str()) && PATHS.contains(&url.path())
 }
 
 #[cfg(test)]
@@ -541,14 +541,56 @@ mod tests {
             message: String::new(),
         });
         assert!(drive_not_connected.contains("Connect Google Drive"));
+
+        let upload_502 = CoreError::Http {
+            status: 502,
+            code: "upload_failed".to_owned(),
+            message: "upstream".to_owned(),
+        };
+        assert!(server_backup_error_message(&upload_502).contains("Nothing was deleted"));
+        let verify_502 = CoreError::Http {
+            status: 502,
+            code: "verify_failed".to_owned(),
+            message: "upstream".to_owned(),
+        };
+        assert!(server_backup_error_message(&verify_502).contains("could not be verified"));
+        let unknown_502 = CoreError::Http {
+            status: 502,
+            code: "bad_gateway".to_owned(),
+            message: String::new(),
+        };
+        assert!(server_backup_error_message(&unknown_502).contains("cannot be reached"));
     }
 
     #[test]
-    fn auth_url_validation_accepts_http_origin_and_rejects_junk() {
+    fn auth_url_validation_requires_exact_google_oauth_allowlist() {
         assert!(is_safe_drive_auth_url(
-            "https://accounts.google.com/o/oauth2/v2/auth?x=1"
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&state=abc"
         ));
-        assert!(is_safe_drive_auth_url("http://127.0.0.1:8080/oauth"));
+        assert!(is_safe_drive_auth_url(
+            "https://oauth2.google.com/o/oauth2/auth"
+        ));
+        assert!(is_safe_drive_auth_url("https://accounts.google.com/auth"));
+        assert!(!is_safe_drive_auth_url(
+            "http://accounts.google.com/o/oauth2/v2/auth"
+        ));
+        assert!(!is_safe_drive_auth_url(
+            "https://accounts.google.com/o/oauth2/v2/auth/extra"
+        ));
+        assert!(!is_safe_drive_auth_url("https://accounts.google.com/evil"));
+        assert!(!is_safe_drive_auth_url(
+            "https://accounts.google.com.evil.test/o/oauth2/v2/auth"
+        ));
+        assert!(!is_safe_drive_auth_url(
+            "https://evil.test/o/oauth2/v2/auth"
+        ));
+        assert!(!is_safe_drive_auth_url(
+            "https://user:pass@accounts.google.com/o/oauth2/v2/auth"
+        ));
+        assert!(!is_safe_drive_auth_url(
+            "https://accounts.google.com:8443/o/oauth2/v2/auth"
+        ));
+        assert!(!is_safe_drive_auth_url("http://127.0.0.1:8080/oauth"));
         assert!(!is_safe_drive_auth_url(""));
         assert!(!is_safe_drive_auth_url("javascript:alert(1)"));
         assert!(!is_safe_drive_auth_url("not a url"));
