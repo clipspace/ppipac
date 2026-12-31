@@ -72,8 +72,8 @@ use crate::rules::{self, ActionSet, ConditionSet, Rule, RuleDraft, RulePatch, Ru
 use crate::search::{SearchDocument, SearchFilters};
 use crate::state::{AppState, PendingReceiptRegistry};
 use crate::storage::{
-    atomic_write_private, AvatarMissKind, HistoryMessageInsert, SenderAvatarFreshness, UserPaths,
-    UserStorage,
+    atomic_write_private, is_droppable_system_message, AvatarMissKind, HistoryMessageInsert,
+    SenderAvatarFreshness, UserPaths, UserStorage,
 };
 use crate::ws::{self, WsHub};
 
@@ -3282,6 +3282,16 @@ async fn queue_locked_event(
     }
     let data = envelope.data.clone();
     let event: MessageEvent = parse_event_data::<MessageEvent>(envelope.data, "message")?;
+    if is_droppable_system_message(event.message.kind, event.message.text.as_deref()) {
+        // Generic system placeholders are dropped everywhere, including while
+        // locked: do not queue or wake the phone for them, and record the
+        // event so the bridge treats it as delivered.
+        let _ = state
+            .db
+            .record_bridge_event(scope_key, &envelope.event_id, user.id)
+            .await?;
+        return Ok(Json(json!({"ok": true, "dropped": "placeholder"})));
+    }
     if event.message.historical {
         return Ok(Json(json!({"ok": true, "dropped": "historical"})));
     }
@@ -12518,6 +12528,11 @@ async fn forward_message(
     } else {
         source_message.text.clone()
     };
+    if crate::storage::is_droppable_system_message(kind, forward_text.as_deref()) {
+        return Err(AppError::bad_request(
+            "placeholder system messages cannot be forwarded",
+        ));
+    }
     let split_caption = if crate::caption_split::should_split_caption(
         source,
         capabilities,
@@ -19056,8 +19071,16 @@ async fn handle_history_messages(
     let mut affected_chats: HashSet<Uuid> = HashSet::new();
     let mut entries: Vec<HistoryMessageInsert> = Vec::with_capacity(events.len());
     let mut skipped = 0_usize;
+    let mut filtered = 0_usize;
 
     for mut event in events {
+        if is_droppable_system_message(event.message.kind, event.message.text.as_deref()) {
+            // Drop generic placeholder system rows before they create a chat,
+            // bump unread or fetch media; the history event itself still ACKs
+            // and advances the bridge cursor.
+            filtered += 1;
+            continue;
+        }
         let chat_key = event.chat.remote_id.clone();
         let chat = if let Some(cached) = chat_cache.get(&chat_key) {
             cached.clone()
@@ -19229,6 +19252,7 @@ async fn handle_history_messages(
         duplicates = outcome.duplicates,
         media_upgrades = outcome.media_upgrades.len(),
         skipped = skipped + outcome.failed,
+        filtered = filtered + outcome.filtered,
         "history message batch ingested"
     );
     Ok(affected_chats)
@@ -19314,6 +19338,16 @@ async fn handle_bridge_message(
     received_at: Option<DateTime<Utc>>,
 ) -> Result<(), AppError> {
     let user_id = user.id;
+    if is_droppable_system_message(event.message.kind, event.message.text.as_deref()) {
+        // Legacy generic placeholder system rows carry no content; skip them
+        // before chat upsert/broadcast/push. Returning Ok marks the bridge event
+        // applied so it does not get retried forever.
+        tracing::debug!(
+            message_id = %event.message.remote_id,
+            "skipping generic system placeholder message"
+        );
+        return Ok(());
+    }
     let explicit_avatar_removal = chat_event_explicit_avatar_removal(&event.chat);
     let tracks_group_avatar = chat_event_tracks_group_avatar(&event.chat, context);
     let avatar_url_update = chat_event_avatar_url_update(&event.chat);
@@ -19881,17 +19915,24 @@ async fn handle_message_update(
     })?;
 
     if let Some(text) = &event.text {
-        // An edit can add or drop a mention, so resolve both text and names.
-        let (localized, mentions) =
-            localize_mentions(storage, message.chat_id, Some(text.clone())).await?;
-        storage
-            .update_message_text(
-                message.id,
-                localized.as_deref().unwrap_or_default(),
-                event.edited_at.as_deref().map_or_else(now, parse_timestamp),
-            )
-            .await?;
-        storage.set_message_mentions(message.id, &mentions).await?;
+        if is_droppable_system_message(message.kind, Some(text)) {
+            tracing::debug!(
+                message_id = %message.id,
+                "ignoring generic system placeholder edit"
+            );
+        } else {
+            // An edit can add or drop a mention, so resolve both text and names.
+            let (localized, mentions) =
+                localize_mentions(storage, message.chat_id, Some(text.clone())).await?;
+            storage
+                .update_message_text(
+                    message.id,
+                    localized.as_deref().unwrap_or_default(),
+                    event.edited_at.as_deref().map_or_else(now, parse_timestamp),
+                )
+                .await?;
+            storage.set_message_mentions(message.id, &mentions).await?;
+        }
     }
     if let Some(status) = event.status {
         // Forward only: an edit that also reports a status must not undo a
@@ -43116,6 +43157,210 @@ mod tests {
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["duplicate"], true);
+    }
+
+    #[tokio::test]
+    async fn drops_generic_system_placeholders_live_and_in_history_but_keeps_meaningful_system() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "placeholder-filter").await;
+        let chat_remote = "15550006666@s.whatsapp.net";
+        let message = |remote_id: &str, kind: &str, text: &str, second: u32| {
+            json!({
+                "chat": {"remote_id": chat_remote, "title": "Lezeni", "kind": "direct"},
+                "message": {
+                    "remote_id": remote_id,
+                    "sender_remote_id": chat_remote,
+                    "sender_name": "Anna",
+                    "timestamp": format!("2026-12-02T18:00:{second:02}Z"),
+                    "direction": "incoming",
+                    "kind": kind,
+                    "text": text,
+                    "historical": true,
+                }
+            })
+        };
+
+        let history = json!({
+            "chats": [{"remote_id": chat_remote, "title": "Lezeni", "kind": "direct"}],
+            "contacts": [],
+            "messages": [
+                message("hist-generic-1", "system", "Chat updated.", 1),
+                message("hist-generic-2", "system", "  chat updated!  ", 2),
+                message("hist-legacy-placeholder", "system", "[xma_clip message]", 3),
+                message("hist-meaningful-system", "system", "Alice added Bob", 4),
+                message("hist-user-text", "text", "Chat updated.", 5),
+                message("hist-shared-reel", "system", "Shared a reel", 6),
+            ],
+        });
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "history",
+                user.id,
+                "evt-placeholder-history-1",
+                history,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let chat_id = body["chats"][0]["id"].as_str().expect("chat id").to_owned();
+        let messages = |body: &Value| -> Vec<(String, String)> {
+            body["messages"]
+                .as_array()
+                .expect("messages")
+                .iter()
+                .map(|entry| {
+                    (
+                        entry["text"].as_str().unwrap_or_default().to_owned(),
+                        entry["kind"].as_str().unwrap_or_default().to_owned(),
+                    )
+                })
+                .collect()
+        };
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let listed = messages(&body);
+        assert_eq!(listed.len(), 3, "generic placeholders dropped: {body}");
+        assert!(listed.contains(&("Alice added Bob".to_owned(), "system".to_owned())));
+        assert!(listed.contains(&("Shared a reel".to_owned(), "system".to_owned())));
+        assert!(listed.contains(&("Chat updated.".to_owned(), "text".to_owned())));
+        assert!(
+            !listed.iter().any(|(text, kind)| kind == "system"
+                && text.to_ascii_lowercase().contains("chat updated")),
+            "generic system text must be gone: {body}"
+        );
+
+        // A live generic placeholder event is accepted (cursor advances) but
+        // neither stored, broadcast nor counted as unread.
+        let mut ws = server.state.ws.subscribe();
+        let mut live = message("live-generic-1", "system", "Chat updated.", 7);
+        live["message"]["historical"] = json!(false);
+        live["message"]["timestamp"] = json!(now().to_rfc3339());
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-placeholder-live-1",
+                live,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let events = drain_ws_events(&mut ws);
+        assert!(
+            events
+                .iter()
+                .all(|(_, event)| event["type"] != "message.new"),
+            "dropped placeholder must not broadcast: {events:?}"
+        );
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(messages(&body).len(), 3);
+        let (status, chats) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(chats["chats"][0]["unread_count"], 0);
+        // Repeated event id is acknowledged as duplicate; same message under a
+        // fresh event id is still dropped.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-placeholder-live-1",
+                json!({}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["duplicate"], true);
+
+        let mut meaningful = message("live-meaningful-system", "system", "Alice added Carol", 8);
+        meaningful["message"]["historical"] = json!(false);
+        meaningful["message"]["timestamp"] = json!(now().to_rfc3339());
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-placeholder-live-2",
+                meaningful,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let listed = messages(&body);
+        assert_eq!(listed.len(), 4, "{body}");
+        assert!(listed.contains(&("Alice added Carol".to_owned(), "system".to_owned())));
+    }
+
+    #[tokio::test]
+    async fn locked_vault_drops_generic_placeholder_without_queueing() {
+        let server = TestServer::new().await;
+        let (token, user, key) = register_encrypted(&server, "placeholder-locked").await;
+        let event = json!({
+            "chat": {
+                "remote_id": "ig-locked-placeholder",
+                "title": "Lezeni",
+                "kind": "direct",
+                "historical": false,
+            },
+            "message": {
+                "remote_id": "locked-generic-1",
+                "sender_remote_id": "ig-locked-placeholder",
+                "timestamp": now().to_rfc3339(),
+                "direction": "incoming",
+                "kind": "system",
+                "text": "Chat updated.",
+            }
+        });
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-locked-placeholder-1",
+                event,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["dropped"], "placeholder", "{body}");
+        // Recorded as applied so the bridge advances past it.
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "message",
+                user.id,
+                "evt-locked-placeholder-1",
+                json!({}),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["duplicate"], true);
+
+        set_vault(&server, &token, Some(&key)).await;
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(
+            body["chats"].as_array().expect("chats").is_empty(),
+            "placeholder must not create a chat or queue a copy: {body}"
+        );
     }
 
     #[tokio::test]

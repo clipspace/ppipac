@@ -1406,6 +1406,8 @@ pub struct HistoryImportOutcome {
     pub duplicates: usize,
     pub media_upgrades: Vec<Uuid>,
     pub failed: usize,
+    /// Generic placeholder system rows skipped without storing.
+    pub filtered: usize,
     /// Existing rows whose empty/placeholder sender fields were filled from a
     /// fuller replay event.
     pub sender_backfills: Vec<Uuid>,
@@ -2893,6 +2895,10 @@ impl UserStorage {
         let now = now_ms();
         for entry in entries {
             let new = entry.message;
+            if is_droppable_system_message(new.kind, new.text.as_deref()) {
+                outcome.filtered += 1;
+                continue;
+            }
             let mentions = entry.mentions;
             let existing: Option<String> = if let Some(remote_id) = new.remote_id.as_deref() {
                 sqlx::query_scalar("SELECT id FROM messages WHERE chat_id = ? AND remote_id = ?")
@@ -9941,11 +9947,19 @@ impl UserStorage {
     }
 
     /// One-time rewrite of raw placeholder texts left by older Instagram bridge
-    /// builds (`[xma_clip message]`, `[generic_xma message]`, …). The row keeps
-    /// its id, so encrypted users are decrypted and re-encrypted with the same
-    /// AAD before writing the readable label back. The setting marker records
-    /// the batch; a crash before it is written simply retries the remaining
-    /// rows on the next open, because only matching placeholders are touched.
+    /// builds (`[xma_clip message]`, `[generic_xma message]`, …) plus removal
+    /// of legacy generic `kind=system` rows (`Chat updated.` and variants).
+    ///
+    /// Rewritten rows keep their id, so encrypted users are decrypted and
+    /// re-encrypted with the same AAD before writing the readable label back.
+    /// Generic system rows are decrypted only to classify them and then deleted
+    /// (no plaintext is written or logged); their chats get `last_message_at`
+    /// recomputed, unread counts lowered for visible incoming rows, dangling
+    /// `reply_to` pointers cleared, and `updated_at` bumped so sync sees the
+    /// change. The setting marker records the batch; a crash before it is
+    /// written simply retries the remaining rows on the next open, because only
+    /// matching placeholders are touched. Runs on every storage open (plain
+    /// startup and encrypted unlock) after the DEK is available.
     pub async fn migrate_legacy_placeholders(&self) -> Result<usize, AppError> {
         if self
             .get_setting(LEGACY_PLACEHOLDER_MIGRATION_KEY)
@@ -9954,16 +9968,41 @@ impl UserStorage {
         {
             return Ok(0);
         }
-        let rows =
-            sqlx::query("SELECT id, text, text_enc, kind FROM messages WHERE text IS NOT NULL")
-                .fetch_all(&self.pool)
-                .await?;
+        let columns: HashSet<String> = sqlx::query("PRAGMA table_info(messages)")
+            .fetch_all(&self.pool)
+            .await?
+            .iter()
+            .filter_map(|row| row.try_get::<String, _>("name").ok())
+            .collect();
+        let required = ["id", "chat_id", "text", "text_enc", "kind", "direction"];
+        if !required.iter().all(|column| columns.contains(*column)) {
+            // Very old snapshot without the columns this migration needs: leave
+            // it untouched instead of failing the unlock; record the pass so we
+            // do not re-scan on every open.
+            self.set_setting(
+                LEGACY_PLACEHOLDER_MIGRATION_KEY,
+                &serde_json::json!({"at": now_ms(), "skipped": "schema"}).to_string(),
+            )
+            .await?;
+            return Ok(0);
+        }
+        let has_hidden_at = columns.contains("hidden_at");
+        let select = if has_hidden_at {
+            "SELECT id, chat_id, text, text_enc, kind, direction, deleted_at, hidden_at \
+             FROM messages WHERE text IS NOT NULL"
+        } else {
+            "SELECT id, chat_id, text, text_enc, kind, direction, deleted_at \
+             FROM messages WHERE text IS NOT NULL"
+        };
+        let rows = sqlx::query(select).fetch_all(&self.pool).await?;
         let at = now_ms();
         let mut rewritten = 0_usize;
         let mut counts: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
         let mut labels: std::collections::BTreeMap<String, String> =
             std::collections::BTreeMap::new();
+        // (message id, chat id, whether it was an unread incoming row)
+        let mut to_delete: Vec<(String, String, bool)> = Vec::new();
         for row in rows {
             let id_raw: String = row.try_get("id")?;
             let id = Uuid::parse_str(&id_raw)
@@ -9974,7 +10013,25 @@ impl UserStorage {
             let Some(text) = self.decrypt_text("message.text", id, text, text_enc)? else {
                 continue;
             };
-            let Some(label) = legacy_placeholder_label(&text) else {
+            let trimmed = text.trim();
+            if kind == "system" && is_generic_chat_updated_text(trimmed) {
+                let chat_id: String = row.try_get("chat_id")?;
+                let direction: String = row.try_get("direction")?;
+                let deleted_at: Option<i64> = row.try_get("deleted_at")?;
+                let hidden = if has_hidden_at {
+                    let hidden_at: Option<i64> = row.try_get("hidden_at")?;
+                    hidden_at.is_some()
+                } else {
+                    false
+                };
+                to_delete.push((
+                    id_raw,
+                    chat_id,
+                    direction == "incoming" && deleted_at.is_none() && !hidden,
+                ));
+                continue;
+            }
+            let Some(label) = legacy_placeholder_label(trimmed) else {
                 continue;
             };
             let (stored, stored_enc) = self.encrypt_text("message.text", id, Some(label))?;
@@ -9998,20 +10055,75 @@ impl UserStorage {
             labels.insert(text, label.to_owned());
             rewritten += 1;
         }
+        let mut deleted = 0_usize;
+        let mut affected_chats: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        if !to_delete.is_empty() {
+            let mut tx = self.pool.begin().await?;
+            let mut deleted_ids: Vec<String> = Vec::with_capacity(to_delete.len());
+            for (id_raw, chat_id, unread_incoming) in to_delete {
+                let result = sqlx::query(
+                    "DELETE FROM messages WHERE id = ? \
+                       AND kind = 'system' AND text IS NOT NULL",
+                )
+                .bind(&id_raw)
+                .execute(&mut *tx)
+                .await?;
+                if result.rows_affected() == 0 {
+                    continue;
+                }
+                deleted += 1;
+                deleted_ids.push(id_raw);
+                let entry = affected_chats.entry(chat_id).or_default();
+                if unread_incoming {
+                    *entry += 1;
+                }
+            }
+            for (chat_id, unread_decrement) in &affected_chats {
+                let decrement = i64::try_from(*unread_decrement).unwrap_or(i64::MAX);
+                sqlx::query(
+                    "UPDATE chats SET \
+                       last_message_at = \
+                         (SELECT MAX(timestamp) FROM messages WHERE chat_id = ?), \
+                       unread_count = MAX(0, unread_count - ?), \
+                       updated_at = ? \
+                     WHERE id = ?",
+                )
+                .bind(chat_id)
+                .bind(decrement)
+                .bind(at)
+                .bind(chat_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+            for id_raw in &deleted_ids {
+                sqlx::query(
+                    "UPDATE messages SET reply_to = NULL, updated_at = ? \
+                     WHERE reply_to = ?",
+                )
+                .bind(at)
+                .bind(id_raw)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
+        }
         let summary = serde_json::json!({
             "at": at,
             "rewritten": rewritten,
+            "deleted": deleted,
             "counts": counts,
             "labels": labels,
         });
         self.set_setting(LEGACY_PLACEHOLDER_MIGRATION_KEY, &summary.to_string())
             .await?;
-        if rewritten > 0 {
+        if rewritten > 0 || deleted > 0 {
             self.invalidate_chat_media();
+            // Never log decrypted message text; only aggregate counts.
             tracing::info!(
                 rewritten,
-                counts = ?counts,
-                "backfilled legacy placeholder messages"
+                deleted,
+                "backfilled legacy placeholder messages and cleaned generic system rows"
             );
         }
         Ok(rewritten)
@@ -12867,8 +12979,37 @@ fn is_unique_violation(error: &sqlx::Error) -> bool {
     matches!(error, sqlx::Error::Database(database) if database.is_unique_violation())
 }
 
-/// Settings key recording the one-time legacy placeholder backfill.
-pub const LEGACY_PLACEHOLDER_MIGRATION_KEY: &str = "migration_legacy_placeholders_v1";
+/// Settings key recording the one-time legacy placeholder backfill and generic
+/// system-message cleanup. Bumped to v2 so databases that already ran the old
+/// rewrite-only pass still run the new cleanup for `Chat updated.` rows.
+pub const LEGACY_PLACEHOLDER_MIGRATION_KEY: &str = "migration_legacy_placeholders_v2";
+
+/// Bridge-generated generic system text with no content beyond the app's own
+/// placeholder copy. The optional trailing punctuation and casing cover older
+/// bridge builds that emitted `"Chat updated"`, `"Chat updated!"`, etc.
+fn is_generic_chat_updated_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let stem = trimmed
+        .trim_end_matches(|ch: char| matches!(ch, '.' | '!' | '?' | '…' | ',' | ';' | ':' | '。'));
+    stem.trim_end().eq_ignore_ascii_case("chat updated")
+}
+
+/// True for generic, content-free placeholder text emitted by old/current
+/// bridge builds (`Chat updated.`, raw `[xma_* message]` placeholders, …).
+/// Meaningful labels such as `Shared a reel` deliberately return false.
+pub fn is_generic_system_placeholder(text: &str) -> bool {
+    let trimmed = text.trim();
+    is_generic_chat_updated_text(trimmed) || legacy_placeholder_label(trimmed).is_some()
+}
+
+/// Whether a message should be dropped at ingest / removed during cleanup:
+/// only `kind=system` rows carrying a generic placeholder text qualify.
+pub fn is_droppable_system_message(kind: MessageKind, text: Option<&str>) -> bool {
+    kind == MessageKind::System && text.is_some_and(is_generic_system_placeholder)
+}
 
 /// Map an old bridge placeholder (`[xma_clip message]`, …) to the readable
 /// label the current Instagram bridge emits. Anything that is not a lowercase
@@ -13549,7 +13690,27 @@ mod tests {
             legacy_placeholder_label("[raven_media message]"),
             Some("Sent an attachment")
         );
-        // Ordinary system notices and malformed brackets are not placeholders.
+        // Generic placeholders are removable; ordinary system notices and
+        // malformed brackets are not placeholders.
+        assert!(is_generic_system_placeholder("Chat updated."));
+        assert!(is_generic_system_placeholder("Chat updated"));
+        assert!(is_generic_system_placeholder("  cHaT uPdAtEd!  "));
+        assert!(is_generic_system_placeholder("Chat updated…"));
+        assert!(is_generic_system_placeholder("[xma_clip message]"));
+        assert!(!is_generic_system_placeholder("Alice joined the group"));
+        assert!(!is_generic_system_placeholder("Shared a reel"));
+        assert!(is_droppable_system_message(
+            MessageKind::System,
+            Some("Chat updated.")
+        ));
+        assert!(!is_droppable_system_message(
+            MessageKind::Text,
+            Some("Chat updated.")
+        ));
+        assert!(!is_droppable_system_message(
+            MessageKind::System,
+            Some("Alice joined the group")
+        ));
         assert_eq!(legacy_placeholder_label("Chat updated."), None);
         assert_eq!(legacy_placeholder_label("[xma_clip message] extra"), None);
         assert_eq!(legacy_placeholder_label("[XMA_CLIP message]"), None);
@@ -14398,14 +14559,16 @@ mod tests {
         assert_eq!(stored_enc, 1);
         assert_ne!(stored_text, "Shared a reel");
 
-        // Genuine system notices and ordinary text are untouched.
-        let notice = storage
-            .get_message(notice.id)
-            .await
-            .expect("read")
-            .expect("stored");
-        assert_eq!(notice.kind, MessageKind::System);
-        assert_eq!(notice.text.as_deref(), Some("Chat updated."));
+        // The generic placeholder row is deleted; genuine system notices and
+        // ordinary text are untouched.
+        assert!(
+            storage
+                .get_message(notice.id)
+                .await
+                .expect("read")
+                .is_none(),
+            "generic Chat updated system row must be removed"
+        );
         let plain = storage
             .get_message(plain.id)
             .await
@@ -14420,6 +14583,7 @@ mod tests {
             .expect("marker");
         let summary: serde_json::Value = serde_json::from_str(&summary).expect("json");
         assert_eq!(summary["rewritten"], 4);
+        assert_eq!(summary["deleted"], 1);
         assert_eq!(summary["counts"]["[xma_clip message]"], 1);
         assert_eq!(summary["labels"]["[xma_clip message]"], "Shared a reel");
 
@@ -14437,6 +14601,206 @@ mod tests {
             .expect("read")
             .expect("stored");
         assert_eq!(clip_again.text.as_deref(), Some("Shared a reel"));
+    }
+
+    #[tokio::test]
+    async fn cleans_generic_system_messages_and_repairs_chat_state_once() {
+        let (_dir, _manager, _user, storage) = plain_storage().await;
+        let chat = make_chat(&storage, "cleanup-chat", "Cleanup").await;
+        let insert = |text: &'static str, kind, timestamp_ms| {
+            let storage = Arc::clone(&storage);
+            let chat_id = chat.id;
+            async move {
+                storage
+                    .insert_message(NewMessage {
+                        kind,
+                        text: Some(text.to_owned()),
+                        timestamp: chrono::Utc.timestamp_millis_opt(timestamp_ms).unwrap(),
+                        ..new_message(chat_id, text, timestamp_ms)
+                    })
+                    .await
+                    .expect("message")
+            }
+        };
+        let hello = insert("hello", MessageKind::Text, 1_000).await;
+        let joined = insert("Alice joined the group", MessageKind::System, 1_500).await;
+        let user_text = insert("Chat updated.", MessageKind::Text, 2_000).await;
+        let generic = insert("Chat updated.", MessageKind::System, 3_000).await;
+        let generic_spaced = insert("  chat updated  ", MessageKind::System, 4_000).await;
+        let generic_bang = insert("CHAT UPDATED!", MessageKind::System, 5_000).await;
+        let generic_ellipsis = insert("Chat updated…", MessageKind::System, 6_000).await;
+        let reply = storage
+            .insert_message(NewMessage {
+                remote_id: Some("reply-to-placeholder".to_owned()),
+                reply_to: Some(generic.id),
+                direction: Direction::Outgoing,
+                timestamp: chrono::Utc.timestamp_millis_opt(2_500).unwrap(),
+                ..new_message(chat.id, "reply", 2_500)
+            })
+            .await
+            .expect("reply");
+
+        // Simulate an existing database that already ran the old v1 rewrite
+        // pass: only the old marker exists, so v2 must still clean up.
+        sqlx::query("DELETE FROM settings WHERE key = ?")
+            .bind(LEGACY_PLACEHOLDER_MIGRATION_KEY)
+            .execute(storage.pool())
+            .await
+            .expect("clear marker");
+        sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES (?, '{}')")
+            .bind("migration_legacy_placeholders_v1")
+            .execute(storage.pool())
+            .await
+            .expect("old marker");
+        sqlx::query("UPDATE chats SET unread_count = 4 WHERE id = ?")
+            .bind(chat.id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("unread setup");
+
+        assert_eq!(
+            storage
+                .migrate_legacy_placeholders()
+                .await
+                .expect("migrate"),
+            0
+        );
+        for id in [
+            generic.id,
+            generic_spaced.id,
+            generic_bang.id,
+            generic_ellipsis.id,
+        ] {
+            assert!(
+                storage.get_message(id).await.expect("read").is_none(),
+                "generic system row {id} must be deleted"
+            );
+        }
+        for id in [hello.id, joined.id, user_text.id, reply.id] {
+            assert!(
+                storage.get_message(id).await.expect("read").is_some(),
+                "meaningful row {id} must survive"
+            );
+        }
+        let joined = storage
+            .get_message(joined.id)
+            .await
+            .expect("read")
+            .expect("system");
+        assert_eq!(joined.kind, MessageKind::System);
+        assert_eq!(joined.text.as_deref(), Some("Alice joined the group"));
+        let reply = storage
+            .get_message(reply.id)
+            .await
+            .expect("read")
+            .expect("reply");
+        assert_eq!(reply.reply_to, None, "dangling reply reference cleared");
+        let chat_after = storage
+            .get_chat(chat.id)
+            .await
+            .expect("chat")
+            .expect("chat row");
+        assert_eq!(chat_after.last_message_at, Some(from_ms(2_500)));
+        assert_eq!(chat_after.unread_count, 0);
+        let summary = storage
+            .get_setting(LEGACY_PLACEHOLDER_MIGRATION_KEY)
+            .await
+            .expect("summary")
+            .expect("marker");
+        let summary: serde_json::Value = serde_json::from_str(&summary).expect("json");
+        assert_eq!(summary["deleted"], 4);
+
+        // Second pass (even after clearing the marker) is a no-op.
+        sqlx::query("DELETE FROM settings WHERE key = ?")
+            .bind(LEGACY_PLACEHOLDER_MIGRATION_KEY)
+            .execute(storage.pool())
+            .await
+            .expect("clear marker");
+        assert_eq!(
+            storage
+                .migrate_legacy_placeholders()
+                .await
+                .expect("second pass"),
+            0
+        );
+        let summary = storage
+            .get_setting(LEGACY_PLACEHOLDER_MIGRATION_KEY)
+            .await
+            .expect("summary")
+            .expect("marker");
+        let summary: serde_json::Value = serde_json::from_str(&summary).expect("json");
+        assert_eq!(summary["deleted"], 0);
+    }
+
+    #[tokio::test]
+    async fn encrypted_vault_open_cleans_generic_system_messages() {
+        let (_dir, manager, user, key, storage) = encrypted_storage().await;
+        let chat = make_chat(&storage, "ig-clean", "Lezeni").await;
+        let meaningful = storage
+            .insert_message(NewMessage {
+                kind: MessageKind::System,
+                source: Source::Instagram,
+                ..new_message(chat.id, "Alice joined the group", 1_000)
+            })
+            .await
+            .expect("meaningful");
+        // Make the generic row the chat's newest message so removing it forces
+        // last_message_at to fall back to the meaningful row.
+        let generic = storage
+            .insert_message(NewMessage {
+                kind: MessageKind::System,
+                source: Source::Instagram,
+                ..new_message(chat.id, "Chat updated.", 9_000)
+            })
+            .await
+            .expect("generic");
+        sqlx::query("UPDATE chats SET unread_count = 1 WHERE id = ?")
+            .bind(chat.id.to_string())
+            .execute(storage.pool())
+            .await
+            .expect("unread setup");
+        sqlx::query("DELETE FROM settings WHERE key = ?")
+            .bind(LEGACY_PLACEHOLDER_MIGRATION_KEY)
+            .execute(storage.pool())
+            .await
+            .expect("clear marker");
+
+        drop(storage);
+        manager.invalidate(user.id).await;
+        let reopened = manager.open(&user, Some(key)).await.expect("reopen");
+
+        assert!(reopened
+            .get_message(generic.id)
+            .await
+            .expect("read")
+            .is_none());
+        let raw: Option<String> = sqlx::query_scalar("SELECT text FROM messages WHERE id = ?")
+            .bind(generic.id.to_string())
+            .fetch_optional(reopened.pool())
+            .await
+            .expect("raw row");
+        assert!(raw.is_none(), "encrypted generic ciphertext deleted");
+        let stored = reopened
+            .get_message(meaningful.id)
+            .await
+            .expect("read")
+            .expect("stored");
+        assert_eq!(stored.kind, MessageKind::System);
+        assert_eq!(stored.text.as_deref(), Some("Alice joined the group"));
+        let chat = reopened
+            .get_chat(chat.id)
+            .await
+            .expect("chat")
+            .expect("chat row");
+        assert_eq!(chat.last_message_at, Some(from_ms(1_000)));
+        assert_eq!(chat.unread_count, 0);
+        assert_eq!(
+            reopened
+                .migrate_legacy_placeholders()
+                .await
+                .expect("idempotent"),
+            0
+        );
     }
 
     #[tokio::test]

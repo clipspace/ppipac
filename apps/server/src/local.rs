@@ -904,6 +904,10 @@ pub async fn deliver_local_message_as(
             }
         }
     }
+    if crate::storage::is_droppable_system_message(kind, text.as_deref()) {
+        // Legacy generic placeholders must not be fanned out into local copies.
+        return Ok(());
+    }
     let base = PendingLocal {
         inbox_id: None,
         room: room.to_owned(),
@@ -1081,6 +1085,11 @@ async fn deliver_to_storage(
     pending: &PendingLocal,
     notify: bool,
 ) -> Result<(), AppError> {
+    if crate::storage::is_droppable_system_message(pending.kind, pending.text.as_deref()) {
+        // A queued copy from an older build can still carry a generic
+        // placeholder; drop it on replay too.
+        return Ok(());
+    }
     let kind = if dm_participants(&pending.room).is_some() {
         ChatKind::Direct
     } else {
