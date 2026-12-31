@@ -510,7 +510,9 @@ async fn scrub_vanishing(
     }
     let files = sqlx::query(
         "UPDATE media SET file_name = NULL, sha256 = NULL, waveform = NULL, \
-            transcription = NULL, transcription_status = NULL, thumbnail_available = 0, \
+            transcription = NULL, transcription_status = NULL, transcription_enc = 0, \
+            transcription_language = NULL, transcription_error = NULL, \
+            thumbnail_available = 0, \
             no_cloud_backup = 1 \
          WHERE view_once != 0 OR ephemeral != 0 OR expires_at IS NOT NULL \
             OR no_cloud_backup != 0 \

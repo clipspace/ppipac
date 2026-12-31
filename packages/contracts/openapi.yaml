@@ -2629,6 +2629,87 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /api/v1/messages/{id}/transcribe:
+    post:
+      tags: [chats]
+      operationId: transcribeMessage
+      summary: Start or read a voice-note transcription
+      description: |
+        Only audio/voice messages are accepted. Returns `200` with the cached
+        transcript when already `ready`. Otherwise marks the media
+        `transcription_status=pending`, starts a single-flight background job
+        (ffmpeg decode + configured STT provider), and returns `202` with
+        `status=pending`. Retrying a `failed`/`unavailable` row is allowed.
+        The finished text is stored encrypted at rest in encrypted vaults and
+        broadcast via WebSocket `message.updated`. A locked vault returns 423
+        with code `vault_locked`; non-audio returns 400 `not_audio`; size and
+        duration limits return 413 `audio_too_large` / 400 `audio_too_long`.
+      parameters:
+        - $ref: "#/components/parameters/MessageId"
+      responses:
+        "200":
+          description: Cached ready transcript
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TranscriptResponse"
+        "202":
+          description: Transcription job queued or already in flight
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TranscriptResponse"
+        "400":
+          description: Not an audio message, audio too long, or invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /api/v1/messages/{id}/transcript:
+    get:
+      tags: [chats]
+      operationId: getMessageTranscript
+      summary: Read a voice-note transcription
+      description: |
+        Returns the current transcript state for an audio/voice message:
+        `none` (never requested), `pending`, `ready` (with decrypted `text`
+        and optional `language`), `failed` (with friendly `error` code), or
+        `unavailable` (no STT provider configured). Locked vaults return 423.
+      parameters:
+        - $ref: "#/components/parameters/MessageId"
+      responses:
+        "200":
+          description: Current transcript state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TranscriptResponse"
+        "400":
+          description: Message is not an audio voice note
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "423":
+          $ref: "#/components/responses/Locked"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /api/v1/messages/{id}/viewed:
     post:
       tags: [chats]
@@ -5995,6 +6076,44 @@ components:
           type: boolean
           default: false
           description: True when an audio attachment is a push-to-talk voice note.
+        waveform:
+          type: [array, "null"]
+          items:
+            type: integer
+            minimum: 0
+            maximum: 100
+        transcription:
+          type: [string, "null"]
+          description: Decrypted voice-note transcript when ready.
+        transcription_status:
+          type: [string, "null"]
+          enum: [none, pending, ready, failed, unavailable, null]
+        transcription_language:
+          type: [string, "null"]
+        transcription_error:
+          type: [string, "null"]
+          description: Stable friendly error code when transcription failed or is unavailable.
+
+    TranscriptStatus:
+      type: string
+      enum: [none, pending, ready, failed, unavailable]
+
+    TranscriptResponse:
+      type: object
+      required: [message_id, status]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/TranscriptStatus"
+        text:
+          type: [string, "null"]
+        language:
+          type: [string, "null"]
+        error:
+          type: [string, "null"]
+          description: Friendly error code when status is `failed` or `unavailable`.
 
     Reaction:
       type: object

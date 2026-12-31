@@ -31,6 +31,7 @@ mod search;
 mod sms;
 mod state;
 mod storage;
+mod stt;
 mod tiktok;
 mod updates;
 mod ws;

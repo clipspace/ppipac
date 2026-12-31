@@ -417,6 +417,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             post(pin_message).delete(unpin_message),
         )
         .route("/messages/{id}/forward", post(forward_message))
+        .route("/messages/{id}/transcribe", post(transcribe_message))
         .route("/messages/{id}/transcript", get(message_transcript))
         .route("/messages/{id}/poll", get(get_message_poll))
         .route("/messages/{id}/vote", post(vote_message))
@@ -3224,6 +3225,8 @@ fn locked_local_notification(pending: &crate::local::PendingLocal) -> (String, S
         waveform: None,
         transcription: None,
         transcription_status: None,
+        transcription_language: None,
+        transcription_error: None,
     });
     notification_text(
         &pending.chat_title,
@@ -12699,6 +12702,109 @@ struct TranscriptResponse {
     message_id: Uuid,
     status: String,
     text: Option<String>,
+    language: Option<String>,
+    error: Option<String>,
+}
+
+impl TranscriptResponse {
+    fn from_media(message_id: Uuid, media: &MediaRef) -> Self {
+        let status = match media.transcription_status.as_deref() {
+            Some(status) => status.to_owned(),
+            None if media.transcription.is_some() => "ready".to_owned(),
+            None => "none".to_owned(),
+        };
+        Self {
+            message_id,
+            status,
+            text: media.transcription.clone(),
+            language: media.transcription_language.clone(),
+            error: media.transcription_error.clone(),
+        }
+    }
+
+    fn pending(message_id: Uuid) -> Self {
+        Self {
+            message_id,
+            status: "pending".to_owned(),
+            text: None,
+            language: None,
+            error: None,
+        }
+    }
+}
+
+fn is_transcribable_audio(message: &Message, media: &MediaRef) -> bool {
+    media.kind == MediaKind::Audio
+        || message.kind == MessageKind::Voice
+        || message.kind == MessageKind::Audio
+        || media
+            .mime_type
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("audio/")
+}
+
+fn transcribe_vault_error(error: AppError) -> AppError {
+    if error.code() == "locked" {
+        AppError::locked_code("vault_locked", "vault is locked; unlock to continue")
+    } else {
+        error
+    }
+}
+
+async fn transcribe_message(
+    State(state): State<Arc<AppState>>,
+    AuthUser(session): AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<(StatusCode, Json<TranscriptResponse>), AppError> {
+    let storage = state
+        .storage_for(&session.user)
+        .await
+        .map_err(transcribe_vault_error)?;
+    let message = load_message(&storage, id).await?;
+    let Some(media) = message.media.as_ref() else {
+        return Err(AppError::not_found("message has no media"));
+    };
+    if !is_transcribable_audio(&message, media) {
+        return Err(AppError::bad_request_code(
+            "not_audio",
+            "message is not an audio voice note",
+        ));
+    }
+    if media.transcription_status.as_deref() == Some("ready") && media.transcription.is_some() {
+        return Ok((
+            StatusCode::OK,
+            Json(TranscriptResponse::from_media(id, media)),
+        ));
+    }
+    let limits = state.stt.config();
+    if media.size_bytes > limits.max_bytes {
+        return Err(AppError::payload_too_large_code(
+            "audio_too_large",
+            "audio is too large to transcribe",
+        ));
+    }
+    if media
+        .duration_ms
+        .is_some_and(|duration| duration > limits.max_duration_ms)
+    {
+        return Err(AppError::bad_request_code(
+            "audio_too_long",
+            "audio is too long to transcribe",
+        ));
+    }
+    if !state.stt.claim(id) {
+        return Ok((StatusCode::ACCEPTED, Json(TranscriptResponse::pending(id))));
+    }
+    if let Err(error) = storage.set_media_transcription_pending(media.id).await {
+        state.stt.release(id);
+        return Err(error);
+    }
+    if let Ok(Some(updated)) = storage.get_message(id).await {
+        broadcast_message_event(&state, session.user.id, "message.updated", &updated);
+    }
+    crate::stt::spawn_job(Arc::clone(&state), session.user.id, id, media.id);
+    Ok((StatusCode::ACCEPTED, Json(TranscriptResponse::pending(id))))
 }
 
 async fn message_transcript(
@@ -12711,18 +12817,13 @@ async fn message_transcript(
     let Some(media) = message.media.as_ref() else {
         return Err(AppError::not_found("message has no media"));
     };
-    if message.kind != MessageKind::Voice && media.kind != MediaKind::Audio {
-        return Err(AppError::bad_request("message is not a voice note"));
+    if !is_transcribable_audio(&message, media) {
+        return Err(AppError::bad_request_code(
+            "not_audio",
+            "message is not an audio voice note",
+        ));
     }
-    let status = media
-        .transcription_status
-        .clone()
-        .unwrap_or_else(|| "unavailable".to_owned());
-    Ok(Json(TranscriptResponse {
-        message_id: id,
-        status,
-        text: media.transcription.clone(),
-    }))
+    Ok(Json(TranscriptResponse::from_media(id, media)))
 }
 
 /* ------------------------------------------------------------------------- */
@@ -23360,6 +23461,8 @@ mod tests {
             waveform: None,
             transcription: None,
             transcription_status: None,
+            transcription_language: None,
+            transcription_error: None,
         }
     }
 
@@ -29471,6 +29574,8 @@ mod tests {
             waveform: None,
             transcription: None,
             transcription_status: None,
+            transcription_language: None,
+            transcription_error: None,
         };
         let (status, body) = server
             .json(bridge_event(
@@ -31110,6 +31215,8 @@ mod tests {
             waveform: None,
             transcription: None,
             transcription_status: None,
+            transcription_language: None,
+            transcription_error: None,
         };
         assert_eq!(
             notification_content(
@@ -57557,6 +57664,462 @@ mod tests {
         assert_eq!(sends[1]["kind"], "audio");
         assert_eq!(sends[1]["media"]["kind"], "audio");
         assert_eq!(sends[1]["media"]["voice_note"], false);
+    }
+
+    /// Minimal 16 kHz mono 16-bit PCM WAV voice clip for ffmpeg decode tests.
+    fn tiny_wav_ms(duration_ms: u32) -> Vec<u8> {
+        let samples = usize::try_from(16_000u32 * duration_ms / 1_000).expect("samples");
+        let data_len = samples * 2;
+        let mut wav = Vec::with_capacity(44 + data_len);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&u32::try_from(36 + data_len).expect("riff").to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&16_000u32.to_le_bytes());
+        wav.extend_from_slice(&32_000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&u32::try_from(data_len).expect("data len").to_le_bytes());
+        wav.resize(44 + data_len, 0);
+        wav
+    }
+
+    async fn wait_for_transcript(
+        server: &TestServer,
+        token: &str,
+        message_id: Uuid,
+        wanted: &str,
+    ) -> Value {
+        let mut last = Value::Null;
+        for _ in 0..250 {
+            let (status, body) = server
+                .json(get_request(
+                    &format!("/api/v1/messages/{message_id}/transcript"),
+                    token,
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            if body["status"] == wanted {
+                return body;
+            }
+            last = body;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("transcript did not reach `{wanted}`; last: {last}");
+    }
+
+    async fn upload_voice_message(
+        server: &TestServer,
+        token: &str,
+        storage: &UserStorage,
+        chat_id: Uuid,
+        duration_ms: Option<u32>,
+    ) -> (Uuid, Uuid) {
+        let wav = tiny_wav_ms(200);
+        let (status, body) = server
+            .json(upload_audio_form(
+                "/api/v1/media",
+                token,
+                &wav,
+                "audio/wav",
+                Some("true"),
+                duration_ms.or(Some(200)),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let media_id: Uuid = body["media"]["id"]
+            .as_str()
+            .expect("media id")
+            .parse()
+            .expect("media uuid");
+        let message = insert_test_message(
+            storage,
+            chat_id,
+            &format!("voice-{media_id}"),
+            None,
+            now(),
+            |new| {
+                new.kind = MessageKind::Voice;
+                new.media_id = Some(media_id);
+            },
+        )
+        .await;
+        (message.id, media_id)
+    }
+
+    #[tokio::test]
+    async fn transcribe_mock_job_encrypts_at_rest_and_broadcasts() {
+        let server = TestServer::with_config(|config| {
+            config.stt.provider = crate::stt::SttProvider::Mock;
+            config.stt.mock_text = "tajný přepis".to_owned();
+            config.stt.language = Some("cs".to_owned());
+        })
+        .await;
+        let (token, user) = register_encrypted_unlocked(&server, "stt-enc").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Voice").await;
+        let (message_id, media_id) =
+            upload_voice_message(&server, &token, &storage, chat.id, Some(200)).await;
+        let transcript_uri = format!("/api/v1/messages/{message_id}/transcript");
+        let transcribe_uri = format!("/api/v1/messages/{message_id}/transcribe");
+
+        let (status, body) = server.json(get_request(&transcript_uri, &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "none");
+        assert_eq!(body["message_id"], message_id.to_string());
+        assert!(body["text"].is_null());
+
+        // Routes require auth.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &transcribe_uri,
+                &json!({}),
+                None,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+        let mut rx = server.state.ws.subscribe();
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &transcribe_uri,
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["status"], "pending");
+        assert_eq!(body["message_id"], message_id.to_string());
+
+        let ready = wait_for_transcript(&server, &token, message_id, "ready").await;
+        assert_eq!(ready["text"], "tajný přepis");
+        assert_eq!(ready["language"], "cs");
+        assert!(ready["error"].is_null());
+
+        // Cached ready answer is synchronous 200.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &transcribe_uri,
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["status"], "ready");
+        assert_eq!(body["text"], "tajný přepis");
+
+        // Standard message fetch also carries the decrypted transcript.
+        let message = storage
+            .get_message(message_id)
+            .await
+            .expect("message")
+            .expect("stored");
+        let media = message.media.expect("media");
+        assert_eq!(media.transcription.as_deref(), Some("tajný přepis"));
+        assert_eq!(media.transcription_status.as_deref(), Some("ready"));
+        assert_eq!(media.transcription_language.as_deref(), Some("cs"));
+
+        // Raw SQLite row never contains plaintext transcript.
+        let row: (Option<String>, i64, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT transcription, transcription_enc, transcription_status, transcription_language \
+             FROM media WHERE id = ?",
+        )
+        .bind(media_id.to_string())
+        .fetch_one(storage.pool())
+        .await
+        .expect("raw media row");
+        assert_eq!(row.1, 1);
+        let stored = row.0.expect("ciphertext");
+        assert_ne!(stored, "tajný přepis");
+        assert!(!stored.contains("tajný přepis"));
+        assert_eq!(row.2.as_deref(), Some("ready"));
+        assert_eq!(row.3.as_deref(), Some("cs"));
+
+        // WebSocket message.updated reaches the ready state with decrypted text.
+        let mut saw_ready = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            let Ok(Ok(event)) =
+                tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await
+            else {
+                continue;
+            };
+            if event.user_id != user.id {
+                continue;
+            }
+            let value: Value = serde_json::from_str(&event.payload).expect("event json");
+            if value["type"] == "message.updated"
+                && value["data"]["message"]["id"] == message_id.to_string()
+                && value["data"]["message"]["media"]["transcription_status"] == "ready"
+            {
+                assert_eq!(
+                    value["data"]["message"]["media"]["transcription"],
+                    "tajný přepis"
+                );
+                saw_ready = true;
+                break;
+            }
+        }
+        assert!(saw_ready, "missing ready message.updated broadcast");
+    }
+
+    #[tokio::test]
+    async fn transcribe_in_flight_requests_dedupe_into_one_job() {
+        let server = TestServer::with_config(|config| {
+            config.stt.provider = crate::stt::SttProvider::Mock;
+            config.stt.mock_text = "jednou".to_owned();
+            config.stt.mock_delay_ms = 400;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "stt-dedupe").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Voice").await;
+        let (message_id, _media_id) =
+            upload_voice_message(&server, &token, &storage, chat.id, None).await;
+        let uri = format!("/api/v1/messages/{message_id}/transcribe");
+
+        let (status, first) = server
+            .json(json_request(Method::POST, &uri, &json!({}), Some(&token)))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{first}");
+        assert_eq!(first["status"], "pending");
+        assert!(!server.state.stt.claim(message_id), "job must be in flight");
+        let (status, second) = server
+            .json(json_request(Method::POST, &uri, &json!({}), Some(&token)))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{second}");
+        assert_eq!(second["status"], "pending");
+
+        let ready = wait_for_transcript(&server, &token, message_id, "ready").await;
+        assert_eq!(ready["text"], "jednou");
+        assert!(
+            server.state.stt.claim(message_id),
+            "claim released after job"
+        );
+        server.state.stt.release(message_id);
+    }
+
+    #[tokio::test]
+    async fn transcribe_failures_map_friendly_codes_and_allow_retry() {
+        let server = TestServer::with_config(|config| {
+            config.stt.provider = crate::stt::SttProvider::Mock;
+            config.stt.mock_error = Some("transcription_timeout");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "stt-fail").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Voice").await;
+        let (message_id, media_id) =
+            upload_voice_message(&server, &token, &storage, chat.id, None).await;
+        let uri = format!("/api/v1/messages/{message_id}/transcribe");
+
+        let (status, body) = server
+            .json(json_request(Method::POST, &uri, &json!({}), Some(&token)))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let failed = wait_for_transcript(&server, &token, message_id, "failed").await;
+        assert_eq!(failed["error"], "transcription_timeout");
+        assert!(failed["text"].is_null());
+        let media = storage
+            .get_media(media_id)
+            .await
+            .expect("media")
+            .expect("row");
+        assert_eq!(media.transcription_status.as_deref(), Some("failed"));
+        assert_eq!(
+            media.transcription_error.as_deref(),
+            Some("transcription_timeout")
+        );
+
+        // A failed row can be retried; no stuck in-flight state.
+        let (status, body) = server
+            .json(json_request(Method::POST, &uri, &json!({}), Some(&token)))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["status"], "pending");
+
+        // Undecodable audio bytes fail with a friendly decode code.
+        let (status, body) = server
+            .json(upload_audio_form(
+                "/api/v1/media",
+                &token,
+                b"definitely not audio",
+                "audio/ogg",
+                Some("true"),
+                Some(500),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let bad_media: Uuid = body["media"]["id"]
+            .as_str()
+            .expect("bad media id")
+            .parse()
+            .expect("uuid");
+        let bad_message =
+            insert_test_message(&storage, chat.id, "bad-audio-1", None, now(), |new| {
+                new.kind = MessageKind::Voice;
+                new.media_id = Some(bad_media);
+            })
+            .await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/transcribe", bad_message.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let bad_failed = wait_for_transcript(&server, &token, bad_message.id, "failed").await;
+        assert_eq!(bad_failed["error"], "audio_decode_failed");
+
+        // No configured provider yields a friendly `unavailable` terminal state.
+        let unavailable_server = TestServer::new().await;
+        let (token, user) = register_plain(&unavailable_server, "stt-none").await;
+        let storage = unavailable_server
+            .state
+            .storage_for(&user)
+            .await
+            .expect("storage");
+        let chat = seed_chat(&storage, "Voice").await;
+        let (message_id, _media_id) =
+            upload_voice_message(&unavailable_server, &token, &storage, chat.id, None).await;
+        let uri = format!("/api/v1/messages/{message_id}/transcribe");
+        let (status, body) = unavailable_server
+            .json(json_request(Method::POST, &uri, &json!({}), Some(&token)))
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let unavailable =
+            wait_for_transcript(&unavailable_server, &token, message_id, "unavailable").await;
+        assert_eq!(unavailable["error"], "transcription_unavailable");
+    }
+
+    #[tokio::test]
+    async fn transcribe_validates_audio_limits_and_vault_lock() {
+        let server = TestServer::with_config(|config| {
+            config.stt.provider = crate::stt::SttProvider::Mock;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "stt-valid").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Media").await;
+        let image = storage
+            .insert_media(
+                NewMedia {
+                    id: None,
+                    kind: MediaKind::Image,
+                    mime_type: "image/png".to_owned(),
+                    file_name: Some("photo.png".to_owned()),
+                    width: Some(1),
+                    height: Some(1),
+                    duration_ms: None,
+                    view_once: false,
+                    ephemeral: false,
+                    expires_at: None,
+                    voice_note: false,
+                    waveform: None,
+                    transcription: None,
+                    transcription_status: None,
+                },
+                &tiny_png(),
+            )
+            .await
+            .expect("image");
+        let image_message = insert_test_message(&storage, chat.id, "image-1", None, now(), |new| {
+            new.kind = MessageKind::Image;
+            new.media_id = Some(image.id);
+        })
+        .await;
+        for method in [Method::GET, Method::POST] {
+            let uri = if method == Method::GET {
+                format!("/api/v1/messages/{}/transcript", image_message.id)
+            } else {
+                format!("/api/v1/messages/{}/transcribe", image_message.id)
+            };
+            let (status, body) = server
+                .json(json_request(method, &uri, &json!({}), Some(&token)))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(body["error"]["code"], "not_audio");
+        }
+
+        // Unknown message is 404.
+        let (status, _body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/transcribe", Uuid::new_v4()),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Locked encrypted vault answers 423 with `vault_locked` on POST.
+        let (locked_token, _locked_user, _key) = register_encrypted(&server, "stt-locked").await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/transcribe", Uuid::new_v4()),
+                &json!({}),
+                Some(&locked_token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::LOCKED, "{body}");
+        assert_eq!(body["error"]["code"], "vault_locked");
+
+        // Size limit rejects synchronously with 413 audio_too_large.
+        let small_server = TestServer::with_config(|config| {
+            config.stt.provider = crate::stt::SttProvider::Mock;
+            config.stt.max_bytes = 16;
+        })
+        .await;
+        let (token, user) = register_plain(&small_server, "stt-small").await;
+        let storage = small_server
+            .state
+            .storage_for(&user)
+            .await
+            .expect("storage");
+        let chat = seed_chat(&storage, "Voice").await;
+        let (message_id, _media_id) =
+            upload_voice_message(&small_server, &token, &storage, chat.id, None).await;
+        let (status, body) = small_server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/transcribe"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+        assert_eq!(body["error"]["code"], "audio_too_large");
+
+        // Duration limit rejects synchronously with 400 audio_too_long.
+        let long_server = TestServer::with_config(|config| {
+            config.stt.provider = crate::stt::SttProvider::Mock;
+            config.stt.max_duration_ms = 100;
+        })
+        .await;
+        let (token, user) = register_plain(&long_server, "stt-long").await;
+        let storage = long_server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_chat(&storage, "Voice").await;
+        let (message_id, _media_id) =
+            upload_voice_message(&long_server, &token, &storage, chat.id, Some(5_000)).await;
+        let (status, body) = long_server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/transcribe"),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "audio_too_long");
     }
 
     #[tokio::test]

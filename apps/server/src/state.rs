@@ -251,6 +251,8 @@ pub struct AppState {
     pub whatsapp_disconnect_generations: Arc<Mutex<HashMap<uuid::Uuid, u64>>>,
     /// Bounded TTL receipts that arrived before their message row / remote id.
     pending_receipts: Arc<Mutex<PendingReceiptRegistry>>,
+    /// Voice-note transcription runtime (provider, semaphore, single-flight).
+    pub stt: Arc<crate::stt::SttService>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -270,6 +272,7 @@ impl std::fmt::Debug for AppState {
             .field("rules", &self.rules)
             .field("instance", &"<instance>")
             .field("pending_receipts", &"<pending>")
+            .field("stt", &"<stt>")
             .finish()
     }
 }
@@ -340,6 +343,12 @@ impl AppState {
         };
 
         let push = crate::push::PushDispatcher::new(config.clone(), Arc::clone(&db), fcm.clone());
+        let stt = Arc::new(crate::stt::SttService::new(config.stt.clone())?);
+        tracing::info!(
+            provider = stt.config().provider.as_str(),
+            ready = stt.config().provider_ready(),
+            "voice transcription configuration loaded"
+        );
         let local_db = Arc::clone(&db);
         let state = Self {
             config,
@@ -376,6 +385,7 @@ impl AppState {
             backup,
             whatsapp_disconnect_generations: Arc::new(Mutex::new(HashMap::new())),
             pending_receipts,
+            stt,
         };
         state.spawn_unlock_listener();
         state.spawn_plain_name_catch_up().await?;
@@ -423,6 +433,7 @@ impl AppState {
             backup: Arc::clone(&self.backup),
             whatsapp_disconnect_generations: Arc::clone(&self.whatsapp_disconnect_generations),
             pending_receipts: Arc::clone(&self.pending_receipts),
+            stt: Arc::clone(&self.stt),
         }
     }
 

@@ -126,6 +126,8 @@ pub struct Config {
     pub drive_media_bytes_per_sec: u64,
     /// Space for files fetched from Drive on demand, over all users.
     pub drive_cache_max_bytes: u64,
+    /// Voice-note transcription provider configuration (env-loaded).
+    pub stt: crate::stt::SttConfig,
 }
 
 impl Config {
@@ -249,6 +251,7 @@ impl Config {
         }
         let drive_cache_max_bytes =
             parse_env("DRIVE_CACHE_MAX_BYTES", DEFAULT_DRIVE_CACHE_MAX_BYTES)?;
+        let stt = crate::stt::SttConfig::from_env()?;
         match (&ntfy_url, &ntfy_topic) {
             (Some(url), Some(topic)) => {
                 crate::notify::validate(url, topic).map_err(anyhow::Error::msg)?;
@@ -339,6 +342,7 @@ impl Config {
             backup_retry_base_ms: 500,
             drive_media_bytes_per_sec,
             drive_cache_max_bytes,
+            stt,
         })
     }
 
@@ -449,6 +453,7 @@ impl Config {
             backup_retry_base_ms: 1,
             drive_media_bytes_per_sec: 0,
             drive_cache_max_bytes: DEFAULT_DRIVE_CACHE_MAX_BYTES,
+            stt: crate::stt::SttConfig::test(),
         }
     }
 }
@@ -507,6 +512,7 @@ impl fmt::Debug for Config {
             .field("backup_retry_base_ms", &self.backup_retry_base_ms)
             .field("drive_media_bytes_per_sec", &self.drive_media_bytes_per_sec)
             .field("drive_cache_max_bytes", &self.drive_cache_max_bytes)
+            .field("stt", &self.stt)
             .finish()
     }
 }

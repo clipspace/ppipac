@@ -435,6 +435,9 @@ const MESSAGES_SCHEMA: &[&str] = &[
         waveform TEXT,
         transcription TEXT,
         transcription_status TEXT,
+        transcription_enc INTEGER NOT NULL DEFAULT 0,
+        transcription_language TEXT,
+        transcription_error TEXT,
         created_at INTEGER NOT NULL
     )",
     // `media_id` is an addition to the documented schema: the public Message
@@ -680,6 +683,9 @@ const MESSAGE_SELECT: &str = "SELECT m.id, m.chat_id, m.client_id, m.remote_id, 
     md.waveform AS media_waveform, \
     md.transcription AS media_transcription, \
     md.transcription_status AS media_transcription_status, \
+    md.transcription_enc AS media_transcription_enc, \
+    md.transcription_language AS media_transcription_language, \
+    md.transcription_error AS media_transcription_error, \
     CASE WHEN m.direction = 'outgoing' AND \
         (SELECT c.kind FROM chats c WHERE c.id = m.chat_id) IN ('group', 'channel') AND \
         (m.status = 'read' OR EXISTS(SELECT 1 FROM message_reads r WHERE r.message_id = m.id)) \
@@ -6140,12 +6146,15 @@ impl UserStorage {
                 .map_err(|error| AppError::bad_request(format!("invalid waveform: {error}")))
         });
         let waveform = waveform.transpose()?;
+        let (transcription, transcription_enc) =
+            self.encrypt_text("media.transcription", id, new.transcription.as_deref())?;
         let result = sqlx::query(
             "INSERT INTO media \
              (id, kind, mime_type, file_name, size_bytes, width, height, duration_ms, sha256, \
               view_once, viewed_at, thumbnail_available, expires_at, revealed_at, ephemeral, \
-              voice_note, waveform, transcription, transcription_status, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, NULL, ?, ?, ?, ?, ?, ?)",
+              voice_note, waveform, transcription, transcription_status, transcription_enc, \
+              transcription_language, transcription_error, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)",
         )
         .bind(id.to_string())
         .bind(new.kind.as_str())
@@ -6161,8 +6170,9 @@ impl UserStorage {
         .bind(i64::from(new.ephemeral))
         .bind(i64::from(new.voice_note))
         .bind(waveform.as_deref())
-        .bind(new.transcription.as_deref())
+        .bind(transcription.as_deref())
         .bind(new.transcription_status.as_deref())
+        .bind(transcription_enc)
         .bind(now)
         .execute(&self.pool)
         .await;
@@ -6255,13 +6265,83 @@ impl UserStorage {
         let row = sqlx::query(
             "SELECT id, kind, mime_type, file_name, size_bytes, width, height, duration_ms, \
              sha256, view_once, viewed_at, thumbnail_available, expires_at, revealed_at, ephemeral, \
-             voice_note, waveform, transcription, transcription_status, created_at \
+             voice_note, waveform, transcription, transcription_status, transcription_enc, \
+             transcription_language, transcription_error, created_at \
              FROM media WHERE id = ?",
         )
         .bind(id.to_string())
         .fetch_optional(&self.pool)
         .await?;
-        row.as_ref().map(media_from_row).transpose()
+        row.as_ref().map(|row| self.media_from_row(row)).transpose()
+    }
+
+    /// Mark a media row as queued/in-flight for transcription, clearing any
+    /// stale transcript or failure detail.
+    pub async fn set_media_transcription_pending(&self, id: Uuid) -> Result<(), AppError> {
+        let result = sqlx::query(
+            "UPDATE media SET transcription = NULL, transcription_enc = 0, \
+             transcription_status = 'pending', transcription_language = NULL, \
+             transcription_error = NULL WHERE id = ?",
+        )
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("media not found"));
+        }
+        Ok(())
+    }
+
+    /// Store a finished transcript. Encrypted vaults always encrypt it at rest
+    /// (AAD `media.transcription:<media_id>`); plain vaults store plaintext
+    /// with the flag set to 0.
+    pub async fn set_media_transcription_ready(
+        &self,
+        id: Uuid,
+        text: &str,
+        language: Option<&str>,
+    ) -> Result<Media, AppError> {
+        let (stored, encrypted) = self.encrypt_text("media.transcription", id, Some(text))?;
+        let result = sqlx::query(
+            "UPDATE media SET transcription = ?, transcription_enc = ?, \
+             transcription_status = 'ready', transcription_language = ?, \
+             transcription_error = NULL WHERE id = ?",
+        )
+        .bind(stored.as_deref())
+        .bind(encrypted)
+        .bind(language)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("media not found"));
+        }
+        self.get_media(id)
+            .await?
+            .ok_or_else(|| AppError::internal("media disappeared after transcription"))
+    }
+
+    /// Record a terminal transcription failure (`failed` or `unavailable`).
+    pub async fn set_media_transcription_failed(
+        &self,
+        id: Uuid,
+        status: &str,
+        error_code: &str,
+    ) -> Result<(), AppError> {
+        let result = sqlx::query(
+            "UPDATE media SET transcription = NULL, transcription_enc = 0, \
+             transcription_status = ?, transcription_language = NULL, \
+             transcription_error = ? WHERE id = ?",
+        )
+        .bind(status)
+        .bind(error_code)
+        .bind(id.to_string())
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(AppError::not_found("media not found"));
+        }
+        Ok(())
     }
 
     /// Photos that are already in this vault, newest first. Only media still
@@ -6272,7 +6352,8 @@ impl UserStorage {
             "SELECT m.id, m.kind, m.mime_type, m.file_name, m.size_bytes, m.width, m.height, \
              m.duration_ms, m.sha256, m.view_once, m.viewed_at, m.thumbnail_available, \
              m.expires_at, m.revealed_at, m.ephemeral, m.voice_note, m.waveform, m.transcription, \
-             m.transcription_status, m.created_at \
+             m.transcription_status, m.transcription_enc, m.transcription_language, \
+             m.transcription_error, m.created_at \
              FROM media m JOIN messages msg ON msg.media_id = m.id \
              WHERE m.kind = 'image' AND m.view_once = 0 AND m.expires_at IS NULL \
                AND m.revealed_at IS NULL AND msg.deleted_at IS NULL \
@@ -6281,7 +6362,7 @@ impl UserStorage {
         .bind(i64::from(limit.clamp(1, 200)))
         .fetch_all(&self.pool)
         .await?;
-        rows.iter().map(media_from_row).collect()
+        rows.iter().map(|row| self.media_from_row(row)).collect()
     }
 
     /// The checked content of a file. This is the way for every reader, for the
@@ -10242,6 +10323,14 @@ impl UserStorage {
                     })
                 })
                 .transpose()?;
+            let media_transcription: Option<String> = row.try_get("media_transcription")?;
+            let media_transcription_enc: Option<i64> = row.try_get("media_transcription_enc")?;
+            let media_transcription = self.decrypt_text(
+                "media.transcription",
+                media_id,
+                media_transcription,
+                media_transcription_enc.unwrap_or(0),
+            )?;
             Some(crate::models::MediaRef {
                 id: media_id,
                 kind: media_kind,
@@ -10259,8 +10348,10 @@ impl UserStorage {
                 ephemeral: media_ephemeral.unwrap_or(0) != 0,
                 voice_note: media_voice_note.unwrap_or(0) != 0,
                 waveform: media_waveform,
-                transcription: row.try_get("media_transcription")?,
+                transcription: media_transcription,
                 transcription_status: row.try_get("media_transcription_status")?,
+                transcription_language: row.try_get("media_transcription_language")?,
+                transcription_error: row.try_get("media_transcription_error")?,
             })
         } else {
             None
@@ -12209,53 +12300,66 @@ fn chat_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Chat, AppError> {
     })
 }
 
-fn media_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Media, AppError> {
-    let id: String = row.try_get("id")?;
-    let id = Uuid::parse_str(&id)
-        .map_err(|error| AppError::internal(format_args!("invalid media id: {error}")))?;
-    let kind: String = row.try_get("kind")?;
-    let kind = MediaKind::parse(&kind).ok_or_else(|| AppError::internal("invalid media kind"))?;
-    let size_bytes: i64 = row.try_get("size_bytes")?;
-    let width: Option<i64> = row.try_get("width")?;
-    let height: Option<i64> = row.try_get("height")?;
-    let duration_ms: Option<i64> = row.try_get("duration_ms")?;
-    let view_once: i64 = row.try_get("view_once")?;
-    let viewed_at: Option<i64> = row.try_get("viewed_at")?;
-    let thumbnail_available: i64 = row.try_get("thumbnail_available")?;
-    let created_at: i64 = row.try_get("created_at")?;
-    let expires_at: Option<i64> = row.try_get("expires_at")?;
-    let revealed_at: Option<i64> = row.try_get("revealed_at")?;
-    let ephemeral: i64 = row.try_get("ephemeral")?;
-    let voice_note: i64 = row.try_get("voice_note")?;
-    let waveform: Option<String> = row.try_get("waveform")?;
-    let waveform: Option<Vec<u32>> = waveform
-        .map(|value| {
-            serde_json::from_str(&value)
-                .map_err(|error| AppError::internal(format_args!("invalid waveform: {error}")))
+impl UserStorage {
+    fn media_from_row(&self, row: &sqlx::sqlite::SqliteRow) -> Result<Media, AppError> {
+        let id: String = row.try_get("id")?;
+        let id = Uuid::parse_str(&id)
+            .map_err(|error| AppError::internal(format_args!("invalid media id: {error}")))?;
+        let kind: String = row.try_get("kind")?;
+        let kind =
+            MediaKind::parse(&kind).ok_or_else(|| AppError::internal("invalid media kind"))?;
+        let size_bytes: i64 = row.try_get("size_bytes")?;
+        let width: Option<i64> = row.try_get("width")?;
+        let height: Option<i64> = row.try_get("height")?;
+        let duration_ms: Option<i64> = row.try_get("duration_ms")?;
+        let view_once: i64 = row.try_get("view_once")?;
+        let viewed_at: Option<i64> = row.try_get("viewed_at")?;
+        let thumbnail_available: i64 = row.try_get("thumbnail_available")?;
+        let created_at: i64 = row.try_get("created_at")?;
+        let expires_at: Option<i64> = row.try_get("expires_at")?;
+        let revealed_at: Option<i64> = row.try_get("revealed_at")?;
+        let ephemeral: i64 = row.try_get("ephemeral")?;
+        let voice_note: i64 = row.try_get("voice_note")?;
+        let waveform: Option<String> = row.try_get("waveform")?;
+        let waveform: Option<Vec<u32>> = waveform
+            .map(|value| {
+                serde_json::from_str(&value)
+                    .map_err(|error| AppError::internal(format_args!("invalid waveform: {error}")))
+            })
+            .transpose()?;
+        let transcription_raw: Option<String> = row.try_get("transcription")?;
+        let transcription_enc: Option<i64> = row.try_get("transcription_enc")?;
+        let transcription = self.decrypt_text(
+            "media.transcription",
+            id,
+            transcription_raw,
+            transcription_enc.unwrap_or(0),
+        )?;
+        Ok(Media {
+            id,
+            kind,
+            mime_type: row.try_get("mime_type")?,
+            file_name: row.try_get("file_name")?,
+            size_bytes: u64::try_from(size_bytes).unwrap_or(0),
+            width: width.and_then(|value| u32::try_from(value).ok()),
+            height: height.and_then(|value| u32::try_from(value).ok()),
+            duration_ms: duration_ms.and_then(|value| u64::try_from(value).ok()),
+            sha256: row.try_get("sha256")?,
+            view_once: view_once != 0,
+            viewed_at: viewed_at.map(from_ms),
+            thumbnail_available: thumbnail_available != 0,
+            created_at: from_ms(created_at),
+            expires_at: expires_at.map(from_ms),
+            revealed_at: revealed_at.map(from_ms),
+            ephemeral: ephemeral != 0,
+            voice_note: voice_note != 0,
+            waveform,
+            transcription,
+            transcription_status: row.try_get("transcription_status")?,
+            transcription_language: row.try_get("transcription_language")?,
+            transcription_error: row.try_get("transcription_error")?,
         })
-        .transpose()?;
-    Ok(Media {
-        id,
-        kind,
-        mime_type: row.try_get("mime_type")?,
-        file_name: row.try_get("file_name")?,
-        size_bytes: u64::try_from(size_bytes).unwrap_or(0),
-        width: width.and_then(|value| u32::try_from(value).ok()),
-        height: height.and_then(|value| u32::try_from(value).ok()),
-        duration_ms: duration_ms.and_then(|value| u64::try_from(value).ok()),
-        sha256: row.try_get("sha256")?,
-        view_once: view_once != 0,
-        viewed_at: viewed_at.map(from_ms),
-        thumbnail_available: thumbnail_available != 0,
-        created_at: from_ms(created_at),
-        expires_at: expires_at.map(from_ms),
-        revealed_at: revealed_at.map(from_ms),
-        ephemeral: ephemeral != 0,
-        voice_note: voice_note != 0,
-        waveform,
-        transcription: row.try_get("transcription")?,
-        transcription_status: row.try_get("transcription_status")?,
-    })
+    }
 }
 
 /// Cursor for the chat media listing. Pagination follows the same order the
@@ -12875,6 +12979,9 @@ async fn migrate_messages_schema(pool: &SqlitePool) -> Result<(), AppError> {
         ("waveform", "TEXT"),
         ("transcription", "TEXT"),
         ("transcription_status", "TEXT"),
+        ("transcription_enc", "INTEGER NOT NULL DEFAULT 0"),
+        ("transcription_language", "TEXT"),
+        ("transcription_error", "TEXT"),
         // Server-only: a copy of content that was meant to vanish. It is an
         // ordinary file here, but must not reach a cloud backup.
         ("no_cloud_backup", "INTEGER NOT NULL DEFAULT 0"),
@@ -14378,6 +14485,133 @@ mod tests {
             .expect("message");
         assert_eq!(by_media.id, linked.id);
         assert_eq!(by_media.media.expect("media ref").id, media.id);
+    }
+
+    #[tokio::test]
+    async fn transcriptions_are_encrypted_at_rest_and_legacy_plaintext_still_reads() {
+        let (_dir, _manager, _user, _key, storage) = encrypted_storage().await;
+        let chat = make_chat(&storage, "jid-transcript", "Voice").await;
+        let secret = "tajný přepis hlasové zprávy";
+        let media = storage
+            .insert_media(
+                NewMedia {
+                    id: None,
+                    kind: MediaKind::Audio,
+                    mime_type: "audio/ogg".to_owned(),
+                    file_name: Some("voice.ogg".to_owned()),
+                    width: None,
+                    height: None,
+                    duration_ms: Some(1_500),
+                    view_once: false,
+                    ephemeral: false,
+                    expires_at: None,
+                    voice_note: true,
+                    waveform: None,
+                    transcription: Some(secret.to_owned()),
+                    transcription_status: Some("ready".to_owned()),
+                },
+                b"voice-bytes",
+            )
+            .await
+            .expect("media");
+        let row: (Option<String>, i64) =
+            sqlx::query_as("SELECT transcription, transcription_enc FROM media WHERE id = ?")
+                .bind(media.id.to_string())
+                .fetch_one(storage.pool())
+                .await
+                .expect("raw transcript row");
+        assert_eq!(row.1, 1);
+        let stored = row.0.expect("ciphertext");
+        assert_ne!(stored, secret);
+        assert!(!stored.contains(secret));
+
+        let loaded = storage
+            .get_media(media.id)
+            .await
+            .expect("get")
+            .expect("media");
+        assert_eq!(loaded.transcription.as_deref(), Some(secret));
+        assert_eq!(loaded.transcription_status.as_deref(), Some("ready"));
+
+        let mut linked = new_message(chat.id, "voice", 1_000);
+        linked.kind = MessageKind::Voice;
+        linked.media_id = Some(media.id);
+        let linked = storage.insert_message(linked).await.expect("message");
+        let message = storage
+            .get_message(linked.id)
+            .await
+            .expect("get")
+            .expect("msg");
+        assert_eq!(
+            message.media.as_ref().unwrap().transcription.as_deref(),
+            Some(secret)
+        );
+
+        // New ready updates always encrypt in encrypted vaults.
+        let fresh = storage
+            .set_media_transcription_ready(media.id, "nový přepis", Some("cs"))
+            .await
+            .expect("ready");
+        assert_eq!(fresh.transcription.as_deref(), Some("nový přepis"));
+        assert_eq!(fresh.transcription_language.as_deref(), Some("cs"));
+        let row: (Option<String>, i64, Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT transcription, transcription_enc, transcription_status, transcription_error \
+             FROM media WHERE id = ?",
+        )
+        .bind(media.id.to_string())
+        .fetch_one(storage.pool())
+        .await
+        .expect("raw ready row");
+        assert_eq!(row.1, 1);
+        assert_eq!(row.2.as_deref(), Some("ready"));
+        assert_eq!(row.3, None);
+        let stored = row.0.expect("ciphertext");
+        assert_ne!(stored, "nový přepis");
+        assert!(!stored.contains("nový přepis"));
+
+        // Failed state clears transcript/language and stores the friendly code.
+        storage
+            .set_media_transcription_failed(media.id, "failed", "transcription_timeout")
+            .await
+            .expect("failed");
+        let failed = storage
+            .get_media(media.id)
+            .await
+            .expect("get")
+            .expect("media");
+        assert_eq!(failed.transcription, None);
+        assert_eq!(failed.transcription_status.as_deref(), Some("failed"));
+        assert_eq!(
+            failed.transcription_error.as_deref(),
+            Some("transcription_timeout")
+        );
+
+        // Legacy plaintext rows (transcription_enc = 0) still read safely.
+        sqlx::query(
+            "UPDATE media SET transcription = ?, transcription_enc = 0, \
+             transcription_status = 'ready', transcription_language = NULL, \
+             transcription_error = NULL WHERE id = ?",
+        )
+        .bind("starý prostý přepis")
+        .bind(media.id.to_string())
+        .execute(storage.pool())
+        .await
+        .expect("legacy row");
+        let legacy = storage
+            .get_media(media.id)
+            .await
+            .expect("get")
+            .expect("media");
+        assert_eq!(legacy.transcription.as_deref(), Some("starý prostý přepis"));
+        let legacy_msg = storage
+            .find_message_by_media_id(media.id)
+            .await
+            .expect("find")
+            .expect("message");
+        assert_eq!(
+            legacy_msg.media.as_ref().unwrap().transcription.as_deref(),
+            Some("starý prostý přepis")
+        );
     }
 
     #[tokio::test]

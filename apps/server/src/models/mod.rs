@@ -802,8 +802,12 @@ pub struct MediaRef {
     /// Voice note waveform peaks, normalised 0-100.
     pub waveform: Option<Vec<u32>>,
     pub transcription: Option<String>,
-    /// `pending`, `ready`, `failed`, or `unavailable`.
+    /// `none`, `pending`, `ready`, `failed`, or `unavailable`.
     pub transcription_status: Option<String>,
+    /// Detected/configured language code when known.
+    pub transcription_language: Option<String>,
+    /// Friendly failure code when `transcription_status` is `failed`/`unavailable`.
+    pub transcription_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1019,6 +1023,8 @@ pub struct Media {
     pub waveform: Option<Vec<u32>>,
     pub transcription: Option<String>,
     pub transcription_status: Option<String>,
+    pub transcription_language: Option<String>,
+    pub transcription_error: Option<String>,
 }
 
 /// File extension (without the dot) for a MIME type we accept, used when a
@@ -1141,6 +1147,8 @@ impl Media {
             waveform: self.waveform.clone(),
             transcription: self.transcription.clone(),
             transcription_status: self.transcription_status.clone(),
+            transcription_language: self.transcription_language.clone(),
+            transcription_error: self.transcription_error.clone(),
         }
     }
 }

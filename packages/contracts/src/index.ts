@@ -1260,8 +1260,31 @@ export interface MediaRef {
   /** Voice-note peaks, normalized 0-100. */
   waveform?: number[] | null;
   transcription?: string | null;
-  /** `pending`, `ready`, `failed`, or `unavailable`. */
+  /** `none`, `pending`, `ready`, `failed`, or `unavailable`. */
   transcription_status?: string | null;
+  /** Detected or configured language hint when ready. */
+  transcription_language?: string | null;
+  /** Friendly failure code when transcription failed or is unavailable. */
+  transcription_error?: string | null;
+}
+
+export type TranscriptStatus =
+  | "none"
+  | "pending"
+  | "ready"
+  | "failed"
+  | "unavailable";
+
+/**
+ * Answer of `POST /api/v1/messages/{id}/transcribe` and
+ * `GET /api/v1/messages/{id}/transcript`.
+ */
+export interface TranscriptResponse {
+  message_id: string;
+  status: TranscriptStatus;
+  text?: string | null;
+  language?: string | null;
+  error?: string | null;
 }
 
 export interface Reaction {

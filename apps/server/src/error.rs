@@ -116,6 +116,12 @@ impl AppError {
         Self::new(StatusCode::LOCKED, "locked", message)
     }
 
+    /// A 423 with a domain-specific stable code (for example `vault_locked`).
+    #[must_use]
+    pub fn locked_code(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::LOCKED, code, message)
+    }
+
     /// The search index is still being built; retry after `retry_after_ms`.
     #[must_use]
     pub fn index_building(retry_after_ms: u64) -> Self {
@@ -137,6 +143,12 @@ impl AppError {
     #[must_use]
     pub fn payload_too_large(message: impl Into<String>) -> Self {
         Self::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", message)
+    }
+
+    /// A 413 with a domain-specific stable code (for example `audio_too_large`).
+    #[must_use]
+    pub fn payload_too_large_code(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(StatusCode::PAYLOAD_TOO_LARGE, code, message)
     }
 
     #[must_use]
