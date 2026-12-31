@@ -47,3 +47,11 @@ apps/mobile/AGENTS.md
 .run/
 
 deploy/downloads/
+
+# Standalone showcase (beta-design): Kotlin/Gradle build output
+mobile-kotlin/.gradle/
+mobile-kotlin/build/
+mobile-kotlin/app/build/
+mobile-kotlin/.kotlin/
+mobile-kotlin/local.properties
+*.iml

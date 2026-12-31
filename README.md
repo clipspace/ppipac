@@ -1,482 +1,78 @@
-# ppipac
+# Halo — standalone social showcase
 
-A self-hosted, Beeper-like universal messaging hub. One calm place for your
-conversations, running on hardware you control. Source-available under
-FSL-1.1-Apache-2.0 (the WhatsApp bridge stays AGPL-3.0-or-later).
+Halo is a **standalone greenfield showcase prototype** for a clean, modern
+social + messaging interface. It is not connected to, derived from, or
+integrated with any existing app, API, code, or design system in this
+repository. Everything inside it is an invented demo brand and mock content.
 
-**Status: beta — multi-source.** The stable WhatsApp MVP lives on `main`. The
-`beta` branch adds a multi-source account model, Telegram/Discord/Slack/Matrix
-and Instagram/Facebook bridge services, a text-only SMS Android phone gateway,
-local ppipac polls (including poll voters), per-chat notification levels
-(`all`/`mentions`/`none`), unified New chat/directory search, private 1:1
-ppipac rooms with read receipts, whole-account JSON backup, richer
-voice/view-once metadata, pure Material Design 3 baseline look (System/Light/
-Dark color scheme), Google Drive encrypted per-user backups, and the matching
-web/mobile/desktop UI.
+The showcase exists to answer one question: what should a calm, native-feeling
+social app look and move like across mobile, web, and desktop?
 
-A Rust server, a WhatsApp bridge, a Next.js web client, a native Rust desktop
-client, and an Expo/React Native mobile client are implemented. Encryption at
-rest, deleted-message retention, view-once media, fast bootstrap/delta sync,
-per-chat notification levels, directory search, and first-run instance setup
-(domain + owner + optional user limit) work end to end. Real Baileys pairing
-is exercised on the live beta deployment and the mock bridge covers the full
-stack without a phone.
+## Surfaces
 
-The beta bridge services are real adapters, not fake network support: each
-source advertises a capability matrix, and the clients only show actions the
-source actually supports. Provider credentials and, for Meta, App Review are
-still required for live accounts.
-
-See [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md) for the per-client matrix
-(mobile/web/desktop), remaining web/desktop parity gaps and mobile-only
-rationale.
-
-## What works today
-
-- **Rust server** (Axum + SQLite): accounts, sessions, client-generated vaults,
-  encrypted or plain per-user storage, chats, messages, media, reactions,
-  receipts, typing, WebSocket events, thumbnails, gzip/brotli, per-chat
-  notification levels with mute expiry/rules gating, directory search +
-  direct-chat start, SMS gateway queue, media size variants/Range/conditional
-  caching, and the internal bridge API.
-- **Fast client protocol**: one `GET /bootstrap`, then WebSocket updates, and
-  `GET /sync?since=` on reconnect. One request is enough to paint the chat list;
-  the server honours `compact`/`limit` sync params and an allowlisted
-  `raw_metadata` compact form.
-- **Instance setup and limits**: a fresh instance asks for the public domain,
-  owner account, and an optional maximum number of users (**unlimited** by
-  default, `0`) via `POST /setup`. The owner can set, raise, or remove the cap
-  and change the domain later; with an explicit cap, registration closes at the
-  limit (`403 registration_closed`).
-- **WhatsApp bridge** (Fastify + Baileys 7): QR pairing, text and media send,
-  receive, edit/revoke/reaction/receipt events, native polls (create/vote/close
-  gating, voter names), statuses, view-once archive metadata, per-chat mute
-  modes, directory search/direct resolution, call-event rows fallback,
-  credential persistence, and a mock adapter for testing without a phone.
-- **Chat bridges** (Fastify): Telegram, Discord, Slack and Matrix, with a
-  capability matrix, local ppipac polls, reactions, replies/threads where the
-  provider allows them, per-account tokens, directory search/direct resolution,
-  per-chat mute routing, and SSRF/redirect hardening. Each account picks a
-  sign-in mode: `bot` (official bot/OAuth) or `user` (your own account, the
-  Beeper model — MTProto login for Telegram, `xoxc` + cookie for Slack,
-  self-bot token for Discord, password login for Matrix); see
-  [docs/USER-SESSIONS.md](docs/USER-SESSIONS.md).
-- **Meta bridge** (Fastify): Facebook Messenger Pages and Instagram professional
-  accounts through the Graph API, HMAC-verified webhooks, local polls parsed from
-  replies/reactions, and honest limits for native polls; Instagram user mode
-  adds media/voice send, quote replies, reactions, read state/mute, DM poll
-  read/vote (create unsupported), composite group avatars, feed/reels and
-  media like/save.
-- **SMS source**: the server-owned text-only Android phone gateway
-  (`/api/v1/sms/*`, command queue/lease, inbound ingestion, history import) with
-  mobile setup/new-SMS UI; web and desktop see the text-only source and can send
-  through the generic composer. No MMS, RCS, media, reactions or polls.
-- **Accounts and sources API**: `GET /sources` and `/accounts` CRUD/start/stop/
-  logout, account-scoped chats/messages/media, and bridge event deduplication.
-- **Server-local rooms**: a shared `ppipac lobby` that never touches a bridge.
-  Messages are copied per account, encrypted with each vault, and held in memory
-  for locked vaults. Text only for now; see
-  [docs/LOCAL-MESSAGING.md](docs/LOCAL-MESSAGING.md).
-- **Web client** (Next.js 16): register/login, PIN unlock, responsive workspace,
-  optimistic send, media, view-once, deleted-message reveal, WhatsApp pairing,
-  settings, profile photos with initials fallback, poll voters, SMS text-only
-  source, per-chat notification levels, unified New chat, mentions/`@all`,
-  custom emoji palette, send retry/delete with safe errors and caption
-  grouping, pure Material Design 3 baseline look with System/Light/Dark color
-  scheme, Google Drive encrypted backup settings, and honest lock/bridge
-  status.
-- **Desktop client** (pure Rust, iced 0.14, 0.2.0): native window, no Tauri, no
-  webview, no HTML/JS. Own HTTP/WS client, Rust vault, SQLite cache,
-  bootstrap/delta sync, QR pairing, pure Material Design 3 baseline look
-  (System/Light/Dark color scheme), SMS text-only source support, per-chat
-  notification levels, unified New chat, mentions/`@all`, custom emoji
-  palette, send retry/delete with safe errors, caption pairing and Instagram
-  poll voting, and motion via M3 tokens/`iced::Animation`.
-- **Mobile client** (Expo SDK 58 / React Native, primary surface): Expo Go,
-  FlashList, Reanimated, SecureStore, SQLite-backed query cache, swipe-to-reply,
-  sheets, media, QR pairing, per-chat notification levels, unified New chat,
-  native Android notification inline reply, custom in-app camera, custom emoji
-  palette, experimental Instagram/TikTok feed with TikTok chats WebView
-  fallback, SMS gateway module, data-saver/cache GC/boot optimizations, pure
-  Material Design 3 baseline look (System/Light/Dark color scheme), Google
-  Drive encrypted backup settings, and the same honest lock/bridge states.
-- **Shared client core** (`@ppipac/client-core`): API client with request
-  deduplication, reconnecting WebSocket, and the exact vault format used by the
-  web client and Rust server.
-- **Encryption at rest**: a client-side PIN derives a KEK that unwraps the DEK;
-  the server stores only ciphertext and holds the DEK in memory while unlocked.
-  Plain mode is available and clearly labelled.
-- **Deleted messages are retained** as soft-deleted records; the owner can reveal
-  the archived content.
-- **Whole-account backup**: `GET /api/v1/export` returns every chat, message and
-  preference as one JSON file (deleted rows included; attachment bytes opt-in).
-  The file is plaintext, and restore is not implemented yet, so the UI says so.
-- **Google Drive encrypted backups** (web + mobile UI; server `7af7925`): each
-  user connects their own Google Drive (`drive.file` OAuth) and gets automatic
-  + manual `PPIPACBK` archives (gzip + streaming XChaCha20-Poly1305 under the
-  vault DEK; vault without verifier, consistent `messages.db` snapshot,
-  credentials, media optional off; retention default 10). Restore is manual
-  (`apps/server/src/backup/archive.rs`); no backup archives stay on the server
-  (the DB keeps only the encrypted OAuth refresh token, Drive settings and
-  backup metadata; temp files during upload are removed). Requires
-  `GOOGLE_CLIENT_ID/SECRET`, optional `GOOGLE_REDIRECT_URI`,
-  and `BACKUP_TOKEN_KEY`; missing config shows `drive_not_configured`.
-- **View-once media is archived on receipt**; the first view succeeds, the second
-  returns `410`, and an explicit owner reveal makes it available again.
-- **OpenAPI 3.1 contract** in `@ppipac/contracts` for every client.
-
-Still needs: Google Cloud OAuth client ID/secret for Drive backups (redirect
-`https://ppipac.solta.tech/api/v1/backup/drive/callback`, scopes
-`openid email drive.file`; UI currently shows `drive_not_configured`); unlock
-the vault with the PIN and re-add/verify Instagram; device QA of M3
-light/dark/system, Drive backup UI, Slack/Discord WebView login, IG call
-events and the Dec 21–23 native modules (SMS, camera, notification inline
-reply, image manipulator) on 0.8.0; desktop host update to 0.2.0; provider
-credentials/App Review for live chat and Meta accounts; remaining web/desktop
-parity gaps (desktop avatars/Instagram carousel/partial Seen by/sync params/
-Drive backup UI; web partial Seen by/sync params/Instagram carousel/browser
-E2E — [TODO.md](TODO.md), [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md)),
-true zero-knowledge E2E, release signing/EAS for mobile, and desktop visual QA
-on a real display.
-Native polls are only available where the provider exposes them; elsewhere
-ppipac uses local poll cards. See [docs/SECURITY.md](docs/SECURITY.md) and
-[docs/FEATURE-PARITY.md](docs/FEATURE-PARITY.md) for the honest tradeoff.
-
-## Screenshots
-
-Screenshots below predate the M3 rework (2026-12-24) and show the previous
-look; refresh pending.
-
-| Web first run | Web conversation |
-| --- | --- |
-| ![Web first run](apps/web/screenshots/setup-1280.png) | ![Web conversation](apps/web/screenshots/conversation-1280.png) |
-
-| Mobile setup | Registration closed |
-| --- | --- |
-| ![Mobile setup](apps/mobile/screenshots/setup-390.png) | ![Registration closed](apps/web/screenshots/register-closed-1280.png) |
-
-More in [`apps/web/screenshots/`](apps/web/screenshots/) and
-[`apps/mobile/screenshots/`](apps/mobile/screenshots/). The desktop client is a
-native iced window; it compiles here but the host has no display, so its
-screenshot is taken on a desktop machine.
-
-## Quickstart
-
-Prerequisites: Rust 1.100 (`rustup`), Node.js 20.19 with npm 9, and optionally
-Docker 29. No system OpenSSL or `pkg-config` is required for the server.
-
-```sh
-# 1. Install JavaScript dependencies (npm workspaces, not pnpm)
-npm install
-
-# 2. Build shared packages (contracts + client-core)
-npm run build
-
-# 3. Create local configuration
-cp .env.example .env
-# Edit BRIDGE_TOKEN to a random value:
-#   openssl rand -hex 32
-# The server and bridge must use the same value.
-
-# 4. Load env vars into the current shell
-set -a; source .env; set +a
-
-# 5. Backend (terminal 1)
-source ~/.cargo/env
-cargo run -p ppipac-server
-
-# 6. WhatsApp bridge (terminal 2, same env)
-npm run dev:bridge
-
-# 7. Web app (terminal 3, same env)
-npm run dev:web
-```
-
-Open <http://localhost:3000>. The server answers at
-<http://localhost:8080/api/v1/health>.
-
-If those ports are already taken (common on a shared host), change `PORT`,
-`PORT_WEB`, and `BRIDGE_PORT` in `.env` together, and update
-`NEXT_PUBLIC_API_URL` and `WEB_ORIGIN` to match. `scripts/dev.sh` reads
-`PORT_WEB` for the Next.js dev server.
-
-Or run server + bridge + web together (loads `.env` automatically):
-
-```sh
-./scripts/dev.sh
-```
-
-To also start the beta chat and Meta bridges on `:3101` / `:3102`:
-
-```sh
-START_BETA_BRIDGES=1 ./scripts/dev.sh
-```
-
-The beta bridge services are not part of the root npm workspace. Install their
-dependencies once with `npm ci --prefix services/bridge-chat` and
-`npm ci --prefix services/bridge-meta`.
-
-### Desktop (native Rust)
-
-The desktop is an independent Cargo workspace. It needs the native window/GL
-development packages on Linux (see
-[`apps/desktop/README.md`](apps/desktop/README.md)):
-
-```sh
-cd apps/desktop
-cargo run -p ppipac-desktop-app
-```
-
-On first launch it asks for the server origin. The desktop is cross-platform;
-build it on the OS where it will run. It is not Tauri and has no webview.
-
-### Mobile (Expo / React Native)
-
-```sh
-cd apps/mobile
-npx expo start
-```
-
-Scan the QR with Expo Go. The phone must be able to reach the server: use the
-machine's LAN or Tailscale address, and set `BIND_ADDR=0.0.0.0` (or the Tailscale
-IP) if the server is not on the phone. The setup screen stores the server URL and
-tests `GET /health`. Expo Go is enough for development. A signed APK is built
-locally from `apps/mobile/android` with the Android SDK, currently signed with
-the debug certificate; there is no IPA or EAS pipeline.
-
-### Try it without a phone
-
-Set `MOCK_WHATSAPP=1` before starting the bridge. It emits a QR, connects, and
-echoes messages, which exercises the whole server → WebSocket → UI path.
-
-```sh
-MOCK_WHATSAPP=1 npm run dev:bridge
-```
-
-The end-to-end smoke test starts the server, a mock bridge, and a throwaway data
-directory, then checks registration, WhatsApp start, message ingestion, sending,
-the echo, bootstrap, delta sync, thumbnails, media upload, and the view-once
-lifecycle:
-
-```sh
-npm run e2e
-```
-
-### Ports
-
-| Service | Default | Bind |
+| Path | What it is | Status |
 | --- | --- | --- |
-| Web (Next.js) | 3000 | `localhost` |
-| Server (Axum) | 8080 | `127.0.0.1` |
-| WhatsApp bridge (Fastify) | 3001 | `127.0.0.1` (loopback only) |
-| Chat bridge (Telegram/Discord/Slack/Matrix) | 3101 | `127.0.0.1` (loopback only) |
-| Meta bridge (Instagram/Facebook) | 3102 | `127.0.0.1` (loopback only) |
-| Desktop / Mobile | — | connect to the server URL |
+| `web/` | Plain HTML/CSS/JS clickable showcase (mobile + desktop responsive) | In progress — built first, actively being iterated |
+| `mobile-kotlin/` | Kotlin + Jetpack Compose Android app (`dev.halo.newdesign`) | Scaffold translated from the web showcase; builds to a debug APK |
+| `desktop/` | Plan + placeholder for the desktop shell (HTML/WebView now, native Rust shell later) | Plan only |
+| `backend-rust/` | Standalone Rust service (REST + WebSocket, typing, media mock) | Owned by a separate builder; placeholder contract only |
+| `docs/NEW-DESIGN.md` | Design research, tokens, motion/gesture rules, skill log, backend contract | Reference |
 
-### First run and self-hosting
+## Stack rationale
 
-On a fresh data directory, open the web app. It asks for:
+- **Mobile — Kotlin + Jetpack Compose.** The final product is a native Android
+  app. Compose gives real native scrolling, spring physics, haptics, gesture
+  handling, edge-to-edge insets, and Android's own reduced-motion signal
+  (`Settings.Global.ANIMATOR_DURATION_SCALE`). We deliberately skip React
+  Native / Flutter: a web bridge would fight the native feel the brief asks for.
+- **Web + desktop preview — plain HTML, CSS, and vanilla JS.** No build step,
+  no framework, no package install. Opens from `file://` or any static server,
+  loads offline, responsive from 360 px to wide desktop. The web prototype is
+  the design playground where animations and gestures are proven first.
+- **Backend — Rust only.** A standalone Rust service (Axum + Tokio, in-memory
+  or SQLite storage) will expose REST and WebSocket endpoints for chat, feed,
+  typing indicators, reactions, and mock media. No other backend stack is
+  planned. The existing `backend-rust/` directory belongs to another builder;
+  see `docs/NEW-DESIGN.md` for the mock contract the clients are written against.
+- **Desktop — HTML shell first, native Rust later.** The desktop showcase reuses
+  the web build inside a thin WebView shell. The end state is a native Rust
+  shell (see `desktop/README.md`), not Electron.
 
-- the **public domain** people will use (for example `https://chat.example.com`),
-- the **owner account** (username/password, encrypted or plain, vault PIN),
-- the **maximum number of users** (optional; leave empty or `0` for unlimited,
-  the default).
-
-The first account is the owner. Accounts are unlimited by default; if the owner
-sets a positive limit, registration closes when the user count reaches it. The
-owner can set or remove the limit and change the public domain later in the web
-settings. Desktop and mobile ask for the server URL first; the first account they
-create becomes the owner too.
-
-**Complete the first-run setup before exposing a fresh instance to the internet.**
-`POST /setup` is unauthenticated until the first account exists, so the first
-person who reaches it becomes the owner. Run the initial setup over loopback, a
-VPN, or behind a firewall, then expose the server.
-
-`PUBLIC_URL` is the address people use. `INTERNAL_URL` is the direct address the
-bridges use for `/internal/*` events and media; keep it loopback (or the Compose
-service name) and never expose it through the reverse proxy. The beta chat and
-Meta bridges use `BRIDGE_CHAT_URL` / `BRIDGE_META_URL` and require distinct
-`BRIDGE_TOKEN_CHAT` / `BRIDGE_TOKEN_META` values (they must differ from
-`BRIDGE_TOKEN`). `MAX_USERS` sets the initial optional cap (`0`, the default,
-means unlimited); the owner can change or remove it at runtime.
-
-## Performance and motion
-
-- **One bootstrap request** paints the chat list; WebSocket updates follow, and
-  `GET /sync?since=` catches up after reconnect or foreground.
-- **Local caches**: SQLite on desktop, SQLite/AsyncStorage on mobile, IndexedDB
-  on web. The UI opens from cache and revalidates in the background.
-- **No polling.** Typing is debounced (1.5 s) and read receipts are sent once per
-  open/foreground. Messages are 50 per page.
-- **Thumbnails** are generated server-side (JPEG, encrypted at rest) and loaded
-  before full media. Full media is cached on the client.
-- **Animations**: iced `Animation` + `window::frames()` on desktop; Reanimated 4
-  and Gesture Handler on mobile; deliberate, reduced-motion-aware motion rather
-  than ambient effects.
-
-## Security in one paragraph
-
-ppipac encrypts data at rest, **not end-to-end**. In encrypted mode your PIN
-derives a key locally that unwraps the data key; the server receives the data key
-only when you unlock, keeps it in memory, and can read plaintext while unlocked.
-WhatsApp itself sees your messages in plaintext. Metadata such as timestamps,
-sizes, and chat ids remains unencrypted so the server can index it. Losing the
-PIN means losing the data — there is no recovery. Always serve ppipac over TLS
-when it is reachable beyond loopback. Read [docs/SECURITY.md](docs/SECURITY.md)
-before putting real conversations in it.
-
-Client key handling: the web keeps the token in `sessionStorage`; the desktop
-stores the token and wrapped vault in a `0600` config file; the mobile stores the
-token in SecureStore. The unwrapped DEK is only in memory and is dropped on lock,
-logout, or a server `vault.locked` event. Local caches are not a substitute for
-full-disk encryption; desktop cache is cleared on logout, and mobile message
-bodies are purged on lock.
-
-## Repository layout
-
-```
-apps/
-  server/                 Rust 1.100 · Axum 0.8 · Tokio · sqlx/SQLite
-  web/                    Next.js 16.5 App Router · React 19.3 · Tailwind 4
-  desktop/                Pure Rust · iced 0.14 · wgpu · rusqlite cache
-  mobile/                 Expo 58 · React Native · Reanimated · FlashList
-services/
-  whatsapp-bridge/        Node 20 · TypeScript · Fastify 5 · baileys 7
-  bridge-chat/            Telegram · Discord · Slack · Matrix
-  bridge-meta/            Instagram · Facebook Messenger (Meta Graph API)
-packages/
-  contracts/              OpenAPI 3.1 + shared TypeScript types
-  client-core/            API client, reconnecting WS, vault crypto
-docs/
-  ARCHITECTURE.md         components, data flow, storage, key decisions
-  SECURITY.md             threat model, encryption design, honest limits
-  API.md                  endpoint map, WebSocket events, internal bridge API
-  CLIENT-PARITY.md        per-client feature matrix (mobile/web/desktop) + backlog
-  LOCAL-MESSAGING.md      server-local ppipac lobby: wire shape, limits, DM sketch
-  USER-SESSIONS.md        bot vs user sign-in, Beeper-style accounts, limits
-  DESIGN.md               brief for the web client
-  ROADMAP.md              phases and exit criteria
-scripts/
-  dev.sh                  run server + bridge + web locally
-  e2e.sh / e2e.mjs        end-to-end smoke test with the mock bridge
-brand/                    logo, app icons, source marks, tokens, design handoff
-docker-compose.yml        server + all three bridges + web (TLS external)
-```
-
-## Useful commands
+## How to run
 
 ```sh
-# Rust server
-cargo check
-cargo test -p ppipac-server
-cargo fmt --check
-cargo clippy -p ppipac-server --all-targets -- -D warnings
+# Web showcase — no install, no build
+open web/index.html            # or: python3 -m http.server 8080 --directory web
 
-# Rust desktop (independent workspace)
-cd apps/desktop
-cargo test -p ppipac-desktop-core
-cargo test -p ppipac-desktop-app
-cargo run -p ppipac-desktop-app
-
-# JavaScript
-npm run build              # contracts, then every workspace
-npm run typecheck
-npm run dev:web
-npm run dev:bridge
-npm run e2e                # server + mock bridge + full API lifecycle
-
-# Tests
-npm test --workspace @ppipac/web
-npm test --workspace @ppipac/whatsapp-bridge
-npm test --workspace @ppipac/client-core
-cd apps/mobile && npx tsc --noEmit && npx expo export --platform web
-
-# Compose
-docker compose config
+# Kotlin Android app
+cd mobile-kotlin
+JAVA_HOME=$HOME/.android-ppipac/jdk ANDROID_HOME=$HOME/.android-ppipac/sdk \
+  ./gradlew :app:assembleDebug
+# APK: mobile-kotlin/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-## API contract
+See each folder's README for details:
+[web/README.md](web/README.md) · [mobile-kotlin/README.md](mobile-kotlin/README.md) ·
+[desktop/README.md](desktop/README.md).
 
-The spec at [`packages/contracts/openapi.yaml`](packages/contracts/openapi.yaml)
-is the source of truth for every client. Public REST endpoints live under
-`/api/v1`; real-time events use `GET /api/v1/ws?token=…`. The bridge's internal
-protocol is separate and never exposed to clients — see
-[docs/API.md](docs/API.md).
+## Design skills applied
 
-## Known gaps
+Available project-local skills were read and applied (no OS packages installed):
 
-- Real Baileys pairing and media transfer have not been exercised against a
-  phone; the mock bridge covers the protocol, not WhatsApp's real quirks.
-- The desktop GUI compiles and its 186 tests pass in 0.2.0, but it was not
-  launched on a display here.
-- The mobile APK is signed with the Android debug certificate, not a release
-  key, and there is no IPA build. Expo Go and the web export are also verified.
-- Video/audio use the system player; account deletion is not offered; message
-  lists are paginated, not fully virtualized on web/desktop.
-- Thumbnails are JPEG only and old media has no retroactive thumbnail; the
-  server now serves size variants and `ETag`/Range conditional responses, but
-  web/desktop do not opt into compact sync/size variants yet and native/raster
-  PNG icon assets under `apps/mobile/assets/` still need an M3 refresh.
-- The Android APK is still signed with the debug certificate; release 0.8.0 /
-  versionCode 59 (commit `342c795`, tag `mobile-v0.8.0-beta`) is published as
-  `ppipac-mobile-0.8.0-beta.apk` (51,632,939 B, SHA-256
-  `dbc0a885c840c57de78e3e76a88e3783a72ea7078482a5cd5240300ccd81d58f`) with
-  public `latest.json` serving 0.8.0 / 59, `/dl` verified, and OTA runtime
-  0.8.0 republished with Drive UI copy/deep-link fixes (`fa003a4`, `249789e`)
-  as `40d08070-6970-5840-a486-883b2ee42619` (10.85 MB, created
-  2026-12-24T02:01:11Z), superseding `894e4cb1-8733-5ed5-a993-f0ece54b6669`
-  (10.99 MB); public manifest verified; 0.7.0 / 0.6.0 OTA untouched. Desktop
-  release 0.2.0 (`f12f9df`, tag `desktop-v0.2.0`) has 5
-  platform archives + `.sha256` sidecars published; host `jachym-desktop` is
-  still offline pending `ppipac-desktop --self-update`. Users on 0.7.0/58 must
-  install APK 59 manually (Play
-  Protect bypass needed for SMS permissions), then Wi-Fi OTA. Resend mail
-  (domain verification) is currently failing; iOS has no build pipeline.
-- Remaining web/desktop parity gaps: desktop lacks avatars, the inline
-  Instagram carousel viewer, partial group Seen-by names, data-saver sync
-  params and the Drive backup UI; web lacks partial Seen-by names,
-  data-saver/sync params, the IG carousel and browser E2E. Experimental
-  feed/TikTok chats, camera, native SMS gateway and inline notification reply
-  stay mobile-only — see [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
-- This is encryption at rest, not E2E. The server can read while unlocked.
-- `npm audit` reports transitive advisories in the Expo/Metro toolchain; review
-  before exposing the app beyond a trusted network.
+- `design-research` — named references, transfer table, difference test, risk.
+- `frontend-design` — single accent, deliberate type scale, restraint, copy rules.
+- `design-critique` — contrast/tap-target/reduced-motion hard-fail checklist.
+- `ui-ux-pro-max` — ran its design-system search for the social/messaging brief.
 
-## CI
+`find-skills` was checked (available as a harness skill only; no extra skills
+were installed). Full notes and decisions live in `docs/NEW-DESIGN.md`.
 
-The GitHub Actions workflow is kept as [`docs/ci.yml.example`](docs/ci.yml.example)
-until the `gh` token has the `workflow` scope. To enable it:
+## Status
 
-```sh
-gh auth refresh -h github.com -s workflow
-mkdir -p .github/workflows
-cp docs/ci.yml.example .github/workflows/ci.yml
-git add .github/workflows/ci.yml && git commit -m "ci: add workflow" && git push
-```
-
-## License
-
-ppipac is source-available under the **Functional Source License, Version 1.1,
-Apache 2.0 Future License** (`FSL-1.1-Apache-2.0`), not OSI open source. See
-[LICENSE](LICENSE). You may use, copy, modify, and redistribute it for any
-Permitted Purpose (internal use, non-commercial education and research, and
-professional services), but not to offer a competing product or service. Each
-release converts to the Apache License 2.0 on the second anniversary of the
-date it is made available. Contributions are accepted under the same license;
-see [CONTRIBUTING.md](CONTRIBUTING.md).
-
-**Exception:** `services/whatsapp-bridge` remains under
-**AGPL-3.0-or-later** (`services/whatsapp-bridge/LICENSE`) because Baileys
-pulls in GPL-3.0 dependencies (`@cryptography/aes`, GPL-3.0-or-later; `libsignal`
-was GPL-3.0 in older 6.x releases and is MIT as of 7.0.1), which the FSL cannot
-cover in a combined work. The server, web, desktop, mobile, and other bridges do
-not bundle it.
-
-Operators publishing an instance should also adapt the legal templates in
-[`docs/legal/`](docs/legal/): privacy, terms, storage, FSL and self-hosting
-guidance, and the generated third-party licence list. They are templates, not
-legal advice.
-
-The software comes with no warranty and the maintainer accepts no liability
-for its use; see [DISCLAIMER.md](DISCLAIMER.md).
+1. **Now — static clickable showcase.** HTML/CSS/JS prototype with mock data,
+   animations, and gestures; mirrored in Kotlin Compose.
+2. **Next — standalone Rust backend.** REST + WebSocket service with seeded
+   demo data, simulated typing, reactions, mock media, and in-memory state.
+3. **Then — wire clients.** Replace mock data with the Rust API; keep the
+   static showcase path as a fallback (`?mock=1` / `MockHaloApi`) for design
+   reviews and offline demos.

@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f1f3f6">
+  <meta name="color-scheme" content="light dark">
+  <title>ppipac — new design</title>
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body data-view="chats" data-thread="off">
+  <!-- Icon sprite: hand-drawn 24px stroke icons, no external assets. -->
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.2A.6.6 0 0 1 5 18.7V16h-.5A.5.5 0 0 1 4 15.5Z"/></symbol>
+    <symbol id="i-feed" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><circle cx="12" cy="12" r="3.6"/><circle cx="17" cy="7" r=".9" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.7"/><path d="M4.8 20a7.2 7.2 0 0 1 14.4 0"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.2"/><path d="m20 20-4.2-4.2"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5.5 8 12l6.5 6.5"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.1" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M4.5 12 19.5 5l-3.2 14-4.6-4.3-3.4 2.6.1-3.9Z"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20s-7.2-4.35-7.2-9.3A4.1 4.1 0 0 1 12 8.3a4.1 4.1 0 0 1 7.2 2.4C19.2 15.65 12 20 12 20Z"/></symbol>
+    <symbol id="i-comment" viewBox="0 0 24 24"><path d="M20 11.6a7.6 7.6 0 0 1-11.1 6.8L4 19.6l1.3-4.5A7.6 7.6 0 1 1 20 11.6Z"/></symbol>
+    <symbol id="i-sendplane" viewBox="0 0 24 24"><path d="M20 4 9.5 14.5M20 4l-6.2 16-3.4-6.3L4 10.4Z"/></symbol>
+    <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1Z"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5 7.2 7.2M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9.5 6 4 11.5 9.5 17"/><path d="M4.8 11.5h9.2a6 6 0 0 1 6 6v.5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5Z"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.4 1.4"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.4-1.4"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="4" rx="1"/><path d="M5.5 9v9a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9M10 13h4"/></symbol>
+  </svg>
+
+  <div id="app" class="app">
+    <!-- Desktop rail (hidden on mobile) -->
+    <aside class="rail" aria-label="ppipac">
+      <div class="rail__mark" aria-hidden="true">
+        <span class="mark-dot"></span>
+      </div>
+      <nav class="rail__nav" aria-label="Primary">
+        <button class="rail-btn" type="button" data-tab="chats" aria-label="Chats" title="Chats">
+          <svg class="icon"><use href="#i-chat"/></svg>
+          <span class="rail-btn__badge" id="rail-unread" hidden></span>
+        </button>
+        <button class="rail-btn" type="button" data-tab="feed" aria-label="Feed" title="Feed">
+          <svg class="icon"><use href="#i-feed"/></svg>
+        </button>
+        <button class="rail-btn" type="button" data-tab="profile" aria-label="Profile" title="Profile">
+          <svg class="icon"><use href="#i-user"/></svg>
+        </button>
+      </nav>
+      <div class="rail__foot">
+        <button class="rail-btn" type="button" id="theme-toggle" aria-label="Change theme" title="Theme">
+          <svg class="icon"><use href="#i-sun"/></svg>
+        </button>
+        <button class="avatar avatar--sm avatar--me" type="button" data-tab="profile" aria-label="Your profile">J</button>
+      </div>
+    </aside>
+
+    <!-- List pane: conversations (also mobile home of the Chats tab) -->
+    <section class="pane pane--list" id="pane-list" aria-label="Conversations">
+      <header class="list-head">
+        <div class="list-head__row">
+          <h1 class="list-title">Chats</h1>
+          <div class="list-head__actions">
+            <button class="icon-btn" type="button" id="theme-toggle-mobile" aria-label="Change theme" title="Theme">
+              <svg class="icon"><use href="#i-sun"/></svg>
+            </button>
+            <button class="icon-btn icon-btn--accent" type="button" id="new-chat-btn" aria-label="New chat" title="New chat">
+              <svg class="icon"><use href="#i-plus"/></svg>
+            </button>
+          </div>
+        </div>
+        <label class="search" for="chat-search">
+          <svg class="icon search__icon"><use href="#i-search"/></svg>
+          <input id="chat-search" class="search__input" type="search" placeholder="Search conversations" autocomplete="off" enterkeyhint="search">
+        </label>
+      </header>
+      <ul class="chat-list" id="chat-list" role="list"></ul>
+      <p class="list-empty" id="list-empty" hidden>No conversations match that search.</p>
+    </section>
+
+    <!-- Main pane: thread / feed / profile -->
+    <main class="pane pane--main" id="pane-main">
+      <!-- Thread view -->
+      <section class="view view--thread" id="view-thread" aria-label="Conversation">
+        <header class="thread-head">
+          <button class="icon-btn" type="button" id="thread-back" aria-label="Back to chats">
+            <svg class="icon"><use href="#i-back"/></svg>
+          </button>
+          <button class="thread-peer" type="button" id="thread-peer" aria-label="Conversation details">
+            <span class="avatar avatar--sm" id="thread-avatar"></span>
+            <span class="thread-peer__text">
+              <span class="thread-peer__name" id="thread-name"></span>
+              <span class="thread-peer__status" id="thread-status"></span>
+            </span>
+          </button>
+          <button class="icon-btn" type="button" id="thread-more" aria-label="Conversation options">
+            <svg class="icon"><use href="#i-more"/></svg>
+          </button>
+        </header>
+
+        <div class="thread-scroll" id="thread-scroll" tabindex="-1">
+          <div class="thread-day" id="thread-day">Today</div>
+          <ol class="messages" id="thread-messages" role="log" aria-live="polite" aria-label="Messages"></ol>
+          <div class="typing" id="typing" hidden aria-label="Someone is typing">
+            <span class="typing__dot"></span><span class="typing__dot"></span><span class="typing__dot"></span>
+          </div>
+        </div>
+
+        <div class="composer-wrap">
+          <div class="reply-bar" id="reply-bar" hidden>
+            <svg class="icon"><use href="#i-reply"/></svg>
+            <div class="reply-bar__text">
+              <span class="reply-bar__label">Replying to <strong id="reply-name"></strong></span>
+              <span class="reply-bar__snippet" id="reply-snippet"></span>
+            </div>
+            <button class="icon-btn icon-btn--sm" type="button" id="reply-cancel" aria-label="Cancel reply">
+              <svg class="icon"><use href="#i-close"/></svg>
+            </button>
+          </div>
+          <form class="composer" id="composer" autocomplete="off">
+            <button class="icon-btn" type="button" id="composer-plus" aria-label="Add attachment">
+              <svg class="icon"><use href="#i-plus"/></svg>
+            </button>
+            <textarea id="composer-input" class="composer__input" rows="1" placeholder="Message" enterkeyhint="send" aria-label="Message"></textarea>
+            <button class="composer__send" type="submit" id="composer-send" aria-label="Send message" disabled>
+              <svg class="icon"><use href="#i-send"/></svg>
+            </button>
+          </form>
+        </div>
+      </section>
+
+      <!-- Mobile empty state on chats? hidden by layout; desktop empty state when no thread -->
+      <section class="view view--empty" id="view-empty" aria-label="No conversation selected">
+        <div class="empty-art" aria-hidden="true">
+          <span class="empty-art__bubble empty-art__bubble--a"></span>
+          <span class="empty-art__bubble empty-art__bubble--b"></span>
+          <span class="empty-art__bubble empty-art__bubble--c"></span>
+        </div>
+        <h2 class="empty-title">Pick a conversation</h2>
+        <p class="empty-copy">Your messages from every chat service land here. Choose one on the left to start reading.</p>
+      </section>
+
+      <!-- Feed view -->
+      <section class="view view--feed" id="view-feed" aria-label="Feed">
+        <header class="feed-head">
+          <h1 class="feed-title">Feed</h1>
+          <span class="demo-pill">Static demo</span>
+        </header>
+        <div class="feed-scroll" id="feed-scroll">
+          <div class="feed-inner">
+            <div class="stories" id="stories" aria-label="Stories"></div>
+            <div class="posts" id="posts"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Profile view -->
+      <section class="view view--profile" id="view-profile" aria-label="Profile">
+        <header class="feed-head">
+          <h1 class="feed-title">Profile</h1>
+          <span class="demo-pill">Static demo</span>
+        </header>
+        <div class="profile-scroll">
+          <div class="profile-inner">
+            <div class="profile-card">
+              <button class="avatar avatar--xl avatar--me" type="button" aria-label="Change profile photo">J</button>
+              <div class="profile-id">
+                <h2 class="profile-name">Jáchym</h2>
+                <p class="profile-handle">@jachym · ppipac.local</p>
+              </div>
+              <button class="btn btn--primary" type="button" data-stub="Edit profile">Edit profile</button>
+            </div>
+            <dl class="stats">
+              <div class="stat"><dt>Chats</dt><dd>6</dd></div>
+              <div class="stat"><dt>Posts</dt><dd>3</dd></div>
+              <div class="stat"><dt>Services</dt><dd>4</dd></div>
+            </dl>
+            <section class="settings" aria-label="Settings">
+              <h3 class="settings-title">Appearance</h3>
+              <div class="segmented" role="group" aria-label="Theme">
+                <button class="segmented__opt" type="button" data-theme-choice="auto">Auto</button>
+                <button class="segmented__opt" type="button" data-theme-choice="light">Light</button>
+                <button class="segmented__opt" type="button" data-theme-choice="dark">Dark</button>
+              </div>
+              <ul class="rows">
+                <li class="row">
+                  <span class="row__icon"><svg class="icon"><use href="#i-bell"/></svg></span>
+                  <span class="row__text"><span class="row__title">Haptics</span><span class="row__sub">A short tick on reactions and swipes</span></span>
+                  <button class="switch" type="button" role="switch" aria-checked="true" id="switch-haptics" aria-label="Haptics"><span class="switch__thumb"></span></button>
+                </li>
+                <li class="row">
+                  <span class="row__icon"><svg class="icon"><use href="#i-link"/></svg></span>
+                  <span class="row__text"><span class="row__title">Connected services</span><span class="row__sub">WhatsApp, Telegram, Matrix, Discord</span></span>
+                  <button class="btn btn--ghost" type="button" data-stub="Connect a service">Connect</button>
+                </li>
+                <li class="row">
+                  <span class="row__icon"><svg class="icon"><use href="#i-archive"/></svg></span>
+                  <span class="row__text"><span class="row__title">Backend</span><span class="row__sub">Not wired yet — API adapter is a stub</span></span>
+                  <button class="btn btn--ghost" type="button" data-stub="Backend status">Status</button>
+                </li>
+              </ul>
+              <button class="btn btn--quiet btn--wide" type="button" id="reset-demo">Reset demo data</button>
+            </section>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Mobile bottom tab bar -->
+    <nav class="tabbar" aria-label="Primary">
+      <button class="tab" type="button" data-tab="chats" aria-label="Chats">
+        <span class="tab__icon"><svg class="icon"><use href="#i-chat"/></svg><span class="tab__badge" id="tab-unread" hidden></span></span>
+        <span class="tab__label">Chats</span>
+      </button>
+      <button class="tab" type="button" data-tab="feed" aria-label="Feed">
+        <span class="tab__icon"><svg class="icon"><use href="#i-feed"/></svg></span>
+        <span class="tab__label">Feed</span>
+      </button>
+      <button class="tab" type="button" data-tab="profile" aria-label="Profile">
+        <span class="tab__icon"><svg class="icon"><use href="#i-user"/></svg></span>
+        <span class="tab__label">Profile</span>
+      </button>
+    </nav>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="js/data.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

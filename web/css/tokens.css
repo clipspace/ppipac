@@ -1,0 +1,170 @@
+/* ppipac new design — design tokens.
+   Light is the default; dark follows the system unless the user picks a theme.
+   Every colour has one job; the cobalt accent is reserved for the active tab,
+   unread state, primary action and focus. */
+
+:root {
+  color-scheme: light;
+
+  /* Ground + surfaces */
+  --bg: #f1f3f6;
+  --surface: #ffffff;
+  --surface-2: #f7f8fa;
+  --surface-3: #eceff3;
+  --overlay: rgba(15, 23, 42, 0.36);
+
+  /* Ink */
+  --ink: #0f172a;
+  --ink-2: #3d4759;
+  --ink-3: #5f6b7d;
+  --ink-inverse: #ffffff;
+
+  /* Lines */
+  --line: #e2e6ec;
+  --line-strong: #cbd2dc;
+
+  /* Accent — cobalt. Used sparingly. */
+  --accent: #2f5bff;
+  --accent-pressed: #2347d8;
+  --accent-wash: #e8edff;
+  --accent-ink: #ffffff;
+
+  /* Bubbles */
+  --bubble-me: #2f5bff;
+  --bubble-me-ink: #ffffff;
+  --bubble-them: #ffffff;
+  --bubble-them-ink: #0f172a;
+  --bubble-border: #e2e6ec;
+
+  /* Semantic */
+  --online: #12a56a;
+  --danger: #c62f45;
+  --heart: #e0245e;
+
+  /* Avatars — fixed, legible pairs (ink on wash) */
+  --av-1-bg: #dbe4ff; --av-1-ink: #1d3bb8;
+  --av-2-bg: #d6f3e7; --av-2-ink: #0c6b48;
+  --av-3-bg: #ffe4cc; --av-3-ink: #8a4307;
+  --av-4-bg: #f1dcff; --av-4-ink: #6724a3;
+  --av-5-bg: #ffe0e6; --av-5-ink: #9c1f3c;
+  --av-6-bg: #d8f0ff; --av-6-ink: #0b5a86;
+
+  /* Type */
+  --font: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "Segoe UI Variable Text", "Segoe UI", Inter, Roboto, "Helvetica Neue",
+    Arial, sans-serif;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-base: 15px;
+  --fs-md: 17px;
+  --fs-lg: 22px;
+  --fs-xl: 28px;
+  --lh-tight: 1.2;
+  --lh-body: 1.45;
+  --tracking-tight: -0.02em;
+
+  /* Space + shape */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 18px;
+  --r-xl: 24px;
+  --r-pill: 999px;
+
+  /* Layout */
+  --rail-w: 72px;
+  --list-w: 348px;
+  --feed-w: 600px;
+  --thread-w: 760px;
+  --tabbar-h: 62px;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --dur-fast: 140ms;
+  --dur: 220ms;
+  --dur-slow: 320ms;
+
+  /* Elevation — only where something floats */
+  --shadow-1: 0 1px 2px rgba(15, 23, 42, 0.06), 0 4px 14px rgba(15, 23, 42, 0.05);
+  --shadow-2: 0 10px 34px rgba(15, 23, 42, 0.16);
+}
+
+/* Dark palette: same roles, inverted surfaces, lifted accent for contrast. */
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] {
+    color-scheme: dark;
+    --bg: #0d1015;
+    --surface: #151a22;
+    --surface-2: #1b212b;
+    --surface-3: #232a36;
+    --overlay: rgba(0, 0, 0, 0.56);
+    --ink: #e9edf4;
+    --ink-2: #c3cad6;
+    --ink-3: #94a0b2;
+    --ink-inverse: #0d1015;
+    --line: #262e3a;
+    --line-strong: #374252;
+    --accent: #7f97ff;
+    --accent-pressed: #9aadff;
+    --accent-wash: #1b2444;
+    --accent-ink: #0b1020;
+    --bubble-me: #3454e0;
+    --bubble-me-ink: #ffffff;
+    --bubble-them: #1b212b;
+    --bubble-them-ink: #e9edf4;
+    --bubble-border: #262e3a;
+    --online: #34c98a;
+    --danger: #ff7a8c;
+    --heart: #ff5c85;
+    --av-1-bg: #1e2b5c; --av-1-ink: #b9c8ff;
+    --av-2-bg: #123a2d; --av-2-ink: #8fe6c1;
+    --av-3-bg: #43290f; --av-3-ink: #ffc98f;
+    --av-4-bg: #38204f; --av-4-ink: #dfb9ff;
+    --av-5-bg: #471a27; --av-5-ink: #ffb3c3;
+    --av-6-bg: #10344a; --av-6-ink: #9ad9ff;
+    --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 18px rgba(0, 0, 0, 0.28);
+    --shadow-2: 0 14px 40px rgba(0, 0, 0, 0.5);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0d1015;
+  --surface: #151a22;
+  --surface-2: #1b212b;
+  --surface-3: #232a36;
+  --overlay: rgba(0, 0, 0, 0.56);
+  --ink: #e9edf4;
+  --ink-2: #c3cad6;
+  --ink-3: #94a0b2;
+  --ink-inverse: #0d1015;
+  --line: #262e3a;
+  --line-strong: #374252;
+  --accent: #7f97ff;
+  --accent-pressed: #9aadff;
+  --accent-wash: #1b2444;
+  --accent-ink: #0b1020;
+  --bubble-me: #3454e0;
+  --bubble-me-ink: #ffffff;
+  --bubble-them: #1b212b;
+  --bubble-them-ink: #e9edf4;
+  --bubble-border: #262e3a;
+  --online: #34c98a;
+  --danger: #ff7a8c;
+  --heart: #ff5c85;
+  --av-1-bg: #1e2b5c; --av-1-ink: #b9c8ff;
+  --av-2-bg: #123a2d; --av-2-ink: #8fe6c1;
+  --av-3-bg: #43290f; --av-3-ink: #ffc98f;
+  --av-4-bg: #38204f; --av-4-ink: #dfb9ff;
+  --av-5-bg: #471a27; --av-5-ink: #ffb3c3;
+  --av-6-bg: #10344a; --av-6-ink: #9ad9ff;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 18px rgba(0, 0, 0, 0.28);
+  --shadow-2: 0 14px 40px rgba(0, 0, 0, 0.5);
+}
