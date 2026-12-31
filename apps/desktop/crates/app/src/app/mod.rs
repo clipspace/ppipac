@@ -24,6 +24,7 @@ use ppipac_desktop_core::directory::{
 };
 use ppipac_desktop_core::emoji_palette::CustomEmojiPalette;
 use ppipac_desktop_core::error::CoreError;
+use ppipac_desktop_core::media::{self, MediaRefreshReason, MediaRetryState};
 use ppipac_desktop_core::models::{
     build_credentials_for_mode, can_create_poll_in_chat, cycle_pin_index,
     default_credential_fields, default_preferences, default_sign_in_mode, default_sources,
@@ -456,6 +457,13 @@ pub enum MediaState {
     Ready(image::Handle),
     Gone(String),
     Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MediaStartPlan {
+    id: String,
+    thumbnail_available: bool,
+    revealed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1138,6 +1146,8 @@ pub struct App {
 
     // Media
     pub media: HashMap<String, MediaState>,
+    /// Per-media automatic retry budgets and backoff gates.
+    pub media_retry: HashMap<String, MediaRetryState>,
     pub view_once_open: HashSet<String>,
     pub view_once_opened: HashSet<String>,
     pub revealed: HashSet<String>,
@@ -1163,25 +1173,13 @@ pub struct App {
 }
 
 impl App {
-    pub fn boot() -> (Self, Task<Message>) {
-        let store_path =
-            ConfigStore::default_path().unwrap_or_else(|_| PathBuf::from("ppipac-desktop.json"));
-        let store = ConfigStore::new(store_path.clone());
-        let config = store.load().unwrap_or_default();
-        // The palette is process-global so widget styles can read it without
-        // threading a theme through every helper.
-        theme::set_appearance(config.appearance, config.appearance_dark);
-
-        let cache = ConfigStore::default_cache_path()
-            .and_then(Cache::open)
-            .or_else(|_| Cache::open_in_memory())
-            .expect("cache");
-        let _ = cache.set_setting("server_url", &config.server_url);
-
-        let api = ApiClient::new(&config.server_url)
-            .ok()
-            .map(|client| client.with_token(config.token.clone()));
-
+    fn from_parts(
+        store: ConfigStore,
+        config: DesktopConfig,
+        cache: Cache,
+        api: Option<ApiClient>,
+        media_dir: Option<PathBuf>,
+    ) -> Self {
         let reduce_motion = config.reduce_motion;
         let has_config = store.path().exists();
         let screen = if api.is_none() {
@@ -1200,7 +1198,7 @@ impl App {
             store,
             cache,
             api,
-            media_dir: ConfigStore::default_media_dir().ok(),
+            media_dir,
             screen,
             user: None,
             vault: None,
@@ -1336,6 +1334,7 @@ impl App {
             qr_error: None,
             whatsapp_busy: false,
             media: HashMap::new(),
+            media_retry: HashMap::new(),
             view_once_open: HashSet::new(),
             view_once_opened: HashSet::new(),
             revealed: HashSet::new(),
@@ -1363,6 +1362,34 @@ impl App {
         app.reduce_motion = app.config.reduce_motion;
         app.user = app.config.user.clone();
         app.vault = app.config.vault.clone();
+        app
+    }
+
+    pub fn boot() -> (Self, Task<Message>) {
+        let store_path =
+            ConfigStore::default_path().unwrap_or_else(|_| PathBuf::from("ppipac-desktop.json"));
+        let store = ConfigStore::new(store_path.clone());
+        let config = store.load().unwrap_or_default();
+        // The palette is process-global so widget styles can read it without
+        // threading a theme through every helper.
+        theme::set_appearance(config.appearance, config.appearance_dark);
+
+        let cache = ConfigStore::default_cache_path()
+            .and_then(Cache::open)
+            .or_else(|_| Cache::open_in_memory())
+            .expect("cache");
+        let _ = cache.set_setting("server_url", &config.server_url);
+
+        let api = ApiClient::new(&config.server_url)
+            .ok()
+            .map(|client| client.with_token(config.token.clone()));
+        let mut app = Self::from_parts(
+            store,
+            config,
+            cache,
+            api,
+            ConfigStore::default_media_dir().ok(),
+        );
 
         let task = if app.config.token.is_some() {
             if let Some(api) = app.api.clone() {
@@ -2360,7 +2387,8 @@ impl App {
                     self.outbox_retry_after.clear();
                     self.refresh_outbox_status();
                     let retry = self.maybe_auto_retry();
-                    Task::batch([select_task, retry])
+                    let media = self.ensure_media(MediaRefreshReason::Automatic);
+                    Task::batch([select_task, media, retry])
                 }
                 Err(error) => {
                     self.sync_state = SyncState::Offline;
@@ -2380,6 +2408,7 @@ impl App {
                                 .as_deref()
                                 .is_some_and(|id| tombstones.contains(id)))
                     });
+                    self.heal_media_from_canonical(&page.messages);
                     let _ = sync::apply_sync(&self.cache, &page);
                     if let Some(cursor) = page.cursor.clone() {
                         self.cursor = Some(cursor.clone());
@@ -2423,6 +2452,7 @@ impl App {
                     };
                     self.sync_state = SyncState::Live;
                     self.refresh_outbox_status();
+                    let media = self.ensure_media(MediaRefreshReason::Automatic);
                     if page.has_more {
                         if let Some(api) = self.api.clone() {
                             let since = self.cursor.clone();
@@ -2434,11 +2464,11 @@ impl App {
                                 },
                                 Message::SyncDone,
                             );
-                            return Task::batch([select_task, more]);
+                            return Task::batch([select_task, media, more]);
                         }
                     }
                     let retry = self.maybe_auto_retry();
-                    Task::batch([select_task, retry])
+                    Task::batch([select_task, media, retry])
                 }
                 Err(error) => {
                     self.sync_state = SyncState::Offline;
@@ -2482,12 +2512,13 @@ impl App {
                 self.loading_messages = false;
                 match result {
                     Ok(page) => {
+                        self.heal_media_from_canonical(&page.messages);
                         let _ = self.cache.upsert_messages(&page.messages);
                         let _ = older;
                         self.has_more = page.has_more;
                         self.requeue_cached_failed_outbox();
                         self.reload_selected_messages();
-                        let task = self.ensure_media();
+                        let task = self.ensure_media(MediaRefreshReason::Automatic);
                         let read = self.mark_read_if_needed();
                         let replies = self.schedule_reply_context();
                         let retry = self.maybe_auto_retry();
@@ -2719,7 +2750,7 @@ impl App {
                         self.reload_selected_messages();
                         self.reload_chats();
                         self.typing_sent_at = None;
-                        let media_task = self.ensure_media();
+                        let media_task = self.ensure_media(MediaRefreshReason::Automatic);
                         match decision.action {
                             outbox::SendResponseAction::Fail => {
                                 if let Some(detail) = detail {
@@ -2973,19 +3004,20 @@ impl App {
                 match result {
                     Ok(bytes) => {
                         let handle = image::Handle::from_bytes(bytes);
+                        self.media_retry.remove(&id);
                         self.media.insert(id, MediaState::Ready(handle));
                     }
                     Err(error) => {
                         let gone = error.to_lowercase().contains("gone")
                             || error.contains("already opened");
-                        self.media.insert(
-                            id,
-                            if gone {
-                                MediaState::Gone(error)
-                            } else {
-                                MediaState::Failed(error)
-                            },
-                        );
+                        if gone {
+                            self.media_retry.remove(&id);
+                            self.media.insert(id, MediaState::Gone(error));
+                        } else {
+                            let retry = self.media_retry.entry(id.clone()).or_default();
+                            retry.record_failure(Instant::now());
+                            self.media.insert(id, MediaState::Failed(error));
+                        }
                     }
                 }
                 Task::none()
@@ -2998,6 +3030,7 @@ impl App {
                     return Task::none();
                 };
                 self.view_once_open.insert(message_id.clone());
+                self.media_retry.remove(&media_id);
                 self.media.insert(media_id.clone(), MediaState::Loading);
                 let message = message_id.clone();
                 let media = media_id.clone();
@@ -3028,6 +3061,7 @@ impl App {
                 match result {
                     Ok(bytes) => {
                         let handle = image::Handle::from_bytes(bytes);
+                        self.media_retry.remove(&media_id);
                         self.media
                             .insert(media_id.clone(), MediaState::Ready(handle));
                         if let Some(message) = self
@@ -3053,6 +3087,7 @@ impl App {
                     Err(error) => {
                         self.view_once_open.remove(&message_id);
                         self.view_once_opened.insert(message_id.clone());
+                        self.media_retry.remove(&media_id);
                         self.media.insert(media_id, MediaState::Gone(error.clone()));
                         self.toast(error, ToastTone::Error);
                     }
@@ -5046,9 +5081,10 @@ impl App {
                 let update = self.maybe_check_update(update::CheckTrigger::Periodic);
                 let typing = self.typing_stop_task();
                 let retry = self.maybe_auto_retry();
+                let media = self.ensure_media(MediaRefreshReason::Automatic);
                 let check = self.maybe_confirm_server_check();
                 let backup = self.maybe_server_backup_poll();
-                Task::batch([update, typing, retry, check, backup])
+                Task::batch([update, typing, retry, media, check, backup])
             }
             Message::KeyPressed { key, modifiers } => {
                 mark_input();
@@ -5082,7 +5118,9 @@ impl App {
                         self.requeue_cached_failed_outbox();
                         let read = self.mark_read_if_needed();
                         let retry = self.maybe_auto_retry();
-                        Task::batch([update, read, retry])
+                        let media = self.ensure_media(MediaRefreshReason::UserInitiated);
+                        let sync = self.update(Message::ForceSync);
+                        Task::batch([update, read, retry, media, sync])
                     } else {
                         update
                     }
@@ -5499,6 +5537,7 @@ impl App {
         self.server_check_in_flight = false;
         self.server_check_retry_at = None;
         self.media.clear();
+        self.media_retry.clear();
         self.view_once_open.clear();
         self.view_once_opened.clear();
         self.revealed.clear();
@@ -5555,6 +5594,7 @@ impl App {
         self.remote_typing.clear();
         self.purge_media_cache();
         self.media.clear();
+        self.media_retry.clear();
         self.view_once_open.clear();
         self.view_once_opened.clear();
         self.revealed.clear();
@@ -7004,7 +7044,7 @@ impl App {
         sync::sort_messages(&mut self.messages);
         self.has_more = true;
         self.loading_messages = true;
-        let task = self.ensure_media();
+        let task = self.ensure_media(MediaRefreshReason::UserInitiated);
         let read = self.mark_read_if_needed();
         let focus = Task::none();
         let replies = self.schedule_reply_context();
@@ -7789,37 +7829,22 @@ impl App {
         Task::batch([upload, progress])
     }
 
-    fn ensure_media(&mut self) -> Task<Message> {
+    fn ensure_media(&mut self, reason: MediaRefreshReason) -> Task<Message> {
         let Some(api) = self.api.clone() else {
             return Task::none();
         };
+        let plans = self.plan_media_starts(reason, Instant::now());
         let mut tasks = Vec::new();
 
-        for message in &self.messages {
-            let Some(media) = &message.media else {
-                continue;
-            };
-            if !matches!(media.kind.as_str(), "image" | "sticker") {
-                continue;
-            }
-            if !media.mime_type.starts_with("image/") {
-                continue;
-            }
-            let is_view_once = message.view_once;
-            let opened = self.view_once_open.contains(&message.id);
-            let revealed = self.revealed.contains(&message.id);
-            if is_view_once && !opened && !revealed && !message.is_outgoing() {
-                continue;
-            }
-            if self.media.contains_key(&media.id) {
-                continue;
-            }
-
-            self.media.insert(media.id.clone(), MediaState::Loading);
-
-            if media.thumbnail_available {
+        for plan in plans {
+            let MediaStartPlan {
+                id,
+                thumbnail_available,
+                revealed,
+            } = plan;
+            if thumbnail_available {
                 let api = api.clone();
-                let id = media.id.clone();
+                let id = id.clone();
                 let task_id = id.clone();
                 tasks.push(Task::perform(
                     async move {
@@ -7835,7 +7860,6 @@ impl App {
             }
 
             let api = api.clone();
-            let id = media.id.clone();
             let task_id = id.clone();
             let media_dir = self.media_dir.clone();
             tasks.push(Task::perform(
@@ -7848,6 +7872,122 @@ impl App {
         }
 
         Task::batch(tasks)
+    }
+
+    /// Decide which visible media ids need a fetch now. Healthy, in-flight,
+    /// terminal (`Gone`), placeholder and still-backed-off entries are skipped;
+    /// failed entries have a bounded retry budget and duplicate ids start once.
+    fn plan_media_starts(
+        &mut self,
+        reason: MediaRefreshReason,
+        now: Instant,
+    ) -> Vec<MediaStartPlan> {
+        let mut candidates = Vec::new();
+        for message in &self.messages {
+            let Some(media) = &message.media else {
+                continue;
+            };
+            if !matches!(media.kind.as_str(), "image" | "sticker") {
+                continue;
+            }
+            if !media.mime_type.starts_with("image/") {
+                continue;
+            }
+            if media::is_placeholder_media(media) {
+                continue;
+            }
+            let is_view_once = message.view_once;
+            let opened = self.view_once_open.contains(&message.id);
+            let revealed = self.revealed.contains(&message.id);
+            if is_view_once && !opened && !revealed && !message.is_outgoing() {
+                continue;
+            }
+            candidates.push((media.id.clone(), media.thumbnail_available, revealed));
+        }
+
+        let mut planned = HashSet::new();
+        let mut starts = Vec::new();
+        for (id, thumbnail_available, revealed) in candidates {
+            if !planned.insert(id.clone()) {
+                continue;
+            }
+            let start = match self.media.get(&id) {
+                Some(
+                    MediaState::Loading
+                    | MediaState::Thumb(_)
+                    | MediaState::Ready(_)
+                    | MediaState::Gone(_),
+                ) => false,
+                Some(MediaState::Failed(_)) => self
+                    .media_retry
+                    .entry(id.clone())
+                    .or_default()
+                    .allows_retry(now, reason),
+                None => {
+                    // A fresh media id starts with a clean retry budget.
+                    self.media_retry.remove(&id);
+                    true
+                }
+            };
+            if !start {
+                continue;
+            }
+            self.media.insert(id.clone(), MediaState::Loading);
+            starts.push(MediaStartPlan {
+                id,
+                thumbnail_available,
+                revealed,
+            });
+        }
+        starts
+    }
+
+    /// A canonical sync row heals a cached missing/placeholder/failed media
+    /// state: drop the stale placeholder/failure entry so a fresh fetch runs
+    /// against the real server media id.
+    fn heal_media_from_canonical(&mut self, incoming: &[WireMessage]) {
+        let mut canonical: HashMap<&str, &MediaRef> = HashMap::new();
+        for message in incoming {
+            if !media::is_canonical_media_message(message) {
+                continue;
+            }
+            if let Some(media) = message.media.as_ref() {
+                canonical.insert(message.id.as_str(), media);
+            }
+        }
+        if canonical.is_empty() {
+            return;
+        }
+        let old_media: HashMap<&str, Option<String>> = self
+            .messages
+            .iter()
+            .map(|message| {
+                (
+                    message.id.as_str(),
+                    message.media.as_ref().map(|media| media.id.clone()),
+                )
+            })
+            .collect();
+        let mut stale = HashSet::new();
+        for (message_id, new_media) in canonical {
+            let new_id = new_media.id.clone();
+            if let Some(Some(old_id)) = old_media.get(message_id) {
+                if old_id != &new_id {
+                    stale.insert(old_id.clone());
+                }
+            }
+            if self
+                .media
+                .get(&new_id)
+                .is_some_and(|state| matches!(state, MediaState::Failed(_)))
+            {
+                stale.insert(new_id);
+            }
+        }
+        for id in stale {
+            self.media.remove(&id);
+            self.media_retry.remove(&id);
+        }
     }
 
     /// Apply a status only when it is not older than what the UI already
@@ -7996,6 +8136,7 @@ impl App {
                     self.chime.play();
                 }
                 if selected {
+                    self.heal_media_from_canonical(std::slice::from_ref(&message));
                     self.reload_selected_messages();
                     if !sync::is_optimistic(&message) {
                         let now = Instant::now();
@@ -8009,7 +8150,7 @@ impl App {
                         }
                     }
                     self.reload_chats();
-                    let media = self.ensure_media();
+                    let media = self.ensure_media(MediaRefreshReason::Automatic);
                     let read = self.mark_read_if_needed();
                     let replies = self.schedule_reply_context();
                     let retry = if message.direction == "outgoing" {
@@ -8033,9 +8174,10 @@ impl App {
                     self.note_unstar(&message.id);
                     remove_saved_row(&mut self.saved_messages, &mut self.saved_next, &message.id);
                 }
+                self.heal_media_from_canonical(std::slice::from_ref(&message));
                 self.reload_selected_messages();
                 self.reload_chats();
-                let media = self.ensure_media();
+                let media = self.ensure_media(MediaRefreshReason::Automatic);
                 let replies = self.schedule_reply_context();
                 let retry = if message.direction == "outgoing" {
                     self.maybe_auto_retry()
@@ -8047,7 +8189,7 @@ impl App {
             WsEvent::MessageDeleted { .. } | WsEvent::Receipt { .. } => {
                 self.reload_selected_messages();
                 self.reload_chats();
-                let media = self.ensure_media();
+                let media = self.ensure_media(MediaRefreshReason::Automatic);
                 let replies = self.schedule_reply_context();
                 Task::batch([media, replies])
             }
@@ -8813,6 +8955,221 @@ mod tests {
             pinned_by: None,
             raw_metadata: None,
         }
+    }
+
+    fn test_app() -> App {
+        let store = ConfigStore::new(std::env::temp_dir().join(format!(
+            "ppipac-desktop-media-test-{}.json",
+            std::process::id()
+        )));
+        let cache = Cache::open_in_memory().expect("cache");
+        let api = ApiClient::new("http://127.0.0.1:9").ok();
+        App::from_parts(store, DesktopConfig::default(), cache, api, None)
+    }
+
+    fn media_wire(id: &str, media_id: &str) -> WireMessage {
+        let mut message = saved(id);
+        message.kind = "image".to_owned();
+        message.text = None;
+        message.media = Some(MediaRef {
+            id: media_id.to_owned(),
+            kind: "image".to_owned(),
+            mime_type: "image/png".to_owned(),
+            file_name: None,
+            size_bytes: 10,
+            width: Some(640),
+            height: Some(480),
+            duration_ms: None,
+            thumbnail_available: false,
+        });
+        message
+    }
+
+    #[test]
+    fn media_plan_dedupes_in_flight_and_skips_healthy_or_placeholder_entries() {
+        let mut app = test_app();
+        let mut placeholder = media_wire("m2", "");
+        placeholder.id = "m2".to_owned();
+        app.messages = vec![
+            media_wire("m1", "media-1"),
+            media_wire("m1-dup", "media-1"),
+            placeholder,
+        ];
+        let now = Instant::now();
+        let plans = app.plan_media_starts(MediaRefreshReason::Automatic, now);
+        assert_eq!(
+            plans
+                .iter()
+                .map(|plan| plan.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["media-1"]
+        );
+        assert!(matches!(
+            app.media.get("media-1"),
+            Some(MediaState::Loading)
+        ));
+        assert!(!app.media.contains_key(""));
+
+        // A second call while the fetch is in flight is a no-op.
+        assert!(app
+            .plan_media_starts(MediaRefreshReason::Automatic, now)
+            .is_empty());
+
+        // Healthy media is never re-fetched.
+        app.media.insert(
+            "media-1".to_owned(),
+            MediaState::Ready(image::Handle::from_bytes(vec![1, 2, 3])),
+        );
+        assert!(app
+            .plan_media_starts(MediaRefreshReason::Automatic, now)
+            .is_empty());
+
+        // Failed media respects the retry backoff gate.
+        app.media.insert(
+            "media-1".to_owned(),
+            MediaState::Failed("offline".to_owned()),
+        );
+        let mut retry = MediaRetryState::default();
+        assert!(retry.record_failure(now));
+        app.media_retry.insert("media-1".to_owned(), retry);
+        assert!(app
+            .plan_media_starts(MediaRefreshReason::Automatic, now + Duration::from_secs(1))
+            .is_empty());
+        assert_eq!(
+            app.plan_media_starts(MediaRefreshReason::Automatic, now + Duration::from_secs(2))
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn media_failures_are_bounded_and_foreground_resets_the_budget() {
+        let mut app = test_app();
+        app.messages = vec![media_wire("m1", "media-1")];
+        app.media.insert("media-1".to_owned(), MediaState::Loading);
+        for attempt in 1..=media::MEDIA_RETRY_MAX_ATTEMPTS {
+            let _ = app.update(Message::MediaFull {
+                id: "media-1".to_owned(),
+                result: Err("connection lost".to_owned()),
+            });
+            assert!(matches!(
+                app.media.get("media-1"),
+                Some(MediaState::Failed(_))
+            ));
+            assert_eq!(
+                app.media_retry.get("media-1").map(|state| state.attempts),
+                Some(attempt)
+            );
+        }
+        let now = Instant::now();
+        assert!(app
+            .plan_media_starts(
+                MediaRefreshReason::Automatic,
+                now + Duration::from_secs(300)
+            )
+            .is_empty());
+        let plans = app.plan_media_starts(MediaRefreshReason::UserInitiated, now);
+        assert_eq!(plans.len(), 1);
+        assert!(matches!(
+            app.media.get("media-1"),
+            Some(MediaState::Loading)
+        ));
+        assert_eq!(
+            app.media_retry.get("media-1").map(|state| state.attempts),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn window_focus_refreshes_sync_and_retries_failed_media() {
+        let mut app = test_app();
+        app.screen = Screen::Workspace;
+        app.cursor = Some("cursor-1".to_owned());
+        app.messages = vec![media_wire("m1", "media-1")];
+        app.media.insert(
+            "media-1".to_owned(),
+            MediaState::Failed("offline".to_owned()),
+        );
+        let mut retry = MediaRetryState::default();
+        retry.attempts = media::MEDIA_RETRY_MAX_ATTEMPTS;
+        app.media_retry.insert("media-1".to_owned(), retry);
+
+        let _ = app.update(Message::WindowEvent(window::Event::Focused));
+
+        assert_eq!(app.sync_state, SyncState::Syncing);
+        assert!(matches!(
+            app.media.get("media-1"),
+            Some(MediaState::Loading)
+        ));
+        assert_eq!(
+            app.media_retry.get("media-1").map(|state| state.attempts),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn sync_done_heals_placeholder_and_failed_media_from_canonical_rows() {
+        let mut app = test_app();
+        app.screen = Screen::Workspace;
+        app.selected_chat = Some("c1".to_owned());
+
+        // One cached row still carries an old push placeholder id, one has no
+        // attachment at all, and another is a failed download of the canonical
+        // id.
+        let placeholder = media_wire("m-placeholder", "");
+        let mut missing = media_wire("m-missing", "");
+        missing.media = None;
+        let failed = media_wire("m-failed", "media-failed");
+        app.cache.upsert_message(&placeholder).expect("placeholder");
+        app.cache.upsert_message(&missing).expect("missing");
+        app.cache.upsert_message(&failed).expect("failed");
+        app.messages = vec![placeholder, missing, failed];
+        app.media
+            .insert(String::new(), MediaState::Failed("placeholder".to_owned()));
+        app.media.insert(
+            "media-failed".to_owned(),
+            MediaState::Failed("offline".to_owned()),
+        );
+        let mut exhausted = MediaRetryState::default();
+        exhausted.attempts = media::MEDIA_RETRY_MAX_ATTEMPTS;
+        app.media_retry.insert("media-failed".to_owned(), exhausted);
+
+        let canonical_placeholder = media_wire("m-placeholder", "media-real");
+        let canonical_missing = media_wire("m-missing", "media-missing");
+        let canonical_failed = media_wire("m-failed", "media-failed");
+        let _ = app.update(Message::SyncDone(Ok(SyncResponse {
+            chats: Vec::new(),
+            messages: vec![canonical_placeholder, canonical_missing, canonical_failed],
+            contacts: Vec::new(),
+            accounts: Vec::new(),
+            whatsapp: None,
+            cursor: Some("cursor-2".to_owned()),
+            has_more: false,
+            deleted_chat_ids: Vec::new(),
+        })));
+
+        assert_eq!(
+            app.messages
+                .iter()
+                .find(|message| message.id == "m-placeholder")
+                .and_then(|message| message.media.as_ref())
+                .map(|media| media.id.as_str()),
+            Some("media-real")
+        );
+        assert!(matches!(
+            app.media.get("media-real"),
+            Some(MediaState::Loading)
+        ));
+        assert!(matches!(
+            app.media.get("media-missing"),
+            Some(MediaState::Loading)
+        ));
+        assert!(!app.media.contains_key(""));
+        assert!(!app.media_retry.contains_key("media-failed"));
+        assert!(matches!(
+            app.media.get("media-failed"),
+            Some(MediaState::Loading)
+        ));
     }
 
     #[test]
