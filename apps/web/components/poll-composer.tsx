@@ -18,6 +18,7 @@ import {
   canRemovePollOption,
   newPollDraft,
   pollDraftErrorKey,
+  pollDraftSupportsExpiry,
   validatePollDraft,
   type PollDraftErrors,
 } from "@/lib/polls";
@@ -57,6 +58,13 @@ export function PollComposer({
   const kindDetail = kind.native
     ? t("pollComposer.nativeNote", { source: sourceLabel })
     : t("pollComposer.localNote");
+  // WhatsApp's native poll wire has no expiry field (and sources without
+  // expiry hide it too), so the composer never offers or sends one there.
+  const showExpiry = pollDraftSupportsExpiry({
+    source,
+    capabilities,
+    native: kind.native,
+  });
   const translateError = (raw?: string): string | undefined => {
     if (!raw) return undefined;
     const key = pollDraftErrorKey(raw);
@@ -136,7 +144,11 @@ export function PollComposer({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) return;
-    const result = validatePollDraft(draft);
+    const result = validatePollDraft(draft, new Date(), {
+      source,
+      capabilities,
+      native: kind.native,
+    });
     if (!result.ok) {
       setErrors(result.errors);
       setFormError(null);
@@ -329,31 +341,38 @@ export function PollComposer({
           />
         </div>
 
-        <hr className="yord-divider" />
+        {showExpiry ? (
+          <>
+            <hr className="yord-divider" />
 
-        <Field
-          label={t("pollComposer.closes")}
-          htmlFor={`${baseId}-expiry`}
-          optional
-          error={translateError(errors.expiresAt)}
-          hint={t("pollComposer.closesHint")}
-        >
-          <input
-            id={`${baseId}-expiry`}
-            type="datetime-local"
-            value={draft.expiresAt}
-            onChange={(event) =>
-              setDraft((current) => ({ ...current, expiresAt: event.target.value }))
-            }
-            className={underlineInputClass}
-            aria-invalid={Boolean(errors.expiresAt)}
-            aria-describedby={
-              errors.expiresAt
-                ? `${baseId}-expiry-error`
-                : `${baseId}-expiry-hint`
-            }
-          />
-        </Field>
+            <Field
+              label={t("pollComposer.closes")}
+              htmlFor={`${baseId}-expiry`}
+              optional
+              error={translateError(errors.expiresAt)}
+              hint={t("pollComposer.closesHint")}
+            >
+              <input
+                id={`${baseId}-expiry`}
+                type="datetime-local"
+                value={draft.expiresAt}
+                onChange={(event) =>
+                  setDraft((current) => ({
+                    ...current,
+                    expiresAt: event.target.value,
+                  }))
+                }
+                className={underlineInputClass}
+                aria-invalid={Boolean(errors.expiresAt)}
+                aria-describedby={
+                  errors.expiresAt
+                    ? `${baseId}-expiry-error`
+                    : `${baseId}-expiry-hint`
+                }
+              />
+            </Field>
+          </>
+        ) : null}
 
         <p className="yord-notice yord-notice-plain">{kindDetail}</p>
       </form>

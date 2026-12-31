@@ -19,6 +19,8 @@ import {
   nextPollBallot,
   pollCountLabel,
   pollKnownVoterCount,
+  pollStateRules,
+  pollStatusLabel,
   pollTally,
   pollVoteDisplayState,
   pollVoteErrorKey,
@@ -78,14 +80,25 @@ export function PollCard({
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
 
+  // Source-aware lifecycle: WhatsApp native polls have no close/expiry on the
+  // wire, so stale cached flags never show a closed card or stop the timer.
+  const stateRules = pollStateRules(poll, source, capabilities);
+  const honoursClosed = stateRules.honoursClosed;
+  const honoursExpiry = stateRules.honoursExpiry;
   useEffect(() => {
-    if (!poll.expires_at || poll.closed) return;
+    if (
+      !poll.expires_at ||
+      !honoursExpiry ||
+      (honoursClosed && poll.closed)
+    ) {
+      return;
+    }
     const timer = window.setInterval(() => setNow(new Date()), 30_000);
     return () => window.clearInterval(timer);
-  }, [poll.expires_at, poll.closed]);
+  }, [poll.expires_at, poll.closed, honoursClosed, honoursExpiry]);
 
-  const closed = isPollClosed(poll, now);
-  const expired = isPollExpired(poll, now);
+  const closed = isPollClosed(poll, now, source, capabilities);
+  const expired = isPollExpired(poll, now, source, capabilities);
   const votedOptions = useMemo(
     () => selectedOptionIds(poll, currentUserId),
     [poll, currentUserId],
@@ -137,6 +150,8 @@ export function PollCard({
     canVote,
     voted: alreadyVoted,
     now,
+    source,
+    capabilities,
   });
   const acceptingVotes = canVote;
   const settledVoted = alreadyVoted;
@@ -145,13 +160,15 @@ export function PollCard({
   const removing = votedOptions.length > 0 && selected.length === 0;
   const instant = acceptingVotes && poll.native && !poll.multiple;
   const showSubmit = acceptingVotes && !instant && changed;
-  const statusLabel = poll.closed
-    ? t("poll.statusClosed")
-    : expired
-      ? t("poll.statusExpired")
-      : poll.native
-        ? t("poll.statusNative")
-        : t("poll.statusLocal");
+  const statusLabel = pollStatusLabel(poll, now, source, capabilities);
+  const localizedStatusLabel =
+    statusLabel === "Closed"
+      ? t("poll.statusClosed")
+      : statusLabel === "Expired"
+        ? t("poll.statusExpired")
+        : statusLabel === "Native poll"
+          ? t("poll.statusNative")
+          : t("poll.statusLocal");
   const votesLabel =
     total === 1
       ? t("poll.votesOne", { count: total })
@@ -190,7 +207,7 @@ export function PollCard({
     "inline-flex min-h-11 select-none items-center justify-center gap-2 rounded-xl border px-3.5 text-xs font-medium transition-[color,background-color,border-color,transform] motion-reduce:transition-none active:scale-[0.98] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--poll-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[color:var(--poll-fill)] disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100";
 
   function voteHint(): string {
-    if (poll.closed) return t("poll.hintClosed");
+    if (honoursClosed && poll.closed) return t("poll.hintClosed");
     if (expired) return t("poll.hintExpired");
     if (poll.native) {
       return supportsNativePollVoting(source, capabilities, accountBacked)
@@ -254,7 +271,7 @@ export function PollCard({
 
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-micro leading-[15.4px] text-[color:var(--poll-soft)]">
         <span className="inline-flex items-center rounded-[6px] border border-[color:color-mix(in_srgb,var(--poll-ink)_28%,transparent)] px-1.5 py-0.5 font-medium text-[color:var(--poll-ink)]">
-          {statusLabel}
+          {localizedStatusLabel}
         </span>
         {resultsOnly ? (
           <span>
@@ -414,7 +431,7 @@ export function PollCard({
           </span>
         )}
         <span className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-micro leading-[15.4px] text-[color:var(--poll-soft)]">
-          {poll.expires_at && !poll.closed ? (
+          {honoursExpiry && poll.expires_at && !(honoursClosed && poll.closed) ? (
             <span>
               {expired
                 ? t("poll.statusExpired")
@@ -442,7 +459,9 @@ export function PollCard({
                 : t("poll.vote")}
           </button>
         ) : null}
-        {canClose && canClosePoll(poll, capabilities, true, now) && !closed ? (
+        {canClose &&
+        canClosePoll(poll, capabilities, true, now, source) &&
+        !closed ? (
           <button
             type="button"
             onClick={() => setCloseOpen(true)}

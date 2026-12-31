@@ -29,6 +29,7 @@ import {
   pollCountsArePartial,
   pollDirectoryName,
   pollDraftErrorKey,
+  pollDraftSupportsExpiry,
   pollExpired,
   pollExpiryLabel,
   pollExpiryText,
@@ -174,6 +175,69 @@ describe("validatePollDraft", () => {
     );
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.errors.expiresAt).toMatch(/future/i);
+  });
+
+  it("omits expiry for native WhatsApp polls even when a stale value is set", () => {
+    const context = {
+      source: "whatsapp" as const,
+      capabilities: FALLBACK_CAPABILITIES.whatsapp,
+      native: true,
+    };
+    const result = validatePollDraft(
+      {
+        question: "Pick",
+        options: ["Park", "Cafe"],
+        multiple: false,
+        anonymous: false,
+        expiresAt: "2026-05-01T12:00",
+      },
+      NOW,
+      context,
+    );
+    expect(pollDraftSupportsExpiry(context)).toBe(false);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.request.expires_at).toBeUndefined();
+      expect("expires_at" in result.request).toBe(false);
+    }
+  });
+
+  it("keeps expiry for local WhatsApp polls and supported native sources", () => {
+    const local = validatePollDraft(
+      {
+        question: "Pick",
+        options: ["Park", "Cafe"],
+        multiple: false,
+        anonymous: false,
+        expiresAt: "2026-06-02T12:00",
+      },
+      NOW,
+      {
+        source: "whatsapp",
+        capabilities: FALLBACK_CAPABILITIES.whatsapp,
+        native: false,
+      },
+    );
+    expect(local.ok).toBe(true);
+    if (local.ok) expect(local.request.expires_at).toMatch(/^2026-06-0[12]T/);
+    for (const source of ["telegram", "discord", "instagram"] as const) {
+      expect(
+        pollDraftSupportsExpiry({
+          source,
+          capabilities: FALLBACK_CAPABILITIES[source],
+          native: true,
+        }),
+        source,
+      ).toBe(true);
+    }
+    // Matrix native polls have no expiry on the wire.
+    expect(
+      pollDraftSupportsExpiry({
+        source: "matrix",
+        capabilities: FALLBACK_CAPABILITIES.matrix,
+        native: true,
+      }),
+    ).toBe(false);
   });
 });
 
@@ -783,6 +847,96 @@ describe("poll tallies, percentages and labels", () => {
     expect(pollIsOpen(expired, NOW)).toBe(false);
     expect(pollExpiryLabel(expired, NOW)).toBe("Expired");
     expect(pollIsOpen(poll(), NOW.getTime())).toBe(true);
+  });
+});
+
+describe("source-aware poll lifecycle", () => {
+  const wa = FALLBACK_CAPABILITIES.whatsapp;
+  const past = new Date(NOW.getTime() - 60_000).toISOString();
+
+  it("ignores stale closed and expiry flags on WhatsApp native polls", () => {
+    const stale = poll({ native: true, closed: true, expires_at: past });
+    expect(isPollClosed(stale, NOW, "whatsapp", wa)).toBe(false);
+    expect(isPollExpired(stale, NOW, "whatsapp", wa)).toBe(false);
+    expect(pollIsOpen(stale, NOW, "whatsapp", wa)).toBe(true);
+    expect(canVoteInPoll(stale, wa, "whatsapp", { now: NOW })).toBe(true);
+    expect(pollVoteDisplayState(stale, {
+      canVote: true,
+      voted: false,
+      now: NOW,
+      source: "whatsapp",
+      capabilities: wa,
+    })).toBe("open");
+    expect(pollExpiryText(stale, NOW, "whatsapp", wa)).toBe("");
+    expect(pollExpiryLabel(stale, NOW, "whatsapp", wa)).toBe("No expiry");
+    expect(pollFooter(stale, pollTally(stale), NOW, "whatsapp", wa)).toBe("0 votes");
+    expect(pollStatusLabel(stale, NOW, "whatsapp", wa)).toBe("Native poll");
+    expect(pollVoteHint(stale, "whatsapp", NOW, wa)).not.toMatch(/closed|expired/i);
+    expect(canClosePoll(stale, wa, true, NOW, "whatsapp")).toBe(false);
+  });
+
+  it("respects provider closed and expiry on Instagram", () => {
+    const ig = { ...FALLBACK_CAPABILITIES.instagram, native_polls: true };
+    const closed = poll({ native: true, closed: true });
+    expect(isPollClosed(closed, NOW, "instagram", ig)).toBe(true);
+    expect(pollStatusLabel(closed, NOW, "instagram", ig)).toBe("Closed");
+    expect(pollExpiryText(closed, NOW, "instagram", ig)).toBe("Closed");
+    expect(canVoteInPoll(closed, ig, "instagram", {
+      now: NOW,
+      accountBacked: true,
+    })).toBe(false);
+    expect(canClosePoll(closed, ig, true, NOW, "instagram")).toBe(false);
+    const expired = poll({ native: true, expires_at: past });
+    expect(isPollExpired(expired, NOW, "instagram", ig)).toBe(true);
+    expect(isPollClosed(expired, NOW, "instagram", ig)).toBe(true);
+    expect(pollStatusLabel(expired, NOW, "instagram", ig)).toBe("Expired");
+  });
+
+  it("respects Discord finalisation and expiry but offers no early close", () => {
+    const discord = FALLBACK_CAPABILITIES.discord;
+    const finalized = poll({ native: true, closed: true });
+    expect(isPollClosed(finalized, NOW, "discord", discord)).toBe(true);
+    expect(pollStatusLabel(finalized, NOW, "discord", discord)).toBe("Closed");
+    const expired = poll({ native: true, expires_at: past });
+    expect(isPollExpired(expired, NOW, "discord", discord)).toBe(true);
+    expect(isPollClosed(expired, NOW, "discord", discord)).toBe(true);
+    expect(canClosePoll(poll({ native: true }), discord, true, NOW, "discord")).toBe(false);
+  });
+
+  it("offers native close only where the bridge supports it", () => {
+    const telegram = FALLBACK_CAPABILITIES.telegram;
+    expect(canClosePoll(poll({ native: true }), telegram, true, NOW, "telegram")).toBe(true);
+    expect(
+      canClosePoll(
+        poll({ native: true }),
+        { ...telegram, native_poll_create: false },
+        true,
+        NOW,
+        "telegram",
+      ),
+    ).toBe(false);
+    expect(isPollClosed(poll({ native: true, closed: true }), NOW, "telegram", telegram)).toBe(true);
+    expect(isPollClosed(poll({ native: true, expires_at: past }), NOW, "telegram", telegram)).toBe(true);
+
+    const matrix = FALLBACK_CAPABILITIES.matrix;
+    expect(canClosePoll(poll({ native: true }), matrix, true, NOW, "matrix")).toBe(true);
+    expect(isPollClosed(poll({ native: true, closed: true }), NOW, "matrix", matrix)).toBe(true);
+    // Matrix native polls have no server expiry.
+    const matrixStale = poll({ native: true, expires_at: past });
+    expect(isPollExpired(matrixStale, NOW, "matrix", matrix)).toBe(false);
+    expect(isPollClosed(matrixStale, NOW, "matrix", matrix)).toBe(false);
+
+    const slack = FALLBACK_CAPABILITIES.slack;
+    expect(canClosePoll(poll({ native: true }), slack, true, NOW, "slack")).toBe(false);
+    expect(
+      canClosePoll(
+        poll({ native: true }),
+        { ...slack, native_polls: true },
+        true,
+        NOW,
+        "slack",
+      ),
+    ).toBe(true);
   });
 });
 
@@ -1426,5 +1580,97 @@ describe("PollCard settled ballot UI", () => {
     expect(html).toContain("You voted");
     const fieldset = html.match(/<fieldset[^>]*>/)?.[0] ?? "";
     expect(fieldset).not.toContain("disabled");
+  });
+
+  it("shows a stale-closed native WhatsApp poll as open and votable", () => {
+    const message = {
+      id: "message-2",
+      chat_id: "chat-1",
+      sender_id: "u1",
+      direction: "outgoing",
+      kind: "poll",
+      text: null,
+      media: null,
+      timestamp: NOW.toISOString(),
+      edited_at: null,
+      deleted: false,
+      deleted_at: null,
+      deleted_reason: null,
+      view_once: false,
+      viewed_at: null,
+      reply_to: null,
+      reactions: [],
+      status: "sent",
+      raw_metadata: null,
+    } as Message;
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialLocale: "en",
+        children: createElement(PollCard, {
+          poll: poll({
+            native: true,
+            closed: true,
+            expires_at: new Date(NOW.getTime() - 60_000).toISOString(),
+          }),
+          message,
+          source: "whatsapp",
+          capabilities: FALLBACK_CAPABILITIES.whatsapp,
+          currentUserId: "u1",
+          canClose: true,
+          onVote: async () => undefined,
+          onClosePoll: async () => undefined,
+        }),
+      }),
+    );
+    expect(html).toContain("Native poll");
+    expect(html).not.toContain("Voting is closed.");
+    expect(html).not.toContain("Expired");
+    expect(html).not.toContain("Closes ");
+    expect(html).not.toContain("Close poll");
+    const fieldset = html.match(/<fieldset[^>]*>/)?.[0] ?? "";
+    expect(fieldset).not.toContain("disabled");
+  });
+
+  it("shows a provider-closed Instagram native poll as closed", () => {
+    const message = {
+      id: "message-3",
+      chat_id: "chat-1",
+      sender_id: "u1",
+      direction: "outgoing",
+      kind: "poll",
+      text: null,
+      media: null,
+      timestamp: NOW.toISOString(),
+      edited_at: null,
+      deleted: false,
+      deleted_at: null,
+      deleted_reason: null,
+      view_once: false,
+      viewed_at: null,
+      reply_to: null,
+      reactions: [],
+      status: "sent",
+      raw_metadata: null,
+    } as Message;
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialLocale: "en",
+        children: createElement(PollCard, {
+          poll: poll({ native: true, closed: true }),
+          message,
+          source: "instagram",
+          capabilities: { ...FALLBACK_CAPABILITIES.instagram, native_polls: true },
+          currentUserId: "u1",
+          accountBacked: true,
+          canClose: true,
+          onVote: async () => undefined,
+          onClosePoll: async () => undefined,
+        }),
+      }),
+    );
+    expect(html).toContain("Closed");
+    expect(html).toContain("Voting is closed.");
+    const fieldset = html.match(/<fieldset[^>]*>/)?.[0] ?? "";
+    expect(fieldset).toContain("disabled");
   });
 });
