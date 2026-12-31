@@ -60,7 +60,7 @@ import { TabSwipe } from "@/components/tab-swipe";
 import { openChat } from "@/lib/chat-nav";
 import { ThreadSheet } from "@/components/thread-sheet";
 import { OfflineBanner } from "@/components/offline-banner";
-import { TypingDots } from "@/components/typing-dots";
+import { TypingIndicator } from "@/components/typing-indicator";
 import { VideoVisibilityProvider } from "@/components/video-visibility";
 import { Icon } from "@/components/ui/icons";
 import { AppText } from "@/components/ui/app-text";
@@ -206,7 +206,8 @@ import { useOutbox } from "@/lib/use-outbox";
 import { messageSendState } from "@/lib/message-send-state";
 import { rollbackPollVote } from "@/lib/poll-error";
 import { buildPollDirectory } from "@/lib/poll-directory";
-import { useRealtime, useTyping, removeCachedMessage } from "@/lib/realtime";
+import { useRealtime, useTypingUsers, removeCachedMessage } from "@/lib/realtime";
+import { typingLabelSpec } from "@/lib/typing-label";
 import { updateChat } from "@/lib/sync";
 import { chatKeyboardPadding } from "@/lib/keyboard-inset";
 import { useKeyboardCoveredInset } from "@/lib/use-keyboard";
@@ -442,6 +443,7 @@ export default function ConversationScreen() {
   const auth = useAuth();
   const realtime = useRealtime();
   const setRealtimeActiveChat = realtime.setActiveChat;
+  const clearRealtimeTyping = realtime.clearTyping;
   const { offline } = useOffline();
   const { accounts } = useAccounts();
   const { sources } = useSources();
@@ -773,7 +775,7 @@ export default function ConversationScreen() {
     chat?.native_polls,
     chat?.source,
   );
-  const typing = useTyping(chatId);
+  const typingUsers = useTypingUsers(chatId);
   const online = capabilities.presence ? (realtime.presence[chatId] ?? false) : false;
   const participants = participantsQuery.data ?? NO_PARTICIPANTS;
   const directChat = (chat?.kind ?? "direct") === "direct";
@@ -804,11 +806,6 @@ export default function ConversationScreen() {
   // than one to choose from; the source label is the fallback when nothing
   // better is known.
   const multiAccount = accounts.length > 1;
-  /** Direct chats show the pulsing dots in place of the "typing…" subtitle. */
-  const headerTyping =
-    directChat &&
-    chat?.source !== "sms" &&
-    Boolean(capabilities.typing && typing);
   const headerSubtitle = !directChat
     ? participants.length > 0
       ? participants.length === 1
@@ -823,13 +820,11 @@ export default function ConversationScreen() {
         ]
           .filter(Boolean)
           .join(" · ")
-      : capabilities.typing && typing
-        ? t("chat.typing")
-        : capabilities.presence
-          ? online
-            ? t("chat.online")
-            : t("chat.offline")
-          : sourceLabel(chat?.source ?? "local");
+      : capabilities.presence
+        ? online
+          ? t("chat.online")
+          : t("chat.offline")
+        : sourceLabel(chat?.source ?? "local");
   const participantNames = contactDirectory.names;
   const participantPhoneLabels = contactDirectory.phones;
   // Never list the signed-in account as a reader of its own group message.
@@ -1261,6 +1256,49 @@ export default function ConversationScreen() {
     stableMentionNamesRef.current = nextMentionNames;
   }
   const mentionNames = stableMentionNamesRef.current;
+  // The typing bubble lives at the visual bottom of the list (an inverted
+  // FlashList header), directly above the composer, like WhatsApp. Resolve the
+  // group names from the same contact/participant/sender lookup the bubbles use.
+  const typingPeople = useMemo(
+    () =>
+      typingUsers.map((entry) => ({
+        id: entry.user_id,
+        name:
+          contactDirectory.nameFor(entry.user_id) ??
+          mentionNames.get(entry.user_id) ??
+          null,
+      })),
+    [contactDirectory, mentionNames, typingUsers],
+  );
+  const typingLabel = useMemo(() => {
+    const spec = typingLabelSpec(typingPeople, {
+      direct: directChat,
+      fallbackName: t("seen.someone"),
+    });
+    return t(spec.key, spec.params);
+  }, [directChat, t, typingPeople]);
+  const typingIndicator = useMemo(
+    () =>
+      capabilities.typing && typingPeople.length > 0 ? (
+        <TypingIndicator
+          chatId={chatId}
+          users={typingPeople}
+          label={typingLabel}
+          direct={directChat}
+          source={chat?.source ?? "local"}
+          avatarTitle={typingPeople[0]?.name ?? t("seen.someone")}
+        />
+      ) : null,
+    [
+      capabilities.typing,
+      chat?.source,
+      chatId,
+      directChat,
+      t,
+      typingLabel,
+      typingPeople,
+    ],
+  );
   // One stable lookup for poll cards: saved contact names win, then chat,
   // participant and sender names. Memoized so MessageRow's memo survives
   // message syncs that did not change any resolved name.
@@ -1903,6 +1941,15 @@ export default function ConversationScreen() {
     if (!capabilities.typing) stopTyping();
   }, [capabilities.typing, stopTyping]);
 
+  // Leaving the conversation drops any local typing indicators it was showing;
+  // the next typing event refreshes them if the peer is still at it.
+  useEffect(
+    () => () => {
+      clearRealtimeTyping(chatId);
+    },
+    [chatId, clearRealtimeTyping],
+  );
+
   const rememberChatMessage = useCallback(
     (message: BetaMessage) => {
       const current = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
@@ -2169,6 +2216,8 @@ export default function ConversationScreen() {
         clientId,
         mediaHint,
       );
+      // Sending a message ends the peer typing indicator immediately.
+      clearRealtimeTyping(chatId);
       if (localMediaMarker && !outgoing.media_ids?.length) {
         temp.pending_media_id = localMediaMarker;
       }
@@ -2254,6 +2303,7 @@ export default function ConversationScreen() {
       auth.user?.id,
       chat,
       chatId,
+      clearRealtimeTyping,
       describeError,
       enqueueSendToOutbox,
       focusExistingMessage,
@@ -3980,28 +4030,11 @@ export default function ConversationScreen() {
               {chatTitle}
             </AppText>
             <View style={styles.headerMeta}>
-              {headerTyping ? (
-                <>
-                  <TypingDots label={t("chat.typing")} />
-                  {multiAccount && account ? (
-                    <AppText variant="micro" numberOfLines={1}>
-                      {`· ${account.display_name}`}
-                    </AppText>
-                  ) : null}
-                </>
-              ) : (
-                <AppText variant="micro" numberOfLines={1}>
-                  {headerSubtitle}
-                  {multiAccount && account ? ` · ${account.display_name}` : ""}
-                  {chat?.kind === "channel" ? ` · ${t("chat.channel")}` : ""}
-                </AppText>
-              )}
-              {capabilities.typing && typing && !directChat ? (
-                <>
-                  <AppText variant="micro">·</AppText>
-                  <TypingDots label={t("chat.typing")} />
-                </>
-              ) : null}
+              <AppText variant="micro" numberOfLines={1}>
+                {headerSubtitle}
+                {multiAccount && account ? ` · ${account.display_name}` : ""}
+                {chat?.kind === "channel" ? ` · ${t("chat.channel")}` : ""}
+              </AppText>
             </View>
           </View>
         </Pressable>
@@ -4206,6 +4239,7 @@ export default function ConversationScreen() {
               getItemType={itemType}
               extraData={replyContextRevision}
               renderItem={renderItem}
+              ListHeaderComponent={typingIndicator}
               ListEmptyComponent={empty}
               ListFooterComponent={footer}
               onEndReached={loadOlder}

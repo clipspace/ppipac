@@ -95,11 +95,17 @@ import {
   isStaleWhatsAppStatus,
   whatsappUiState,
 } from "./whatsapp-status";
-
-interface TypingState {
-  user_id: string;
-  at: number;
-}
+import {
+  activeTypingUsers,
+  applyTypingEvent,
+  clearAllTyping as clearAllTypingState,
+  clearChatTyping,
+  EMPTY_TYPING_STATE,
+  stopTyping,
+  TYPING_TTL_MS,
+  type TypingEntry,
+  type TypingStateMap,
+} from "./typing-state";
 
 /** An in-app notification while the app is in the foreground. */
 export interface MessageNotice {
@@ -119,7 +125,9 @@ interface RealtimeContextValue {
   clearQr: () => void;
   pairingCode: PairingCode | null;
   clearPairingCode: () => void;
-  typing: Record<string, TypingState>;
+  typing: TypingStateMap;
+  /** Drop all local typing indicators for one chat (send, leave). */
+  clearTyping: (chatId: string) => void;
   presence: Record<string, boolean>;
   notice: MessageNotice | null;
   dismissNotice: () => void;
@@ -138,14 +146,27 @@ export function useRealtime(): RealtimeContextValue {
   return value;
 }
 
-export function useTyping(chatId: string): boolean {
+const NO_TYPERS: readonly TypingEntry[] = [];
+
+/** Who is typing in a chat right now, oldest typer first. */
+export function useTypingUsers(chatId: string): readonly TypingEntry[] {
   const { typing } = useRealtime();
-  const entry = typing[chatId];
-  if (!entry) return false;
-  return Date.now() - entry.at < 6_000;
+  return useMemo(() => {
+    const users = activeTypingUsers(typing, chatId, Date.now());
+    return users.length > 0 ? users : NO_TYPERS;
+  }, [typing, chatId]);
+}
+
+/** Backward-compatible boolean view of `useTypingUsers`. */
+export function useTyping(chatId: string): boolean {
+  return useTypingUsers(chatId).length > 0;
 }
 
 const SEEN_LIMIT = 1_000;
+
+function typingTimerKey(chatId: string, userId: string): string {
+  return `${chatId}\u0000${userId}`;
+}
 
 export function RealtimeProvider({ children }: { children: ReactNode }) {
   const {
@@ -169,7 +190,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   const whatsappRef = useRef<WhatsAppStatus | null>(null);
   const [qr, setQr] = useState<PairingQr | null>(null);
   const [pairingCode, setPairingCode] = useState<PairingCode | null>(null);
-  const [typing, setTyping] = useState<Record<string, TypingState>>({});
+  const [typing, setTyping] = useState<TypingStateMap>(EMPTY_TYPING_STATE);
   const [presence, setPresence] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<MessageNotice | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
@@ -240,13 +261,31 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     return false;
   }, []);
 
-  const forgetTyping = useCallback((chatId: string) => {
-    setTyping((current) => {
-      if (!(chatId in current)) return current;
-      const next = { ...current };
-      delete next[chatId];
-      return next;
-    });
+  const forgetTypingEntry = useCallback((chatId: string, userId: string) => {
+    const key = typingTimerKey(chatId, userId);
+    const timer = typingTimers.current.get(key);
+    if (timer) {
+      clearTimeout(timer);
+      typingTimers.current.delete(key);
+    }
+    setTyping((current) => stopTyping(current, chatId, userId));
+  }, []);
+
+  const clearTyping = useCallback((chatId: string) => {
+    const prefix = `${chatId}\u0000`;
+    for (const key of [...typingTimers.current.keys()]) {
+      if (!key.startsWith(prefix)) continue;
+      const timer = typingTimers.current.get(key);
+      if (timer) clearTimeout(timer);
+      typingTimers.current.delete(key);
+    }
+    setTyping((current) => clearChatTyping(current, chatId));
+  }, []);
+
+  const clearAllTyping = useCallback(() => {
+    for (const timer of typingTimers.current.values()) clearTimeout(timer);
+    typingTimers.current.clear();
+    setTyping((current) => clearAllTypingState(current));
   }, []);
 
   const handleEvent = useCallback(
@@ -287,6 +326,11 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           const raw = (data as { message?: unknown } | null)?.message;
           const message = normalizeMessage(raw);
           if (!message?.id) return;
+          // A delivered message settles that sender's indicator immediately
+          // instead of leaving it to expire after the TTL.
+          const senderId = message.sender_id?.trim();
+          if (senderId) forgetTypingEntry(message.chat_id, senderId);
+          else clearTyping(message.chat_id);
           noteServerMessagesForOutbox([message]);
           const key = `new:${message.id}`;
           if (seenRef.current.has(key)) return;
@@ -558,6 +602,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           } | null;
           const removedId = event?.chat_id;
           if (!removedId) return;
+          clearTyping(removedId);
           const rows = queryClient.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
           queryClient.setQueryData(
             queryKeys.chats,
@@ -621,32 +666,43 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         }
         case "typing": {
           const event = data as {
-            chat_id: string;
-            user_id: string;
-            is_typing: boolean;
+            chat_id?: string;
+            user_id?: string;
+            is_typing?: boolean;
           } | null;
-          if (!event?.chat_id) return;
+          const chatId =
+            typeof event?.chat_id === "string" ? event.chat_id.trim() : "";
+          const userId =
+            typeof event?.user_id === "string" ? event.user_id.trim() : "";
+          if (!chatId || !userId) return;
           // Never show our own typing state (or an echo of our pending send)
           // as the peer typing.
-          if (user?.id && event.user_id === user.id) return;
-          const existing = typingTimers.current.get(event.chat_id);
+          if (user?.id && userId === user.id) return;
+          const key = typingTimerKey(chatId, userId);
+          const existing = typingTimers.current.get(key);
           if (existing) clearTimeout(existing);
 
-          if (!event.is_typing) {
-            typingTimers.current.delete(event.chat_id);
-            forgetTyping(event.chat_id);
+          if (!event?.is_typing) {
+            typingTimers.current.delete(key);
+            setTyping((current) =>
+              applyTypingEvent(current, { ...event, chat_id: chatId, user_id: userId }, { now: Date.now() }),
+            );
             return;
           }
 
-          setTyping((current) => ({
-            ...current,
-            [event.chat_id]: { user_id: event.user_id, at: Date.now() },
-          }));
+          const now = Date.now();
+          setTyping((current) =>
+            applyTypingEvent(
+              current,
+              { ...event, chat_id: chatId, user_id: userId },
+              { selfUserId: user?.id, now },
+            ),
+          );
           const timer = setTimeout(() => {
-            typingTimers.current.delete(event.chat_id);
-            forgetTyping(event.chat_id);
-          }, 5_000);
-          typingTimers.current.set(event.chat_id, timer);
+            typingTimers.current.delete(key);
+            setTyping((current) => stopTyping(current, chatId, userId));
+          }, TYPING_TTL_MS);
+          typingTimers.current.set(key, timer);
           return;
         }
         case "chat.participants": {
@@ -940,6 +996,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           return;
         }
         case "vault.locked": {
+          clearAllTyping();
           lockFromServer();
           return;
         }
@@ -952,7 +1009,17 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           return;
       }
     },
-    [adoptDisplayName, forgetTyping, lockFromServer, remember, runDelta, setWhatsapp, user],
+    [
+      adoptDisplayName,
+      clearAllTyping,
+      clearTyping,
+      forgetTypingEntry,
+      lockFromServer,
+      remember,
+      runDelta,
+      setWhatsapp,
+      user,
+    ],
   );
 
   /* -------------------------------------------------------- event batching */
@@ -1015,6 +1082,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       setConnection("idle");
       setPhase("idle");
       readyRef.current = 0;
+      clearAllTyping();
       return;
     }
 
@@ -1052,6 +1120,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     // `dataEpoch`: a restore replaced the account's data, load it all again.
   }, [
     adoptDisplayName,
+    clearAllTyping,
     dataEpoch,
     enabled,
     runDelta,
@@ -1192,6 +1261,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       pairingCode,
       clearPairingCode,
       typing,
+      clearTyping,
       presence,
       notice,
       dismissNotice,
@@ -1204,6 +1274,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     [
       clearQr,
       clearPairingCode,
+      clearTyping,
       dismissNotice,
       runDelta,
       connection,

@@ -109,6 +109,23 @@ describe("dictionary completeness", () => {
     }
   });
 
+  it("has typing-bubble labels with every interpolation placeholder in every locale", () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      const dictionary = dictionaries[locale] ?? {};
+      expect(dictionary["chat.typing"]?.trim(), locale).toBeTruthy();
+      expect(dictionary["chat.typingOne"], locale).toContain("{name}");
+      expect(dictionary["chat.typingTwo"], locale).toContain("{first}");
+      expect(dictionary["chat.typingTwo"], locale).toContain("{second}");
+      expect(dictionary["chat.typingMany"], locale).toContain("{name}");
+      expect(dictionary["chat.typingMany"], locale).toContain("{count}");
+    }
+    expect(dictionaries.en?.["chat.typingOne"]).toBe("{name} is typing…");
+    expect(dictionaries.cs?.["chat.typingOne"]).toBe("{name} píše…");
+    expect(dictionaries.cs?.["chat.typingTwo"]).toBe(
+      "{first} a {second} píšou…",
+    );
+  });
+
   it("has notification-seed placeholder copy in every locale with Czech translated", () => {
     for (const locale of SUPPORTED_LOCALES) {
       expect(
