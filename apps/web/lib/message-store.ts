@@ -4,6 +4,7 @@ import type {
   Message,
   MessageDeletedEvent,
   ReceiptEvent,
+  StorageMode,
 } from "@ppipac/contracts";
 
 import { preserveLocalMediaCaption } from "@/lib/media-group";
@@ -413,8 +414,9 @@ export function pruneChatCache(snapshot: ChatCacheSnapshot): ChatCacheSnapshot {
 export function loadChatCache(
   userId: string,
   key: Uint8Array | null = null,
+  mode?: StorageMode,
 ): ChatCacheSnapshot | null {
-  const raw = readStoredChatCache(userId, key);
+  const raw = readStoredChatCache(userId, key, mode);
   if (!raw) return null;
   try {
     return normalizeChatCache(JSON.parse(raw));
@@ -428,9 +430,16 @@ export function saveChatCache(
   snapshot: ChatCacheSnapshot,
   key: Uint8Array | null = null,
   now: number = Date.now(),
+  mode?: StorageMode,
 ): boolean {
   const pruned = pruneChatCache({ ...snapshot, savedAt: now });
-  return writeStoredChatCache(userId, JSON.stringify(pruned), key, now);
+  return writeStoredChatCache(
+    userId,
+    JSON.stringify(pruned),
+    key,
+    now,
+    mode,
+  );
 }
 
 /** Drop cached messages/chats for one user, or every user when omitted. */
@@ -494,16 +503,18 @@ export function mergeCachedMessages(
 }
 
 /**
- * A fresh chat list is authoritative, but an offline/empty response must not
- * wipe the cached list the inbox is rendered from.
+ * A successful server chat list is authoritative, including an empty list.
+ * Cached rows are only for initial offline hydration before the server answers;
+ * there is no way to distinguish a legitimately empty inbox from an outage at
+ * this helper, so outage handling stays in the caller (keep existing state on
+ * failure instead of merging stale cache into a fresh response).
  */
 export function mergeCachedChats(
   cached: readonly Chat[],
   incoming: readonly Chat[],
 ): Chat[] {
-  const fresh = normalizeCachedChats(incoming);
-  if (fresh.length === 0) return normalizeCachedChats(cached);
-  return fresh;
+  void cached;
+  return normalizeCachedChats(incoming);
 }
 
 function isNotificationSeedRow(message: Message): boolean {

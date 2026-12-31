@@ -316,6 +316,8 @@ function notifyStatus(status: number): void {
 }
 
 const SEND_TIMEOUT_MS = 60_000;
+/** Lock/logout must never hold the browser forever on a stuck server. */
+const AUTH_TIMEOUT_MS = 5_000;
 
 interface RequestOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -326,6 +328,8 @@ interface RequestOptions {
   quiet?: boolean;
   /** Give up on a server that accepted the request but never answers. */
   timeoutMs?: number;
+  /** Explicit session token, for calls that outlive local token clearing. */
+  token?: string;
 }
 
 async function parseError(
@@ -445,9 +449,16 @@ async function requestOnce<T>(
   path: string,
   options: Omit<RequestOptions, "timeoutMs">,
 ): Promise<T> {
-  const { method = "GET", body, auth = true, signal, quiet = false } = options;
+  const {
+    method = "GET",
+    body,
+    auth = true,
+    signal,
+    quiet = false,
+    token: explicitToken,
+  } = options;
   const headers = new Headers({ Accept: "application/json" });
-  const token = auth ? authToken() : null;
+  const token = auth ? (explicitToken ?? authToken()) : null;
   if (auth && !token) {
     throw new ApiError(401, "unauthorized", "No session token");
   }
@@ -770,12 +781,30 @@ export const api = {
     });
   },
 
-  lock(): Promise<LockResponse> {
-    return request<LockResponse>("/auth/lock", { method: "POST" });
+  lock(
+    options: { token?: string; timeoutMs?: number; quiet?: boolean } = {},
+  ): Promise<LockResponse> {
+    return request<LockResponse>("/auth/lock", {
+      method: "POST",
+      token: options.token,
+      timeoutMs: options.timeoutMs ?? AUTH_TIMEOUT_MS,
+      ...(options.quiet ? { quiet: true } : {}),
+    });
   },
 
-  logout(): Promise<OkResponse> {
-    return request<OkResponse>("/auth/logout", { method: "POST" });
+  logout(
+    options: {
+      token?: string;
+      timeoutMs?: number;
+      quiet?: boolean;
+    } = {},
+  ): Promise<OkResponse> {
+    return request<OkResponse>("/auth/logout", {
+      method: "POST",
+      token: options.token,
+      timeoutMs: options.timeoutMs ?? AUTH_TIMEOUT_MS,
+      ...(options.quiet ? { quiet: true } : {}),
+    });
   },
 
   session(): Promise<SessionResponse> {
@@ -1406,6 +1435,8 @@ export const api = {
     media_ids?: string[];
     reply_to?: string;
     thread_id?: string;
+    mentions?: string[];
+    mention_all?: boolean;
     send_at: string;
     idempotency_key?: string;
   }): Promise<ScheduledMessage> {

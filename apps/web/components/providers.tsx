@@ -166,6 +166,9 @@ const SIGNED_OUT: AuthState = {
   locked: false,
 };
 
+/** Best-effort auth endpoints must never hold local lock/logout hostage. */
+const AUTH_NETWORK_TIMEOUT_MS = 5_000;
+
 function browserIsOffline(): boolean {
   return typeof navigator !== "undefined" && navigator.onLine === false;
 }
@@ -365,6 +368,10 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     const current = stateRef.current;
     if (!current.user || current.user.storage_mode === "plain") return;
     if (!current.locked) return;
+    // The DEK lives only in memory; another tab unlocking the server session
+    // does not give this tab the key its sealed cache needs, so stay locked
+    // until the local unlock derives it.
+    if (!dekRef.current) return;
     setServerCheckPending(false);
     const next: AuthState = { ...current, status: "unlocked", locked: false };
     commit(next);
@@ -433,8 +440,14 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!current.token) return;
     try {
       const session = await api.session();
-      const locked =
-        session.user.storage_mode === "encrypted" ? session.locked : false;
+      const encrypted = session.user.storage_mode === "encrypted";
+      const locked = encrypted
+        ? session.locked || !dekRef.current
+        : false;
+      if (locked) {
+        zeroize(dekRef.current);
+        dekRef.current = null;
+      }
       const next: AuthState = {
         ...current,
         user: session.user,
@@ -755,6 +768,12 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
             ignoredLockRef.current = true;
           }
         }
+        // The DEK is memory-only. Even when the server session is still
+        // unlocked after a reload, this tab has no key to open the sealed
+        // cache, so require local unlock instead of entering a keyless workspace.
+        if (session.user.storage_mode === "encrypted" && !dekRef.current) {
+          locked = true;
+        }
         const next: AuthState = {
           status: locked ? "locked" : "unlocked",
           user: session.user,
@@ -967,9 +986,24 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(
     async (username: string, password: string): Promise<LoginResult> => {
       const result = await api.login({ username: username.trim(), password });
-      const encrypted =
-        result.user.storage_mode === "encrypted" &&
-        result.vault?.mode === "encrypted";
+      const encryptedAccount = result.user.storage_mode === "encrypted";
+      if (encryptedAccount && result.vault?.mode !== "encrypted") {
+        // Fail closed: an encrypted account without its encrypted vault must
+        // never enter an unlocked workspace. Aligns with boot/offline restore.
+        clearLocal();
+        commit(SIGNED_OUT);
+        if (result.token) {
+          void api
+            .logout({
+              token: result.token,
+              timeoutMs: AUTH_NETWORK_TIMEOUT_MS,
+              quiet: true,
+            })
+            .catch(() => undefined);
+        }
+        throw new Error(t("auth.noVaultInTab"));
+      }
+      const encrypted = encryptedAccount;
       const next: AuthState = {
         status: encrypted ? "locked" : "unlocked",
         user: result.user,
@@ -1024,7 +1058,7 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
 
       return { locked: true };
     },
-    [commit, persist, setServerCheckPending, unlockOnServer],
+    [clearLocal, commit, persist, setServerCheckPending, t, unlockOnServer],
   );
 
   const unlock = useCallback(
@@ -1110,25 +1144,37 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const lock = useCallback(async () => {
     const current = stateRef.current;
-    try {
-      await api.lock();
-    } catch (error) {
-      if (isApiError(error) && error.status === 401) {
-        invalidateSession();
-        return;
-      }
-      pushToast({
-        message: t("auth.lockNotConfirmed"),
-        tone: "error",
-      });
-    }
+    const token = current.token;
+    // Commit the local lock immediately: neither a slow/hung `/auth/lock` nor
+    // an unmount can leave the DEK or workspace unlocked.
     zeroize(dekRef.current);
     dekRef.current = null;
     setServerCheckPending(false);
-    if (!current.user) return;
-    const next: AuthState = { ...current, status: "locked", locked: true };
-    commit(next);
-    persist(next);
+    if (current.user) {
+      const next: AuthState = { ...current, status: "locked", locked: true };
+      commit(next);
+      persist(next);
+    }
+    if (!token) return;
+    // Fire-and-forget with a short timeout: the UI must not wait on the
+    // server to finish locking locally.
+    void api
+      .lock({
+        token,
+        timeoutMs: AUTH_NETWORK_TIMEOUT_MS,
+        quiet: true,
+      })
+      .catch((error: unknown) => {
+        if (stateRef.current.token !== token) return;
+        if (isApiError(error) && error.status === 401) {
+          invalidateSession();
+          return;
+        }
+        pushToast({
+          message: t("auth.lockNotConfirmed"),
+          tone: "error",
+        });
+      });
   }, [commit, invalidateSession, persist, pushToast, setServerCheckPending, t]);
 
   const changeSecret = useCallback(
@@ -1160,22 +1206,31 @@ function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const logout = useCallback(async () => {
-    const userId = stateRef.current.user?.id;
+    const current = stateRef.current;
+    const userId = current.user?.id;
+    const token = current.token;
     releaseOutbox();
-    try {
-      await api.logout();
-    } catch {
-      // The token may already be invalid, or the server may be down. Local
-      // state is cleared either way.
-    }
+    // Clear local secrets/state first, then let the server call be best-effort
+    // and bounded. A server that accepts the connection but never answers
+    // must not keep the vault key or session alive.
     clearLocal();
     commit(SIGNED_OUT);
     resetPreferencesCache();
+    if (token) {
+      // Best-effort and non-blocking: local secrets/session are already gone.
+      void api
+        .logout({
+          token,
+          timeoutMs: AUTH_NETWORK_TIMEOUT_MS,
+          quiet: true,
+        })
+        .catch(() => undefined);
+    }
     // Signing out on purpose leaves nothing behind on a shared computer. An
     // expired session keeps the queue and chat cache for the next sign-in.
     if (userId) {
       purgeChatCache(userId);
-      await wipeOutbox(userId);
+      await wipeOutbox(userId).catch(() => undefined);
     }
   }, [clearLocal, commit]);
 
@@ -1252,6 +1307,23 @@ export function authErrorMessage(
     }
     return error.displayMessage;
   }
-  if (error instanceof Error) return error.message;
+  if (error instanceof VaultUnlockError) {
+    return error.code === "wrong_pin" || error.code === "verifier_mismatch"
+      ? tr("auth.wrongPin")
+      : tr("auth.unreadableVault");
+  }
+  if (error instanceof Error) {
+    // Only messages that this app generated from a translation key are safe to
+    // show; raw exception text can leak internals or server details.
+    const safeKeys: TranslationKey[] = [
+      "auth.wrongPin",
+      "auth.unreadableVault",
+      "auth.serverRejectedKey",
+      "auth.sessionEnded",
+      "auth.noVaultInTab",
+    ];
+    const known = safeKeys.find((key) => tr(key) === error.message);
+    return known ? error.message : tr("auth.genericError");
+  }
   return tr("auth.genericError");
 }

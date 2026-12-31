@@ -57,7 +57,6 @@ import {
   mergeCachedChats,
   mergeCachedMessages,
   mergeOlderMessages,
-  purgeChatCache,
   replaceOptimistic,
   saveChatCache,
   sortMessages,
@@ -136,6 +135,7 @@ import {
   pruneOutboxMedia,
   saveOutboxMedia,
   syncOutboxEntries,
+  type OutboxStorageOptions,
 } from "@/lib/outbox-store";
 import {
   buildCaptionRetryBody,
@@ -147,9 +147,8 @@ import {
   shouldPlayNotificationSound,
 } from "@/lib/notification-sound";
 import { usePreferences } from "@/lib/use-preferences";
-import { readStoredSession } from "@/lib/storage";
 import { mentionNames, renameSender } from "@/lib/display-name";
-import { outboxLock } from "@/lib/outbox-lock";
+import { chatCacheLock, outboxLock } from "@/lib/outbox-lock";
 import {
   claimOutbox,
   discardOutboxEntries,
@@ -398,8 +397,33 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const cacheKeyRef = useRef<Uint8Array | null>(null);
   const cacheSnapshotRef = useRef<ChatCacheSnapshot | null>(null);
   const cacheUserIdRef = useRef<string | null>(null);
-  const cachePurgedRef = useRef<string | null>(null);
+  const cacheWriteChainRef = useRef<Promise<void>>(Promise.resolve());
+  const serverChatsLoadedRef = useRef(false);
   const staleHeadRef = useRef<string | null>(null);
+  const staleHeadPendingRef = useRef<{ chatId: string; key: string } | null>(
+    null,
+  );
+
+  const outboxStorageOptions = useCallback((): OutboxStorageOptions | undefined => {
+    const currentUser = userRef.current;
+    if (!currentUser) return undefined;
+    if (currentUser.storage_mode === "encrypted") {
+      return {
+        mode: "encrypted",
+        key: resolveCacheKey(authRef.current),
+      };
+    }
+    return { mode: "plain", key: null };
+  }, []);
+
+  const queueCacheWrite = useCallback(
+    (uid: string, task: () => Promise<void>) => {
+      cacheWriteChainRef.current = cacheWriteChainRef.current
+        .then(() => chatCacheLock.run(uid, task))
+        .catch(() => undefined);
+    },
+    [],
+  );
 
   useEffect(() => {
     const update = () =>
@@ -428,19 +452,25 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     if (cacheUserIdRef.current === user.id && cacheKeyRef.current === key) {
       return;
     }
+    if (cacheUserIdRef.current !== user.id) {
+      serverChatsLoadedRef.current = false;
+    }
     cacheUserIdRef.current = user.id;
     cacheKeyRef.current = key;
-    cachePurgedRef.current = null;
     setCacheKeyVersion((value) => value + 1);
     let snapshot: ChatCacheSnapshot;
     try {
-      snapshot = loadChatCache(user.id, key) ?? emptyChatCache();
+      snapshot = loadChatCache(user.id, key, user.storage_mode) ?? emptyChatCache();
     } catch {
       snapshot = emptyChatCache();
     }
     cacheSnapshotRef.current = snapshot;
     if (snapshot.chats.length > 0) {
-      setChats((current) => mergeCachedChats(current, snapshot.chats));
+      // Cache is only the initial offline hydration; a successful server
+      // response (even an authoritative empty list) always wins.
+      if (!serverChatsLoadedRef.current) {
+        setChats((current) => (current.length > 0 ? current : snapshot.chats));
+      }
       setChatsLoading(false);
       setChatsError(null);
       const cachedStamp = snapshot.savedAt;
@@ -460,38 +490,85 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     }
   }, [auth, authStatus, locked, user?.id, user?.storage_mode]);
 
-  // Drop local cache and in-memory plaintext when the vault locks/signs out.
+  // Drop in-memory plaintext/key references when the vault locks or signs
+  // out, but keep the sealed cache on disk so an offline unlock can read it.
+  // Only explicit logout/restore (in providers) purges stored caches.
   useEffect(() => {
     if (authStatus !== "locked" && authStatus !== "signedOut") return;
-    const uid = user?.id ?? cacheUserIdRef.current;
-    if (uid && cachePurgedRef.current !== uid) {
-      cachePurgedRef.current = uid;
-      purgeChatCache(uid);
-    }
     cacheSnapshotRef.current = null;
     cacheKeyRef.current = null;
     cacheUserIdRef.current = null;
+    serverChatsLoadedRef.current = false;
+    staleHeadRef.current = null;
+    staleHeadPendingRef.current = null;
+    setChats([]);
+    setPreviews({});
+    setMessages([]);
+    setMessagesChatId(null);
+    setThreadMessages([]);
+    setOutboxEntries([]);
   }, [authStatus, user?.id]);
 
   // Persist the chat list and active message log under the same key the cache
   // was opened with (encrypted for vault accounts, plain for plain accounts).
+  // Read-modify-write runs under the cross-tab cache lock and re-reads what
+  // another tab saved, so two tabs with different open chats do not clobber
+  // each other's cached messages.
   useEffect(() => {
     const uid = user?.id;
     const snapshot = cacheSnapshotRef.current;
-    if (!uid || locked || authStatus !== "unlocked" || !snapshot) return;
-    if (chats.length === 0) return;
-    if (user.storage_mode === "encrypted" && !cacheKeyRef.current) return;
-    const next = cacheChats(snapshot, chats);
+    const mode = user?.storage_mode;
+    if (!uid || !mode || locked || authStatus !== "unlocked" || !snapshot) {
+      return;
+    }
+    if (chats.length === 0 && !serverChatsLoadedRef.current) return;
+    const key = cacheKeyRef.current;
+    if (mode === "encrypted" && !key) return;
+    const next =
+      chats.length === 0
+        ? cacheChats({ ...snapshot, messagesByChat: {} }, [])
+        : cacheChats(snapshot, chats);
     cacheSnapshotRef.current = next;
-    saveChatCache(uid, next, cacheKeyRef.current);
-  }, [authStatus, cacheKeyVersion, chats, locked, user?.id, user?.storage_mode]);
+    queueCacheWrite(uid, async () => {
+      if (
+        lockedRef.current ||
+        authRef.current.status !== "unlocked" ||
+        authRef.current.user?.id !== uid ||
+        cacheUserIdRef.current !== uid
+      ) {
+        return;
+      }
+      const currentKey = cacheKeyRef.current;
+      if (mode === "encrypted" && (!currentKey || currentKey !== key)) return;
+      const stored = loadChatCache(uid, currentKey, mode);
+      const merged =
+        chats.length === 0
+          ? cacheChats(
+              { ...(stored ?? next), messagesByChat: {} },
+              [],
+            )
+          : cacheChats(stored ?? next, chats);
+      cacheSnapshotRef.current = merged;
+      saveChatCache(uid, merged, currentKey, Date.now(), mode);
+    });
+  }, [
+    authStatus,
+    cacheKeyVersion,
+    chats,
+    locked,
+    queueCacheWrite,
+    user?.id,
+    user?.storage_mode,
+  ]);
 
   useEffect(() => {
     const uid = user?.id;
     const snapshot = cacheSnapshotRef.current;
     const target = messagesChatId;
+    const mode = user?.storage_mode;
     if (
       !uid ||
+      !mode ||
       locked ||
       authStatus !== "unlocked" ||
       !snapshot ||
@@ -501,22 +578,36 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     ) {
       return;
     }
-    if (user.storage_mode === "encrypted" && !cacheKeyRef.current) return;
+    const key = cacheKeyRef.current;
+    if (mode === "encrypted" && !key) return;
     const next = cacheMessages(snapshot, target, messages);
     cacheSnapshotRef.current = next;
-    saveChatCache(uid, next, cacheKeyRef.current);
-  }, [authStatus, cacheKeyVersion, locked, messages, messagesChatId, user?.id, user?.storage_mode]);
-
-  // A tab that locks or signs out before the next render still drops its
-  // encrypted/plain chat cache; a normal route change keeps it.
-  useEffect(() => {
-    return () => {
-      const uid = cacheUserIdRef.current;
-      if (!uid) return;
-      const stored = readStoredSession();
-      if (!stored || stored.locked || !stored.token) purgeChatCache(uid);
-    };
-  }, []);
+    queueCacheWrite(uid, async () => {
+      if (
+        lockedRef.current ||
+        authRef.current.status !== "unlocked" ||
+        authRef.current.user?.id !== uid ||
+        cacheUserIdRef.current !== uid
+      ) {
+        return;
+      }
+      const currentKey = cacheKeyRef.current;
+      if (mode === "encrypted" && (!currentKey || currentKey !== key)) return;
+      const stored = loadChatCache(uid, currentKey, mode);
+      const merged = cacheMessages(stored ?? next, target, messages);
+      cacheSnapshotRef.current = merged;
+      saveChatCache(uid, merged, currentKey, Date.now(), mode);
+    });
+  }, [
+    authStatus,
+    cacheKeyVersion,
+    locked,
+    messages,
+    messagesChatId,
+    queueCacheWrite,
+    user?.id,
+    user?.storage_mode,
+  ]);
 
   const activeChat = useMemo(
     () => chats.find((chat) => chat.id === chatId) ?? null,
@@ -593,6 +684,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           : chat,
       );
       const merged = mergeCachedChats(chatsRef.current, incoming);
+      serverChatsLoadedRef.current = true;
       setChats(merged);
       setLastContactAt(Date.now());
       const active = activeChatIdRef.current;
@@ -603,9 +695,18 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             ? messagesRef.current
             : cacheSnapshotRef.current?.messagesByChat[active];
         const staleKey = `${active}:${chatRow?.last_message_at ?? ""}`;
-        if (isHeadStale(known, chatRow) && staleHeadRef.current !== staleKey) {
-          staleHeadRef.current = staleKey;
-          setRefreshNonce((value) => value + 1);
+        if (isHeadStale(known, chatRow)) {
+          if (
+            staleHeadRef.current !== staleKey &&
+            staleHeadPendingRef.current?.key !== staleKey
+          ) {
+            // Mark the refreshed head only after the message page really
+            // loads; a failed fetch must leave this retryable.
+            staleHeadPendingRef.current = { chatId: active, key: staleKey };
+            setRefreshNonce((value) => value + 1);
+          }
+        } else if (staleHeadRef.current?.startsWith(`${active}:`)) {
+          staleHeadRef.current = null;
         }
       }
       syncSinceRef.current = new Date().toISOString();
@@ -773,11 +874,21 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     api
       .listMessages(chatId, { limit: 50 }, controller.signal)
       .then((page) => {
-        if (cancelled) return;
+        if (cancelled) {
+          if (staleHeadPendingRef.current?.chatId === chatId) {
+            staleHeadPendingRef.current = null;
+          }
+          return;
+        }
         const sorted = sortMessages(page.messages);
         const absorbed =
           absorbServerMessagesRef.current?.(sorted) ?? sorted;
         setMessages((current) => mergeCachedMessages(current, absorbed));
+        const pendingStale = staleHeadPendingRef.current;
+        if (pendingStale && pendingStale.chatId === chatId) {
+          staleHeadRef.current = pendingStale.key;
+          staleHeadPendingRef.current = null;
+        }
         setLastContactAt(Date.now());
         setHasMore(page.has_more);
         setNextCursor(page.next_cursor);
@@ -790,6 +901,12 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         }
       })
       .catch((error: unknown) => {
+        if (staleHeadPendingRef.current?.chatId === chatId) {
+          staleHeadPendingRef.current = null;
+        }
+        if (staleHeadRef.current?.startsWith(`${chatId}:`)) {
+          staleHeadRef.current = null;
+        }
         if (cancelled) return;
         if (error instanceof DOMException && error.name === "AbortError") return;
         if (hasCachedRows) {
@@ -896,11 +1013,17 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     if (!ownsOutbox(ownerRef.current)) return;
     const uid = outboxUserIdRef.current;
     const merged = uid
-      ? commitOutboxEntries(uid, outboxRef.current, next)
+      ? commitOutboxEntries(
+          uid,
+          outboxRef.current,
+          next,
+          Date.now(),
+          outboxStorageOptions(),
+        )
       : next;
     outboxRef.current = merged;
     setOutboxEntries(merged);
-  }, []);
+  }, [outboxStorageOptions]);
 
   const updateOutboxRows = useCallback(
     (
@@ -927,7 +1050,11 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     const before = new Map(
       outboxRef.current.map((entry) => [entry.client_id, entry]),
     );
-    const merged = syncOutboxEntries(uid, outboxRef.current);
+    const merged = syncOutboxEntries(
+      uid,
+      outboxRef.current,
+      outboxStorageOptions(),
+    );
     const present = new Set(merged.map((entry) => entry.client_id));
     const gone = [...before.values()].filter(
       (entry) => !present.has(entry.client_id),
@@ -948,7 +1075,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         reflectOutboxEntry(current, entry),
       );
     }
-  }, [updateOutboxRows]);
+  }, [outboxStorageOptions, updateOutboxRows]);
 
   const scheduleOutboxTimer = useCallback(() => {
     if (typeof window === "undefined") return;
@@ -1123,7 +1250,10 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           commit: commitOutbox,
           active: () =>
             ownsOutbox(ownerRef.current) && outboxUserIdRef.current === uid,
-          loadBlob: (id) => waitForBlob(() => loadOutboxMedia(uid, id)),
+          loadBlob: (id) =>
+            waitForBlob(() =>
+              loadOutboxMedia(uid, id, outboxStorageOptions()),
+            ),
           upload: (file, options) => api.uploadMedia(file, options),
         },
         clientId,
@@ -1175,7 +1305,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       }
       scheduleOutboxTimer();
     },
-    [commitOutbox, scheduleOutboxTimer, updateOutboxRows],
+    [commitOutbox, outboxStorageOptions, scheduleOutboxTimer, updateOutboxRows],
   );
 
   const flushOutbox = useCallback(
@@ -1506,7 +1636,12 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       // background, so a reload or a crash can still finish the send.
       const persisting =
         pendingFile && input.file
-          ? saveOutboxMedia(user.id, clientId, input.file).catch(() => false)
+          ? saveOutboxMedia(
+              user.id,
+              clientId,
+              input.file,
+              outboxStorageOptions(),
+            ).catch(() => false)
           : null;
 
       const entry = createOutboxEntry({
@@ -1625,12 +1760,15 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       commitOutbox,
       flushOutbox,
       locked,
+      outboxStorageOptions,
       pushToast,
       user,
     ],
   );
 
-  // Hydrate the per-user outbox once the workspace is unlocked.
+  // Hydrate the per-user outbox once the workspace is unlocked. Encrypted
+  // accounts only read sealed entries with the live DEK; locking clears the
+  // in-memory copy and leaves the sealed queue for the next unlock.
   useEffect(() => {
     if (!user?.id) {
       outboxUserIdRef.current = null;
@@ -1639,16 +1777,32 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       setOutboxEntries([]);
       return;
     }
-    if (locked) return;
+    if (locked || authStatus !== "unlocked") {
+      outboxUserIdRef.current = null;
+      outboxHydratedForRef.current = null;
+      outboxRef.current = [];
+      setOutboxEntries([]);
+      return;
+    }
+    const options = outboxStorageOptions();
+    if (user.storage_mode === "encrypted" && !options?.key) return;
     if (outboxHydratedForRef.current === user.id) return;
     outboxHydratedForRef.current = user.id;
     outboxUserIdRef.current = user.id;
-    const stored = loadOutboxEntries(user.id);
+    const stored = loadOutboxEntries(user.id, options);
     outboxRef.current = stored;
     commitOutbox(openOutboxEntries(stored, outboxLock.holds(user.id)));
-    void pruneOutboxMedia(user.id);
+    void pruneOutboxMedia(user.id, options);
     void flushOutboxRef.current?.({ resumePaused: true, ignoreBackoff: true });
-  }, [commitOutbox, locked, scheduleOutboxTimer, user?.id]);
+  }, [
+    authStatus,
+    commitOutbox,
+    locked,
+    outboxStorageOptions,
+    scheduleOutboxTimer,
+    user?.id,
+    user?.storage_mode,
+  ]);
 
   useEffect(() => {
     if (!user?.id || locked) return;

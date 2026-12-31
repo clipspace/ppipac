@@ -221,27 +221,38 @@ export function writeStoredChatCache(
   plaintext: string,
   key: Uint8Array | null = null,
   now: number = Date.now(),
+  mode?: StorageMode,
 ): boolean {
+  const effectiveMode: StorageMode = mode ?? (key ? "encrypted" : "plain");
+  if (effectiveMode === "encrypted" && !key) return false;
+  if (effectiveMode === "plain" && key) return false;
   let envelope: StoredChatCacheEnvelope;
   try {
-    envelope = key
-      ? {
-          version: 1,
-          savedAt: now,
-          encrypted: true,
-          data: sealCachePayload(key, userId, plaintext),
-        }
-      : { version: 1, savedAt: now, encrypted: false, data: plaintext };
+    envelope =
+      effectiveMode === "encrypted" && key
+        ? {
+            version: 1,
+            savedAt: now,
+            encrypted: true,
+            data: sealCachePayload(key, userId, plaintext),
+          }
+        : { version: 1, savedAt: now, encrypted: false, data: plaintext };
   } catch {
     return false;
   }
   return writeCacheRaw(chatCacheKey(userId), JSON.stringify(envelope));
 }
 
-/** Read the cached payload; `null` when missing, corrupt or locked. */
+/**
+ * Read the cached payload; `null` when missing, corrupt, locked or when the
+ * envelope's encryption mode does not match the account. Plain accounts must
+ * ask for `"plain"` explicitly so a forged plaintext envelope cannot downgrade
+ * an encrypted account's cache.
+ */
 export function readStoredChatCache(
   userId: string,
   key: Uint8Array | null = null,
+  mode?: StorageMode,
 ): string | null {
   const raw = readCacheRaw(chatCacheKey(userId));
   if (!raw) return null;
@@ -261,8 +272,14 @@ export function readStoredChatCache(
   ) {
     return null;
   }
-  if (!record.encrypted) return record.data;
-  if (!key) return null;
+  const expectedMode: StorageMode =
+    mode ?? (key !== null ? "encrypted" : "plain");
+  if (expectedMode === "plain") {
+    if (mode === undefined && key === null) return null;
+    if (record.encrypted || key !== null) return null;
+    return record.data;
+  }
+  if (!record.encrypted || !key) return null;
   return openCachePayload(key, userId, record.data);
 }
 
@@ -289,9 +306,22 @@ export function clearAllStoredChatCaches(): void {
   }
 }
 
+function isSafeReturnTo(path: string): boolean {
+  if (!path.startsWith("/") || path.startsWith("//")) return false;
+  if (path.includes("\\") || /[\u0000-\u001f\u007f]/.test(path)) return false;
+  if (path.startsWith("/login") || path.startsWith("/register")) return false;
+  try {
+    const base = "https://ppipac.invalid";
+    const url = new URL(path, base);
+    return url.origin === base && url.pathname.startsWith("/");
+  } catch {
+    return false;
+  }
+}
+
 /** Store the path a signed-out visitor was trying to reach. */
 export function rememberReturnTo(path: string): void {
-  if (!path || path === "/" || path.startsWith("/login")) return;
+  if (!path || path === "/" || !isSafeReturnTo(path)) return;
   writeRaw(RETURN_KEY, path);
 }
 
@@ -299,6 +329,6 @@ export function rememberReturnTo(path: string): void {
 export function consumeReturnTo(): string | null {
   const value = readRaw(RETURN_KEY);
   removeRaw(RETURN_KEY);
-  if (!value || !value.startsWith("/") || value.startsWith("//")) return null;
+  if (!value || !isSafeReturnTo(value)) return null;
   return value;
 }

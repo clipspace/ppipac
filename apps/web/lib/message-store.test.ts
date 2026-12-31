@@ -31,6 +31,8 @@ import {
   markServerCheckPending,
   readServerCheckPending,
   readStoredSession,
+  rememberReturnTo,
+  consumeReturnTo,
   writeStoredSession,
 } from "@/lib/storage";
 
@@ -365,16 +367,64 @@ describe("offline chat cache", () => {
       chats: [chat()],
       messagesByChat: { [chat().id]: [message()] },
     };
-    expect(saveChatCache("plain-user", snapshot, null, 1500)).toBe(true);
-    const loaded = loadChatCache("plain-user", null);
+    expect(saveChatCache("plain-user", snapshot, null, 1500, "plain")).toBe(true);
+    const loaded = loadChatCache("plain-user", null, "plain");
     expect(loaded?.messagesByChat[chat().id]?.[0]?.text).toBe("Hello");
 
-    saveChatCache("user-2", snapshot, key, 1500);
+    saveChatCache("user-2", snapshot, key, 1500, "encrypted");
     purgeChatCache("plain-user");
-    expect(loadChatCache("plain-user", null)).toBeNull();
-    expect(loadChatCache("user-2", key)).not.toBeNull();
+    expect(loadChatCache("plain-user", null, "plain")).toBeNull();
+    expect(loadChatCache("user-2", key, "encrypted")).not.toBeNull();
     purgeChatCache();
-    expect(loadChatCache("user-2", key)).toBeNull();
+    expect(loadChatCache("user-2", key, "encrypted")).toBeNull();
+  });
+
+  it("rejects a forged plaintext downgrade for encrypted accounts and mode mismatches", () => {
+    const snapshot = {
+      ...emptyChatCache(1000),
+      chats: [chat({ title: "Forged" })],
+    };
+    saveChatCache("encrypted-user", snapshot, key, 2000, "encrypted");
+    backing.set(
+      "ppipac.chatCache.v1.encrypted-user",
+      JSON.stringify({
+        version: 1,
+        savedAt: 2000,
+        encrypted: false,
+        data: JSON.stringify(snapshot),
+      }),
+    );
+    expect(loadChatCache("encrypted-user", key, "encrypted")).toBeNull();
+    expect(loadChatCache("encrypted-user", null, "encrypted")).toBeNull();
+    // A read without an explicit account mode rejects plaintext.
+    expect(loadChatCache("encrypted-user", null)).toBeNull();
+    saveChatCache("plain-mode-user", snapshot, null, 2000, "plain");
+    expect(loadChatCache("plain-mode-user", null, "encrypted")).toBeNull();
+    expect(loadChatCache("plain-mode-user", key, "encrypted")).toBeNull();
+    expect(saveChatCache("encrypted-user", snapshot, null, 2000, "encrypted")).toBe(
+      false,
+    );
+    expect(saveChatCache("plain-user", snapshot, key, 2000, "plain")).toBe(false);
+  });
+
+  it("keeps only same-origin relative return paths", () => {
+    rememberReturnTo("/app/chat/abc?message=m#top");
+    expect(consumeReturnTo()).toBe("/app/chat/abc?message=m#top");
+    rememberReturnTo("/\\evil.com");
+    expect(consumeReturnTo()).toBeNull();
+    rememberReturnTo("//evil.com/path");
+    expect(consumeReturnTo()).toBeNull();
+    rememberReturnTo("/app\n/evil");
+    expect(consumeReturnTo()).toBeNull();
+    window.sessionStorage.setItem("ppipac.returnTo.v1", "/\\evil.com");
+    expect(consumeReturnTo()).toBeNull();
+  });
+
+  it("only hydrates from cache offline; an authoritative empty server list wins", () => {
+    const cached = [chat({ id: "c1", title: "Cached" })];
+    expect(mergeCachedChats(cached, [])).toEqual([]);
+    const fresh = [chat({ id: "c2", title: "Fresh" })];
+    expect(mergeCachedChats(cached, fresh).map((item) => item.id)).toEqual(["c2"]);
   });
 
   it("keeps an in-memory copy when localStorage writes fail and drops corrupt JSON", () => {
@@ -471,13 +521,6 @@ describe("offline chat cache", () => {
     expect(merged.map((item) => item.id)).toEqual(["older", "server-1", "server-2"]);
     expect(merged.find((item) => item.id === "server-1")?.text).toBe("new text");
     expect(merged.some((item) => item.id === "local:1")).toBe(false);
-  });
-
-  it("keeps cached chats when the incoming list is empty and replaces on fresh data", () => {
-    const cached = [chat({ id: "c1", title: "Cached" })];
-    expect(mergeCachedChats(cached, [])).toEqual(cached);
-    const fresh = [chat({ id: "c2", title: "Fresh" })];
-    expect(mergeCachedChats(cached, fresh).map((item) => item.id)).toEqual(["c2"]);
   });
 
   it("detects a stale head and heals notification seeds and placeholder media", () => {

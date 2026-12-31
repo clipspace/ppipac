@@ -173,15 +173,28 @@ export function driveErrorKeyFor(error: unknown): TranslationKey {
   return driveErrorKey(null);
 }
 
-/** Only follow Google's HTTPS OAuth page from the server-supplied auth_url. */
+const DRIVE_OAUTH_HOSTS = new Set(["accounts.google.com", "oauth2.google.com"]);
+const DRIVE_OAUTH_PATHS = new Set([
+  "/o/oauth2/v2/auth",
+  "/o/oauth2/auth",
+  "/auth",
+]);
+
+/**
+ * Only follow Google's HTTPS OAuth page from the server-supplied auth_url.
+ * Host and OAuth path are exact allowlists; credentials and non-default ports
+ * are rejected so a hostile connect response cannot bounce off an arbitrary
+ * Google endpoint or another origin.
+ */
 export function isSafeDriveAuthUrl(raw: string): boolean {
   try {
     const url = new URL(raw);
     if (url.protocol !== "https:") return false;
-    return (
-      url.hostname === "accounts.google.com" ||
-      url.hostname.endsWith(".google.com")
-    );
+    if (url.username !== "" || url.password !== "") return false;
+    if (url.port !== "") return false;
+    if (!DRIVE_OAUTH_HOSTS.has(url.hostname)) return false;
+    if (!DRIVE_OAUTH_PATHS.has(url.pathname)) return false;
+    return true;
   } catch {
     return false;
   }

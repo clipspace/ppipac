@@ -12,6 +12,16 @@ export const SALT_BYTES = 16;
 export const NONCE_BYTES = 24;
 export const TAG_BYTES = 16;
 
+// Untrusted vaults/backups must not be able to make the browser allocate or
+// burn unbounded CPU. These caps are far above current defaults while still
+// rejecting hostile KDF costs and oversized base64 fields before decoding.
+export const MAX_KDF_M_COST = 262_144;
+export const MAX_KDF_T_COST = 10;
+export const MAX_KDF_P_COST = 16;
+export const MAX_SALT_B64_CHARS = 128;
+export const MAX_WRAPPED_DEK_B64_CHARS = 256;
+export const MAX_VERIFIER_B64_CHARS = 128;
+
 // Keep in lockstep with packages/client-core: OWASP's interactive Argon2id
 // baseline. The old 64 MiB / three passes blocked sign-in for seconds.
 export const DEFAULT_KDF = {
@@ -90,6 +100,12 @@ export function verifyDek(
   username: string,
 ): boolean {
   if (dek.length !== DEK_BYTES) return false;
+  if (
+    typeof vault.verifier_b64 !== "string" ||
+    vault.verifier_b64.length > MAX_VERIFIER_B64_CHARS
+  ) {
+    return false;
+  }
   let expected: Uint8Array;
   try {
     expected = base64ToBytes(vault.verifier_b64);
@@ -97,6 +113,20 @@ export function verifyDek(
     return false;
   }
   return constantTimeEqual(computeVerifier(dek, username), expected);
+}
+
+function validKdfCost(kdf: KdfCost): boolean {
+  return (
+    Number.isInteger(kdf.m_cost) &&
+    Number.isInteger(kdf.t_cost) &&
+    Number.isInteger(kdf.p_cost) &&
+    kdf.m_cost >= 8 &&
+    kdf.m_cost <= MAX_KDF_M_COST &&
+    kdf.t_cost >= 1 &&
+    kdf.t_cost <= MAX_KDF_T_COST &&
+    kdf.p_cost >= 1 &&
+    kdf.p_cost <= MAX_KDF_P_COST
+  );
 }
 
 function assertVaultShape(
@@ -108,15 +138,23 @@ function assertVaultShape(
   if (!vault.kdf || vault.kdf.algo !== "argon2id") {
     throw new VaultUnlockError("invalid_vault", "Unsupported KDF");
   }
-  if (
-    !Number.isInteger(vault.kdf.m_cost) ||
-    !Number.isInteger(vault.kdf.t_cost) ||
-    !Number.isInteger(vault.kdf.p_cost) ||
-    vault.kdf.m_cost < 8 ||
-    vault.kdf.t_cost < 1 ||
-    vault.kdf.p_cost < 1
-  ) {
+  if (!validKdfCost(vault.kdf)) {
     throw new VaultUnlockError("invalid_vault", "Invalid KDF cost");
+  }
+  if (
+    typeof vault.kdf.salt_b64 !== "string" ||
+    vault.kdf.salt_b64.length > MAX_SALT_B64_CHARS ||
+    typeof vault.wrapped_dek_b64 !== "string" ||
+    vault.wrapped_dek_b64.length > MAX_WRAPPED_DEK_B64_CHARS
+  ) {
+    throw new VaultUnlockError("invalid_vault", "Vault fields are too large");
+  }
+  if (
+    "verifier_b64" in vault &&
+    (typeof vault.verifier_b64 !== "string" ||
+      vault.verifier_b64.length > MAX_VERIFIER_B64_CHARS)
+  ) {
+    throw new VaultUnlockError("invalid_vault", "Vault fields are too large");
   }
 }
 
@@ -125,6 +163,9 @@ async function deriveKek(
   salt: Uint8Array,
   kdf: KdfCost,
 ): Promise<Uint8Array> {
+  if (!validKdfCost(kdf)) {
+    throw new VaultUnlockError("invalid_vault", "Invalid KDF cost");
+  }
   return argon2idAsync(utf8ToBytes(pin), salt, {
     m: kdf.m_cost,
     t: kdf.t_cost,
@@ -213,7 +254,10 @@ export async function openBackupKey(
     throw new VaultUnlockError("invalid_vault", "Vault is not valid base64");
   }
 
-  if (salt.length < 8 || wrapped.length < NONCE_BYTES + DEK_BYTES + TAG_BYTES) {
+  if (salt.length < 8 || salt.length > 64) {
+    throw new VaultUnlockError("invalid_vault", "Vault is incomplete");
+  }
+  if (wrapped.length !== NONCE_BYTES + DEK_BYTES + TAG_BYTES) {
     throw new VaultUnlockError("invalid_vault", "Vault is incomplete");
   }
 
@@ -460,6 +504,124 @@ export function sealCachePayload(
     const cipher = xchacha20poly1305(key, nonce, cacheAad(userId));
     const ciphertext = cipher.encrypt(utf8ToBytes(plaintext));
     return bytesToBase64(concatBytes(nonce, ciphertext));
+  } finally {
+    zeroize(key);
+  }
+}
+
+const OUTBOX_KEY_CONTEXT = "ppipac:v1:outbox-key:";
+const OUTBOX_AAD_PREFIX = "ppipac:v1:outbox:";
+const OUTBOX_MEDIA_KEY_CONTEXT = "ppipac:v1:outbox-media-key:";
+const OUTBOX_MEDIA_AAD_PREFIX = "ppipac:v1:outbox-media:";
+
+/**
+ * Seal an outbox payload with the unlocked vault key. Bound to both the key
+ * and the user id (and an optional context suffix such as `:removed`) so a
+ * locked vault or another account cannot read or swap it.
+ */
+export function sealOutboxPayload(
+  dek: Uint8Array,
+  userId: string,
+  plaintext: string,
+): string {
+  if (dek.length !== DEK_BYTES) {
+    throw new Error("Invalid vault key length");
+  }
+  const context = `${OUTBOX_AAD_PREFIX}${userId}`;
+  const key = hmac(sha256, dek, utf8ToBytes(`${OUTBOX_KEY_CONTEXT}${userId}`));
+  try {
+    const nonce = randomBytes(NONCE_BYTES);
+    const cipher = xchacha20poly1305(key, nonce, utf8ToBytes(context));
+    const ciphertext = cipher.encrypt(utf8ToBytes(plaintext));
+    return bytesToBase64(concatBytes(nonce, ciphertext));
+  } finally {
+    zeroize(key);
+  }
+}
+
+/** Decrypt a sealed outbox payload; `null` when the key is wrong or corrupt. */
+export function openOutboxPayload(
+  dek: Uint8Array,
+  userId: string,
+  sealed: string,
+): string | null {
+  if (dek.length !== DEK_BYTES) return null;
+  let bytes: Uint8Array;
+  try {
+    bytes = base64ToBytes(sealed);
+  } catch {
+    return null;
+  }
+  if (bytes.length < NONCE_BYTES + TAG_BYTES) return null;
+  const context = `${OUTBOX_AAD_PREFIX}${userId}`;
+  const key = hmac(sha256, dek, utf8ToBytes(`${OUTBOX_KEY_CONTEXT}${userId}`));
+  try {
+    const nonce = bytes.slice(0, NONCE_BYTES);
+    const ciphertext = bytes.slice(NONCE_BYTES);
+    const cipher = xchacha20poly1305(key, nonce, utf8ToBytes(context));
+    return new TextDecoder().decode(cipher.decrypt(ciphertext));
+  } catch {
+    return null;
+  } finally {
+    zeroize(key);
+  }
+}
+
+/** Seal a pending outbox media blob with the unlocked vault key. */
+export function sealOutboxMedia(
+  dek: Uint8Array,
+  userId: string,
+  clientId: string,
+  bytes: Uint8Array,
+): Uint8Array {
+  if (dek.length !== DEK_BYTES) {
+    throw new Error("Invalid vault key length");
+  }
+  const scope = `${userId}:${clientId}`;
+  const key = hmac(
+    sha256,
+    dek,
+    utf8ToBytes(`${OUTBOX_MEDIA_KEY_CONTEXT}${scope}`),
+  );
+  try {
+    const nonce = randomBytes(NONCE_BYTES);
+    const cipher = xchacha20poly1305(
+      key,
+      nonce,
+      utf8ToBytes(`${OUTBOX_MEDIA_AAD_PREFIX}${scope}`),
+    );
+    return concatBytes(nonce, cipher.encrypt(bytes));
+  } finally {
+    zeroize(key);
+  }
+}
+
+/** Decrypt a sealed outbox media blob; `null` when locked/corrupt. */
+export function openOutboxMedia(
+  dek: Uint8Array,
+  userId: string,
+  clientId: string,
+  sealed: Uint8Array,
+): Uint8Array | null {
+  if (dek.length !== DEK_BYTES) return null;
+  if (sealed.length < NONCE_BYTES + TAG_BYTES) return null;
+  const scope = `${userId}:${clientId}`;
+  const key = hmac(
+    sha256,
+    dek,
+    utf8ToBytes(`${OUTBOX_MEDIA_KEY_CONTEXT}${scope}`),
+  );
+  try {
+    const nonce = sealed.slice(0, NONCE_BYTES);
+    const ciphertext = sealed.slice(NONCE_BYTES);
+    const cipher = xchacha20poly1305(
+      key,
+      nonce,
+      utf8ToBytes(`${OUTBOX_MEDIA_AAD_PREFIX}${scope}`),
+    );
+    return cipher.decrypt(ciphertext);
+  } catch {
+    return null;
   } finally {
     zeroize(key);
   }

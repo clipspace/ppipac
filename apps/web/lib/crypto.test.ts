@@ -10,7 +10,11 @@ import {
   decideUnlockKey,
   isNetworkFailure,
   openCachePayload,
+  openOutboxMedia,
+  openOutboxPayload,
   sealCachePayload,
+  sealOutboxMedia,
+  sealOutboxPayload,
   unlockVault,
   verifyDek,
   VaultUnlockError,
@@ -78,6 +82,33 @@ describe("vault crypto", () => {
 
   it("enforces the minimum PIN length at creation", async () => {
     await expect(createVault(USERNAME, "123", FAST_COST)).rejects.toThrow();
+  });
+
+  it("rejects hostile KDF costs and oversized base64 vault fields", async () => {
+    const { vault } = await createVault(USERNAME, PIN, FAST_COST);
+    for (const kdf of [
+      { m_cost: 4_000_000_000, t_cost: 1, p_cost: 1 },
+      { m_cost: 19_456, t_cost: 1000, p_cost: 1 },
+      { m_cost: 19_456, t_cost: 2, p_cost: 1000 },
+    ]) {
+      await expect(
+        unlockVault({ ...vault, kdf: { ...vault.kdf, ...kdf } }, PIN, USERNAME),
+      ).rejects.toMatchObject({ code: "invalid_vault" });
+    }
+    await expect(
+      unlockVault(
+        { ...vault, kdf: { ...vault.kdf, salt_b64: "A".repeat(4096) } },
+        PIN,
+        USERNAME,
+      ),
+    ).rejects.toMatchObject({ code: "invalid_vault" });
+    await expect(
+      unlockVault(
+        { ...vault, wrapped_dek_b64: "A".repeat(4096) },
+        PIN,
+        USERNAME,
+      ),
+    ).rejects.toMatchObject({ code: "invalid_vault" });
   });
 });
 
@@ -167,5 +198,25 @@ describe("encrypted chat cache payloads", () => {
   it("refuses a key of the wrong length", () => {
     expect(() => sealCachePayload(new Uint8Array(16), "alice", "x")).toThrow();
     expect(openCachePayload(new Uint8Array(16), "alice", "AAAA")).toBeNull();
+  });
+});
+
+describe("encrypted outbox payloads", () => {
+  const dek = new Uint8Array(32).fill(7);
+  const otherDek = new Uint8Array(32).fill(9);
+
+  it("round-trips sealed payloads and media bound to user and client id", () => {
+    const sealed = sealOutboxPayload(dek, "alice", '{"text":"secret"}');
+    expect(sealed).not.toContain("secret");
+    expect(openOutboxPayload(dek, "alice", sealed)).toBe('{"text":"secret"}');
+    expect(openOutboxPayload(otherDek, "alice", sealed)).toBeNull();
+    expect(openOutboxPayload(dek, "bob", sealed)).toBeNull();
+
+    const bytes = new Uint8Array([1, 2, 3, 4, 5]);
+    const sealedMedia = sealOutboxMedia(dek, "alice", "client-1", bytes);
+    expect(sealedMedia).not.toEqual(bytes);
+    expect(openOutboxMedia(dek, "alice", "client-1", sealedMedia)).toEqual(bytes);
+    expect(openOutboxMedia(dek, "alice", "client-2", sealedMedia)).toBeNull();
+    expect(openOutboxMedia(otherDek, "alice", "client-1", sealedMedia)).toBeNull();
   });
 });

@@ -194,6 +194,19 @@ describe("Drive error mappings", () => {
     expect(isSafeDriveAuthUrl("https://evil.example/auth")).toBe(false);
     expect(isSafeDriveAuthUrl("javascript:alert(1)")).toBe(false);
     expect(isSafeDriveAuthUrl("not a url")).toBe(false);
+    expect(
+      isSafeDriveAuthUrl("https://www.google.com/url?q=https://evil.example"),
+    ).toBe(false);
+    expect(isSafeDriveAuthUrl("https://evil.google.com/o/oauth2/v2/auth")).toBe(
+      false,
+    );
+    expect(
+      isSafeDriveAuthUrl("https://accounts.google.com@evil.example/o/oauth2/v2/auth"),
+    ).toBe(false);
+    expect(
+      isSafeDriveAuthUrl("https://accounts.google.com:8443/o/oauth2/v2/auth"),
+    ).toBe(false);
+    expect(isSafeDriveAuthUrl("https://accounts.google.com/evil")).toBe(false);
   });
 });
 

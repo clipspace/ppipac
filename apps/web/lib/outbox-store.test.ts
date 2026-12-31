@@ -4,10 +4,13 @@ import {
   commitOutboxEntries,
   isOutboxStorageKey,
   loadOutboxEntries,
+  loadOutboxMedia,
   orphanedMediaKeys,
   saveOutboxEntries,
+  saveOutboxMedia,
   syncOutboxEntries,
   unsentMessageCount,
+  wipeOutbox,
 } from "./outbox-store";
 import { createOutboxEntry, type OutboxEntry } from "./outbox";
 
@@ -162,5 +165,119 @@ describe("outbox-store multi-tab and dedupe helpers", () => {
     ).toEqual(["u9:uploaded", "u9:gone"]);
     saveOutboxEntries("store-orphans", entries);
     expect(unsentMessageCount("store-orphans")).toBe(2);
+  });
+});
+
+describe("encrypted outbox storage", () => {
+  const backing = new Map<string, string>();
+  const dek = new Uint8Array(32).fill(7);
+  const otherDek = new Uint8Array(32).fill(9);
+  const encrypted = { mode: "encrypted" as const, key: dek };
+
+  beforeEach(() => {
+    backing.clear();
+    const localStorage = {
+      getItem(key: string) {
+        return backing.get(key) ?? null;
+      },
+      setItem(key: string, value: string) {
+        backing.set(key, value);
+      },
+      removeItem(key: string) {
+        backing.delete(key);
+      },
+    };
+    Object.defineProperty(globalThis, "window", {
+      value: { localStorage },
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(globalThis, "window");
+  });
+
+  it("seals queue metadata and rejects plaintext downgrade or wrong-key reads", () => {
+    expect(saveOutboxEntries("enc", [entry("c1", "top secret")], encrypted)).toBe(
+      true,
+    );
+    const raw = backing.get("ppipac.outbox.v1.enc") ?? "";
+    expect(raw).not.toContain("top secret");
+    expect(loadOutboxEntries("enc", encrypted)[0]?.text).toBe("top secret");
+    expect(loadOutboxEntries("enc")).toEqual([]);
+    expect(loadOutboxEntries("enc", { mode: "encrypted", key: null })).toEqual(
+      [],
+    );
+    expect(
+      loadOutboxEntries("enc", { mode: "encrypted", key: otherDek }),
+    ).toEqual([]);
+    // The unlock screen needs only the count, never plaintext.
+    expect(unsentMessageCount("enc")).toBe(1);
+    expect(unsentMessageCount("enc", encrypted)).toBe(1);
+
+    // An attacker replacing the envelope with a plaintext array is ignored.
+    backing.set(
+      "ppipac.outbox.v1.enc",
+      JSON.stringify([entry("c2", "forged")]),
+    );
+    expect(loadOutboxEntries("enc", encrypted)).toEqual([]);
+    expect(
+      saveOutboxEntries("enc-locked", [entry("c3", "never plain")], {
+        mode: "encrypted",
+        key: null,
+      }),
+    ).toBe(false);
+    expect(backing.has("ppipac.outbox.v1.enc-locked")).toBe(false);
+  });
+
+  it("seals removed-id bookkeeping and merges under the lock key", () => {
+    const first = entry("a", "first");
+    const second = entry("b", "second");
+    saveOutboxEntries("enc-tabs", [first, second], encrypted);
+    const afterRemove = commitOutboxEntries(
+      "enc-tabs",
+      [first, second],
+      [second],
+      5_000,
+      encrypted,
+    );
+    expect(afterRemove.map((item) => item.client_id)).toEqual(["b"]);
+    const removedRaw = backing.get("ppipac.outbox.removed.v1.enc-tabs") ?? "";
+    expect(removedRaw).not.toContain('"a"');
+    const staleTab = syncOutboxEntries("enc-tabs", [first, second], encrypted);
+    expect(staleTab.map((item) => item.client_id)).toEqual(["b"]);
+  });
+
+  it("seals pending media blobs and removes them on wipe without the key", async () => {
+    await saveOutboxMedia(
+      "enc-media",
+      "c1",
+      new Blob(["photo-secret"]),
+      encrypted,
+    );
+    const loaded = await loadOutboxMedia("enc-media", "c1", encrypted);
+    expect(await loaded?.text()).toBe("photo-secret");
+    expect(await loadOutboxMedia("enc-media", "c1")).toBeNull();
+    expect(
+      await loadOutboxMedia("enc-media", "c1", {
+        mode: "encrypted",
+        key: otherDek,
+      }),
+    ).toBeNull();
+    // A raw plaintext blob left by a downgrade is not readable as encrypted.
+    await saveOutboxMedia(
+      "enc-media-downgrade",
+      "c1",
+      new Blob(["plain"]),
+    );
+    expect(
+      await loadOutboxMedia("enc-media-downgrade", "c1", encrypted),
+    ).toBeNull();
+
+    saveOutboxEntries("enc-wipe", [entry("w1", "secret")], encrypted);
+    await wipeOutbox("enc-wipe");
+    expect(backing.has("ppipac.outbox.v1.enc-wipe")).toBe(false);
+    expect(loadOutboxEntries("enc-wipe", encrypted)).toEqual([]);
   });
 });
