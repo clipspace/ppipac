@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Capabilities } from "./types";
 import {
   canEditMessage,
+  canShareMessage,
   PRIMARY_MESSAGE_ACTIONS,
   primaryMessageActions,
 } from "./message-actions";
@@ -69,6 +70,7 @@ describe("message action layout", () => {
     reply: true,
     privateReply: true,
     copy: true,
+    share: true,
     edit: true,
     star: true,
     pin: true,
@@ -83,6 +85,7 @@ describe("message action layout", () => {
       "reply",
       "privateReply",
       "copy",
+      "share",
       "edit",
       "star",
       "pin",
@@ -96,6 +99,7 @@ describe("message action layout", () => {
       "reply",
       "privateReply",
       "copy",
+      "share",
       "edit",
       "star",
       "pin",
@@ -116,6 +120,7 @@ describe("message action layout", () => {
       "reply",
       "privateReply",
       "copy",
+      "share",
       "edit",
       "star",
       "thread",
@@ -131,6 +136,7 @@ describe("message action layout", () => {
         reply: true,
         privateReply: true,
         copy: true,
+        share: true,
         edit: true,
         star: true,
         pin: false,
@@ -138,13 +144,14 @@ describe("message action layout", () => {
         remind: true,
         reveal: false,
       }),
-    ).toEqual(["reply", "privateReply", "copy", "edit", "star", "remind"]);
+    ).toEqual(["reply", "privateReply", "copy", "share", "edit", "star", "remind"]);
     expect(
       primaryMessageActions({
         retry: false,
         reply: true,
         privateReply: false,
         copy: true,
+        share: true,
         edit: true,
         star: true,
         pin: true,
@@ -155,6 +162,7 @@ describe("message action layout", () => {
     ).toEqual([
       "reply",
       "copy",
+      "share",
       "edit",
       "star",
       "pin",
@@ -211,5 +219,123 @@ describe("canPinMessage", () => {
       }, Date.parse("2026-12-21T10:00:01Z")),
     ).toBe(false);
     expect(isMessagePinned(null)).toBe(false);
+  });
+});
+
+describe("share row availability", () => {
+  const msg = (overrides: Record<string, unknown>) =>
+    ({
+      direction: "incoming",
+      kind: "text",
+      text: "hello",
+      deleted: false,
+      media: null,
+      poll: null,
+      view_once: false,
+      viewed_at: null,
+      transcript: null,
+      ...overrides,
+    }) as never;
+
+  it("includes the Share row for text, photo and voice messages in the flat sheet", () => {
+    for (const message of [
+      msg({ kind: "text", text: "hello" }),
+      msg({
+        kind: "image",
+        text: null,
+        media: { id: "m1", kind: "image" },
+      }),
+      msg({
+        kind: "audio",
+        text: null,
+        media: { id: "m2", kind: "audio" },
+      }),
+    ]) {
+      const actions = primaryMessageActions({
+        retry: false,
+        reply: true,
+        privateReply: false,
+        copy: Boolean((message as { text?: string | null }).text),
+        share: canShareMessage(message as never, { hasHandler: true }),
+        edit: false,
+        star: true,
+        pin: false,
+        thread: false,
+        remind: true,
+        reveal: false,
+      });
+      expect(actions).toContain("share");
+      expect(actions.indexOf("share")).toBeLessThan(actions.indexOf("remind"));
+    }
+  });
+});
+
+describe("canShareMessage", () => {
+  const base = {
+    direction: "incoming" as const,
+    kind: "text" as const,
+    text: "hello",
+    deleted: false,
+    media: null,
+    poll: null,
+    view_once: false,
+    viewed_at: null,
+    transcript: null,
+  };
+
+  it("offers Share for text, photo, video, voice, poll and transcript messages", () => {
+    expect(canShareMessage(base, { hasHandler: true })).toBe(true);
+    for (const kind of ["image", "video", "audio", "document"] as const) {
+      expect(
+        canShareMessage(
+          {
+            ...base,
+            text: null,
+            kind,
+            media: { id: "m1", kind, mime_type: "application/octet-stream" } as never,
+          },
+          { hasHandler: true },
+        ),
+        kind,
+      ).toBe(true);
+    }
+    expect(
+      canShareMessage({ ...base, text: null, transcript: "spoken words" }, { hasHandler: true }),
+    ).toBe(true);
+    expect(
+      canShareMessage(
+        {
+          ...base,
+          text: null,
+          kind: "poll",
+          poll: {
+            id: "p1",
+            question: "Lunch?",
+            options: [{ id: "o1", text: "Pizza" }],
+            multiple: false,
+            anonymous: false,
+            expires_at: null,
+            closed: false,
+            native: false,
+            votes: [],
+            totals: [],
+          },
+        },
+        { hasHandler: true },
+      ),
+    ).toBe(true);
+  });
+
+  it("hides Share without a handler, for tombstones, system rows and unopened view-once", () => {
+    expect(canShareMessage(base, { hasHandler: false })).toBe(false);
+    expect(canShareMessage({ ...base, deleted: true, text: null }, { hasHandler: true })).toBe(false);
+    expect(canShareMessage({ ...base, kind: "system", text: "joined" }, { hasHandler: true })).toBe(false);
+    expect(canShareMessage({ ...base, text: null, view_once: true }, { hasHandler: true })).toBe(false);
+    expect(
+      canShareMessage(
+        { ...base, view_once: true, text: null, viewed_at: "2026-12-31T10:00:00Z", kind: "image", media: { id: "m1" } as never },
+        { hasHandler: true },
+      ),
+    ).toBe(true);
   });
 });

@@ -5,7 +5,6 @@ import {
   AppState,
   Platform,
   Pressable,
-  Share,
   StyleSheet,
   TextInput,
   View,
@@ -58,6 +57,13 @@ import { latestSeenByMessageId } from "@/lib/seen-by";
 import { chatAllowsLinkPreviews } from "@/lib/link-preview";
 import { TabSwipe } from "@/components/tab-swipe";
 import { openChat } from "@/lib/chat-nav";
+import {
+  buildChatDeepLink,
+  buildMessageSharePayload,
+  buildPollSharePayload,
+  shareMediaWithFallback,
+  shareText,
+} from "@/lib/share";
 import { ThreadSheet } from "@/components/thread-sheet";
 import { OfflineBanner } from "@/components/offline-banner";
 import { TypingIndicator } from "@/components/typing-indicator";
@@ -3567,7 +3573,8 @@ export default function ConversationScreen() {
     });
     const body = `${chatTitle}\n${sourceLabel(chat?.source ?? "local")}\n\n${lines.join("\n")}`;
     try {
-      await Share.share({ title: chatTitle, message: body });
+      const outcome = await shareText({ title: chatTitle, message: body });
+      if (outcome === "dismissed") return;
     } catch {
       await Clipboard.setStringAsync(body);
       setError(t("chat.exportCopied"));
@@ -3581,6 +3588,87 @@ export default function ConversationScreen() {
     participantPhoneLabels,
     t,
   ]);
+
+  const shareMessageFor = useCallback(
+    async (message: BetaMessage) => {
+      const sender = senderLabel(message, {
+        chatTitle,
+        direct: directChat,
+        names: participantNames,
+        phones: participantPhoneLabels,
+      });
+      const context =
+        directChat || sender === chatTitle
+          ? chatTitle
+          : t("share.fromChat", { sender, chat: chatTitle });
+      const url = buildChatDeepLink(chatId, message.id) ?? undefined;
+      const kindLabel = message.media
+        ? message.media.kind === "video"
+          ? t("media.kind.video")
+          : message.media.kind === "audio"
+            ? t("media.kind.audio")
+            : message.media.kind === "document"
+              ? t("media.kind.document")
+              : message.media.kind === "sticker"
+                ? t("media.kind.sticker")
+                : message.media.kind === "image"
+                  ? t("media.kind.photo")
+                  : t("media.kind.media")
+        : null;
+      const poll = message.poll ?? null;
+      let payload;
+      if (poll) {
+        const totals = new Map(
+          (poll.totals ?? []).map((total) => [total.option_id, total.count]),
+        );
+        payload = buildPollSharePayload({
+          question: poll.question,
+          options: poll.options.map((option) => ({
+            text: option.text,
+            count: poll.counts_partial ? null : (totals.get(option.id) ?? null),
+          })),
+          context,
+          title: t("chat.shareMessage"),
+          url,
+        });
+      } else {
+        payload = buildMessageSharePayload({
+          text: message.text ?? message.transcript ?? null,
+          kindLabel,
+          context,
+          title: t("chat.shareMessage"),
+          url,
+        });
+      }
+      try {
+        if (message.media) {
+          await shareMediaWithFallback({
+            media: message.media,
+            reveal: Boolean(message.deleted),
+            dialogTitle: t("media.shareKind", {
+              kind: (kindLabel ?? t("media.kind.media")).toLowerCase(),
+            }),
+            mimeType: message.media.mime_type,
+            fallback: payload,
+          });
+        } else if (payload) {
+          await shareText(payload);
+        } else {
+          throw new Error(t("share.nothingToShare"));
+        }
+      } catch {
+        throw new Error(t("chat.shareMessageFailed"));
+      }
+    },
+    [
+      chatId,
+      chatTitle,
+      directChat,
+      participantNames,
+      participantPhoneLabels,
+      t,
+    ],
+  );
 
   const revealForRow = useCallback(
     (message: BetaMessage) => {
@@ -4394,6 +4482,7 @@ export default function ConversationScreen() {
           actionMessage ? retryableCaptionIds.has(actionMessage.id) : false
         }
         onEdit={setEditing}
+        onShare={shareMessageFor}
         onDelete={deleteMessage}
         onReveal={revealMessage}
         onThread={openThread}

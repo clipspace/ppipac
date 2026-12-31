@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Pressable,
   StyleSheet,
   Text,
@@ -23,7 +24,11 @@ import { useCustomEmojiPalette } from "@/lib/custom-emoji-palette-store";
 import { useI18n } from "@/lib/i18n";
 import { canReplyPrivately } from "@/lib/private-reply";
 import { canPinMessage, isMessagePinned } from "@/lib/pinned-message";
-import { canEditMessage, primaryMessageActions } from "@/lib/message-actions";
+import {
+  canEditMessage,
+  canShareMessage,
+  primaryMessageActions,
+} from "@/lib/message-actions";
 import {
   canReactToMessage,
   ownReactionEmoji,
@@ -80,12 +85,15 @@ function ActionRow({
   icon,
   label,
   danger,
+  busy,
   onPress,
   index = 0,
 }: {
   icon: IconName;
   label: string;
   danger?: boolean;
+  /** Shows a spinner in the icon slot while an async action is running. */
+  busy?: boolean;
   onPress: () => void;
   /** Position in the sheet; drives the entrance stagger. */
   index?: number;
@@ -110,7 +118,11 @@ function ActionRow({
             pressed ? { backgroundColor: colors.wash } : null,
           ]}
         >
-          <Icon name={icon} size={19} color={danger ? colors.danger : colors.ink} />
+          {busy ? (
+            <ActivityIndicator size="small" color={danger ? colors.danger : colors.ink} />
+          ) : (
+            <Icon name={icon} size={19} color={danger ? colors.danger : colors.ink} />
+          )}
           <AppText variant="body" color={danger ? colors.danger : colors.ink}>
             {label}
           </AppText>
@@ -192,6 +204,7 @@ export function MessageActionsSheet({
   onRetry,
   retryable = false,
   onEdit,
+  onShare,
   onDelete,
   onReveal,
   onThread,
@@ -217,6 +230,8 @@ export function MessageActionsSheet({
   /** The parent can resume this failed row (for example a linked caption). */
   retryable?: boolean;
   onEdit: (message: BetaMessage) => void;
+  /** Shares/opens the native share sheet; the caller owns context and media. */
+  onShare?: (message: BetaMessage) => void | Promise<void>;
   onDelete: (message: BetaMessage, forEveryone: boolean) => Promise<void>;
   onReveal: (message: BetaMessage) => Promise<void>;
   onThread?: (message: BetaMessage) => void;
@@ -298,6 +313,7 @@ export function MessageActionsSheet({
     active.status === "failed" &&
     (canRetryMessage(active) || retryable);
   const canEdit = canEditMessage(capabilities, active);
+  const canShare = canShareMessage(active, { hasHandler: Boolean(onShare) });
   const canReveal = active.deleted && !active.text && !active.media;
   const canDelete = supports(capabilities, "deletes");
   // A tombstone can still be hidden for me; deleting it for everyone again
@@ -320,6 +336,20 @@ export function MessageActionsSheet({
       tapLight();
     }
     onClose();
+  }
+
+  async function share() {
+    if (!active || !onShare || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onShare(active);
+      onClose();
+    } catch {
+      setError(t("chat.shareMessageFailed"));
+    } finally {
+      setBusy(false);
+    }
   }
 
   function askDelete(forEveryone: boolean) {
@@ -457,6 +487,7 @@ export function MessageActionsSheet({
     reply: canReply,
     privateReply: canPrivateReply,
     copy: Boolean(active.text),
+    share: canShare,
     edit: canEdit,
     star: Boolean(onStar),
     pin: canPin,
@@ -613,6 +644,17 @@ export function MessageActionsSheet({
                   label={t("chat.action.copy")}
                   index={index}
                   onPress={() => void copy()}
+                />
+              );
+            case "share":
+              return (
+                <ActionRow
+                  key={action}
+                  icon="share"
+                  label={busy ? t("share.preparing") : t("chat.action.share")}
+                  busy={busy}
+                  index={index}
+                  onPress={() => void share()}
                 />
               );
             case "edit":

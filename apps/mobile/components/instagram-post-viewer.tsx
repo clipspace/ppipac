@@ -51,6 +51,7 @@ import {
 import { colors, fonts, radius, space } from "@/lib/theme";
 import { useAccounts } from "@/lib/use-beta";
 import { sharedPlaybackArbiter } from "@/lib/video-playback";
+import { buildLinkSharePayload, shareText } from "@/lib/share";
 
 type VideoModule = typeof import("expo-video");
 
@@ -360,6 +361,7 @@ export function InstagramPostViewer({
   const [activeIndex, setActiveIndex] = useState(0);
   const { muted, toggleMuted } = useFeedSound();
   const [videoFailed, setVideoFailed] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [appActive, setAppActive] = useState(
     () => AppState.currentState === "active" || AppState.currentState === null,
@@ -481,6 +483,20 @@ export function InstagramPostViewer({
   const openExternal = useCallback(() => {
     void Linking.openURL(url).catch(() => undefined);
   }, [url]);
+
+  const sharePost = useCallback(async () => {
+    const title =
+      media?.caption.trim() ||
+      (media?.author ? `@${media.author}` : "");
+    const payload = buildLinkSharePayload({ url, title });
+    if (!payload) return;
+    try {
+      await shareText(payload);
+      setShareError(null);
+    } catch {
+      setShareError(t("share.failed"));
+    }
+  }, [media?.author, media?.caption, t, url]);
 
   const handleFailed = useCallback(() => {
     setVideoFailed(true);
@@ -673,6 +689,13 @@ export function InstagramPostViewer({
               />
             ) : null}
             <IconButton
+              icon="share"
+              label={t("experimental.actions.share")}
+              color={WHITE}
+              onPress={() => void sharePost()}
+              style={styles.headerButton}
+            />
+            <IconButton
               icon="link"
               label={t("reels.openLink")}
               color={WHITE}
@@ -680,6 +703,19 @@ export function InstagramPostViewer({
               style={styles.headerButton}
             />
           </View>
+          {shareError ? (
+            <View
+              style={[
+                styles.shareError,
+                { bottom: insets.bottom + 64 },
+              ]}
+              pointerEvents="none"
+            >
+              <AppText variant="micro" color={WHITE}>
+                {shareError}
+              </AppText>
+            </View>
+          ) : null}
 
           {phase === "ready" && media && media.media.length > 1 ? (
             <View
@@ -802,4 +838,12 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0,0,0,0.45)",
   },
   caption: { lineHeight: 21 },
+  shareError: {
+    position: "absolute",
+    alignSelf: "center",
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    backgroundColor: OVERLAY,
+  },
 });

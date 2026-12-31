@@ -46,6 +46,12 @@ import {
   clearChatWallpaper,
 } from "@/lib/appearance-extras";
 import { pickImages } from "@/lib/media";
+import {
+  buildChatDeepLink,
+  buildChatInfoSharePayload,
+  buildContactSharePayload,
+  shareText,
+} from "@/lib/share";
 import { api, describeError } from "@/lib/api";
 import { effectiveNotificationLevel } from "@/lib/notification-level";
 import { offlineCopy } from "@/lib/offline";
@@ -205,6 +211,7 @@ export function DetailsSheet({
   const [memberMenu, setMemberMenu] = useState<string | null>(null);
   const [wallpaperBusy, setWallpaperBusy] = useState(false);
   const [wallpaperError, setWallpaperError] = useState<string | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
   const { offline } = useOffline();
 
   /* ---------------------------------------------------------- group admin */
@@ -357,6 +364,38 @@ export function DetailsSheet({
         .filter(Boolean)
         .join(" · ")
     : "";
+
+  async function shareChat() {
+    if (!chat) return;
+    const url = buildChatDeepLink(chat.id) ?? undefined;
+    const payload = isGroup
+      ? buildChatInfoSharePayload({
+          name: resolvedChatTitle ?? chat.title,
+          details: [
+            memberCount > 0
+              ? t("chat.memberOther", { count: memberCount })
+              : t("details.group"),
+            source,
+            group?.description?.trim() || null,
+          ],
+          url,
+          title: t("details.share"),
+        })
+      : buildContactSharePayload({
+          name: contactName ?? resolvedChatTitle ?? chat.title,
+          phone: contactPhone ?? undefined,
+          note: [t("details.directChat"), source].filter(Boolean).join(" · "),
+          url,
+        });
+    if (!payload) return;
+    setShareError(null);
+    try {
+      await shareText(payload);
+      tapLight();
+    } catch {
+      setShareError(t("share.failed"));
+    }
+  }
 
   const sortedParticipants = [...participants].sort((a, b) => {
     const rank = (participant: ChatParticipant) =>
@@ -555,7 +594,17 @@ export function DetailsSheet({
               onPress={onExport}
             />
           ) : null}
+          {chat ? (
+            <ProfileAction
+              icon="share"
+              label={t("details.share")}
+              onPress={() => void shareChat()}
+            />
+          ) : null}
         </View>
+        {shareError ? (
+          <Notice tone="danger">{shareError}</Notice>
+        ) : null}
 
         <View style={styles.tabs}>
           {tabItems.map(([id, label]) => {

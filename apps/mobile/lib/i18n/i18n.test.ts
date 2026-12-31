@@ -349,3 +349,45 @@ describe("translation feedback URL", () => {
     expect(new URL(url).searchParams.get("body")).toContain('a "quoted"');
   });
 });
+
+
+describe("share copy", () => {
+  const keys = [
+    "common.share",
+    "media.share",
+    "chat.action.share",
+    "chat.shareMessage",
+    "chat.shareMessageFailed",
+    "share.fromChat",
+    "share.copied",
+    "share.failed",
+    "share.dismissed",
+    "share.preparing",
+    "share.nothingToShare",
+    "voice.shareAudio",
+    "voice.shareAudioFailed",
+    "voice.transcriptShareHeader",
+    "poll.share",
+    "contact.shareContact",
+    "details.share",
+    "experimental.actions.share",
+    "experimental.actions.shareHint",
+  ] as const;
+
+  it("ships every share label in every locale with Czech translated", () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      const dictionary = dictionaries[locale] ?? {};
+      for (const key of keys) {
+        expect(dictionary[key]?.trim(), `${locale} ${key}`).toBeTruthy();
+      }
+      expect(dictionary["share.fromChat"], locale).toContain("{sender}");
+      expect(dictionary["share.fromChat"], locale).toContain("{chat}");
+    }
+    expect(dictionaries.en?.["chat.action.share"]).toBe("Share");
+    expect(dictionaries.cs?.["chat.action.share"]).toBe("Sdílet");
+    expect(dictionaries.cs?.["common.share"]).toBe("Sdílet");
+    expect(dictionaries.cs?.["share.failed"]).not.toBe(
+      dictionaries.en?.["share.failed"],
+    );
+  });
+});

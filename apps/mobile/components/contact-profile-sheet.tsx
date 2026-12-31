@@ -1,4 +1,4 @@
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import type { ChatParticipant, Contact } from "@ppipac/contracts";
@@ -12,6 +12,7 @@ import {
 import { tapLight } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { openWhatsAppCall, whatsappCallPhone } from "@/lib/whatsapp-call";
+import { buildContactSharePayload, shareText } from "@/lib/share";
 import { senderProfile } from "@/lib/sender-label";
 import { colors, radius } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
@@ -105,6 +106,7 @@ export function ContactProfileSheet({
     messages: [active],
   });
   const dialablePhone = sheetPhone ?? phone;
+  const [shareError, setShareError] = useState<string | null>(null);
 
   function copy() {
     if (!phone) return;
@@ -117,6 +119,23 @@ export function ContactProfileSheet({
     if (!dialablePhone) return;
     tapLight();
     void openWhatsAppCall(dialablePhone);
+  }
+
+  async function shareContact() {
+    const payload = buildContactSharePayload({
+      name: profile.name,
+      phone: phone ?? undefined,
+      note: role || undefined,
+    });
+    if (!payload) return;
+    setShareError(null);
+    try {
+      await shareText(payload);
+      tapLight();
+      onClose();
+    } catch {
+      setShareError(t("share.failed"));
+    }
   }
 
   return (
@@ -191,6 +210,23 @@ export function ContactProfileSheet({
             {t("contact.numberNotShared")}
           </AppText>
         )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("contact.shareContact")}
+          onPress={() => void shareContact()}
+          style={({ pressed }) => [
+            styles.action,
+            pressed ? { backgroundColor: colors.wash } : null,
+          ]}
+        >
+          <Icon name="share" size={19} color={colors.ink} />
+          <AppText variant="body">{t("contact.shareContact")}</AppText>
+        </Pressable>
+        {shareError ? (
+          <AppText variant="micro" color={colors.danger}>
+            {shareError}
+          </AppText>
+        ) : null}
       </View>
     </Sheet>
   );

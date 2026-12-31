@@ -1016,6 +1016,7 @@ interface ReelPageProps {
   onOpenComments: (post: FeedPost) => void;
   onLike: (post: FeedPost, desired: boolean) => boolean;
   onSend: (post: FeedPost) => void;
+  onShare: (post: FeedPost) => void;
   onSave: (post: FeedPost) => void;
   onOpenActions: (post: FeedPost) => void;
   onRefreshPost?: (post: FeedPost) => Promise<FeedPost | null>;
@@ -1041,6 +1042,7 @@ function ReelPage({
   onOpenComments,
   onLike,
   onSend,
+  onShare,
   onSave,
   onOpenActions,
   onRefreshPost,
@@ -1431,6 +1433,10 @@ function ReelPage({
     tapLight();
     onSend(post);
   }, [onSend, post]);
+  const handleSharePress = useCallback(() => {
+    tapLight();
+    onShare(post);
+  }, [onShare, post]);
   const handleSavePress = useCallback(() => {
     if (saving) return;
     tapLight();
@@ -1998,6 +2004,22 @@ function ReelPage({
           </View>
         </Pressable>
 
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("experimental.actions.share")}
+          onPress={handleSharePress}
+          style={({ pressed }) => [
+            styles.railItem,
+            pressed ? styles.railPressed : null,
+          ]}
+        >
+          <View style={styles.railGlyph}>
+            <View style={styles.iconShadow}>
+              <Icon name="share" size={28} color={REEL_INK} strokeWidth={2} />
+            </View>
+          </View>
+        </Pressable>
+
         {canSave ? (
           <Pressable
             accessibilityRole="button"
@@ -2094,6 +2116,7 @@ export interface ExperimentalReelsProps {
   savingKeys: ReadonlySet<string>;
   onLike: (post: FeedPost, desired: boolean) => boolean;
   onSend: (post: FeedPost) => void;
+  onShare: (post: FeedPost) => void;
   onSave: (post: FeedPost) => void;
   onOpenActions: (post: FeedPost) => void;
   onRefreshPost?: (post: FeedPost) => Promise<FeedPost | null>;
@@ -2141,6 +2164,7 @@ export function ExperimentalReels({
   savingKeys,
   onLike,
   onSend,
+  onShare,
   onSave,
   onOpenActions,
   onRefreshPost,
@@ -2390,6 +2414,7 @@ export function ExperimentalReels({
         onOpenComments={onOpenComments}
         onLike={onLike}
         onSend={onSend}
+        onShare={onShare}
         onSave={onSave}
         onOpenActions={onOpenActions}
         onRefreshPost={onRefreshPost}
@@ -2412,6 +2437,7 @@ export function ExperimentalReels({
       onRefreshPost,
       onSave,
       onSend,
+      onShare,
       pageHeight,
       registerTargets,
       savingKeys,

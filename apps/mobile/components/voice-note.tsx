@@ -4,7 +4,6 @@ import {
   AppState,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   View,
   type LayoutChangeEvent,
@@ -30,6 +29,11 @@ import {
 import { queryClient, queryKeys, scheduleQueryCacheSave } from "@/lib/query";
 import { seekSecondsFromTap } from "@/lib/recording";
 import { colors, fonts, layout } from "@/lib/theme";
+import {
+  buildTranscriptSharePayload,
+  shareMediaWithFallback,
+  shareText,
+} from "@/lib/share";
 import {
   TRANSCRIPTION_POLL_INTERVAL_MS,
   TRANSCRIPTION_POLL_TIMEOUT_MS,
@@ -67,6 +71,7 @@ export function VoiceNote({
   onLongPress,
   onPrepare,
   retrySignal = 0,
+  senderLabel,
 }: {
   message: BetaMessage;
   downloading: boolean;
@@ -77,6 +82,8 @@ export function VoiceNote({
   onPrepare?: () => Promise<string | null>;
   /** A new value starts a failed clip again, like another tap on play. */
   retrySignal?: number;
+  /** Optional sender/chat context for the shared transcript header. */
+  senderLabel?: string;
 }) {
   const { t } = useI18n();
   const offline = useOffline().offline;
@@ -88,6 +95,8 @@ export function VoiceNote({
   const [errorKind, setErrorKind] = useState<TranscriptionErrorKind | null>(null);
   const [pollTimedOut, setPollTimedOut] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [sharingAudio, setSharingAudio] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
   const [local, setLocal] = useState<{
     id: string;
     status?: TranscriptionStatus;
@@ -118,6 +127,8 @@ export function VoiceNote({
     setPollTimedOut(false);
     setShowTranscript(false);
     setCopied(false);
+    setSharingAudio(false);
+    setShareError(null);
     if (copiedTimer.current) {
       clearTimeout(copiedTimer.current);
       copiedTimer.current = null;
@@ -386,14 +397,46 @@ export function VoiceNote({
 
   async function shareTranscript() {
     if (!transcript) return;
+    const payload = buildTranscriptSharePayload(transcript, {
+      header: t("voice.transcriptShareHeader"),
+      context: senderLabel,
+    });
+    if (!payload) return;
     try {
-      await Share.share({
-        message: transcript,
-        title: t("voice.shareTranscript"),
+      const outcome = await shareText(payload);
+      if (outcome === "shared") tapLight();
+    } catch {
+      await copyTranscript();
+    }
+  }
+
+  async function shareAudio() {
+    if (!message.media || sharingAudio || !onPrepare) return;
+    setSharingAudio(true);
+    setShareError(null);
+    try {
+      const uri = localUri ?? (await onPrepare());
+      if (!uri) {
+        setShareError(t("voice.shareAudioFailed"));
+        return;
+      }
+      const transcriptFallback = buildTranscriptSharePayload(transcript, {
+        header: t("voice.transcriptShareHeader"),
+        context: senderLabel,
+      });
+      const kind = t("media.kind.audio").toLowerCase();
+      await shareMediaWithFallback({
+        media: message.media,
+        localUri: uri,
+        dialogTitle: t("media.shareKind", { kind }),
+        mimeType: message.media.mime_type,
+        fallback: transcriptFallback,
       });
       tapLight();
     } catch {
-      await copyTranscript();
+      setShareError(t("voice.shareAudioFailed"));
+    } finally {
+      setSharingAudio(false);
     }
   }
 
@@ -517,7 +560,27 @@ export function VoiceNote({
         <AppText variant="micro" color={colors.mutedStrong} style={styles.duration}>
           {timeLabel}
         </AppText>
+        {onPrepare ? (
+          <IconButton
+            icon="share"
+            label={t("voice.shareAudio")}
+            size={15}
+            color={colors.muted}
+            disabled={sharingAudio || busy}
+            onPress={() => void shareAudio()}
+            style={styles.audioShare}
+          />
+        ) : null}
       </View>
+      {shareError ? (
+        <AppText
+          variant="micro"
+          color={colors.danger}
+          accessibilityLiveRegion="polite"
+        >
+          {shareError}
+        </AppText>
+      ) : null}
 
       {transcript ? (
         <>
@@ -716,6 +779,12 @@ const styles = StyleSheet.create({
   },
   bar: { width: 2, borderRadius: 1, backgroundColor: colors.muted },
   openBody: { flex: 1, minWidth: 60, gap: 1 },
+  audioShare: {
+    width: 30,
+    height: 30,
+    marginVertical: -8,
+    marginRight: -6,
+  },
   duration: {
     fontFamily: fonts.uiMedium,
     minWidth: 34,

@@ -116,6 +116,9 @@ describe("voice-note component wiring", () => {
       "voice.transcriptionRetry",
       "voice.copyTranscript",
       "voice.shareTranscript",
+      "voice.shareAudio",
+      "voice.shareAudioFailed",
+      "voice.transcriptShareHeader",
       "voice.transcriptCopied",
       "voice.transcriptionUnavailable",
       "voice.messageLabel",
@@ -128,7 +131,10 @@ describe("voice-note component wiring", () => {
     expect(source).not.toContain('"Voice message"');
     expect(source).not.toContain('"Open in audio app"');
     expect(source).toContain("Clipboard.setStringAsync(transcript)");
-    expect(source).toContain("Share.share(");
+    expect(source).toContain("buildTranscriptSharePayload(transcript");
+    expect(source).toContain("shareText(payload)");
+    expect(source).toContain("shareMediaWithFallback");
+    expect(source).not.toContain("Share.share(");
     expect(source).toContain("selectable");
     expect(source).toContain("ScrollView");
     expect(source).toContain("nestedScrollEnabled");

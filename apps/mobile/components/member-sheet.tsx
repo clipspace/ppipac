@@ -1,5 +1,5 @@
 //Co-created by ai DeepSeek V4.1 Flash 1017
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import type { ChatParticipant } from "@ppipac/contracts";
@@ -9,6 +9,7 @@ import {
   type ContactDirectory,
 } from "@/lib/contact-names";
 import { translateCurrent, useI18n } from "@/lib/i18n";
+import { buildContactSharePayload, shareText } from "@/lib/share";
 import { tapLight } from "@/lib/haptics";
 import { senderPhone, UNKNOWN_MEMBER } from "@/lib/sender-label";
 import { colors, radius } from "@/lib/theme";
@@ -112,11 +113,31 @@ export function MemberSheet({
     active,
     directory?.phoneFor(active.id) ?? null,
   );
+  const memberId = active.id;
+  const [shareError, setShareError] = useState<string | null>(null);
 
   function copy(value: string) {
     Clipboard.setStringAsync(value).catch(() => {});
     tapLight();
     onClose();
+  }
+
+  async function shareContact() {
+    const payload = buildContactSharePayload({
+      name,
+      phone: phone ?? undefined,
+      handle: network ? undefined : memberId,
+      note: role || undefined,
+    });
+    if (!payload) return;
+    setShareError(null);
+    try {
+      await shareText(payload);
+      tapLight();
+      onClose();
+    } catch {
+      setShareError(t("share.failed"));
+    }
   }
 
   return (
@@ -193,6 +214,17 @@ export function MemberSheet({
             onPress={() => copy(active.id)}
           />
         )}
+
+        <ActionRow
+          icon="share"
+          label={t("contact.shareContact")}
+          onPress={() => void shareContact()}
+        />
+        {shareError ? (
+          <AppText variant="micro" color={colors.danger}>
+            {shareError}
+          </AppText>
+        ) : null}
 
         {!phone ? (
           <AppText variant="micro" style={styles.note}>

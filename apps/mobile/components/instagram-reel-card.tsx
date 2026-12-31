@@ -21,6 +21,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
+import * as Clipboard from "expo-clipboard";
 import { useEvent, useEventListener } from "expo";
 import { Image } from "expo-image";
 import { useIsFocused } from "expo-router";
@@ -59,6 +60,7 @@ import {
 } from "@/lib/use-auto-download";
 import { useAccounts } from "@/lib/use-beta";
 import { sharedPlaybackArbiter } from "@/lib/video-playback";
+import { buildLinkSharePayload, shareText } from "@/lib/share";
 
 type VideoModule = typeof import("expo-video");
 
@@ -332,6 +334,7 @@ export function InstagramReelCard({
   const [media, setMedia] = useState<InlineInstagramMedia | null>(null);
   const [playbackFailed, setPlaybackFailed] = useState(false);
   const [viewerOpen, setViewerOpen] = useState(false);
+  const [shareNote, setShareNote] = useState<string | null>(null);
   const requestRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -441,6 +444,26 @@ export function InstagramReelCard({
   const open = preview?.final_url || preview?.url || url;
   const openLink = () => {
     void Linking.openURL(open).catch(() => undefined);
+  };
+
+  const shareLink = async () => {
+    const payload = buildLinkSharePayload({
+      url: open,
+      title: title === open ? "" : title,
+      description,
+    });
+    if (!payload) return;
+    try {
+      await shareText(payload);
+      setShareNote(null);
+    } catch {
+      try {
+        await Clipboard.setStringAsync(open);
+        setShareNote(t("share.copied"));
+      } catch {
+        setShareNote(t("share.failed"));
+      }
+    }
   };
 
   const isSingleVideo = instagramMediaIsSingleVideo(media);
@@ -570,6 +593,20 @@ export function InstagramReelCard({
         <Pressable
           onPress={(event) => {
             event.stopPropagation();
+            void shareLink();
+          }}
+          onLongPress={onLongPress}
+          delayLongPress={350}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={t("common.share")}
+          style={styles.shareButton}
+        >
+          <Icon name="share" size={15} color={colors.paper} />
+        </Pressable>
+        <Pressable
+          onPress={(event) => {
+            event.stopPropagation();
             openLink();
           }}
           onLongPress={onLongPress}
@@ -652,6 +689,11 @@ export function InstagramReelCard({
             style={styles.description}
           >
             {description}
+          </AppText>
+        ) : null}
+        {shareNote ? (
+          <AppText variant="micro" color={colors.muted}>
+            {shareNote}
           </AppText>
         ) : null}
       </Pressable>
@@ -739,6 +781,18 @@ const styles = StyleSheet.create({
   openButton: {
     position: "absolute",
     right: 8,
+    top: 8,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(0,0,0,0.58)",
+    zIndex: 2,
+  },
+  shareButton: {
+    position: "absolute",
+    right: 44,
     top: 8,
     width: 30,
     height: 30,

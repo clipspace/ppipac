@@ -21,8 +21,9 @@ import {
 import { isOfflineNotice } from "@/lib/offline";
 import { useI18n } from "@/lib/i18n";
 import { colors, fonts, radius } from "@/lib/theme";
+import { buildPollSharePayload, shareText } from "@/lib/share";
 import { AppText } from "./ui/app-text";
-import { TextButton } from "./ui/button";
+import { IconButton, TextButton } from "./ui/button";
 import { Icon } from "./ui/icons";
 import { Sheet } from "./ui/sheet";
 import { SenderAvatar } from "./chat-avatar";
@@ -63,6 +64,7 @@ export function PollCard({
   const [selected, setSelected] = useState<string[]>(mine);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
   const [votesOpen, setVotesOpen] = useState(false);
 
   useEffect(() => {
@@ -135,6 +137,24 @@ export function PollCard({
     const previous = selected;
     setSelected(next);
     void cast(next, previous);
+  }
+
+  async function sharePoll() {
+    const payload = buildPollSharePayload({
+      question: poll.question,
+      options: rows.map((row) => ({
+        text: row.text,
+        count: tally.known ? row.count : null,
+      })),
+      title: t("poll.share"),
+    });
+    if (!payload) return;
+    try {
+      await shareText(payload);
+      setShareError(null);
+    } catch {
+      setShareError(t("share.failed"));
+    }
   }
 
   return (
@@ -257,6 +277,14 @@ export function PollCard({
             {pollVotesLabel(tally)}
           </AppText>
         )}
+        <IconButton
+          icon="share"
+          label={t("poll.share")}
+          size={16}
+          color={colors.muted}
+          onPress={() => void sharePoll()}
+          style={styles.shareButton}
+        />
         <View style={styles.footerMeta}>
           {expiry ? (
             <AppText variant="micro" color={colors.muted}>
@@ -274,6 +302,16 @@ export function PollCard({
           ) : null}
         </View>
       </View>
+
+      {shareError ? (
+        <AppText
+          variant="micro"
+          color={colors.danger}
+          accessibilityLiveRegion="polite"
+        >
+          {shareError}
+        </AppText>
+      ) : null}
 
       {error ? (
         <AppText
@@ -458,6 +496,11 @@ const styles = StyleSheet.create({
   },
   votesLink: { marginVertical: -6 },
   votesStatic: { flexShrink: 1 },
+  shareButton: {
+    width: 30,
+    height: 30,
+    marginVertical: -8,
+  },
   footerMeta: {
     flexDirection: "row",
     alignItems: "center",

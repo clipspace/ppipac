@@ -1,9 +1,11 @@
 import { memo, useEffect, useMemo, useState } from "react";
 import { Linking, Pressable, StyleSheet, View } from "react-native";
+import * as Clipboard from "expo-clipboard";
 import { Image } from "expo-image";
 import { useReducedMotion } from "react-native-reanimated";
 
 import { AppText } from "./ui/app-text";
+import { IconButton } from "./ui/button";
 import { InstagramReelCard } from "./instagram-reel-card";
 import { useVideoInViewport } from "./video-visibility";
 import { isInstagramReelUrl } from "@/lib/instagram-reel-link";
@@ -16,6 +18,7 @@ import {
 } from "@/lib/link-preview-client";
 import { autoDownloadAllowed, shouldAutoLoadLinkPreview } from "@/lib/data-saver";
 import { colors, fonts, radius, rules } from "@/lib/theme";
+import { buildLinkSharePayload, shareText } from "@/lib/share";
 import { useI18n } from "@/lib/i18n";
 import {
   useAutoDownloadPolicy,
@@ -94,6 +97,7 @@ function LinkPreviewCardInner({
   const [failed, setFailed] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
   const [faviconFailed, setFaviconFailed] = useState(false);
+  const [shareNote, setShareNote] = useState<string | null>(null);
 
   useEffect(() => {
     if (!allowFetch || preview || failed) return;
@@ -147,7 +151,49 @@ function LinkPreviewCardInner({
     void Linking.openURL(target).catch(() => undefined);
   };
   const width = Math.max(80, Math.min(CARD_WIDTH, maxWidth));
-  const fallbackCard = (host: string, title: string, onPress: () => void) => (
+  const shareLink = async (
+    targetUrl: string,
+    title: string,
+    description?: string | null,
+  ) => {
+    const payload = buildLinkSharePayload({
+      url: targetUrl,
+      title: title === targetUrl ? "" : title,
+      description,
+    });
+    if (!payload) return;
+    try {
+      await shareText(payload);
+      setShareNote(null);
+    } catch {
+      try {
+        await Clipboard.setStringAsync(targetUrl);
+        setShareNote(t("share.copied"));
+      } catch {
+        setShareNote(t("share.failed"));
+      }
+    }
+  };
+  const shareButton = (targetUrl: string, title: string, description?: string | null) => (
+    <IconButton
+      icon="share"
+      label={t("common.share")}
+      size={15}
+      color={colors.text}
+      hitSlop={8}
+      onPress={(event) => {
+        event.stopPropagation();
+        void shareLink(targetUrl, title, description);
+      }}
+      style={styles.shareButton}
+    />
+  );
+  const fallbackCard = (
+    host: string,
+    title: string,
+    onPress: () => void,
+    shareUrl: string = url,
+  ) => (
     <Pressable
       onPress={onPress}
       onLongPress={onLongPress}
@@ -161,6 +207,7 @@ function LinkPreviewCardInner({
         pressed ? styles.pressed : null,
       ]}
     >
+      {shareButton(shareUrl, title)}
       <View style={styles.body}>
         <View style={styles.siteRow}>
           <View style={styles.faviconFallback}>
@@ -189,6 +236,11 @@ function LinkPreviewCardInner({
         >
           {title}
         </AppText>
+        {shareNote ? (
+          <AppText variant="micro" color={colors.muted}>
+            {shareNote}
+          </AppText>
+        ) : null}
       </View>
     </Pressable>
   );
@@ -238,6 +290,7 @@ function LinkPreviewCardInner({
       accessibilityHint={t("a11y.linkPreviewHint")}
       style={({ pressed }) => [styles.card, { width }, pressed ? styles.pressed : null]}
     >
+      {shareButton(open, title, description)}
       {imageSource ? (
         <View style={styles.imageFrame}>
           <Image
@@ -301,6 +354,11 @@ function LinkPreviewCardInner({
             {description}
           </AppText>
         ) : null}
+        {shareNote ? (
+          <AppText variant="micro" color={colors.muted}>
+            {shareNote}
+          </AppText>
+        ) : null}
       </View>
     </Pressable>
   );
@@ -333,6 +391,16 @@ const styles = StyleSheet.create({
     borderColor: colors.edge,
   },
   pressed: { opacity: 0.88 },
+  shareButton: {
+    position: "absolute",
+    right: 4,
+    top: 4,
+    width: 30,
+    height: 30,
+    zIndex: 2,
+    borderRadius: 15,
+    backgroundColor: "rgba(0,0,0,0.45)",
+  },
   imageFrame: {
     width: "100%",
     aspectRatio: IMAGE_ASPECT_RATIO,

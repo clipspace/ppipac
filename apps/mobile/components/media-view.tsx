@@ -2284,6 +2284,7 @@ const MediaViewBody = memo(function MediaViewBody({
           // would spend the one view behind the confirmation.
           onPrepare={message.view_once ? undefined : prepareAudio}
           retrySignal={audioRetry}
+          senderLabel={senderLabel}
         />
       ) : (
         <Pressable

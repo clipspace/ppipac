@@ -87,6 +87,7 @@ import {
   type LikeRequestOutcome,
   type LikeRequestState,
 } from "@/lib/feed-actions";
+import { buildFeedSharePayload, shareText } from "@/lib/share";
 import {
   feedMediaAspect,
   feedPlatformLabelKey,
@@ -678,6 +679,7 @@ function FeedPostCard({
   onLike,
   onOpenActions,
   onSend,
+  onShare,
   onSave,
   onSkip,
   registerTargets,
@@ -697,6 +699,7 @@ function FeedPostCard({
   onLike: (post: FeedPost, desired: boolean) => boolean;
   onOpenActions: (post: FeedPost) => void;
   onSend: (post: FeedPost) => void;
+  onShare: (post: FeedPost) => void;
   onSave: (post: FeedPost) => void;
   onSkip: (post: FeedPost) => void;
   registerTargets?: (
@@ -1018,6 +1021,10 @@ function FeedPostCard({
     tapLight();
     onSend(post);
   }, [onSend, post]);
+  const handleSharePress = useCallback(() => {
+    tapLight();
+    onShare(post);
+  }, [onShare, post]);
   const handleSavePress = useCallback(() => {
     if (saving) return;
     tapLight();
@@ -1239,6 +1246,21 @@ function FeedPostCard({
               </AppText>
             </Pressable>
 
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("experimental.actions.share")}
+              onPress={handleSharePress}
+              style={({ pressed }) => [
+                styles.actionButton,
+                pressed ? styles.actionPressed : null,
+              ]}
+            >
+              <Icon name="share" size={18} color={colors.muted} />
+              <AppText variant="meta" color={colors.muted}>
+                {t("common.share")}
+              </AppText>
+            </Pressable>
+
             {canSave ? (
               <Pressable
                 accessibilityRole="button"
@@ -1293,12 +1315,14 @@ function FeedViewer({
   onToggleChrome,
   onClose,
   onRefreshMedia,
+  onShare,
 }: {
   viewer: FeedViewerSelection | null;
   reducedMotion: boolean;
   chromeVisible: boolean;
   onToggleChrome: () => void;
   onClose: () => void;
+  onShare: (post: FeedPost) => void;
   onRefreshMedia?: (
     post: FeedPost,
     media: FeedPostMedia,
@@ -1423,6 +1447,16 @@ function FeedViewer({
                 </AppText>
               </View>
               <IconButton
+                icon="share"
+                label={t("experimental.actions.share")}
+                color={colors.text}
+                onPress={() => post && onShare(post)}
+                style={[
+                  styles.viewerShare,
+                  { top: insets.top + space.xs },
+                ]}
+              />
+              <IconButton
                 icon="close"
                 label={t("common.close")}
                 color={colors.text}
@@ -1474,6 +1508,12 @@ function FeedViewer({
                       {t("experimental.feed.video")}
                     </AppText>
                   </View>
+                  <IconButton
+                    icon="share"
+                    label={t("experimental.actions.share")}
+                    color={colors.text}
+                    onPress={() => post && onShare(post)}
+                  />
                   <IconButton
                     icon="close"
                     label={t("common.close")}
@@ -1645,6 +1685,7 @@ export function ExperimentalFeedView({
   const savingRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSendRef = useRef<FeedPost | null>(null);
+  const pendingShareRef = useRef<FeedPost | null>(null);
   const pendingLikeRef = useRef<FeedPost | null>(null);
   const cardTargetsRef = useRef(new Map<string, FeedCardTargets>());
   const storiesTrayRef = useRef<InstagramStoriesTrayItem[]>([]);
@@ -2658,6 +2699,7 @@ export function ExperimentalFeedView({
     setCommentsTarget(null);
     setSendTarget(null);
     pendingSendRef.current = null;
+    pendingShareRef.current = null;
     pendingLikeRef.current = null;
     likeGenerationRef.current += 1;
     likeRequestsRef.current.clear();
@@ -2707,6 +2749,7 @@ export function ExperimentalFeedView({
       setActionsPost(null);
       setSendTarget(null);
       pendingSendRef.current = null;
+      pendingShareRef.current = null;
       pendingLikeRef.current = null;
       savingRef.current.clear();
       setSavingKeys(new Set());
@@ -3020,6 +3063,45 @@ export function ExperimentalFeedView({
     [actionsPost, showToast, t],
   );
 
+  const sharePostNow = useCallback(
+    async (post: FeedPost) => {
+      const payload = buildFeedSharePayload(post, {
+        title: post.platform === "instagram" ? "Instagram" : "TikTok",
+      });
+      if (!payload) {
+        warn();
+        showToast({
+          message: t("share.nothingToShare"),
+          tone: "error",
+        });
+        return;
+      }
+      try {
+        const outcome = await shareText(payload);
+        if (outcome === "shared") success();
+      } catch {
+        warn();
+        showToast({
+          message: t("share.failed"),
+          tone: "error",
+        });
+      }
+    },
+    [showToast, t],
+  );
+
+  const handleSharePost = useCallback(
+    (post: FeedPost) => {
+      if (actionsPost !== null) {
+        setActionsPost(null);
+        pendingShareRef.current = post;
+        return;
+      }
+      void sharePostNow(post);
+    },
+    [actionsPost, sharePostNow],
+  );
+
   const firePendingFeedLike = useCallback((post: FeedPost) => {
     const key = feedPostKey(post);
     const targets = cardTargetsRef.current.get(key);
@@ -3063,7 +3145,10 @@ export function ExperimentalFeedView({
     const pending = pendingSendRef.current;
     pendingSendRef.current = null;
     if (pending) setSendTarget(pending);
-  }, [firePendingFeedLike, reducedMotion]);
+    const pendingShare = pendingShareRef.current;
+    pendingShareRef.current = null;
+    if (pendingShare) void sharePostNow(pendingShare);
+  }, [firePendingFeedLike, reducedMotion, sharePostNow]);
 
   const handleSent = useCallback(
     (title: string | null) => {
@@ -3299,6 +3384,7 @@ export function ExperimentalFeedView({
           onLike={applyLike}
           onOpenActions={openActions}
           onSend={handleSendPost}
+          onShare={handleSharePost}
           onSave={handleSavePost}
           onSkip={skipPost}
           registerTargets={registerCardTargets}
@@ -3313,6 +3399,7 @@ export function ExperimentalFeedView({
       downloadPolicy,
       handleSavePost,
       handleSendPost,
+      handleSharePost,
       likeStorageKey,
       likeUnsupported,
       likes,
@@ -3688,7 +3775,15 @@ export function ExperimentalFeedView({
         key: "send",
         icon: "send",
         label: t("experimental.actions.send"),
+        hint: t("experimental.actions.sendHint"),
         onPress: () => handleSendPost(actionPost),
+      },
+      {
+        key: "share",
+        icon: "share",
+        label: t("experimental.actions.share"),
+        hint: t("experimental.actions.shareHint"),
+        onPress: () => handleSharePost(actionPost),
       },
       ...(feedPlatformActionCapabilities(actionPost.platform).save
         ? [
@@ -3763,6 +3858,7 @@ export function ExperimentalFeedView({
           savingKeys={savingKeys}
           onLike={applyLike}
           onSend={handleSendPost}
+          onShare={handleSharePost}
           onSave={handleSavePost}
           onOpenActions={openActions}
           onRefreshPost={refreshPostForPlayback}
@@ -3855,6 +3951,7 @@ export function ExperimentalFeedView({
             chromeVisible={chromeVisible}
             onToggleChrome={toggleChrome}
             onClose={closeViewer}
+            onShare={handleSharePost}
             onRefreshMedia={async (post, media) => {
               const fresh = await refreshPostForPlayback(post);
               if (!fresh) return null;
@@ -4191,6 +4288,14 @@ const styles = StyleSheet.create({
   viewerClose: {
     position: "absolute",
     right: space.sm,
+    backgroundColor: colors.ground,
+    borderWidth: rules.line,
+    borderColor: colors.rule,
+    borderRadius: radius.pill,
+  },
+  viewerShare: {
+    position: "absolute",
+    right: space.sm + 50,
     backgroundColor: colors.ground,
     borderWidth: rules.line,
     borderColor: colors.rule,
