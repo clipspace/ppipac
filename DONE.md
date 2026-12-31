@@ -6,6 +6,79 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### "Chat updated." system-message fix, desktop 0.2.12, OTA `eff06d3f`, web deploy `lvZ_L8AlUstCZflI-mE-y` (2027-01-01 batch)
+
+- **Root cause:** Instagram `action_log` rows produced a generic divider in
+  chat (user screenshot, Instagram chat `lezeni🐒`, 20:37 CET) because
+  bridge-meta `instagram-user/session.ts:3120` used
+  `text: description ?? "Chat updated."`. The live row was the exact 13-byte
+  `Chat updated.`, beside an old `Just You` row.
+- **bridge-meta `91385b68`:** new `instagram-user/action-log.ts` trims and
+  detects generic placeholders, classifies activity and dedupes; `session.ts`
+  skips missing/blank/generic action_log (marks them seen and advances the
+  cursor), emits meaningful trimmed descriptions with
+  `activity_type`/`activity_id`/`activity_actor_ids`/`activity_target_ids`
+  metadata deduped across polls/reconnects; removed the generic fallback from
+  services; tests 26 files/353 + tsc build.
+- **Server `14b422fe`:** live/locked queue/history/import/forward/local ingest
+  drops `Chat updated` variants and raw `[xma_*]` placeholders while keeping
+  meaningful text; `UserStorage::open` on plain startup and the encrypted
+  unlock migration v2 decrypts `kind=system`, hard-deletes generic
+  `Chat updated` rows, recomputes `last_message_at`, reduces unread, clears
+  dangling `reply_to`, bumps `updated_at`, and never logs plaintext; tests
+  **894 passed / 0 failed / 1 ignored**.
+- **Server follow-up `b1e4fe8f`:** compact metadata allowlist adds
+  `activity_type`, `activity_id`, `activity_actor_ids`, `activity_actor_names`,
+  `activity_target_ids`, `activity_target_names`, `actor_name`, `target_name`
+  (bounded/trimmed; WS uses the same allowlist + compact tests); tests
+  **896 passed / 0 failed / 1 ignored**.
+- **Mobile `9e307e03`:** `lib/system-message.ts` hides legacy generic/empty/
+  emoji/technical/path rows and maps `activity_type` (joined/added/left/title/
+  photo/disappearing/pinned/theme/nickname/created/call) to localized
+  `message.activity.*` (12–13 keys ×19 locales) with actor/target names
+  resolved; `message-row.tsx` hides rows and shows a centered subtle divider
+  with icon/a11y; conversation/format/preview snippets exclude placeholders;
+  raw-metadata whitelist keeps `activity_*`; tests 249 files/3344.
+- **Web `e291f0d5`:** `lib/system-message.ts` same hide/localize/sanitize with
+  control/bidi/bound length; `message-item.tsx` centered muted YORD divider
+  with icon, `role=status`/aria, RTL `dir=auto`, no action controls;
+  `groupMessages` drops hidden rows without orphan day separators; cache
+  preserves kind/text/activity metadata; 13 `system.activity.*` ×19 locales;
+  tests 72 files/1114.
+- **Desktop `ef584068`:** core `system_activity.rs` hides generic/emoji/
+  technical rows, classifies metadata/text activities with English labels and
+  icon hints, sanitizes/bounds; view uses a centered muted divider
+  (glyph+rules, wrap, no bubble/avatar), skips hidden rows before
+  day/grouping, preserves the view-once stub, and offers no reply/react/
+  thread/share actions on system rows; tests core 243+26+6 / app 82 / ffi 22,
+  fmt clean.
+- **Releases/deploys:**
+  - OTA runtime **0.9.4** latest
+    **`eff06d3f-ec89-5ab3-a039-79a802593d6f`** created
+    `2026-12-31T23:12:02.772Z`, bundle 12,261,134 B, hash
+    `nLss6kbhQd_12ilHYDpeooFz595TtWoq5k6YcJd0Pig`, 42 assets, backup
+    `/tmp/opencode/ota-0.9.4-android-backup-pre-chat-updated`.
+  - Web deploy `20270101-000936`: backup
+    `/tmp/opencode/ppipac-deploy-20270101-000936`, BUILD_ID
+    **`lvZ_L8AlUstCZflI-mE-y`**, server sha `6a82d7c9…`, meta dist rebuilt;
+    stack PIDs server 2133185 / wa 2133194 / chat 2133198 / meta 2133202 /
+    snap 2133206 / web 2133209 / clip-pal 2133220, health 200; vault locked
+    after restart → PIN unlock triggers `migration_legacy_placeholders_v2`
+    cleanup (read-only DB check: 2 target chats, 0 visible plaintext
+    `Chat updated`, unread_negative 0); DM
+    `chat-updated-deploy-20270101-000936`. Note: the
+    `/tmp/opencode/ppipac-deploy-latest` symlink is stale (still points to
+    `20261231-132444`); the final deploy backup is `20270101-000936`.
+  - Desktop **0.2.12** `3b07685e`, tag `desktop-v0.2.12`, workflow
+    `53054093670` success 5/5, 14 release assets; tests core 243+26+6 /
+    app 82 / ffi 22; Linux sha/`--help`/`--check-update` verified; host
+    self-update pending.
+- **Email/docs:** mail channel works via
+  `msmtp -a bot --from=jachym@solta.tech` (default `-a bot` From
+  `bot.solta.tech` was unauthorized 550); completion email sent 2027-01-01.
+  README current status updated (`c81a4cb2`) and beta-design README
+  `dba8461b`.
+
 ### Share option on mobile/web/desktop, desktop 0.2.11, OTA `02b68568`, web Share deploy (2026-12-31 third batch)
 
 - **Share option across all three clients (strict parity):**

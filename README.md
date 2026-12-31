@@ -31,18 +31,21 @@ See [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md) for the per-client matrix
 (mobile/web/desktop), remaining web/desktop parity gaps and mobile-only
 rationale.
 
-## Current status (2026-12-31)
+## Current status (2027-01-01)
 
 **Releases live today**
 
 - **Mobile:** APK **0.9.6 / versionCode 66** (tag `mobile-v0.9.6-beta`,
   `runtimeVersion` **0.9.4**; latest OTA manifest
-  `02b68568-b570-5278-ad4b-924ef6b8c62f`). Still debug-signed (no release
-  key/IPA).
-- **Desktop:** **0.2.11** (tag `desktop-v0.2.11`, 14 release assets).
+  **`eff06d3f-ec89-5ab3-a039-79a802593d6f`**, created
+  `2026-12-31T23:12:02.772Z`, bundle 12,261,134 B, hash
+  `nLss6kbhQd_12ilHYDpeooFz595TtWoq5k6YcJd0Pig`, 42 assets). Still
+  debug-signed (no release key/IPA).
+- **Desktop:** **0.2.12** (commit `3b07685e`, tag `desktop-v0.2.12`, workflow
+  `53054093670` success 5/5, 14 release assets).
 - **Web:** mobile YORD design-language redesign live; current `BUILD_ID`
-  `WYb9abX2ZldqHuOh6ULJ9` (deploy backup
-  `/tmp/opencode/ppipac-deploy-20261231-210804`).
+  **`lvZ_L8AlUstCZflI-mE-y`** (deploy backup
+  `/tmp/opencode/ppipac-deploy-20270101-000936`; server sha `6a82d7c9…`).
 - **Sites:** Laravel sites `clipspace.solta.tech` and `ppipac.solta.tech`
   live, with release countdown `2027-01-01 13:00 Europe/Prague`
   (`RELEASE_AT`).
@@ -54,6 +57,20 @@ rationale.
   or design change must ship on mobile + desktop + web in the same batch;
   skipping a platform needs a recorded reason in `TODO.md` and
   `docs/CLIENT-PARITY.md` plus explicit user OK.
+- **"Chat updated." system-message fix (mobile + web + desktop):** Instagram
+  `action_log` rows produced a generic `Chat updated.` message from
+  bridge-meta `session.ts` fallback (`text: description ?? "Chat updated."`);
+  live row was the exact 13-byte `Chat updated.` next to old `Just You`.
+  bridge-meta `91385b68` skips blank/generic action_log (advancing cursor),
+  trims meaningful descriptions and emits `activity_type`/`activity_id`/
+  actor+target metadata with dedupe; server `14b422fe` filters generic/raw
+  `[xma_*]` placeholders live and cleans legacy rows in startup/unlock
+  migration v2 (recomputes `last_message_at`/unread, clears dangling
+  `reply_to`); follow-up `b1e4fe8f` keeps structured `activity_*` metadata
+  in compact payloads/WS; mobile `9e307e03`, web `e291f0d5`, desktop
+  `ef584068` hide legacy generic/emoji/technical rows and render localized
+  centered activity dividers (12–13 keys ×19 locales on mobile/web, English
+  labels desktop).
 - **Share option on all clients:** text/media/reels/transcript/contacts/polls/
   links/chats — native Android share sheet on mobile, Web Share API with copy
   fallback on web, clipboard payload plus toast on desktop.
@@ -75,12 +92,13 @@ rationale.
 
 - **Orbit / `beta-design`:** standalone showcase with no ppipac context, in
   `/home/jachym/ai_slop/ppipac-beta-design` (branch `beta-design`, HEAD
-  `8d8e9f2a`): Rust Axum backend, Kotlin Compose app, and HTML/JS showcase
+  `dba8461b`): Rust Axum backend, Kotlin Compose app, and HTML/JS showcase
   with index, catalog, lab, stories-reels, gallery-media and chat-extras
-  prototypes; threads-search HTML/CSS is pending its JS. Full QA report and
-  aggregate budget check are pending. Docs live in that worktree:
-  `docs/NEW-DESIGN.md`, `docs/ORBIT-COMPONENT-ARCHITECTURE.md`,
-  `docs/ORBIT-PERFORMANCE.md`, `docs/ORBIT-UI-CHECKLIST.md`.
+  prototypes; threads-search HTML/CSS is in the worktree pending its JS.
+  Full QA report and aggregate budget check are pending. Docs live in that
+  worktree: `docs/NEW-DESIGN.md`,
+  `docs/ORBIT-COMPONENT-ARCHITECTURE.md`, `docs/ORBIT-PERFORMANCE.md`,
+  `docs/ORBIT-UI-CHECKLIST.md`.
 - **Blood 0.0.28 rewrite prep:** plan on branch `blood-port`
   (`blood/BLOOD-PORT-PLAN.md` in `/home/jachym/ai_slop/ppipac-blood`); no port
   started yet — waiting for user go-ahead and the clang/Vulkan toolchain
@@ -97,14 +115,18 @@ Orbit docs above.
   recording/countdown; OS notification avatars Android-only; feed/reels absent
   on web/desktop; Linux desktop has no native share sheet (clipboard + toast).
 - Vault PIN unlock needed for live STT and Instagram media-proxy Range smoke
-  tests.
+  tests, and for live unlock tests of the legacy-placeholder cleanup migration
+  (deploy restarted locked; DB read-only check shows 2 target chats, 0
+  visible plaintext `Chat updated`, unread_negative 0).
 - Laravel/DNS/tunnel blockers: `app.ppipac.solta.tech` NXDOMAIN; djt-group
   domains still on old Vercel/CNAME.
 - Cloudflare edge TTL still serves stale `/dl`, `/build/assets` and OTA assets
-  until expiry; desktop host `jachym-desktop` self-update is untested.
-- Daily social digest security findings await acknowledgement; mail
-  `bot.solta.tech` API key is unauthorized (inbox DM fallback works).
-- Orbit QA/budget cleanup and Blood rewrite pending; see [TODO.md](TODO.md).
+  until expiry; desktop host `jachym-desktop` self-update is pending (0.2.12).
+- Daily social digest security findings await acknowledgement; mail works via
+  `msmtp -a bot --from=jachym@solta.tech` (default `bot.solta.tech` From is
+  unauthorized 550; inbox DM fallback also works).
+- Orbit threads-search JS and QA/budget cleanup pending; Blood rewrite
+  waiting; see [TODO.md](TODO.md).
 
 ## What works today
 
@@ -161,7 +183,7 @@ Orbit docs above.
   grouping, pure Material Design 3 baseline look with System/Light/Dark color
   scheme, Google Drive encrypted backup settings, and honest lock/bridge
   status.
-- **Desktop client** (pure Rust, iced 0.14, 0.2.11): native window, no Tauri, no
+- **Desktop client** (pure Rust, iced 0.14, 0.2.12): native window, no Tauri, no
   webview, no HTML/JS. Own HTTP/WS client, Rust vault, SQLite cache,
   bootstrap/delta sync, QR pairing, pure Material Design 3 baseline look
   (System/Light/Dark color scheme), SMS text-only source support, per-chat
@@ -207,7 +229,7 @@ Still needs: Google Cloud OAuth client ID/secret for Drive backups (redirect
 the vault with the PIN to smoke live STT and the Instagram media proxy;
 device QA of 0.9.6 (M3 light/dark/system, Drive backup UI, Slack/Discord
 WebView login, IG call events and native modules SMS, camera, notification
-inline reply, image manipulator, share); desktop host update to 0.2.11;
+inline reply, image manipulator, share); desktop host update to 0.2.12;
 provider credentials/App Review for live chat and Meta accounts; recorded
 parity skips awaiting explicit OK (desktop microphone recording, OS
 notification avatars Android-only, feed/reels on web/desktop, Linux desktop
@@ -484,7 +506,7 @@ protocol is separate and never exposed to clients — see
 
 - Real Baileys pairing and media transfer have not been exercised against a
   phone; the mock bridge covers the protocol, not WhatsApp's real quirks.
-- The desktop GUI compiles and its core/app/ffi tests pass in 0.2.11, but it
+- The desktop GUI compiles and its core/app/ffi tests pass in 0.2.12, but it
   was not launched on a display here.
 - The mobile APK is signed with the Android debug certificate, not a release
   key, and there is no IPA build. Expo Go and the web export are also verified.
@@ -496,8 +518,8 @@ protocol is separate and never exposed to clients — see
   PNG icon assets under `apps/mobile/assets/` still need an M3 refresh.
 - The Android APK is still signed with the debug certificate; 0.9.6 /
   versionCode 66 (tag `mobile-v0.9.6-beta`, runtime 0.9.4, latest OTA
-  `02b68568-b570-5278-ad4b-924ef6b8c62f`) is the current release and
-  `latest.json` serves it. Desktop 0.2.11 (`desktop-v0.2.11`) has its release
+  `eff06d3f-ec89-5ab3-a039-79a802593d6f`) is the current release and
+  `latest.json` serves it. Desktop 0.2.12 (`desktop-v0.2.12`) has its release
   assets published; host `jachym-desktop` is still offline pending
   `ppipac-desktop --self-update`. Cloudflare edge TTL can serve stale
   `/dl`, `/build/assets` and OTA assets until expiry. iOS has no build
