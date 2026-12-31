@@ -18,9 +18,16 @@ import {
   LockIcon,
   PlayIcon,
   SettingsIcon,
+  ShareIcon,
   UnlockIcon,
 } from "@/components/ui/icons";
+import { useOptionalToast } from "@/components/ui/toast";
 import { useI18n } from "@/lib/i18n";
+import {
+  buildLinkPreviewSharePayload,
+  shareOrCopy,
+  shareToastKey,
+} from "@/lib/share";
 
 /**
  * Landing / resolver. Preserves the existing auth + instance redirect:
@@ -32,6 +39,7 @@ export default function HomePage() {
   const { status } = useAuth();
   const { instance, status: instanceStatus } = useInstance();
   const { t } = useI18n();
+  const toast = useOptionalToast();
   const router = useRouter();
 
   useEffect(() => {
@@ -85,6 +93,25 @@ export default function HomePage() {
         : status === "locked"
           ? "The vault is locked. Taking you to unlock…"
           : "Taking you to sign in…";
+
+  async function shareApp() {
+    const url =
+      typeof window !== "undefined" ? window.location.href : "";
+    const result = await shareOrCopy(
+      buildLinkPreviewSharePayload({
+        url,
+        title: "ppipac",
+        description: t("common.appTagline"),
+      }),
+    );
+    const key = shareToastKey(result);
+    if (key) {
+      toast?.pushToast({
+        message: t(key),
+        tone: result === "copied" ? "success" : "error",
+      });
+    }
+  }
 
   return (
     <LandingShell
@@ -173,7 +200,19 @@ export default function HomePage() {
 
           <div className="mt-8 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-rule pt-5">
             <LanguageSwitcher />
-            <LegalLinks />
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <button
+                type="button"
+                onClick={() => void shareApp()}
+                aria-label={t("share.link")}
+                title={t("share.link")}
+                className="inline-flex min-h-11 items-center gap-1.5 text-meta text-moss transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-paper)]"
+              >
+                <ShareIcon className="h-4 w-4 shrink-0" />
+                {t("common.share")}
+              </button>
+              <LegalLinks />
+            </div>
           </div>
         </div>
       }

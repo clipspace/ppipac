@@ -22,8 +22,14 @@ import {
   memberRoleLabel,
 } from "@/components/details-api";
 import { Modal } from "@/components/ui/dialog";
+import { ShareIcon } from "@/components/ui/icons";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import type { ChatSource } from "@/lib/beta";
+import { useI18n } from "@/lib/i18n";
+import {
+  buildContactSharePayload,
+  shareOrCopy,
+} from "@/lib/share";
 
 interface MemberSheetProps {
   chatId: string;
@@ -45,6 +51,7 @@ export function MemberSheet({
   onClose,
   onCall,
 }: MemberSheetProps) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const lastParticipant = useRef<ChatParticipant | null>(null);
@@ -79,6 +86,20 @@ export function MemberSheet({
     } catch {
       setError("The browser did not allow copying.");
     }
+  }
+
+  async function shareContact() {
+    setError(null);
+    setCopied(null);
+    const result = await shareOrCopy(
+      buildContactSharePayload({
+        name,
+        phone,
+        username: network ? null : (active?.id ?? null),
+      }),
+    );
+    if (result === "copied") setCopied(t("share.copied"));
+    else if (result === "failed") setError(t("share.failed"));
   }
 
   return (
@@ -156,6 +177,15 @@ export function MemberSheet({
             />
           </div>
         ) : null}
+
+        <div className="yord-row-list">
+          <DetailRow
+            icon={<ShareIcon />}
+            title={t("share.contact")}
+            subtitle={phone ?? (!network ? active.id : name)}
+            onClick={() => void shareContact()}
+          />
+        </div>
 
         {!phone ? (
           <DetailNotice tone="plain">

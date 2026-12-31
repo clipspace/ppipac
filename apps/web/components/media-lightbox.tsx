@@ -36,11 +36,16 @@ import {
   PauseIcon,
   PlayIcon,
   RetryIcon,
+  ShareIcon,
 } from "@/components/ui/icons";
 import { ApiError, api, apiErrorCode } from "@/lib/api";
 import { SLOW_FILE_MS, mediaErrorKey } from "@/lib/drive-offload";
 import { formatFullTimestamp } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
+import {
+  buildMediaSharePayload,
+  shareOrCopy,
+} from "@/lib/share";
 
 interface MediaLightboxProps {
   items: readonly ViewerMediaItem[];
@@ -56,24 +61,6 @@ const FOCUSABLE =
 
 const CHROME_VISIBLE_MS = 4000;
 const NOTICE_VISIBLE_MS = 3200;
-
-function ShareIcon({ className = "h-4 w-4" }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={className}
-    >
-      <path d="M12 15V4M8 8l4-4 4 4" />
-      <path d="M5 13v5.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V13" />
-    </svg>
-  );
-}
 
 function VolumeIcon({ className = "h-4 w-4" }: { className?: string }) {
   return (
@@ -749,44 +736,47 @@ export function MediaLightbox({
     }
     const itemKey = active.key;
     const itemMedia = media;
+    const fileName = downloadFileName(itemMedia);
     setExportError(null);
     setExportFailedAction(null);
     setNotice(null);
     setExporting(action);
     try {
-      const blob = await loadBlobForExport(itemKey);
-      const fileName = downloadFileName(itemMedia);
-      const mimeType =
-        blob.type || itemMedia.mime_type || "application/octet-stream";
       if (action === "save") {
+        const blob = await loadBlobForExport(itemKey);
         triggerDownload(blob, fileName);
         setNotice("Saved.");
-      } else {
-        const file =
-          typeof File !== "undefined"
-            ? new File([blob], fileName, { type: mimeType })
-            : null;
-        const canShareFiles =
-          Boolean(file) &&
-          typeof navigator !== "undefined" &&
-          typeof navigator.share === "function" &&
-          typeof navigator.canShare === "function" &&
-          navigator.canShare({ files: [file as File] });
-        if (canShareFiles && file) {
-          try {
-            await navigator.share({ files: [file], title: fileName });
-            setNotice("Shared.");
-          } catch (cause) {
-            if (cause instanceof DOMException && cause.name === "AbortError") {
-              return;
-            }
-            throw cause;
-          }
-        } else {
-          triggerDownload(blob, fileName);
-          setNotice("Sharing isn't available here, so the file was downloaded.");
-        }
+        return;
       }
+
+      const payload = buildMediaSharePayload({
+        chatId: active.message.chat_id,
+        messageId: active.messageId,
+        senderLabel: active.senderLabel,
+        fileName,
+        mediaLabel: kindLabel,
+      });
+      let file: File | null = null;
+      try {
+        const blob = await loadBlobForExport(itemKey);
+        const mimeType =
+          blob.type || itemMedia.mime_type || "application/octet-stream";
+        if (typeof File !== "undefined") {
+          file = new File([blob], fileName, { type: mimeType });
+        }
+      } catch (cause) {
+        if (cause instanceof DOMException && cause.name === "AbortError") return;
+        // Sharing the permalink/text is still useful if the blob is unavailable.
+      }
+      const result = await shareOrCopy({
+        ...payload,
+        ...(file ? { files: [file] } : {}),
+      });
+      if (result === "aborted") return;
+      if (result === "failed") throw new Error("share failed");
+      setNotice(
+        result === "copied" ? t("share.copied") : t("share.shared"),
+      );
     } catch (cause) {
       if (cause instanceof DOMException && cause.name === "AbortError") return;
       setExportError(
@@ -1035,10 +1025,11 @@ export function MediaLightbox({
                   onClick={() => void runExport("share")}
                   disabled={exporting !== null}
                   className="inline-flex h-11 items-center gap-2 rounded-xl border border-white/25 bg-black/45 px-3.5 text-[13px] font-medium text-white hover:bg-white/15 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-viewer-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-black disabled:cursor-not-allowed disabled:opacity-45"
-                  aria-label={`Share ${kindLower}`}
+                  aria-label={t("media.shareKind", { kind: kindLower })}
+                  title={t("media.shareKind", { kind: kindLower })}
                 >
                   <ShareIcon className="h-4 w-4" />
-                  <span>Share</span>
+                  <span>{t("common.share")}</span>
                 </button>
               </>
             ) : (

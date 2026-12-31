@@ -56,7 +56,6 @@ import {
   mediaViewOnceState,
   pollTranscript,
   previewThumbnailAvailable,
-  shareTranscriptText,
   transcriptResultUpdate,
   transcriptUiReducer,
   voiceTranscriptState,
@@ -69,6 +68,10 @@ import { formatDuration, mediaKindLabel } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/provider";
 import type { TranslationKey } from "@/lib/i18n";
 import { outboxUploads } from "@/lib/outbox-upload";
+import {
+  buildTranscriptSharePayload,
+  shareOrCopy,
+} from "@/lib/share";
 import { usePreferences } from "@/lib/use-preferences";
 
 type MediaStatus = "idle" | "loading" | "ready" | "gone" | "locked" | "error";
@@ -1352,6 +1355,8 @@ export function MediaView({
           transcript={voiceTranscript.text}
           transcriptStatus={voiceTranscript.status}
           serverMessageId={canTranscribeMessage(message) ? message.id : null}
+          chatId={message.chat_id}
+          senderLabel={senderLabel}
           onTranscriptChange={(update) => {
             onUpdated({
               ...message,
@@ -1619,6 +1624,8 @@ function VoicePlayer({
   transcript,
   transcriptStatus,
   serverMessageId,
+  chatId,
+  senderLabel,
   onTranscriptChange,
   mediaId,
   waveform,
@@ -1632,6 +1639,8 @@ function VoicePlayer({
   transcript: string | null;
   transcriptStatus: TranscriptStatus;
   serverMessageId: string | null;
+  chatId?: string | null;
+  senderLabel?: string | null;
   onTranscriptChange: (update: {
     text: string | null;
     status: TranscriptStatus;
@@ -1863,11 +1872,16 @@ function VoicePlayer({
 
   async function shareTranscript() {
     if (!transcriptState.text) return;
-    const result = await shareTranscriptText(
-      transcriptState.text,
-      t("voice.transcript"),
+    const result = await shareOrCopy(
+      buildTranscriptSharePayload({
+        text: transcriptState.text,
+        title: t("voice.transcript"),
+        senderLabel,
+        chatId,
+        messageId: serverMessageId,
+      }),
     );
-    if (result === "cancelled") return;
+    if (result === "aborted") return;
     if (result === "copied") showCopyNotice("copied");
     else if (result === "failed") showCopyNotice("failed");
     else showCopyNotice(null);

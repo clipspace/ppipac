@@ -18,6 +18,7 @@ import {
   type ViewerPhoto,
 } from "@/lib/avatar-viewer";
 import { useI18n } from "@/lib/i18n";
+import { shareOrCopy } from "@/lib/share";
 
 interface AvatarViewerProps {
   name: string;
@@ -195,11 +196,6 @@ export function AvatarViewer({
         type: photo.blob.type || "image/jpeg",
       })
     : null;
-  const canShare =
-    file !== null &&
-    typeof navigator !== "undefined" &&
-    typeof navigator.canShare === "function" &&
-    navigator.canShare({ files: [file] });
 
   function save() {
     if (!photo || !file) return;
@@ -214,12 +210,13 @@ export function AvatarViewer({
   async function share() {
     if (!file) return;
     setNotice(null);
-    try {
-      await navigator.share({ files: [file] });
-    } catch (cause) {
-      if (cause instanceof DOMException && cause.name === "AbortError") return;
-      setNotice(t("avatar.shareFailed"));
-    }
+    const result = await shareOrCopy({
+      title: name || file.name,
+      text: name,
+      files: [file],
+    });
+    if (result === "copied") setNotice(t("share.copied"));
+    else if (result === "failed") setNotice(t("avatar.shareFailed"));
   }
 
   function applyZoom(next: number) {
@@ -460,15 +457,16 @@ export function AvatarViewer({
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-2">
-            {canShare ? (
-              <button
-                type="button"
-                onClick={() => void share()}
-                className={`${LIGHTBOX_BUTTON} ${LIGHTBOX_SECONDARY}`}
-              >
-                {t("avatar.share")}
-              </button>
-            ) : null}
+            <button
+              type="button"
+              onClick={() => void share()}
+              disabled={!photo}
+              aria-label={t("avatar.share")}
+              title={t("avatar.share")}
+              className={`${LIGHTBOX_BUTTON} ${LIGHTBOX_SECONDARY}`}
+            >
+              {t("avatar.share")}
+            </button>
             <button
               type="button"
               onClick={save}

@@ -1,6 +1,7 @@
 import type { MediaKind, MediaRef } from "@ppipac/contracts";
 
 import { formatBytes, formatDuration } from "@/lib/format";
+import { shareOrCopy } from "@/lib/share";
 
 /* -------------------------------------------------------------------------- */
 /* Kind / MIME classification                                                 */
@@ -971,20 +972,6 @@ export async function shareTranscriptText(
   title?: string,
 ): Promise<TranscriptShareResult> {
   if (!text) return "failed";
-  if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
-    try {
-      await navigator.share(title ? { text, title } : { text });
-      return "shared";
-    } catch (error) {
-      if (
-        error &&
-        typeof error === "object" &&
-        (error as { name?: unknown }).name === "AbortError"
-      ) {
-        return "cancelled";
-      }
-      // Fall through to copy when the share sheet is not available.
-    }
-  }
-  return (await copyTranscriptText(text)) ? "copied" : "failed";
+  const status = await shareOrCopy(title ? { text, title } : { text });
+  return status === "aborted" ? "cancelled" : status;
 }

@@ -31,6 +31,7 @@ import {
   PinIcon,
   ReplyIcon,
   RetryIcon,
+  ShareIcon,
   StarIcon,
   ThreadIcon,
   TrashIcon,
@@ -64,6 +65,11 @@ import { isOutboxPausedMessage, outboxWaitReason } from "@/lib/outbox";
 import { isMessagePinnedAt, PIN_DURATIONS } from "@/lib/pinned";
 import { canRetryMessage } from "@/lib/send-resilience";
 import { sendErrorTranslationKey } from "@/lib/send-error";
+import {
+  buildMessageSharePayload,
+  shareOrCopy,
+  shareToastKey,
+} from "@/lib/share";
 import { usePreferences } from "@/lib/use-preferences";
 
 interface MessageItemProps {
@@ -353,6 +359,21 @@ export function MessageItem({
       disabled: linkPreviewsDisabled,
       hidden,
     });
+  const sharePayload = buildMessageSharePayload({
+    messageId: message.id,
+    chatId: chatId ?? message.chat_id,
+    chatTitle,
+    senderLabel,
+    text: displayText,
+    kind: message.kind,
+    mediaKind: message.media?.kind ?? null,
+    mediaLabel: message.media ? messageKindLabel(message.kind) : null,
+    poll,
+  });
+  const canShare =
+    !hidden &&
+    !isOptimisticId(message.id) &&
+    Boolean(sharePayload.text || sharePayload.url);
 
   async function pinFor(durationSeconds: number) {
     if (!onPin || pinBusy) return;
@@ -393,6 +414,18 @@ export function MessageItem({
       pushToast({ message: "The browser did not allow copying.", tone: "error" });
     }
     setMenuOpen(false);
+  }
+
+  async function shareMessage() {
+    setMenuOpen(false);
+    const result = await shareOrCopy(sharePayload);
+    const key = shareToastKey(result);
+    if (key) {
+      pushToast({
+        message: t(key),
+        tone: result === "copied" ? "success" : "error",
+      });
+    }
   }
 
   async function handleDelete(forEveryone: boolean) {
@@ -798,6 +831,8 @@ export function MessageItem({
               <PollCard
                 poll={poll}
                 message={message}
+                chatTitle={chatTitle}
+                senderLabel={senderLabel}
                 source={source}
                 capabilities={capabilities}
                 currentUserId={currentUserId}
@@ -1117,6 +1152,19 @@ export function MessageItem({
                     onClick={copyText}
                   >
                     Copy text
+                  </button>
+                ) : null}
+                {canShare ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={MENU_ITEM_CLASS}
+                    onClick={() => void shareMessage()}
+                    aria-label={t("share.message")}
+                    title={t("share.message")}
+                  >
+                    <ShareIcon className="h-4 w-4 shrink-0" />
+                    {t("share.message")}
                   </button>
                 ) : null}
                 {canEdit ? (

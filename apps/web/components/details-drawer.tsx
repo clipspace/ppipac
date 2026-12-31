@@ -19,6 +19,7 @@ import { NotificationLevelPicker } from "@/components/notification-level-picker"
 import { ScheduleMenu } from "@/components/schedule-menu";
 import { ConfirmDialog } from "@/components/ui/confirm";
 import { Modal } from "@/components/ui/dialog";
+import { useOptionalToast } from "@/components/ui/toast";
 import { UnsentWarning } from "@/components/unsent-warning";
 import {
   ArchiveIcon,
@@ -30,6 +31,7 @@ import {
   LockIcon,
   PencilIcon,
   PinIcon,
+  ShareIcon,
   StarIcon,
   UnlockIcon,
 } from "@/components/ui/icons";
@@ -92,6 +94,13 @@ import {
   notificationLevelLabelKey,
 } from "@/lib/notification-level";
 import { formatDueTime, isSnoozed } from "@/lib/scheduling";
+import {
+  buildChatSharePayload,
+  buildContactSharePayload,
+  shareOrCopy,
+  shareToastKey,
+  type ShareStatus,
+} from "@/lib/share";
 import { whatsappUiState } from "@/lib/whatsapp-status";
 
 interface DetailsDrawerProps {
@@ -172,6 +181,7 @@ export function DetailsDrawer({
   const { user, locked, storageMode, logout } = useAuth();
   const { bridgeStatus } = useRealtime();
   const { t } = useI18n();
+  const toast = useOptionalToast();
   const router = useRouter();
   const [logoutOpen, setLogoutOpen] = useState(false);
   const [leaveOpen, setLeaveOpen] = useState(false);
@@ -680,6 +690,37 @@ export function DetailsDrawer({
     }
   }
 
+  function notifyShare(result: ShareStatus) {
+    const key = shareToastKey(result);
+    if (!key) return;
+    toast?.pushToast({
+      message: t(key),
+      tone: result === "copied" ? "success" : "error",
+    });
+  }
+
+  async function shareChat() {
+    const result = await shareOrCopy(
+      buildChatSharePayload({
+        chatId: chat.id,
+        title: chat.title,
+        preview: chat.last_message_preview,
+      }),
+    );
+    notifyShare(result);
+  }
+
+  async function shareContact() {
+    const phone = directPhone ?? formattedPhone ?? null;
+    const result = await shareOrCopy(
+      buildContactSharePayload({
+        name: chat.title,
+        phone,
+      }),
+    );
+    notifyShare(result);
+  }
+
   function openMediaMessage(messageId: string) {
     onClose();
     router.push(`/app/chat/${encodeURIComponent(chat.id)}?message=${encodeURIComponent(messageId)}`);
@@ -808,7 +849,7 @@ export function DetailsDrawer({
             </p>
           </div>
 
-          <div className="flex items-start justify-center gap-5 px-5 py-2">
+          <div className="flex flex-wrap items-start justify-center gap-x-5 gap-y-2 px-5 py-2">
             <DetailActionCircle
               icon={
                 notificationLevel === "none" ? (
@@ -835,6 +876,11 @@ export function DetailsDrawer({
                 onClick={() => callNumber(directPhone)}
               />
             ) : null}
+            <DetailActionCircle
+              icon={<ShareIcon className="h-[21px] w-[21px]" />}
+              label={t("share.chat")}
+              onClick={() => void shareChat()}
+            />
             {onExport ? (
               <DetailActionCircle
                 icon={<DownloadIcon className="h-[21px] w-[21px]" />}
@@ -1036,11 +1082,27 @@ export function DetailsDrawer({
                             onClick={() => callNumber(directPhone)}
                           />
                         ) : null}
+                        <DetailRow
+                          icon={<ShareIcon />}
+                          title={t("share.contact")}
+                          subtitle={formattedPhone}
+                          onClick={() => void shareContact()}
+                        />
                       </div>
                     ) : (
-                      <p className="yord-meta px-2">
-                        No phone number on this contact.
-                      </p>
+                      <>
+                        <div className="yord-row-list">
+                          <DetailRow
+                            icon={<ShareIcon />}
+                            title={t("share.contact")}
+                            subtitle={chat.title}
+                            onClick={() => void shareContact()}
+                          />
+                        </div>
+                        <p className="yord-meta px-2">
+                          No phone number on this contact.
+                        </p>
+                      </>
                     )}
                     {contactNotice ? (
                       contactNotice.tone === "ok" ? (

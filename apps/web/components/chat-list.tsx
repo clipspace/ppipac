@@ -24,6 +24,7 @@ import {
   PinIcon,
   PlusIcon,
   SearchIcon,
+  ShareIcon,
 } from "@/components/ui/icons";
 import { useToast } from "@/components/ui/toast";
 import {
@@ -41,6 +42,11 @@ import { formatRelativeTime, chatPreview } from "@/lib/format";
 import { isSnoozed, formatDueTime } from "@/lib/scheduling";
 import { isApiError } from "@/lib/api";
 import { chatMatchesInboxQuery } from "@/lib/chat-search";
+import {
+  buildChatSharePayload,
+  shareOrCopy,
+  shareToastKey,
+} from "@/lib/share";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 
 type Filter = "all" | "unread" | "archived" | "snoozed";
@@ -158,6 +164,23 @@ export function ChatList({
       document.removeEventListener("keydown", onKey);
     };
   }, [menuChatId]);
+
+  async function shareChat(chat: Chat, title: string) {
+    const result = await shareOrCopy(
+      buildChatSharePayload({
+        chatId: chat.id,
+        title,
+        preview: chat.last_message_preview,
+      }),
+    );
+    const key = shareToastKey(result);
+    if (key) {
+      pushToast({
+        message: t(key),
+        tone: result === "copied" ? "success" : "error",
+      });
+    }
+  }
 
   const unreadTotal = chats.reduce(
     (sum, chat) =>
@@ -580,9 +603,9 @@ export function ChatList({
                   <Link
                     href={`/app/chat/${chat.id}`}
                     aria-current={active ? "page" : undefined}
-                    className={`chat-row group relative flex min-h-[72px] min-w-0 flex-1 items-center gap-3 px-4 transition-colors duration-[120ms] ease-[var(--ease-out)] focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset active:scale-[0.995] ${
+                    className={`chat-row group relative flex min-h-[72px] min-w-0 flex-1 items-center gap-3 px-4 pr-12 transition-colors duration-[120ms] ease-[var(--ease-out)] focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset active:scale-[0.995] ${
                       active ? "bg-paper-raised" : "bg-paper hover:bg-paper-raised"
-                    } ${onSetNotificationLevel ? "pr-12" : ""}`}
+                    }`}
                   >
                     {active ? (
                       <span
@@ -707,7 +730,7 @@ export function ChatList({
                             current === chat.id ? null : chat.id,
                           )
                         }
-                        aria-label={t("notifications.title")}
+                        aria-label={t("chat.action.more")}
                         aria-haspopup="menu"
                         aria-expanded={menuOpen}
                         className="grid h-11 w-11 place-items-center rounded-full text-moss transition-colors hover:bg-paper-sunk hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
@@ -717,9 +740,23 @@ export function ChatList({
                       {menuOpen ? (
                         <div
                           role="menu"
-                          aria-label={t("notifications.title")}
+                          aria-label={t("chat.action.more")}
                           className="absolute top-full right-0 z-30 mt-1 w-56 rounded-xl border border-rule bg-paper-raised p-1 shadow-[var(--shadow-card)] [&_button]:min-h-11"
                         >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMenuChatId(null);
+                              void shareChat(chat, title);
+                            }}
+                            aria-label={t("share.chat")}
+                            title={t("share.chat")}
+                            className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-meta text-ink transition-colors hover:bg-paper-sunk focus-visible:bg-paper-sunk focus-visible:outline-none"
+                          >
+                            <ShareIcon className="h-4 w-4 shrink-0" />
+                            {t("share.chat")}
+                          </button>
                           <p className="px-2.5 py-1 text-[11px] leading-[15.4px] font-semibold text-ink">
                             {t("notifications.title")}
                           </p>
@@ -744,7 +781,49 @@ export function ChatList({
                         </div>
                       ) : null}
                     </div>
-                  ) : null}
+                  ) : (
+                    <div
+                      ref={menuOpen ? menuRef : undefined}
+                      className="absolute top-1/2 right-1 z-10 -translate-y-1/2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMenuChatId((current) =>
+                            current === chat.id ? null : chat.id,
+                          )
+                        }
+                        aria-label={t("chat.action.more")}
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        className="grid h-11 w-11 place-items-center rounded-full text-moss transition-colors hover:bg-paper-sunk hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+                      >
+                        <MoreIcon className="h-[18px] w-[18px]" />
+                      </button>
+                      {menuOpen ? (
+                        <div
+                          role="menu"
+                          aria-label={t("chat.action.more")}
+                          className="absolute top-full right-0 z-30 mt-1 w-56 rounded-xl border border-rule bg-paper-raised p-1 shadow-[var(--shadow-card)] [&_button]:min-h-11"
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMenuChatId(null);
+                              void shareChat(chat, title);
+                            }}
+                            aria-label={t("share.chat")}
+                            title={t("share.chat")}
+                            className="flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-meta text-ink transition-colors hover:bg-paper-sunk focus-visible:bg-paper-sunk focus-visible:outline-none"
+                          >
+                            <ShareIcon className="h-4 w-4 shrink-0" />
+                            {t("share.chat")}
+                          </button>
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
 
                   {snoozed && onUnsnooze ? (
                     <div className="flex justify-end px-4 pb-2">

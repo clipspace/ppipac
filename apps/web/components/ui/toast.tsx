@@ -45,6 +45,11 @@ export function useToast(): ToastContextValue {
   return value;
 }
 
+/** For optional surfaces that may render outside the app shell (SSR tests). */
+export function useOptionalToast(): ToastContextValue | null {
+  return useContext(ToastContext);
+}
+
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const nextId = useRef(1);

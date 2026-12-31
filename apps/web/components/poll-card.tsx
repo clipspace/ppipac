@@ -6,7 +6,7 @@ import type { Message } from "@ppipac/contracts";
 import { Avatar } from "@/components/avatar";
 import { PollVotesSheet } from "@/components/poll-votes-sheet";
 import { ConfirmDialog } from "@/components/ui/confirm";
-import { CheckIcon } from "@/components/ui/icons";
+import { CheckIcon, ShareIcon } from "@/components/ui/icons";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import type { Capabilities, ChatSource, Poll } from "@/lib/beta";
 import {
@@ -35,12 +35,18 @@ import {
   supportsNativePollVoting,
 } from "@/lib/capabilities";
 import { useI18n } from "@/lib/i18n";
+import {
+  buildPollSharePayload,
+  shareOrCopy,
+} from "@/lib/share";
 
 export type { PollNameLookup };
 
 interface PollCardProps {
   poll: Poll;
   message: Message;
+  chatTitle?: string;
+  senderLabel?: string;
   source: ChatSource;
   capabilities: Capabilities;
   currentUserId: string;
@@ -58,6 +64,8 @@ interface PollCardProps {
 export function PollCard({
   poll,
   message,
+  chatTitle,
+  senderLabel,
   source,
   capabilities,
   currentUserId,
@@ -70,6 +78,10 @@ export function PollCard({
   onClosePoll,
 }: PollCardProps) {
   const { t, locale } = useI18n();
+  const [sharing, setSharing] = useState(false);
+  const [shareNotice, setShareNotice] = useState<"copied" | "failed" | null>(
+    null,
+  );
   const [selected, setSelected] = useState<string[]>(() =>
     selectedOptionIds(poll, currentUserId),
   );
@@ -260,6 +272,33 @@ export function PollCard({
       setClosing(false);
     }
   }
+
+  async function sharePoll() {
+    if (sharing) return;
+    setSharing(true);
+    try {
+      const result = await shareOrCopy(
+        buildPollSharePayload({
+          poll,
+          chatId: effectiveChatId,
+          messageId: message.id,
+          chatTitle,
+          senderLabel,
+        }),
+      );
+      if (result === "copied") setShareNotice("copied");
+      else if (result === "failed") setShareNotice("failed");
+      else setShareNotice(null);
+    } finally {
+      setSharing(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!shareNotice) return;
+    const timer = window.setTimeout(() => setShareNotice(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [shareNotice]);
 
   const checked = selected;
 
@@ -476,6 +515,17 @@ export function PollCard({
             {t("poll.closed")}
           </span>
         ) : null}
+        <button
+          type="button"
+          onClick={() => void sharePoll()}
+          disabled={sharing}
+          aria-label={t("share.poll")}
+          title={t("share.poll")}
+          className={`${pollCardButton} border-transparent bg-transparent text-[color:var(--poll-soft)] hover:bg-[color:color-mix(in_srgb,var(--poll-ink)_10%,transparent)] hover:text-[color:var(--poll-ink)]`}
+        >
+          <ShareIcon className="h-4 w-4 shrink-0" />
+          {t("common.share")}
+        </button>
       </div>
 
       {error ? (
@@ -484,6 +534,21 @@ export function PollCard({
           className="text-micro leading-[15.4px] text-[color:var(--poll-danger)]"
         >
           {error}
+        </p>
+      ) : null}
+
+      {shareNotice ? (
+        <p
+          role={shareNotice === "failed" ? "alert" : "status"}
+          className={`text-micro leading-[15.4px] ${
+            shareNotice === "failed"
+              ? "text-[color:var(--poll-danger)]"
+              : "text-[color:var(--poll-soft)]"
+          }`}
+        >
+          {shareNotice === "failed"
+            ? t("share.failed")
+            : t("share.copied")}
         </p>
       ) : null}
 

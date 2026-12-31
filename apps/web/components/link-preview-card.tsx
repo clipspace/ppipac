@@ -3,9 +3,15 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useAuth } from "@/components/providers";
-import { ExternalIcon } from "@/components/ui/icons";
+import { ExternalIcon, ShareIcon } from "@/components/ui/icons";
+import { useOptionalToast } from "@/components/ui/toast";
 import { API_ORIGIN } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import {
+  buildLinkPreviewSharePayload,
+  shareOrCopy,
+  shareToastKey,
+} from "@/lib/share";
 import {
   LINK_PREVIEW_I18N_KEYS,
   linkPreviewEndpointPath,
@@ -219,10 +225,12 @@ function LinkPreviewCardInner({
   disabled?: boolean;
 }) {
   const { t } = useI18n();
+  const toast = useOptionalToast();
   const { token } = useAuth();
   const hintId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [visible, setVisible] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [model, setModel] = useState<LinkPreviewCardModel | null>(() => {
     const normalized = normalizeUrl(url);
     if (!normalized) return null;
@@ -300,6 +308,30 @@ function LinkPreviewCardInner({
     title: target.title || target.siteName || target.host,
   });
 
+  async function shareLink() {
+    if (sharing || !target) return;
+    setSharing(true);
+    try {
+      const result = await shareOrCopy(
+        buildLinkPreviewSharePayload({
+          url: target.href,
+          title: model && !model.isFallback ? model.title : target.title,
+          description: model && !model.isFallback ? model.description : null,
+          siteName: model && !model.isFallback ? model.siteName : target.siteName,
+        }),
+      );
+      const key = shareToastKey(result);
+      if (key) {
+        toast?.pushToast({
+          message: t(key),
+          tone: result === "copied" ? "success" : "error",
+        });
+      }
+    } finally {
+      setSharing(false);
+    }
+  }
+
   let content;
   if (model && !model.isFallback) {
     const showImage = Boolean(imageSrc) && !imageFailed;
@@ -370,6 +402,19 @@ function LinkPreviewCardInner({
   return (
     <div ref={containerRef} className={`w-[236px] max-w-full ${className}`}>
       {content}
+      <div className="mt-1 flex justify-end">
+        <button
+          type="button"
+          onClick={() => void shareLink()}
+          disabled={sharing}
+          aria-label={t("share.link")}
+          title={t("share.link")}
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-xl px-2.5 text-micro font-medium leading-[15.4px] text-current opacity-75 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          <ShareIcon className="h-4 w-4 shrink-0" />
+          {t("common.share")}
+        </button>
+      </div>
       <span id={hintId} className="sr-only">
         {hint}
       </span>
