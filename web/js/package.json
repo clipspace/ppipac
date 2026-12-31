@@ -1,0 +1,15 @@
+{
+  "name": "@orbit/engine",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Orbit interaction engine — dependency-free ES modules for gestures, motion and UI components.",
+  "main": "orbit.js",
+  "exports": {
+    ".": "./orbit.js",
+    "./*": "./*"
+  },
+  "scripts": {
+    "test": "node tests/smoke.mjs"
+  }
+}

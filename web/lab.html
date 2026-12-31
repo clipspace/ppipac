@@ -1,0 +1,948 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="Orbit interaction lab — a standalone playground for the Orbit gesture, motion and component engine.">
+  <title>Orbit interaction lab</title>
+  <link rel="stylesheet" href="css/tokens.css">
+  <link rel="stylesheet" href="js/orbit.css">
+  <style>
+    /* Lab-only layout & demo styles. Components themselves are styled by js/orbit.css + css/tokens.css. */
+    :root { --lab-max: 1180px; }
+    * { box-sizing: border-box; }
+    html { background: var(--bg, #F5F6F8); }
+    html[data-theme="light"] { color-scheme: light; }
+    html[data-theme="dark"] { color-scheme: dark; }
+    body {
+      margin: 0;
+      background: var(--bg, #F5F6F8);
+      color: var(--text, #101318);
+      font: 400 15px/1.5 var(--font-ui, "Onest", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+      -webkit-font-smoothing: antialiased;
+    }
+    h1, h2, h3 { margin: 0; letter-spacing: -0.015em; }
+    h1 { font: 700 32px/1.15 var(--font-display, "Sora", var(--font-ui, sans-serif)); letter-spacing: -0.02em; }
+    h2 { font: 600 18px/1.25 var(--font-display, "Sora", var(--font-ui, sans-serif)); }
+    h3 { font: 600 14px/1.3 var(--font-ui, sans-serif); }
+    p { margin: 0; }
+    button { font-family: inherit; }
+    :focus-visible { outline: 2px solid var(--cobalt, #2457F5); outline-offset: 2px; }
+
+    .topbar {
+      position: sticky; top: 0; z-index: 40;
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      padding: 12px 20px;
+      background: color-mix(in srgb, var(--bg, #F5F6F8) 86%, transparent);
+      -webkit-backdrop-filter: blur(18px) saturate(140%); backdrop-filter: blur(18px) saturate(140%);
+      border-bottom: 1px solid var(--hairline, #E3E7ED);
+    }
+    .brand { font: 700 20px/1 var(--font-display, "Sora", sans-serif); letter-spacing: -0.02em; margin-right: 4px; }
+    .brand small { font: 500 12px/1 var(--font-ui, sans-serif); color: var(--text-3, #5F6979); margin-left: 8px; letter-spacing: 0; }
+    .topbar__spacer { flex: 1; }
+    .topbar__group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .lab-seg { display: inline-flex; padding: 3px; gap: 2px; border-radius: 999px; background: var(--surface-2, #ECEFF4); }
+    .lab-seg button {
+      min-height: 36px; padding: 0 12px; border: 0; border-radius: 999px; background: transparent;
+      color: var(--text-2, #4B5563); font: 600 13px/1 var(--font-ui, sans-serif); cursor: pointer;
+    }
+    .lab-seg button[aria-pressed="true"] { background: var(--surface, #fff); color: var(--text, #101318); box-shadow: 0 1px 4px rgba(16,19,24,.12); }
+    .lab-toggle {
+      min-height: 40px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--hairline, #E3E7ED);
+      background: var(--surface, #fff); color: var(--text-2, #4B5563); font: 600 13px/1 var(--font-ui, sans-serif);
+      cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+    }
+    .lab-toggle[aria-pressed="true"] { background: var(--cobalt-tint, #E8EEFF); color: var(--cobalt, #2457F5); border-color: transparent; }
+
+    .wrap { max-width: var(--lab-max); margin: 0 auto; padding: 28px 20px 96px; }
+    .hero { display: flex; flex-direction: column; gap: 10px; margin-bottom: 24px; max-width: 720px; }
+    .hero p { color: var(--text-2, #4B5563); font-size: 15px; }
+    .hero__chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+    .hero__chips a {
+      display: inline-flex; align-items: center; min-height: 36px; padding: 0 12px; border-radius: 999px;
+      background: var(--surface, #fff); border: 1px solid var(--hairline, #E3E7ED); color: var(--text-2, #4B5563);
+      font: 500 13px/1 var(--font-ui, sans-serif); text-decoration: none;
+    }
+    .hero__chips a:hover { color: var(--text, #101318); border-color: var(--outline, #7A8494); }
+
+    .grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; align-items: start; }
+    .main { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+    @media (max-width: 960px) { .grid { grid-template-columns: minmax(0, 1fr); } .side { order: 2; } }
+
+    .card {
+      background: var(--surface, #fff); border: 1px solid var(--hairline, #E3E7ED);
+      border-radius: 24px; padding: 20px; display: flex; flex-direction: column; gap: 14px; min-width: 0;
+    }
+    .card__head { display: flex; flex-direction: column; gap: 4px; }
+    .card__head p { color: var(--text-2, #4B5563); font-size: 14px; }
+    .card__tag { align-self: flex-start; padding: 2px 8px; border-radius: 8px; background: var(--cobalt-tint, #E8EEFF); color: var(--cobalt-text, #1E46C7); font: 600 12px/18px var(--font-ui, sans-serif); }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .row--between { justify-content: space-between; }
+    .hint { color: var(--text-3, #5F6979); font: 500 12px/16px var(--font-ui, sans-serif); }
+    .orbit-btn { font-family: var(--font-ui, sans-serif); }
+
+    /* Motion lab */
+    .motion-track { position: relative; height: 56px; border-radius: 16px; background: var(--surface-2, #ECEFF4); overflow: hidden; }
+    .motion-dot { position: absolute; left: 10px; top: 16px; width: 24px; height: 24px; border-radius: 50%; background: var(--cobalt, #2457F5); will-change: transform; }
+    .motion-dot--spring { background: #15803D; }
+    .motion-readout { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font: 500 13px/18px var(--font-ui, sans-serif); color: var(--text-2, #4B5563); }
+    .motion-readout code { color: var(--text-3, #5F6979); font: 500 12px/16px var(--font-ui, monospace); }
+
+    /* Pager */
+    .pager { height: 150px; border-radius: 20px; overflow: hidden; background: var(--surface-2, #ECEFF4); position: relative; touch-action: pan-y; }
+    .pager__track { display: flex; height: 100%; }
+    .pager__panel { flex: 0 0 100%; height: 100%; padding: 20px; display: flex; flex-direction: column; justify-content: flex-end; gap: 4px; }
+    .pager__panel strong { font: 600 17px/1.2 var(--font-display, "Sora", sans-serif); }
+    .pager__panel span { color: var(--text-2, #4B5563); font-size: 13px; }
+    .pager__panel--a { background: linear-gradient(150deg, #dbe6ff, #f5f8ff); }
+    .pager__panel--b { background: linear-gradient(150deg, #d9f2e6, #f4fbf7); }
+    .pager__panel--c { background: linear-gradient(150deg, #ffe6d2, #fff8f1); }
+    html[data-theme="dark"] .pager__panel--a { background: linear-gradient(150deg, #1c2a4d, #131b2d); }
+    html[data-theme="dark"] .pager__panel--b { background: linear-gradient(150deg, #163a2e, #101d1a); }
+    html[data-theme="dark"] .pager__panel--c { background: linear-gradient(150deg, #3d2a1a, #1f1812); }
+    .pager__dots { display: flex; gap: 6px; justify-content: center; }
+    .pager__dots button { width: 8px; height: 8px; padding: 0; border: 0; border-radius: 999px; background: var(--outline, #7A8494); opacity: .4; cursor: pointer; }
+    .pager__dots button[aria-current="true"] { opacity: 1; background: var(--cobalt, #2457F5); width: 20px; }
+
+    /* Bubbles */
+    .bubbles { display: flex; flex-direction: column; gap: 8px; padding: 14px; border-radius: 20px; background: var(--bg, #F5F6F8); }
+    .lab-msg { display: flex; position: relative; }
+    .lab-msg--out { justify-content: flex-end; }
+    .lab-bubble {
+      position: relative; max-width: 82%; padding: 9px 13px; border-radius: 20px; font-size: 14px; line-height: 20px;
+      background: var(--surface-2, #ECEFF4); color: var(--text, #101318); touch-action: pan-y; user-select: none; -webkit-user-select: none;
+      will-change: transform;
+    }
+    .lab-msg--out .lab-bubble { background: var(--cobalt, #2457F5); color: #fff; border-bottom-right-radius: 6px; }
+    .lab-msg--in .lab-bubble { border-bottom-left-radius: 6px; }
+    .lab-bubble--media { padding: 4px; width: 200px; }
+    .lab-bubble--media img { display: block; width: 100%; height: 130px; object-fit: cover; border-radius: 16px; pointer-events: none; }
+    .lab-bubble__meta { display: block; margin-top: 2px; font: 500 11px/14px var(--font-ui, sans-serif); opacity: .7; text-align: right; }
+    .lab-swipe-icon { position: absolute; top: 50%; transform: translateY(-50%); width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; background: var(--surface-3, #E4E8EE); color: var(--cobalt, #2457F5); font-size: 14px; opacity: 0; pointer-events: none; }
+    .lab-swipe-icon--left { left: -34px; }
+    .lab-swipe-icon--right { right: -34px; }
+
+    /* Lightbox / zoom / reels / gallery */
+    .lab-photo { width: 100%; height: 170px; object-fit: cover; border-radius: 20px; display: block; cursor: zoom-in; background: var(--surface-2, #ECEFF4); }
+    .zoom-viewport { position: relative; height: 220px; border-radius: 20px; overflow: hidden; background: #0A0B0D; touch-action: none; cursor: grab; }
+    .zoom-stage { width: 100%; height: 100%; transform-origin: 0 0; will-change: transform; background-size: cover; background-position: center; }
+    .zoom-viewport .hint { position: absolute; left: 12px; bottom: 10px; padding: 4px 8px; border-radius: 999px; background: rgba(10,11,13,.55); color: #fff; }
+
+    .reels-mini { position: relative; height: 260px; border-radius: 20px; overflow: hidden; background: #0A0B0D; }
+    .reels-mini__scroller { height: 100%; overflow-y: auto; scroll-snap-type: y mandatory; overscroll-behavior: contain; scrollbar-width: none; }
+    .reels-mini__scroller::-webkit-scrollbar { display: none; }
+    .reel-mini { position: relative; height: 100%; scroll-snap-align: start; scroll-snap-stop: always; display: flex; align-items: flex-end; padding: 18px; color: #fff; background-size: cover; background-position: center; }
+    .reel-mini::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,.05), rgba(0,0,0,.65)); pointer-events: none; }
+    .reel-mini__label { position: relative; z-index: 1; font: 600 15px/20px var(--font-display, "Sora", sans-serif); }
+    .reel-mini__hint { position: relative; z-index: 1; margin-left: auto; font: 500 12px/16px var(--font-ui, sans-serif); opacity: .85; }
+
+    /* Gesture chips + reorder list */
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .lab-chip { min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--hairline, #E3E7ED); background: var(--surface-2, #ECEFF4); color: var(--text, #101318); font: 600 13px/1 var(--font-ui, sans-serif); cursor: pointer; }
+    .lab-chip.is-selected, .lab-chip[aria-pressed="true"] { background: var(--cobalt, #2457F5); color: #fff; border-color: transparent; }
+    .reorder-list { display: flex; flex-wrap: wrap; gap: 8px; }
+    .reorder-item { min-height: 44px; padding: 0 14px; display: inline-flex; align-items: center; gap: 8px; border-radius: 14px; border: 1px solid var(--hairline, #E3E7ED); background: var(--surface-2, #ECEFF4); color: var(--text, #101318); font: 600 13px/1 var(--font-ui, sans-serif); cursor: grab; touch-action: none; user-select: none; }
+    .reorder-item::before { content: "⋮⋮"; color: var(--text-3, #5F6979); font-size: 12px; letter-spacing: -2px; }
+
+    /* Thread demo */
+    .thread-demo { display: flex; gap: 0; align-items: stretch; border: 1px solid var(--hairline, #E3E7ED); border-radius: 20px; background: var(--bg, #F5F6F8); overflow: hidden; min-height: 260px; }
+    .thread-demo__channel { flex: 1 1 auto; min-width: 0; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+    .thread-demo__channel h3 { color: var(--text-3, #5F6979); font: 600 12px/16px var(--font-ui, sans-serif); }
+    .thread-msg { display: flex; gap: 10px; align-items: flex-start; padding: 8px; border-radius: 12px; }
+    .thread-msg:hover { background: var(--surface-2, #ECEFF4); }
+    .thread-msg__avatar { width: 32px; height: 32px; flex: none; border-radius: 999px; background: #2F5D62; color: #fff; display: grid; place-items: center; font: 600 12px/1 var(--font-ui, sans-serif); }
+    .thread-msg__body { min-width: 0; font-size: 14px; line-height: 20px; }
+    .thread-msg__body strong { font-weight: 600; margin-right: 6px; }
+    .thread-msg__meta { display: flex; gap: 8px; margin-top: 4px; align-items: center; }
+    .thread-msg__more { min-height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--cobalt, #2457F5); font: 600 12px/1 var(--font-ui, sans-serif); cursor: pointer; }
+    .thread-msg__more:hover { background: var(--cobalt-tint, #E8EEFF); }
+    .thread-demo .orbit-thread { position: static !important; flex: 0 0 auto; width: min(340px, 46%); max-width: 46%; border-left: 1px solid var(--hairline, #E3E7ED); background: var(--surface, #fff); }
+    @media (max-width: 720px) { .thread-demo { flex-direction: column; } .thread-demo .orbit-thread { width: 100%; max-width: 100%; border-left: 0; } }
+
+    /* Event log */
+    .side { position: sticky; top: 76px; display: flex; flex-direction: column; gap: 16px; }
+    .log { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow-y: auto; }
+    .log li { display: grid; grid-template-columns: 52px 1fr; gap: 8px; padding: 8px 10px; border-radius: 12px; background: var(--surface-2, #ECEFF4); font: 500 12px/16px var(--font-ui, sans-serif); }
+    .log time { color: var(--text-3, #5F6979); font-variant-numeric: tabular-nums; }
+    .log b { display: block; font-weight: 600; color: var(--text, #101318); }
+    .log span { color: var(--text-2, #4B5563); overflow-wrap: anywhere; }
+    .log:empty::before { content: "Interact with a demo — events appear here."; display: block; padding: 12px; border-radius: 12px; background: var(--surface-2, #ECEFF4); color: var(--text-3, #5F6979); font: 500 13px/18px var(--font-ui, sans-serif); }
+    .side .card { padding: 16px; }
+    .kbd-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 13px; color: var(--text-2, #4B5563); }
+    .kbd-list kbd { display: inline-block; min-width: 24px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--hairline, #E3E7ED); background: var(--surface-2, #ECEFF4); font: 600 11px/16px var(--font-ui, sans-serif); color: var(--text, #101318); text-align: center; }
+
+    /* Gallery + uploads */
+    .orbit-gallery { min-width: 0; }
+    .orbit-uploads { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
+    }
+    html[data-reduced-motion="on"] *, html[data-reduced-motion="on"] *::before, html[data-reduced-motion="on"] *::after {
+      animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important;
+    }
+  </style>
+</head>
+<body data-component="shortcuts">
+  <header class="topbar">
+    <span class="brand">orbit <small>interaction lab</small></span>
+    <span class="topbar__spacer"></span>
+    <div class="topbar__group">
+      <div class="lab-seg" role="group" aria-label="Theme">
+        <button type="button" data-theme-choice="light" aria-pressed="true">Light</button>
+        <button type="button" data-theme-choice="dark" aria-pressed="false">Dark</button>
+      </div>
+      <button type="button" class="lab-toggle" id="rm-toggle" aria-pressed="false" title="Toggle prefers-reduced-motion override">Reduced motion</button>
+      <button type="button" class="lab-toggle" id="hap-toggle" aria-pressed="true" title="Toggle navigator.vibrate haptics">Haptics</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero" aria-labelledby="lab-title">
+      <h1 id="lab-title">Interaction lab</h1>
+      <p>Every gesture, motion token and overlay in the Orbit engine, running on real DOM. Every control here is declarative markup (<code>data-component</code>, <code>data-gesture</code>) or a tiny call into <code>js/orbit.js</code> — copy any block into a page.</p>
+      <nav class="hero__chips" aria-label="Sections">
+        <a href="#sec-motion">Motion</a>
+        <a href="#sec-swipe">Swipe &amp; pager</a>
+        <a href="#sec-chat">Chat gestures</a>
+        <a href="#sec-overlays">Sheets &amp; menus</a>
+        <a href="#sec-lightbox">Lightbox &amp; zoom</a>
+        <a href="#sec-reels">Reels</a>
+        <a href="#sec-gallery">Gallery &amp; upload</a>
+        <a href="#sec-stories">Stories</a>
+        <a href="#sec-location">Location</a>
+        <a href="#sec-thread">Threads &amp; keys</a>
+        <a href="#sec-voice">Voice</a>
+      </nav>
+    </section>
+
+    <div class="grid">
+      <div class="main">
+
+        <!-- MOTION -->
+        <section class="card" id="sec-motion" aria-labelledby="h-motion">
+          <div class="card__head">
+            <span class="card__tag">Motion tokens</span>
+            <h2 id="h-motion">Durations &amp; springs</h2>
+            <p>d1 90 → d5 420, detent 280, exit 180. Springs come from <code>SPRING_PRESETS</code> (snappy k700 ζ.9, soft k420 ζ.82). Everything writes transform/opacity only.</p>
+          </div>
+          <div class="motion-track" aria-hidden="true"><span class="motion-dot" id="tween-dot"></span></div>
+          <div class="row" role="group" aria-label="Duration tokens">
+            <button type="button" class="orbit-btn orbit-btn--secondary" data-dur="d1">d1 · 90ms</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary" data-dur="d2">d2 · 160ms</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary" data-dur="d3">d3 · 220ms</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary" data-dur="d4">d4 · 320ms</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary" data-dur="d5">d5 · 420ms</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary" data-dur="detent">detent · 280ms</button>
+            <button type="button" class="orbit-btn orbit-btn--primary" data-dur="hero-spring">hero spring-soft</button>
+          </div>
+          <div class="motion-readout">
+            <span id="motion-label">Run a token to see the timing here.</span>
+            <code>EASING.standard · EASING.snappy · EASING.soft</code>
+          </div>
+          <div class="motion-track" aria-hidden="true"><span class="motion-dot motion-dot--spring" id="spring-dot"></span></div>
+          <div class="row" role="group" aria-label="Spring presets">
+            <button type="button" class="orbit-btn orbit-btn--secondary" data-spring="snappy">spring snappy</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary" data-spring="soft">spring soft</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary" data-spring="sheet">spring sheet</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary" data-spring="gentle">spring gentle</button>
+          </div>
+        </section>
+
+        <!-- SWIPE + PAGER -->
+        <section class="card" id="sec-swipe" aria-labelledby="h-swipe">
+          <div class="card__head">
+            <span class="card__tag">Gestures</span>
+            <h2 id="h-swipe">Horizontal pager, multi-select, drag reorder</h2>
+            <p>Drag the pager with mouse or touch, or use ← / →. Commit is distance 25% or velocity 450 px/s; edges rubber-band; inactive panels are inert.</p>
+          </div>
+          <div class="pager" data-gesture="horizontal-swipe" data-mode="pager" data-index="0" data-commit-ratio="0.25" data-commit-velocity="450" tabindex="0" aria-label="Demo pager">
+            <div class="pager__track" data-swipe-track>
+              <div class="pager__panel pager__panel--a"><strong>Home</strong><span>First panel. Swipe left for the next screen.</span></div>
+              <div class="pager__panel pager__panel--b"><strong>Chats</strong><span>Second panel. Edge drag rubber-bands.</span></div>
+              <div class="pager__panel pager__panel--c"><strong>You</strong><span>Last panel. Swipe right to go back.</span></div>
+            </div>
+          </div>
+          <div class="pager__dots" id="pager-dots" role="group" aria-label="Pager position">
+            <button type="button" data-goto="0" aria-label="Panel 1" aria-current="true"></button>
+            <button type="button" data-goto="1" aria-label="Panel 2" aria-current="false"></button>
+            <button type="button" data-goto="2" aria-label="Panel 3" aria-current="false"></button>
+          </div>
+          <h3>Multi-select (max 3) + drag reorder</h3>
+          <div class="chips" data-gesture="multi-select" data-max="3" data-item-selector="[data-select-item]" aria-label="Pick up to three tags">
+            <button type="button" class="lab-chip" data-select-item data-id="cafe">Café</button>
+            <button type="button" class="lab-chip" data-select-item data-id="lake">Lake</button>
+            <button type="button" class="lab-chip" data-select-item data-id="harbour">Harbour</button>
+            <button type="button" class="lab-chip" data-select-item data-id="ridge">Ridge</button>
+            <button type="button" class="lab-chip" data-select-item data-id="forest">Forest</button>
+          </div>
+          <div class="reorder-list" data-gesture="drag-reorder" data-item-selector="[data-reorder-item]" data-axis="x" aria-label="Reorderable list">
+            <button type="button" class="reorder-item" data-reorder-item data-id="inbox">Inbox</button>
+            <button type="button" class="reorder-item" data-reorder-item data-id="feed">Feed</button>
+            <button type="button" class="reorder-item" data-reorder-item data-id="reels">Reels</button>
+            <button type="button" class="reorder-item" data-reorder-item data-id="profile">You</button>
+          </div>
+          <p class="hint">Drag items sideways (or hold 260 ms then drag; Alt+←/→ on keyboard).</p>
+        </section>
+
+        <!-- CHAT GESTURES -->
+        <section class="card" id="sec-chat" aria-labelledby="h-chat">
+          <div class="card__head">
+            <span class="card__tag">Chat</span>
+            <h2 id="h-chat">Swipe-to-reply &amp; long-press</h2>
+            <p>Drag an incoming bubble right (or an outgoing bubble left) past 72 px to arm a reply; media bubbles are excluded. Long-press / right-click / Menu key opens a reaction tray &amp; menu.</p>
+          </div>
+          <div class="bubbles" id="bubbles-demo" data-gesture="swipe-reply" data-arm-distance="72" aria-label="Demo conversation">
+            <div class="lab-msg lab-msg--in">
+              <span class="lab-swipe-icon lab-swipe-icon--left" aria-hidden="true">↩</span>
+              <div class="lab-bubble" data-swipe-reply-item data-id="m1" data-gesture="long-press" data-selector="[data-id]" tabindex="0">Morning! Did you see the sunrise over the harbour?<span class="lab-bubble__meta">09:32</span></div>
+            </div>
+            <div class="lab-msg lab-msg--out">
+              <div class="lab-bubble" data-swipe-reply-item data-id="m2" data-side="out" tabindex="0">Just opened it. That light is unreal.<span class="lab-bubble__meta">09:38</span></div>
+              <span class="lab-swipe-icon lab-swipe-icon--right" aria-hidden="true">↩</span>
+            </div>
+            <div class="lab-msg lab-msg--in">
+              <div class="lab-bubble lab-bubble--media" data-kind="image" data-swipe-reply-item data-id="m3" tabindex="0">
+                <img src="assets/photos/valley.webp" alt="Evening ridge" width="200" height="130">
+                <span class="lab-bubble__meta">09:40</span>
+              </div>
+            </div>
+          </div>
+          <div class="row" id="reply-dock" hidden>
+            <span class="hint" id="reply-dock-label">Replying</span>
+            <button type="button" class="orbit-btn orbit-btn--secondary" id="reply-dock-send">Send reply</button>
+            <button type="button" class="orbit-btn orbit-btn--ghost" id="reply-dock-cancel">Cancel</button>
+          </div>
+          <p class="hint">Tip: the media bubble ignores swipe-to-reply by design; long-press still works.</p>
+        </section>
+
+        <!-- OVERLAYS -->
+        <section class="card" id="sec-overlays" aria-labelledby="h-overlays">
+          <div class="card__head">
+            <span class="card__tag">Overlays</span>
+            <h2 id="h-overlays">Sheets, menus, reactions, toasts, pickers</h2>
+            <p>Sheets drag by their handle, snap to detents and dismiss on velocity &gt;700 px/s or &gt;35%; scrim tracks the drag; Esc / scrim close; focus returns to the trigger.</p>
+          </div>
+          <div class="row">
+            <button type="button" class="orbit-btn orbit-btn--primary" data-sheet-open="share-sheet">Open sheet</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary" id="action-sheet-btn">Action sheet</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary" id="tray-btn">Reaction tray</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary" id="confetti-menu-btn"
+              data-component="menu" data-menu-items='[{"id":"pin","label":"Pin to top","icon":"bookmark"},{"id":"mute","label":"Mute notifications","icon":"bell"},{"id":"copy","label":"Copy link","icon":"share"},{"id":"delete","label":"Delete chat","icon":"trash","danger":true}]'>Context menu (click)</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary" id="ctx-btn">Context menu at pointer</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary"
+              data-component="picker" data-title="Theme" data-picker-options='[{"id":"light","label":"Light","description":"Porcelain"},{"id":"dark","label":"Dark","description":"Graphite"},{"id":"system","label":"System","description":"Follow the OS"}]' data-picker-value="light">Picker</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary" id="toast-btn">Toast with Undo</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary" id="toast-danger-btn">Danger toast</button>
+            <button type="button" class="orbit-btn orbit-btn--secondary" id="palette-btn">Command palette</button>
+          </div>
+          <div data-component="toast" aria-live="polite"></div>
+          <div id="palette-host" data-component="command-palette" data-palette-items='[
+            {"id":"mira","label":"Mira Chen","section":"People","description":"@mira · Product designer","icon":"users"},
+            {"id":"design","label":"#design-review","section":"Chats","description":"12 new messages","icon":"hash"},
+            {"id":"reels","label":"Reels","section":"Screens","description":"Vertical pager","icon":"play"},
+            {"id":"story","label":"Open stories","section":"Actions","description":"Story viewer demo","icon":"image"}
+          ]'></div>
+          <div id="tray-anchor-wrap" style="display:flex;justify-content:center;padding:8px 0">
+            <span class="hint">Long-press or right-click this bubble for the reaction tray + menu →</span>
+            <div id="tray-anchor" class="lab-bubble" style="margin-left:10px" tabindex="0">“Send me the edit when it’s up!”</div>
+          </div>
+          <p class="hint">Try dragging the sheet handle down halfway and releasing, or flick it down fast.</p>
+        </section>
+
+        <!-- LIGHTBOX & ZOOM -->
+        <section class="card" id="sec-lightbox" aria-labelledby="h-lightbox">
+          <div class="card__head">
+            <span class="card__tag">Media</span>
+            <h2 id="h-lightbox">Lightbox album &amp; inline pinch-zoom</h2>
+            <p>In the lightbox: pinch or double-tap to zoom 1–4× at the focal point, drag to pan, swipe horizontally at 1× to change photo, drag down to dismiss (&gt;96 px or &gt;900 px/s), ←/→/+/−/0 keys, Esc.</p>
+          </div>
+          <div class="row" style="align-items:flex-start">
+            <div style="flex:1 1 220px;min-width:0">
+              <img class="lab-photo" src="assets/photos/valley.webp" alt="Evening ridge over the valley" width="1080" height="1350"
+                   data-component="lightbox" data-lightbox-src="assets/photos/valley.webp" data-lightbox-alt="Evening ridge over the valley">
+              <p class="hint" style="margin-top:6px">Click the photo → album lightbox with 3 photos.</p>
+            </div>
+            <div style="flex:1 1 220px;min-width:0">
+              <div class="zoom-viewport" data-gesture="pinch-zoom" data-max-scale="4" data-double-tap-scale="2.5" tabindex="0" aria-label="Inline zoomable photo">
+                <div class="zoom-stage" data-zoom-stage role="img" aria-label="Harbour at dusk" style="background-image:url('assets/photos/lighthouse.webp')"></div>
+                <span class="hint">Pinch / double-tap / drag</span>
+              </div>
+              <div class="row" style="margin-top:8px">
+                <button type="button" class="orbit-btn orbit-btn--secondary" id="zoom-reset">Reset zoom</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- REELS -->
+        <section class="card" id="sec-reels" aria-labelledby="h-reels">
+          <div class="card__head">
+            <span class="card__tag">Reels</span>
+            <h2 id="h-reels">Vertical snap, tap, double-tap like, hold pause, seek</h2>
+            <p>Scroll or drag vertically inside the frame (or ↑ / ↓). Single tap = play/pause hint, double-tap = heart burst, press &amp; hold = pause, drag the thin progress bar to seek.</p>
+          </div>
+          <div class="reels-mini">
+            <div class="reels-mini__scroller" data-gesture="reels-snap" data-item-selector="[data-reel]" tabindex="0" aria-label="Reels pager demo">
+              <div class="reel-mini" data-reel data-id="r1" style="background-image:url('assets/photos/reel-paddle.webp')">
+                <span class="reel-mini__label">Morning paddle</span><span class="reel-mini__hint">Swipe up</span>
+                <div data-reel-progress style="position:absolute;left:12px;right:12px;top:12px;height:3px;border-radius:999px;background:rgba(255,255,255,.28);z-index:2;cursor:pointer"><span style="display:block;height:100%;background:#fff;border-radius:999px;transform:scaleX(0);transform-origin:0 50%"></span></div>
+              </div>
+              <div class="reel-mini" data-reel data-id="r2" style="background-image:url('assets/photos/reel-waves.webp')">
+                <span class="reel-mini__label">Waves doing their thing</span><span class="reel-mini__hint">Double-tap to like</span>
+                <div data-reel-progress style="position:absolute;left:12px;right:12px;top:12px;height:3px;border-radius:999px;background:rgba(255,255,255,.28);z-index:2;cursor:pointer"><span style="display:block;height:100%;background:#fff;border-radius:999px;transform:scaleX(0);transform-origin:0 50%"></span></div>
+              </div>
+              <div class="reel-mini" data-reel data-id="r3" style="background-image:url('assets/photos/reel-falls.webp')">
+                <span class="reel-mini__label">Cold water, clear head</span><span class="reel-mini__hint">Hold to pause</span>
+                <div data-reel-progress style="position:absolute;left:12px;right:12px;top:12px;height:3px;border-radius:999px;background:rgba(255,255,255,.28);z-index:2;cursor:pointer"><span style="display:block;height:100%;background:#fff;border-radius:999px;transform:scaleX(0);transform-origin:0 50%"></span></div>
+              </div>
+            </div>
+          </div>
+          <div class="motion-readout"><span id="reel-status">Reel 1 of 3</span><span class="hint">Events: orbit:reels:change / tap / like / hold / seek</span></div>
+        </section>
+
+        <!-- GALLERY + UPLOADS -->
+        <section class="card" id="sec-gallery" aria-labelledby="h-gallery">
+          <div class="card__head">
+            <span class="card__tag">Gallery</span>
+            <h2 id="h-gallery">Multi-photo picker &amp; upload queue</h2>
+            <p>Tap tiles to select (order badges), Shift-click for a range, reorder the tray by dragging (or Alt+←/→), preview opens the swipeable lightbox. Uploads simulate progress, cancel and Retry.</p>
+          </div>
+          <div data-component="gallery-multiselect" data-max="5" data-gallery-items='[
+            {"id":"valley","src":"assets/photos/valley.webp","thumb":"assets/photos/sq-valley.webp","alt":"Valley at dusk","caption":"Last light over the ridge"},
+            {"id":"harbour","src":"assets/photos/lighthouse.webp","thumb":"assets/photos/sq-lighthouse.webp","alt":"Lighthouse","caption":"Harbour light"},
+            {"id":"latte","src":"assets/photos/latte.webp","thumb":"assets/photos/sq-latte.webp","alt":"Latte","caption":"Slow morning"},
+            {"id":"pourover","src":"assets/photos/pourover.webp","thumb":"assets/photos/sq-pourover.webp","alt":"Pour over","caption":"Fresh cup"},
+            {"id":"deer","src":"assets/photos/sq-deer.webp","thumb":"assets/photos/sq-deer.webp","alt":"Deer","caption":"Quiet visitor"},
+            {"id":"lake","src":"assets/photos/lake.webp","thumb":"assets/photos/sq-waves.webp","alt":"Lake","caption":"Still water"},
+            {"id":"road","src":"assets/photos/road.webp","thumb":"assets/photos/sq-road.webp","alt":"Road","caption":"Open road"},
+            {"id":"cafe","src":"assets/photos/cafe.webp","thumb":"assets/photos/sq-cafe.webp","alt":"Café","caption":"Corner table"}
+          ]'></div>
+          <div class="row row--between"><h3>Upload queue</h3>
+            <button type="button" class="orbit-btn orbit-btn--primary" id="upload-add">Add upload (one fails once)</button>
+          </div>
+          <div id="upload-host" data-component="upload-queue" data-simulate="true" aria-label="Upload queue demo"></div>
+        </section>
+
+        <!-- STORIES -->
+        <section class="card" id="sec-stories" aria-labelledby="h-stories">
+          <div class="card__head">
+            <span class="card__tag">Stories</span>
+            <h2 id="h-stories">Stories with hold-pause &amp; reply</h2>
+            <p>Tap the left third = previous, right = next, centre = pause; press &amp; hold pauses; swipe down to dismiss; use the reply pill to send a reply. Progress bars run per item (5 s).</p>
+          </div>
+          <div class="row">
+            <button type="button" class="orbit-btn orbit-btn--primary" id="stories-btn">Open stories</button>
+            <span class="hint">3 stories · 2 items each · reduced motion = manual taps + static bars</span>
+          </div>
+        </section>
+
+        <!-- LOCATION -->
+        <section class="card" id="sec-location" aria-labelledby="h-location">
+          <div class="card__head">
+            <span class="card__tag">Location</span>
+            <h2 id="h-location">Share a place</h2>
+            <p>A map preview with keyboard-focusable pins, search, nearby places and optional “Use my location” (falls back gracefully when geolocation is denied).</p>
+          </div>
+          <div class="row">
+            <button type="button" class="orbit-btn orbit-btn--primary" id="location-btn">Share location</button>
+            <span class="hint">Pick a place → emits <code>orbit:location:pick</code></span>
+          </div>
+        </section>
+
+        <!-- THREADS -->
+        <section class="card" id="sec-thread" aria-labelledby="h-thread">
+          <div class="card__head">
+            <span class="card__tag">Threads &amp; keyboard</span>
+            <h2 id="h-thread">Slack-style thread panel + shortcuts</h2>
+            <p>Press <kbd>⌘/Ctrl+K</kbd> for the command palette, <kbd>?</kbd> for the shortcut help sheet, <kbd>Esc</kbd> to close. Open the thread, type <code>@</code> or <code>/</code> in its composer for autocomplete; <kbd>Enter</kbd> sends, <kbd>Shift+Enter</kbd> adds a line.</p>
+          </div>
+          <div class="thread-demo" id="thread-demo">
+            <div class="thread-demo__channel">
+              <h3>#design-review</h3>
+              <div class="thread-msg">
+                <span class="thread-msg__avatar" aria-hidden="true">M</span>
+                <div class="thread-msg__body"><strong>Mira</strong>Morning paddle before the city wakes. Should we use the 9:16 crop for the reel cover?<div class="thread-msg__meta"><button type="button" class="thread-msg__more" data-thread-open="design" data-thread-title="Thread" data-thread-subtitle="#design-review">3 replies</button></div></div>
+              </div>
+              <div class="thread-msg">
+                <span class="thread-msg__avatar" style="background:#4E4F9A" aria-hidden="true">J</span>
+                <div class="thread-msg__body"><strong>Jonas</strong>Yes, and keep the progress hairline at 3 px.<div class="thread-msg__meta"><button type="button" class="thread-msg__more" data-thread-open="design" data-thread-title="Thread" data-thread-subtitle="#design-review">Reply</button></div></div>
+              </div>
+              <div class="thread-msg">
+                <span class="thread-msg__avatar" style="background:#7A4E3A" aria-hidden="true">P</span>
+                <div class="thread-msg__body"><strong>Priya</strong>I’ll check motion on the compact width once the panel slides in.<div class="thread-msg__meta"><button type="button" class="thread-msg__more" data-thread-open="design" data-thread-title="Thread" data-thread-subtitle="#design-review">1 reply</button></div></div>
+              </div>
+            </div>
+            <aside class="orbit-thread" id="thread-demo-panel" data-component="thread-panel" data-thread-name="design"
+                   data-people='[{"id":"mira","label":"Mira Chen","insert":"@mira ","description":"Product designer"},{"id":"jonas","label":"Jonas Weber","insert":"@jonas ","description":"Engineering"},{"id":"priya","label":"Priya Nair","insert":"@priya ","description":"Motion"}]'
+                   data-commands='[{"id":"/gif","label":"/gif","insert":"/gif ","description":"Send a GIF"},{"id":"/poll","label":"/poll","insert":"/poll ","description":"Create a quick poll"}]'
+                   hidden>
+              <header class="orbit-thread__head">
+                <div><h3 class="orbit-thread__title" data-thread-title>Thread</h3><p class="orbit-thread__sub" data-thread-sub>#design-review</p></div>
+                <button type="button" class="orbit-icon-btn" data-thread-close aria-label="Close thread">×</button>
+              </header>
+              <div class="orbit-thread__body" data-thread-body>
+                <ol class="orbit-thread__replies" data-thread-replies></ol>
+                <p class="orbit-thread__empty" data-thread-empty>No replies yet. Start the thread below.</p>
+              </div>
+              <form class="orbit-thread__form" data-thread-form>
+                <textarea class="orbit-thread__input" data-thread-input data-composer rows="2" placeholder="Reply… use @ to mention"></textarea>
+                <button type="submit" class="orbit-btn orbit-btn--primary">Send</button>
+              </form>
+            </aside>
+          </div>
+          <p class="hint">On ≤720 px the thread becomes a modal sheet with focus trap; on desktop it docks beside the channel and remembers its width.</p>
+        </section>
+
+        <!-- VOICE -->
+        <section class="card" id="sec-voice" aria-labelledby="h-voice">
+          <div class="card__head">
+            <span class="card__tag">Voice</span>
+            <h2 id="h-voice">Hold to record, slide to cancel</h2>
+            <p>Press and hold (or hold Space/Enter on the focused button) to record a simulated note; slide left past 110 px to arm cancel; release to send. A HUD appears while recording.</p>
+          </div>
+          <div class="row">
+            <button type="button" class="orbit-btn orbit-btn--primary" data-component="voice-recorder" data-use-mic="false" data-max-duration="30000">Hold to record</button>
+            <span class="hint" id="voice-status">Idle</span>
+          </div>
+        </section>
+      </div>
+
+      <!-- SIDE: event log + shortcuts -->
+      <aside class="side" aria-label="Event log and keyboard shortcuts">
+        <section class="card">
+          <div class="row row--between">
+            <h2>Event log</h2>
+            <button type="button" class="orbit-btn orbit-btn--ghost" id="log-clear" style="min-height:36px;padding:0 10px">Clear</button>
+          </div>
+          <ol class="log" id="event-log" aria-live="polite" aria-label="Component events"></ol>
+        </section>
+        <section class="card">
+          <h2>Keyboard</h2>
+          <ul class="kbd-list">
+            <li><kbd>⌘/Ctrl</kbd> + <kbd>K</kbd> command palette</li>
+            <li><kbd>/</kbd> quick search</li>
+            <li><kbd>?</kbd> shortcut help sheet</li>
+            <li><kbd>Esc</kbd> close overlay / menu / panel</li>
+            <li><kbd>↑</kbd> <kbd>↓</kbd> or <kbd>j</kbd> <kbd>k</kbd> navigate</li>
+            <li><kbd>Enter</kbd> open · <kbd>R</kbd> reply · <kbd>E</kbd> react</li>
+            <li><kbd>Space</kbd> pause reel / story</li>
+          </ul>
+        </section>
+        <section class="card">
+          <h2>Puzzle modules</h2>
+          <p class="hint">Engine: <code>js/orbit.js</code> → <code>core/</code>, <code>gestures/</code>, <code>components/</code>. Auto-init: <code>data-component</code> / <code>data-gesture</code>. Events: <code>orbit:&lt;name&gt;:&lt;action&gt;</code> bubble to <code>document</code>. Docs: <code>js/README.md</code>.</p>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <!-- Declarative sheet root (built by app.js / data-component="sheet") -->
+  <div class="orbit-sheet-root" data-component="sheet" id="share-sheet" data-detents="0.45,0.92" data-detent="0.92" hidden>
+    <div class="orbit-sheet-scrim" data-sheet-scrim aria-hidden="true"></div>
+    <section class="orbit-sheet" role="dialog" aria-modal="true" aria-labelledby="share-title">
+      <div class="orbit-sheet__handle" data-sheet-handle aria-hidden="true"><span></span></div>
+      <header class="orbit-sheet__header">
+        <div class="orbit-sheet__heading">
+          <h2 class="orbit-sheet__title" id="share-title">Share to…</h2>
+          <p class="orbit-sheet__subtitle">Drag the handle down to dismiss</p>
+        </div>
+        <button type="button" class="orbit-icon-btn" data-sheet-close aria-label="Close sheet">×</button>
+      </header>
+      <div class="orbit-sheet__body">
+        <div class="row" style="flex-direction:column;align-items:stretch">
+          <button type="button" class="orbit-btn orbit-btn--secondary" data-share-pick="Mira" style="justify-content:flex-start">Mira</button>
+          <button type="button" class="orbit-btn orbit-btn--secondary" data-share-pick="Design crew" style="justify-content:flex-start">Design crew</button>
+          <button type="button" class="orbit-btn orbit-btn--secondary" data-share-pick="Tomáš" style="justify-content:flex-start">Tomáš</button>
+          <button type="button" class="orbit-btn orbit-btn--ghost" data-share-pick="Copy link" style="justify-content:flex-start">Copy link</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module">
+    import * as Orbit from './js/orbit.js';
+
+    const $ = (sel, root = document) => root.querySelector(sel);
+    const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+    // ---------- event log ----------
+    const logEl = $('#event-log');
+    const seenTypes = new Set();
+    function logEvent(type, detail) {
+      const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const li = document.createElement('li');
+      const t = document.createElement('time'); t.textContent = time;
+      const body = document.createElement('div');
+      const b = document.createElement('b'); b.textContent = type.replace(/^orbit:/, '');
+      const s = document.createElement('span');
+      let summary = '';
+      try {
+        const d = detail || {};
+        summary = Object.keys(d).filter((k) => ['index', 'previous', 'id', 'label', 'emoji', 'value', 'count', 'source', 'reason', 'message', 'durationMs', 'ids', 'place', 'text', 'paused', 'state', 'type'].includes(k))
+          .map((k) => `${k}: ${Array.isArray(d[k]) ? d[k].join(',') : typeof d[k] === 'object' && d[k] ? (d[k].name || d[k].label || JSON.stringify(d[k]).slice(0, 40)) : d[k]}`).join(' · ');
+      } catch (_) {}
+      s.textContent = summary || '—';
+      body.append(b, s);
+      li.append(t, body);
+      logEl.prepend(li);
+      while (logEl.children.length > 40) logEl.lastElementChild.remove();
+    }
+    $('#log-clear').addEventListener('click', () => { logEl.textContent = ''; });
+
+    // Listen for every orbit:* event without naming each one.
+    const forwarded = new Map();
+    let logTimer = 0;
+    document.addEventListener('orbit:attached', (e) => { const d = e.detail || {}; logEvent('orbit:attached', { id: `${d.kind}:${d.name}` }); }, true);
+    const rawDispatch = EventTarget.prototype.dispatchEvent;
+    // Capture bubbling CustomEvents whose type starts with "orbit:" by patching dispatchEvent once (lab-only observer).
+    EventTarget.prototype.dispatchEvent = function patchedDispatch(event) {
+      if (event && typeof event.type === 'string' && event.type.startsWith('orbit:') && !seenTypes.has(event.type)) {
+        seenTypes.add(event.type);
+        forwarded.set(event.type, (e) => {
+          if (e.target && e.target.closest && e.target.closest('#event-log')) return;
+          logEvent(e.type, e.detail);
+        });
+        document.addEventListener(event.type, forwarded.get(event.type));
+      }
+      return rawDispatch.call(this, event);
+    };
+    // Register listeners for the events we know will fire.
+    [
+      'orbit:sheet:open', 'orbit:sheet:close', 'orbit:sheet:closed', 'orbit:toast:show', 'orbit:toast:action', 'orbit:toast:dismiss',
+      'orbit:menu:open', 'orbit:menu:select', 'orbit:menu:close', 'orbit:reaction:open', 'orbit:reaction:pick', 'orbit:reaction:close',
+      'orbit:picker:change', 'orbit:lightbox:open', 'orbit:lightbox:change', 'orbit:lightbox:close',
+      'orbit:story:open', 'orbit:story:change', 'orbit:story:pause', 'orbit:story:reply', 'orbit:story:close', 'orbit:story:seen',
+      'orbit:voice:start', 'orbit:voice:complete', 'orbit:voice:cancel', 'orbit:voice:short',
+      'orbit:location:pick', 'orbit:location:error',
+      'orbit:upload:progress', 'orbit:upload:done', 'orbit:upload:error', 'orbit:upload:retry', 'orbit:upload:remove',
+      'orbit:gallery:change', 'orbit:gallery:reorder', 'orbit:gallery:preview', 'orbit:gallery:done', 'orbit:gallery:limit',
+      'orbit:thread:open', 'orbit:thread:reply', 'orbit:thread:close', 'orbit:thread:closed',
+      'orbit:palette:open', 'orbit:palette:select', 'orbit:palette:close', 'orbit:shortcuts:help-open', 'orbit:shortcuts:action',
+      'orbit:swipe:start', 'orbit:swipe:change', 'orbit:swipe:end', 'orbit:swipe-reply:armed', 'orbit:swipe-reply:arm', 'orbit:swipe-reply:cancel',
+      'orbit:long-press', 'orbit:reels:change', 'orbit:reels:snap', 'orbit:reels:tap', 'orbit:reels:like', 'orbit:reels:hold', 'orbit:reels:seek-end',
+      'orbit:zoom:snap', 'orbit:zoom:double-tap', 'orbit:multi-select:change', 'orbit:multi-select:limit', 'orbit:reorder:change',
+      'orbit:attached', 'orbit:detached',
+    ].forEach((type) => {
+      seenTypes.add(type);
+      const handler = (e) => { if (e.target && e.target.closest && e.target.closest('#event-log')) return; logEvent(type, e.detail); };
+      forwarded.set(type, handler);
+      document.addEventListener(type, handler);
+    });
+
+    // ---------- boot (auto-init declarative components & gestures) ----------
+    Orbit.init(document);
+    Orbit.observe(document.body);
+    logEvent('orbit:boot', { count: Orbit.registry.listAttached(document).length ?? 'ready' });
+
+    // ---------- theme / reduced motion / haptics ----------
+    const rootEl = document.documentElement;
+    const savedTheme = (() => { try { return localStorage.getItem('orbit-lab-theme'); } catch (_) { return null; } })();
+    setTheme(savedTheme === 'dark' ? 'dark' : 'light');
+    function setTheme(theme) {
+      rootEl.dataset.theme = theme;
+      $$('[data-theme-choice]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themeChoice === theme)));
+      try { localStorage.setItem('orbit-lab-theme', theme); } catch (_) {}
+    }
+    $$('[data-theme-choice]').forEach((b) => b.addEventListener('click', () => setTheme(b.dataset.themeChoice)));
+
+    const rmToggle = $('#rm-toggle');
+    rmToggle.addEventListener('click', () => {
+      const next = !Orbit.prefersReducedMotion();
+      Orbit.setReducedMotion(next);
+      rmToggle.setAttribute('aria-pressed', String(next));
+      logEvent('orbit:reduced-motion', { reduced: next });
+    });
+
+    const hapToggle = $('#hap-toggle');
+    hapToggle.addEventListener('click', () => {
+      const next = !Orbit.isHapticsEnabled();
+      Orbit.setHapticsEnabled(next);
+      hapToggle.setAttribute('aria-pressed', String(next));
+      if (next) Orbit.haptic('light');
+    });
+
+    // ---------- motion lab ----------
+    const tweenDot = $('#tween-dot');
+    const springDot = $('#spring-dot');
+    const label = $('#motion-label');
+    let activeTween = null;
+    let activeSpring = null;
+    function runTween(key) {
+      const isHero = key === 'hero-spring';
+      const duration = isHero ? Orbit.MOTION.detent : Orbit.MOTION[key];
+      const easing = isHero ? Orbit.EASING.soft : Orbit.EASING.standard;
+      activeTween?.cancel();
+      const track = tweenDot.parentElement.clientWidth - 58;
+      label.textContent = `${isHero ? 'spring-soft · 220 ms' : key} · ${duration} ms · ${easing}`;
+      activeTween = Orbit.tween({
+        from: 0, to: track, duration, easing,
+        onUpdate: (v) => { tweenDot.style.transform = `translate3d(${Math.max(0, v).toFixed(1)}px, 0, 0)`; },
+      });
+    }
+    $$('[data-dur]').forEach((b) => b.addEventListener('click', () => runTween(b.dataset.dur)));
+    function runSpring(name) {
+      const preset = Orbit.SPRING_PRESETS[name];
+      activeSpring?.cancel();
+      const track = springDot.parentElement.clientWidth - 58;
+      label.textContent = `spring ${name} · stiffness ${preset.stiffness} · damping ζ ${preset.damping}`;
+      activeSpring = Orbit.spring({
+        from: 0, to: track, stiffness: preset.stiffness, damping: preset.damping, mass: preset.mass,
+        onUpdate: (v) => { springDot.style.transform = `translate3d(${Math.max(0, v).toFixed(1)}px, 0, 0)`; },
+      });
+    }
+    $$('[data-spring]').forEach((b) => b.addEventListener('click', () => runSpring(b.dataset.spring)));
+
+    // ---------- pager ----------
+    const pager = $('.pager');
+    const pagerCtl = Orbit.getController(pager, 'gesture', 'horizontal-swipe');
+    const dots = $$('#pager-dots button');
+    function paintDots(index) {
+      dots.forEach((d, i) => {
+        d.setAttribute('aria-current', String(i === index));
+      });
+    }
+    document.addEventListener('orbit:swipe:change', (e) => {
+      if (e.target !== pager && !pager.contains(e.target)) return;
+      paintDots(e.detail?.index ?? 0);
+    });
+    dots.forEach((d, i) => d.addEventListener('click', () => {
+      if (pagerCtl?.goTo) pagerCtl.goTo(i);
+      else pagerCtl?.setIndex?.(i);
+      pagerCtl?.scrollToIndex?.(i);
+      paintDots(i);
+    }));
+
+    // ---------- chat gestures ----------
+    const replyDock = $('#reply-dock');
+    const replyLabel = $('#reply-dock-label');
+    let pendingReply = null;
+    const bubbles = $('#bubbles-demo');
+    bubbles.addEventListener('orbit:swipe-reply:arm', (e) => {
+      pendingReply = e.detail?.item || null;
+      const textEl = pendingReply ? (pendingReply.querySelector('.lab-bubble__meta')?.previousSibling?.textContent || pendingReply.textContent) : '';
+      replyLabel.textContent = `Replying to: “${String(textEl).trim().slice(0, 48)}…”`;
+      replyDock.hidden = false;
+      Orbit.haptic('light');
+    });
+    $('#reply-dock-cancel').addEventListener('click', () => { replyDock.hidden = true; pendingReply = null; });
+    $('#reply-dock-send').addEventListener('click', () => {
+      Orbit.toast('Reply sent', { type: 'success', duration: 2200 });
+      Orbit.haptic('confirm');
+      replyDock.hidden = true;
+      pendingReply = null;
+    });
+    const trayAnchor = $('#tray-anchor');
+    function openBubbleMenu(anchor, x, y, trigger) {
+      Orbit.openReactionTray({
+        anchor, x, y,
+        reactions: Orbit.REACTIONS,
+        onPick(emoji) { Orbit.haptic('light'); Orbit.toast(`Reacted ${emoji}`, { duration: 1800 }); },
+      });
+      Orbit.openMenu({
+        anchor, x, y, title: 'Message actions', trigger: trigger || anchor,
+        items: [
+          { id: 'reply', label: 'Reply', icon: 'reply', shortcut: 'R' },
+          { id: 'edit', label: 'Edit message', icon: 'more' },
+          { id: 'forward', label: 'Forward', icon: 'send' },
+          { id: 'pin', label: 'Pin', icon: 'bookmark' },
+          { id: 'save', label: 'Save', icon: 'bookmark' },
+          { id: 'delete', label: 'Delete message', icon: 'trash', danger: true },
+        ],
+        onSelect(item) { Orbit.toast(`Action: ${item.label}`, { duration: 1800 }); },
+      });
+    }
+    bubbles.addEventListener('orbit:long-press', (e) => {
+      const bubble = e.target.closest('[data-swipe-reply-item]') || e.target;
+      openBubbleMenu(bubble, e.detail.clientX ?? e.detail.x, e.detail.clientY ?? e.detail.y, bubble);
+      Orbit.haptic('medium');
+    });
+    trayAnchor.addEventListener('orbit:long-press', (e) => openBubbleMenu(trayAnchor, e.detail.clientX ?? e.detail.x, e.detail.clientY ?? e.detail.y, trayAnchor));
+    trayAnchor.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      openBubbleMenu(trayAnchor, e.clientX, e.clientY, trayAnchor);
+    });
+
+    // ---------- overlays ----------
+    const sheetRoot = $('#share-sheet');
+    sheetRoot.addEventListener('click', (e) => {
+      const pick = e.target.closest('[data-share-pick]');
+      if (!pick) return;
+      Orbit.toast(`Shared with ${pick.dataset.sharePick}`, {
+        type: 'success',
+        action: { label: 'Undo', onClick: () => Orbit.toast('Share undone', { duration: 1800 }) },
+      });
+      Orbit.getController(sheetRoot, 'component', 'sheet')?.close('pick');
+    });
+    $('#action-sheet-btn').addEventListener('click', () => {
+      Orbit.openSheet({
+        title: 'Message options',
+        subtitle: 'Mira · today',
+        detents: [0.4, 0.88],
+        content: 'Choose what to do with this conversation.',
+        actions: [
+          { label: 'Reply', onClick: () => Orbit.toast('Reply opened') },
+          { label: 'Mute notifications', onClick: () => Orbit.toast('Muted for 1 hour') },
+          { label: 'Delete chat', kind: 'danger', onClick: () => Orbit.toast("Couldn't delete the demo chat", { type: 'danger' }) },
+        ],
+      });
+    });
+    $('#tray-btn').addEventListener('click', (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      Orbit.openReactionTray({
+        anchor: e.currentTarget, x: r.left + r.width / 2, y: r.top,
+        reactions: Orbit.REACTIONS,
+        onPick(emoji) { Orbit.toast(`Reacted ${emoji}`, { duration: 1800 }); },
+      });
+    });
+    $('#ctx-btn').addEventListener('click', (e) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      Orbit.openMenu({
+        anchor: e.currentTarget, x: r.left + r.width / 2, y: r.bottom, title: 'Conversation',
+        items: [
+          { id: 'pin', label: 'Pin to top', icon: 'bookmark' },
+          { id: 'mute', label: 'Mute notifications', icon: 'bell' },
+          { id: 'unread', label: 'Mark as unread', icon: 'bell' },
+          { id: 'archive', label: 'Archive', icon: 'folder' },
+          { id: 'delete', label: 'Delete chat', icon: 'trash', danger: true },
+        ],
+        onSelect(item) { Orbit.toast(`Menu: ${item.label}`, { duration: 2000 }); },
+      });
+    });
+    $('#toast-btn').addEventListener('click', () => {
+      Orbit.toast('Chat archived', {
+        action: { label: 'Undo', onClick: () => Orbit.toast('Chat restored', { type: 'success', duration: 2000 }) },
+      });
+    });
+    $('#toast-danger-btn').addEventListener('click', () => {
+      Orbit.toast("Couldn't send. Check your connection.", { type: 'danger', duration: 4200 });
+    });
+    const paletteHost = $('#palette-host');
+    $('#palette-btn').addEventListener('click', () => {
+      const ctl = Orbit.getController(paletteHost, 'component', 'command-palette');
+      if (ctl) ctl.toggle();
+    });
+    document.addEventListener('orbit:palette:select', (e) => {
+      const item = e.detail?.item;
+      if (item?.id === 'story') $('#stories-btn')?.click();
+      else if (item?.id === 'reels') document.getElementById('sec-reels')?.scrollIntoView({ behavior: Orbit.prefersReducedMotion() ? 'auto' : 'smooth' });
+    });
+
+    // ---------- lightbox + zoom ----------
+    document.addEventListener('orbit:lightbox:close', (e) => logEvent('orbit:lightbox:closed', e.detail));
+    const zoomHost = $('[data-gesture="pinch-zoom"]');
+    const zoomCtl = Orbit.getController(zoomHost, 'gesture', 'pinch-zoom');
+    $('#zoom-reset').addEventListener('click', () => zoomCtl?.reset?.({ animate: true }));
+
+    // ---------- reels ----------
+    const reelsHost = $('.reels-mini__scroller');
+    const reelStatus = $('#reel-status');
+    document.addEventListener('orbit:reels:change', (e) => {
+      if (!reelsHost.contains(e.target) && e.target !== reelsHost) return;
+      const idx = e.detail?.index ?? 0;
+      reelStatus.textContent = `Reel ${idx + 1} of 3 · via ${e.detail?.source || 'scroll'}`;
+    });
+    document.addEventListener('orbit:reels:like', (e) => {
+      if (!reelsHost.contains(e.target)) return;
+      Orbit.toast(`Liked reel ${(e.detail?.index ?? 0) + 1}`, { type: 'success', duration: 1600 });
+    });
+    document.addEventListener('orbit:reels:hold', (e) => {
+      if (!reelsHost.contains(e.target)) return;
+      reelStatus.textContent = e.detail?.holding ? 'Paused (holding)' : 'Playing';
+    });
+
+    // ---------- gallery + uploads ----------
+    const galleryHost = $('[data-component="gallery-multiselect"]');
+    const galleryCtl = Orbit.getController(galleryHost, 'component', 'gallery-multiselect');
+    document.addEventListener('orbit:gallery:preview', () => logEvent('orbit:gallery:preview', { count: galleryCtl?.getSelected?.().length || 0 }));
+    const uploadHost = $('#upload-host');
+    const uploadCtl = Orbit.getController(uploadHost, 'component', 'upload-queue');
+    let upSeq = 0;
+    const thumbs = ['assets/photos/sq-valley.webp', 'assets/photos/sq-road.webp', 'assets/photos/sq-cafe.webp', 'assets/photos/sq-lighthouse.webp'];
+    $('#upload-add').addEventListener('click', () => {
+      upSeq += 1;
+      uploadCtl?.add?.({
+        name: `IMG_204${upSeq}.jpg`,
+        size: 1_840_000 + upSeq * 12000,
+        thumb: thumbs[(upSeq - 1) % thumbs.length],
+        failFirst: upSeq % 2 === 1,
+      });
+    });
+
+    // ---------- stories ----------
+    const photo = (name) => `assets/photos/${name}`;
+    const stories = [
+      {
+        id: 'mira', name: 'Mira', time: '2h', avatar: 'assets/photos/sq-valley.webp',
+        items: [
+          { src: photo('valley.webp'), caption: 'Last light over the ridge.', durMs: 5000 },
+          { src: photo('lighthouse.webp'), caption: 'Harbour light.', durMs: 5000 },
+        ],
+      },
+      {
+        id: 'tomas', name: 'Tomáš', time: '4h', avatar: 'assets/photos/sq-lighthouse.webp',
+        items: [
+          { src: photo('cafe.webp'), caption: 'Corner table, slow morning.', durMs: 5000 },
+          { src: photo('lake.webp'), caption: 'Still water.', durMs: 5000 },
+        ],
+      },
+      {
+        id: 'nora', name: 'Nora', time: '6h', avatar: 'assets/photos/sq-cafe.webp',
+        items: [
+          { src: photo('reel-golden.webp'), caption: 'Golden hour, no filter.', durMs: 5000 },
+          { src: photo('road.webp'), caption: 'Open road.', durMs: 5000 },
+        ],
+      },
+    ];
+    $('#stories-btn').addEventListener('click', () => {
+      Orbit.openStoryViewer({
+        stories,
+        startIndex: 0,
+        onReply(text, info) {
+          Orbit.toast(`Replied to ${info?.group?.name || 'story'}: “${String(text).slice(0, 28)}”`, { type: 'success', duration: 2400 });
+        },
+        onSeen(group, item) { /* no-op in lab */ },
+        onClose(reason) { logEvent('orbit:story:closed', { reason }); },
+      });
+    });
+
+    // ---------- location ----------
+    $('#location-btn').addEventListener('click', () => {
+      Orbit.openLocationPicker({
+        title: 'Share location',
+        places: Orbit.DEFAULT_PLACES,
+        onPick(place, meta) {
+          Orbit.haptic('confirm');
+          Orbit.toast(`Location shared: ${place.name}`, {
+            type: 'success',
+            action: { label: 'Stop', onClick: () => Orbit.toast('Live location stopped', { duration: 1800 }) },
+          });
+        },
+        onClose(reason) { /* logged via orbit:location:pick etc. */ },
+      });
+    });
+
+    // ---------- voice ----------
+    const voiceStatus = $('#voice-status');
+    document.addEventListener('orbit:voice:start', () => { voiceStatus.textContent = 'Recording…'; });
+    document.addEventListener('orbit:voice:cancel', (e) => { voiceStatus.textContent = `Cancelled (${e.detail?.reason || 'slide'})`; });
+    document.addEventListener('orbit:voice:short', () => { voiceStatus.textContent = 'Too short — hold a little longer'; });
+    document.addEventListener('orbit:voice:complete', (e) => {
+      const ms = e.detail?.durationMs || 0;
+      voiceStatus.textContent = `Sent voice note · ${(ms / 1000).toFixed(1)} s`;
+      Orbit.toast(`Voice note sent (${(ms / 1000).toFixed(1)} s)`, { type: 'success', duration: 2200 });
+    });
+
+    // ---------- thread panel ----------
+    document.addEventListener('orbit:thread:reply', (e) => {
+      const d = e.detail || {};
+      Orbit.toast('Reply added to thread', { duration: 1800 });
+      logEvent('orbit:thread:reply', d);
+    });
+    document.addEventListener('orbit:thread:open', (e) => logEvent('orbit:thread:open', e.detail));
+
+    // ---------- expose for tests / console tinkering ----------
+    window.OrbitLab = { Orbit, logEvent, gallery: galleryCtl, uploads: uploadCtl, palette: Orbit.getController(paletteHost, 'component', 'command-palette') };
+  </script>
+</body>
+</html>
