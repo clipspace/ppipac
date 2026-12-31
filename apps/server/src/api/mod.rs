@@ -32,6 +32,7 @@ use serde_json::{json, Map, Value};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use tokio::sync::Mutex as AsyncMutex;
+use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::trace::TraceLayer;
@@ -75,6 +76,8 @@ use crate::storage::{
     UserStorage,
 };
 use crate::ws::{self, WsHub};
+
+mod instagram_media;
 
 const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
 /// WhatsApp auth blobs grow with synced chats/history. 16 MiB leaves headroom
@@ -220,8 +223,16 @@ pub fn router(state: Arc<AppState>) -> Router {
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([AUTHORIZATION, CONTENT_TYPE])
-        .expose_headers([AVATAR_VARIANT_HEADER])
+        .allow_headers([AUTHORIZATION, CONTENT_TYPE, RANGE])
+        .expose_headers([
+            AVATAR_VARIANT_HEADER,
+            ACCEPT_RANGES,
+            CACHE_CONTROL,
+            CONTENT_LENGTH,
+            CONTENT_RANGE,
+            CONTENT_TYPE,
+            ETAG,
+        ])
         .allow_credentials(true);
 
     let max_upload = state.config.max_upload_bytes;
@@ -298,6 +309,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/accounts/{id}/instagram/reels", get(instagram_reels))
         .route("/accounts/{id}/instagram/stories", get(instagram_stories))
         .route("/accounts/{id}/instagram/media", get(instagram_media))
+        .route(
+            "/instagram/media/stream",
+            get(instagram_media::instagram_media_stream),
+        )
         .route(
             "/accounts/{id}/instagram/media/like",
             post(instagram_media_like),
@@ -480,7 +495,16 @@ pub fn router(state: Arc<AppState>) -> Router {
         .nest("/api/v1", public)
         .nest("/internal", internal)
         .layer(DefaultBodyLimit::max(DEFAULT_BODY_LIMIT))
-        .layer(CompressionLayer::new())
+        .layer(
+            CompressionLayer::new().compress_when(
+                DefaultPredicate::new()
+                    .and(NotForContentType::new("video/"))
+                    .and(NotForContentType::new("audio/"))
+                    .and(NotForContentType::new("application/octet-stream"))
+                    .and(NotForContentType::new("application/mp4"))
+                    .and(NotForContentType::new("application/ogg")),
+            ),
+        )
         .layer(
             TraceLayer::new_for_http().make_span_with(|request: &Request| {
                 // Never log the query string: the WS handshake carries ?token=.
@@ -7848,11 +7872,12 @@ async fn instagram_feed(
 ) -> Result<Json<crate::bridge::InstagramFeedPage>, AppError> {
     instagram_browse_account(&state, session.user.id, id).await?;
     let cursor = instagram_browse_cursor(query.cursor.as_deref())?;
-    let page = state
+    let mut page = state
         .bridge_for(Source::Instagram)
         .instagram_feed_account(id, cursor.as_deref())
         .await
         .map_err(instagram_browse_error)?;
+    instagram_media::enrich_instagram_feed_page(&state, session.user.id, id, &mut page);
     Ok(Json(page))
 }
 
@@ -7864,11 +7889,12 @@ async fn instagram_reels(
 ) -> Result<Json<crate::bridge::InstagramReelsPage>, AppError> {
     instagram_browse_account(&state, session.user.id, id).await?;
     let cursor = instagram_browse_cursor(query.cursor.as_deref())?;
-    let page = state
+    let mut page = state
         .bridge_for(Source::Instagram)
         .instagram_reels_account(id, cursor.as_deref())
         .await
         .map_err(instagram_browse_error)?;
+    instagram_media::enrich_instagram_reels_page(&state, session.user.id, id, &mut page);
     Ok(Json(page))
 }
 
@@ -7975,11 +8001,12 @@ async fn instagram_stories(
 ) -> Result<Json<crate::bridge::InstagramStoriesResponse>, AppError> {
     instagram_browse_account(&state, session.user.id, id).await?;
     let user_pk = instagram_story_user_pk(query.user_pk.as_deref())?;
-    let response = state
+    let mut response = state
         .bridge_for(Source::Instagram)
         .instagram_stories_account(id, user_pk.as_deref())
         .await
         .map_err(|error| instagram_stories_error(error, user_pk.is_some()))?;
+    instagram_media::enrich_instagram_stories_response(&state, session.user.id, id, &mut response);
     Ok(Json(response))
 }
 
@@ -8069,9 +8096,9 @@ async fn instagram_media(
         .instagram_media_account(id, &shortcode)
         .await
         .map_err(instagram_media_error)?;
-    Ok(Json(crate::bridge::InstagramMediaResponse {
-        items: vec![item],
-    }))
+    let mut response = crate::bridge::InstagramMediaResponse { items: vec![item] };
+    instagram_media::enrich_instagram_media_response(&state, session.user.id, id, &mut response);
+    Ok(Json(response))
 }
 
 /// Trim and bound a media id; the bridge decides whether it is a valid one.
@@ -74337,5 +74364,828 @@ mod tests {
             .expect("message")
             .expect("row");
         assert!(stored.pinned_at.is_none());
+    }
+
+    fn media_stream_query(pairs: &[(&str, &str)]) -> String {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        for (key, value) in pairs {
+            query.append_pair(key, value);
+        }
+        format!("/api/v1/instagram/media/stream?{}", query.finish())
+    }
+
+    fn media_stream_path(stream_url: &str) -> String {
+        if stream_url.starts_with("http://") || stream_url.starts_with("https://") {
+            let parsed = url::Url::parse(stream_url).expect("stream url");
+            let mut path = parsed.path().to_owned();
+            if let Some(query) = parsed.query() {
+                path.push('?');
+                path.push_str(query);
+            }
+            path
+        } else {
+            stream_url.to_owned()
+        }
+    }
+
+    #[test]
+    fn instagram_media_shortcode_derivation_and_url_allowlist() {
+        assert_eq!(
+            instagram_media::instagram_shortcode_from_pk("3996242083173720380").as_deref(),
+            Some("Dd1gQBsCWE8")
+        );
+        assert_eq!(
+            instagram_media::instagram_shortcode_from_pk("2860505177225997081").as_deref(),
+            Some("Ceyjk2WuKsZ")
+        );
+        assert_eq!(
+            instagram_media::instagram_shortcode_from_pk("3600545900919030401").as_deref(),
+            Some("DH3tWudxIKB")
+        );
+        assert_eq!(
+            instagram_media::instagram_shortcode_from_media_id("3996242083173720380_42").as_deref(),
+            Some("Dd1gQBsCWE8")
+        );
+        assert_eq!(
+            instagram_media::instagram_shortcode_from_media_id("Dd1gQBsCWE8").as_deref(),
+            Some("Dd1gQBsCWE8")
+        );
+        assert_eq!(
+            instagram_media::instagram_shortcode_from_media_id("5001_42"),
+            None
+        );
+
+        for allowed in [
+            "https://scontent.cdninstagram.com/v/t51/reel.mp4?oh=1&oe=2",
+            "https://instagram.fprg2-1.fbcdn.net/v/t51/reel.mp4",
+            "https://scontent.xx.fbsbx.com/v/t51/reel.mp4",
+        ] {
+            assert!(
+                instagram_media::instagram_media_url_allowed(allowed, false),
+                "{allowed}"
+            );
+        }
+        for blocked in [
+            "http://scontent.cdninstagram.com/v/t51/reel.mp4",
+            "https://evil.example/reel.mp4",
+            "https://cdninstagram.com.evil.example/reel.mp4",
+            "https://127.0.0.1/reel.mp4",
+            "https://user:pass@fbcdn.net/reel.mp4",
+            "https://fbcdn.net:8443/reel.mp4",
+            "file:///etc/passwd",
+            "",
+        ] {
+            assert!(
+                !instagram_media::instagram_media_url_allowed(blocked, false),
+                "{blocked}"
+            );
+        }
+        assert!(!instagram_media::instagram_media_url_allowed(
+            "http://127.0.0.1:1234/reel.mp4",
+            false
+        ));
+        assert!(instagram_media::instagram_media_url_allowed(
+            "http://127.0.0.1:1234/reel.mp4",
+            true
+        ));
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn instagram_media_stream_auth_and_ssrf_rejections() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "ig-media-auth").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        let cdn_url = "https://scontent.cdninstagram.com/v/t51/reel.mp4?oh=1&oe=2";
+
+        let missing = Request::builder()
+            .method(Method::GET)
+            .uri(media_stream_query(&[
+                ("account_id", &account.id.to_string()),
+                ("url", cdn_url),
+            ]))
+            .body(Body::empty())
+            .expect("request");
+        let (status, body) = server.json(missing).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+        let bad_bearer = Request::builder()
+            .method(Method::GET)
+            .uri(media_stream_query(&[
+                ("account_id", &account.id.to_string()),
+                ("url", cdn_url),
+            ]))
+            .header(AUTHORIZATION, "Bearer definitely-not-a-session")
+            .body(Body::empty())
+            .expect("request");
+        let (status, body) = server.json(bad_bearer).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+        let resource = instagram_media::media_resource_key(None, None, Some(cdn_url));
+        let bad_token = format!("deadbeef.{}", "0".repeat(32));
+        let bad_signed = Request::builder()
+            .method(Method::GET)
+            .uri(media_stream_query(&[
+                ("account_id", &account.id.to_string()),
+                ("user_id", &user.id.to_string()),
+                ("url", cdn_url),
+                ("token", &bad_token),
+            ]))
+            .body(Body::empty())
+            .expect("request");
+        let (status, body) = server.json(bad_signed).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(body["error"]["code"], "invalid_media_token");
+
+        let expired_token = instagram_media::instagram_media_token(
+            &server.state.config.bridge_token,
+            user.id,
+            account.id,
+            &resource,
+            crate::models::now_ms() - 1,
+        );
+        let expired = Request::builder()
+            .method(Method::GET)
+            .uri(media_stream_query(&[
+                ("account_id", &account.id.to_string()),
+                ("user_id", &user.id.to_string()),
+                ("url", cdn_url),
+                ("token", &expired_token),
+            ]))
+            .body(Body::empty())
+            .expect("request");
+        let (status, body) = server.json(expired).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(body["error"]["code"], "media_token_expired");
+
+        let evil = media_stream_query(&[
+            ("account_id", &account.id.to_string()),
+            ("url", "https://evil.example/reel.mp4"),
+        ]);
+        let (status, body) = server.json(get_request(&evil, &token)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "invalid_media_url");
+
+        let strict = TestServer::with_config(|config| {
+            config.avatar_allow_private_network = false;
+        })
+        .await;
+        let (strict_token, strict_user) = register_plain(&strict, "ig-media-strict").await;
+        let strict_account = make_account(
+            &strict,
+            strict_user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+        for blocked in [
+            "http://127.0.0.1:9/reel.mp4",
+            "https://127.0.0.1/reel.mp4",
+            "http://localhost:9/reel.mp4",
+        ] {
+            let request_uri = media_stream_query(&[
+                ("account_id", &strict_account.id.to_string()),
+                ("url", blocked),
+            ]);
+            let (status, body) = strict.json(get_request(&request_uri, &strict_token)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert_eq!(body["error"]["code"], "invalid_media_url");
+        }
+
+        let (other_token, _other_user) = register_plain(&server, "ig-media-other").await;
+        let other_uri =
+            media_stream_query(&[("account_id", &account.id.to_string()), ("url", cdn_url)]);
+        let (status, body) = server.json(get_request(&other_uri, &other_token)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"]["code"], "account_not_found");
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn instagram_media_stream_proxies_range_and_enriches_payloads() {
+        let data: Arc<Vec<u8>> = Arc::new((0_u8..100).collect());
+        #[allow(clippy::type_complexity)]
+        let upstream_seen: Arc<std::sync::Mutex<Vec<(Option<String>, Option<String>)>>> =
+            Arc::new(std::sync::Mutex::default());
+        let cdn = Router::new().route(
+            "/video.mp4",
+            get({
+                let data = Arc::clone(&data);
+                let seen = Arc::clone(&upstream_seen);
+                move |headers: HeaderMap| {
+                    let data = Arc::clone(&data);
+                    let seen = Arc::clone(&seen);
+                    async move {
+                        let range = headers
+                            .get(RANGE)
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned);
+                        let encoding = headers
+                            .get(ACCEPT_ENCODING)
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned);
+                        seen.lock().expect("seen").push((range.clone(), encoding));
+                        match range.as_deref() {
+                            Some("bytes=10-19") => Response::builder()
+                                .status(StatusCode::PARTIAL_CONTENT)
+                                .header(CONTENT_TYPE, "video/mp4")
+                                .header(CONTENT_RANGE, "bytes 10-19/100")
+                                .header(CONTENT_LENGTH, "10")
+                                .body(Body::from(data[10..20].to_vec()))
+                                .expect("partial"),
+                            Some("bytes=200-") => Response::builder()
+                                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                                .header(CONTENT_RANGE, "bytes */100")
+                                .body(Body::empty())
+                                .expect("unsatisfiable"),
+                            _ => Response::builder()
+                                .status(StatusCode::OK)
+                                .header(CONTENT_TYPE, "video/mp4")
+                                .header(CONTENT_LENGTH, "100")
+                                .body(Body::from(data.as_ref().clone()))
+                                .expect("full"),
+                        }
+                    }
+                }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let video_url = format!("http://{cdn_addr}/video.mp4");
+        let author = json!({
+            "pk": "42",
+            "username": "mysteriousbadboyjae",
+            "full_name": "Jae",
+            "avatar_url": null,
+        });
+        let feed_item = json!({
+            "id": "3996242083173720380_42",
+            "kind": "video",
+            "caption": "lobotomy 2027",
+            "author": author,
+            "taken_at": 1_700_000_000_i64,
+            "like_count": 12,
+            "comment_count": 3,
+            "media": [{
+                "id": "3996242083173720380_42",
+                "kind": "video",
+                "url": video_url,
+                "width": 1080,
+                "height": 1920,
+                "video_url": video_url,
+                "duration_ms": 12_000,
+            }],
+        });
+        let reel_item = json!({
+            "id": "3996242083173720380_42",
+            "kind": "reel",
+            "shortcode": "Dd1gQBsCWE8",
+            "media_id": "3996242083173720380_42",
+            "caption": "lobotomy 2027",
+            "author": author,
+            "taken_at": 1_700_000_000_i64,
+            "play_count": null,
+            "like_count": 12,
+            "comment_count": 3,
+            "video_url": video_url,
+            "thumbnail_url": null,
+            "width": 1080,
+            "height": 1920,
+            "duration_ms": 12_000,
+            "media": [{
+                "type": "video",
+                "url": video_url,
+                "thumbnail_url": null,
+                "width": 1080,
+                "height": 1920,
+                "duration_ms": 12_000,
+            }],
+        });
+        let story_item = json!({
+            "id": "1_42",
+            "pk": "1",
+            "media_type": "video",
+            "url": video_url,
+            "thumbnail_url": null,
+            "width": 720,
+            "height": 1280,
+            "duration_ms": 5_000,
+            "taken_at": 1_700_000_000_i64,
+            "expiring_at": null,
+            "has_audio": true,
+        });
+        let bridge = Router::new()
+            .route(
+                "/accounts/{account}/instagram/feed",
+                get({
+                    let feed_item = feed_item.clone();
+                    move || {
+                        let feed_item = feed_item.clone();
+                        async move { Json(json!({ "items": [feed_item], "next_cursor": null })) }
+                    }
+                }),
+            )
+            .route(
+                "/accounts/{account}/instagram/reels",
+                get({
+                    let reel_item = reel_item.clone();
+                    move || {
+                        let reel_item = reel_item.clone();
+                        async move { Json(json!({ "items": [reel_item], "next_cursor": null })) }
+                    }
+                }),
+            )
+            .route(
+                "/accounts/{account}/instagram/stories",
+                get({
+                    let story_item = story_item.clone();
+                    let author = author.clone();
+                    move || {
+                        let story_item = story_item.clone();
+                        let author = author.clone();
+                        async move {
+                            Json(json!({
+                                "status": "ok",
+                                "tray": [{
+                                    "user": author,
+                                    "latest_taken_at": 1_700_000_000_i64,
+                                    "expiring_at": null,
+                                    "media_count": 1,
+                                    "seen_count": 0,
+                                    "items": [story_item],
+                                }],
+                                "fetched_at": "2026-12-31T00:00:00Z",
+                            }))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/accounts/{account}/instagram/media",
+                get({
+                    let reel_item = reel_item.clone();
+                    move || {
+                        let reel_item = reel_item.clone();
+                        async move { Json(json!({ "items": [reel_item] })) }
+                    }
+                }),
+            );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{bridge_addr}");
+            config.public_url = "https://ppipac.example".to_owned();
+        })
+        .await;
+        let (token, user) = register_plain(&server, "ig-media-proxy").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+
+        let (status, feed) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{}/instagram/feed", account.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{feed}");
+        let item = &feed["items"][0];
+        assert_eq!(item["shortcode"], "Dd1gQBsCWE8");
+        assert_eq!(
+            item["permalink"],
+            "https://www.instagram.com/p/Dd1gQBsCWE8/"
+        );
+        let feed_stream_url = item["stream_url"].as_str().expect("feed stream_url");
+        assert!(
+            feed_stream_url.starts_with("https://ppipac.example/api/v1/instagram/media/stream?")
+        );
+        assert_eq!(item["media_proxy_url"], feed_stream_url);
+        assert_eq!(item["media"][0]["stream_url"], feed_stream_url);
+        assert_eq!(item["media"][0]["media_proxy_url"], feed_stream_url);
+        assert_eq!(item["media"][0]["video_url"], video_url);
+        let parsed = url::Url::parse(feed_stream_url).expect("signed url");
+        let pairs: HashMap<String, String> =
+            url::form_urlencoded::parse(parsed.query().unwrap_or("").as_bytes())
+                .into_owned()
+                .collect();
+        assert_eq!(pairs["account_id"], account.id.to_string());
+        assert_eq!(pairs["user_id"], user.id.to_string());
+        assert_eq!(pairs["shortcode"], "Dd1gQBsCWE8");
+        assert_eq!(pairs["media_id"], "3996242083173720380_42");
+        assert_eq!(pairs["url"], video_url);
+        let (exp_hex, signature) = pairs["token"].split_once('.').expect("token format");
+        let expires_at_ms = i64::from_str_radix(exp_hex, 16).expect("exp hex");
+        assert!(expires_at_ms > crate::models::now_ms());
+        let expected = instagram_media::instagram_media_signature(
+            &server.state.config.bridge_token,
+            user.id,
+            account.id,
+            "s:Dd1gQBsCWE8",
+            expires_at_ms,
+        );
+        assert_eq!(signature, expected);
+
+        let signed_range = Request::builder()
+            .method(Method::GET)
+            .uri(media_stream_path(feed_stream_url))
+            .header(RANGE, "bytes=10-19")
+            .body(Body::empty())
+            .expect("request");
+        let (status, headers, body) = server.raw(signed_range).await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(headers[CONTENT_TYPE], "video/mp4");
+        assert_eq!(headers[CONTENT_LENGTH], "10");
+        assert_eq!(headers[CONTENT_RANGE], "bytes 10-19/100");
+        assert_eq!(headers[ACCEPT_RANGES], "bytes");
+        assert_eq!(
+            headers[CACHE_CONTROL],
+            "private, max-age=3600, no-transform"
+        );
+        assert_eq!(body, data[10..20].to_vec());
+        {
+            let seen = upstream_seen.lock().expect("seen");
+            assert_eq!(
+                seen.last().cloned(),
+                Some((Some("bytes=10-19".to_owned()), Some("identity".to_owned())))
+            );
+        }
+
+        let (status, reels) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{}/instagram/reels", account.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{reels}");
+        let reel = &reels["items"][0];
+        assert_eq!(
+            reel["permalink"],
+            "https://www.instagram.com/reel/Dd1gQBsCWE8/"
+        );
+        assert_eq!(reel["video_url"], video_url);
+        let reel_stream_url = reel["stream_url"].as_str().expect("reel stream_url");
+        assert_eq!(reel["media_proxy_url"], reel_stream_url);
+        assert!(reel["media"][0]["stream_url"].is_string());
+        assert_eq!(
+            reel["media"][0]["media_proxy_url"],
+            reel["media"][0]["stream_url"]
+        );
+        let signed_full = Request::builder()
+            .method(Method::GET)
+            .uri(media_stream_path(reel_stream_url))
+            .body(Body::empty())
+            .expect("request");
+        let (status, _headers, body) = server.raw(signed_full).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, data.as_ref().clone());
+
+        let (status, media) = server
+            .json(get_request(
+                &format!(
+                    "/api/v1/accounts/{}/instagram/media?url=https://www.instagram.com/reel/Dd1gQBsCWE8/",
+                    account.id
+                ),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{media}");
+        assert!(media["items"][0]["stream_url"].is_string());
+        assert_eq!(media["items"][0]["shortcode"], "Dd1gQBsCWE8");
+
+        let (status, stories) = server
+            .json(get_request(
+                &format!("/api/v1/accounts/{}/instagram/stories", account.id),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{stories}");
+        let story = &stories["tray"][0]["items"][0];
+        assert_eq!(story["url"], video_url);
+        let story_stream_url = story["stream_url"].as_str().expect("story stream_url");
+        assert_eq!(story["media_proxy_url"], story_stream_url);
+        let signed_story = Request::builder()
+            .method(Method::GET)
+            .uri(media_stream_path(story_stream_url))
+            .body(Body::empty())
+            .expect("request");
+        let (status, _headers, body) = server.raw(signed_story).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, data.as_ref().clone());
+
+        let unsatisfiable =
+            media_stream_query(&[("account_id", &account.id.to_string()), ("url", &video_url)]);
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(unsatisfiable)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(RANGE, "bytes=200-")
+            .body(Body::empty())
+            .expect("request");
+        let (status, headers, body) = server.raw(request).await;
+        assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(headers[CONTENT_RANGE], "bytes */100");
+        assert_eq!(headers[ACCEPT_RANGES], "bytes");
+        assert_eq!(body.len(), 0);
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[tokio::test]
+    async fn instagram_media_stream_refreshes_expired_urls_and_rejects_html() {
+        let cdn = Router::new()
+            .route(
+                "/old.mp4",
+                get(|| async { (StatusCode::FORBIDDEN, "<html>expired</html>") }),
+            )
+            .route(
+                "/html.mp4",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        [(CONTENT_TYPE, "text/html")],
+                        "<html>not a video</html>",
+                    )
+                }),
+            )
+            .route(
+                "/redirect.mp4",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [
+                            (CONTENT_TYPE, "text/html"),
+                            (axum::http::header::LOCATION, "/fresh.mp4"),
+                        ],
+                        "",
+                    )
+                }),
+            )
+            .route(
+                "/evil-redirect.mp4",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(
+                            axum::http::header::LOCATION,
+                            "https://evil.example/reel.mp4",
+                        )],
+                        "",
+                    )
+                }),
+            )
+            .route(
+                "/fresh.mp4",
+                get(|headers: HeaderMap| async move {
+                    let body = b"fresh-media-bytes".to_vec();
+                    match headers.get(RANGE).and_then(|value| value.to_str().ok()) {
+                        Some("bytes=0-4") => Response::builder()
+                            .status(StatusCode::PARTIAL_CONTENT)
+                            .header(CONTENT_TYPE, "video/mp4")
+                            .header(CONTENT_RANGE, "bytes 0-4/17")
+                            .header(CONTENT_LENGTH, "5")
+                            .body(Body::from(b"fresh".to_vec()))
+                            .expect("partial"),
+                        _ => Response::builder()
+                            .status(StatusCode::OK)
+                            .header(CONTENT_TYPE, "video/mp4")
+                            .header(CONTENT_LENGTH, "17")
+                            .body(Body::from(body))
+                            .expect("full"),
+                    }
+                }),
+            );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("cdn bind");
+        let cdn_addr = cdn_listener.local_addr().expect("cdn addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn).await;
+        });
+        let base = format!("http://{cdn_addr}");
+        let fresh_url = format!("{base}/fresh.mp4");
+        let old_url = format!("{base}/old.mp4");
+        let html_page_url = format!("{base}/html.mp4");
+        let hop_url = format!("{base}/redirect.mp4");
+        let offsite_hop_url = format!("{base}/evil-redirect.mp4");
+
+        let bridge_hits: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::default());
+        let hits = Arc::clone(&bridge_hits);
+        let fresh_for_bridge = fresh_url.clone();
+        let bridge = Router::new().route(
+            "/accounts/{account}/instagram/media",
+            get(move |query: Query<HashMap<String, String>>| {
+                let hits = Arc::clone(&hits);
+                let fresh = fresh_for_bridge.clone();
+                async move {
+                    let shortcode = query.get("shortcode").cloned().unwrap_or_default();
+                    hits.lock().expect("hits").push(shortcode.clone());
+                    if shortcode != "Dd1gQBsCWE8" && shortcode != "Ceyjk2WuKsZ" {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({
+                                "error": {
+                                    "code": "not_found",
+                                    "message": "Instagram media not found.",
+                                }
+                            })),
+                        )
+                            .into_response();
+                    }
+                    Json(json!({
+                        "items": [{
+                            "id": "3996242083173720380_42",
+                            "kind": "reel",
+                            "shortcode": shortcode,
+                            "media_id": "3996242083173720380_42",
+                            "caption": null,
+                            "author": {
+                                "pk": "42",
+                                "username": "alice",
+                                "full_name": "Alice",
+                                "avatar_url": null,
+                            },
+                            "taken_at": 1_700_000_000_i64,
+                            "play_count": null,
+                            "like_count": null,
+                            "comment_count": null,
+                            "video_url": fresh,
+                            "thumbnail_url": null,
+                            "width": 1080,
+                            "height": 1920,
+                            "duration_ms": 12_000,
+                            "media": [{
+                                "type": "video",
+                                "url": fresh,
+                                "thumbnail_url": null,
+                                "width": 1080,
+                                "height": 1920,
+                                "duration_ms": 12_000,
+                            }],
+                        }]
+                    }))
+                    .into_response()
+                }
+            }),
+        );
+        let bridge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bridge bind");
+        let bridge_addr = bridge_listener.local_addr().expect("bridge addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(bridge_listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_meta_url = format!("http://{bridge_addr}");
+            config.public_url = "https://ppipac.example".to_owned();
+        })
+        .await;
+        let (token, user) = register_plain(&server, "ig-media-refresh").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Instagram,
+            Source::Instagram.capabilities(),
+        )
+        .await;
+
+        let refresh_uri = media_stream_query(&[
+            ("account_id", &account.id.to_string()),
+            ("shortcode", "Dd1gQBsCWE8"),
+            ("index", "0"),
+            ("url", &old_url),
+        ]);
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(refresh_uri)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(RANGE, "bytes=0-4")
+            .body(Body::empty())
+            .expect("request");
+        let (status, headers, body) = server.raw(request).await;
+        assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(headers[CONTENT_TYPE], "video/mp4");
+        assert_eq!(headers[CONTENT_RANGE], "bytes 0-4/17");
+        assert_eq!(body, b"fresh".to_vec());
+        assert_eq!(
+            bridge_hits.lock().expect("hits").as_slice(),
+            ["Dd1gQBsCWE8"]
+        );
+
+        let cached_uri = media_stream_query(&[
+            ("account_id", &account.id.to_string()),
+            ("shortcode", "Dd1gQBsCWE8"),
+            ("index", "0"),
+            ("url", &old_url),
+        ]);
+        let cached_request = Request::builder()
+            .method(Method::GET)
+            .uri(cached_uri)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .expect("request");
+        let (status, _headers, body) = server.raw(cached_request).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, b"fresh-media-bytes".to_vec());
+        assert_eq!(
+            bridge_hits.lock().expect("hits").len(),
+            1,
+            "cached refresh URL should avoid another bridge lookup"
+        );
+
+        let media_id_uri = media_stream_query(&[
+            ("account_id", &account.id.to_string()),
+            ("media_id", "3996242083173720380_42"),
+            ("url", &old_url),
+        ]);
+        let media_id_request = Request::builder()
+            .method(Method::GET)
+            .uri(media_id_uri)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .expect("request");
+        let (status, _headers, body) = server.raw(media_id_request).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, b"fresh-media-bytes".to_vec());
+        assert_eq!(
+            bridge_hits.lock().expect("hits").last().map(String::as_str),
+            Some("Dd1gQBsCWE8")
+        );
+
+        let shortcode_only_uri = media_stream_query(&[
+            ("account_id", &account.id.to_string()),
+            ("shortcode", "Ceyjk2WuKsZ"),
+        ]);
+        let shortcode_only = Request::builder()
+            .method(Method::GET)
+            .uri(shortcode_only_uri)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .expect("request");
+        let (status, _headers, body) = server.raw(shortcode_only).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, b"fresh-media-bytes".to_vec());
+
+        let expired_no_refresh =
+            media_stream_query(&[("account_id", &account.id.to_string()), ("url", &old_url)]);
+        let (status, body) = server.json(get_request(&expired_no_refresh, &token)).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert_eq!(body["error"]["code"], "upstream_expired");
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Refresh"));
+
+        let refresh_missing = media_stream_query(&[
+            ("account_id", &account.id.to_string()),
+            ("shortcode", "DH3tWudxIKB"),
+            ("url", &old_url),
+        ]);
+        let (status, body) = server.json(get_request(&refresh_missing, &token)).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert_eq!(body["error"]["code"], "upstream_expired");
+
+        let nonvideo_request_uri = media_stream_query(&[
+            ("account_id", &account.id.to_string()),
+            ("url", &html_page_url),
+        ]);
+        let (status, body) = server
+            .json(get_request(&nonvideo_request_uri, &token))
+            .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert_eq!(body["error"]["code"], "upstream_invalid_response");
+        assert!(!body.to_string().contains("not a video"));
+
+        let hop_request_uri =
+            media_stream_query(&[("account_id", &account.id.to_string()), ("url", &hop_url)]);
+        let (status, _headers, body) = server.raw(get_request(&hop_request_uri, &token)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, b"fresh-media-bytes".to_vec());
+
+        let blocked_hop_request = media_stream_query(&[
+            ("account_id", &account.id.to_string()),
+            ("url", &offsite_hop_url),
+        ]);
+        let (status, body) = server.json(get_request(&blocked_hop_request, &token)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "blocked_media_url");
     }
 }

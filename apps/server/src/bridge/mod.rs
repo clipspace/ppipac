@@ -257,6 +257,18 @@ pub struct InstagramFeedMedia {
     pub height: u32,
     pub video_url: Option<String>,
     pub duration_ms: Option<u64>,
+    /// URL shortcode of the parent post, when derivable, for media refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcode: Option<String>,
+    /// Stable media identifier used for refresh lookups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_id: Option<String>,
+    /// Server-proxied playable URL (playable without custom headers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_url: Option<String>,
+    /// Alias of `stream_url` for clients that use the proxy naming.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_proxy_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -269,6 +281,16 @@ pub struct InstagramFeedItem {
     pub like_count: Option<u64>,
     pub comment_count: Option<u64>,
     pub media: Vec<InstagramFeedMedia>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permalink: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_proxy_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -286,6 +308,10 @@ pub struct InstagramPostMedia {
     pub width: u32,
     pub height: u32,
     pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_proxy_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -315,6 +341,12 @@ pub struct InstagramReelItem {
     /// Ordered photos/videos of a post or carousel (absent on older bridges).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media: Option<Vec<InstagramPostMedia>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permalink: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_proxy_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -345,6 +377,10 @@ pub struct InstagramStoryItem {
     /// Unix timestamp in seconds when the story expires.
     pub expiring_at: Option<i64>,
     pub has_audio: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_proxy_url: Option<String>,
 }
 
 /// One user's active Instagram Stories reel as returned by the bridge.
