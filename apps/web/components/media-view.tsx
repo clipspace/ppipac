@@ -261,6 +261,9 @@ function PlaceholderCard({
   return (
     <div
       data-placeholder-card="true"
+      role="status"
+      aria-live="polite"
+      aria-busy="true"
       className={`flex w-full min-w-0 items-center gap-2.5 overflow-hidden p-2 ${BUBBLE_CARD}`}
       style={{
         width: box.width,
@@ -272,7 +275,7 @@ function PlaceholderCard({
       <span
         className={`grid h-9 w-9 shrink-0 place-items-center rounded-[8px] ${BUBBLE_SURFACE}`}
       >
-        <Icon className="h-5 w-5 shrink-0" />
+        <Icon className="h-5 w-5 shrink-0 animate-pulse opacity-70 motion-reduce:animate-none" />
       </span>
       <div className="min-w-0 flex-1">
         <p
@@ -728,9 +731,12 @@ export function MediaView({
     if (isTile) {
       return (
         <div
+          role="status"
+          aria-label={t("media.notificationPlaceholder")}
+          aria-busy="true"
           className={`grid aspect-square w-full place-items-center rounded-[10px] ${BUBBLE_SURFACE}`}
         >
-          <Icon className="h-6 w-6 shrink-0 opacity-70" />
+          <Icon className="h-6 w-6 shrink-0 animate-pulse opacity-70 motion-reduce:animate-none" />
         </div>
       );
     }
@@ -738,7 +744,7 @@ export function MediaView({
       <PlaceholderCard
         kind={media.kind}
         title={kindLabel}
-        subtitle="This attachment will load when the chat refreshes."
+        subtitle={t("media.notificationPlaceholder")}
         box={placeholderBox}
       />
     );

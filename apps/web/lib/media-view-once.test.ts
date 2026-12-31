@@ -5,6 +5,7 @@ import type { Message } from "@ppipac/contracts";
 
 import { MediaView } from "@/components/media-view";
 import { I18nProvider } from "@/lib/i18n/provider";
+import { mergeCachedMessages } from "@/lib/message-store";
 
 function message(overrides: Partial<Message> = {}): Message {
   return {
@@ -86,5 +87,93 @@ describe("MediaView view-once privacy states", () => {
     expect(html).toContain("View once");
     expect(html).not.toContain("<img");
     expect(html).not.toContain("Open photo");
+  });
+});
+
+describe("MediaView notification placeholder loading state", () => {
+  const placeholderMedia = {
+    id: "",
+    kind: "image",
+    mime_type: "image/jpeg",
+    file_name: "clip.jpg",
+    size_bytes: 0,
+    width: null,
+    height: null,
+    duration_ms: null,
+    thumbnail_available: false,
+  } as unknown as Message["media"];
+
+  function placeholderMessage(): Message {
+    return message({
+      id: "m-placeholder",
+      kind: "image",
+      text: null,
+      view_once: false,
+      media: placeholderMedia,
+      raw_metadata: { notification_media_placeholder: true },
+    });
+  }
+
+  it("shows an accessible loading attachment card, never refresh instructions", () => {
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialLocale: "en",
+        children: createElement(MediaView, {
+          message: placeholderMessage(),
+          senderLabel: "Alice",
+          onUpdated: () => undefined,
+        }),
+      }),
+    );
+    expect(html).toContain('role="status"');
+    expect(html).toContain('aria-busy="true"');
+    expect(html).toContain("Loading attachment…");
+    expect(html).not.toMatch(/refreshes|aktualizaci chatu/i);
+    expect(html).not.toContain("/media/");
+  });
+
+  it("keeps the loading status in album tiles too", () => {
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialLocale: "en",
+        children: createElement(MediaView, {
+          message: placeholderMessage(),
+          senderLabel: "Alice",
+          onUpdated: () => undefined,
+          presentation: "tile",
+        }),
+      }),
+    );
+    expect(html).toContain('role="status"');
+    expect(html).toContain('aria-label="Loading attachment…"');
+    expect(html).toContain('aria-busy="true"');
+  });
+
+  it("renders the real media loader once a canonical merge heals the placeholder", () => {
+    const canonical = message({
+      id: "m-placeholder",
+      kind: "image",
+      text: null,
+      view_once: false,
+      media: {
+        ...placeholderMedia,
+        id: "ca7d2498-2b3e-44ff-bea3-7f2950061c66",
+      } as unknown as Message["media"],
+      raw_metadata: null,
+    });
+    const healed = mergeCachedMessages([placeholderMessage()], [canonical]);
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialLocale: "en",
+        children: createElement(MediaView, {
+          message: healed[0]!,
+          senderLabel: "Alice",
+          onUpdated: () => undefined,
+        }),
+      }),
+    );
+    expect(html).not.toContain("Loading attachment…");
+    expect(html).not.toContain('data-placeholder-card="true"');
+    expect(html).toContain('aria-label="Loading image"');
   });
 });

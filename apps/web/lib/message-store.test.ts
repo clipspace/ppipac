@@ -6,6 +6,7 @@ import {
   applyReceipt,
   cacheChats,
   cacheMessages,
+  canonicalHealSignature,
   emptyChatCache,
   healStaleHead,
   isHeadStale,
@@ -17,6 +18,7 @@ import {
   mergeCachedChats,
   mergeCachedMessages,
   mergeOlderMessages,
+  mergeServerMessages,
   normalizeChatCache,
   purgeChatCache,
   removeMessage,
@@ -24,6 +26,7 @@ import {
   saveChatCache,
   sanitizeMessageForCache,
   sortMessages,
+  staleHeadDedupeKey,
   upsertMessage,
   withoutDeletedChats,
 } from "@/lib/message-store";
@@ -438,6 +441,34 @@ describe("offline chat cache", () => {
     expect(loadChatCache("user-3", key)).toBeNull();
   });
 
+  it("keeps placeholder heal detection across sealed cache hydration", () => {
+    const placeholder = message({
+      id: "m-placeholder",
+      kind: "image",
+      text: null,
+      timestamp: "2026-12-02T12:00:00.000Z",
+      media: {
+        id: "",
+        kind: "image",
+      } as unknown as Message["media"],
+      raw_metadata: { notification_media_placeholder: true },
+    });
+    const snapshot = {
+      ...emptyChatCache(1000),
+      chats: [chat()],
+      messagesByChat: { [chat().id]: [placeholder] },
+    };
+    expect(saveChatCache("user-1", snapshot, key, 2000)).toBe(true);
+    const loaded = loadChatCache("user-1", key);
+    expect(
+      isHeadStale(loaded?.messagesByChat[chat().id], {
+        last_message_at: placeholder.timestamp,
+      }),
+    ).toBe(true);
+    expect(loadChatCache("user-1", otherKey)).toBeNull();
+    expect(loadChatCache("user-1", null)).toBeNull();
+  });
+
   it("sanitizes and bounds cached messages and chats", () => {
     const raw = message({
       id: "m1",
@@ -568,6 +599,156 @@ describe("offline chat cache", () => {
     expect(
       isHeadStale(healed, { last_message_at: current.timestamp }),
     ).toBe(false);
+  });
+
+  it("scans every cached row for placeholder/seed rows behind a newer canonical row", () => {
+    const newer = message({
+      id: "m-new",
+      timestamp: "2026-12-02T12:05:00.000Z",
+      text: "newer text",
+    });
+    const olderPlaceholder = message({
+      id: "m-old",
+      timestamp: "2026-12-02T12:00:00.000Z",
+      kind: "image",
+      text: null,
+      media: {
+        id: "",
+        kind: "image",
+      } as unknown as Message["media"],
+      raw_metadata: { notification_media_placeholder: true },
+    });
+    const chatRow = { last_message_at: newer.timestamp };
+    expect(isHeadStale([olderPlaceholder, newer], chatRow)).toBe(true);
+    expect(
+      isHeadStale([olderPlaceholder, newer], {
+        last_message: newer,
+        last_message_at: newer.timestamp,
+      }),
+    ).toBe(true);
+
+    const sameTimestampPlaceholder = message({
+      ...olderPlaceholder,
+      timestamp: newer.timestamp,
+      media: {
+        id: "notification-media:11111111-1111-4111-8111-111111111111",
+        kind: "image",
+      } as unknown as Message["media"],
+    });
+    expect(isHeadStale([newer, sameTimestampPlaceholder], chatRow)).toBe(true);
+
+    const syntheticSeed = message({
+      id: "notification:c1:1765477980000:abcd1234",
+      timestamp: "2026-12-02T11:00:00.000Z",
+      raw_metadata: {
+        notification_seed: true,
+        notification_synthetic_id: true,
+      },
+    });
+    expect(isHeadStale([syntheticSeed, newer], chatRow)).toBe(true);
+  });
+
+  it("merges a canonical row over its seed and drops placeholder extras", () => {
+    const seeded = message({
+      id: "m2",
+      kind: "image",
+      text: null,
+      timestamp: "2026-12-02T12:02:00.000Z",
+      media: {
+        id: "",
+        kind: "image",
+      } as unknown as Message["media"],
+      raw_metadata: {
+        notification_seed: true,
+        notification_media_placeholder: true,
+      },
+    });
+    const canonical = message({
+      id: "m2",
+      kind: "image",
+      text: null,
+      timestamp: "2026-12-02T12:02:00.000Z",
+      media: {
+        id: "ca7d2498-2b3e-44ff-bea3-7f2950061c66",
+        kind: "image",
+      } as unknown as Message["media"],
+      raw_metadata: null,
+    });
+    const healed = mergeCachedMessages([seeded], [canonical]);
+    expect(healed).toHaveLength(1);
+    expect(healed[0]?.media?.id).toBe("ca7d2498-2b3e-44ff-bea3-7f2950061c66");
+    expect(healed[0]?.raw_metadata).toBeNull();
+    expect(canonicalHealSignature(healed)).toBe("");
+    expect(isHeadStale(healed, { last_message_at: canonical.timestamp })).toBe(
+      false,
+    );
+
+    // A late seed echo can never regress the canonical media row.
+    const regressed = mergeServerMessages(healed, [seeded]);
+    expect(regressed).toHaveLength(1);
+    expect(regressed[0]?.media?.id).toBe(
+      "ca7d2498-2b3e-44ff-bea3-7f2950061c66",
+    );
+    expect(regressed[0]?.raw_metadata).toBeNull();
+  });
+
+  it("replaces a synthetic notification seed with its content-matched canonical row", () => {
+    const seeded = message({
+      id: "notification:c1:1765477980000:abcd1234",
+      kind: "image",
+      text: null,
+      timestamp: "2026-12-02T12:02:00.000Z",
+      media: {
+        id: "",
+        kind: "image",
+      } as unknown as Message["media"],
+      raw_metadata: {
+        notification_seed: true,
+        notification_synthetic_id: true,
+        notification_media_placeholder: true,
+      },
+    });
+    const canonical = message({
+      id: "server-m1",
+      kind: "image",
+      text: null,
+      timestamp: "2026-12-02T12:02:00.000Z",
+      media: {
+        id: "ca7d2498-2b3e-44ff-bea3-7f2950061c66",
+        kind: "image",
+      } as unknown as Message["media"],
+    });
+    const healed = mergeCachedMessages([seeded], [canonical]);
+    expect(healed.map((item) => item.id)).toEqual(["server-m1"]);
+    expect(healed[0]?.media?.id).toBe("ca7d2498-2b3e-44ff-bea3-7f2950061c66");
+    expect(healed[0]?.raw_metadata).toBeNull();
+    expect(isHeadStale(healed, { last_message_at: canonical.timestamp })).toBe(
+      false,
+    );
+  });
+
+  it("includes the canonical-heal signature in the stale-head dedupe key", () => {
+    const canonical = message({
+      id: "m2",
+      kind: "image",
+      timestamp: "2026-12-02T12:02:00.000Z",
+      media: {
+        id: "ca7d2498-2b3e-44ff-bea3-7f2950061c66",
+        kind: "image",
+      } as unknown as Message["media"],
+    });
+    const placeholder = message({
+      ...canonical,
+      media: { id: "", kind: "image" } as unknown as Message["media"],
+      raw_metadata: { notification_media_placeholder: true },
+    });
+    const row = { last_message_at: canonical.timestamp };
+    const staleKey = staleHeadDedupeKey("c1", [placeholder], row);
+    const healedKey = staleHeadDedupeKey("c1", [canonical], row);
+    expect(staleKey).not.toBe(healedKey);
+    expect(staleKey).toContain(canonicalHealSignature([placeholder]));
+    expect(healedKey).toContain(canonicalHealSignature([canonical]));
+    expect(healedKey.endsWith(":")).toBe(true);
   });
 
   it("remembers the pending server unlock confirmation next to the session", () => {

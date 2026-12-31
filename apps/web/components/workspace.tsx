@@ -57,9 +57,11 @@ import {
   mergeCachedChats,
   mergeCachedMessages,
   mergeOlderMessages,
+  mergeServerMessages,
   replaceOptimistic,
   saveChatCache,
   sortMessages,
+  staleHeadDedupeKey,
   upsertMessage,
   withoutDeletedChats,
   type ChatCacheSnapshot,
@@ -440,6 +442,10 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const staleHeadPendingRef = useRef<{ chatId: string; key: string } | null>(
     null,
   );
+  const headFetchTokenRef = useRef(0);
+  const activeHeadFetchRef = useRef<{ chatId: string; token: number } | null>(
+    null,
+  );
 
   const outboxStorageOptions = useCallback((): OutboxStorageOptions | undefined => {
     const currentUser = userRef.current;
@@ -538,6 +544,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     serverChatsLoadedRef.current = false;
     staleHeadRef.current = null;
     staleHeadPendingRef.current = null;
+    activeHeadFetchRef.current = null;
     setChats([]);
     setPreviews({});
     setMessages([]);
@@ -755,14 +762,16 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           messagesRef.current.length > 0
             ? messagesRef.current
             : cacheSnapshotRef.current?.messagesByChat[active];
-        const staleKey = `${active}:${chatRow?.last_message_at ?? ""}`;
+        const staleKey = staleHeadDedupeKey(active, known, chatRow);
         if (isHeadStale(known, chatRow)) {
           if (
             staleHeadRef.current !== staleKey &&
-            staleHeadPendingRef.current?.key !== staleKey
+            staleHeadPendingRef.current?.key !== staleKey &&
+            activeHeadFetchRef.current?.chatId !== active
           ) {
             // Mark the refreshed head only after the message page really
-            // loads; a failed fetch must leave this retryable.
+            // loads; a failed fetch must leave this retryable. An already
+            // in-flight newest-page fetch (chat open/focus) covers this.
             staleHeadPendingRef.current = { chatId: active, key: staleKey };
             setRefreshNonce((value) => value + 1);
           }
@@ -818,10 +827,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             );
             if (activeRows.length > 0) {
               setMessages((current) =>
-                activeRows.reduce(
-                  (next, message) => upsertMessage(next, message),
-                  current,
-                ),
+                mergeServerMessages(current, activeRows),
               );
               setThreadMessages((current) => {
                 let changed = false;
@@ -912,6 +918,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   // Load a conversation, newest page first.
   useEffect(() => {
     if (!chatId) {
+      activeHeadFetchRef.current = null;
       setMessages([]);
       setMessagesChatId(null);
       setMessagesError(null);
@@ -923,6 +930,8 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
 
     let cancelled = false;
     const controller = new AbortController();
+    const headFetchToken = ++headFetchTokenRef.current;
+    activeHeadFetchRef.current = { chatId, token: headFetchToken };
     const cachedRows = cacheSnapshotRef.current?.messagesByChat[chatId] ?? [];
     const hasCachedRows = cachedRows.length > 0;
     setMessages(hasCachedRows ? sortMessages(cachedRows) : []);
@@ -977,12 +986,18 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         }
       })
       .finally(() => {
+        if (activeHeadFetchRef.current?.token === headFetchToken) {
+          activeHeadFetchRef.current = null;
+        }
         if (!cancelled) setMessagesLoading(false);
       });
 
     return () => {
       cancelled = true;
       controller.abort();
+      if (activeHeadFetchRef.current?.token === headFetchToken) {
+        activeHeadFetchRef.current = null;
+      }
     };
   }, [chatId, refreshNonce]);
 
@@ -1272,16 +1287,14 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       return;
     }
+    if (activeHeadFetchRef.current?.chatId === target) return;
+    const headFetchToken = ++headFetchTokenRef.current;
+    activeHeadFetchRef.current = { chatId: target, token: headFetchToken };
     try {
       const page = await api.listMessages(target, { limit: 50 });
       if (activeChatIdRef.current !== target) return;
       const absorbed = absorbServerMessages(page.messages);
-      setMessages((current) =>
-        absorbed.reduce(
-          (next, message) => upsertMessage(next, message),
-          current,
-        ),
-      );
+      setMessages((current) => mergeServerMessages(current, absorbed));
       setThreadMessages((current) => {
         let changed = false;
         const byId = new Map(absorbed.map((message) => [message.id, message]));
@@ -1300,6 +1313,10 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       });
     } catch {
       // Best effort; the outbox timer keeps retrying local sends.
+    } finally {
+      if (activeHeadFetchRef.current?.token === headFetchToken) {
+        activeHeadFetchRef.current = null;
+      }
     }
   }, [absorbServerMessages, reconcileLoadedOutboxRows]);
 
@@ -2887,7 +2904,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             });
           });
           if (isActive) {
-            setMessages((current) => upsertMessage(current, message));
+            setMessages((current) => mergeServerMessages(current, [message]));
             if (message.direction === "incoming") void markRead(message.chat_id);
           }
           const openThreadId = threadParentRef.current
@@ -2969,7 +2986,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           const message =
             absorbServerMessagesRef.current?.([rawMessage])[0] ?? rawMessage;
           if (message.chat_id === chatId) {
-            setMessages((current) => upsertMessage(current, message));
+            setMessages((current) => mergeServerMessages(current, [message]));
           }
           const openThreadId = threadParentRef.current
           ? messageThreadId(threadParentRef.current)

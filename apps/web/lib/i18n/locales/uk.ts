@@ -1634,7 +1634,7 @@ export const uk: Record<TranslationKey, string> = {
   "media.noCacheDir": "This device has no cache directory.",
   "media.noVideoPlayerShare": "This build has no video player — the file opened in the share sheet.",
   "media.notKept": "Not kept on this server",
-  "media.notificationPlaceholder": "This attachment will load when the chat refreshes.",
+  "media.notificationPlaceholder": "Loading attachment…",
   "media.open": "Open",
   "media.openAudio": "Open audio",
   "media.openFailed": "The media could not be opened.",

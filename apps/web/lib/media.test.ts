@@ -18,6 +18,7 @@ import {
   sanitizeMediaIdForCache,
   shouldBlurPreview,
 } from "./media";
+import { dictionaries, SUPPORTED_LOCALES } from "./i18n/locales";
 
 describe("mime and kind classification", () => {
   it("matches mobile kindForMime and file classification", () => {
@@ -101,6 +102,20 @@ describe("placeholder media detection", () => {
     expect(isPlaceholderMedia({ id: "" })).toBe(true);
     expect(isPlaceholderMedia({ id: "notification-media:abc" })).toBe(true);
     expect(isPlaceholderMedia({ id: "media-1" })).toBe(false);
+  });
+
+  it("uses neutral loading copy instead of asking the user to refresh", () => {
+    expect(dictionaries.en["media.notificationPlaceholder"]).toBe(
+      "Loading attachment…",
+    );
+    expect(dictionaries.cs["media.notificationPlaceholder"]).toBe(
+      "Načítám přílohu…",
+    );
+    for (const locale of SUPPORTED_LOCALES) {
+      const copy = dictionaries[locale]["media.notificationPlaceholder"] ?? "";
+      expect(copy.trim(), locale).toBeTruthy();
+      expect(copy, locale).not.toMatch(/refresh|aktualizaci chatu/i);
+    }
   });
 });
 

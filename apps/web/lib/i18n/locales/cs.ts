@@ -1652,7 +1652,7 @@ export const cs: Record<TranslationKey, string> = {
   "media.noCacheDir": "Toto zařízení nemá adresář mezipaměti.",
   "media.noVideoPlayerShare": "Toto sestavení nemá přehrávač videa — soubor se otevřel v panelu sdílení.",
   "media.notKept": "Na tomto serveru se neuchovává",
-  "media.notificationPlaceholder": "Tato příloha se načte po aktualizaci chatu.",
+  "media.notificationPlaceholder": "Načítám přílohu…",
   "media.open": "Otevřít",
   "media.openAudio": "Otevřít audio",
   "media.openFailed": "Média se nepodařilo otevřít.",

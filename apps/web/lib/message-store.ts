@@ -54,8 +54,26 @@ export function upsertMessage(messages: Message[], message: Message): Message[] 
     );
   }
   if (index === -1) return sortMessages([...messages, message]);
+  const existing = messages[index];
+  if (!existing) return messages;
+  // A notification seed/placeholder must never overwrite a canonical row.
+  if (needsCanonicalHeal(message) && !needsCanonicalHeal(existing)) {
+    return messages;
+  }
+  const merged = preserveLocalMediaCaption(message, existing);
+  // A canonical row always supersedes a notification seed, even when the
+  // compact row omits media/raw_metadata: never let the seed's placeholder or
+  // notification markers survive the merge.
+  const dropSeedExtras =
+    isNotificationSeedRow(existing) && !isNotificationSeedRow(message);
   const next = [...messages];
-  next[index] = preserveLocalMediaCaption(message, messages[index]);
+  next[index] = dropSeedExtras
+    ? {
+        ...merged,
+        media: message.media ?? null,
+        raw_metadata: message.raw_metadata ?? null,
+      }
+    : merged;
   return next;
 }
 
@@ -481,6 +499,62 @@ export function cacheMessages(
 }
 
 /**
+ * Match a synthetic notification-seeded row against its canonical server row
+ * when the push carried no message id. Only used for notification synthetic
+ * rows, so ordinary equal-text messages never collapse.
+ */
+export function notificationSeedContentMatches(
+  left: Pick<
+    Message,
+    "chat_id" | "direction" | "kind" | "text" | "sender_id" | "timestamp"
+  >,
+  right: Pick<
+    Message,
+    "chat_id" | "direction" | "kind" | "text" | "sender_id" | "timestamp"
+  >,
+): boolean {
+  if (left.chat_id !== right.chat_id) return false;
+  if (left.direction !== "incoming" || right.direction !== "incoming") {
+    return false;
+  }
+  if ((left.kind ?? "text") !== (right.kind ?? "text")) return false;
+  const leftAt = timeValue(left as Pick<Message, "timestamp">);
+  const rightAt = timeValue(right as Pick<Message, "timestamp">);
+  if (leftAt <= 0 || rightAt <= 0) return false;
+  if (Math.abs(leftAt - rightAt) > 60_000) return false;
+  const leftSender = left.sender_id?.trim() ?? "";
+  const rightSender = right.sender_id?.trim() ?? "";
+  if (leftSender && rightSender && leftSender !== rightSender) return false;
+  return (left.text ?? "") === (right.text ?? "");
+}
+
+/**
+ * Merge server rows into an in-memory log without cache sanitization.
+ * Canonical rows replace matching synthetic notification seeds (even when the
+ * synthetic id differs) so placeholders cannot linger beside their canonical
+ * twin and keep the head stale forever.
+ */
+export function mergeServerMessages(
+  current: readonly Message[],
+  incoming: readonly Message[],
+): Message[] {
+  let next = sortMessages([...current]);
+  for (const message of incoming) {
+    if (!message) continue;
+    if (!isNotificationSeedRow(message)) {
+      next = next.filter(
+        (existing) =>
+          existing.id === message.id ||
+          !isSyntheticNotificationRow(existing) ||
+          !notificationSeedContentMatches(existing, message),
+      );
+    }
+    next = upsertMessage(next, message);
+  }
+  return next;
+}
+
+/**
  * Merge a freshly fetched page/WS rows into the cached log.
  *
  * Incoming server rows supersede cached rows with the same id or `client_id`
@@ -491,15 +565,13 @@ export function mergeCachedMessages(
   cached: readonly Message[],
   incoming: readonly Message[],
 ): Message[] {
-  let next = sortMessages(
-    normalizeCachedMessages(cached),
-  );
+  const base = sortMessages(normalizeCachedMessages(cached));
+  const normalized: Message[] = [];
   for (const raw of incoming) {
     const message = normalizeCachedMessage(raw);
-    if (!message) continue;
-    next = upsertMessage(next, message);
+    if (message) normalized.push(message);
   }
-  return next;
+  return mergeServerMessages(base, normalized);
 }
 
 /**
@@ -517,15 +589,21 @@ export function mergeCachedChats(
   return normalizeCachedChats(incoming);
 }
 
-function isNotificationSeedRow(message: Message): boolean {
+function isSyntheticNotificationRow(message: Message): boolean {
   const raw = isRecord(message.raw_metadata)
     ? (message.raw_metadata as Record<string, unknown>)
     : null;
   return (
     message.id.startsWith("notification:") ||
-    raw?.notification_synthetic_id === true ||
-    raw?.notification_seed === true
+    raw?.notification_synthetic_id === true
   );
+}
+
+function isNotificationSeedRow(message: Message): boolean {
+  const raw = isRecord(message.raw_metadata)
+    ? (message.raw_metadata as Record<string, unknown>)
+    : null;
+  return isSyntheticNotificationRow(message) || raw?.notification_seed === true;
 }
 
 function hasPlaceholderMedia(message: Message): boolean {
@@ -550,9 +628,44 @@ export interface StaleHeadTarget {
 }
 
 /**
+ * Stable signature of every cached row that still needs the canonical server
+ * row (notification seed, synthetic id or placeholder media). It is part of
+ * the workspace's refresh dedupe key: once the canonical merge heals the row,
+ * the signature changes and the same refresh is not requested again.
+ */
+export function canonicalHealSignature(
+  cached: readonly Message[] | undefined,
+): string {
+  if (!cached || cached.length === 0) return "";
+  return cached
+    .filter(needsCanonicalHeal)
+    .map((message) => {
+      const media = message.media as (Message["media"] & { id?: unknown }) | null;
+      const mediaId = typeof media?.id === "string" ? media.id.trim() : "";
+      const seed = isNotificationSeedRow(message) ? "seed" : "row";
+      return `${message.id}:${seed}:${mediaId}:${message.timestamp}`;
+    })
+    .sort()
+    .join("|");
+}
+
+/** Dedupe key for the one stale-head refresh request per chat/state. */
+export function staleHeadDedupeKey(
+  chatId: string,
+  cached: readonly Message[] | undefined,
+  chat: StaleHeadTarget | null | undefined,
+): string {
+  const row = chat?.last_message?.timestamp ?? "";
+  const heal = canonicalHealSignature(cached);
+  return `${chatId}:${chat?.last_message_at ?? ""}:${row}:${heal}`;
+}
+
+/**
  * Whether the server's chat row knows about a newer message than the cached
- * log (or the newest cached row is a synthetic/placeholder seed that still
- * needs the canonical server row). Mirrors mobile `isHeadStale`.
+ * log (or any cached row is a synthetic/placeholder seed that still needs the
+ * canonical server row). Scans the whole cached log, not only the newest row,
+ * so an older placeholder cannot hide behind a newer canonical text row.
+ * Mirrors mobile `isHeadStale`.
  */
 export function isHeadStale(
   cached: readonly Message[] | undefined,
@@ -565,9 +678,10 @@ export function isHeadStale(
   ]
     .filter((value): value is string => value !== null)
     .reduce<number>((latest, value) => Math.max(latest, timestampValue(value)), -1);
+  if (cached.length === 0) return knownAt >= 0;
+  if (cached.some(needsCanonicalHeal)) return true;
   const newest = sortMessages([...cached]).at(-1);
   if (!newest) return knownAt >= 0;
-  if (needsCanonicalHeal(newest)) return true;
   if (knownAt < 0) return false;
   return timeValue(newest) < knownAt;
 }
