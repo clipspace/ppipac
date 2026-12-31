@@ -18,12 +18,13 @@ import {
   downloadFileName,
   fitMediaBox,
   formatClock,
-  friendlyMediaErrorCopy,
   isPlaceholderMedia,
   mediaAspectRatio,
+  mediaErrorCopyKey,
   mediaFileCardCopy,
   mediaWaveform,
   placeholderCardBox,
+  triggerDownload,
   type MediaBox,
 } from "@/components/media-helpers";
 import {
@@ -44,6 +45,10 @@ import {
   RetryIcon,
 } from "@/components/ui/icons";
 import { ApiError, api, apiErrorCode } from "@/lib/api";
+import {
+  mediaViewOnceState,
+  previewThumbnailAvailable,
+} from "@/lib/media";
 import { SLOW_FILE_MS, mediaErrorKey } from "@/lib/drive-offload";
 import { formatDuration, mediaKindLabel } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/provider";
@@ -323,7 +328,8 @@ export function MediaView({
 }: MediaViewProps) {
   const { t } = useI18n();
   const media = message.media;
-  const isViewOnce = message.view_once;
+  const isViewOnce = Boolean(message.view_once || media?.view_once);
+  const viewed = Boolean(message.viewed_at || media?.viewed_at);
   const archivedCopy = message.deleted && Boolean(media);
   const placeholderMedia = isPlaceholderMedia(media);
   const [status, setStatus] = useState<MediaStatus>("idle");
@@ -338,6 +344,8 @@ export function MediaView({
   const [viewerOpen, setViewerOpen] = useState(false);
   const [activeViewerKey, setActiveViewerKey] = useState<string | null>(null);
   const objectUrlRef = useRef<string | null>(null);
+  /** Media id whose bytes are already loaded into `url`. */
+  const loadedMediaIdRef = useRef<string | null>(null);
   /** Repeats what failed: a load, the one opening, revealing or a download. */
   const retryRef = useRef<(() => void) | null>(null);
   const aliveRef = useRef(true);
@@ -345,13 +353,21 @@ export function MediaView({
   mediaIdRef.current = media?.id ?? null;
   const preferences = usePreferences();
   const keepViewOnce = preferences["archive.keep_view_once"] !== false;
-  const revealArchived = Boolean(
-    archivedCopy ||
-      revealed ||
-      (isViewOnce &&
-        keepViewOnce &&
-        (opened || Boolean(message.viewed_at))),
-  );
+  const viewOnceState = media
+    ? mediaViewOnceState({
+        viewOnce: isViewOnce,
+        viewed,
+        opened,
+        revealed: Boolean(revealed || message.revealed_at || media.revealed_at),
+        archivedCopy,
+        keepViewOnce,
+        thumbnailAvailable: previewThumbnailAvailable(media, isViewOnce),
+      })
+    : null;
+  const consumed = Boolean(viewOnceState?.consumed);
+  const waitingToOpen = Boolean(viewOnceState?.waitingToOpen);
+  const revealArchived = Boolean(viewOnceState?.revealArchived);
+  const exportable = Boolean(viewOnceState?.exportable);
   const stillCurrent = (mediaId: string) =>
     aliveRef.current && mediaIdRef.current === mediaId;
 
@@ -375,9 +391,6 @@ export function MediaView({
   const queueItems = useViewerQueue();
   const ownKey =
     media && !placeholderMedia ? viewerKeyForMessage(message) : null;
-  const unopenedViewOnce = Boolean(
-    isViewOnce && !opened && !revealed && !message.viewed_at && !archivedCopy,
-  );
   const ownItem = useMemo<ViewerMediaItem | null>(() => {
     if (!media || !ownKey || placeholderMedia) return null;
     if (
@@ -387,7 +400,9 @@ export function MediaView({
     ) {
       return null;
     }
-    if (unopenedViewOnce) return null;
+    // Neither an unopened view-once (no bytes before the tap) nor a consumed
+    // one (the server deleted it) may enter the swipe/zoom/viewer queue.
+    if (waitingToOpen || consumed) return null;
     return {
       key: ownKey,
       messageId: message.id,
@@ -396,24 +411,18 @@ export function MediaView({
       senderLabel,
       kind: media.kind,
       reveal: revealArchived,
-      exportable: !isViewOnce
-        ? true
-        : revealed ||
-          ((opened || Boolean(message.viewed_at)) && keepViewOnce),
+      exportable,
     };
   }, [
-    archivedCopy,
-    isViewOnce,
-    keepViewOnce,
+    consumed,
+    exportable,
     media,
     message,
-    opened,
     ownKey,
     placeholderMedia,
     revealArchived,
-    revealed,
     senderLabel,
-    unopenedViewOnce,
+    waitingToOpen,
   ]);
 
   const viewerItems = useMemo<readonly ViewerMediaItem[]>(() => {
@@ -480,6 +489,7 @@ export function MediaView({
       URL.revokeObjectURL(objectUrlRef.current);
       objectUrlRef.current = null;
     }
+    loadedMediaIdRef.current = null;
     setUrl(null);
     setStatus("idle");
     setError(null);
@@ -491,6 +501,20 @@ export function MediaView({
     setActiveViewerKey(null);
     retryRef.current = null;
   }, [media?.id]);
+
+  // A consumed view-once has nothing left to show: drop any blob URL and keep
+  // the lightbox closed instead of leaving stale bytes around.
+  useEffect(() => {
+    if (!consumed) return;
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+    loadedMediaIdRef.current = null;
+    setUrl(null);
+    setViewerOpen(false);
+    setActiveViewerKey(null);
+  }, [consumed, media?.id]);
 
   useEffect(() => {
     if (!ownItem || !media) return;
@@ -510,6 +534,7 @@ export function MediaView({
     if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
     const next = URL.createObjectURL(blob);
     objectUrlRef.current = next;
+    loadedMediaIdRef.current = media?.id ?? null;
     setUrl(next);
     setStatus("ready");
   }
@@ -531,14 +556,16 @@ export function MediaView({
       return;
     }
     // Never surface raw API/runtime errors in the bubble.
-    setError(friendlyMediaErrorCopy(media?.kind));
+    setError(t(mediaErrorCopyKey(media?.kind)));
   }
 
-  // Auto-load ordinary media. View-once and documents wait for an explicit
-  // action so the media endpoint's one-time rules are respected.
+  // Auto-load ordinary media. Unopened view-once waits for the explicit open;
+  // an opened kept/revealed view-once may load its archived copy, while a
+  // consumed one stays a placeholder forever.
   useEffect(() => {
     if (!media || placeholderMedia || media.kind === "document") return;
-    if (isViewOnce && !archivedCopy) return;
+    if (waitingToOpen || consumed) return;
+    if (loadedMediaIdRef.current === media.id) return;
     let cancelled = false;
     setStatus("loading");
     setError(null);
@@ -557,7 +584,19 @@ export function MediaView({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [media?.id, isViewOnce, archivedCopy, attempt, placeholderMedia]);
+  }, [
+    media?.id,
+    media?.kind,
+    isViewOnce,
+    viewed,
+    opened,
+    keepViewOnce,
+    consumed,
+    waitingToOpen,
+    revealArchived,
+    attempt,
+    placeholderMedia,
+  ]);
 
   async function openOnce() {
     if (!media || busy) return;
@@ -622,20 +661,10 @@ export function MediaView({
     setStatus("idle");
     try {
       const blob = await api.mediaBlob(mediaId, {
-        reveal: revealArchived || isViewOnce,
+        reveal: revealArchived,
       });
       if (!stillCurrent(mediaId)) return;
-      const objectUrl = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = objectUrl;
-      anchor.download = downloadFileName(media);
-      anchor.click();
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
-      if (isViewOnce) {
-        setOpened(true);
-        setRevealed(true);
-        setBlob(blob);
-      }
+      triggerDownload(blob, downloadFileName(media));
     } catch (cause) {
       if (stillCurrent(mediaId)) {
         handleFailure(cause, () => void downloadDocument());
@@ -715,6 +744,32 @@ export function MediaView({
     );
   }
 
+  if (consumed) {
+    if (isTile) {
+      return (
+        <MediaTileState>
+          <EyeIcon className="h-6 w-6 opacity-75" />
+          <span className={`line-clamp-2 text-[11px] leading-4 ${BUBBLE_MUTED}`}>
+            {t("media.alreadyViewed")}
+          </span>
+        </MediaTileState>
+      );
+    }
+    return (
+      <div
+        className={`w-full max-w-[280px] space-y-1.5 p-2.5 text-[13px] leading-5 ${BUBBLE_CARD}`}
+      >
+        <p className="flex items-center gap-2 text-current">
+          <EyeIcon className="h-4 w-4 shrink-0" />
+          {t("media.alreadyViewed")}
+        </p>
+        <p className={`text-[11px] leading-4 ${BUBBLE_MUTED}`}>
+          {t("media.notKept")}
+        </p>
+      </div>
+    );
+  }
+
   if (status === "gone") {
     if (isTile) {
       return (
@@ -739,23 +794,38 @@ export function MediaView({
         </div>
       );
     }
+    if (!keepViewOnce) {
+      return (
+        <div
+          className={`w-full max-w-[280px] min-h-16 space-y-1.5 p-2.5 text-[13px] leading-5 ${BUBBLE_CARD}`}
+        >
+          <p className="flex items-center gap-2 text-current">
+            <EyeIcon className="h-4 w-4 shrink-0" />
+            {t("media.alreadyViewed")}
+          </p>
+          <p className={`text-[11px] leading-4 ${BUBBLE_MUTED}`}>
+            {t("media.notKept")}
+          </p>
+        </div>
+      );
+    }
     return (
       <div
         className={`w-full max-w-[280px] min-h-16 space-y-2 p-2.5 text-[13px] leading-5 ${BUBBLE_CARD}`}
       >
         <p className="text-current">
-          This view-once media has already been opened.
+          {t("err.viewOnceOpened")}
         </p>
         <p className={`text-[11px] leading-4 ${BUBBLE_MUTED}`}>
           It is archived on the server. Reveal it to keep it in this history.
         </p>
-        {!revealed ? (
+        {!(revealed || archivedCopy || message.revealed_at || media?.revealed_at) ? (
           <BubbleButton
             className="mt-1"
             onClick={() => setConfirmReveal(true)}
             disabled={busy}
           >
-            Reveal archived media
+            {t("message.revealArchivedCopy")}
           </BubbleButton>
         ) : null}
         {confirmReveal ? (
@@ -793,7 +863,7 @@ export function MediaView({
     );
   }
 
-  if (isViewOnce && !opened && !revealed && !message.viewed_at && !archivedCopy) {
+  if (waitingToOpen) {
     if (isTile) {
       return (
         <MediaTileState
@@ -826,44 +896,6 @@ export function MediaView({
         <BubbleButton onClick={openOnce} disabled={busy}>
           {busy ? "Opening…" : "Open once"}
         </BubbleButton>
-      </div>
-    );
-  }
-
-  if (isViewOnce && !opened && !revealed && !archivedCopy) {
-    if (isTile) {
-      return (
-        <MediaTileState>
-          <EyeIcon className="h-6 w-6 opacity-75" />
-          <span className={`line-clamp-2 text-[11px] leading-4 ${BUBBLE_MUTED}`}>
-            Opened once
-          </span>
-        </MediaTileState>
-      );
-    }
-    return (
-      <div
-        className={`w-full max-w-[280px] space-y-2 p-2.5 text-[13px] leading-5 ${BUBBLE_CARD}`}
-      >
-        <p className="text-current">Opened once.</p>
-        <p className={`text-[11px] leading-4 ${BUBBLE_MUTED}`}>
-          The one-time copy is consumed. You can reveal the archived copy from
-          your server.
-        </p>
-        {!confirmReveal ? (
-          <BubbleButton
-            onClick={() => setConfirmReveal(true)}
-            disabled={busy}
-          >
-            Reveal archived media
-          </BubbleButton>
-        ) : (
-          <RevealConfirm
-            busy={busy}
-            onCancel={() => setConfirmReveal(false)}
-            onConfirm={reveal}
-          />
-        )}
       </div>
     );
   }
@@ -966,7 +998,7 @@ export function MediaView({
     }
     return (
       <MediaProblem
-        text={error ?? friendlyMediaErrorCopy(media.kind)}
+        text={error ?? t(mediaErrorCopyKey(media.kind))}
         preview={preview ? { url: preview, alt: description } : null}
         busy={busy}
         onRetry={() => retryRef.current?.()}

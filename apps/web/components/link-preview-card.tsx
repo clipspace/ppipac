@@ -11,6 +11,7 @@ import {
   linkPreviewEndpointPath,
   linkPreviewFallbackCard,
   linkPreviewImageProxyPath,
+  isSafeHttpUrl,
   normalizeLinkPreview,
   normalizeLinkPreviewCard,
   normalizeUrl,
@@ -105,12 +106,16 @@ function requestPreview(url: string, token: string | null): Promise<LinkPreview 
 }
 
 /** Fetch a proxied preview image with the session token and expose a blob URL. */
-function useProxyImage(rawUrl: string | null, token: string | null): string | null {
+function useProxyImage(
+  rawUrl: string | null,
+  token: string | null,
+  disabled: boolean,
+): string | null {
   const [src, setSrc] = useState<string | null>(null);
 
   useEffect(() => {
     setSrc(null);
-    if (!rawUrl) return;
+    if (disabled || !rawUrl) return;
     const path = linkPreviewImageProxyPath(rawUrl);
     if (!path) return;
     let cancelled = false;
@@ -136,7 +141,7 @@ function useProxyImage(rawUrl: string | null, token: string | null): string | nu
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [rawUrl, token]);
+  }, [disabled, rawUrl, token]);
 
   return src;
 }
@@ -230,12 +235,14 @@ function LinkPreviewCardInner({
 
   const fallback = useMemo(() => linkPreviewFallbackCard(url), [url]);
   const imageSrc = useProxyImage(
-    imageFailed || !model?.imageUrl ? null : model.imageUrl,
+    disabled || imageFailed || !model?.imageUrl ? null : model.imageUrl,
     token,
+    disabled,
   );
   const faviconSrc = useProxyImage(
-    faviconFailed || !model?.faviconUrl ? null : model.faviconUrl,
+    disabled || faviconFailed || !model?.faviconUrl ? null : model.faviconUrl,
     token,
+    disabled,
   );
 
   useEffect(() => {
@@ -288,6 +295,7 @@ function LinkPreviewCardInner({
 
   const hint = t(LINK_PREVIEW_I18N_KEYS.hint);
   const target = model ?? fallback;
+  if (!target || !isSafeHttpUrl(target.href)) return null;
   const label = t(LINK_PREVIEW_I18N_KEYS.open, {
     title: target.title || target.siteName || target.host,
   });

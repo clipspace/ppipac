@@ -35,6 +35,7 @@ import {
   ThreadIcon,
   TrashIcon,
 } from "@/components/ui/icons";
+import { isApiError } from "@/lib/api";
 import type { Capabilities, ChatSource } from "@/lib/beta";
 import {
   isDispatchUncertain,
@@ -54,10 +55,10 @@ import {
   messageKindLabel,
   splitMentions,
 } from "@/lib/format";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { captionRetryTarget } from "@/lib/media-group";
 import { isOptimisticId } from "@/lib/message-store";
-import { previewUrlForMessage } from "@/lib/link-preview";
+import { previewUrlForCaption, previewUrlForMessage } from "@/lib/link-preview";
 import { resolveReplyQuote } from "@/lib/reply-quote";
 import { isOutboxPausedMessage, outboxWaitReason } from "@/lib/outbox";
 import { isMessagePinnedAt, PIN_DURATIONS } from "@/lib/pinned";
@@ -124,6 +125,34 @@ const STATUS_COPY = {
 
 const MENU_ITEM_CLASS =
   "flex min-h-11 w-full items-center gap-2.5 px-3 text-left text-meta leading-[18px] text-ink transition-colors hover:bg-paper-sunk focus-visible:bg-paper-sunk focus-visible:outline-none disabled:opacity-50";
+
+function messageActionErrorKey(
+  cause: unknown,
+  fallback: TranslationKey,
+): TranslationKey {
+  if (isApiError(cause)) {
+    if (cause.kind === "locked") return "err.vaultLocked";
+    if (cause.status === 401) return "err.sessionEnded";
+    if (cause.kind === "server_unreachable") return "err.unreachable";
+    if (cause.kind === "unsupported") return "err.unsupportedCapability";
+  }
+  return fallback;
+}
+
+function pinActionErrorKey(
+  cause: unknown,
+  fallback: TranslationKey,
+): TranslationKey {
+  if (isApiError(cause)) {
+    if (cause.code === "pin_limit") return "chat.pinLimit";
+    if (cause.kind === "gone") return "chat.pinGone";
+    if (cause.code === "pin_forbidden") return "chat.pinForbidden";
+    if (cause.kind === "forbidden") return "chat.pinForbidden";
+    if (cause.kind === "unsupported") return "chat.pinUnsupported";
+    if (cause.kind === "bad_request") return "chat.pinBadRequest";
+  }
+  return messageActionErrorKey(cause, fallback);
+}
 
 export function MessageItem({
   message,
@@ -320,12 +349,10 @@ export function MessageItem({
       disabled: linkPreviewsDisabled,
       hidden,
     }) ??
-    (caption
-      ? previewUrlForMessage(caption, {
-          disabled: linkPreviewsDisabled,
-          hidden,
-        })
-      : null);
+    previewUrlForCaption(message, caption, {
+      disabled: linkPreviewsDisabled,
+      hidden,
+    });
 
   async function pinFor(durationSeconds: number) {
     if (!onPin || pinBusy) return;
@@ -336,9 +363,7 @@ export function MessageItem({
     try {
       await onPin(message, durationSeconds);
     } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "The message could not be pinned.",
-      );
+      setError(t(pinActionErrorKey(cause, "chat.pinFailed")));
     } finally {
       setPinBusy(false);
     }
@@ -353,11 +378,7 @@ export function MessageItem({
     try {
       await onUnpin(message);
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "The message could not be unpinned.",
-      );
+      setError(t(pinActionErrorKey(cause, "chat.pinUnpinFailed")));
     } finally {
       setPinBusy(false);
     }
@@ -381,7 +402,7 @@ export function MessageItem({
       await onDelete(message, forEveryone);
       setDeleteOpen(false);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The message was not deleted.");
+      setError(t(messageActionErrorKey(cause, "chat.action.deleteFailed")));
     } finally {
       setDeleting(null);
     }
@@ -393,7 +414,7 @@ export function MessageItem({
     try {
       await onReveal(message);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The message could not be revealed.");
+      setError(t(messageActionErrorKey(cause, "chat.action.revealFailed")));
     } finally {
       setRevealing(false);
     }
@@ -881,10 +902,9 @@ export function MessageItem({
                 onClick={() => {
                   void onReact?.(message, emoji).catch((cause) => {
                     pushToast({
-                      message:
-                        cause instanceof Error
-                          ? cause.message
-                          : "The reaction was not sent.",
+                      message: t(
+                        messageActionErrorKey(cause, "chat.action.reactFailed"),
+                      ),
                       tone: "error",
                     });
                   });
@@ -1079,10 +1099,9 @@ export function MessageItem({
                         setMenuOpen(false);
                         void onRemind(message, at).catch((cause: unknown) => {
                           pushToast({
-                            message:
-                              cause instanceof Error
-                                ? cause.message
-                                : "The reminder was not created.",
+                            message: t(
+                              messageActionErrorKey(cause, "chat.reminderFailed"),
+                            ),
                             tone: "error",
                           });
                         });

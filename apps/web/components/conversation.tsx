@@ -30,7 +30,7 @@ import {
   searchTimestamp,
 } from "@/lib/chat-search";
 import { chatAllowsLinkPreviews } from "@/lib/link-preview";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 import {
   groupedMediaForDisplay,
   pairMediaCaptions,
@@ -47,6 +47,19 @@ import { activePinnedMessages, cyclePinIndex } from "@/lib/pinned";
 import {
   collectMissingReplyTargets,
 } from "@/lib/reply-quote";
+
+function conversationErrorKey(
+  cause: unknown,
+  fallback: TranslationKey,
+): TranslationKey {
+  if (isApiError(cause)) {
+    if (cause.kind === "locked") return "err.vaultLocked";
+    if (cause.status === 401) return "err.sessionEnded";
+    if (cause.kind === "server_unreachable") return "err.unreachable";
+    if (cause.kind === "unsupported") return "err.unsupportedCapability";
+  }
+  return fallback;
+}
 
 interface ConversationProps {
   chat: Chat | null;
@@ -522,7 +535,7 @@ export function Conversation({
             <p className="mt-2 text-message leading-[21.75px] text-moss">
               {unreachable
                 ? "This conversation needs the chat list and its messages from the server. Check that ppipac is running, then try again."
-                : catalogError.message}
+                : t("chat.messagesLoadFailed")}
             </p>
             <Button variant="secondary" size="sm" className="mt-4" onClick={onRetry}>
               <RetryIcon className="h-4 w-4" />
@@ -695,9 +708,7 @@ export function Conversation({
                       setPinError(null);
                       void onUnpinMessage(activePin.id).catch((cause: unknown) => {
                         setPinError(
-                          cause instanceof Error
-                            ? cause.message
-                            : "The message could not be unpinned.",
+                          t(conversationErrorKey(cause, "chat.pinUnpinFailed")),
                         );
                       });
                     }}
@@ -797,7 +808,7 @@ export function Conversation({
                 This conversation could not load.
               </p>
               <p className="mt-2 text-message leading-[21.75px] text-moss">
-                {error.message}
+                {t("chat.messagesLoadFailed")}
               </p>
               <Button variant="secondary" size="sm" className="mt-4" onClick={onRetry}>
                 <RetryIcon className="h-4 w-4" />

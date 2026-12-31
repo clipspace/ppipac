@@ -12,6 +12,7 @@ import {
   SOURCE_LABELS,
   supportsNativePollVoting,
 } from "@/lib/capabilities";
+import { translate, type TranslationKey } from "@/lib/i18n/locales";
 
 export const MIN_POLL_OPTIONS = 2;
 export const MAX_POLL_OPTIONS = 10;
@@ -139,6 +140,24 @@ export function validatePollDraft(
       ...(expiresAt ? { expires_at: expiresAt } : {}),
     },
   };
+}
+
+const POLL_DRAFT_ERROR_KEYS: Record<string, TranslationKey> = {
+  "Write a question.": "poll.errorQuestionRequired",
+  "Keep the question under 500 characters.": "poll.errorQuestionTooLong",
+  "Add at least two options.": "poll.errorMinOptions",
+  "A poll can have at most ten options.": "poll.errorMaxOptions",
+  "Each option needs different text.": "poll.errorDuplicateOptions",
+  "Keep this option under 200 characters.": "poll.errorOptionTooLong",
+  "Write text for this option.": "poll.errorMinOptions",
+  "That expiry date is not valid.": "pollComposer.closesHint",
+  "The expiry must be in the future.": "pollComposer.closesHint",
+};
+
+/** Existing i18n key for a validation string, so the UI never shows English copy. */
+export function pollDraftErrorKey(raw: string | null | undefined): TranslationKey | null {
+  if (typeof raw !== "string") return null;
+  return POLL_DRAFT_ERROR_KEYS[raw.trim()] ?? null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -837,7 +856,6 @@ export function voterNamesForOption(poll: Poll, optionId: string): string[] {
       if (seenNames.has(name)) return;
       seenNames.add(name);
     }
-    seenNames.add(name);
     names.push(name);
   };
   for (const voter of pollVotersForOption(poll, optionId)) {
@@ -1476,62 +1494,92 @@ function pollVoteApiError(cause: unknown): { status: number; code: string } | nu
   return null;
 }
 
+const KNOWN_SAFE_VOTE_ERRORS: Record<string, TranslationKey> = {
+  "This poll is closed.": "err.votePollClosed",
+  "You have already voted in this poll.": "err.alreadyVoted",
+  "This source does not support that action.": "err.voteUnavailable",
+  "That account is no longer connected.": "err.accountNotFound",
+  "That account is no longer on this server.": "err.accountNotFound",
+  "Your session has ended. Sign in again.": "err.sessionEnded",
+  "The vault is locked. Unlock to continue.": "err.vaultLocked",
+  "The server did not answer in time.": "err.timeout",
+  "The server cannot be reached. Check that it is running.": "err.couldNotReachServer",
+  "The bridge for this source is not reachable.":
+    "err.voteBridgeDown",
+};
+
+function bridgeDownKey(source?: ChatSource | null): TranslationKey {
+  return source && source !== "whatsapp"
+    ? "err.voteBridgeDownOther"
+    : "err.voteBridgeDown";
+}
+
 /**
- * Map a rejected vote to short, safe copy. Server message text is never
- * printed; only a client error raised with people-facing copy is kept.
+ * Localized copy key for a rejected vote. Server message text is never
+ * printed: the key comes from the ApiError code/status, or from a known-safe
+ * API display message when the error was wrapped by the workspace. Anything
+ * else falls back to the generic "vote not saved" key.
  */
-export function pollVoteErrorMessage(
+export function pollVoteErrorKey(
   cause: unknown,
   source?: ChatSource | null,
-): string {
+): TranslationKey {
   const api = pollVoteApiError(cause);
   if (api) {
     if (api.status === 0) {
-      return api.code === "timeout"
-        ? "The server did not answer in time."
-        : "You're offline. Try again when you're connected.";
+      return api.code === "timeout" ? "err.timeout" : "err.voteOffline";
     }
     switch (api.code) {
       case "unsupported_capability":
-        return "Voting isn't available for this chat.";
+        return "err.voteUnavailable";
       case "poll_secret_unavailable":
-        return "WhatsApp didn't share this poll's secret, so it can't be voted from here.";
+        return "err.voteSecretUnavailable";
       case "poll_closed":
       case "gone":
-        return "This poll is closed.";
+        return "err.votePollClosed";
       case "already_voted":
-        return "You have already voted in this poll.";
+        return "err.alreadyVoted";
       case "bad_request":
-        return "That choice isn't valid for this poll.";
+        return "err.badChoice";
       case "bridge_unavailable":
-        return source && source !== "whatsapp"
-          ? "The connection to this source is down. Try again in a moment."
-          : "The WhatsApp connection is down. Try again in a moment.";
+        return bridgeDownKey(source);
       case "account_not_found":
-        return "That account is no longer on this server.";
+        return "err.accountNotFound";
       default:
         break;
     }
     switch (api.status) {
       case 401:
-        return "Your session has ended. Sign in again.";
+        return "err.sessionEnded";
       case 410:
-        return "This poll is closed.";
+        return "err.votePollClosed";
       case 423:
-        return "The vault is locked. Unlock to continue.";
+        return "err.vaultLocked";
       case 502:
-        return source && source !== "whatsapp"
-          ? "The connection to this source is down. Try again in a moment."
-          : "The WhatsApp connection is down. Try again in a moment.";
+        return bridgeDownKey(source);
       default:
-        return "Your vote was not saved.";
+        return "err.voteNotSaved";
     }
   }
   if (cause instanceof Error) {
-    const message = cause.message.trim();
-    if (message) return message;
+    const known = KNOWN_SAFE_VOTE_ERRORS[cause.message.trim()];
+    if (known) {
+      if (known === "err.voteBridgeDown") return bridgeDownKey(source);
+      return known;
+    }
   }
-  return "Your vote was not saved.";
+  return "err.voteNotSaved";
+}
+
+/**
+ * Map a rejected vote to short, safe English copy. Server message text is
+ * never printed; unknown non-ApiError messages collapse to generic copy.
+ */
+export function pollVoteErrorMessage(
+  cause: unknown,
+  source?: ChatSource | null,
+): string {
+  return translate("en", pollVoteErrorKey(cause, source));
 }
 
 export const voteErrorMessage = pollVoteErrorMessage;

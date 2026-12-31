@@ -1,6 +1,11 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { Message } from "@ppipac/contracts";
 
+import { PollCard } from "@/components/poll-card";
 import type { Poll } from "@/lib/beta";
+import { I18nProvider } from "@/lib/i18n/provider";
 import { FALLBACK_CAPABILITIES } from "@/lib/capabilities";
 import {
   MAX_POLL_OPTIONS,
@@ -23,6 +28,7 @@ import {
   pollCountLabel,
   pollCountsArePartial,
   pollDirectoryName,
+  pollDraftErrorKey,
   pollExpired,
   pollExpiryLabel,
   pollExpiryText,
@@ -44,6 +50,7 @@ import {
   pollVoteAffordance,
   pollVoteCount,
   pollVoteDisplayState,
+  pollVoteErrorKey,
   pollVoteErrorMessage,
   pollVoteFailure,
   pollVoteHint,
@@ -457,6 +464,28 @@ describe("voter names", () => {
       ],
     });
     expect(voterNamesForOption(value, "a")).toEqual(["Ada", "Grace"]);
+  });
+
+  it("keeps mixed id and name-only voters with the same display name", () => {
+    const value = poll({
+      native: true,
+      voters: [{ id: "1@s.whatsapp.net", name: "Ada", options: ["a"] }],
+      votes: [
+        {
+          option_id: "a",
+          voter_id: "",
+          voter_name: "Ada",
+          at: NOW.toISOString(),
+        },
+        {
+          option_id: "a",
+          voter_id: "",
+          voter_name: "Ada",
+          at: NOW.toISOString(),
+        },
+      ],
+    });
+    expect(voterNamesForOption(value, "a")).toEqual(["Ada", "Ada"]);
   });
 
   it("returns nothing for an anonymous poll with no known names", () => {
@@ -1040,6 +1069,38 @@ describe("poll voters, directory, avatars and option rows", () => {
   });
 });
 
+describe("poll draft error keys", () => {
+  it("maps every validator message to an existing i18n key", () => {
+    expect(pollDraftErrorKey("Write a question.")).toBe("poll.errorQuestionRequired");
+    expect(pollDraftErrorKey("Keep the question under 500 characters.")).toBe(
+      "poll.errorQuestionTooLong",
+    );
+    expect(pollDraftErrorKey("Add at least two options.")).toBe(
+      "poll.errorMinOptions",
+    );
+    expect(pollDraftErrorKey("A poll can have at most ten options.")).toBe(
+      "poll.errorMaxOptions",
+    );
+    expect(pollDraftErrorKey("Each option needs different text.")).toBe(
+      "poll.errorDuplicateOptions",
+    );
+    expect(pollDraftErrorKey("Keep this option under 200 characters.")).toBe(
+      "poll.errorOptionTooLong",
+    );
+    expect(pollDraftErrorKey("Write text for this option.")).toBe(
+      "poll.errorMinOptions",
+    );
+    expect(pollDraftErrorKey("That expiry date is not valid.")).toBe(
+      "pollComposer.closesHint",
+    );
+    expect(pollDraftErrorKey("The expiry must be in the future.")).toBe(
+      "pollComposer.closesHint",
+    );
+    expect(pollDraftErrorKey("some unknown message")).toBeNull();
+    expect(pollDraftErrorKey(null)).toBeNull();
+  });
+});
+
 describe("poll composer options validation", () => {
   it("trims and accepts valid options", () => {
     expect(validatePollOptions(["  Park ", "Cafe"])).toEqual({
@@ -1293,13 +1354,77 @@ describe("optimistic poll updates", () => {
     expect(pollVoteErrorMessage({ status: 500, code: "internal_error" })).toBe(
       "Your vote was not saved.",
     );
-    expect(pollVoteErrorMessage(new Error("Offline now"))).toBe("Offline now");
+    // Non-ApiError raw text is never echoed; only known-safe API copy maps.
+    expect(pollVoteErrorMessage(new Error("Offline now"))).toBe(
+      "Your vote was not saved.",
+    );
+    expect(pollVoteErrorMessage(new Error("This poll is closed."))).toBe(
+      "This poll is closed.",
+    );
     expect(pollVoteErrorMessage("boom")).toBe("Your vote was not saved.");
+    expect(pollVoteErrorMessage(new Error("stack trace: /srv/secret"))).toBe(
+      "Your vote was not saved.",
+    );
+    expect(pollVoteErrorKey({ status: 410, code: "gone" })).toBe(
+      "err.votePollClosed",
+    );
+    expect(
+      pollVoteErrorKey({ status: 502, code: "bridge_unavailable" }, "instagram"),
+    ).toBe("err.voteBridgeDownOther");
+    expect(pollVoteErrorKey(new Error("raw sidecar text"))).toBe("err.voteNotSaved");
 
     const original = poll();
     expect(rollbackPollVote(original, null)).toBe(original);
     expect(rollbackPollVote(original, undefined)).toBe(original);
     const fresh = poll({ totals: [{ option_id: "a", count: 3 }] });
     expect(rollbackPollVote(original, fresh)).toBe(fresh);
+  });
+});
+
+describe("PollCard settled ballot UI", () => {
+  it("keeps a past ballot editable while the poll is open", () => {
+    const message = {
+      id: "message-1",
+      chat_id: "chat-1",
+      sender_id: "u1",
+      direction: "incoming",
+      kind: "poll",
+      text: null,
+      media: null,
+      timestamp: NOW.toISOString(),
+      edited_at: null,
+      deleted: false,
+      deleted_at: null,
+      deleted_reason: null,
+      view_once: false,
+      viewed_at: null,
+      reply_to: null,
+      reactions: [],
+      status: "sent",
+      raw_metadata: null,
+    } as Message;
+    const html = renderToStaticMarkup(
+      createElement(I18nProvider, {
+        initialLocale: "en",
+        children: createElement(PollCard, {
+          poll: poll({
+            votes: [
+              { option_id: "a", voter_id: "u1", at: NOW.toISOString() },
+            ],
+          }),
+          message,
+          source: "telegram",
+          capabilities: FALLBACK_CAPABILITIES.telegram,
+          currentUserId: "u1",
+          canClose: false,
+          onVote: async () => undefined,
+          onClosePoll: async () => undefined,
+        }),
+      }),
+    );
+    expect(html).not.toContain("second vote is not accepted");
+    expect(html).toContain("You voted");
+    const fieldset = html.match(/<fieldset[^>]*>/)?.[0] ?? "";
+    expect(fieldset).not.toContain("disabled");
   });
 });

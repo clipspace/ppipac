@@ -12,9 +12,10 @@ import { createPortal } from "react-dom";
 
 import {
   downloadFileName,
-  friendlyMediaErrorCopy,
   formatClock,
+  mediaErrorCopyKey,
   mediaKindText,
+  triggerDownload,
 } from "@/components/media-helpers";
 import { MediaZoomableImage, type MediaZoomHandle } from "@/components/media-zoom";
 import type { ViewerMediaItem } from "@/components/media-viewer-queue";
@@ -150,21 +151,9 @@ function errorTextFor(
     if (text) return text;
   }
   if (cause instanceof ApiError && cause.kind === "locked") {
-    return "The media is locked. Unlock it to open this file.";
+    return t("err.vaultLocked");
   }
-  return friendlyMediaErrorCopy(kind);
-}
-
-function triggerDownload(blob: Blob, fileName: string) {
-  const objectUrl = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = objectUrl;
-  anchor.download = fileName;
-  anchor.rel = "noopener";
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
+  return t(mediaErrorCopyKey(kind));
 }
 
 function LightboxVideo({
@@ -417,6 +406,12 @@ export function MediaLightbox({
   );
   const media = active?.message.media ?? null;
   const activeIsVideo = active?.kind === "video";
+  const activeViewOnce = Boolean(
+    active?.message.view_once || media?.view_once,
+  );
+  // View-once bytes are only viewable when the row says they are kept or
+  // explicitly revealed (`exportable` mirrors mediaExportable on mobile).
+  const activeAllowed = active !== null && (!activeViewOnce || active.exportable);
 
   const [asset, setAsset] = useState<{ key: string; url: string } | null>(() =>
     ownKey && ownUrl ? { key: ownKey, url: ownUrl } : null,
@@ -488,6 +483,10 @@ export function MediaLightbox({
     let created: string | null = null;
     setError(null);
     setSlow(false);
+    if (!activeAllowed) {
+      setAsset(null);
+      return;
+    }
     if (active.key === ownKey && ownUrl) {
       setAsset({ key: active.key, url: ownUrl });
       return;
@@ -517,7 +516,7 @@ export function MediaLightbox({
         URL.revokeObjectURL(created);
       }
     };
-  }, [active, activeKey, attempt, ownKey, ownUrl, t]);
+  }, [active, activeAllowed, activeKey, attempt, ownKey, ownUrl, t]);
 
   useEffect(
     () => () => {
@@ -612,7 +611,7 @@ export function MediaLightbox({
   if (typeof document === "undefined") return null;
 
   const currentAsset = asset && asset.key === active?.key ? asset : null;
-  const canExport = Boolean(active?.exportable && media);
+  const canExport = Boolean(active?.exportable && media && activeAllowed);
 
   async function loadBlobForExport(activeKeyForExport: string): Promise<Blob> {
     if (currentAsset && currentAsset.key === activeKeyForExport) {
@@ -624,7 +623,9 @@ export function MediaLightbox({
   }
 
   async function runExport(action: "save" | "share") {
-    if (!active || !media || exporting || !active.exportable) return;
+    if (!active || !media || exporting || !active.exportable || !activeAllowed) {
+      return;
+    }
     const itemKey = active.key;
     const itemMedia = media;
     setExportError(null);
@@ -668,9 +669,10 @@ export function MediaLightbox({
     } catch (cause) {
       if (cause instanceof DOMException && cause.name === "AbortError") return;
       setExportError(
-        action === "save"
-          ? `The ${kindLower} could not be saved.`
-          : `The ${kindLower} could not be shared.`,
+        t(
+          action === "save" ? "media.saveKindFailed" : "media.shareKindFailed",
+          { kind: kindLower },
+        ),
       );
       setExportFailedAction(action);
     } finally {
@@ -730,6 +732,16 @@ export function MediaLightbox({
           <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
             <AlertIcon className="h-6 w-6 text-white/80" />
             <p className="text-[13px] leading-5 text-white/80">This media is not available.</p>
+          </div>
+        ) : !activeAllowed ? (
+          <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+            <AlertIcon className="h-6 w-6 text-white/80" />
+            <p className="text-[13px] leading-5 text-white/85">
+              {t("media.alreadyViewed")}
+            </p>
+            <p className="text-[11px] leading-4 text-white/70">
+              {t("media.notKept")}
+            </p>
           </div>
         ) : error ? (
           <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">

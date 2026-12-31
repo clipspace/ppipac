@@ -17,6 +17,7 @@ import {
   canAddPollOption,
   canRemovePollOption,
   newPollDraft,
+  pollDraftErrorKey,
   validatePollDraft,
   type PollDraftErrors,
 } from "@/lib/polls";
@@ -56,6 +57,11 @@ export function PollComposer({
   const kindDetail = kind.native
     ? t("pollComposer.nativeNote", { source: sourceLabel })
     : t("pollComposer.localNote");
+  const translateError = (raw?: string): string | undefined => {
+    if (!raw) return undefined;
+    const key = pollDraftErrorKey(raw);
+    return key ? t(key) : raw;
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -100,6 +106,30 @@ export function PollComposer({
           }
         : current,
     );
+    // Field errors are keyed by option index, so drop the removed one and
+    // shift every error that followed it down with its option.
+    setErrors((current) => {
+      const next: PollDraftErrors = {};
+      let changed = false;
+      for (const [key, value] of Object.entries(current)) {
+        if (!key.startsWith("option-")) {
+          next[key] = value;
+          continue;
+        }
+        const position = Number(key.slice("option-".length));
+        if (!Number.isFinite(position) || position === index) {
+          changed = true;
+          continue;
+        }
+        if (position < index) {
+          next[key] = value;
+        } else {
+          next[`option-${position - 1}`] = value;
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
     setFocusOption(null);
   }
 
@@ -164,7 +194,7 @@ export function PollComposer({
         <Field
           label={t("pollComposer.question")}
           htmlFor={`${baseId}-question`}
-          error={errors.question}
+          error={translateError(errors.question)}
           hint={t("pollComposer.questionHint")}
         >
           <input
@@ -237,7 +267,7 @@ export function PollComposer({
                         role="alert"
                         className="mt-1 text-micro leading-[15.4px] text-danger"
                       >
-                        {optionError}
+                        {translateError(optionError)}
                       </p>
                     ) : null}
                   </div>
@@ -258,7 +288,7 @@ export function PollComposer({
           </div>
           {errors.options ? (
             <p role="alert" className="mt-2 text-micro leading-[15.4px] text-danger">
-              {errors.options}
+              {translateError(errors.options)}
             </p>
           ) : null}
           <button
@@ -305,7 +335,7 @@ export function PollComposer({
           label={t("pollComposer.closes")}
           htmlFor={`${baseId}-expiry`}
           optional
-          error={errors.expiresAt}
+          error={translateError(errors.expiresAt)}
           hint={t("pollComposer.closesHint")}
         >
           <input

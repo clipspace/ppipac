@@ -11,6 +11,7 @@ import {
   mediaFileCardCopy,
   mediaKindForFile,
   mediaPreview,
+  mediaViewOnceState,
   needsReveal,
   previewThumbnailAvailable,
   resolveDownloadFileName,
@@ -217,6 +218,122 @@ describe("thumbnail and preview policy", () => {
         keepViewOnce: false,
       }),
     ).toBe(true);
+  });
+});
+
+describe("media view-once state table", () => {
+  const base = {
+    viewOnce: true,
+    viewed: false,
+    opened: false,
+    revealed: false,
+    keepViewOnce: true,
+    thumbnailAvailable: true,
+  };
+
+  it("auto-loads and allows the viewer for kept already-opened view-once", () => {
+    const kept = mediaViewOnceState({ ...base, viewed: true });
+    expect(kept).toMatchObject({
+      preview: "normal",
+      consumed: false,
+      waitingToOpen: false,
+      revealArchived: true,
+      canAutoLoad: true,
+      canEnterViewer: true,
+      exportable: true,
+    });
+    expect(mediaViewOnceState({ ...base, viewed: true, thumbnailAvailable: false }))
+      .toMatchObject({
+        preview: "placeholder",
+        consumed: false,
+        canAutoLoad: true,
+        canEnterViewer: true,
+        revealArchived: true,
+      });
+  });
+
+  it("blocks unopened view-once from auto-load, viewer, reveal and export", () => {
+    const waiting = mediaViewOnceState(base);
+    expect(waiting).toMatchObject({
+      preview: "placeholder",
+      consumed: false,
+      waitingToOpen: true,
+      revealArchived: false,
+      canAutoLoad: false,
+      canEnterViewer: false,
+      exportable: false,
+    });
+    expect(
+      mediaViewOnceState({ ...base, keepViewOnce: false }),
+    ).toMatchObject({
+      waitingToOpen: true,
+      canAutoLoad: false,
+      exportable: false,
+    });
+  });
+
+  it("locks consumed view-once even when the local session just opened it", () => {
+    const consumed = mediaViewOnceState({
+      ...base,
+      keepViewOnce: false,
+      opened: true,
+      viewed: true,
+    });
+    expect(consumed).toMatchObject({
+      preview: "consumed",
+      consumed: true,
+      waitingToOpen: false,
+      revealArchived: false,
+      canAutoLoad: false,
+      canEnterViewer: false,
+      exportable: false,
+    });
+    expect(
+      mediaViewOnceState({ ...base, keepViewOnce: false, viewed: true }),
+    ).toMatchObject({ consumed: true, exportable: false });
+  });
+
+  it("keeps explicit reveals and deleted archived copies exportable", () => {
+    expect(
+      mediaViewOnceState({
+        ...base,
+        revealed: true,
+        keepViewOnce: false,
+        viewed: true,
+      }),
+    ).toMatchObject({
+      consumed: false,
+      revealArchived: true,
+      canAutoLoad: true,
+      canEnterViewer: true,
+      exportable: true,
+    });
+    expect(
+      mediaViewOnceState({
+        ...base,
+        archivedCopy: true,
+        viewed: true,
+        keepViewOnce: false,
+      }),
+    ).toMatchObject({
+      consumed: false,
+      waitingToOpen: false,
+      revealArchived: true,
+      exportable: true,
+    });
+  });
+
+  it("never locks ordinary media", () => {
+    expect(
+      mediaViewOnceState({ ...base, viewOnce: false, keepViewOnce: false }),
+    ).toMatchObject({
+      preview: "normal",
+      consumed: false,
+      waitingToOpen: false,
+      canAutoLoad: true,
+      canEnterViewer: true,
+      exportable: true,
+    });
   });
 });
 

@@ -3,14 +3,16 @@
 import { useMemo } from "react";
 
 import { Avatar } from "@/components/avatar";
-import {
-  pollVotersByOption,
-  type PollNameLookup,
-} from "@/components/poll-voters";
 import { Modal } from "@/components/ui/dialog";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import type { ChatSource, Poll } from "@/lib/beta";
 import { useI18n } from "@/lib/i18n";
+import {
+  pollCountLabel,
+  pollTally,
+  pollVotersByOption,
+  type PollNameLookup,
+} from "@/lib/polls";
 
 interface PollVotesSheetProps {
   open: boolean;
@@ -36,11 +38,12 @@ export function PollVotesSheet({
   source,
 }: PollVotesSheetProps) {
   const { t } = useI18n();
+  const tally = useMemo(() => pollTally(poll), [poll]);
   const votersByOption = useMemo(
     () => pollVotersByOption(poll, directory),
     [poll, directory],
   );
-  const fallbackLabel = t("poll.anonymous");
+  const fallbackLabel = t("poll.unknownVoter");
   const photosEnabled = Boolean(chatId) && sourceHasProfilePhotos(source);
   const groups = poll.options
     .map((option) => ({
@@ -53,17 +56,18 @@ export function PollVotesSheet({
     <Modal
       open={open}
       onClose={onClose}
-      title={t("poll.options")}
+      title={t("poll.votesTitle")}
       description={poll.question}
       width="sm"
     >
       <div className="space-y-5 pb-[max(0.5rem,var(--safe-bottom))]">
         {groups.map(({ option, voters }) => {
           const count = counts[option.id] ?? 0;
-          const countLabel =
-            count === 1
+          const countLabel = tally.known
+            ? count === 1
               ? t("poll.votesOne", { count })
-              : t("poll.votesMany", { count });
+              : t("poll.votesMany", { count })
+            : pollCountLabel(count, tally);
           return (
             <section key={option.id} className="space-y-1.5">
               <div className="flex items-baseline justify-between gap-3">

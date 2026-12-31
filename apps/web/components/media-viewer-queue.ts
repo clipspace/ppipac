@@ -62,6 +62,13 @@ export function viewerKeyForMessage(message: Message): string | null {
 
 /** Register a mounted media row in the chat-wide viewer queue. */
 export function registerViewerItem(item: ViewerMediaItem): () => void {
+  // A view-once item is swipeable only when it is kept/revealed (exportable).
+  if (
+    (item.message.view_once || item.message.media?.view_once) &&
+    !item.exportable
+  ) {
+    return () => undefined;
+  }
   const entry: QueueEntry = { token: Symbol(item.key), item };
   entries = [...entries, entry];
   rebuild();

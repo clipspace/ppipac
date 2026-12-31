@@ -36,6 +36,8 @@ export interface LinkPreviewMessageLike {
 /** Chat-level flags that keep previews off muted or hidden conversations. */
 export interface LinkPreviewChatLike {
   muted?: boolean | null;
+  notification_level?: string | null;
+  muted_until?: string | null;
   archived?: boolean | null;
   left_at?: string | null;
   snoozed_until?: string | null;
@@ -186,6 +188,59 @@ function splitAuthority(
   return { host, port };
 }
 
+function privateIPv4(host: string): boolean {
+  const parts = host.split(".").map(Number);
+  const [a = 0, b = 0] = parts;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    a >= 224
+  );
+}
+
+/** Loopback, link-local, unique-local and private IP literals and local names. */
+function isPrivateHostname(host: string): boolean {
+  let lower = host.trim().toLowerCase();
+  if (lower.startsWith("[") && lower.endsWith("]")) {
+    lower = lower.slice(1, -1);
+  }
+  lower = lower.replace(/\.$/, "");
+  if (!lower) return true;
+  if (
+    lower === "localhost" ||
+    lower.endsWith(".localhost") ||
+    lower.endsWith(".local") ||
+    lower.endsWith(".internal") ||
+    lower.endsWith(".home.arpa")
+  ) {
+    return true;
+  }
+  if (!lower.includes(".") && !lower.includes(":")) return true;
+  if (lower.includes(":")) {
+    if (
+      lower === "::1" ||
+      lower === "::" ||
+      lower.startsWith("fe80:") ||
+      lower.startsWith("fc") ||
+      lower.startsWith("fd")
+    ) {
+      return true;
+    }
+    // IPv4-mapped IPv6 (::ffff:127.0.0.1 / ::ffff:7f00:1) is treated
+    // conservatively as non-public.
+    if (lower.startsWith("::ffff:")) return true;
+    return false;
+  }
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(lower)) return privateIPv4(lower);
+  return false;
+}
+
 export interface ParsedWebUrl {
   /** Normalized URL for cache keys and API requests (fragment stripped). */
   url: string;
@@ -229,6 +284,9 @@ function parseBareDomainCandidate(raw: string): ParsedWebUrl | null {
 function parseExplicitUrl(raw: string): ParsedWebUrl | null {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_URL_LENGTH) return null;
+  // Reject embedded whitespace/control characters and backslashes: they can
+  // confuse URL parsers and turn a link into an open redirect.
+  if (/[\u0000-\u001f\u007f\s\\]/.test(trimmed)) return null;
   let url: URL;
   try {
     url = new URL(trimmed);
@@ -236,15 +294,20 @@ function parseExplicitUrl(raw: string): ParsedWebUrl | null {
     return null;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (
+    url.username ||
+    url.password ||
+    !url.hostname ||
+    isPrivateHostname(url.hostname)
+  ) {
+    return null;
+  }
   // Keep the text the user typed as the opening target: an explicit http://
   // URL stays http:// and its casing/query/fragment are untouched.
   const href = trimmed;
-  if (url.username || url.password || !url.hostname) {
-    return { url: "", href };
-  }
   url.hash = "";
   const normalized = url.toString();
-  if (normalized.length > MAX_URL_LENGTH) return { url: "", href };
+  if (normalized.length > MAX_URL_LENGTH) return null;
   return { url: normalized, href };
 }
 
@@ -306,6 +369,7 @@ export function sanitizeThumbnailUrl(raw: unknown): string | null {
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
   if (url.username || url.password || !url.hostname) return null;
+  if (isPrivateHostname(url.hostname)) return null;
   if (/[\s<>"'\x60]/.test(trimmed)) return null;
   url.hash = "";
   const normalized = url.toString();
@@ -476,12 +540,39 @@ export function chatAllowsLinkPreviews(
   now = Date.now(),
 ): boolean {
   if (!chat) return true;
-  if (chat.muted || chat.archived || chat.left_at) return false;
+  if (
+    chat.muted ||
+    chat.archived ||
+    chat.left_at ||
+    chat.notification_level === "none"
+  ) {
+    return false;
+  }
+  if (chat.muted_until) {
+    const until = Date.parse(chat.muted_until);
+    if (!Number.isNaN(until) && until > now) return false;
+  }
   if (chat.snoozed_until) {
     const until = Date.parse(chat.snoozed_until);
     if (Number.isNaN(until) || until > now) return false;
   }
   return true;
+}
+
+function rawMetadataIsPrivate(
+  raw: LinkPreviewMessageLike["raw_metadata"],
+): boolean {
+  const record = asRecord(raw);
+  if (!record) return false;
+  if (
+    record.view_once === true ||
+    record.ephemeral === true ||
+    record.disappearing === true
+  ) {
+    return true;
+  }
+  const expires = record.expires_at;
+  return typeof expires === "string" && expires.trim() !== "";
 }
 
 function isEligibleForPreview(
@@ -492,6 +583,7 @@ function isEligibleForPreview(
   if (message.kind !== "text") return false;
   if (message.deleted || message.view_once || message.ephemeral) return false;
   if (message.poll) return false;
+  if (rawMetadataIsPrivate(message.raw_metadata)) return false;
   if (message.text && message.text.trim() !== "") return true;
   // Shared Instagram posts/reels can arrive with no URL in the written text
   // but with the target stamped in raw_metadata by ingest.
@@ -530,6 +622,31 @@ export function previewUrlForMessage(
 ): string | null {
   if (!isEligibleForPreview(message, context)) return null;
   return previewTargetForMessage(message);
+}
+
+/**
+ * Caption half of a split media+caption send: the caption's own text link may
+ * show a preview only when its parent media is eligible (not view-once,
+ * deleted, ephemeral or a poll) and the chat gate allows previews.
+ */
+export function previewUrlForCaption(
+  parent: LinkPreviewMessageLike | null | undefined,
+  caption: LinkPreviewMessageLike | null | undefined,
+  context: LinkPreviewContext = {},
+): string | null {
+  if (!parent || !caption) return null;
+  if (context.disabled || context.muted || context.hidden) return null;
+  if (
+    parent.deleted ||
+    parent.view_once ||
+    parent.ephemeral ||
+    parent.poll ||
+    parent.kind === "poll" ||
+    rawMetadataIsPrivate(parent.raw_metadata)
+  ) {
+    return null;
+  }
+  return previewUrlForMessage(caption, context);
 }
 
 function cleanText(value: unknown): string | null {
@@ -598,11 +715,11 @@ export interface LinkPreviewCardModel {
 /** Hostname without `www.` for a safe http(s) URL; falls back to the input. */
 export function hostFromUrl(rawUrl: string): string {
   const target = resolveLinkTarget(rawUrl);
-  const candidate = target?.href ?? rawUrl.trim();
+  if (!target) return "";
   try {
-    return new URL(candidate).hostname.replace(/^www\./i, "");
+    return new URL(target.href).hostname.replace(/^www\./i, "");
   } catch {
-    return candidate;
+    return "";
   }
 }
 
@@ -610,8 +727,10 @@ function cardModel(
   preview: LinkPreview,
   overrides: Partial<LinkPreviewCardModel> = {},
 ): LinkPreviewCardModel {
-  const open = resolveLinkTarget(preview.final_url || preview.url);
-  const href = open?.href ?? preview.url;
+  const target = resolveLinkTarget(preview.final_url || preview.url);
+  const safeUrl =
+    resolveLinkTarget(preview.url)?.url ?? normalizeUrl(preview.url) ?? "";
+  const href = target?.href ?? "";
   const host = hostFromUrl(href);
   const siteName = preview.site_name ?? host;
   const title = preview.title ?? siteName;
@@ -632,7 +751,7 @@ function cardModel(
       safeImageUrl,
   );
   const base: LinkPreviewCardModel = {
-    previewUrl: preview.url,
+    previewUrl: safeUrl,
     href,
     host,
     siteName,
@@ -650,7 +769,7 @@ function cardModel(
     return {
       ...base,
       siteName: host,
-      title: preview.url,
+      title: safeUrl || preview.url,
       description: null,
       imageUrl: null,
       faviconUrl: null,
@@ -823,36 +942,6 @@ function cleanMetadataUrlText(raw: string): string | null {
   if (!decoded || decoded.length > 4096) return null;
   if (/[\u0000-\u001f\u007f\s]/.test(decoded)) return null;
   return decoded;
-}
-
-function isPrivateHostname(host: string): boolean {
-  const lower = host.toLowerCase().replace(/\.$/, "");
-  if (!lower) return true;
-  if (lower === "localhost" || lower.endsWith(".localhost")) return true;
-  if (lower.endsWith(".local") || lower.endsWith(".internal")) return true;
-  if (lower.endsWith(".home.arpa")) return true;
-  if (!lower.includes(".")) return true;
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(lower)) {
-    const parts = lower.split(".").map(Number);
-    const [a = 0, b = 0] = parts;
-    if (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 198 && (b === 18 || b === 19)) ||
-      a >= 224
-    ) {
-      return true;
-    }
-  }
-  if (lower.includes(":") && (lower === "::1" || lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd"))) {
-    return true;
-  }
-  return false;
 }
 
 function isSafePublicHttpUrl(url: URL): boolean {

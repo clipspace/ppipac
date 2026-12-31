@@ -320,6 +320,66 @@ export function shouldBlurPreview(input: MediaPreviewInput): boolean {
   return mediaPreview(input) === "blurred";
 }
 
+export interface MediaViewOnceStateInput extends MediaPreviewInput {
+  /** A deleted row whose archived media is still present in the payload. */
+  archivedCopy?: boolean;
+}
+
+export interface MediaViewOnceState {
+  preview: MediaPreview;
+  /** The one view is spent and no archived copy is kept. */
+  consumed: boolean;
+  /** Unopened view-once: nothing may be fetched until the deliberate tap. */
+  waitingToOpen: boolean;
+  /** Requests must carry `reveal=1` for this state. */
+  revealArchived: boolean;
+  /** Safe to auto-load/render bytes in the bubble. */
+  canAutoLoad: boolean;
+  /** Safe to register in the swipe/zoom viewer queue. */
+  canEnterViewer: boolean;
+  /** Save/share allowed for this state. */
+  exportable: boolean;
+}
+
+/**
+ * One pure decision table for the web media bubble and viewer queue. Mirrors
+ * mobile `media-preview` + `media-actions` so kept opened view-once auto-loads,
+ * consumed view-once never renders/zooms, and unopened view-once exposes no
+ * preview or export.
+ */
+export function mediaViewOnceState(
+  input: MediaViewOnceStateInput,
+): MediaViewOnceState {
+  const archivedRevealed = input.revealed || Boolean(input.archivedCopy);
+  const preview = mediaPreview({ ...input, revealed: archivedRevealed });
+  const consumed = preview === "consumed";
+  const waitingToOpen = Boolean(
+    input.viewOnce &&
+      !input.viewed &&
+      !input.opened &&
+      !archivedRevealed,
+  );
+  const revealArchived = needsReveal({
+    viewOnce: input.viewOnce,
+    viewed: input.viewed,
+    opened: input.opened,
+    revealed: archivedRevealed,
+    keepViewOnce: input.keepViewOnce,
+  });
+  const exportable = input.viewOnce
+    ? archivedRevealed || ((input.viewed || input.opened) && input.keepViewOnce)
+    : true;
+  return {
+    preview,
+    consumed,
+    waitingToOpen,
+    revealArchived,
+    canAutoLoad: !waitingToOpen && !consumed,
+    canEnterViewer: !waitingToOpen && !consumed,
+    exportable,
+  };
+}
+
 /**
  * True when a request for the media has to carry `reveal=1`: the archived copy
  * is reachable because the owner keeps opened view-once media, or because they

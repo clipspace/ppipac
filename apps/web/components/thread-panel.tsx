@@ -102,6 +102,7 @@ export function ThreadPanel({
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Message | null>(null);
   const [isDesktop, setIsDesktop] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const scrollRef = useRef<HTMLDivElement>(null);
   const asideRef = useRef<HTMLElement>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
@@ -132,7 +133,13 @@ export function ThreadPanel({
     }
     return { nameFor: (id: string) => names.get(id) ?? null };
   }, [chat.remote_id, chat.title, messages, parent]);
-  const linkPreviewsDisabled = !chatAllowsLinkPreviews(chat);
+  const linkPreviewsDisabled = !chatAllowsLinkPreviews(chat, nowMs);
+
+  useEffect(() => {
+    if (!chat.snoozed_until) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [chat.snoozed_until]);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -292,7 +299,7 @@ export function ThreadPanel({
               Thread replies could not load.
             </p>
             <p className="mt-1 text-meta leading-[1.4] text-danger">
-              {error.message}
+              {t("chat.messagesLoadFailed")}
             </p>
             <p className="mt-1 text-micro leading-[0.95rem] text-moss">
               Replies already received in this tab remain below.

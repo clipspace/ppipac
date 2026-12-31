@@ -4,26 +4,29 @@ import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { Message } from "@ppipac/contracts";
 
 import { Avatar } from "@/components/avatar";
-import {
-  pollKnownVoterCount,
-  pollVotersByOption,
-  type PollNameLookup,
-} from "@/components/poll-voters";
 import { PollVotesSheet } from "@/components/poll-votes-sheet";
 import { ConfirmDialog } from "@/components/ui/confirm";
 import { CheckIcon } from "@/components/ui/icons";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import type { Capabilities, ChatSource, Poll } from "@/lib/beta";
 import {
-  canVoteInPoll,
+  ballotToSend,
+  canCastPollVote,
+  canClosePoll,
   hasVoted,
   isPollClosed,
   isPollExpired,
-  pollCountsArePartial,
-  pollOptionCounts,
-  pollTotalVotes,
+  nextPollBallot,
+  pollCountLabel,
+  pollKnownVoterCount,
+  pollTally,
   pollVoteDisplayState,
+  pollVoteErrorKey,
+  pollVoteFailure,
+  pollVotersByOption,
+  sameBallot,
   selectedOptionIds,
+  type PollNameLookup,
 } from "@/lib/polls";
 import {
   SOURCE_LABELS,
@@ -65,7 +68,9 @@ export function PollCard({
   onClosePoll,
 }: PollCardProps) {
   const { t, locale } = useI18n();
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string[]>(() =>
+    selectedOptionIds(poll, currentUserId),
+  );
   const [pending, setPending] = useState(false);
   const [closing, setClosing] = useState(false);
   const [closeOpen, setCloseOpen] = useState(false);
@@ -85,10 +90,22 @@ export function PollCard({
     () => selectedOptionIds(poll, currentUserId),
     [poll, currentUserId],
   );
+  const votedKey = votedOptions.join("|");
+  // The draft ballot follows the server ballot when it changes, but survives
+  // unrelated re-renders so a multi-choice edit is not clobbered.
+  useEffect(() => {
+    setSelected(votedOptions);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [poll.id, currentUserId, votedKey]);
   const alreadyVoted = hasVoted(poll, currentUserId);
-  const counts = useMemo(() => pollOptionCounts(poll), [poll]);
-  const total = useMemo(() => pollTotalVotes(poll), [poll]);
-  const partial = pollCountsArePartial(poll);
+  const tally = useMemo(() => pollTally(poll), [poll]);
+  const counts = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const total of tally.counts) map[total.option_id] = total.count;
+    return map;
+  }, [tally]);
+  const total = tally.total;
+  const partial = tally.partial;
   const votersByOption = useMemo(
     () => pollVotersByOption(poll, directory),
     [poll, directory],
@@ -102,24 +119,32 @@ export function PollCard({
   const avatarEnabled =
     Boolean(effectiveChatId) && sourceHasProfilePhotos(source);
 
-  // A native poll needs `native_polls` on this account and a source that can
-  // vote as the paired account (WhatsApp); a local poll needs `local_polls`.
-  // Closed, already-voted and pending polls are not votable.
-  const canVote = canVoteInPoll(poll, capabilities, source, {
-    now,
-    voted: alreadyVoted,
-    disabled,
-    accountBacked,
-  });
+  // A past ballot is replaceable (the network moves it on a new tap and an
+  // empty ballot retracts it). Only a closed, expired, disabled or unsupported
+  // poll is read-only.
+  const canVote =
+    !disabled &&
+    canCastPollVote(
+      poll,
+      capabilities,
+      currentUserId,
+      source,
+      now,
+      accountBacked,
+    );
   const sourceLabel = SOURCE_LABELS[source];
   const displayState = pollVoteDisplayState(poll, {
     canVote,
     voted: alreadyVoted,
     now,
   });
-  const acceptingVotes = displayState === "open";
-  const settledVoted = displayState === "voted";
+  const acceptingVotes = canVote;
+  const settledVoted = alreadyVoted;
   const resultsOnly = displayState === "readonly" && !closed;
+  const changed = !sameBallot(selected, votedOptions);
+  const removing = votedOptions.length > 0 && selected.length === 0;
+  const instant = acceptingVotes && poll.native && !poll.multiple;
+  const showSubmit = acceptingVotes && !instant && changed;
   const statusLabel = poll.closed
     ? t("poll.statusClosed")
     : expired
@@ -134,10 +159,6 @@ export function PollCard({
   const choiceLabel = poll.multiple
     ? t("poll.multipleChoice")
     : t("poll.singleChoice");
-  // A native single-choice poll votes on the first click, like the network's
-  // own client. Multiple choice still needs an explicit submit so a voter can
-  // assemble a set.
-  const showSubmit = canVote && (poll.multiple || !poll.native);
 
   // The card lives inside a bubble. Bind its ink/surface to the bubble tokens
   // so it stays readable on incoming, outgoing and every appearance mode.
@@ -180,35 +201,32 @@ export function PollCard({
   }
 
   function toggle(optionId: string) {
-    if (!canVote || pending) return;
-    if (poll.multiple) {
-      setSelected((current) =>
-        current.includes(optionId)
-          ? current.filter((id) => id !== optionId)
-          : [...current, optionId],
-      );
+    if (!canVote || pending || closing) return;
+    setError(null);
+    if (instant) {
+      const next = ballotToSend(poll, selected, optionId, pending);
+      if (next === null) return;
+      const previous = selected;
+      setSelected(next);
+      void castVote(next, previous);
       return;
     }
-    if (poll.native) {
-      void castVote([optionId], true);
-      return;
-    }
-    setSelected([optionId]);
+    setSelected((current) => nextPollBallot(poll, current, optionId));
   }
 
-  async function castVote(optionIds: string[], immediate = false) {
-    if (!canVote || pending || optionIds.length === 0) return;
+  async function castVote(optionIds: string[], previous = votedOptions) {
+    if (!canVote || pending || closing) return;
+    if (sameBallot(optionIds, previous)) return;
     setPending(true);
     setError(null);
-    // Optimistically mark the option while the request is in flight so a
-    // single click gives immediate feedback; a failure clears it again.
-    if (immediate) setSelected(optionIds);
+    setSelected(optionIds);
     try {
       await onVote(optionIds);
-      setSelected([]);
-    } catch {
-      if (immediate) setSelected([]);
-      setError(t("poll.voteFailed"));
+      setSelected(optionIds);
+    } catch (cause) {
+      const failure = pollVoteFailure(previous, cause, source);
+      setSelected(failure.selected);
+      setError(t(pollVoteErrorKey(cause, source)));
     } finally {
       setPending(false);
     }
@@ -226,12 +244,7 @@ export function PollCard({
     }
   }
 
-  const checked =
-    displayState === "voted"
-      ? votedOptions
-      : displayState === "open"
-        ? selected
-        : [];
+  const checked = selected;
 
   return (
     <div className="my-1 flex w-full min-w-0 flex-col gap-1.5" style={bubbleTone}>
@@ -263,11 +276,13 @@ export function PollCard({
         ) : null}
       </div>
 
-      <fieldset className="mt-0.5 space-y-1" disabled={!canVote || pending}>
+      <fieldset className="mt-0.5 space-y-1" disabled={!canVote || pending || closing}>
         <legend className="sr-only">{t("poll.options")}</legend>
         {poll.options.map((option) => {
           const count = counts[option.id] ?? 0;
+          const countLabel = pollCountLabel(count, tally);
           const checkedNow = checked.includes(option.id);
+          const isMine = votedOptions.includes(option.id);
           const entries = votersByOption[option.id] ?? [];
           const optionClass = [
             "group flex min-h-11 items-center gap-2.5 rounded-[12px] px-2 py-2 transition-[background-color,opacity] duration-150 motion-reduce:transition-none",
@@ -304,7 +319,7 @@ export function PollCard({
                 value={option.id}
                 checked={checkedNow}
                 onChange={() => toggle(option.id)}
-                disabled={!canVote}
+                disabled={!canVote || pending || closing}
                 className="peer sr-only"
               />
               <span aria-hidden="true" className={markerClass}>
@@ -313,7 +328,7 @@ export function PollCard({
               <span className="min-w-0 flex-1">
                 <span className={optionTextClass}>
                   {option.text}
-                  {settledVoted && checkedNow ? (
+                  {settledVoted && isMine && checkedNow ? (
                     <span className="ml-2 inline-block rounded-[6px] border border-[color:color-mix(in_srgb,var(--poll-ink)_28%,transparent)] px-1 py-0.5 align-middle text-micro font-medium leading-none text-[color:var(--poll-link)]">
                       {t("poll.yourVote")}
                     </span>
@@ -367,7 +382,7 @@ export function PollCard({
                       : "text-[color:var(--poll-soft)]",
                   ].join(" ")}
                 >
-                  {count}
+                  {countLabel}
                 </span>
               </span>
             </label>
@@ -378,7 +393,7 @@ export function PollCard({
       {settledVoted ? (
         <p className="inline-flex items-center gap-1.5 text-micro leading-[15.4px] text-[color:var(--poll-soft)]">
           <CheckIcon className="h-3 w-3" />
-          {t("poll.voted")}
+          {t("poll.youVoted")}
         </p>
       ) : null}
 
@@ -416,14 +431,18 @@ export function PollCard({
         {showSubmit ? (
           <button
             type="button"
-            onClick={() => void castVote(selected)}
-            disabled={pending || selected.length === 0}
-            className={`${pollCardButton} border-[color:color-mix(in_srgb,var(--poll-ink)_70%,transparent)] bg-transparent text-[color:var(--poll-ink)] hover:bg-[color-mix(in_srgb,var(--poll-ink)_10%,transparent)]`}
+            onClick={() => void castVote(selected, votedOptions)}
+            disabled={pending || closing || !changed}
+            className={`${pollCardButton} border-[color:color-mix(in_srgb,var(--poll-ink)_70%,transparent)] bg-transparent text-[color:var(--poll-ink)] hover:bg-[color:color-mix(in_srgb,var(--poll-ink)_10%,transparent)]`}
           >
-            {pending ? t("poll.recording") : t("poll.vote")}
+            {pending
+              ? t("poll.recording")
+              : removing
+                ? t("poll.removeVote")
+                : t("poll.vote")}
           </button>
         ) : null}
-        {canClose && !closed ? (
+        {canClose && canClosePoll(poll, capabilities, true, now) && !closed ? (
           <button
             type="button"
             onClick={() => setCloseOpen(true)}

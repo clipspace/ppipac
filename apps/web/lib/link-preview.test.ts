@@ -21,6 +21,7 @@ import {
   normalizeLinkPreviewCard,
   normalizeUrl,
   parseLinkPreviewMetadata,
+  previewUrlForCaption,
   previewUrlForMessage,
   resolveLinkTarget,
   sanitizeOEmbed,
@@ -143,6 +144,41 @@ describe("safe link helpers and proxy paths", () => {
     expect(sanitizeThumbnailUrl("https://user:pass@example.com/a.jpg")).toBeNull();
     expect(sanitizeThumbnailUrl("https://example.com/a b.jpg")).toBeNull();
     expect(sanitizeThumbnailUrl(null)).toBeNull();
+  });
+
+  it("rejects explicit private/local hosts and credentials everywhere", () => {
+    expect(normalizeUrl("http://127.0.0.1:8080/")).toBeNull();
+    expect(normalizeUrl("http://localhost:3000/")).toBeNull();
+    expect(normalizeUrl("http://192.168.1.10/")).toBeNull();
+    expect(normalizeUrl("http://10.0.0.5/")).toBeNull();
+    expect(normalizeUrl("http://[::1]/")).toBeNull();
+    expect(normalizeUrl("http://[::ffff:127.0.0.1]/")).toBeNull();
+    expect(isSafeHttpUrl("http://127.0.0.1:8080/")).toBe(false);
+    expect(resolveLinkTarget("http://127.0.0.1:8080/")).toBeNull();
+    expect(resolveLinkTarget("https://paypal.com@evil.com/login")).toBeNull();
+    expect(sanitizeThumbnailUrl("http://127.0.0.1/a.jpg")).toBeNull();
+    expect(sanitizeThumbnailUrl("http://localhost/a.jpg")).toBeNull();
+    expect(linkPreviewEndpointPath("http://127.0.0.1:8080/")).toBeNull();
+    expect(linkPreviewImageProxyPath("http://127.0.0.1:8080/a.jpg")).toBeNull();
+    expect(extractUrls("https://paypal.com@evil.com/login")).toEqual([]);
+    expect(findLinks("https://paypal.com@evil.com/login")).toEqual([]);
+    expect(extractUrls("https://example.com\\@evil.com/login")).toEqual([]);
+    expect(extractUrls("http://127.0.0.1:8080/x")).toEqual([]);
+    expect(hostFromUrl("https://paypal.com@evil.com/login")).toBe("");
+  });
+
+  it("drops private preview metadata URLs", () => {
+    const preview = normalizeLinkPreview({
+      url: "https://example.com/a",
+      final_url: "https://example.com/a",
+      image_url: "http://127.0.0.1/secret.jpg",
+      favicon_url: "http://localhost/favicon.ico",
+    });
+    expect(preview?.image_url).toBeNull();
+    expect(preview?.favicon_url).toBeNull();
+    expect(
+      parseLinkPreviewMetadata("<title>x</title>", "http://127.0.0.1/"),
+    ).toBeNull();
   });
 
   it("builds same-origin proxy paths and normalizes hosts", () => {
@@ -391,6 +427,73 @@ describe("message preview decision", () => {
   });
 });
 
+describe("caption link preview gate", () => {
+  const caption = textMessage("Look at https://example.com/story");
+
+  it("allows a caption preview only when the parent media is eligible", () => {
+    const mediaParent = textMessage("", { kind: "image" });
+    expect(previewUrlForCaption(mediaParent, caption)).toBe(
+      "https://example.com/story",
+    );
+    for (const extra of [
+      { view_once: true },
+      { deleted: true },
+      { ephemeral: true },
+      { poll: {} },
+      { kind: "poll" },
+      { raw_metadata: { disappearing: true } },
+      { raw_metadata: { expires_at: "2026-06-01T12:00:00Z" } },
+      { raw_metadata: { view_once: true } },
+      { raw_metadata: { ephemeral: true } },
+    ] as const) {
+      const parent = textMessage("", { kind: "image", ...extra });
+      expect(
+        previewUrlForCaption(parent, caption),
+        JSON.stringify(extra),
+      ).toBeNull();
+    }
+    expect(
+      previewUrlForCaption(mediaParent, caption, { disabled: true }),
+    ).toBeNull();
+    expect(
+      previewUrlForCaption(mediaParent, textMessage("https://example.com/x", { view_once: true })),
+    ).toBeNull();
+    expect(previewUrlForCaption(null, caption)).toBeNull();
+  });
+
+  it("gates previews for notification-none and future-muted chats", () => {
+    const now = Date.parse("2026-06-01T12:00:00Z");
+    expect(chatAllowsLinkPreviews({ notification_level: "none" }, now)).toBe(false);
+    expect(
+      chatAllowsLinkPreviews(
+        { muted: false, muted_until: "2026-06-02T12:00:00Z" },
+        now,
+      ),
+    ).toBe(false);
+    expect(
+      chatAllowsLinkPreviews(
+        { muted: false, muted_until: "2026-05-31T12:00:00Z" },
+        now,
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects privacy-flagged raw metadata on ordinary text messages", () => {
+    expect(
+      previewUrlForMessage(
+        textMessage("https://example.com/x", { raw_metadata: { disappearing: true } }),
+      ),
+    ).toBeNull();
+    expect(
+      previewUrlForMessage(
+        textMessage("https://example.com/x", {
+          raw_metadata: { expires_at: "2026-06-01T12:00:00Z" },
+        }),
+      ),
+    ).toBeNull();
+  });
+});
+
 describe("Instagram helpers", () => {
   it("extracts shortcodes only from safe Instagram media URLs", () => {
     expect(instagramReelShortcode("https://www.instagram.com/reel/DhDxPLFNzUY/")).toBe(
@@ -536,6 +639,19 @@ describe("preview card normalization", () => {
       isFallback: true,
     });
     expect(card.faviconLetter).toBe("E");
+  });
+
+  it("never exposes an unsafe preview URL as a card link", () => {
+    const card = normalizeLinkPreviewCard({
+      ...rich,
+      url: "javascript:alert(1)",
+      final_url: "https://paypal.com@evil.com/login",
+      image_url: "http://127.0.0.1/secret.jpg",
+    });
+    expect(card.href).toBe("");
+    expect(card.imageUrl).toBeNull();
+    expect(linkPreviewFallbackCard("http://127.0.0.1/admin")).toBeNull();
+    expect(linkPreviewFallbackCard("https://paypal.com@evil.com/")).toBeNull();
   });
 
   it("builds compact fallback cards for failed or gated previews", () => {

@@ -1,5 +1,6 @@
 import type { MediaRef } from "@ppipac/contracts";
 
+import type { TranslationKey } from "@/lib/i18n";
 import {
   isPlaceholderMedia as sharedIsPlaceholderMedia,
   mediaFileCardCopy as sharedMediaFileCardCopy,
@@ -122,6 +123,40 @@ export function mediaKindText(kind: MediaRef["kind"]): string {
     case "sticker":
       return "Sticker";
   }
+}
+
+/** Localized failure key for a media kind, shared by bubble and viewer. */
+export function mediaErrorCopyKey(kind?: string | null): TranslationKey {
+  switch ((kind ?? "").trim().toLowerCase()) {
+    case "video":
+      return "media.videoLoadFailed";
+    case "audio":
+    case "voice":
+      return "media.voiceLoadFailed";
+    case "sticker":
+      return "media.stickerLoadFailed";
+    case "document":
+    case "file":
+      return "media.fileOpenFailed";
+    default:
+      return "media.loadFailed";
+  }
+}
+
+/**
+ * Shared blob download helper: one temporary object URL, removed after the
+ * browser has started the save.
+ */
+export function triggerDownload(blob: Blob, fileName: string): void {
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = fileName;
+  anchor.rel = "noopener";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000);
 }
 
 /** Friendly fallback copy for failed media — never raw API/technical errors. */
