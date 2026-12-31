@@ -189,6 +189,20 @@ describe("format helpers", () => {
     }
   });
 
+  it("rejects credentialed, private-host and backslash explicit links", () => {
+    for (const text of [
+      "https://paypal.com@evil.com/login",
+      "https://user:pass@example.com/",
+      "http://127.0.0.1:8080/",
+      "http://localhost:3000/a",
+      "https://example.com/a\\evil",
+    ]) {
+      expect(linkify(text).every((part) => part.type === "text"), text).toBe(
+        true,
+      );
+    }
+  });
+
   it("links full Unicode domains without partial suffixes", () => {
     for (const domain of ["münich.com", "české.cz", "žluťoučký.cz"]) {
       const links = linkify(`mrkni ${domain} dík`).filter(

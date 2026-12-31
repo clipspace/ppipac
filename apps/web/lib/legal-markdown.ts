@@ -8,6 +8,8 @@
  * `dangerouslySetInnerHTML`. Unsupported syntax is rendered as text.
  */
 
+import { resolveLinkTarget } from "@/lib/link-preview";
+
 export type InlineNode =
   | { type: "text"; value: string }
   | { type: "code"; value: string }
@@ -315,9 +317,24 @@ export function parseMarkdown(source: string): BlockNode[] {
 /** Allow only safe link targets. Everything else renders as text. */
 export function safeHref(href: string): string | null {
   const value = href.trim();
-  if (!value) return null;
-  if (value.startsWith("/") || value.startsWith("#")) return value;
-  if (/^https?:\/\//i.test(value)) return value;
-  if (/^mailto:/i.test(value)) return value;
+  if (!value || /[\u0000-\u001f\u007f]/.test(value)) return null;
+  if (value.startsWith("#")) return value;
+  if (value.startsWith("/")) {
+    if (value.startsWith("//") || value.includes("\\")) return null;
+    try {
+      const base = "https://ppipac.invalid";
+      const url = new URL(value, base);
+      return url.origin === base && url.pathname.startsWith("/") ? value : null;
+    } catch {
+      return null;
+    }
+  }
+  if (/^https?:\/\//i.test(value)) {
+    return resolveLinkTarget(value)?.href ?? null;
+  }
+  if (/^mailto:/i.test(value)) {
+    if (/[\s<>"'\x60]/.test(value)) return null;
+    return value;
+  }
   return null;
 }

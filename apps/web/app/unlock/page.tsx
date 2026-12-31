@@ -12,29 +12,14 @@ import { UnlockShell } from "@/components/unlock-shell";
 import { decideUnlockKey } from "@/lib/crypto";
 import { useI18n } from "@/lib/i18n";
 import { unsentMessageCount } from "@/lib/outbox-store";
-import {
-  consumeReturnTo,
-  markServerCheckPending,
-  readServerCheckPending,
-} from "@/lib/storage";
-import { purgeChatCache } from "@/lib/message-store";
+import { consumeReturnTo, markServerCheckPending, readServerCheckPending } from "@/lib/storage";
 
 /**
- * Keys that exist on mobile but not yet in the web dictionaries. Kept here so
- * the unlock surface matches mobile copy; report them for the i18n batch.
- * Missing: auth.enterPassword, auth.enterVaultPin, auth.lockHint,
- * auth.keyDerivedOnDevice, offline.unlockLocal.
+ * Missing i18n key (not yet in the web dictionaries): auth.serverCheckPending.
+ * Kept as a fallback here until the i18n batch adds it across locales.
  */
-const UNLOCK_COPY = {
-  enterPassword: "Enter password",
-  enterVaultPin: "Enter vault PIN",
-  lockHint:
-    "Locking is normal. If it keeps failing, sign out and sign in again.",
-  offlineUnlockLocal:
-    "Offline. Unlocking works on this device; the server confirms once you're back online.",
-  serverCheckPending:
-    "Unlocked on this device. The server will confirm the key once you're back online.",
-} as const;
+const SERVER_CHECK_PENDING_COPY =
+  "Unlocked on this device. The server will confirm the key once you're back online.";
 
 function isLockoutError(cause: unknown): boolean {
   if (!cause || typeof cause !== "object") return false;
@@ -139,7 +124,6 @@ function UnlockForm() {
 
   async function signOut() {
     markServerCheckPending(false);
-    if (user?.id) purgeChatCache(user?.id);
     await logout();
     router.replace("/login");
   }
@@ -151,8 +135,8 @@ function UnlockForm() {
   }
 
   const title = usesPassword
-    ? UNLOCK_COPY.enterPassword
-    : UNLOCK_COPY.enterVaultPin;
+    ? t("auth.enterPassword")
+    : t("auth.enterVaultPin");
   const errorId = error ? "unlock-pin-error" : null;
   const hintId = secretHint && !error ? "unlock-pin-hint" : null;
   const describedBy =
@@ -197,7 +181,7 @@ function UnlockForm() {
               aria-live="polite"
               className="yord-notice yord-notice-plain"
             >
-              {UNLOCK_COPY.offlineUnlockLocal}
+              {t("offline.unlockLocal")}
             </p>
           ) : null}
 
@@ -207,7 +191,7 @@ function UnlockForm() {
               aria-live="polite"
               className="yord-notice yord-notice-plain"
             >
-              {UNLOCK_COPY.serverCheckPending}
+              {SERVER_CHECK_PENDING_COPY}
             </p>
           ) : null}
 
@@ -253,10 +237,11 @@ function UnlockForm() {
 
           {!pending && hintVisible && error && !lockout ? (
             <p className="yord-notice yord-notice-plain">
-              {UNLOCK_COPY.lockHint}
+              {t("auth.lockHint")}
             </p>
           ) : null}
 
+          <p className="yord-micro text-moss">{t("auth.keyDerivedOnDevice")}</p>
           <p className="yord-micro text-moss">{t("auth.lockNote")}</p>
         </form>
       ) : (

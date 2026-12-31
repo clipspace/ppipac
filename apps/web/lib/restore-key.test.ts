@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { EncryptedVault } from "@ppipac/contracts";
 
 import {
+  MAX_WRAPPED_DEK_B64_CHARS,
   base64ToBytes,
   bytesToBase64,
   createVault,
@@ -78,6 +79,24 @@ describe("openBackupKey", () => {
         "old secret",
         "alice",
       ),
+    ).rejects.toMatchObject({ code: "invalid_vault" });
+  });
+
+  it("rejects oversized or empty wrapped keys before decoding", async () => {
+    const { old } = await accounts();
+    const vault = archived(old.vault);
+    await expect(
+      openBackupKey(
+        {
+          ...vault,
+          wrapped_dek_b64: "A".repeat(MAX_WRAPPED_DEK_B64_CHARS + 1),
+        },
+        "old secret",
+        "alice",
+      ),
+    ).rejects.toMatchObject({ code: "invalid_vault" });
+    await expect(
+      openBackupKey({ ...vault, wrapped_dek_b64: "" }, "old secret", "alice"),
     ).rejects.toMatchObject({ code: "invalid_vault" });
   });
 });

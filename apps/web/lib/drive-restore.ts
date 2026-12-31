@@ -11,6 +11,14 @@
 import type { EncryptedVault } from "@ppipac/contracts";
 
 import {
+  MAX_KDF_M_COST,
+  MAX_KDF_P_COST,
+  MAX_KDF_T_COST,
+  MAX_SALT_B64_CHARS,
+  MAX_VERIFIER_B64_CHARS,
+  MAX_WRAPPED_DEK_B64_CHARS,
+} from "./crypto";
+import {
   driveIntlLocale,
   formatDriveCount,
   formatDriveSize,
@@ -183,7 +191,20 @@ function parseVault(raw: unknown): BackupVault | null {
     record.mode !== "encrypted" ||
     kdf.algo !== "argon2id" ||
     typeof kdf.salt_b64 !== "string" ||
-    typeof record.wrapped_dek_b64 !== "string"
+    kdf.salt_b64.length === 0 ||
+    kdf.salt_b64.length > MAX_SALT_B64_CHARS ||
+    typeof record.wrapped_dek_b64 !== "string" ||
+    record.wrapped_dek_b64.length === 0 ||
+    record.wrapped_dek_b64.length > MAX_WRAPPED_DEK_B64_CHARS ||
+    !Number.isInteger(kdf.m_cost) ||
+    !Number.isInteger(kdf.t_cost) ||
+    !Number.isInteger(kdf.p_cost) ||
+    (kdf.m_cost as number) < 8 ||
+    (kdf.m_cost as number) > MAX_KDF_M_COST ||
+    (kdf.t_cost as number) < 1 ||
+    (kdf.t_cost as number) > MAX_KDF_T_COST ||
+    (kdf.p_cost as number) < 1 ||
+    (kdf.p_cost as number) > MAX_KDF_P_COST
   ) {
     return null;
   }
@@ -229,6 +250,9 @@ export function parseRestoreBackups(
     !account ||
     !vault ||
     typeof (vault as Partial<EncryptedVault>).verifier_b64 !== "string" ||
+    (vault as Partial<EncryptedVault>).verifier_b64!.length === 0 ||
+    (vault as Partial<EncryptedVault>).verifier_b64!.length >
+      MAX_VERIFIER_B64_CHARS ||
     !Array.isArray(record.backups)
   ) {
     return undefined;

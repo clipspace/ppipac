@@ -29,6 +29,7 @@ import {
   formatFullTimestamp,
   linkify,
 } from "@/lib/format";
+import { resolveLinkTarget } from "@/lib/link-preview";
 
 const PAGE_SIZE = 60;
 const MESSAGE_PAGE_SIZE = 100;
@@ -59,7 +60,6 @@ function entryKey(item: ChatMediaItem): string {
 
 function errorText(cause: unknown): string {
   if (isApiError(cause)) return cause.displayMessage;
-  if (cause instanceof Error && cause.message) return cause.message;
   return "The media could not be loaded.";
 }
 
@@ -501,7 +501,12 @@ export function MediaTab({
     setActionError(null);
     if (item.kind === "link") {
       if (!item.url) return;
-      window.open(item.url, "_blank", "noopener,noreferrer");
+      const target = resolveLinkTarget(item.url);
+      if (!target) {
+        setActionError("This link cannot be opened safely.");
+        return;
+      }
+      window.open(target.href, "_blank", "noopener,noreferrer");
       return;
     }
     if (

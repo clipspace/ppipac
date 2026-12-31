@@ -108,4 +108,22 @@ describe("safeHref", () => {
     expect(safeHref("data:text/html,hi")).toBeNull();
     expect(safeHref("")).toBeNull();
   });
+
+  it("rejects protocol-relative, backslash, credentialed and private links", () => {
+    for (const href of [
+      "//evil.com",
+      "/\\evil.com",
+      "https://user:pass@example.com/",
+      "https://paypal.com@evil.com/login",
+      "http://127.0.0.1:8080/",
+      "http://localhost:3000/",
+      "/legal\n/evil",
+      "mailto:privacy@example.invalid\nBcc: x@y.invalid",
+    ]) {
+      expect(safeHref(href), href).toBeNull();
+    }
+    expect(safeHref("/legal/privacy?lang=en#top")).toBe(
+      "/legal/privacy?lang=en#top",
+    );
+  });
 });

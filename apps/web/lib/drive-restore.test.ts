@@ -137,6 +137,47 @@ describe("parsing", () => {
     expect(parseRestoreBackups(reply({ account: null }))).toBeUndefined();
   });
 
+  it("rejects vaults with out-of-bounds KDF costs or oversized fields", () => {
+    const badCost = { ...VAULT, kdf: { ...KDF, m_cost: 4_000_000_000 } };
+    expect(parseRestoreBackups(reply({ current_vault: badCost }))).toBeUndefined();
+    const hugeP = { ...VAULT, kdf: { ...KDF, p_cost: 99 } };
+    expect(parseRestoreBackups(reply({ current_vault: hugeP }))).toBeUndefined();
+    const hugeSalt = {
+      ...VAULT,
+      kdf: { ...KDF, salt_b64: "A".repeat(129) },
+    };
+    expect(
+      parseRestoreBackups(reply({ current_vault: hugeSalt })),
+    ).toBeUndefined();
+    const hugeWrapped = { ...VAULT, wrapped_dek_b64: "A".repeat(257) };
+    expect(
+      parseRestoreBackups(reply({ current_vault: hugeWrapped })),
+    ).toBeUndefined();
+    const hugeVerifier = { ...VAULT, verifier_b64: "B".repeat(129) };
+    expect(
+      parseRestoreBackups(reply({ current_vault: hugeVerifier })),
+    ).toBeUndefined();
+
+    const { verifier_b64: _verifier, ...archiveVault } = VAULT;
+    const list = parseRestoreBackups(
+      reply({
+        backups: [
+          backup({
+            id: "bad-vault",
+            vault: { ...archiveVault, kdf: { ...KDF, m_cost: 4_000_000_000 } },
+          }),
+        ],
+      }),
+    );
+    expect(list?.backups).toEqual([
+      expect.objectContaining({
+        id: "bad-vault",
+        problem: "unreadable",
+        vault: null,
+      }),
+    ]);
+  });
+
   it("calls an account empty only when every number agrees", () => {
     const account = (patch: object) =>
       parseRestoreBackups(

@@ -79,7 +79,6 @@ import {
 import {
   unwrapAccount,
   unwrapMessage,
-  unwrapPoll,
   unwrapSources,
   type AccountLoginQrStart,
   type AccountLoginQrState,
@@ -106,6 +105,10 @@ import {
   normalizeChatGroupState,
   trustedSnapchatLoginUrl,
 } from "@/lib/beta";
+import {
+  normalizePoll,
+  pollFromResponse,
+} from "@/lib/polls";
 import {
   parseDriveFileErrors,
   parseDriveStatusExtras,
@@ -1231,14 +1234,19 @@ export const api = {
       `/chats/${encodeURIComponent(chatId)}/polls`,
       { method: "POST", body },
     );
-    return requireMessage(response, "The poll response was empty.");
+    const saved = requireMessage(response, "The poll response was empty.");
+    if (saved.poll && typeof saved.poll === "object") {
+      const normalized = normalizePoll(saved.poll);
+      if (normalized) return { ...saved, poll: normalized } as BetaMessage;
+    }
+    return saved;
   },
 
   async getPoll(messageId: string): Promise<Poll> {
     const response = await request<unknown>(
       `/messages/${encodeURIComponent(messageId)}/poll`,
     );
-    const poll = unwrapPoll(response);
+    const poll = pollFromResponse(response);
     if (!poll) {
       throw new ApiError(500, "invalid_response", "The poll response was empty.");
     }
@@ -1251,7 +1259,7 @@ export const api = {
       `/messages/${encodeURIComponent(messageId)}/vote`,
       { method: "POST", body },
     );
-    return unwrapPoll(response);
+    return pollFromResponse(response);
   },
 
   async closePoll(messageId: string): Promise<Poll | null> {
@@ -1259,7 +1267,7 @@ export const api = {
       `/messages/${encodeURIComponent(messageId)}/poll/close`,
       { method: "POST" },
     );
-    return unwrapPoll(response);
+    return pollFromResponse(response);
   },
 
   /**

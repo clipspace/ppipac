@@ -8,6 +8,7 @@ import type {
 
 import { chatSourceId, messagePoll } from "@/lib/beta";
 import { SOURCE_LABELS } from "@/lib/capabilities";
+import { resolveLinkTarget } from "@/lib/link-preview";
 
 const DEFAULT_LOCALE = "en-GB";
 
@@ -350,24 +351,9 @@ const LINK_CANDIDATE_PATTERN = new RegExp(
   "giu",
 );
 const LINK_TRAILING_DECORATION = /[.,;:!?*_~"'\u2019\u201d\u00bb\u2026]/;
-const BARE_HOST_LABEL =
-  /^[\p{L}\p{N}](?:[\p{L}\p{N}\p{M}-]*[\p{L}\p{N}])?$/u;
-const BARE_HOST_TLD = /^(?:[\p{L}]{2,63}|xn--[a-z0-9-]{2,59})$/u;
-const ASCII_HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-const ASCII_HOST_TLD = /^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/i;
 const WORD_BEFORE_EXPLICIT = /[\p{L}\p{N}\p{M}_@]/u;
 const WORD_BEFORE_BARE = /[\p{L}\p{N}\p{M}_@/.:\\-]/u;
 const WORD_AFTER_BARE = /[\p{L}\p{N}\p{M}_@-]/u;
-// Filename suffixes and special-use TLDs that should stay plain text rather
-// than turning `notes.pdf` or `photo.jpg` into a clickable domain.
-const BLOCKED_BARE_TLDS = new Set([
-  "7z", "apk", "avi", "bin", "bmp", "cjs", "csv", "css", "dll", "dmg", "doc",
-  "docx", "exe", "flac", "gif", "gz", "htm", "html", "ico", "internal", "ipa",
-  "iso", "jpeg", "jpg", "js", "json", "jsx", "local", "localhost", "log",
-  "md", "mjs", "mkv", "mov", "mp3", "mp4", "ogg", "pdf", "png", "ppt", "pptx",
-  "rar", "rtf", "svg", "tar", "ts", "tsx", "txt", "wav", "webm", "webp", "xls",
-  "xlsx", "xml", "yaml", "yml", "zip",
-]);
 
 function countLinkChar(value: string, char: string): number {
   let count = 0;
@@ -398,76 +384,6 @@ function trimLinkCandidate(raw: string): string {
   return value;
 }
 
-function isValidNormalizedHostname(host: string): boolean {
-  if (!host || host.length > 253) return false;
-  const lower = host.toLowerCase();
-  if (lower.endsWith(".")) return false;
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(lower)) return false;
-  const labels = lower.split(".");
-  if (labels.length < 2) return false;
-  for (const label of labels) {
-    if (!ASCII_HOST_LABEL.test(label)) return false;
-  }
-  const tld = labels[labels.length - 1] ?? "";
-  if (!ASCII_HOST_TLD.test(tld)) return false;
-  if (BLOCKED_BARE_TLDS.has(tld)) return false;
-  return true;
-}
-
-function isValidBareHostname(host: string): boolean {
-  if (!host) return false;
-  const lower = host.toLowerCase();
-  if (lower === "localhost" || lower.endsWith(".localhost")) return false;
-  if (lower.endsWith(".")) return false;
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(lower)) return false;
-  const labels = lower.split(".");
-  if (labels.length < 2) return false;
-  for (const label of labels) {
-    if (!BARE_HOST_LABEL.test(label)) return false;
-  }
-  const tld = labels[labels.length - 1] ?? "";
-  if (!BARE_HOST_TLD.test(tld)) return false;
-  if (BLOCKED_BARE_TLDS.has(tld)) return false;
-  return true;
-}
-
-function parseBareDomain(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > MAX_LINK_LENGTH) return null;
-  if (/[\s<>"'\x60\\]/.test(trimmed)) return null;
-  const authorityEnd = trimmed.search(/[/?#]/);
-  const authority = authorityEnd < 0 ? trimmed : trimmed.slice(0, authorityEnd);
-  if (!authority || authority.includes("@")) return null;
-  const colon = authority.indexOf(":");
-  let host = authority;
-  if (colon >= 0) {
-    if (authority.indexOf(":", colon + 1) >= 0) return null;
-    host = authority.slice(0, colon);
-    const port = authority.slice(colon + 1);
-    if (!/^\d{1,5}$/.test(port)) return null;
-    const portNumber = Number(port);
-    if (portNumber < 1 || portNumber > 65535) return null;
-  }
-  if (!isValidBareHostname(host)) return null;
-  let url: URL;
-  try {
-    url = new URL(`https://${trimmed}`);
-  } catch {
-    return null;
-  }
-  if (
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    !url.hostname ||
-    !isValidNormalizedHostname(url.hostname)
-  ) {
-    return null;
-  }
-  const href = url.toString();
-  return href.length <= MAX_LINK_LENGTH ? href : null;
-}
-
 interface LinkSpan {
   /** Original text as written (trailing punctuation removed). */
   text: string;
@@ -486,36 +402,27 @@ function findLinkSpans(text: string): LinkSpan[] {
     const previous = index > 0 ? text[index - 1] ?? "" : "";
     const next = text[index + raw.length] ?? "";
     const isExplicit = /^https?:\/\//i.test(raw);
-    if (isExplicit) {
-      if (previous && WORD_BEFORE_EXPLICIT.test(previous)) continue;
-    } else {
-      // Do not match the domain inside an email, a path/file lookalike or any
-      // Unicode word (`münich.com`, `české.cz` stay whole).
-      if (previous && WORD_BEFORE_BARE.test(previous)) continue;
-      if (next && WORD_AFTER_BARE.test(next)) continue;
-    }
+    if (isExplicit && previous && WORD_BEFORE_EXPLICIT.test(previous)) continue;
     const trimmed = trimLinkCandidate(raw);
     if (!trimmed || trimmed.length > MAX_LINK_LENGTH) continue;
     if (isExplicit) {
-      try {
-        const parsed = new URL(trimmed);
-        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
-      } catch {
-        continue;
-      }
+      const target = resolveLinkTarget(trimmed);
+      if (!target) continue;
       spans.push({
         text: trimmed,
-        href: trimmed,
+        href: target.href,
         start: index,
         end: index + trimmed.length,
       });
       continue;
     }
-    const href = parseBareDomain(trimmed);
-    if (!href) continue;
+    if (previous && WORD_BEFORE_BARE.test(previous)) continue;
+    if (next && WORD_AFTER_BARE.test(next)) continue;
+    const target = resolveLinkTarget(trimmed);
+    if (!target) continue;
     spans.push({
       text: trimmed,
-      href,
+      href: target.href,
       start: index,
       end: index + trimmed.length,
     });

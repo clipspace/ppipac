@@ -159,6 +159,8 @@ import {
   waitForBlob,
 } from "@/lib/outbox-upload";
 import { formatRelativeTime, messageSnippet } from "@/lib/format";
+import { mergePollUpdate, normalizePoll } from "@/lib/polls";
+import { rememberReturnTo } from "@/lib/storage";
 import { formatDueTime } from "@/lib/scheduling";
 import { replyPreviewFromMessage } from "@/lib/reply-quote";
 import type { RealtimeEvent } from "@/lib/ws";
@@ -174,8 +176,18 @@ const MAX_SYNC_PAGES = 50;
 
 function describeError(error: unknown): string {
   if (isApiError(error)) return error.displayMessage;
-  if (error instanceof Error) return error.message;
   return "Something went wrong.";
+}
+
+/** Rethrow an ApiError untouched so poll/message UI can map status/code. */
+function actionError(error: unknown): Error {
+  if (isApiError(error)) return error;
+  return new Error("Something went wrong.");
+}
+
+function friendlyActionError(error: unknown): Error {
+  if (isApiError(error)) return new Error(error.displayMessage);
+  return new Error("Something went wrong.");
 }
 
 function stored(message: BetaMessage): Message {
@@ -249,15 +261,7 @@ function privateReplyErrorKey(
   return "chat.replyPrivatelyFailed";
 }
 
-function describeChatActionError(error: unknown): string {
-  if (isApiError(error) && [404, 405, 501].includes(error.status)) {
-    return "This server does not support conversation settings yet.";
-  }
-  return describeError(error);
-}
-
-/**
- * The vault key provider (owned by the auth layer) exposes the unlocked DEK
+/** The vault key provider owned by the auth layer exposes the unlocked DEK
  * under a few possible names while the rest of the shell catches up. We only
  * read it; encrypted caches stay unreadable when no key is available.
  */
@@ -508,6 +512,26 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     setThreadMessages([]);
     setOutboxEntries([]);
   }, [authStatus, user?.id]);
+
+  // Keep the exact deep link (query and hash included) so an auto-lock or
+  // explicit lock can return here after unlock. `RequireAuth` only remembers
+  // the pathname on signed-out redirects, so preserve the full target here.
+  useEffect(() => {
+    if (
+      authStatus !== "unlocked" ||
+      locked ||
+      typeof window === "undefined"
+    ) {
+      return;
+    }
+    const storeLocation = () => {
+      rememberReturnTo(
+        `${window.location.pathname}${window.location.search}${window.location.hash}`,
+      );
+    };
+    storeLocation();
+    return storeLocation;
+  }, [authStatus, locked, chatId, messageId]);
 
   // Persist the chat list and active message log under the same key the cache
   // was opened with (encrypted for vault accounts, plain for plain accounts).
@@ -2147,7 +2171,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           },
         });
       } catch (error) {
-        throw new Error(describeError(error));
+        throw actionError(error);
       }
     },
     [pushToast],
@@ -2316,7 +2340,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         }));
         return true;
       } catch (error) {
-        throw new Error(describeError(error));
+        throw friendlyActionError(error);
       }
     },
     [],
@@ -2366,7 +2390,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           tone: "success",
         });
       } catch (error) {
-        throw new Error(describeError(error));
+        throw actionError(error);
       }
     },
     [commitOutbox, pushToast, user?.id],
@@ -2384,7 +2408,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         setThreadMessages((current) => upsertMessage(current, updated));
         pushToast({ message: "Archived content revealed.", tone: "success" });
       } catch (error) {
-        throw new Error(describeError(error));
+        throw actionError(error);
       }
     },
     [pushToast],
@@ -2472,7 +2496,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         updateMessage(updated);
       } catch (error) {
         updateMessage(previous);
-        throw new Error(describeError(error));
+        throw actionError(error);
       }
     },
     [threadMessages, updateMessage, user?.id],
@@ -2519,7 +2543,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         await refreshChatSummary(updated.chat_id);
         pushToast({ message: "Pinned to chat.", tone: "success" });
       } catch (error) {
-        throw new Error(describeError(error));
+        throw actionError(error);
       }
     },
     [pushToast, refreshChatSummary, updateMessage],
@@ -2533,7 +2557,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         await refreshChatSummary(updated.chat_id);
         pushToast({ message: "Unpinned from chat.", tone: "success" });
       } catch (error) {
-        throw new Error(describeError(error));
+        throw actionError(error);
       }
     },
     [pushToast, refreshChatSummary, updateMessage],
@@ -2541,7 +2565,11 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
 
   const applyPoll = useCallback(
     (message: Message, poll: Poll) => {
-      updateMessage({ ...(message as BetaMessage), poll } as Message);
+      const incoming = normalizePoll(poll) ?? poll;
+      const currentRaw = (message as BetaMessage).poll;
+      const current = currentRaw ? normalizePoll(currentRaw) ?? currentRaw : null;
+      const merged = current ? mergePollUpdate(current, incoming) : incoming;
+      updateMessage({ ...(message as BetaMessage), poll: merged } as Message);
     },
     [updateMessage],
   );
@@ -2553,7 +2581,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         applyPoll(message, updated ?? (await api.getPoll(message.id)));
         pushToast({ message: "Vote recorded.", tone: "success" });
       } catch (error) {
-        throw new Error(describeError(error));
+        throw actionError(error);
       }
     },
     [applyPoll, pushToast, updateMessage],
@@ -2566,7 +2594,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         applyPoll(message, updated ?? (await api.getPoll(message.id)));
         pushToast({ message: "Poll closed.", tone: "success" });
       } catch (error) {
-        throw new Error(describeError(error));
+        throw actionError(error);
       }
     },
     [applyPoll, pushToast, updateMessage],
@@ -2590,7 +2618,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           ),
         );
       } catch (error) {
-        throw new Error(describeError(error));
+        throw actionError(error);
       }
     },
     [chatId, updateMessage],
@@ -2671,7 +2699,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           ),
         );
       } catch (error) {
-        throw new Error(describeChatActionError(error));
+        throw friendlyActionError(error);
       }
     },
     [chatId],
@@ -2726,7 +2754,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             );
           }),
         );
-        throw new Error(describeChatActionError(error));
+        throw friendlyActionError(error);
       }
     },
     [pushToast, t],
@@ -3009,8 +3037,24 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
           const data = event.data;
           const updated = data.message;
           if (updated) {
-            if (updated.chat_id === chatId) updateMessage(updated);
-            return;
+            if (updated.chat_id === chatId) {
+              const current = messagesRef.current.find(
+                (message) => message.id === updated.id,
+              );
+              if (current && updated.poll) {
+                applyPoll(current, updated.poll);
+              } else {
+                updateMessage(
+                  updated.poll
+                    ? ({
+                        ...updated,
+                        poll: normalizePoll(updated.poll) ?? updated.poll,
+                      } as Message)
+                    : updated,
+                );
+              }
+            }
+            if (!data.message_id || !data.poll) break;
           }
           if (!data.message_id || !data.poll) return;
           const current = messagesRef.current.find(

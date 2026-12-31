@@ -2,6 +2,7 @@ import type { EncryptedVault } from "@ppipac/contracts";
 
 import {
   DEK_BYTES,
+  MAX_WRAPPED_DEK_B64_CHARS,
   NONCE_BYTES,
   TAG_BYTES,
   VaultUnlockError,
@@ -28,9 +29,19 @@ export async function openBackupKey(
   secret: string,
   username: string,
 ): Promise<Uint8Array> {
+  const wrappedRaw = vault?.wrapped_dek_b64;
+  // Bound the string before decoding so a hostile/huge base64 field cannot
+  // allocate before the vault shape checks run inside crypto.
+  if (
+    typeof wrappedRaw !== "string" ||
+    wrappedRaw.length === 0 ||
+    wrappedRaw.length > MAX_WRAPPED_DEK_B64_CHARS
+  ) {
+    throw new VaultUnlockError("invalid_vault", "The backup key is not readable");
+  }
   let wrapped: Uint8Array;
   try {
-    wrapped = base64ToBytes(vault.wrapped_dek_b64);
+    wrapped = base64ToBytes(wrappedRaw);
   } catch {
     throw new VaultUnlockError("invalid_vault", "The backup key is not readable");
   }
