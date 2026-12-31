@@ -16,6 +16,7 @@ import type { MediaKind, MediaRef } from "@ppipac/contracts";
 
 import { findDuplicateOutgoingSend } from "./send-dedupe";
 import { createClientId } from "./message-cache";
+import { normalizeWaveformPeaks } from "./recording";
 import type {
   BetaMessage,
   BetaMessageCreate,
@@ -52,6 +53,8 @@ export interface OutboxMedia {
   width?: number;
   height?: number;
   duration_ms?: number;
+  /** Voice-note peaks 0..100, carried with the local bytes. */
+  waveform?: number[];
   /** Server media id once uploaded; retries never upload the same file twice. */
   uploaded_media_id?: string;
   /** Full server MediaRef once uploaded (fills the optimistic bubble later). */
@@ -77,6 +80,7 @@ export interface OutboxMediaInput {
   width?: number;
   height?: number;
   duration_ms?: number;
+  waveform?: number[];
   size_bytes?: number;
   convert_images_to_jpeg?: boolean;
 }
@@ -336,6 +340,7 @@ export interface OutboxLocalMediaMarker {
   width?: number;
   height?: number;
   durationMs?: number;
+  waveform?: number[];
   size?: number;
 }
 
@@ -402,6 +407,9 @@ export function encodeOutboxLocalMediaMarker(
     ...(typeof media.durationMs === "number"
       ? { durationMs: media.durationMs }
       : {}),
+    ...(normalizeWaveformPeaks(media.waveform).length > 0
+      ? { waveform: normalizeWaveformPeaks(media.waveform) }
+      : {}),
     ...(typeof media.size === "number" ? { size: media.size } : {}),
   };
   return `${OUTBOX_LOCAL_MEDIA_PREFIX}${JSON.stringify(clean)}`;
@@ -450,6 +458,9 @@ export function decodeOutboxLocalMediaMarker(
           ...(typeof parsed.durationMs === "number"
             ? { durationMs: parsed.durationMs }
             : {}),
+          ...(normalizeWaveformPeaks(parsed.waveform ?? fallback.waveform).length > 0
+            ? { waveform: normalizeWaveformPeaks(parsed.waveform ?? fallback.waveform) }
+            : {}),
           ...(typeof parsed.size === "number" ? { size: parsed.size } : {}),
         };
       }
@@ -472,6 +483,9 @@ export function decodeOutboxLocalMediaMarker(
     ...(typeof fallback.height === "number" ? { height: fallback.height } : {}),
     ...(typeof fallback.durationMs === "number"
       ? { durationMs: fallback.durationMs }
+      : {}),
+    ...(normalizeWaveformPeaks(fallback.waveform).length > 0
+      ? { waveform: normalizeWaveformPeaks(fallback.waveform) }
       : {}),
     ...(typeof fallback.size === "number" ? { size: fallback.size } : {}),
   };

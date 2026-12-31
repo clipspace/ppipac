@@ -16,9 +16,11 @@ import Animated, {
   FadeIn,
   FadeOut,
   LinearTransition,
+  cancelAnimation,
   useAnimatedStyle,
   useReducedMotion,
   useSharedValue,
+  withRepeat,
   withSequence,
   withTiming,
 } from "react-native-reanimated";
@@ -27,7 +29,6 @@ import {
   requestRecordingPermissionsAsync,
   setAudioModeAsync,
   useAudioRecorder,
-  useAudioRecorderState,
 } from "expo-audio";
 import type { ChatParticipant, MediaKind, MediaRef } from "@ppipac/contracts";
 
@@ -88,10 +89,30 @@ import {
   initials,
   messageSnippet,
 } from "@/lib/format";
-import { tapLight } from "@/lib/haptics";
+import { tapLight, warn } from "@/lib/haptics";
 import { useI18n } from "@/lib/i18n";
 import { motion } from "@/lib/motion";
 import { offlineCopy, isNetworkFailure, isOfflineNotice } from "@/lib/offline";
+import {
+  RECORDING_BARS,
+  RECORDING_MAX_MS,
+  RECORDING_MIN_MS,
+  RECORDING_SAMPLE_INTERVAL_MS,
+  appendMeterSample,
+  createRecordingClock,
+  dbfsToLevel,
+  elapsedRecordingMs,
+  isRecordingLongEnough,
+  latestMeterBars,
+  pauseRecordingClock,
+  recordingCountdown,
+  resumeRecordingClock,
+  serializeRecordingWaveform,
+  shouldAutoStopRecording,
+  shouldWarnRecordingLimit,
+  smoothMeterLevel,
+  type RecordingClock,
+} from "@/lib/recording";
 import { initialUploadQueue, stagedGlyph } from "@/lib/share-intent";
 import {
   isPreviewable,
@@ -153,6 +174,12 @@ const composerSurface = modeChrome.composerSurface ?? chromeTokens.composerColor
 const composerPlaceholder = modeChrome.composerPlaceholder ?? colors.muted;
 const sendColor = modeChrome.sendColor ?? chromeTokens.sendColor;
 const sendInk = modeChrome.sendInk ?? chromeTokens.sendInk;
+
+/** High-quality m4a plus metering so the live waveform can follow the mic. */
+const RECORDING_OPTIONS = {
+  ...RecordingPresets.HIGH_QUALITY,
+  isMeteringEnabled: true,
+};
 
 /** Local media handed to the chat screen when a staging stayed offline. */
 export interface ComposerLocalMedia {
@@ -406,6 +433,17 @@ export const Composer = memo(function Composer({
   /** Frozen clock value while a take is paused; null means it is running. */
   const [recordingPausedAt, setRecordingPausedAt] = useState<number | null>(null);
   const recordingPaused = recordingPausedAt !== null;
+  /** Pause-aware whole take elapsed time, drives the clock and countdown. */
+  const [recordingElapsedMs, setRecordingElapsedMs] = useState(0);
+  /** Newest ~10 Hz level samples shown as the live waveform. */
+  const [meterBars, setMeterBars] = useState<number[]>([]);
+  const recordingClockRef = useRef<RecordingClock>(createRecordingClock(0));
+  const recordingSamplesRef = useRef<number[]>([]);
+  const recordingSmoothRef = useRef(0);
+  const recordingWarnedRef = useRef(false);
+  const stopRecordingRef = useRef<
+    (discard: boolean, auto?: boolean) => Promise<void>
+  >(async () => {});
   const [imageInputFocused, setImageInputFocused] = useState(false);
   const [mentions, setMentions] = useState<string[]>([]);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
@@ -451,9 +489,9 @@ export const Composer = memo(function Composer({
   const sentEchoRef = useRef<SentEchoGuard | null>(null);
 
   // expo-audio records to the platform default container (m4a on Android and
-  // iOS). The server accepts audio/mp4 for exactly this path.
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
-  const recorderState = useAudioRecorderState(recorder, 200);
+  // iOS). The server accepts audio/mp4 for exactly this path. Metering is on
+  // so the recording pill can draw a live waveform from `status.metering`.
+  const recorder = useAudioRecorder(RECORDING_OPTIONS);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -584,6 +622,19 @@ export const Composer = memo(function Composer({
     (text.trim().length > 0 || stagedReady.length > 0) &&
     !editing?.deleted;
   const sendDisabled = !canSend || sending;
+  const recordingCountdownState = recordingCountdown(recordingElapsedMs);
+  const recordingTooShort =
+    recording && !isRecordingLongEnough(recordingElapsedMs, RECORDING_MIN_MS);
+  const recordingSilent =
+    meterBars.length === 0 ||
+    meterBars.slice(-4).every((level) => level < 0.025);
+  const sendAccessibilityLabel = editing
+    ? t("composer.saveEdit")
+    : text.trim().length === 0 &&
+        stagedReady.length === 1 &&
+        stagedReady[0]?.voiceNote
+      ? t("composer.sendVoiceNote")
+      : t("composer.sendMessage");
   const canPhoto = supports(capabilities, "media");
   const canFile = supports(capabilities, "attachments");
   const canVoice = supports(capabilities, "voice") && voiceNotesAllowed;
@@ -619,6 +670,25 @@ export const Composer = memo(function Composer({
   const sendKick = useSharedValue(0);
   const sendKickStyle = useAnimatedStyle(() => ({
     transform: [{ scale: 1 - sendKick.value * 0.14 }],
+  }));
+  /** An idle breathing dot when no bars have arrived yet or the room is silent. */
+  const idlePulse = useSharedValue(1);
+  useEffect(() => {
+    if (reduced || !recording || recordingPaused) {
+      idlePulse.value = 1;
+      return;
+    }
+    idlePulse.value = withRepeat(
+      withTiming(0.35, { duration: 550 }),
+      -1,
+      true,
+    );
+    return () => {
+      cancelAnimation(idlePulse);
+    };
+  }, [idlePulse, reduced, recording, recordingPaused]);
+  const idlePulseStyle = useAnimatedStyle(() => ({
+    opacity: idlePulse.value,
   }));
   function kickSendAnimation() {
     if (reduced) return;
@@ -1336,13 +1406,25 @@ export const Composer = memo(function Composer({
       }
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       await recorder.prepareToRecordAsync();
+      const startedAt = Date.now();
       recorder.record();
+      recordingClockRef.current = createRecordingClock(startedAt);
+      recordingSamplesRef.current = [];
+      recordingSmoothRef.current = 0;
+      recordingWarnedRef.current = false;
+      setMeterBars([]);
+      setRecordingElapsedMs(0);
       setRecordingPausedAt(null);
       recordingRef.current = true;
       setRecording(true);
     } catch {
       setError(t("composer.recordingFailed"));
       setRecordingPausedAt(null);
+      setRecordingElapsedMs(0);
+      setMeterBars([]);
+      recordingSamplesRef.current = [];
+      recordingSmoothRef.current = 0;
+      recordingWarnedRef.current = false;
       recordingRef.current = false;
       setRecording(false);
     }
@@ -1352,7 +1434,16 @@ export const Composer = memo(function Composer({
     if (!recording || recordingPaused) return;
     try {
       recorder.pause();
-      setRecordingPausedAt(recorderState.durationMillis);
+      // Freeze our own clock too: native duration excludes pauses, and the
+      // same rule keeps the displayed clock and uploaded duration honest.
+      const now = Date.now();
+      recordingClockRef.current = pauseRecordingClock(
+        recordingClockRef.current,
+        now,
+      );
+      const elapsed = elapsedRecordingMs(recordingClockRef.current, now);
+      setRecordingPausedAt(elapsed);
+      setRecordingElapsedMs(elapsed);
     } catch {
       setError(t("composer.recordingFailed"));
     }
@@ -1362,18 +1453,34 @@ export const Composer = memo(function Composer({
     if (!recording || !recordingPaused) return;
     try {
       recorder.record();
+      recordingClockRef.current = resumeRecordingClock(
+        recordingClockRef.current,
+        Date.now(),
+      );
       setRecordingPausedAt(null);
     } catch {
       setError(t("composer.recordingFailed"));
     }
   }
 
-  async function stopRecording(discard: boolean) {
-    if (!recording) return;
-    const durationMs = recordingPausedAt ?? recorderState.durationMillis;
+  async function stopRecording(discard: boolean, auto: boolean = false) {
+    if (!recording || !recordingRef.current) return;
+    const durationMs = Math.round(
+      elapsedRecordingMs(recordingClockRef.current, Date.now()),
+    );
+    if (!discard && !auto && !isRecordingLongEnough(durationMs)) {
+      warn();
+      return;
+    }
+    const waveform = serializeRecordingWaveform(recordingSamplesRef.current);
     recordingRef.current = false;
     setRecording(false);
     setRecordingPausedAt(null);
+    setRecordingElapsedMs(0);
+    setMeterBars([]);
+    recordingSamplesRef.current = [];
+    recordingSmoothRef.current = 0;
+    recordingWarnedRef.current = false;
     try {
       await recorder.stop();
       const uri = recorder.uri;
@@ -1384,6 +1491,7 @@ export const Composer = memo(function Composer({
         name: `voice-note-${Date.now()}.m4a`,
         type: "audio/mp4",
         ...(Number.isFinite(durationMs) && durationMs > 0 ? { durationMs } : {}),
+        ...(waveform.length > 0 ? { waveform } : {}),
       };
       const key = stageUpload(asset, "audio", {
         voiceNote: true,
@@ -1397,6 +1505,51 @@ export const Composer = memo(function Composer({
       );
     }
   }
+  stopRecordingRef.current = stopRecording;
+
+  /**
+   * Sample `status.metering` (dBFS) and the pause-aware clock at ~10 Hz while
+   * recording. Paused takes stop this interval, freezing both the waveform and
+   * the timers; resuming restarts it with the accumulated clock.
+   */
+  useEffect(() => {
+    if (!recording || recordingPaused) return;
+    let cancelled = false;
+    const tick = () => {
+      if (cancelled) return;
+      const now = Date.now();
+      const elapsed = elapsedRecordingMs(recordingClockRef.current, now);
+      setRecordingElapsedMs(elapsed);
+      let metering: number | undefined;
+      try {
+        metering = recorder.getStatus().metering;
+      } catch {
+        metering = undefined;
+      }
+      const level = smoothMeterLevel(
+        recordingSmoothRef.current,
+        dbfsToLevel(metering),
+      );
+      recordingSmoothRef.current = level;
+      const samples = appendMeterSample(recordingSamplesRef.current, level);
+      recordingSamplesRef.current = samples;
+      setMeterBars(latestMeterBars(samples, RECORDING_BARS));
+      if (shouldWarnRecordingLimit(elapsed) && !recordingWarnedRef.current) {
+        recordingWarnedRef.current = true;
+        warn();
+      }
+      if (shouldAutoStopRecording(elapsed)) {
+        setRecordingElapsedMs(RECORDING_MAX_MS);
+        void stopRecordingRef.current(false, true);
+      }
+    };
+    tick();
+    const id = setInterval(tick, RECORDING_SAMPLE_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [recording, recordingPaused, recorder]);
 
   /**
    * One body per photo. The server and WhatsApp both take a single media id
@@ -1901,77 +2054,184 @@ export const Composer = memo(function Composer({
       ) : null}
 
       {recording ? (
-        <View style={styles.recordingBar}>
+        <View style={styles.recordingWrap}>
           <View
             style={[
-              styles.recordingDot,
-              recordingPaused ? styles.recordingDotPaused : null,
-            ]}
-          />
-          <AppText
-            variant="micro"
-            color={recordingPaused ? colors.muted : colors.ink}
-            style={styles.recordingClock}
-          >
-            {t("composer.recording")}{" "}
-            {formatDuration(recordingPausedAt ?? recorderState.durationMillis)}
-          </AppText>
-          <View style={styles.recordingSpacer} />
-          <Pressable
-            onPress={() => {
-              tapLight();
-              void stopRecording(true);
-            }}
-            accessibilityRole="button"
-            accessibilityLabel={t("composer.cancelRecording")}
-            hitSlop={8}
-            style={({ pressed }) => [
-              styles.recordingButton,
-              pressed ? { opacity: 0.6 } : null,
+              styles.recordingBar,
+              recordingPaused ? styles.recordingBarPaused : null,
             ]}
           >
-            <Icon name="trash" size={19} color={colors.danger} />
-          </Pressable>
-          <Pressable
-            onPress={() => {
-              tapLight();
-              if (recordingPaused) resumeRecording();
-              else pauseRecording();
-            }}
-            accessibilityRole="button"
-            accessibilityLabel={
-              recordingPaused
-                ? t("composer.resumeRecording")
-                : t("composer.pauseRecording")
-            }
-            accessibilityState={{ selected: recordingPaused }}
-            hitSlop={8}
-            style={({ pressed }) => [
-              styles.recordingButton,
-              pressed ? { opacity: 0.6 } : null,
-            ]}
-          >
-            <Icon
-              name={recordingPaused ? "play" : "pause"}
-              size={19}
-              color={colors.ink}
-            />
-          </Pressable>
-          <Pressable
-            onPress={() => {
-              tapLight();
-              void stopRecording(false);
-            }}
-            accessibilityRole="button"
-            accessibilityLabel={t("composer.stopRecording")}
-            hitSlop={8}
-            style={({ pressed }) => [
-              styles.recordingButton,
-              pressed ? { opacity: 0.6 } : null,
-            ]}
-          >
-            <Icon name="stop" size={19} color={colors.ink} />
-          </Pressable>
+            <Pressable
+              onPress={() => {
+                tapLight();
+                void stopRecording(true);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={t("composer.cancelRecording")}
+              hitSlop={8}
+              style={({ pressed }) => [
+                styles.recordingTrash,
+                pressed ? { opacity: 0.6 } : null,
+              ]}
+            >
+              <Icon name="trash" size={18} color={colors.danger} />
+            </Pressable>
+
+            <View
+              style={styles.recordingWaveWrap}
+              pointerEvents="none"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            >
+              <View style={styles.recordingWave}>
+                {recordingSilent ? (
+                  <Animated.View
+                    style={[
+                      styles.recordingIdleBar,
+                      idlePulseStyle,
+                      recordingPaused ? styles.recordingIdleBarPaused : null,
+                    ]}
+                  />
+                ) : (
+                  meterBars.map((level, index) => (
+                    <View
+                      key={index}
+                      style={[
+                        styles.recordingWaveBar,
+                        {
+                          height: Math.max(4, Math.round(4 + level * 22)),
+                          opacity: recordingPaused
+                            ? 0.35
+                            : 0.5 + level * 0.5,
+                          backgroundColor: recordingPaused
+                            ? colors.muted
+                            : colors.accent,
+                        },
+                      ]}
+                    />
+                  ))
+                )}
+              </View>
+              {recordingPaused ? (
+                <View
+                  style={styles.recordingPausedOverlay}
+                  accessibilityLiveRegion="polite"
+                >
+                  <View style={styles.recordingPausedChip}>
+                    <Icon name="pause" size={10} color={colors.ink} />
+                    <AppText
+                      variant="micro"
+                      color={colors.ink}
+                      style={styles.recordingPausedLabel}
+                    >
+                      {t("composer.recordingPaused")}
+                    </AppText>
+                  </View>
+                </View>
+              ) : null}
+            </View>
+
+            <View
+              style={styles.recordingClock}
+              accessible
+              accessibilityLabel={t("composer.recordingClockLabel", {
+                elapsed: recordingCountdownState.elapsed,
+                remaining: recordingCountdownState.remaining,
+              })}
+              accessibilityLiveRegion="none"
+            >
+              <AppText
+                variant="micro"
+                color={recordingPaused ? colors.muted : colors.ink}
+                style={styles.recordingElapsed}
+              >
+                {recordingCountdownState.elapsed}
+              </AppText>
+              <AppText
+                variant="micro"
+                color={colors.muted}
+                style={styles.recordingRemaining}
+                accessibilityLabel={t("composer.recordingRemaining", {
+                  remaining: recordingCountdownState.remaining,
+                })}
+              >
+                {recordingCountdownState.remaining}
+              </AppText>
+            </View>
+
+            <Pressable
+              onPress={() => {
+                tapLight();
+                if (recordingPaused) resumeRecording();
+                else pauseRecording();
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={
+                recordingPaused
+                  ? t("composer.resumeRecording")
+                  : t("composer.pauseRecording")
+              }
+              accessibilityState={{ selected: recordingPaused }}
+              hitSlop={8}
+              style={({ pressed }) => [
+                styles.recordingPauseButton,
+                recordingPaused ? styles.recordingPauseButtonActive : null,
+                pressed ? { opacity: 0.6 } : null,
+              ]}
+            >
+              <Icon
+                name={recordingPaused ? "play" : "pause"}
+                size={16}
+                color={recordingPaused ? colors.accentInk : colors.ink}
+              />
+            </Pressable>
+
+            <Pressable
+              onPress={() => {
+                if (recordingTooShort) {
+                  warn();
+                  return;
+                }
+                tapLight();
+                void stopRecording(false);
+              }}
+              disabled={recordingTooShort}
+              accessibilityRole="button"
+              accessibilityLabel={t("composer.stopRecording")}
+              accessibilityState={{ disabled: recordingTooShort }}
+              hitSlop={8}
+              style={({ pressed }) => [
+                styles.recordingSendButton,
+                recordingTooShort ? styles.recordingSendDisabled : null,
+                pressed && !recordingTooShort ? { opacity: 0.8 } : null,
+              ]}
+            >
+              <Icon
+                name="arrowUp"
+                size={18}
+                color={recordingTooShort ? colors.muted : colors.accentInk}
+              />
+            </Pressable>
+          </View>
+          {recordingTooShort ? (
+            <AppText
+              variant="micro"
+              color={colors.muted}
+              style={styles.recordingHint}
+              accessibilityLiveRegion="polite"
+            >
+              {t("composer.recordingTooShort")}
+            </AppText>
+          ) : recordingCountdownState.remainingMs <= 0 ? (
+            <AppText
+              variant="micro"
+              color={colors.muted}
+              style={styles.recordingHint}
+              accessibilityLiveRegion="polite"
+            >
+              {t("composer.recordingMaxReached")}
+            </AppText>
+          ) : null}
         </View>
       ) : null}
 
@@ -2054,6 +2314,7 @@ export const Composer = memo(function Composer({
         </View>
       ) : null}
 
+      {recording ? null : (
       <View style={styles.inputRow}>
         {/*
          * One capsule, full remaining width, holding the field and — at its own
@@ -2208,9 +2469,7 @@ export const Composer = memo(function Composer({
               onPress={submit}
               disabled={sendDisabled}
               accessibilityRole="button"
-              accessibilityLabel={
-                editing ? t("composer.saveEdit") : t("composer.sendMessage")
-              }
+              accessibilityLabel={sendAccessibilityLabel}
               accessibilityState={{ disabled: sendDisabled, busy: sending }}
               hitSlop={4}
               pressedScale={0.9}
@@ -2232,6 +2491,7 @@ export const Composer = memo(function Composer({
           </Animated.View>
         </View>
       </View>
+      )}
 
       {staged.length > 0 &&
       !editing &&
@@ -2379,29 +2639,111 @@ const styles = StyleSheet.create({
   },
   stagedBody: { flex: 1, minWidth: 0, gap: 1 },
   upload: { paddingHorizontal: 20, gap: 4, paddingTop: 4 },
+  recordingWrap: { paddingHorizontal: 12, paddingTop: 8, gap: 4 },
   recordingBar: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    paddingHorizontal: 20,
-    paddingTop: 8,
+    minHeight: 48,
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    backgroundColor: colors.raised,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.ruleStrong,
   },
-  recordingDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: colors.danger ?? "#e8897d",
-  },
-  recordingDotPaused: { opacity: 0.35 },
-  recordingClock: { fontFamily: fonts.uiMedium, fontVariant: ["tabular-nums"] },
-  recordingSpacer: { flex: 1 },
-  recordingButton: {
+  recordingBarPaused: { backgroundColor: colors.surface },
+  recordingTrash: {
     width: 36,
     height: 36,
     borderRadius: 18,
     alignItems: "center",
     justifyContent: "center",
+    backgroundColor: colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.danger,
   },
+  recordingWaveWrap: {
+    flex: 1,
+    minWidth: 60,
+    height: 34,
+    justifyContent: "center",
+  },
+  recordingWave: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
+    overflow: "hidden",
+  },
+  recordingWaveBar: {
+    flex: 1,
+    minWidth: 1.5,
+    maxWidth: 4,
+    borderRadius: 2,
+  },
+  recordingIdleBar: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: colors.accent,
+  },
+  recordingIdleBarPaused: { backgroundColor: colors.muted, opacity: 0.4 },
+  recordingPausedOverlay: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  recordingPausedChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: radius.pill,
+    backgroundColor: colors.surface,
+  },
+  recordingPausedLabel: { fontFamily: fonts.uiMedium },
+  recordingClock: {
+    minWidth: 46,
+    alignItems: "flex-end",
+    gap: 0,
+  },
+  recordingElapsed: {
+    fontFamily: fonts.uiMedium,
+    fontVariant: ["tabular-nums"],
+    lineHeight: 14,
+  },
+  recordingRemaining: {
+    fontVariant: ["tabular-nums"],
+    lineHeight: 12,
+    opacity: 0.8,
+  },
+  recordingPauseButton: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.ruleStrong,
+  },
+  recordingPauseButtonActive: { backgroundColor: colors.accent },
+  recordingSendButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.accent,
+  },
+  recordingSendDisabled: { backgroundColor: colors.raised },
+  recordingHint: { paddingHorizontal: 14 },
   attachSheet: { gap: 14 },
   attachGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
   attachTileWrap: { width: "22%", alignItems: "center", gap: 6 },

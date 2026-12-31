@@ -130,6 +130,31 @@ describe("uploadAsset options", () => {
       durationMs: 7400,
     });
   });
+
+  it("forwards a recorded waveform along with the voice-note metadata", async () => {
+    const voice = {
+      ...asset,
+      durationMs: 4200,
+      waveform: [0, 40, 100],
+    };
+    await uploadAsset(voice, { kind: "audio", voiceNote: true });
+    expect(apiMocks.uploadMedia).toHaveBeenCalledWith(voice, {
+      kind: "audio",
+      voiceNote: true,
+      durationMs: 4200,
+      waveform: [0, 40, 100],
+    });
+  });
+
+  it("does not send an empty waveform field", async () => {
+    const voice = { ...asset, waveform: [] };
+    await uploadAsset(voice, { kind: "audio", voiceNote: true });
+    const sent = apiMocks.uploadMedia.mock.calls[0]?.[1] as Record<
+      string,
+      unknown
+    >;
+    expect(sent.waveform).toBeUndefined();
+  });
 });
 
 describe("photo conversion for Instagram JPEG uploads", () => {

@@ -228,12 +228,18 @@ describe("persisted outbox media upload pipeline", () => {
         kind: "voice",
         voice_note: true,
         duration_ms: 4200,
+        waveform: [0, 45, 100],
       }),
     );
     expect(apiMocks.uploadMedia.mock.calls[0]?.[1]).toEqual({
       kind: "audio",
       voiceNote: true,
       durationMs: 4200,
+      waveform: [0, 45, 100],
+    });
+    expect(apiMocks.uploadMedia.mock.calls[0]?.[0]).toMatchObject({
+      durationMs: 4200,
+      waveform: [0, 45, 100],
     });
     apiMocks.uploadMedia.mockClear();
     await uploadOutboxMedia(
@@ -332,6 +338,7 @@ describe("failed-bubble local media retry input", () => {
         kind: "audio",
         voiceNote: true,
         durationMs: 4200,
+        waveform: [0, 55, 100],
       },
       false,
     );
@@ -339,7 +346,8 @@ describe("failed-bubble local media retry input", () => {
       kind: "voice",
       voice_note: true,
       duration_ms: 4200,
-      asset: { durationMs: 4200 },
+      waveform: [0, 55, 100],
+      asset: { durationMs: 4200, waveform: [0, 55, 100] },
     });
   });
 

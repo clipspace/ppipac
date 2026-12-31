@@ -471,6 +471,9 @@ export async function uploadAsset(
     ...(prepared.durationMs !== undefined
       ? { durationMs: prepared.durationMs }
       : {}),
+    ...(prepared.waveform && prepared.waveform.length > 0
+      ? { waveform: prepared.waveform }
+      : {}),
     ...(options.onProgress ? { onProgress: options.onProgress } : {}),
   });
 }

@@ -18,6 +18,7 @@ import type { MediaKind, MediaRef } from "@ppipac/contracts";
 
 import { translateCurrent } from "./i18n/locales";
 import { createClientId } from "./message-cache";
+import { normalizeWaveformPeaks } from "./recording";
 import {
   enqueueOutboxEntry,
   outboxCounts,
@@ -455,6 +456,15 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
               : input.media_ref?.duration_ms != null
                 ? { duration_ms: input.media_ref.duration_ms }
                 : {}),
+            ...(normalizeWaveformPeaks(
+              input.waveform ?? input.media_ref?.waveform,
+            ).length > 0
+              ? {
+                  waveform: normalizeWaveformPeaks(
+                    input.waveform ?? input.media_ref?.waveform,
+                  ),
+                }
+              : {}),
             uploaded_media_id: uploadedId,
             ...(ref ? { media_ref: ref } : {}),
             size_bytes: input.size_bytes ?? input.media_ref?.size_bytes ?? 0,
@@ -474,6 +484,7 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
           defaultFileNameForMime(input.mime ?? asset.type ?? ""),
         );
         const mime = input.mime ?? asset.type ?? "application/octet-stream";
+        const waveform = normalizeWaveformPeaks(input.waveform ?? asset.waveform);
         const dir = entryDir(entryId);
         if (!dir) {
           // Web/cache-only fallback: the asset URI stays valid for this run.
@@ -493,6 +504,7 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
             ...(typeof (input.duration_ms ?? asset.durationMs) === "number"
               ? { duration_ms: input.duration_ms ?? asset.durationMs }
               : {}),
+            ...(waveform.length > 0 ? { waveform } : {}),
             size_bytes: input.size_bytes ?? asset.size ?? 0,
             ...convertFlag,
           });
@@ -529,6 +541,7 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
             ...(typeof (input.duration_ms ?? asset.durationMs) === "number"
               ? { duration_ms: input.duration_ms ?? asset.durationMs }
               : {}),
+            ...(waveform.length > 0 ? { waveform } : {}),
             ...(typeof size === "number" ? { size_bytes: size } : {}),
             ...convertFlag,
           });
@@ -718,6 +731,9 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
       const previewMedia: OutboxMedia[] = mediaInputs.map((item) => {
         const uploadedId = item.uploaded_media_id ?? item.media_ref?.id;
         const size = item.size_bytes ?? item.asset?.size ?? 0;
+        const waveform = normalizeWaveformPeaks(
+          item.waveform ?? item.asset?.waveform ?? item.media_ref?.waveform,
+        );
         return {
           file_name:
             item.file_name ?? item.asset?.name ?? item.media_ref?.file_name ?? "",
@@ -729,6 +745,7 @@ export function createOutboxStore(options: OutboxStoreOptions): OutboxStore {
             : {}),
           ...(item.media_ref ? { media_ref: item.media_ref } : {}),
           ...(Number.isFinite(size) && size > 0 ? { size_bytes: size } : {}),
+          ...(waveform.length > 0 ? { waveform } : {}),
           ...(item.convert_images_to_jpeg
             ? { convert_images_to_jpeg: true }
             : {}),

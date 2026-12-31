@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import {
+  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  View,
+  type LayoutChangeEvent,
+} from "react-native";
 import { useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 
 import type { BetaMessage } from "@/lib/types";
-import { waveformBars } from "@/lib/beta";
+import { voiceNoteBars } from "@/lib/beta";
 import { formatDuration } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { seekSecondsFromTap } from "@/lib/recording";
 import { colors, fonts } from "@/lib/theme";
 import { AppText } from "./ui/app-text";
 import { TextButton } from "./ui/button";
@@ -43,6 +50,7 @@ export function VoiceNote({
   const [showTranscript, setShowTranscript] = useState(false);
   const [localUri, setLocalUri] = useState<string | null>(null);
   const [preparing, setPreparing] = useState(false);
+  const [waveWidth, setWaveWidth] = useState(0);
   const player = useAudioPlayer(null, { updateInterval: 250 });
   const status = useAudioPlayerStatus(player);
 
@@ -59,7 +67,9 @@ export function VoiceNote({
 
   const media = message.media;
   if (!media) return null;
-  const bars = waveformBars(media.id, 24);
+  // Real peaks from the server when the note has them; older notes fall back
+  // to the deterministic rhythm derived from the media id.
+  const bars = voiceNoteBars(media.waveform, media.id, 24);
   const duration = formatDuration(media.duration_ms);
   const transcript = message.transcript?.trim();
   const inline = Boolean(onPrepare);
@@ -96,6 +106,12 @@ export function VoiceNote({
     player.play();
   }
   toggleRef.current = toggle;
+
+  function seekAt(locationX: number) {
+    if (!inline || busy || status.duration <= 0 || waveWidth <= 0) return;
+    const target = seekSecondsFromTap(locationX, waveWidth, status.duration);
+    void player.seekTo(target);
+  }
 
   return (
     <View style={styles.card}>
@@ -140,25 +156,36 @@ export function VoiceNote({
         </Pressable>
 
         {inline ? (
-          <View
+          <Pressable
+            onPress={(event) => seekAt(event.nativeEvent.locationX)}
+            onLongPress={onLongPress}
+            delayLongPress={350}
+            disabled={busy}
+            onLayout={(event: LayoutChangeEvent) =>
+              setWaveWidth(event.nativeEvent.layout.width)
+            }
             style={styles.wave}
             accessibilityLabel={t("a11y.playbackProgress")}
             accessibilityElementsHidden
             importantForAccessibility="no"
           >
-            {bars.map((height, index) => (
-              <View
-                key={index}
-                style={[
-                  styles.bar,
-                  {
-                    height: Math.max(3, Math.round(height * 26)),
-                    opacity: index < playedBars ? 1 : 0.4,
-                  },
-                ]}
-              />
-            ))}
-          </View>
+            {bars.map((height, index) => {
+              const played = index < playedBars;
+              return (
+                <View
+                  key={index}
+                  style={[
+                    styles.bar,
+                    {
+                      height: Math.max(3, Math.round(height * 26)),
+                      backgroundColor: played ? colors.accent : colors.muted,
+                      opacity: played ? 1 : 0.45,
+                    },
+                  ]}
+                />
+              );
+            })}
+          </Pressable>
         ) : (
           // No player: say what the tap actually does instead of drawing a
           // waveform and a play triangle that never play anything.

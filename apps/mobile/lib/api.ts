@@ -1388,6 +1388,7 @@ export const api = {
       width?: number;
       height?: number;
       durationMs?: number;
+      waveform?: readonly number[];
       onProgress?: (percent: number) => void;
     } = {},
   ): Promise<MediaRef> {

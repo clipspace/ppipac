@@ -8,6 +8,7 @@
 import type { MediaKind, MediaRef } from "@ppipac/contracts";
 
 import { prepareUploadAsset, uploadAsset } from "./media";
+import { normalizeWaveformPeaks } from "./recording";
 import type {
   OutboxLocalMediaMarker,
   OutboxMedia,
@@ -24,6 +25,7 @@ export type OutboxUploadableMedia = Pick<
   | "width"
   | "height"
   | "duration_ms"
+  | "waveform"
   | "kind"
   | "view_once"
   | "voice_note"
@@ -31,6 +33,7 @@ export type OutboxUploadableMedia = Pick<
 >;
 
 export function outboxUploadAsset(media: OutboxUploadableMedia): UploadAsset {
+  const waveform = normalizeWaveformPeaks(media.waveform);
   return {
     uri: media.local_uri,
     name: media.file_name || "attachment",
@@ -43,6 +46,7 @@ export function outboxUploadAsset(media: OutboxUploadableMedia): UploadAsset {
     ...(typeof media.duration_ms === "number"
       ? { durationMs: media.duration_ms }
       : {}),
+    ...(waveform.length > 0 ? { waveform } : {}),
   };
 }
 
@@ -80,6 +84,7 @@ export function outboxLocalMediaInput(
   viewOnce: boolean = false,
 ): OutboxMediaInput {
   const voiceNote = marker.voiceNote === true;
+  const waveform = normalizeWaveformPeaks(marker.waveform);
   return {
     asset: {
       uri: marker.uri,
@@ -91,6 +96,7 @@ export function outboxLocalMediaInput(
       ...(typeof marker.durationMs === "number"
         ? { durationMs: marker.durationMs }
         : {}),
+      ...(waveform.length > 0 ? { waveform } : {}),
     },
     kind: voiceNote ? "voice" : marker.kind,
     file_name: marker.name,
@@ -102,6 +108,7 @@ export function outboxLocalMediaInput(
     ...(typeof marker.durationMs === "number"
       ? { duration_ms: marker.durationMs }
       : {}),
+    ...(waveform.length > 0 ? { waveform } : {}),
     ...(typeof marker.size === "number" ? { size_bytes: marker.size } : {}),
   };
 }
@@ -154,6 +161,15 @@ export async function prepareOutboxMediaInputs(
         : typeof item.duration_ms === "number"
           ? { duration_ms: item.duration_ms }
           : {}),
+      ...(normalizeWaveformPeaks(
+        prepared.waveform ?? item.waveform ?? asset.waveform,
+      ).length > 0
+        ? {
+            waveform: normalizeWaveformPeaks(
+              prepared.waveform ?? item.waveform ?? asset.waveform,
+            ),
+          }
+        : {}),
       ...(convert ? { convert_images_to_jpeg: true } : {}),
     };
     if (typeof sizeBytes === "number" && sizeBytes > 0) {

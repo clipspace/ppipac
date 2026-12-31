@@ -525,6 +525,8 @@ export interface UploadAsset {
   height?: number;
   /** Clip length in milliseconds when known (camera recordings). */
   durationMs?: number;
+  /** Voice-note peaks normalized 0..100, when recorded here. */
+  waveform?: number[];
   file?: File;
 }
 

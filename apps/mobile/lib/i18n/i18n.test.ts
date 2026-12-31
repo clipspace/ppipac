@@ -126,6 +126,36 @@ describe("dictionary completeness", () => {
     );
   });
 
+  it("has recording-pill copy with working placeholders in every locale", () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      const dictionary = dictionaries[locale] ?? {};
+      for (const key of [
+        "composer.recordingPaused",
+        "composer.recordingRemaining",
+        "composer.recordingClockLabel",
+        "composer.recordingTooShort",
+        "composer.recordingMaxReached",
+        "composer.sendVoiceNote",
+      ] as const) {
+        expect(dictionary[key]?.trim(), `${locale} ${key}`).toBeTruthy();
+      }
+      expect(dictionary["composer.recordingRemaining"], locale).toContain(
+        "{remaining}",
+      );
+      expect(dictionary["composer.recordingClockLabel"], locale).toContain(
+        "{elapsed}",
+      );
+      expect(dictionary["composer.recordingClockLabel"], locale).toContain(
+        "{remaining}",
+      );
+    }
+    expect(dictionaries.en?.["composer.recordingPaused"]).toBe("Paused");
+    expect(dictionaries.cs?.["composer.recordingPaused"]).toBe("Pozastaveno");
+    expect(dictionaries.cs?.["composer.recordingTooShort"]).not.toBe(
+      dictionaries.en?.["composer.recordingTooShort"],
+    );
+  });
+
   it("has neutral loading placeholder copy in every locale with Czech translated", () => {
     for (const locale of SUPPORTED_LOCALES) {
       expect(

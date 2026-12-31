@@ -12,10 +12,11 @@ import type { Chat, ChatParticipant, Message, Reaction } from "@ppipac/contracts
 import { normalizeCaptchaChallenge } from "./captcha";
 import { translateCurrent, type TranslationKey } from "./i18n/locales";
 import { trimRawMetadata } from "./raw-metadata";
+import { normalizeReplyPreview, replyPreviewFromQuotedSnapshot } from "./reply-quote";
 import {
-  normalizeReplyPreview,
-  replyPreviewFromQuotedSnapshot,
-} from "./reply-quote";
+  normalizeWaveformPeaks,
+  waveformPeaksToBars,
+} from "./recording";
 import { isNotificationLevel } from "./notification-level";
 import {
   ownReactionEmoji,
@@ -1243,8 +1244,18 @@ export function normalizeMessage(input: unknown): BetaMessage | null {
   const message = record as unknown as BetaMessage;
   const raw_metadata = trimRawMetadata(record.raw_metadata);
   const raw = raw_metadata ?? {};
+  const media =
+    message.media && "waveform" in message.media
+      ? {
+          ...message.media,
+          waveform: Array.isArray(message.media.waveform)
+            ? normalizeWaveformPeaks(message.media.waveform, 64)
+            : message.media.waveform,
+        }
+      : message.media;
   return {
     ...message,
+    ...(media !== undefined ? { media } : {}),
     raw_metadata,
     // Prefer the server-hydrated preview; older servers/cached rows may only
     // carry the bridge's quoted_snapshot in raw_metadata.
@@ -1451,6 +1462,20 @@ export function waveformBars(seed: string, count = 30): number[] {
     bars.push(0.18 + value * 0.82);
   }
   return bars;
+}
+
+/**
+ * Bars for a voice-note bubble: real server peaks when present, otherwise the
+ * deterministic media-id fallback used for older notes without a waveform.
+ */
+export function voiceNoteBars(
+  waveform: readonly number[] | null | undefined,
+  seed: string,
+  count = 24,
+): number[] {
+  const real = waveformPeaksToBars(waveform, count);
+  if (real) return real;
+  return waveformBars(seed, count);
 }
 
 export function ephemeralLabel(

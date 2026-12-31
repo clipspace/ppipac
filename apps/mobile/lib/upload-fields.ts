@@ -1,3 +1,5 @@
+import { normalizeWaveformPeaks } from "./recording";
+
 /**
  * Multipart fields that accompany a media upload. Kept pure so the voice-note
  * and view-once flags are testable without XMLHttpRequest or FormData.
@@ -10,6 +12,8 @@ export interface UploadFieldOptions {
   height?: number;
   /** Milliseconds; sent as `duration_ms`. */
   durationMs?: number;
+  /** Voice-note peaks normalized 0..100; sent as JSON `waveform`. */
+  waveform?: readonly number[] | null;
 }
 
 export function uploadFormFields(
@@ -30,6 +34,12 @@ export function uploadFormFields(
       "duration_ms",
       String(Math.max(0, Math.round(options.durationMs))),
     ]);
+  }
+  if (options.waveform) {
+    const waveform = normalizeWaveformPeaks(options.waveform, 64);
+    if (waveform.length > 0) {
+      fields.push(["waveform", JSON.stringify(waveform)]);
+    }
   }
   return fields;
 }
