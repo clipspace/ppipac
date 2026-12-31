@@ -29,10 +29,11 @@ use ppipac_desktop_core::polls::{
     PollVoteAffordance, POLL_EXPIRY_CHOICES,
 };
 use ppipac_desktop_core::sender::{
-    has_sender_identity, message_sender_label, sender_initials, sender_key, valid_display_name,
-    SenderContext, UNKNOWN_MEMBER,
+    has_sender_identity, message_sender_label, sender_initials, sender_key, sender_label,
+    valid_display_name, SenderContext, UNKNOWN_MEMBER,
 };
 use ppipac_desktop_core::sync;
+use ppipac_desktop_core::typing::typing_label;
 use ppipac_desktop_core::update;
 use ppipac_desktop_core::vault;
 
@@ -1534,54 +1535,36 @@ impl App {
             .into();
         };
 
-        let typing = self.typing_now(&chat.id);
         let presence = self.presence.get(&chat.id).copied();
         let caps = self.capabilities_for_chat(chat);
         let account = self.account_for(chat.account_id.as_deref());
 
-        let subtitle: Element<'_, Message> = if typing {
-            row![
-                canvas(TypingDots {
-                    phase: current_typing_phase(self.now, self.anim_origin),
-                    color: theme::moss(),
-                })
-                .width(Length::Fixed(30.0))
-                .height(Length::Fixed(14.0)),
-                label("typing…", 11, theme::moss()),
-            ]
-            .spacing(2)
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            let mut parts: Vec<Element<'_, Message>> =
-                vec![label(source_label(&chat.source), 11, theme::moss()).into()];
-            if let Some(account) = account {
-                parts.push(gap(6));
-                parts.push(label(account.display_name.clone(), 11, theme::moss()).into());
-            }
-            if let Some(seconds) = chat.disappearing_seconds {
-                parts.push(gap(6));
-                parts.push(label(disappearing_label(seconds), 11, theme::signal_text()).into());
-            }
-            if let Some(online) = presence {
-                parts.push(gap(6));
-                parts.push(
-                    label(if online { "online" } else { "offline" }, 11, theme::moss()).into(),
-                );
-            }
-            if chat.unread_count > 0 {
-                parts.push(gap(6));
-                parts.push(
-                    label(
-                        format!("{} unread", chat.unread_count),
-                        11,
-                        theme::signal_text(),
-                    )
-                    .into(),
-                );
-            }
-            row(parts).align_y(Alignment::Center).into()
-        };
+        let mut parts: Vec<Element<'_, Message>> =
+            vec![label(source_label(&chat.source), 11, theme::moss()).into()];
+        if let Some(account) = account {
+            parts.push(gap(6));
+            parts.push(label(account.display_name.clone(), 11, theme::moss()).into());
+        }
+        if let Some(seconds) = chat.disappearing_seconds {
+            parts.push(gap(6));
+            parts.push(label(disappearing_label(seconds), 11, theme::signal_text()).into());
+        }
+        if let Some(online) = presence {
+            parts.push(gap(6));
+            parts.push(label(if online { "online" } else { "offline" }, 11, theme::moss()).into());
+        }
+        if chat.unread_count > 0 {
+            parts.push(gap(6));
+            parts.push(
+                label(
+                    format!("{} unread", chat.unread_count),
+                    11,
+                    theme::signal_text(),
+                )
+                .into(),
+            );
+        }
+        let subtitle: Element<'_, Message> = row(parts).align_y(Alignment::Center).into();
 
         let details_label = if self.details_open {
             "Hide details"
@@ -1823,8 +1806,9 @@ impl App {
     }
 
     fn message_list(&self) -> Element<'static, Message> {
+        let typing_bubble = self.typing_bubble();
         if self.messages.is_empty() {
-            return container(
+            let placeholder = container(
                 column![
                     if self.loading_messages {
                         Element::from(label("Loading messages…", 12, theme::moss()))
@@ -1848,8 +1832,28 @@ impl App {
             .height(Length::Fill)
             .center_x(Length::Fill)
             .center_y(Length::Fill)
-            .padding(24.0)
-            .into();
+            .padding(24.0);
+            return if let Some(typing) = typing_bubble {
+                let bottom = container(
+                    container(typing)
+                        .width(Length::Fill)
+                        .max_width(820.0)
+                        .padding(Padding {
+                            top: 0.0,
+                            right: 24.0,
+                            bottom: 14.0,
+                            left: 24.0,
+                        }),
+                )
+                .width(Length::Fill)
+                .center_x(Length::Fill);
+                column![placeholder, bottom]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            } else {
+                placeholder.into()
+            };
         }
 
         let mut content = column![].spacing(0).width(Length::Fill);
@@ -1943,6 +1947,15 @@ impl App {
             previous_sender_key = Some(sender_key);
         }
 
+        if let Some(typing) = typing_bubble {
+            content = content.push(container(typing).width(Length::Fill).padding(Padding {
+                top: 6.0,
+                right: 0.0,
+                bottom: 0.0,
+                left: 0.0,
+            }));
+        }
+
         let inner = container(content)
             .width(Length::Fill)
             .max_width(820.0)
@@ -1953,6 +1966,91 @@ impl App {
             .height(Length::Fill)
             .style(theme::scrollable_style)
             .into()
+    }
+
+    /// WhatsApp-style incoming typing bubble shown at the bottom of the message
+    /// list, just above the composer. Direct chats show just animated dots;
+    /// groups add the sender initials and a name/count label.
+    fn typing_bubble(&self) -> Option<Element<'static, Message>> {
+        let chat = self.selected_chat()?;
+        let user_ids = self.typing_users(&chat.id);
+        if user_ids.is_empty() {
+            return None;
+        }
+        let direct = chat.kind == "direct";
+        let phase = if self.reduce_motion {
+            0.0
+        } else {
+            current_typing_phase(self.now, self.anim_origin)
+        };
+        let dots: Element<'static, Message> = canvas(TypingDots {
+            phase,
+            color: theme::moss(),
+        })
+        .width(Length::Fixed(42.0))
+        .height(Length::Fixed(16.0))
+        .into();
+        let bubble_style = |_theme: &iced::Theme| iced::widget::container::Style {
+            background: Some(theme::bubble_in().into()),
+            text_color: Some(theme::ink()),
+            border: iced::Border::default().rounded(14),
+            ..iced::widget::container::Style::default()
+        };
+
+        if direct {
+            let bubble = container(dots)
+                .padding(Padding::from([8, 13]))
+                .style(bubble_style);
+            return Some(row![bubble].width(Length::Fill).into());
+        }
+
+        let participants = if self.participants_chat.as_deref() == Some(chat.id.as_str()) {
+            self.participants.as_slice()
+        } else {
+            &[]
+        };
+        let context = SenderContext {
+            chat_title: &chat.title,
+            direct,
+            participants,
+            contacts: &self.contacts,
+        };
+        let mut typers: Vec<(String, String)> = Vec::with_capacity(user_ids.len());
+        for user_id in &user_ids {
+            let stored_name = self
+                .messages
+                .iter()
+                .rev()
+                .filter(|message| message.sender_id == *user_id && !message.is_outgoing())
+                .find_map(|message| message.sender_name());
+            let name = sender_label(user_id, stored_name, &context);
+            typers.push((user_id.clone(), name));
+        }
+        typers.sort_by(|left, right| {
+            left.1
+                .to_lowercase()
+                .cmp(&right.1.to_lowercase())
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        let names: Vec<String> = typers.iter().map(|(_, name)| name.clone()).collect();
+        let label_text = truncate(&typing_label(&names, false), 48);
+        let (first_id, first_name) = &typers[0];
+        let bubble = container(
+            column![
+                label(label_text, 11, theme::moss()),
+                space().height(Length::Fixed(2.0)),
+                dots,
+            ]
+            .spacing(0),
+        )
+        .padding(Padding::from([7, 12]))
+        .style(bubble_style);
+        Some(
+            row![initials_avatar(first_name, first_id, 28.0), gap(8), bubble]
+                .align_y(Alignment::End)
+                .width(Length::Fill)
+                .into(),
+        )
     }
 
     fn message_view(

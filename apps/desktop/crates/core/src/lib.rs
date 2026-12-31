@@ -14,5 +14,6 @@ pub mod realtime;
 pub mod sender;
 pub mod sources;
 pub mod sync;
+pub mod typing;
 pub mod update;
 pub mod vault;

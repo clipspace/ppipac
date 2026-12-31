@@ -47,6 +47,7 @@ use ppipac_desktop_core::polls::{
 };
 use ppipac_desktop_core::realtime::{RealtimeEvent, RealtimeHandle};
 use ppipac_desktop_core::sync;
+use ppipac_desktop_core::typing::{self, TypingStore};
 use ppipac_desktop_core::update;
 use ppipac_desktop_core::vault::{self, SecretDek, VaultError};
 
@@ -55,7 +56,7 @@ use crate::sound::Chime;
 use crate::theme;
 
 const TYPING_DEBOUNCE: Duration = Duration::from_millis(1500);
-const TYPING_TTL: Duration = Duration::from_secs(4);
+const TYPING_TTL: Duration = typing::TYPING_TTL;
 const TOAST_TTL: Duration = Duration::from_secs(7);
 const SAVED_PAGE_SIZE: u32 = 50;
 /// Startup session restore deadline; matches mobile's 6 s restore budget so
@@ -1128,7 +1129,7 @@ pub struct App {
     pub ws_state: WsState,
     pub sync_state: SyncState,
     pub cursor: Option<String>,
-    pub remote_typing: HashMap<String, Instant>,
+    pub remote_typing: TypingStore,
 
     // WhatsApp pairing
     pub qr: Option<QrState>,
@@ -1330,7 +1331,7 @@ impl App {
             ws_state: WsState::Offline,
             sync_state: SyncState::Idle,
             cursor: None,
-            remote_typing: HashMap::new(),
+            remote_typing: TypingStore::new(),
             qr: None,
             qr_error: None,
             whatsapp_busy: false,
@@ -1459,10 +1460,7 @@ impl App {
         if self.reduce_motion {
             return false;
         }
-        let typing = self
-            .remote_typing
-            .values()
-            .any(|at| at.elapsed() < TYPING_TTL);
+        let typing = self.remote_typing.has_active(Instant::now(), TYPING_TTL);
         let arriving = self
             .arrivals
             .values()
@@ -5444,7 +5442,7 @@ impl App {
     }
 
     fn prune_ephemeral(&mut self) {
-        self.remote_typing.retain(|_, at| at.elapsed() < TYPING_TTL);
+        self.remote_typing.prune(Instant::now(), TYPING_TTL);
         if self.highlight_until.is_some_and(|until| self.now >= until) {
             self.highlight_message_id = None;
             self.highlight_until = None;
@@ -5487,6 +5485,7 @@ impl App {
         self.pin_input.clear();
         self.unlock_notice = None;
         self.selected_chat = None;
+        self.remote_typing.clear();
         self.messages.clear();
         self.chats.clear();
         self.contacts.clear();
@@ -5531,6 +5530,7 @@ impl App {
 
     fn session_lost(&mut self) {
         self.auth_epoch = self.auth_epoch.wrapping_add(1);
+        self.remote_typing.clear();
         self.cache.set_seal(None, None);
         self.dek = None;
         self.config.token = None;
@@ -5552,6 +5552,7 @@ impl App {
 
     fn clear_local_session(&mut self) {
         self.auth_epoch = self.auth_epoch.wrapping_add(1);
+        self.remote_typing.clear();
         self.purge_media_cache();
         self.media.clear();
         self.view_once_open.clear();
@@ -6146,6 +6147,7 @@ impl App {
     /// saved rows, search hits, and the starred caches. The cache rows are
     /// already removed by `sync::apply_*`, so reload starred ids from it.
     fn forget_chat_locally(&mut self, chat_id: &str) {
+        self.remote_typing.clear_chat(chat_id);
         self.chat_meta.remove(chat_id);
         let removed_saved = self
             .saved_messages
@@ -6948,6 +6950,9 @@ impl App {
         if let Some(previous) = self.selected_chat.clone() {
             let text = self.composer.text();
             let _ = self.cache.set_draft(&previous, &text);
+            if previous != chat_id {
+                self.remote_typing.clear_chat(&previous);
+            }
         }
         self.selected_chat = Some(chat_id.clone());
         self.workspace_view = WorkspaceView::Conversation;
@@ -7374,6 +7379,9 @@ impl App {
         self.attach_open = false;
         self.last_composer_at = None;
         self.typing_sent_at = None;
+        if let Some(chat_id) = self.selected_chat.clone() {
+            self.remote_typing.clear_chat(&chat_id);
+        }
         self.mention_picker_open = false;
         self.pending_mentions.clear();
         self.pending_mention_all = false;
@@ -7978,6 +7986,10 @@ impl App {
 
         match event {
             WsEvent::MessageNew(message) => {
+                if message.direction != "outgoing" {
+                    self.remote_typing
+                        .stop_user(&message.chat_id, &message.sender_id);
+                }
                 let selected = self.selected_chat.as_deref() == Some(message.chat_id.as_str());
                 let chime = self.should_chime(&message);
                 if chime {
@@ -8079,13 +8091,19 @@ impl App {
                 Task::none()
             }
             WsEvent::Typing {
-                chat_id, is_typing, ..
+                chat_id,
+                user_id,
+                is_typing,
+                ..
             } => {
-                if is_typing {
-                    self.remote_typing.insert(chat_id, Instant::now());
-                } else {
-                    self.remote_typing.remove(&chat_id);
-                }
+                let own = self.user.as_ref().map(|user| user.id.clone());
+                self.remote_typing.record(
+                    &chat_id,
+                    &user_id,
+                    is_typing,
+                    Instant::now(),
+                    own.as_deref(),
+                );
                 Task::none()
             }
             WsEvent::Presence {
@@ -8425,10 +8443,9 @@ impl App {
         })
     }
 
-    pub fn typing_now(&self, chat_id: &str) -> bool {
-        self.remote_typing
-            .get(chat_id)
-            .is_some_and(|at| at.elapsed() < TYPING_TTL)
+    /// Active remote typing sender ids in a chat, sorted and stable.
+    pub fn typing_users(&self, chat_id: &str) -> Vec<String> {
+        self.remote_typing.typing_users(chat_id, Instant::now())
     }
 
     pub fn composer_height(&self) -> f32 {
