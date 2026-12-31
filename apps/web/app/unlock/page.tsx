@@ -14,13 +14,6 @@ import { useI18n } from "@/lib/i18n";
 import { unsentMessageCount } from "@/lib/outbox-store";
 import { consumeReturnTo, markServerCheckPending, readServerCheckPending } from "@/lib/storage";
 
-/**
- * Missing i18n key (not yet in the web dictionaries): auth.serverCheckPending.
- * Kept as a fallback here until the i18n batch adds it across locales.
- */
-const SERVER_CHECK_PENDING_COPY =
-  "Unlocked on this device. The server will confirm the key once you're back online.";
-
 function isLockoutError(cause: unknown): boolean {
   if (!cause || typeof cause !== "object") return false;
   const { status, code, message } = cause as {
@@ -191,7 +184,7 @@ function UnlockForm() {
               aria-live="polite"
               className="yord-notice yord-notice-plain"
             >
-              {SERVER_CHECK_PENDING_COPY}
+              {t("auth.serverCheckPending")}
             </p>
           ) : null}
 
