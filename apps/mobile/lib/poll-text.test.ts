@@ -342,6 +342,21 @@ describe("poll copy", () => {
     expect(
       pollVoterLabel({ id: "u1", options: ["a"] }, "Unknown voter"),
     ).toBe("Unknown voter");
+    // A directory name fills a missing voter name and wins over a push name.
+    const lookup = {
+      nameFor: (id: string) =>
+        id === "u2" ? "Bea" : id === "u3" ? "Cy Contact" : null,
+    };
+    expect(
+      pollVoterLabel({ id: "u2", options: ["a"] }, "Unknown voter", lookup),
+    ).toBe("Bea");
+    expect(
+      pollVoterLabel(
+        { id: "u3", name: "Cy Push", options: ["a"] },
+        "Unknown voter",
+        lookup,
+      ),
+    ).toBe("Cy Contact");
   });
 
   it("summarizes voters inline, capping the labels", () => {

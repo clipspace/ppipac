@@ -205,6 +205,7 @@ import {
 import { useOutbox } from "@/lib/use-outbox";
 import { messageSendState } from "@/lib/message-send-state";
 import { rollbackPollVote } from "@/lib/poll-error";
+import { buildPollDirectory } from "@/lib/poll-directory";
 import { useRealtime, useTyping, removeCachedMessage } from "@/lib/realtime";
 import { updateChat } from "@/lib/sync";
 import { chatKeyboardPadding } from "@/lib/keyboard-inset";
@@ -780,9 +781,12 @@ export default function ConversationScreen() {
     () => buildContactDirectory(contacts, participants),
     [contacts, participants],
   );
-  const chatTitle =
-    resolveChatTitle(chat, contactDirectory, cachedDeviceContacts()) ??
-    t("chat.conversationFallback");
+  const resolvedChatTitle = resolveChatTitle(
+    chat,
+    contactDirectory,
+    cachedDeviceContacts(),
+  );
+  const chatTitle = resolvedChatTitle ?? t("chat.conversationFallback");
   const displayParticipants = useMemo(
     () =>
       participants.map((participant) => ({
@@ -1257,6 +1261,25 @@ export default function ConversationScreen() {
     stableMentionNamesRef.current = nextMentionNames;
   }
   const mentionNames = stableMentionNamesRef.current;
+  // One stable lookup for poll cards: saved contact names win, then chat,
+  // participant and sender names. Memoized so MessageRow's memo survives
+  // message syncs that did not change any resolved name.
+  const pollDirectory = useMemo(
+    () =>
+      buildPollDirectory({
+        chat: { remote_id: chat?.remote_id, title: resolvedChatTitle },
+        participants,
+        senderNames: mentionNames,
+        directory: contactDirectory,
+      }),
+    [
+      chat?.remote_id,
+      contactDirectory,
+      mentionNames,
+      participants,
+      resolvedChatTitle,
+    ],
+  );
   const items = useMemo(
     () => buildConversationItems(visibleMessages, authorKey),
     [authorKey, visibleMessages],
@@ -3636,6 +3659,7 @@ export default function ConversationScreen() {
             (entry) => entry.id === latestSeenByIdRef.current,
           )}
           accountBacked={pollVotingAccount}
+          directory={pollDirectory}
           captionRetryable={
             captionMessage
               ? retryableCaptionIdsRef.current.has(captionMessage.id)
@@ -3700,6 +3724,7 @@ export default function ConversationScreen() {
       readerLookup.phones,
       selfIds,
       pollBusyId,
+      pollDirectory,
       pollVotingAccount,
       quoteFlashId,
       replyContextRevision,

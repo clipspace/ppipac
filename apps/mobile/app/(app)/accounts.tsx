@@ -11,6 +11,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { AccountQrSheet } from "@/components/account-qr-sheet";
 import { AddAppsWindow } from "@/components/add-apps-window";
 import { CaptchaSheet, captchaAvailable } from "@/components/captcha-sheet";
+import { OfflineBanner } from "@/components/offline-banner";
 import {
   InstagramLoginSheet,
   instagramBrowserAvailable,
@@ -1884,6 +1885,8 @@ export default function AccountsScreen() {
       </View>
       <Rule />
 
+      <OfflineBanner style={styles.offlineBanner} />
+
       <ScrollView
         contentContainerStyle={[
           styles.content,
@@ -2129,6 +2132,7 @@ const styles = StyleSheet.create({
     paddingBottom: 40,
     gap: 18,
   },
+  offlineBanner: { paddingHorizontal: 20, paddingTop: 8 },
   section: { gap: 8 },
   sectionBody: { gap: 12 },
   account: {

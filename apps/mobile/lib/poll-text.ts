@@ -154,11 +154,14 @@ export function pollFooter(
   return expiry ? `${votes} · ${expiry}` : votes;
 }
 
-/** One voter's display label, falling back when the bridge never named them. */
+/** One voter's display label: contact lookup, stored name, then fallback. */
 export function pollVoterLabel(
   voter: PollVoter,
   unknownLabel: string,
+  lookup?: PollNameLookup | null,
 ): string {
+  const contact = lookup?.nameFor(voter.id)?.trim();
+  if (contact) return contact;
   const name = voter.name?.trim();
   return name ? name : unknownLabel;
 }
@@ -189,9 +192,7 @@ function pollAvatarLabel(
   unknownLabel: string,
   lookup?: PollNameLookup | null,
 ): string {
-  const contact = lookup?.nameFor(voter.id)?.trim();
-  if (contact) return contact;
-  return pollVoterLabel(voter, unknownLabel);
+  return pollVoterLabel(voter, unknownLabel, lookup);
 }
 
 /**

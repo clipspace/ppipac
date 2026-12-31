@@ -157,6 +157,7 @@ import { SenderAvatar } from "./chat-avatar";
 import { MediaView } from "./media-view";
 import { type ReactionBurstViewHandle } from "@/components/reaction-burst";
 import { PollCard } from "./poll-card";
+import type { PollNameLookup } from "@/lib/poll-text";
 import { LinkPreviewCard } from "./link-preview-card";
 import { InstagramPostViewer } from "./instagram-post-viewer";
 import { previewUrlForMessage } from "@/lib/link-preview";
@@ -221,6 +222,8 @@ interface MessageRowProps {
   showSeenBy?: boolean;
   /** The chat has an account that can cast a native poll ballot. */
   accountBacked?: boolean;
+  /** Optional contact/participant lookup for poll voter names and initials. */
+  directory?: PollNameLookup | null;
   /** A failed linked caption whose companion media can resume its retry. */
   captionRetryable?: boolean;
   /** A retry request for this bubble is in flight; show pending and disable. */
@@ -970,6 +973,7 @@ export const MessageRow = memo(function MessageRow({
   animateEntrance = false,
   showSeenBy = false,
   accountBacked = false,
+  directory,
   captionRetryable = false,
   retrying = false,
   queued = false,
@@ -2341,6 +2345,7 @@ export const MessageRow = memo(function MessageRow({
               accountBacked={accountBacked}
               isMine={outgoing}
               chatId={message.chat_id}
+              directory={directory}
               busy={pollBusy}
               onVote={(optionIds) => onVotePoll?.(message, optionIds)}
               onClose={() => onClosePoll?.(message)}

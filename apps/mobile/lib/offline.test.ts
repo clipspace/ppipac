@@ -266,6 +266,21 @@ describe("unlocking offline", () => {
     expect(source).toContain("unlockControls");
     expect(source).not.toMatch(/disabled=\{[^}]*\boffline\b/);
   });
+
+  it("mounts the shared offline/outbox banner on the accounts screen", () => {
+    const mobileRoot = decodeURIComponent(
+      new URL("../", import.meta.url).pathname,
+    );
+    const source = readFileSync(
+      `${mobileRoot}app/(app)/accounts.tsx`,
+      "utf8",
+    );
+    expect(source).toContain(
+      'import { OfflineBanner } from "@/components/offline-banner"',
+    );
+    expect(source).toContain("<OfflineBanner style={styles.offlineBanner} />");
+    expect(source).toContain("offlineBanner:");
+  });
 });
 
 describe("the offline banner", () => {

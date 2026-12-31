@@ -353,7 +353,7 @@ export function PollCard({
                 </AppText>
               </View>
               {voters.map((voter) => {
-                const label = pollVoterLabel(voter, unknownVoter);
+                const label = pollVoterLabel(voter, unknownVoter, directory);
                 return (
                   <View key={voter.id} style={styles.voterRow}>
                     <SenderAvatar
