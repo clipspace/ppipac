@@ -506,3 +506,87 @@ An OpenCode automation keeps the bridge/source adapters fresh:
   wired into `scripts/clip-pal-agent.mjs`; tests:
   `node --test scripts/clip-pal-research.test.mjs`. Live use requires a
   `clip-pal-agent` restart (`deploy/systemd/ppipac-stack.sh` restart).
+
+## 11. 2026-12-31 release, web deploy and Laravel websites
+
+### Web deploy (2026-12-31 02:58:48 CET)
+
+- Backup `/tmp/opencode/ppipac-deploy-20261231-025658` (`latest` symlink
+  `/tmp/opencode/ppipac-deploy-latest`, 349M; server binary, web `.next`,
+  bridge dists, `.run`, `deploy/.env` 0600, users, sqlite online backups).
+- Stack `ppipac-stack.service` MainPID 966454; PIDs: server 966461:18090,
+  WhatsApp 966469:18091, chat 966474:18101, meta 966477:18102, Snapchat
+  966484:18103, web 966494:18092, clip-pal 966498; all health 200; vault
+  locked post-restart → user PIN unlock; DM sent (queued+push).
+- Server and bridges unchanged from `82adaba2`; only web was rebuilt.
+  Web commit `64c0375b` (`origin/beta` at deploy); production BUILD_ID
+  `5e3VNuDHYzo_434RWFB8B`; local test build `WGkM4SOFVXSLyAkvJu70A`.
+  Verification: `tsc --noEmit` clean, vitest 62 files / 963 tests,
+  `next build` Next 16.5.0 Turbopack 22 static pages.
+- `app.ppipac.solta.tech` is still NXDOMAIN (Jáchym DNS/tunnel blocker); the
+  new web was verified locally via Caddy `:18099` with
+  `Host: app.ppipac.solta.tech` (200). `ppipac.solta.tech/` now serves the
+  Laravel showcase, with legacy `/api/*`, `/ws`, `/downloads/*`, `/dl`, `/i*`
+  preserved.
+
+### Mobile OTA and APK
+
+- **OTA runtime 0.9.4 republished** (JS-only, commit `cf1ad401`):
+  id `927a8b55-267b-526e-a0ee-0dfa9098a6e5`, createdAt
+  `2026-12-31T01:57:27.746Z`, bundle 12,107,002 B, sha256-b64url
+  `qKcgQV46UDBUi2lBggLVSmgXANUe5JIGG54eqxAWjRU`, 42 assets (1.33 MB), backup
+  `/tmp/opencode/ota-0.9.4-android-backup-pre-placeholder-heal`; older
+  runtime manifests 0.9.3/0.9.2/0.9.1 return 200. Rollback: restore that
+  backup directory into `/home/jachym/web/site/downloads/ota/0.9.4/android`.
+- **APK 0.9.5 / versionCode 65** (`9fff73c0`, `runtimeVersion` kept `0.9.4`
+  so the same OTA applies to 0.9.4/64 and 0.9.5/65), APK 47,330,226 B sha256
+  `086651e4937ca7a21c373c8b502c9e9b93463e162c056b46c28dc9ad4a39b2db`, signer
+  cert SHA-256
+  `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c` (same
+  debug cert as 0.9.4), release
+  `https://github.com/clipspace/ppipac/releases/tag/mobile-v0.9.5-beta`; built
+  arm64-v8a only (`-PreactNativeArchitectures=arm64-v8a`). Rollback backup
+  `/tmp/opencode/apk-0.9.4-backup-20261231-031026`.
+- Local and public `latest.json` + cache-busted APK serve 0.9.5/65. Bare `/dl`
+  and `/downloads/ppipac-mobile-latest.apk` Cloudflare edge cache still HIT
+  old 0.9.4 until TTL expires (~3h15m from 03:10 CET; `max-age=14400`); the
+  self-updater is unaffected (`latest.json` is served no-store with cache
+  busting and the GitHub release asset is immutable). Verify with
+  `curl -sS 'https://ppipac.solta.tech/downloads/latest.json?t=$(date +%s)'`
+  or wait for TTL; no cache-purge token assumed.
+- Tests: mobile 239 files / 3171 tests, `tsc --noEmit` clean, Kotlin 20/20.
+
+### Desktop releases
+
+- 0.2.6 (`bb3f59d8`, tag `desktop-v0.2.6`, 14 assets, CI run 52832249337
+  success after macos-arm64 rerun) — lean-send parity.
+- 0.2.7 (`94f35351`, tag `desktop-v0.2.7`, CI run 52882618016 success 5
+  platforms, 14 assets,
+  `https://github.com/clipspace/ppipac/releases/tag/desktop-v0.2.7`) —
+  auto-update parity `92b327de`, bounded placeholder `bffe8c1d`, poll/composer
+  Beeper + sender avatars/IG identity/muted privacy `b99e2fea`, offline
+  unlock/encrypted cache + backup gate `65fb38fc`/`e8af3698`. Tests core
+  204 + 26 + 6 / app 52 / ffi 22, fmt clean. Host `jachym-desktop` is offline;
+  run `ppipac-desktop --self-update` when online (still untested).
+
+### Laravel websites
+
+- Repo `/home/jachym/ai_slop/clipspace-laravel` commit `9c83bc4`
+  (`feat: team/company page, ppipac showcase screenshots, production proxy and
+  deploy notes`), tests 49 tests / 527 assertions.
+- Containers: `clipspace-laravel-web-1` on `127.0.0.1:8001` (ClipSpace),
+  `clipspace-laravel-web-ppipac-1` on `127.0.0.1:8002` (ppipac preview).
+- Caddy `/home/jachym/web/Caddyfile` edited with backups
+  `/home/jachym/web/Caddyfile.bak-20261230-223038`, `/tmp/opencode/…` and
+  `ask.py` allowlist; `:18099` receives plain HTTP from cloudflared and routes
+  by Host.
+- Live: `clipspace.solta.tech` new Laravel (/, /team, /about, /articles,
+  /login, /admin); `ppipac.solta.tech` new showcase with legacy `/api/*`,
+  `/ws`, `/downloads/*`, `/dl`, `/i*` preserved. Old/dead:
+  `clipspace.djt-group.com` still serves old Vercel, `ppipac.djt-group.com`
+  dead CNAME (TLS EOF), `app.ppipac.solta.tech` NXDOMAIN.
+- Blockers / needed steps for Jáchym: Cloudflare DNS + tunnel ingress for
+  `app.ppipac.solta.tech`; GoDaddy → Cloudflare move + Vercel removal for
+  djt-group; tunnel ingress `127.0.0.1:18099`; AAAA alternative
+  `2a00:1028:8392:3156:ba85:84ff:fea0:afd5`. DM/ask sent
+  `laravel-dns-blockers-20261230` (agent-notify ok; phone/mail failed).

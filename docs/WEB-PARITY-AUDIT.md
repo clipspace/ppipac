@@ -1,5 +1,16 @@
 # Web ↔ mobile feature/UX parity audit
 
+> **Resolution note (2026-12-31, historical snapshot):** this snapshot
+> (`5c53ad3e..cf1ad401`) is superseded by `docs/WEB-PARITY-REAUDIT.md` and the
+> 2026-12-31 batch (`cc573a79..64c0375b` + mobile/desktop commits). Landed after
+> this audit: web/desktop Beeper poll card + directory, mobile accounts
+> `OfflineBanner` + poll `directory` (`4c165763`), web/desktop offline unlock +
+> encrypted cache, desktop backup gate/offline cache/auto-update, web seen-by
+> readers, web link previews/gating, web private reply and full-history search
+> wiring, YORD restyle + i18n + security/cache F1/F2/G. Current remaining gaps
+> and explicit skips (user OK pending) are tracked in `docs/CLIENT-PARITY.md`
+> §2–§3 and `TODO.md`.
+
 Date: 2026-12-30 · branch `beta` · audit snapshot: `5c53ad3e` through
 `cf1ad401` (web restyle commits landing in parallel). Read-only audit for
 restyle/parity agents. Visual/CSS

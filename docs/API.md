@@ -103,6 +103,16 @@ bridge protocol (not part of the public API).
 >   pairing `replace:true`/`already linked`, `reconnecting` state with
 >   monotonic `sequence` + grace, `WA_DEVICE_NAME` (`Android (ppipac)`), mobile
 >   poll redesign. See [Send a message](#send-a-message), [WhatsApp](#whatsapp).
+> - 2026-12-31 batch (mobile 0.9.5/65 + runtime 0.9.4 OTA `927a8b55`, web
+>   deploy `5e3VNuDHYzo_434RWFB8B`): server push banners now include media
+>   metadata for non-view-once messages (view-once omitted; see
+>   [Android notifications](#android-notifications-native-contract)); outgoing
+>   `POST /api/v1/chats/{id}/messages` returns `status:"sent"` as soon as the
+>   bridge accepts with a remote id (see [Send a message](#send-a-message));
+>   backup endpoints/Drive restore/offload are unchanged and already documented
+>   below; web offline chat/outbox cache format is client-local with **no API
+>   change**; scheduled messages still do not carry `mentions`/`mention_all`
+>   (known gap below).
 >
 > Check the OpenAPI file for exact request/response shapes.
 
@@ -195,8 +205,10 @@ Drive or deleted; the server exposes legacy routes for the forced client gate:
 
 While a legacy backup is pending, `GET /api/v1/export` returns `409
 server_backup_pending` (clients block export and show the forced server-backup
-modal: web `639aa025`, mobile `3ee3f40d`; auto-move runs after unlock/first
-verified archive; desktop has no UI). `GET /api/v1/backup/drive/status` and the
+modal: web `639aa025`, mobile `3ee3f40d`; desktop 0.2.7 added the gate/status/
+move/delete UI `65fb38fc`/`e8af3698`; auto-move runs after unlock/first
+verified archive; full Drive restore/offload/retention/media UI remains
+mobile/web). `GET /api/v1/backup/drive/status` and the
 Drive restore/offload endpoints below are the primary backup/restore surface.
 
 ### Drive encrypted backups
@@ -1158,6 +1170,12 @@ unlocked") and unlock wakes the worker. The operator can still see
 `user_id`, `chat_id`, and `send_at` metadata. `GET /scheduled` returns `423`
 while an encrypted vault is locked.
 
+Known gap (2026-12-31): scheduled rows do not persist or forward mentions;
+`POST /scheduled` / `PATCH` bodies and the scheduler build
+`mentions: []`, `mention_all: false` (`apps/server/src/scheduler.rs`), so a
+scheduled group message that referenced `@user`/`@all` is delivered as plain
+text without mention metadata.
+
 Reminders never send anything: `POST /messages/{id}/remind` `{at,note?}` fires
 `reminder.due` when due (`GET /reminders`; `PATCH` reschedules, annotates, or
 completes; `DELETE` removes). Moving the due time or reopening a reminder
@@ -1393,8 +1411,14 @@ Content-Type: application/json
 ```
 
 Response `201` is the stored `Message`. For WhatsApp chats the server forwards
-it synchronously: `status` is `sent` on success and `failed` when the bridge is
-unavailable (the UI offers retry). Local chats are always `sent`. In a local 1:1
+it synchronously: when the bridge accepts the send with a non-empty remote id
+(or for local/Snapchat local-sent rows) the row is promoted to `status:"sent"`
+immediately (`accepted_send_status`, `82adaba2`; receipts later promote to
+delivered/read) and the response/WS carries no `dispatch_uncertain`. A bridge
+that returns no remote id leaves the row `pending` with `dispatch_uncertain:
+true` until a receipt or the scheduler's unconfirmed expiry settles it; bridge
+unavailable returns `status:"failed"` (UI offers retry). Local chats are
+always `sent`. In a local 1:1
 room `media_ids` is accepted (one attachment): the attachment is copied into the
 peer's vault as a fresh media id, and the peer can download it with their own
 token. The local lobby stays text-only. Later delivery updates arrive as
@@ -1668,6 +1692,18 @@ ThreadLine) exposes these fields/methods (Kotlin `9fd5f48b`, `7b926ae9`,
   accepted reply (same-action replays reuse, identical repeated replies get
   unique client_id); `finishReply` keeps full MessagingStyle/actions/
   contentIntent.
+- **Push media metadata (server `2468044e`, Android native `1733f686`,
+  2026-12-31):** non-view-once message push data includes `media_id` (the real
+  media row id), `media_kind`, `media_mime_type`, `media_size_bytes`,
+  `thumbnail_available` (`"true"`/`"false"`) and, when present, `media_width`,
+  `media_height`, `media_duration_ms`, `media_file_name` (all strings in the
+  FCM data map). View-once media is never described: the server omits the
+  media block (`push_media_meta` returns `None` when the message's own
+  `view_once` is true), so notification seeds cannot fetch/describe view-once
+  content. Android `NotificationStore`/`NotificationLogic` retains these
+  fields in the pending payload store so notification-seeded photos/videos
+  download by the real media id instead of showing a placeholder. Older
+  Android builds ignore the extra keys.
 - **Sender avatars:** every `renderBanner` schedules missing loads; per-sender
   last-good bitmap cache (`sender-<sha>` disk+memory, seeded on URL cache hit,
   prune), retry 3× 500/1500 ms for 408/425/429/5xx, connect 4 s/read 12 s,

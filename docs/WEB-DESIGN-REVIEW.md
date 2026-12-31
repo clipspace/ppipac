@@ -1,5 +1,16 @@
 # Web design & UX review — YORD restyle (Wave 3, agent 04/15)
 
+> **Resolution note (2026-12-31, historical snapshot):** reviewed range
+> `cc573a79..c6ddcf4d`. Post-review fixes: P0 dock (`3c491bd3`), on-scrim
+> viewer tokens (`6576904f`), thread bubbles/panes (`75680b0c`), YORD bubble
+> corner (`--bubble-tail-corner`), settings/dock/setup/i18n polish (`bf38d311`,
+> `64c0375b`). Still open: `appearance-preview` tail-corner mirror (preview
+> still uses `geometry.tailRadius` directly), nested `yord-card`s in external
+> settings components (`drive-backup-settings`, etc.), residual touch targets
+> <44 px, radiogroups/tab roles/toast/skeleton/type-token polish, and no
+> browser 320/360/390 + 768/1024/1280 runtime pass. Tracked in
+> `docs/CLIENT-PARITY.md` §3 / `TODO.md`.
+
 Date: 2026-12-31 · branch `beta` · restyle range `cc573a79..c6ddcf4d` (53 commits).
 Snapshot: HEAD `4cec3019` (includes follow-up commits `52440beb`, `4cec3019` that landed mid-review), `apps/web`.
 Read-only static review; no browser pass, no `next build`. Verified: `npx tsc --noEmit` clean; targeted vitest 59/59 pass (`lib/design-language.test.ts` 14, `lib/appearance.test.ts` 45).

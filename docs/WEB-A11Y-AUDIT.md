@@ -1,5 +1,17 @@
 # Web accessibility & responsive audit (YORD restyle)
 
+> **Resolution note (2026-12-31, historical snapshot):** this audit is kept as
+> the `d7e55fc9` snapshot. Later YORD commits (`4cec3019`, `3c491bd3`,
+> `6576904f`, `75680b0c`, `f0c87aac`, `a444a50f`, `2fdda53c`, `64c0375b`,
+> `bf38d311`) fixed several findings (Field aria wiring, Modal/Details inert,
+> composer mention keyboard handling, QR countdown `aria-live="off"` on some
+> surfaces, dock/routes, on-scrim contrast, bubble/touch/i18n). Residual issues
+> still open: touch targets <44 px in places, custom radiogroup roving/arrow
+> keys, `role="tab"` misuse/unmounted panels, toast overlay/dismiss, some
+> `aria-live` countdowns, skeleton/type-token polish, raw exception copy, and no
+> runtime 320/360/390 browser pass (Chromium missing). Current parity backlog
+> lives in `docs/CLIENT-PARITY.md` §3 and `TODO.md`.
+
 Date: 2026-12-30 · branch `beta` · snapshot: working tree at HEAD `d7e55fc9`
 plus in-flight uncommitted restyle work (`details-*`, `media-lightbox`,
 `avatar-viewer`, `chat-list`, `status-spine`, etc.). Parallel agents are

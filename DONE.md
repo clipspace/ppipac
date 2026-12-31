@@ -6,6 +6,115 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Web YORD redesign + strict parity rule, web deploy, Laravel websites, mobile 0.9.5 + OTA `927a8b55`, desktop 0.2.6/0.2.7 (2026-12-31)
+
+- **Strict parity rule (`40428852`):** every mobile-originated change, feature,
+  fix or design change MUST be checked and implemented on desktop AND web in
+  the same batch; skipping requires a recorded gap + concrete reason in
+  `TODO.md` + `docs/CLIENT-PARITY.md` plus explicit user OK; checklist added to
+  `AGENTS.md` and `apps/web/AGENTS.md`. Skipped-platform entries now list the
+  remaining mobile-only surfaces with **user OK pending**.
+- **Web redesign to mobile YORD design language** (`cc573a79..64c0375b`, ~74
+  commits): spec `docs/WEB-MOBILE-DESIGN-LANGUAGE.md` (`f5396d3f`), audits
+  `docs/WEB-DESIGN-AUDIT.md` (`9d717e61`), `docs/WEB-PARITY-AUDIT.md`
+  (`beb2891e`/`8b34bfe8`), `docs/WEB-A11Y-AUDIT.md` (`9ebd9c62`), reviews
+  `docs/WEB-DESIGN-REVIEW.md` (`c3f746da`), `docs/WEB-CODE-REVIEW.md`
+  (`469c78d3`), `docs/WEB-PARITY-REAUDIT.md` (`c5e19d59`), guard test
+  `apps/web/lib/design-language.test.ts` (`39a6afb0`), screenshot harness
+  `150bd15f` (Chromium binary missing). Foundation `cc573a79`, shell
+  `9e567778`, primitives `5c53ad3e`, appearance `5587f1cd`, i18n `bf38d311`
+  (+52 keys; 2,295 keys each across 19 locales, 0 missing refs). Landed YORD
+  tokens/palettes/dock/compact bubbles 79%/20/9-6-8; chat list,
+  conversation/bubbles, pill composer, Beeper polls (multi checkbox/round
+  single/voters/footer/directory + helpers), media cards/lightbox/placeholder
+  bounded layout, thread/reactions, details/members/group admin/media,
+  workspace offline banner/encrypted cache hydration/offline unlock, settings
+  hub/search/Genz/feedback/automation, sources/connections/WA phone pairing,
+  Drive backup/server gate/restore/offload, rules/saved/legal/auth/register/
+  setup/unlock, i18n, a11y fixes. Security/cache F1/F2/G (`f0c87aac`,
+  `a444a50f`, `2fdda53c`, `64c0375b`): lock/logout bounded timeout + immediate
+  zeroize, DEK-sealed chat cache/outbox, reject encrypted-account plaintext
+  downgrade, authoritative empty chat list wins, poll settled-ballot voting
+  fixed, view-once kept/consumed privacy, link-preview gating, URL allowlists,
+  KDF cost caps, login fail-closed, Drive OAuth exact allowlist.
+- **Web verification:** `npx tsc --noEmit` clean, vitest **62 files / 963
+  tests**, `next build` success (Next 16.5.0 Turbopack, 22 static pages; local
+  test BUILD_ID `WGkM4SOFVXSLyAkvJu70A`; production deploy BUILD_ID
+  `5e3VNuDHYzo_434RWFB8B`).
+- **Web deploy 2026-12-31 02:58:48 CET:** backup
+  `/tmp/opencode/ppipac-deploy-20261231-025658` (`latest` symlink 349M), stack
+  MainPID 966454; PIDs server 966461:18090, WA 966469:18091, chat 966474:18101,
+  meta 966477:18102, snap 966484:18103, web 966494:18092, clip-pal 966498;
+  health 200; vault locked → PIN unlock; DM sent (queued+push). Server and
+  bridges unchanged from `82adaba2`; only web rebuilt. `app.ppipac.solta.tech`
+  still NXDOMAIN (Jáchym DNS/tunnel blocker); new web verified via Caddy
+  `:18099` Host. `ppipac.solta.tech/` serves Laravel showcase; legacy `/api/*`,
+  `/ws`, `/downloads/*`, `/dl`, `/i*` preserved.
+- **Laravel websites:** `/home/jachym/ai_slop/clipspace-laravel` `9c83bc4`
+  (49 tests / 527 assertions), containers `clipspace-laravel-web-1` :8001
+  ClipSpace and `clipspace-laravel-web-ppipac-1` :8002 preview; Caddy
+  `/home/jachym/web/Caddyfile` edited with backups
+  `Caddyfile.bak-20261230-223038` + `/tmp/opencode/…` + `ask.py` allowlist.
+  Live: `clipspace.solta.tech` new Laravel (/, /team, /about, /articles,
+  /login, /admin), `ppipac.solta.tech` showcase + legacy routes. Old/dead:
+  `clipspace.djt-group.com` old Vercel, `ppipac.djt-group.com` dead CNAME
+  (TLS EOF), `app.ppipac.solta.tech` NXDOMAIN. Jáchym blockers/steps:
+  Cloudflare DNS/tunnel ingress for `app.ppipac.solta.tech`, GoDaddy→Cloudflare
+  move + Vercel removal for djt-group, tunnel ingress `127.0.0.1:18099`, AAAA
+  alternative `2a00:1028:8392:3156:ba85:84ff:fea0:afd5`; DM/ask sent
+  `laravel-dns-blockers-20261230` (agent-notify ok; phone/mail failed).
+- **Mobile photo/notification fixes + releases:** `7fdcd8f9` notification-seed
+  media real id/placeholder/friendly errors/canonical merge; `2468044e` server
+  push media metadata (non-view-once; omitted view-once); `cf1ad401`
+  placeholder bounded layout + `isHeadStale` heal; `1733f686` Android native
+  pending-push media metadata; `4c165763` accounts `OfflineBanner` + poll
+  `directory`; `ea4516f6` lean send UX + compact bubbles; desktop/web parity
+  `7d3af735`. **OTA runtime 0.9.4 republished:** id
+  `927a8b55-267b-526e-a0ee-0dfa9098a6e5`, createdAt
+  `2026-12-31T01:57:27.746Z`, bundle 12,107,002 B sha256-b64url
+  `qKcgQV46UDBUi2lBggLVSmgXANUe5JIGG54eqxAWjRU`, 42 assets, backup
+  `/tmp/opencode/ota-0.9.4-android-backup-pre-placeholder-heal`; older runtime
+  manifests 0.9.3/0.9.2/0.9.1 return 200. **APK 0.9.5/65 released:** commit
+  `9fff73c0`, runtimeVersion kept `0.9.4` (one OTA runtime for 0.9.4/64 and
+  0.9.5/65), APK 47,330,226 B sha256
+  `086651e4937ca7a21c373c8b502c9e9b93463e162c056b46c28dc9ad4a39b2db`, signer
+  cert SHA-256
+  `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`
+  (same debug cert as 0.9.4), release
+  `https://github.com/clipspace/ppipac/releases/tag/mobile-v0.9.5-beta`;
+  `latest.json` local/public + cache-busted APK serve 0.9.5/65; bare `/dl` +
+  `/downloads/ppipac-mobile-latest.apk` Cloudflare edge still HIT old 0.9.4
+  until TTL (~3h15m from 03:10 CET; self-updater unaffected — `latest.json`
+  no-store + immutable GitHub asset); rollback backup
+  `/tmp/opencode/apk-0.9.4-backup-20261231-031026`. Built arm64-v8a only
+  (`-PreactNativeArchitectures=arm64-v8a`). Tests: mobile **239 files / 3171
+  tests**, `tsc --noEmit` clean, Kotlin **20/20**.
+- **Desktop releases:** 0.2.6 `bb3f59d8` (tag `desktop-v0.2.6`, 14 assets, CI
+  run 52832249337 success after macos-arm64 rerun; lean-send parity); 0.2.7
+  `94f35351` (tag `desktop-v0.2.7`, CI run 52882618016 success 5 platforms,
+  14 assets,
+  `https://github.com/clipspace/ppipac/releases/tag/desktop-v0.2.7`):
+  auto-update parity `92b327de`, bounded placeholder `bffe8c1d`, poll/composer
+  Beeper + sender avatars/IG identity/muted privacy `b99e2fea`, offline
+  unlock/encrypted cache + backup gate `65fb38fc`/`e8af3698`; tests core
+  204 + 26 + 6 / app 52 / ffi 22, fmt clean; host `jachym-desktop` offline
+  self-update untested.
+- **Docs updated:** `TODO.md`, `DONE.md`, `docs/CLIENT-PARITY.md`,
+  `docs/DEPLOYMENT.md` §11, `docs/API.md`, `docs/BETA-CONTRACT.md`, and
+  historical review/audit status notes in `docs/WEB-A11Y-AUDIT.md`,
+  `docs/WEB-PARITY-AUDIT.md`, `docs/WEB-DESIGN-REVIEW.md`,
+  `docs/WEB-CODE-REVIEW.md`, `docs/RELEASE-READINESS-20261231.md`.
+- **Open validation/gaps:** desktop full Drive restore/offload/retention/media
+  UI + remaining P1s; web P2 residuals (`RequireAuth` signedOut query/hash,
+  `components/poll-voters.ts` duplicate, scheduler mentions/`mention_all`,
+  `appearance-preview` tail-corner mirror, nested cards in external settings,
+  residual a11y/raw errors, browser pass); public `app.ppipac.solta.tech`
+  DNS/tunnel; Cloudflare edge cache TTL; Laravel djt-group domains; msmtp/
+  Twilio ask failures; vault PIN manual; real device/OTP/IPv6/Drive OAuth live
+  tests; desktop host offline self-update; 5,501 old WA group rows empty
+  sender replay; Wookie saved name after app-state sync; Snapchat live
+  validation.
+
 ### WA pairing/reconnecting + device name, poll redesign, queue-first sending, offline auto-start, deploy, OTA and desktop 0.2.5 (2026-12-30 later)
 
 - **Live deploy 2026-12-30 13:28 CET** (backup

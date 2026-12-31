@@ -1,5 +1,21 @@
 # Web code & regression review (Wave 3, agent 05/15)
 
+> **Resolution note (2026-12-31, historical snapshot):** reviewed
+> `5c53ad3e^..75680b0c`. F1/F2/G (`f0c87aac`, `a444a50f`, `2fdda53c`,
+> `64c0375b`) fixed P1 #1–#10 (poll settled-ballot voting, view-once kept/
+> consumed, link-preview gating, lock/logout timeout+zeroize, cache hydration,
+> outbox sealing, empty chat list, mobile dock) and P2 #13 URL safety, #15
+> multi-tab cache lock, #17 plaintext downgrade, #18 KDF caps, #19 Drive OAuth
+> allowlist, #20 login fail-closed, #22 stale-head retry, #24 unlock i18n;
+> mobile accounts banner/poll directory (`4c165763`), desktop poll/avatars/
+> offline/backup gate (`b99e2fea`, `65fb38fc`, `e8af3698`). Still open: #23
+> `RequireAuth` signedOut redirect drops query/hash (and locked deep links),
+> #12 duplicate `components/poll-voters.ts`/remaining poll helper cleanup, #14
+> server scheduler drops `mentions`/`mention_all`, #16 raw exception copy in
+> details/secret-settings surfaces, #21 details/group-admin busy/race guards,
+> #25 media helper duplication, plus component/browser coverage. Current list
+> in `docs/CLIENT-PARITY.md` §3 and `TODO.md`.
+
 Reviewed `beta` YORD restyle/parity range `5c53ad3e^..75680b0c` (including `52440beb`, `4cec3019`, plus late settings/auth sub-reviews). Read-only; no app code edited. Checks:
 `npx tsc --noEmit` clean; `npm test -- --run` 61 files / 935 tests pass; `next build` not run per instructions. Tests are mostly pure-helper tests; wiring/component regressions
 below are not covered. Paths below are relative to `apps/web/` unless prefixed `apps/`.

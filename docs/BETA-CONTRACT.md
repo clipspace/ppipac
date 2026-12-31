@@ -117,6 +117,9 @@ Message additions:
   pinned_at: string | null        // RFC 3339; null when not pinned
   pinned_until: string | null     // RFC 3339; null when not pinned
   pinned_by: string | null        // local user id or network actor id/name
+  status: pending | sent | delivered | read | failed
+  dispatch_uncertain?: boolean    // derived: outgoing non-SMS/non-local, no remote id, pending/failed unconfirmed
+  send_error: string | null       // short error code for failed sends
 
 Chat additions:
   source: Source
@@ -218,7 +221,26 @@ migrated. New sources always have an account.
   scheduled/poll creation currently pass `client_id: None`; bridge-meta's
   session layer uses the stable token for reactions/votes, but server
   `ReactInput`/`VoteInput` + `ReactRequest`/`VoteRequest` don't carry
-  `client_id` to the bridge.
+  `client_id` to the bridge. 2026-12-31 outgoing-status note (`82adaba2`): the
+  server returns `status: "sent"` immediately when the bridge accepts a send
+  with a non-empty remote id (and for local/Snapchat local-sent rows); a
+  bridge returning no remote id leaves the row `pending` with
+  `dispatch_uncertain: true` until a receipt or the scheduler's unconfirmed
+  expiry settles it (`accepted_send_status`).
+- Push media metadata (`2468044e`, 2026-12-31): message push banners for
+  non-view-once messages include `media_id`, `media_kind`, `media_mime_type`,
+  `media_size_bytes`, `thumbnail_available` (`"true"`/`"false"`) and optional
+  `media_width`, `media_height`, `media_duration_ms`, `media_file_name` (FCM
+  data map strings) so Android notification seeds fetch the real media row
+  instead of a placeholder (`1733f686` retains them in the pending store);
+  view-once messages omit the whole media block (`push_media_meta` returns
+  `None`). No OpenAPI shape change; backups endpoints/Drive restore/offload
+  are unchanged and documented in `docs/API.md`; web offline cache/outbox
+  format is client-local (no API change).
+- Known gap for scheduled messages (2026-12-31): `POST /scheduled`/`PATCH` bodies and
+  the scheduler do not persist/forward `mentions` or `mention_all` — the
+  bridge request is built with empty vectors, so scheduled group messages
+  arrive without mention metadata. Tracked in TODO/CLIENT-PARITY.
 - Contacts/messages naming rules (`2876ab6`, `0a22dab`, `0957ec7`,
   `8a6cc10`, `6cf72ca6`, `bb14ad8`): placeholder/masked names
   (`∙•*●▪…`, phone-only/JID/LID/generic tokens) are rejected; display-name
@@ -322,7 +344,8 @@ migrated. New sources always have an account.
 - `POST /api/v1/scheduled` `{ chat_id, text?, media_ids?, reply_to?, thread_id?,
   send_at, idempotency_key? }` — queue a message for later delivery; the key is
   scoped to the user. `GET /scheduled?status=`, `PATCH/DELETE /scheduled/:id`,
-  `POST /scheduled/:id/retry`.
+  `POST /scheduled/:id/retry`. Known gap: `mentions`/`mention_all` are not
+  persisted/forwarded by the scheduler today.
 - `POST /api/v1/messages/:id/remind` `{ at, note? }` — create a reminder that
   fires `reminder.due` and never sends. `GET /reminders?include_done=1`,
   `PATCH/DELETE /reminders/:id`. A `PATCH` that moves `due_at` or reopens the
@@ -580,7 +603,10 @@ UI (`logout`/delete).
   removes a copy that was made already.
 - The clients' API is in `docs/API.md` ("Drive encrypted backups", "Restore
   from Google Drive" and "Files only on Google Drive"), setup and limits in
-  `docs/DEPLOYMENT.md`.
+  `docs/DEPLOYMENT.md`. Mobile and web have full backup/restore/offload UI;
+  desktop 0.2.7 adds backup status/connect/run + legacy server-backup gate
+  (`65fb38fc`/`e8af3698`), while full Drive restore/offload/retention/media UI
+  remains a recorded desktop gap.
 - An attachment may be only on the user's Drive. `GET` of a file, also by a
   bridge, may therefore take longer or answer `503 media_drive_unreachable`
   (try again after `Retry-After`), `503 media_drive_access`, `404 media_lost` or

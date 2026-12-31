@@ -1,5 +1,22 @@
 # Release readiness audit — 2026-12-31 (agent 08/15)
 
+> **Outcome (2026-12-31, historical snapshot):** all runbook items executed:
+> OTA runtime 0.9.4 republished `927a8b55-267b-526e-a0ee-0dfa9098a6e5`
+> (`2026-12-31T01:57:27.746Z`, bundle 12,107,002 B sha256-b64url
+> `qKcgQV46UDBUi2lBggLVSmgXANUe5JIGG54eqxAWjRU`, 42 assets); APK 0.9.5/65
+> released `9fff73c0` with runtimeVersion kept `0.9.4` (not 0.9.5 as the
+> runbook assumed), APK 47,330,226 B sha256 `086651e4…`, cert `fac61745…`;
+> `latest.json` local/public + cache-busted APK serve 0.9.5/65 (bare `/dl`
+> Cloudflare HIT old 0.9.4 until TTL); desktop 0.2.6 `bb3f59d8` (CI
+> 52832249337 success) and 0.2.7 `94f35351` (CI 52882618016 success, 14 assets);
+> web deployed 02:58:48 CET BUILD_ID `5e3VNuDHYzo_434RWFB8B` (backup
+> `/tmp/opencode/ppipac-deploy-20261231-025658`, MainPID 966454); Laravel sites
+> live (`9c83bc4`, `clipspace.solta.tech` + `ppipac.solta.tech`). Still
+> blocked: `app.ppipac.solta.tech` NXDOMAIN (Cloudflare DNS/tunnel), djt-group
+> domains on old Vercel/dead CNAME, `jachym-desktop` offline self-update, real
+> device/Drive OAuth live tests. Details in `TODO.md`, `DONE.md`,
+> `docs/DEPLOYMENT.md` §11, `docs/CLIENT-PARITY.md`.
+
 Read-only audit of `beta` at `c6ddcf4d` on the ppipac host. No releases, builds,
 deploys, or pushes were performed. Commands below are the exact runbook for the
 release agent; do not print `deploy/.env` secrets.

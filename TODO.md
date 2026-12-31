@@ -1,5 +1,113 @@
 # ppipac project status
 
+2026-12-31 release/web/Laravel batch: **web YORD redesign deployed, mobile
+0.9.5/65 + OTA runtime 0.9.4 republished, desktop 0.2.6/0.2.7 released,
+Laravel websites live on `solta.tech`**.
+- **Strict parity rule codified (`40428852`)** in `AGENTS.md` and
+  `apps/web/AGENTS.md`: every mobile request/change/fix/design change MUST be
+  checked and implemented on desktop AND web in the same batch; skip only a
+  platform that genuinely cannot support it, with gap + concrete reason in
+  `TODO.md` + `docs/CLIENT-PARITY.md` and explicit user OK; pre-finish
+  checklist (functional parity, UX/design-language parity, tests, docs,
+  release/build). Recorded in CLIENT-PARITY.
+- **Web redesign to mobile YORD design language** (`cc573a79..64c0375b`, ~74
+  commits): design spec `docs/WEB-MOBILE-DESIGN-LANGUAGE.md` (`f5396d3f`),
+  audits `docs/WEB-DESIGN-AUDIT.md` (`9d717e61`), `docs/WEB-PARITY-AUDIT.md`
+  (`beb2891e`/`8b34bfe8`), `docs/WEB-A11Y-AUDIT.md` (`9ebd9c62`), reviews
+  `docs/WEB-DESIGN-REVIEW.md` (`c3f746da`), `docs/WEB-CODE-REVIEW.md`
+  (`469c78d3`), `docs/WEB-PARITY-REAUDIT.md` (`c5e19d59`), guard test
+  `apps/web/lib/design-language.test.ts` (`39a6afb0`), screenshot harness
+  `apps/web/scripts/capture-web-yord.mjs` (`150bd15f`; Chromium binary
+  missing).
+  Foundation `cc573a79`, shell `9e567778`, primitives `5c53ad3e`, appearance
+  `5587f1cd`, i18n `bf38d311` (+52 keys → 2,295 keys each/19 locales, 0
+  missing refs). Highlights: YORD tokens/palettes/dock/compact bubbles
+  79%/20/9-6-8; chat list, conversation/bubbles, pill composer, Beeper polls
+  (multi checkbox/round single/voters/footer/directory + helpers), media
+  cards/lightbox/placeholder bounded layout, thread/reactions,
+  details/members/group admin/media, workspace offline banner/encrypted cache
+  hydration/offline unlock, settings hub/search/Genz/feedback/automation,
+  sources/connections/WA phone pairing, Drive backup/server gate/restore/
+  offload, rules/saved/legal/auth/register/setup/unlock, i18n, a11y fixes,
+  security/cache fixes F1/F2/G (`f0c87aac`, `a444a50f`, `2fdda53c`,
+  `64c0375b`: lock/logout timeout + zeroize, DEK-sealed cache/outbox, reject
+  plaintext downgrade, authoritative empty chat wins, poll settle voting,
+  view-once privacy, link-preview gating, URL allowlists, KDF caps, login
+  fail-closed, Drive OAuth allowlist). Tests: web `tsc --noEmit` clean,
+  vitest **62 files / 963 tests**, `next build` success (Next 16.5.0
+  Turbopack, 22 static pages; local test BUILD_ID `WGkM4SOFVXSLyAkvJu70A`,
+  production deploy BUILD_ID `5e3VNuDHYzo_434RWFB8B`).
+- **Web deploy 2026-12-31 02:58:48 CET**: backup
+  `/tmp/opencode/ppipac-deploy-20261231-025658` (`latest` symlink 349M),
+  stack MainPID 966454; PIDs server 966461:18090, WA 966469:18091, chat
+  966474:18101, meta 966477:18102, snap 966484:18103, web 966494:18092,
+  clip-pal 966498; health 200; vault locked → user PIN unlock; DM sent
+  (queued+push). Server/bridges unchanged from `82adaba2`; only web rebuilt.
+  `app.ppipac.solta.tech` still NXDOMAIN (Jáchym DNS/tunnel blocker); new web
+  verified via Caddy `:18099` Host; `ppipac.solta.tech/` serves Laravel
+  showcase, legacy `/api/*` `/ws` `/downloads/*` `/dl` `/i*` preserved.
+- **Laravel websites**: `/home/jachym/ai_slop/clipspace-laravel` `9c83bc4`
+  (49 tests / 527 assertions), containers `clipspace-laravel-web-1` :8001
+  ClipSpace and `clipspace-laravel-web-ppipac-1` :8002 preview; Caddy
+  `/home/jachym/web/Caddyfile` edited with backups
+  `Caddyfile.bak-20261230-223038` + `/tmp/opencode/…` + `ask.py` allowlist;
+  live `clipspace.solta.tech` new Laravel (/, /team, /about, /articles,
+  /login, /admin), `ppipac.solta.tech` new showcase + legacy routes; dead/old
+  `clipspace.djt-group.com` still old Vercel, `ppipac.djt-group.com` dead
+  CNAME (TLS EOF), `app.ppipac.solta.tech` NXDOMAIN. Blockers/steps for
+  Jáchym: Cloudflare DNS/tunnel ingress for `app.ppipac.solta.tech`, GoDaddy
+  → Cloudflare move + Vercel removal for djt-group, tunnel ingress
+  `127.0.0.1:18099`, AAAA alternative
+  `2a00:1028:8392:3156:ba85:84ff:fea0:afd5`; DM/ask sent
+  `laravel-dns-blockers-20261230` (agent-notify ok; phone/mail failed).
+- **Mobile**: notification-seed media real id/placeholder/friendly errors
+  + canonical merge `7fdcd8f9`; server push media metadata `2468044e`;
+  placeholder bounded layout + `isHeadStale` heal `cf1ad401`; Android native
+  pending-push media metadata `1733f686` (APK needed); accounts
+  OfflineBanner + poll directory `4c165763`; lean send UX + compact bubbles
+  `ea4516f6`; desktop/web parity `7d3af735`. **OTA runtime 0.9.4
+  republished** id `927a8b55-267b-526e-a0ee-0dfa9098a6e5`, createdAt
+  `2026-12-31T01:57:27.746Z`, bundle 12,107,002 B sha256-b64url
+  `qKcgQV46UDBUi2lBggLVSmgXANUe5JIGG54eqxAWjRU`, 42 assets, backup
+  `/tmp/opencode/ota-0.9.4-android-backup-pre-placeholder-heal`; old runtime
+  manifests 200. **APK 0.9.5/65** released `9fff73c0`, runtimeVersion kept
+  `0.9.4` (OTA applies to both 0.9.4/64 and 0.9.5/65), APK 47,330,226 B
+  sha256 `086651e4937ca7a21c373c8b502c9e9b93463e162c056b46c28dc9ad4a39b2db`,
+  signer cert SHA-256
+  `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`
+  (same debug cert as 0.9.4), release
+  https://github.com/clipspace/ppipac/releases/tag/mobile-v0.9.5-beta;
+  `latest.json` local/public + cache-busted new APK serve 0.9.5/65; bare
+  `/dl` + `/downloads/ppipac-mobile-latest.apk` Cloudflare edge still HIT old
+  0.9.4 until TTL (~3h15m from 03:10 CET); self-updater unaffected
+  (`latest.json` no-store + immutable GitHub asset); rollback backup
+  `/tmp/opencode/apk-0.9.4-backup-20261231-031026`. Built arm64-v8a only
+  (`-PreactNativeArchitectures=arm64-v8a`). Tests: mobile **239 files / 3171
+  tests**, tsc clean, Kotlin **20/20**.
+- **Desktop releases**: 0.2.6 (`bb3f59d8`, tag, 14 assets, CI run
+  52832249337 success after macos-arm64 rerun) lean-send parity; **0.2.7**
+  (`94f35351`, tag `desktop-v0.2.7`, CI run 52882618016 success 5 platforms,
+  14 assets, https://github.com/clipspace/ppipac/releases/tag/desktop-v0.2.7):
+  auto-update parity `92b327de`, bounded placeholder `bffe8c1d`,
+  poll/composer Beeper + sender avatars/IG identity/muted privacy `b99e2fea`,
+  offline unlock/encrypted cache + backup gate `65fb38fc`/`e8af3698`; tests
+  core 204 + 26 + 6 / app 52 / ffi 22, fmt clean; host `jachym-desktop`
+  offline self-update untested.
+- **Open blockers/gaps** (details active items + CLIENT-PARITY): desktop
+  full Drive restore/offload/retention/media UI; desktop P1 private reply,
+  reaction people/gallery, data saver, Wookie aliases, search folding,
+  details tabs/group admin, rules editor, link previews, seen-by readers,
+  a11y, etc.; web P2 residual (`RequireAuth` query/hash signedOut redirect,
+  duplicate `components/poll-voters.ts`, server scheduler mentions/
+  `mention_all` dropped, `appearance-preview` tail-corner mirror, nested
+  cards in external settings components, residual a11y touch targets/
+  radiogroups/tabs/toasts/raw exception copy, browser runtime pass); public
+  `app.ppipac.solta.tech` DNS/tunnel; Cloudflare edge cache TTL; Laravel
+  djt-group domains; msmtp/Twilio ask failures; vault PIN manual; real
+  device/OTP/IPv6/Drive OAuth live tests pending; desktop host offline
+  self-update pending; 5,501 old WA group rows empty sender history replay;
+  Wookie saved name after app-state sync; Snapchat live validation.
+
 2026-12-30 later batch: **deployed live 2026-12-30 13:28 CET** (backup
 `/tmp/opencode/ppipac-deploy-20261230-132825`, `latest` symlink; server
 136163:18090, WA 136172:18091, chat 136178:18101, meta 136182:18102, snapchat
@@ -229,6 +337,12 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      M3-only visual residuals (desktop ripple/focus/hover/reduced-motion/
      typography tracking; web drawer/thread motion) are obsolete unless M3 is
      revisited; web still lacks browser E2E.
+   - 2026-12-31: web restyled to the mobile YORD design language
+     (`cc573a79..64c0375b`, ~74 commits; spec `docs/WEB-MOBILE-DESIGN-LANGUAGE.md`,
+     guard test `apps/web/lib/design-language.test.ts`, audits/reviews
+     `docs/WEB-*.md`); deployed 02:58:48 CET BUILD_ID
+     `5e3VNuDHYzo_434RWFB8B`. Residual design/a11y P2 tracked below and in
+     CLIENT-PARITY §3.
 2. **Google Drive encrypted per-user backups + Google-only backup policy
    (deployed; real-account restore/offload test pending).** Server `7af7925`: `PPIPACBK` archive (gzip + streaming
    XChaCha20-Poly1305 under user DEK, plaintext header with KDF/wrapped DEK;
@@ -266,11 +380,39 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      (`/backup/drive/restore/*`) and media offload C (`keep_old_only_on_drive`,
      fetch-back, `drive_offloaded`) merged (`548efc5f` + `f62b30fa`); real
      Google OAuth end-to-end restore/offload test still pending.
-   - Desktop Drive backup settings UI not added (skipped in 0.2.0/0.2.1; also
-     no restore/offload/forced server-backup modal; server endpoints shared;
-     tracked in CLIENT-PARITY §3).
-3. **Mobile release 0.9.4 published (versionCode 64, runtime 0.9.4) — current
-   APK + OTA; 0.9.3 superseded.**
+   - Desktop 0.2.7 added offline encrypted cache/unlock, Drive backup
+     status/connect/run and the legacy server-backup gate (`65fb38fc`,
+     `e8af3698`); full Drive restore/offload/retention/media UI and the
+     remaining desktop P1s are still missing (server endpoints shared; tracked
+     in CLIENT-PARITY §3).
+3. **Mobile release 0.9.5/65 (runtimeVersion 0.9.4) published — current APK
+   and OTA runtime 0.9.4; 0.9.4/64 superseded.**
+   - **0.9.5 (`9fff73c0`)** `versionCode 65`, `versionName 0.9.5`,
+     `runtimeVersion 0.9.4` (kept so one OTA runtime covers 0.9.4/64 and
+     0.9.5/65); APK 47,330,226 B sha256
+     `086651e4937ca7a21c373c8b502c9e9b93463e162c056b46c28dc9ad4a39b2db`,
+     arm64-v8a only (built `-PreactNativeArchitectures=arm64-v8a`), debug cert
+     `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`
+     (same as 0.9.4); release `mobile-v0.9.5-beta`; native fix `1733f686`
+     (Android pending-push media metadata) + JS `cf1ad401`/`7fdcd8f9`/
+     `ea4516f6`/`4c165763`; `latest.json` local/public + cache-busted APK serve
+     0.9.5/65; bare `/dl`/`/downloads/ppipac-mobile-latest.apk` Cloudflare edge
+     stays HIT old 0.9.4 until TTL (~3h15m from 03:10 CET; self-updater
+     unaffected); rollback backup
+     `/tmp/opencode/apk-0.9.4-backup-20261231-031026`. Tests: mobile **239
+     files / 3171 tests**, tsc clean, Kotlin **20/20**.
+   - **Current OTA runtime 0.9.4** `927a8b55-267b-526e-a0ee-0dfa9098a6e5`,
+     createdAt `2026-12-31T01:57:27.746Z`, bundle 12,107,002 B sha256-b64url
+     `qKcgQV46UDBUi2lBggLVSmgXANUe5JIGG54eqxAWjRU`, 42 assets, backup
+     `/tmp/opencode/ota-0.9.4-android-backup-pre-placeholder-heal`; replaces
+     `c8552e46-9530-5198-aa16-e232669f1d82`; old 0.9.3/0.9.2/0.9.1 manifests
+     200.
+   - **Previous 0.9.4/64 (`63238ca9`, tag `mobile-v0.9.4-beta`)** APK
+     47,299,470 B sha256
+     `86a43321e6714e97e1086ddf9357a78647dc5aa52101ddb4c287b5b4741bab46`
+     (arm64-v8a, debug cert `fac61745…`); superseded by 0.9.5/65 but kept
+     under `mobile-v0.9.4-beta` and served by the same runtime 0.9.4 OTA.
+   - Historical 0.9.4 release details below:
    - `63238ca9` (app.json bump `652f9cb1`), tag `mobile-v0.9.4-beta` (moved
      from interrupted `652f9cb1` before publish; no release existed); APK
      `ppipac-mobile-0.9.4-beta.apk` **47,299,470 B**, SHA-256
@@ -370,8 +512,15 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      bypass needed due SMS permissions), then Wi-Fi OTA; 0.8.0 OTA
      `40d08070-6970-5840-a486-883b2ee42619` stays untouched; 0.9.0–0.9.2 are
      intermediate builds superseded by 0.9.3.
-4. **Desktop release 0.2.2 published (Pin to chat parity + stale guard +
-   Snapchat source) — host self-update pending.**
+4. **Desktop release 0.2.7 published (`94f35351`, tag `desktop-v0.2.7`) —
+   host self-update pending; supersedes 0.2.2–0.2.6.**
+   0.2.7: CI 52882618016 success (5 platforms, 14 assets), auto-update parity
+   `92b327de`, bounded placeholder `bffe8c1d`, poll/composer Beeper + sender
+   avatars/IG identity/muted privacy `b99e2fea`, offline unlock/encrypted
+   cache + backup gate `65fb38fc`/`e8af3698`; tests core 204+26+6 / app 52 /
+   ffi 22, fmt clean. 0.2.6 `bb3f59d8` (tag, 14 assets, CI 52832249337
+   success after macos-arm64 rerun) was lean-send parity. Historical 0.2.2
+   notes follow.
    Commit `6fa861b` (`chore(desktop): 0.2.2`), tag `desktop-v0.2.2`, GitHub
    release with 10 assets (5 platform archives + `.sha256` sidecars); workflow
    run `52014189826` succeeded (attempt 4 after macOS runner waits), sha256
@@ -487,8 +636,9 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      decrypt/peek/no-Opened on a second device, rate-limit/ban tolerance.
 
 7. **Remaining user actions / ops.**
-   - **Unlock vault with PIN after the 2026-12-30 13:28 CET restart** (vault
-     is locked post-restart; unlocks run the contact-name backfill migration,
+   - **Unlock vault with PIN after restarts** (the 2026-12-31 02:58:48 CET
+     web deploy also restarted the stack; vault is locked post-restart; unlocks
+     run the contact-name backfill migration,
      `.bak` auto-move/forced server-backup modal verification, audio resync and
      WA/IG reconnect); per-user `messages.db` migrations run lazily from
      `open_messages_pool` on unlock. Live before unlock: `jachymsolta` still
@@ -508,9 +658,12 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
    - **Real Google OAuth end-to-end test** remains: Drive is connected and
      OAuth configured (item 2); test real backup upload, restore from Drive and
      `keep_old_only_on_drive` offload/fetch-back with a real Google account.
-     Mail channel is broken (`550 API key not authorized for bot.solta.tech`).
-   - **Device QA/install of APK 0.9.4** (the 0.9.4 release includes all 0.9.3
-     fixes): notification own inline reply/thread/reply nonce/instant message/
+     Mail channel is broken (`550 API key not authorized for bot.solta.tech`);
+     `ask.mjs` phone/SMS channel also failed for `laravel-dns-blockers-20261230`
+     (Twilio 572006 trial / mail), only agent-notify DM succeeded.
+   - **Device QA/install of APK 0.9.5 / versionCode 65** (same runtime 0.9.4
+     OTA; native pending-push media metadata `1733f686` + JS `cf1ad401`):
+     notification own inline reply/thread/reply nonce/instant message/
      sender avatars, logout clears notification persistence, quote snapshots,
      photo auto-download + progress, Reels preload 5 ahead, GIF comments,
      Wookie/alias contact names, Google-only backup modal, update-flow 5xx,
@@ -523,9 +676,13 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      notification icons/avatars, Stories/Reels, Drive UI, Slack/Discord hideable
      login chrome, WhatsApp group avatars, IG send collapse/voice, plus earlier
      SMS module/inline reply/image manipulator.
-   - **Laravel websites local project** `~/ai_slop/clipspace-laravel` awaits
-     DNS/Vercel/Cloudflare switch (`clipspace.*`, `ppipac.*`, `app.ppipac.*`)
-     and deploy.
+   - **Laravel websites are live** on `clipspace.solta.tech` (new Laravel,
+     `9c83bc4`) and `ppipac.solta.tech` showcase + legacy routes; blockers
+     remain for Jáchym: Cloudflare DNS/tunnel ingress for
+     `app.ppipac.solta.tech` (tunnel `127.0.0.1:18099`, AAAA alternative
+     `2a00:1028:8392:3156:ba85:84ff:fea0:afd5`), GoDaddy→Cloudflare move +
+     Vercel removal for djt-group (`clipspace.djt-group.com` still old Vercel,
+     `ppipac.djt-group.com` dead CNAME TLS EOF). See `docs/DEPLOYMENT.md` §11.
    - Snapchat deploy is done (2026-12-26 ~01:32 CET; backup
      `/tmp/opencode/ppipac-deploy-20261226-013238/`): add a real Snapchat
      account via mobile WebView or web/desktop cookie paste, then validate the
@@ -533,8 +690,9 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      bundle discovery, Fidelius text/send, snap media decrypt/peek/no-Opened on
      a second device, rate-limit/ban tolerance; plus device QA on mobile/web/
      desktop.
-   - Desktop host update to 0.2.5 (`ppipac-desktop --self-update` on
-     `jachym-desktop` when online; 0.2.5 supersedes 0.2.4 `ea1d12a7`/0.2.3).
+   - Desktop host update to 0.2.7 (`ppipac-desktop --self-update` on
+     `jachym-desktop` when online; 0.2.7 supersedes 0.2.6 `bb3f59d8`, 0.2.5
+     `5f138815`, 0.2.4 `ea1d12a7`/0.2.3).
    - Mail channel broken: msmtp/Resend returns
      `550 API key not authorized for bot.solta.tech` (different from earlier
      unverified-domain error; fix API key/domain). Watchdog tolerates it.
@@ -577,20 +735,40 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
      documented in API auth example). No action unless UI copy needs a note.
    - Optional cleanup of historical duplicate WhatsApp media rows (item 9).
 8. **Remaining web/desktop parity gaps** (see CLIENT-PARITY §3):
-   desktop lacks avatars, inline Instagram carousel viewer, partial group
-   "Seen by" names, reaction details (count-only chips, no tooltip; also no
-   seen-by sheet), data-saver/sync params, Drive backup UI, `?w=1280`
-   preview requests, search folding (NFD/diacritic folding parity) and the
-   contact-map/contact-name parity work; web lacks partial "Seen by" names,
-   reaction details
-   (count-only chip title, no long-press people list), data-saver/sync params,
-   IG carousel, `?w=1280` preview requests, contact-map parity and has no
-   browser E2E. Desktop contact-name/contact-map parity is tracked with the
-   web gap (server-side names/backfill are shared).
-   Notification avatars are Android-specific (server composite avatars/group
-   cache and thumbnail variants are shared); camera/ultra-wide native capture
-   is mobile-only (web/desktop use file pickers); mobile-only feeds/native
-   SMS/inline reply remain intentionally skipped.
+   2026-12-31 update — closed in this batch: web/desktop poll card, web seen-by
+   readers, web link previews, web/desktop offline unlock + encrypted cache,
+   desktop backup gate/connect/run, desktop auto-update parity, mobile
+   accounts `OfflineBanner`, mobile poll `directory` wiring. Still open:
+   - **Desktop:** full Google Drive restore/offload/retention/media UI (backup
+     gate/status/connect/run landed 0.2.7; server endpoints shared), private
+     reply, reaction people/gallery, data saver/sync params + `?w=1280`/size
+     variants, Wookie/contact aliases + `contact.updated`, partial "Seen by"
+     reader names, details tabs/group admin/media/links/wallpaper, rules
+     editor, link previews, call/profile cards, local search folding
+     (NFD/diacritic), settings parity vs web, compact bubble metrics/meta
+     placement, quote jump, Failed-media retry + friendly error copy,
+     accessibility layer, inline Instagram carousel viewer, notification
+     avatars (Android-specific), and camera/ultra-wide N/A.
+   - **Web:** reaction details (people sheet/searchable gallery), per-chat
+     wallpaper, data-saver enforcement + size/avatar variants/`?w=1280`,
+     call/profile cards, appearance reset + GenZ prompt/curated set, custom
+     emoji editor parity, inline Instagram carousel viewer, IG Sticker/album
+     grid wiring, Wookie/contact aliases + `contact.updated`/name validation,
+     browser runtime/E2E pass (screenshot harness needs Chromium), residual
+     design/a11y P2 (touch targets <44 px, radiogroup roving/arrow keys, tab
+     roles, toast overlay, skeleton/type tokens, `appearance-preview`
+     tail-corner mirror, nested cards in external settings components), and
+     code P2 residuals from `docs/WEB-CODE-REVIEW.md` still open:
+     `RequireAuth` signedOut redirect drops query/hash (`usePathname` only),
+     `components/poll-voters.ts` duplicate helper, server scheduler
+     `mentions`/`mention_all` dropped, raw exception copy in some
+     details/secret-settings surfaces, details/group-admin busy/race guards,
+     media helper duplication, no browser E2E.
+   - **Both:** `?w=1280` previews/data saver, cross-client QA of latest YORD
+     batches, real-device OTP/IPv6/Drive OAuth/live WA validation; mobile-only
+     feeds/native SMS/inline reply remain intentionally skipped (explicit
+     skips + user OK pending, see skipped-platform list).
+
 9. **Known limits / follow-ups.**
    - Saved failed rows without `client_id` are not retryable; needs server
      message-id retry/backfill or `remote_id`/`has_remote_id` exposure.
@@ -1361,13 +1539,21 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
 ### Skipped platforms recorded (same-batch rule)
 
 - Notification inline reply, custom in-app camera (including Android/iOS lens
-  chips and ultra-wide), SMS gateway pairing/import and experimental feed /
-  TikTok chats are mobile-only by design (native/phone surfaces); web push
-  notification actions are n/a (no OS action surface). Notification avatar
-  bitmaps/cache/shortcut icons are Android-specific; server composite group
-  avatars and media thumbnail variants are shared. Rationale is in
+  chips and ultra-wide), SMS gateway pairing/import, experimental feed /
+  TikTok chats / Reels pager / Instagram Stories, chat photo auto-download +
+  progress, Reels preload, **experimental settings section**, **device
+  address-book contacts**, **OS push / inline reply / avatars**, **quick
+  unlock / biometrics / SecureStore**, **alternate app icon / haptics /
+  pinch**, **OTA/APK self-update**, **share intent / gallery picker**,
+  **IG/Snapchat/Slack/Discord WebView capture**, and **GIF comments UI** are
+  mobile-only by design (native/phone surfaces); web push notification actions
+  are n/a (no OS action surface). Notification avatar bitmaps/cache/shortcut
+  icons are Android-specific; server composite group avatars and media
+  thumbnail variants are shared. Rationale is in
   [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md) §2. Server APIs for SMS and
-  feed actions are shared so web/desktop can adopt them later.
+  feed actions are shared so web/desktop can adopt them later. **Explicit user
+  OK is still pending for these skips** under the strict same-batch rule
+  (`40428852`); record OK before treating them as accepted skips.
 - Reaction/like animation polish is mobile-only visual polish, not chat
   semantics.
 - Reaction details on chip long-press shipped mobile-first (`0bba3e2`); web
@@ -1387,6 +1573,36 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
 
 ## Deployment notes
 
+- **Current deployment (2026-12-31 02:58:48 CET):** stack MainPID 966454;
+  server 966461:18090, WA 966469:18091, chat 966474:18101, meta 966477:18102,
+  snap 966484:18103, web 966494:18092 BUILD_ID `5e3VNuDHYzo_434RWFB8B`,
+  clip-pal 966498; health 200; vault locked post-restart → PIN unlock; DM sent
+  (queued+push). Only web was rebuilt (backup
+  `/tmp/opencode/ppipac-deploy-20261231-025658`, `latest` symlink 349M);
+  server/bridges unchanged from `82adaba2`. `app.ppipac.solta.tech` still
+  NXDOMAIN (Jáchym DNS/tunnel blocker); new web verified via Caddy `:18099`
+  Host. `ppipac.solta.tech/` now serves the Laravel showcase (legacy
+  `/api/*`, `/ws`, `/downloads/*`, `/dl`, `/i*` preserved).
+- **Current mobile:** 0.9.5 / versionCode 65 / runtimeVersion 0.9.4 (`9fff73c0`,
+  release `mobile-v0.9.5-beta`, APK 47,330,226 B sha256
+  `086651e4…`, debug cert `fac61745…`, arm64-v8a); local+public `latest.json`
+  and cache-busted APK serve 0.9.5/65, bare `/dl` Cloudflare edge HIT old 0.9.4
+  until TTL; current OTA runtime 0.9.4 `927a8b55-267b-526e-a0ee-0dfa9098a6e5`
+  (`2026-12-31T01:57:27.746Z`, 12,107,002 B sha b64url
+  `qKcgQV46UDBUi2lBggLVSmgXANUe5JIGG54eqxAWjRU`, 42 assets; backup
+  `/tmp/opencode/ota-0.9.4-android-backup-pre-placeholder-heal`; rollback APK
+  backup `/tmp/opencode/apk-0.9.4-backup-20261231-031026`). Details in
+  `docs/DEPLOYMENT.md` §11.
+- **Laravel websites:** `/home/jachym/ai_slop/clipspace-laravel` `9c83bc4`
+  (49 tests/527 assertions), containers `clipspace-laravel-web-1`:8001 and
+  `clipspace-laravel-web-ppipac-1`:8002, Caddy `/home/jachym/web/Caddyfile`
+  backed up (`Caddyfile.bak-20261230-223038`, `/tmp/opencode/…`, `ask.py`
+  allowlist). Live `clipspace.solta.tech` (/, /team, /about, /articles,
+  /login, /admin) and `ppipac.solta.tech` showcase + legacy routes. Blockers:
+  `app.ppipac.solta.tech` NXDOMAIN (Cloudflare DNS/tunnel ingress + AAAA
+  alternative `2a00:1028:8392:3156:ba85:84ff:fea0:afd5`); djt-group still on
+  old Vercel (`clipspace.djt-group.com`) / dead CNAME (`ppipac.djt-group.com`);
+  DM/ask `laravel-dns-blockers-20261230` (agent-notify ok; phone/mail failed).
 - Public hostname: `ppipac.solta.tech` (IPv6 works; IPv4 blocked by CGNAT).
 - Temporary quick tunnel (IPv4): hostname changes on restart; read it from
   `docker logs ppipac-tunnel | grep trycloudflare`.
@@ -1399,14 +1615,14 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   `320d4ca`, versionCode 63, runtime 0.9.3) published: public `latest.json` +
   `/dl` serve 0.9.3 / 63 (`required: false`, APK 46,399,658 B, SHA-256
   `087ff2df8b2ae9148053c5387e1920abb76a082d4c03e5fbbf8c3b60a43e51b7`), GitHub
-  release `mobile-v0.9.3-beta` (superseded by 0.9.4). Current mobile
+  release `mobile-v0.9.3-beta` (superseded by 0.9.4, then 0.9.5). Historical
   0.9.4 / 64 / runtime 0.9.4: commit `63238ca9` (app.json `652f9cb1`), tag
   `mobile-v0.9.4-beta`, APK `ppipac-mobile-0.9.4-beta.apk` 47,299,470 B,
   SHA-256
   `86a43321e6714e97e1086ddf9357a78647dc5aa52101ddb4c287b5b4741bab46`,
-  arm64-v8a debug cert `fac61745…`; public `latest.json` + `/dl` serve 0.9.4 /
-  64. Current OTA runtime 0.9.4
-  `e2b32709-9eed-5ba8-a12d-1c5cf9b47c03` (42 assets, bundle 12,070,017 B,
+  arm64-v8a debug cert `fac61745…`; public `latest.json` + `/dl` served 0.9.4 /
+  64. Historical OTA runtime 0.9.4 `e2b32709-9eed-5ba8-a12d-1c5cf9b47c03`
+  (superseded by `927a8b55…`; 42 assets, bundle 12,070,017 B,
   sha256-b64url `pPGGD_RXCYY3CD0mDBQRbV2uc7wnlXu4d0MJQ5TC0Q4`, createdAt
   2026-12-30T04:44:01.262Z; notifications/replies/quotes/photo progress/Reels
   preload/GIF comments/Wookie aliases/Google-only backup gate/Drive
@@ -1513,7 +1729,13 @@ License: FSL-1.1-Apache-2.0 (WhatsApp bridge: AGPL-3.0-or-later). Public repo:
   `drive_not_configured`). Previous 2026-12-24 23:23 CET deploy backup
   `/tmp/opencode/ppipac-deploy-20261224-231840/` remains; its hotfix units
   stayed stopped and port 18094 closed.
-- Desktop releases: version 0.2.5 (`5f138815`, `chore(desktop): 0.2.5`,
+- Desktop releases: current version **0.2.7** (`94f35351`, tag
+  `desktop-v0.2.7`, CI run 52882618016 success 5 platforms, 14 assets; notes
+  auto-update parity, bounded placeholder, poll/composer Beeper + sender
+  avatars/IG identity/muted privacy, offline unlock/encrypted cache + backup
+  gate) and **0.2.6** (`bb3f59d8`, tag, 14 assets, CI run 52832249337 success
+  after macos-arm64 rerun; lean-send parity). Host `jachym-desktop` offline
+  pending 0.2.7 `ppipac-desktop --self-update`. Historical 0.2.5 (`5f138815`, `chore(desktop): 0.2.5`,
   annotated tag `desktop-v0.2.5`, GitHub release 14 assets: 5 archives + 2
   debs + `.sha256`, workflow 52750417672 success attempt 2 (macos-arm64
   rerun), linux/macos sha verified, `--help` 0.2.5; notes outbox uncertain/
