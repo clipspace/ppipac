@@ -30,9 +30,14 @@ import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
 import { InstagramPostViewer } from "./instagram-post-viewer";
 import { useVideoInViewport } from "./video-visibility";
-import { api } from "@/lib/api";
+import { api, getApiBaseUrl, getApiToken } from "@/lib/api";
 import { pickInstagramAccount } from "@/lib/experimental-instagram";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
+import {
+  expoVideoSource,
+  logPlaybackFailure,
+  resolveMediaPlaybackSource,
+} from "@/lib/media-playback";
 import {
   instagramMediaIsSingleVideo,
   instagramReelErrorKind,
@@ -127,11 +132,17 @@ function InlineReelPlayer({
   onLongPress,
 }: InlineReelPlayerProps) {
   const { t } = useI18n();
-  const player = video.useVideoPlayer(media.videoUrl, (instance) => {
+  const source =
+    resolveMediaPlaybackSource(media, {
+      baseUrl: getApiBaseUrl(),
+      token: getApiToken(),
+      kind: "video",
+    }) ?? { uri: media.videoUrl, proxy: false };
+  const player = video.useVideoPlayer(expoVideoSource(source), (instance) => {
     instance.loop = true;
     instance.muted = true;
   });
-  const { status } = useEvent(player, "statusChange", {
+  const { status, error } = useEvent(player, "statusChange", {
     status: player.status,
   });
   const { isPlaying } = useEvent(player, "playingChange", {
@@ -155,6 +166,10 @@ function InlineReelPlayer({
   useEffect(() => {
     if (failed) onFailed();
   }, [failed, onFailed]);
+  useEffect(() => {
+    if (!failed) return;
+    logPlaybackFailure("reel", error);
+  }, [error, failed]);
 
   const eligible = reelInlineShouldPlay({
     started: true,
@@ -191,7 +206,7 @@ function InlineReelPlayer({
 
   useEffect(() => {
     setFirstFrame(false);
-  }, [media.videoUrl]);
+  }, [media.videoUrl, source.uri]);
 
   const shouldPlay = eligible && !paused;
   useEffect(() => {

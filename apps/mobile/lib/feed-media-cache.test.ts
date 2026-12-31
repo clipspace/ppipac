@@ -261,6 +261,28 @@ describe("feed save target selection", () => {
     expect(feedMediaDownloadUrl(media("x", "photo", null))).toBeNull();
   });
 
+  it("prefers the stable server stream URL for downloads, resolving relative paths", () => {
+    const proxy =
+      "https://ppipac.test/api/v1/instagram/media/stream?url=cdn&token=abc";
+    const video: FeedPostMedia = {
+      ...media("v", "video", "https://cdn.example/poster.jpg", "https://cdn.example/v.mp4"),
+      streamUrl: proxy,
+    };
+    expect(feedMediaDownloadUrl(video)).toBe(proxy);
+    expect(
+      feedMediaDownloadUrl(
+        { ...video, streamUrl: "/api/v1/instagram/media/stream?url=cdn" },
+        "https://ppipac.test/",
+      ),
+    ).toBe("https://ppipac.test/api/v1/instagram/media/stream?url=cdn");
+    const targets = selectFeedSaveTargets(
+      { media: [video] },
+      { baseUrl: "https://ppipac.test" },
+    );
+    expect(targets[0]?.url).toBe(proxy);
+    expect(targets[0]?.kind).toBe("video");
+  });
+
   it("selects all carousel slides up to the cap and skips missing ones", () => {
     const post: Pick<FeedPost, "media"> = {
       media: [

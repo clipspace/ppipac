@@ -9,6 +9,7 @@
  */
 
 import { formatRelativeTime } from "./format";
+import { pickStreamUrl } from "./media-playback";
 import type {
   BridgeAccount,
   InstagramAuthor,
@@ -133,7 +134,8 @@ function normalizeMedia(
   const url = httpUrl(record.url);
   const videoUrl = httpUrl(record.video_url);
   if (!url && !videoUrl) return null;
-  return {
+  const streamUrl = pickStreamUrl(record);
+  const media: InstagramFeedMedia = {
     id: cleanString(record.id) || `${feedId}-m${index}`,
     kind,
     url,
@@ -142,6 +144,15 @@ function normalizeMedia(
     video_url: videoUrl,
     duration_ms: optionalCount(record.duration_ms),
   };
+  if (streamUrl) {
+    media.stream_url = streamUrl;
+    media.media_proxy_url = streamUrl;
+  }
+  const shortcode = optionalText(record.shortcode);
+  if (shortcode) media.shortcode = shortcode;
+  const mediaId = optionalText(record.media_id);
+  if (mediaId) media.media_id = mediaId;
+  return media;
 }
 
 function feedKind(
@@ -191,8 +202,23 @@ export function normalizeInstagramFeedItem(
   }
   const shortcode = optionalText(record.shortcode);
   if (shortcode) item.shortcode = shortcode;
+  const mediaId = optionalText(record.media_id);
+  if (mediaId) item.media_id = mediaId;
   const permalink = httpUrl(record.permalink);
   if (permalink) item.permalink = permalink;
+  const itemStream = pickStreamUrl(record);
+  if (itemStream) {
+    item.stream_url = itemStream;
+    item.media_proxy_url = itemStream;
+    if (!media.some((entry) => entry.stream_url)) {
+      const target =
+        media.find((entry) => entry.kind === "video") ?? media[0];
+      if (target) {
+        target.stream_url = itemStream;
+        target.media_proxy_url = itemStream;
+      }
+    }
+  }
   return item;
 }
 
@@ -202,7 +228,9 @@ export function normalizeInstagramReelItem(
 ): InstagramReelItem | null {
   const record = asRecord(value);
   if (!record) return null;
-  const videoUrl = httpUrl(record.video_url);
+  const directVideoUrl = httpUrl(record.video_url);
+  const streamUrl = pickStreamUrl(record);
+  const videoUrl = directVideoUrl ?? streamUrl;
   if (!videoUrl) return null;
   const author = normalizeInstagramAuthor(record.author);
   const takenAt =
@@ -224,6 +252,10 @@ export function normalizeInstagramReelItem(
     height: positiveNumber(record.height),
     duration_ms: optionalCount(record.duration_ms),
   };
+  if (streamUrl) {
+    item.stream_url = streamUrl;
+    item.media_proxy_url = streamUrl;
+  }
   const shortcode = optionalText(record.shortcode);
   if (shortcode) item.shortcode = shortcode;
   const permalink = httpUrl(record.permalink);

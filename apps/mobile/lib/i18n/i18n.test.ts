@@ -84,6 +84,27 @@ describe("dictionary completeness", () => {
     }
   });
 
+  it("ships friendly playback error copy in every locale", () => {
+    const keys = [
+      "playback.error.offline",
+      "playback.error.expired",
+      "playback.error.notFound",
+      "playback.error.unsupported",
+      "experimental.reels.playbackFailed",
+      "a11y.videoCouldNotPlay",
+    ] as const;
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const key of keys) {
+        const copy = dictionaries[locale]?.[key]?.trim() ?? "";
+        expect(copy, `${locale} ${key}`).toBeTruthy();
+        expect(copy).not.toMatch(/Exception|UnknownHost|https?:\/\//i);
+      }
+    }
+    expect(dictionaries.cs?.["playback.error.offline"]).not.toBe(
+      dictionaries.en?.["playback.error.offline"],
+    );
+  });
+
   it("never exposes a raw key for an unknown lookup", () => {
     const missing = "not.a.real.key" as TranslationKey;
     expect(translate("cs", missing)).toBe("");

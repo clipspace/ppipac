@@ -11,6 +11,7 @@ import {
   normalizeStoredFeedPage,
   normalizeStoredFeedPost,
   withFreshAuthorAvatars,
+  withFreshFeedMedia,
   type FeedPost,
 } from "./experimental-feed";
 import type {
@@ -233,6 +234,113 @@ describe("experimental feed normalizers", () => {
     expect(feedMediaAspect({ ...base, width: 100, height: 100 })).toBe(1);
     expect(feedMediaAspect({ ...base, width: 10, height: 100 })).toBe(0.6);
     expect(feedMediaAspect({ ...base, width: 100, height: 10 })).toBe(1.91);
+  });
+});
+
+describe("stable stream URLs", () => {
+  it("maps server stream_url/media_proxy_url into FeedPostMedia and cache", () => {
+    const proxy =
+      "https://ppipac.test/api/v1/instagram/media/stream?url=cdn&token=abc";
+    const post = feedPostFromInstagramFeedItem(
+      feedItem({
+        kind: "video",
+        media: [
+          {
+            id: "m1",
+            kind: "video",
+            url: "https://cdn.example/p.jpg",
+            width: 100,
+            height: 100,
+            video_url: "https://cdn.example/v.mp4",
+            duration_ms: 1000,
+            stream_url: proxy,
+            media_proxy_url: proxy,
+          },
+        ],
+      }),
+    );
+    expect(post.media[0]?.videoUrl).toBe("https://cdn.example/v.mp4");
+    expect(post.media[0]?.streamUrl).toBe(proxy);
+
+    const fromAlias = feedPostFromInstagramFeedItem(
+      feedItem({
+        kind: "video",
+        media: [
+          {
+            id: "m1",
+            kind: "video",
+            url: "https://cdn.example/p.jpg",
+            width: 100,
+            height: 100,
+            video_url: "https://cdn.example/v.mp4",
+            duration_ms: 1000,
+            media_proxy_url: proxy,
+          },
+        ],
+      }),
+    );
+    expect(fromAlias.media[0]?.streamUrl).toBe(proxy);
+
+    const reel = feedPostFromInstagramReel(
+      reelItem({ stream_url: proxy, media_proxy_url: proxy }),
+    );
+    expect(reel.media[0]?.streamUrl).toBe(proxy);
+
+    const itemFallback = feedPostFromInstagramFeedItem(
+      feedItem({
+        kind: "video",
+        stream_url: proxy,
+        media: [
+          {
+            id: "m1",
+            kind: "video",
+            url: "https://cdn.example/p.jpg",
+            width: 100,
+            height: 100,
+            video_url: "https://cdn.example/v.mp4",
+            duration_ms: 1000,
+          },
+        ],
+      }),
+    );
+    expect(itemFallback.media[0]?.streamUrl).toBe(proxy);
+
+    const stored = normalizeStoredFeedPost({
+      id: "p1",
+      platform: "instagram",
+      author: { username: "ada" },
+      media: [
+        {
+          id: "m1",
+          kind: "video",
+          url: "https://cdn.example/p.jpg",
+          videoUrl: "https://cdn.example/v.mp4",
+          stream_url: proxy,
+          streamUrl: proxy,
+        },
+      ],
+    });
+    expect(stored?.media[0]?.streamUrl).toBe(proxy);
+  });
+
+  it("adopts fresh stream URLs when merging duplicate posts in a refreshed pool", () => {
+    const oldUrl = "https://cdn.example/expired-v.mp4";
+    const proxy =
+      "https://ppipac.test/api/v1/instagram/media/stream?url=v&token=new";
+    const oldPost = feedPostFromInstagramReel(
+      reelItem({ video_url: oldUrl }),
+    );
+    const freshPost = feedPostFromInstagramReel(
+      reelItem({ video_url: oldUrl, stream_url: proxy }),
+    );
+    const merged = mergeFeedPosts([oldPost], [freshPost]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.media[0]?.streamUrl).toBeUndefined();
+    expect(withFreshFeedMedia([oldPost], [freshPost])[0]?.media[0]?.streamUrl).toBe(
+      proxy,
+    );
+    expect(merged[0]?.caption).toBe(oldPost.caption);
+    expect(withFreshFeedMedia([oldPost], [])[0]).toBe(oldPost);
   });
 });
 

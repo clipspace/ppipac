@@ -558,3 +558,44 @@ describe("Reels entry and tab param", () => {
     });
   });
 });
+
+describe("proxy stream URLs on shared reels", () => {
+  it("normalizes stream_url/media_proxy_url onto the media item and primary video", () => {
+    const proxy =
+      "https://ppipac.test/api/v1/instagram/media/stream?url=cdn&token=abc";
+    const media = normalizeInstagramMediaResponse({
+      items: [
+        {
+          ...MEDIA_ITEM,
+          stream_url: proxy,
+          media_proxy_url: proxy,
+          media: [
+            {
+              type: "video",
+              url: MEDIA_ITEM.video_url,
+              thumbnail_url: MEDIA_ITEM.thumbnail_url,
+              width: 720,
+              height: 1280,
+              stream_url: proxy,
+            },
+          ],
+        },
+      ],
+    });
+    expect(media?.streamUrl).toBe(proxy);
+    expect(media?.media[0]?.streamUrl).toBe(proxy);
+    expect(media?.videoUrl).toBe(MEDIA_ITEM.video_url);
+
+    const legacy = normalizeInstagramMediaResponse({
+      items: [
+        {
+          ...MEDIA_ITEM,
+          media: undefined,
+          media_proxy_url: proxy,
+        },
+      ],
+    });
+    expect(legacy?.streamUrl).toBe(proxy);
+    expect(legacy?.media[0]?.streamUrl).toBe(proxy);
+  });
+});

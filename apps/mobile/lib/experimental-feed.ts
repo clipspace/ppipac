@@ -6,6 +6,7 @@
  * payloads, stored-cache validation, dedupe keys and small display helpers.
  */
 
+import { pickStreamUrl } from "./media-playback";
 import type {
   InstagramFeedItem,
   InstagramFeedMedia,
@@ -34,6 +35,8 @@ export interface FeedPostMedia {
   kind: FeedPostMediaKind;
   url: string | null;
   videoUrl: string | null;
+  /** Server-proxied stable stream URL (optional; older servers omit it). */
+  streamUrl?: string | null;
   width: number | null;
   height: number | null;
   durationMs: number | null;
@@ -172,7 +175,7 @@ function normalizeFeedMedia(
   const url = httpUrl(record.url);
   const videoUrl = httpUrl(record.videoUrl) ?? httpUrl(record.video_url);
   if (!url && !videoUrl) return null;
-  return {
+  const normalized: FeedPostMedia = {
     id: cleanString(record.id) || `${postId}-m${index}`,
     kind,
     url,
@@ -184,12 +187,15 @@ function normalizeFeedMedia(
       nonNegativeInt(record.duration_ms) ??
       null,
   };
+  const streamUrl = pickStreamUrl(record);
+  if (streamUrl) normalized.streamUrl = streamUrl;
+  return normalized;
 }
 
 function instagramMediaToFeedMedia(
   media: InstagramFeedMedia,
 ): FeedPostMedia {
-  return {
+  const normalized: FeedPostMedia = {
     id: media.id,
     kind: media.kind,
     url: media.url,
@@ -198,6 +204,9 @@ function instagramMediaToFeedMedia(
     height: media.height,
     durationMs: media.duration_ms,
   };
+  const streamUrl = pickStreamUrl(media);
+  if (streamUrl) normalized.streamUrl = streamUrl;
+  return normalized;
 }
 
 export function feedPostFromInstagramFeedItem(
@@ -216,6 +225,12 @@ export function feedPostFromInstagramFeedItem(
     media: item.media.map(instagramMediaToFeedMedia),
     sourceRef: item.id,
   };
+  const itemStream = pickStreamUrl(item);
+  if (itemStream && !post.media.some((media) => media.streamUrl)) {
+    const target =
+      post.media.find((media) => media.kind === "video") ?? post.media[0];
+    if (target) target.streamUrl = itemStream;
+  }
   if (item.like_count !== undefined && !item.like_count_unknown) {
     post.likeCount = item.like_count;
   }
@@ -231,6 +246,7 @@ export function feedPostFromInstagramFeedItem(
 export function feedPostFromInstagramReel(item: InstagramReelItem): FeedPost {
   const mediaId =
     typeof item.media_id === "string" ? item.media_id.trim() : "";
+  const streamUrl = pickStreamUrl(item);
   const post: FeedPost = {
     id: item.id,
     platform: "instagram",
@@ -247,6 +263,7 @@ export function feedPostFromInstagramReel(item: InstagramReelItem): FeedPost {
         kind: "video",
         url: item.thumbnail_url,
         videoUrl: item.video_url,
+        ...(streamUrl ? { streamUrl } : {}),
         width: item.width,
         height: item.height,
         durationMs: item.duration_ms,
@@ -386,6 +403,57 @@ export function withFreshAuthorAvatars(
   return changed ? next : (posts as FeedPost[]);
 }
 
+function mediaUrlsChanged(
+  previous: readonly FeedPostMedia[],
+  fresh: readonly FeedPostMedia[],
+): boolean {
+  if (previous.length !== fresh.length) return true;
+  for (let index = 0; index < previous.length; index += 1) {
+    const a = previous[index];
+    const b = fresh[index];
+    if (!a || !b) return true;
+    if (
+      a.url !== b.url ||
+      a.videoUrl !== b.videoUrl ||
+      (a.streamUrl ?? null) !== (b.streamUrl ?? null)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Keep an existing post (and its order) but adopt freshly fetched media URLs
+ * and permalinks. Signed CDN URLs expire and older posts loaded before the
+ * media proxy must pick up the new stable stream URL when they reappear.
+ */
+export function withFreshFeedMedia(
+  posts: readonly FeedPost[],
+  fresh: readonly FeedPost[],
+): FeedPost[] {
+  if (posts.length === 0 || fresh.length === 0) return posts as FeedPost[];
+  const byKey = new Map<string, FeedPost>();
+  for (const post of fresh) byKey.set(feedPostKey(post), post);
+  let changed = false;
+  const next = posts.map((post) => {
+    const incoming = byKey.get(feedPostKey(post));
+    if (!incoming) return post;
+    const mediaChanged = mediaUrlsChanged(post.media, incoming.media);
+    const permalinkChanged =
+      (incoming.permalink ?? null) !== (post.permalink ?? null) ||
+      (incoming.shortcode ?? null) !== (post.shortcode ?? null);
+    if (!mediaChanged && !permalinkChanged) return post;
+    changed = true;
+    const merged: FeedPost = { ...post };
+    if (mediaChanged) merged.media = incoming.media;
+    if (incoming.permalink) merged.permalink = incoming.permalink;
+    if (incoming.shortcode) merged.shortcode = incoming.shortcode;
+    return merged;
+  });
+  return changed ? next : (posts as FeedPost[]);
+}
+
 /** Append new posts while keeping the pool order stable and keys unique. */
 export function mergeFeedPosts(
   existing: readonly FeedPost[],
@@ -393,13 +461,15 @@ export function mergeFeedPosts(
 ): FeedPost[] {
   const seen = new Set(existing.map(feedPostKey));
   const next = [...existing];
+  let changed = false;
   for (const post of incoming) {
     const key = feedPostKey(post);
     if (seen.has(key)) continue;
     seen.add(key);
     next.push(post);
+    changed = true;
   }
-  return next;
+  return changed ? next : (existing as FeedPost[]);
 }
 
 /** Aspect ratio for a feed card, clamped so a post never fills a screen. */

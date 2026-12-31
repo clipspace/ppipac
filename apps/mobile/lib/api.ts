@@ -122,6 +122,10 @@ import {
   normalizeInstagramReelsPage,
 } from "./experimental-instagram";
 import {
+  absolutizeInstagramFeedPage,
+  absolutizeInstagramReelsPage,
+} from "./media-playback";
+import {
   normalizeInstagramComment,
   normalizeInstagramCommentsPage,
 } from "./instagram-comments";
@@ -1966,7 +1970,10 @@ export const api = {
         },
       ),
     );
-    return normalizeInstagramFeedPage(page);
+    return absolutizeInstagramFeedPage(
+      normalizeInstagramFeedPage(page),
+      getApiBaseUrl(),
+    );
   },
 
   instagramReels: async (
@@ -1983,7 +1990,10 @@ export const api = {
         },
       ),
     );
-    return normalizeInstagramReelsPage(page);
+    return absolutizeInstagramReelsPage(
+      normalizeInstagramReelsPage(page),
+      getApiBaseUrl(),
+    );
   },
 
   /**

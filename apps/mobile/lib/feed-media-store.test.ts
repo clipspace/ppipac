@@ -100,10 +100,12 @@ import {
   ensureCachedFeedMedia,
   getCachedFeedMedia,
   getCachedFeedMediaMime,
+  invalidateCachedFeedMedia,
   pinFeedMedia,
   prefetchFeedPostMedia,
   prefetchFeedPostsMedia,
   pruneFeedMediaCache,
+  refreshCachedFeedMediaUrl,
   saveFeedPostMedia,
   setFeedMediaDownloadContext,
 } from "./feed-media-store";
@@ -502,6 +504,141 @@ describe("feed media store queue, cleanup and clear races", () => {
     gate.resolve({ status: 200, uri: "x", mimeType: "image/jpeg" });
     await expect(pending).resolves.toBeNull();
     expect([...mocks.files.keys()]).toEqual([]);
+  });
+});
+
+describe("proxy downloads and cache URL refresh", () => {
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+  function videoMedia(overrides: Partial<FeedPostMedia> = {}): FeedPostMedia {
+    return {
+      id: "v",
+      kind: "video",
+      url: null,
+      videoUrl: "https://scontent.cdninstagram.com/v.mp4",
+      width: 720,
+      height: 1280,
+      durationMs: 1000,
+      ...overrides,
+    };
+  }
+
+  it("downloads the stable proxy URL and attaches auth only to an unsigned same-origin proxy", async () => {
+    const seen: Array<{
+      uri: string;
+      options?: { headers?: Record<string, string> };
+    }> = [];
+    mocks.downloadAsync.mockImplementation(
+      async (
+        uri: string,
+        target: string,
+        options?: { headers?: Record<string, string> },
+      ) => {
+        seen.push({ uri, options });
+        mocks.files.set(target, 64);
+        return { status: 200, uri: target, mimeType: "video/mp4" };
+      },
+    );
+
+    prefetchFeedPostsMedia(
+      [
+        {
+          media: [
+            videoMedia({
+              streamUrl: "/api/v1/instagram/media/stream?url=cdn",
+            }),
+          ],
+        },
+      ],
+      {
+        policy: "wifi",
+        network: "wifi",
+        visible: true,
+        baseUrl: "https://ppipac.test",
+        token: "tok-123",
+      },
+    );
+    await flush();
+    expect(seen[0]?.uri).toBe(
+      "https://ppipac.test/api/v1/instagram/media/stream?url=cdn",
+    );
+    expect(seen[0]?.options).toEqual({
+      headers: { Authorization: "Bearer tok-123" },
+    });
+    expect(
+      await getCachedFeedMedia(
+        "https://ppipac.test/api/v1/instagram/media/stream?url=cdn",
+        "video",
+      ),
+    ).toContain(DIR);
+
+    var signedUrl =
+      "https://ppipac.test/api/v1/instagram/media/stream?url=cdn&token=abc.def";
+    prefetchFeedPostsMedia(
+      [{ media: [videoMedia({ streamUrl: signedUrl })] }],
+      {
+        policy: "wifi",
+        network: "wifi",
+        visible: true,
+        baseUrl: "https://ppipac.test",
+        token: "tok-123",
+      },
+    );
+    await flush();
+    expect(seen[1]?.uri).toBe(signedUrl);
+    expect(seen[1]?.options).toBeUndefined();
+  });
+
+  it("falls back to the direct CDN URL on an old server without a proxy", async () => {
+    const seen: string[] = [];
+    mocks.downloadAsync.mockImplementation(async (uri: string, target: string) => {
+      seen.push(uri);
+      mocks.files.set(target, 64);
+      return { status: 200, uri: target, mimeType: "video/mp4" };
+    });
+    prefetchFeedPostsMedia(
+      [{ media: [videoMedia()] }],
+      {
+        policy: "wifi",
+        network: "wifi",
+        visible: true,
+        baseUrl: "https://ppipac.test",
+        token: "tok-123",
+      },
+    );
+    await flush();
+    expect(seen).toEqual(["https://scontent.cdninstagram.com/v.mp4"]);
+  });
+
+  it("invalidates a corrupt cached copy so retry downloads it again", async () => {
+    const url = "https://scontent.cdninstagram.com/bad.mp4";
+    const first = await ensureCachedFeedMedia(url, "video");
+    expect(first).toContain(DIR);
+    expect(await getCachedFeedMedia(url, "video")).toBe(first);
+    await invalidateCachedFeedMedia(url, "video");
+    expect(await getCachedFeedMedia(url, "video")).toBeNull();
+    expect(mocks.files.has(first as string)).toBe(false);
+    const again = await ensureCachedFeedMedia(url, "video");
+    expect(again).toContain(DIR);
+  });
+
+  it("re-keys cached bytes when a refreshed stream URL differs", async () => {
+    const oldUrl = "https://ppipac.test/api/v1/instagram/media/stream?token=old";
+    const newUrl = "https://ppipac.test/api/v1/instagram/media/stream?token=new";
+    const cached = await ensureCachedFeedMedia(oldUrl, "video");
+    expect(cached).toContain(DIR);
+    const moved = await refreshCachedFeedMediaUrl(oldUrl, newUrl, "video");
+    expect(moved).toBe(cached);
+    expect(await getCachedFeedMedia(oldUrl, "video")).toBeNull();
+    expect(await getCachedFeedMedia(newUrl, "video")).toBe(cached);
+    // Unknown old URL is a no-op.
+    expect(
+      await refreshCachedFeedMediaUrl(
+        "https://ppipac.test/api/v1/instagram/media/stream?token=missing",
+        "https://ppipac.test/api/v1/instagram/media/stream?token=other",
+        "video",
+      ),
+    ).toBeNull();
   });
 });
 

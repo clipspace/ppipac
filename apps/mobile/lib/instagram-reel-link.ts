@@ -7,10 +7,14 @@
  * viewer stay thin and the edge cases can be tested without a device.
  */
 
+import { pickStreamUrl } from "./media-playback";
+
 /** One photo or video of a post/carousel, normalized for the viewer. */
 export interface InstagramMediaItem {
   type: "image" | "video";
   url: string;
+  /** Stable server-proxied stream URL when supplied. */
+  streamUrl?: string | null;
   thumbnailUrl: string | null;
   width: number | null;
   height: number | null;
@@ -33,6 +37,8 @@ export interface InlineInstagramMedia {
   caption: string;
   /** Legacy primary video URL; empty for photo-only posts. */
   videoUrl: string;
+  /** Stable server-proxied stream URL for the primary video when supplied. */
+  streamUrl?: string | null;
   thumbnailUrl: string | null;
   width: number | null;
   height: number | null;
@@ -225,9 +231,11 @@ function normalizeMediaItem(
     httpsUrl(record.thumbnail_url) ??
     httpsUrl(record.poster_url) ??
     (type === "video" ? httpsUrl(record.image_url) : null);
+  const streamUrl = type === "video" ? pickStreamUrl(record) : null;
   return {
     type,
     url,
+    ...(streamUrl ? { streamUrl } : {}),
     thumbnailUrl,
     width: positiveDimension(record.width) ?? fallback.width,
     height: positiveDimension(record.height) ?? fallback.height,
@@ -256,6 +264,7 @@ export function normalizeInstagramMediaItem(
   );
   const durationMs = durationValue(record.duration_ms);
   const topVideo = httpsUrl(record.video_url);
+  const topStream = pickStreamUrl(record);
   const topThumbnail =
     httpsUrl(record.thumbnail_url) ??
     httpsUrl(record.poster_url) ??
@@ -283,6 +292,7 @@ export function normalizeInstagramMediaItem(
       media.push({
         type: "video",
         url: topVideo,
+        ...(topStream ? { streamUrl: topStream } : {}),
         thumbnailUrl: topThumbnail,
         width,
         height,
@@ -301,6 +311,10 @@ export function normalizeInstagramMediaItem(
   }
   if (media.length === 0) return null;
 
+  if (topStream && !media.some((entry) => entry.type === "video" && entry.streamUrl)) {
+    const target = media.find((entry) => entry.type === "video");
+    if (target) target.streamUrl = topStream;
+  }
   const firstVideo = media.find((entry) => entry.type === "video") ?? null;
   const shortcodeRaw = textValue(record.shortcode);
   const shortcode =
@@ -334,6 +348,9 @@ export function normalizeInstagramMediaItem(
     authorAvatarUrl: author.avatarUrl,
     caption,
     videoUrl: topVideo ?? firstVideo?.url ?? "",
+    ...(topStream ?? firstVideo?.streamUrl
+      ? { streamUrl: topStream ?? firstVideo?.streamUrl ?? null }
+      : {}),
     thumbnailUrl:
       topThumbnail ??
       media[0]!.thumbnailUrl ??

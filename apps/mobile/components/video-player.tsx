@@ -29,6 +29,11 @@ import { useIsFocused } from "expo-router";
 
 import { colors, fonts } from "@/lib/theme";
 import { useI18n } from "@/lib/i18n";
+import {
+  classifyPlaybackError,
+  logPlaybackFailure,
+  playbackErrorMessageKey,
+} from "@/lib/media-playback";
 import { type ViewerDirection } from "@/lib/media-viewer-queue";
 import {
   clampPlaybackTime,
@@ -83,8 +88,10 @@ const playback = sharedPlaybackArbiter;
 export interface FullscreenVideoProps {
   /** Stable key for playback arbitration (the message id). */
   id: string;
-  /** A local file URI or blob URL: the bytes are already downloaded. */
+  /** A local file URI, blob URL or remote stream URL. */
   uri: string;
+  /** Optional HTTP headers for an authenticated same-origin stream proxy. */
+  headers?: Record<string, string>;
   /** The poster frame drawn until the first video frame is ready. */
   poster?: { uri: string; headers?: Record<string, string> } | null;
   /** Player label for screen readers. */
@@ -115,10 +122,33 @@ export interface FullscreenVideoProps {
   swipeHasNext?: boolean;
   /** Fires on JS after a horizontal swipe commits; the viewer changes item. */
   onSwipe?: (direction: ViewerDirection) => void;
+  /** Refetch a fresh stream URL before the retry remount, when available. */
+  onRetry?: () => void | Promise<void>;
 }
 
 export function FullscreenVideo(props: FullscreenVideoProps) {
   const { t } = useI18n();
+  const [retryNonce, setRetryNonce] = useState(0);
+  const retryPendingRef = useRef(false);
+  const onRetryRef = useRef(props.onRetry);
+  onRetryRef.current = props.onRetry;
+  const triggerRetry = useCallback(() => {
+    if (retryPendingRef.current) return;
+    retryPendingRef.current = true;
+    const bump = () => {
+      retryPendingRef.current = false;
+      setRetryNonce((value) => value + 1);
+    };
+    const retry = onRetryRef.current;
+    if (!retry) {
+      bump();
+      return;
+    }
+    void Promise.resolve()
+      .then(() => retry())
+      .catch(() => undefined)
+      .finally(bump);
+  }, []);
   if (!videoModule) {
     return (
       <ViewerSwipeSurface
@@ -147,13 +177,21 @@ export function FullscreenVideo(props: FullscreenVideoProps) {
       </ViewerSwipeSurface>
     );
   }
-  return <FullscreenVideoBody module={videoModule} {...props} />;
+  return (
+    <FullscreenVideoBody
+      key={retryNonce}
+      module={videoModule}
+      {...props}
+      onRetryTrigger={triggerRetry}
+    />
+  );
 }
 
 function FullscreenVideoBody({
   module,
   id,
   uri,
+  headers,
   poster,
   label,
   active,
@@ -170,9 +208,15 @@ function FullscreenVideoBody({
   swipeHasPrevious = false,
   swipeHasNext = false,
   onSwipe,
-}: FullscreenVideoProps & { module: VideoModule }) {
+  onRetryTrigger,
+}: FullscreenVideoProps & {
+  module: VideoModule;
+  onRetryTrigger: () => void;
+}) {
   const { t } = useI18n();
-  const player = module.useVideoPlayer(uri, (instance) => {
+  const source =
+    headers && Object.keys(headers).length > 0 ? { uri, headers } : uri;
+  const player = module.useVideoPlayer(source, (instance) => {
     instance.loop = false;
     instance.muted = false;
     instance.timeUpdateEventInterval = 0.25;
@@ -416,6 +460,14 @@ function FullscreenVideoBody({
   const failed = status === "error";
   const loading =
     !failed && (status === "loading" || (isPlaying && !firstFrame));
+  const errorKind = failed ? classifyPlaybackError(error) : null;
+  const errorText = errorKind
+    ? t(playbackErrorMessageKey(errorKind, "video"))
+    : null;
+  useEffect(() => {
+    if (!failed) return;
+    logPlaybackFailure("video", error);
+  }, [error, failed]);
   const shownTime = scrubSeconds ?? currentTime;
   // While the clip loads there is nothing to scrub or pause yet; keep the
   // controls out of the way so a swipe starting near the bottom still pages.
@@ -500,9 +552,16 @@ function FullscreenVideoBody({
           <View style={styles.failureBody} pointerEvents="none">
             <Icon name="video" size={24} color={colors.text} />
             <AppText variant="micro" color={colors.text} numberOfLines={3}>
-              {error?.message ?? t("a11y.videoCouldNotPlay")}
+              {errorText ?? t("a11y.videoCouldNotPlay")}
             </AppText>
           </View>
+          <TextButton
+            color={colors.text}
+            accessibilityLabel={t("common.retry")}
+            onPress={onRetryTrigger}
+          >
+            {t("common.retry")}
+          </TextButton>
           {onOpenExternal ? (
             <TextButton color={colors.text} onPress={onOpenExternal}>
               {t("a11y.openExternalPlayer")}

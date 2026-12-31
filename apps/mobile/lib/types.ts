@@ -614,6 +614,11 @@ export interface InstagramFeedMedia {
   height: number | null;
   video_url: string | null;
   duration_ms: number | null;
+  /** Optional stable server stream/proxy URL (relative or absolute). */
+  stream_url?: string | null;
+  media_proxy_url?: string | null;
+  shortcode?: string | null;
+  media_id?: string | null;
 }
 
 export interface InstagramFeedItem {
@@ -633,7 +638,11 @@ export interface InstagramFeedItem {
   media: InstagramFeedMedia[];
   /** Optional public fields; older servers omit them. */
   shortcode?: string | null;
+  media_id?: string | null;
   permalink?: string | null;
+  /** Stable server-proxied stream URL for the primary video/media. */
+  stream_url?: string | null;
+  media_proxy_url?: string | null;
 }
 
 export interface InstagramReelItem {
@@ -656,6 +665,9 @@ export interface InstagramReelItem {
   shortcode?: string | null;
   permalink?: string | null;
   media_id?: string | null;
+  /** Stable server-proxied stream URL for the reel video. */
+  stream_url?: string | null;
+  media_proxy_url?: string | null;
 }
 
 export interface InstagramFeedPage {

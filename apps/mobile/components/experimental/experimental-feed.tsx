@@ -63,7 +63,7 @@ import { Segmented } from "@/components/ui/field";
 import { Icon } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
 import { Sheet } from "@/components/ui/sheet";
-import { api } from "@/lib/api";
+import { api, getApiBaseUrl, getApiToken } from "@/lib/api";
 import type { FeedDownloadPolicy } from "@/lib/device-prefs";
 import {
   applyLikeIntent,
@@ -93,10 +93,15 @@ import {
   feedPostKey,
   mergeFeedPosts,
   withFreshAuthorAvatars,
+  withFreshFeedMedia,
   type FeedPost,
   type FeedPostMedia,
   type FeedPlatform,
 } from "@/lib/experimental-feed";
+import {
+  mediaPlaybackUrlCandidates,
+  resolveMediaPlaybackSource,
+} from "@/lib/media-playback";
 import {
   canonicalSeenKey,
   feedSeenKey,
@@ -125,15 +130,18 @@ import {
 } from "@/lib/experimental-instagram";
 import {
   getFeedCacheGeneration,
+  feedCacheKey,
   feedHiddenStorageKey,
   FEED_HIDDEN_LIMIT,
   mergeFeedKeys,
+  readFeedCacheEntry,
   readFeedFeedbackState,
   readFeedHidden,
   readFeedLikes,
   readFeedStoriesCache,
   readStoriesSeen,
   subscribeFeedCacheCleared,
+  writeFeedCacheEntry,
   writeFeedFeedbackState,
   writeFeedHidden,
   writeFeedLikes,
@@ -349,16 +357,26 @@ function MediaArtwork({
   const reducedMotion = useReducedMotion();
   const isVideo = media.kind === "video";
   const policyAllowsLoad = feedDownloadAllowed(downloadPolicy, network);
+  const photoProxy =
+    !isVideo && media.streamUrl
+      ? resolveMediaPlaybackSource(media, {
+          baseUrl: getApiBaseUrl(),
+          token: getApiToken(),
+          kind: "photo",
+        })?.uri ?? null
+      : null;
+  const remotePosterUri = photoProxy ?? media.url;
   const autoCache =
-    visible && policyAllowsLoad && Boolean(media.url);
-  const localUri = useFeedMediaUri(media.url, "photo", { autoCache });
+    visible && policyAllowsLoad && Boolean(remotePosterUri);
+  const localUri = useFeedMediaUri(remotePosterUri, "photo", { autoCache });
   const [manualLoad, setManualLoad] = useState(false);
   useEffect(() => {
     setManualLoad(false);
-  }, [media.id, media.url]);
-  const canLoadRemote = Boolean(media.url);
+  }, [media.id, remotePosterUri]);
+  const canLoadRemote = Boolean(remotePosterUri);
   const posterUri =
-    localUri ?? (canLoadRemote && (policyAllowsLoad || manualLoad) ? media.url : null);
+    localUri ??
+    (canLoadRemote && (policyAllowsLoad || manualLoad) ? remotePosterUri : null);
   const duration = isVideo ? formatDuration(media.durationMs) : "";
 
   if (!posterUri) {
@@ -718,11 +736,21 @@ function FeedPostCard({
       policy: downloadPolicy,
       network,
       visible: true,
+      baseUrl: getApiBaseUrl(),
+      token: getApiToken(),
     });
     const releases: Array<() => void> = [];
     for (const media of post.media) {
       if (media.url) releases.push(pinFeedMedia(media.url, "photo"));
       if (media.videoUrl) releases.push(pinFeedMedia(media.videoUrl, "video"));
+      if (media.streamUrl) {
+        releases.push(
+          pinFeedMedia(
+            media.streamUrl,
+            media.kind === "video" ? "video" : "photo",
+          ),
+        );
+      }
     }
     return () => {
       for (const release of releases) release();
@@ -1264,12 +1292,17 @@ function FeedViewer({
   chromeVisible,
   onToggleChrome,
   onClose,
+  onRefreshMedia,
 }: {
   viewer: FeedViewerSelection | null;
   reducedMotion: boolean;
   chromeVisible: boolean;
   onToggleChrome: () => void;
   onClose: () => void;
+  onRefreshMedia?: (
+    post: FeedPost,
+    media: FeedPostMedia,
+  ) => Promise<{ post: FeedPost; media: FeedPostMedia } | null>;
 }) {
   const insets = useSafeAreaInsets();
   const { t } = useI18n();
@@ -1278,11 +1311,23 @@ function FeedViewer({
   const media = viewer?.media ?? null;
   const viewerKey =
     post && media ? `${feedPostKey(post)}:${media.id}` : "";
-  const mediaUrl = media?.url ?? null;
-  const rawVideoUri =
-    media && media.kind === "video" && media.videoUrl
-      ? media.videoUrl
+  const baseUrl = getApiBaseUrl();
+  const token = getApiToken();
+  const mediaUrl =
+    media && media.kind !== "video" && media.streamUrl
+      ? resolveMediaPlaybackSource(media, { baseUrl, token, kind: "photo" })
+          ?.uri ?? media.url
+      : media?.url ?? null;
+  const videoSource =
+    media && media.kind === "video"
+      ? resolveMediaPlaybackSource(media, { baseUrl, token, kind: "video" })
       : null;
+  const rawVideoUri = videoSource?.uri ?? null;
+  const videoCandidates =
+    media && media.kind === "video"
+      ? mediaPlaybackUrlCandidates(media, { baseUrl, kind: "video" })
+      : [];
+  const videoCandidatesKey = videoCandidates.join("|");
   const [resolved, setResolved] = useState<{
     key: string;
     poster: string | null;
@@ -1298,12 +1343,19 @@ function FeedViewer({
     }
     let cancelled = false;
     setResolved(null);
-    void Promise.all([
-      mediaUrl ? getCachedFeedMedia(mediaUrl, "photo") : Promise.resolve(null),
-      rawVideoUri
-        ? getCachedFeedMedia(rawVideoUri, "video")
-        : Promise.resolve(null),
-    ])
+    const posterPromise = mediaUrl
+      ? getCachedFeedMedia(mediaUrl, "photo").catch(() => null)
+      : Promise.resolve(null);
+    const videoPromise = (async () => {
+      for (const candidate of videoCandidates) {
+        const hit = await getCachedFeedMedia(candidate, "video").catch(
+          () => null,
+        );
+        if (hit) return hit;
+      }
+      return null;
+    })();
+    void Promise.all([posterPromise, videoPromise])
       .then(([poster, video]) => {
         if (!cancelled) setResolved({ key: viewerKey, poster, video });
       })
@@ -1315,23 +1367,37 @@ function FeedViewer({
     return () => {
       cancelled = true;
     };
-  }, [mediaUrl, rawVideoUri, viewerKey]);
+    // videoCandidates is represented by the joined key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mediaUrl, rawVideoUri, videoCandidatesKey, viewerKey]);
 
   useEffect(() => {
     if (!viewerKey) return;
     const releases: Array<() => void> = [];
     if (mediaUrl) releases.push(pinFeedMedia(mediaUrl, "photo"));
     if (rawVideoUri) releases.push(pinFeedMedia(rawVideoUri, "video"));
+    if (media?.streamUrl) {
+      releases.push(
+        pinFeedMedia(
+          media.streamUrl,
+          media.kind === "video" ? "video" : "photo",
+        ),
+      );
+    }
     return () => {
       for (const release of releases) release();
     };
-  }, [mediaUrl, rawVideoUri, viewerKey]);
+  }, [media?.kind, media?.streamUrl, mediaUrl, rawVideoUri, viewerKey]);
 
   const resolvedReady =
     resolved && resolved.key === viewerKey ? resolved : null;
   const posterUri = resolvedReady ? (resolvedReady.poster ?? mediaUrl) : null;
   const poster = posterUri ? { uri: posterUri } : null;
   const videoUri = resolvedReady ? (resolvedReady.video ?? rawVideoUri) : null;
+  const videoHeaders =
+    videoUri && !resolvedReady?.video && !videoUri.startsWith("file:")
+      ? videoSource?.headers
+      : undefined;
   const label =
     post && media
       ? mediaAccessibilityLabel(post, media, 0, 1)
@@ -1369,6 +1435,7 @@ function FeedViewer({
               <FullscreenVideo
                 id={`${feedPostKey(post)}:${media.id}`}
                 uri={videoUri}
+                headers={videoHeaders}
                 poster={poster}
                 label={label}
                 active
@@ -1376,6 +1443,13 @@ function FeedViewer({
                 onToggleChrome={onToggleChrome}
                 onDismiss={onClose}
                 controlsBottom={insets.bottom + space.xl}
+                onRetry={
+                  onRefreshMedia
+                    ? async () => {
+                        await onRefreshMedia(post, media);
+                      }
+                    : undefined
+                }
               />
               {chromeVisible ? (
                 <View
@@ -2270,8 +2344,11 @@ export function ExperimentalFeedView({
           poolByPlatformRef.current.get(done.source.platform) ?? [];
         poolByPlatformRef.current.set(
           done.source.platform,
-          mergeFeedPosts(
-            withFreshAuthorAvatars(current, done.page.items),
+          withFreshFeedMedia(
+            mergeFeedPosts(
+              withFreshAuthorAvatars(current, done.page.items),
+              done.page.items,
+            ),
             done.page.items,
           ),
         );
@@ -2370,7 +2447,10 @@ export function ExperimentalFeedView({
           refresh && current
             ? mergeFeedPosts(
                 pagePosts,
-                withFreshAuthorAvatars(current, pagePosts),
+                withFreshAuthorAvatars(
+                  withFreshFeedMedia(current, pagePosts),
+                  pagePosts,
+                ),
               )
             : pagePosts,
         );
@@ -2426,7 +2506,10 @@ export function ExperimentalFeedView({
               source.platform,
               mergeFeedPosts(
                 page.items,
-                withFreshAuthorAvatars(current, page.items),
+                withFreshAuthorAvatars(
+                  withFreshFeedMedia(current, page.items),
+                  page.items,
+                ),
               ),
             );
             cursorsRef.current.set(source.platform, page.nextCursor);
@@ -2474,7 +2557,10 @@ export function ExperimentalFeedView({
             stale.source.platform,
             mergeFeedPosts(
               fresh.items,
-              withFreshAuthorAvatars(current, fresh.items),
+              withFreshAuthorAvatars(
+                withFreshFeedMedia(current, fresh.items),
+                fresh.items,
+              ),
             ),
           );
           cursorsRef.current.set(
@@ -2637,6 +2723,105 @@ export function ExperimentalFeedView({
       reelSeenReporter.flush();
     };
   }, [flushFeedback]);
+
+  const refreshPostForPlayback = useCallback(
+    async (target: FeedPost): Promise<FeedPost | null> => {
+      const key = feedPostKey(target);
+      const account = accountIdRef.current;
+      let fresh: FeedPost | null = null;
+      if (target.platform === "instagram" && account) {
+        const kinds: InstagramFeedKind[] = target.isReel
+          ? ["reels", "feed"]
+          : ["feed", "reels"];
+        for (const kind of kinds) {
+          try {
+            const source = createFeedSourceForPlatform("instagram", {
+              accountId: account,
+              kind,
+            });
+            const page = await source.fetchPage(null);
+            const match = page.items.find(
+              (post) => feedPostKey(post) === key,
+            );
+            if (match) {
+              fresh = match;
+              break;
+            }
+          } catch {
+            // Try the other endpoint / fallback below.
+          }
+        }
+        if (!fresh) {
+          const permalink = feedPermalink(target);
+          if (permalink) {
+            try {
+              const inline = await api.instagramMedia(permalink, account);
+              const inlineStream =
+                inline?.streamUrl ??
+                inline?.media.find((entry) => entry.streamUrl)?.streamUrl ??
+                null;
+              if (inline?.videoUrl || inlineStream) {
+                const updatedMedia = target.media.map((entry, index) =>
+                  index === 0
+                    ? {
+                        ...entry,
+                        videoUrl: inline.videoUrl || entry.videoUrl,
+                        streamUrl: inlineStream ?? entry.streamUrl,
+                        url: inline.thumbnailUrl ?? entry.url,
+                        width: inline.width ?? entry.width,
+                        height: inline.height ?? entry.height,
+                      }
+                    : entry,
+                );
+                fresh = { ...target, media: updatedMedia };
+              }
+            } catch {
+              // No fresh URL available; retry keeps the current proxy URL.
+            }
+          }
+        }
+      }
+      if (!fresh) return null;
+      const freshPost = fresh;
+      const replace = (posts: readonly FeedPost[]) =>
+        posts.map((post) =>
+          feedPostKey(post) === key ? freshPost : post,
+        );
+      const pool = poolByPlatformRef.current.get(freshPost.platform);
+      if (pool) {
+        poolByPlatformRef.current.set(freshPost.platform, replace(pool));
+      }
+      displayRef.current = replace(displayRef.current);
+      setItems(displayRef.current);
+      if (account) {
+        const generation = getFeedCacheGeneration();
+        for (const kind of ["feed", "reels"] as const) {
+          const cacheKey = feedCacheKey(freshPost.platform, account, kind);
+          try {
+            const cached = await readFeedCacheEntry(cacheKey);
+            const entry = cached.entry;
+            if (
+              !entry ||
+              !entry.items.some((post) => feedPostKey(post) === key)
+            ) {
+              continue;
+            }
+            const items = entry.items.map((post) =>
+              feedPostKey(post) === key ? freshPost : post,
+            );
+            await writeFeedCacheEntry(
+              { ...entry, items, fetchedAt: Date.now() },
+              { generation },
+            );
+          } catch {
+            // Cache refresh is best effort; the UI already has fresh media.
+          }
+        }
+      }
+      return freshPost;
+    },
+    [],
+  );
 
   const handleRefresh = useCallback(() => {
     if (loading || refreshing) return;
@@ -2902,7 +3087,10 @@ export function ExperimentalFeedView({
       setSavingKeys(new Set(savingRef.current));
       void (async () => {
         try {
-          const summary = await saveFeedPostMedia(post);
+          const summary = await saveFeedPostMedia(post, {
+            baseUrl: getApiBaseUrl(),
+            token: getApiToken(),
+          });
           if (summary.status === "saved") {
             success();
             showToast({
@@ -3577,6 +3765,7 @@ export function ExperimentalFeedView({
           onSend={handleSendPost}
           onSave={handleSavePost}
           onOpenActions={openActions}
+          onRefreshPost={refreshPostForPlayback}
           registerTargets={registerCardTargets}
         />
       ) : (
@@ -3666,6 +3855,17 @@ export function ExperimentalFeedView({
             chromeVisible={chromeVisible}
             onToggleChrome={toggleChrome}
             onClose={closeViewer}
+            onRefreshMedia={async (post, media) => {
+              const fresh = await refreshPostForPlayback(post);
+              if (!fresh) return null;
+              const nextMedia =
+                fresh.media.find((entry) => entry.id === media.id) ??
+                fresh.media[0] ??
+                null;
+              if (!nextMedia) return null;
+              setViewer({ post: fresh, media: nextMedia });
+              return { post: fresh, media: nextMedia };
+            }}
           />
         </>
       )}

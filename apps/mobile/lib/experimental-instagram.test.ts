@@ -211,6 +211,78 @@ describe("Instagram feed normalization", () => {
     expect(reel.width).toBe(720);
   });
 
+  it("normalizes stable server stream URLs from feed media, items and reels", () => {
+    const proxy =
+      "https://ppipac.test/api/v1/instagram/media/stream?url=cdn&token=abc";
+    const feed = normalizeInstagramFeedPage({
+      items: [
+        {
+          id: "p1",
+          author: { username: "alice" },
+          stream_url: proxy,
+          permalink: "https://www.instagram.com/p/AbCdE12345/",
+          media: [
+            {
+              id: "m1",
+              kind: "video",
+              url: "https://cdn.example/poster.jpg",
+              video_url: "https://cdn.example/v.mp4",
+              stream_url: proxy,
+              media_proxy_url: proxy,
+            },
+          ],
+        },
+      ],
+    });
+    expect(feed.items[0]?.stream_url).toBe(proxy);
+    expect(feed.items[0]?.media[0]?.stream_url).toBe(proxy);
+    expect(feed.items[0]?.media[0]?.media_proxy_url).toBe(proxy);
+    expect(feed.items[0]?.permalink).toBe(
+      "https://www.instagram.com/p/AbCdE12345/",
+    );
+
+    const itemFallback = normalizeInstagramFeedItem({
+      id: "p2",
+      author: { username: "alice" },
+      media_proxy_url: proxy,
+      media: [
+        {
+          id: "m1",
+          kind: "video",
+          url: "https://cdn.example/poster.jpg",
+          video_url: "https://cdn.example/v.mp4",
+        },
+      ],
+    });
+    expect(itemFallback?.media[0]?.stream_url).toBe(proxy);
+
+    const reels = normalizeInstagramReelsPage({
+      items: [
+        {
+          id: "r1",
+          author: { username: "alice" },
+          video_url: "https://cdn.example/r.mp4",
+          stream_url: proxy,
+          media_proxy_url: proxy,
+        },
+        {
+          id: "r2",
+          author: { username: "alice" },
+          stream_url: proxy,
+        },
+      ],
+    });
+    expect(reels.items).toHaveLength(2);
+    expect(reels.items[0]?.stream_url).toBe(proxy);
+    expect(reels.items[1]?.video_url).toBe(proxy);
+    expect(reels.items[1]?.stream_url).toBe(proxy);
+    expect(
+      normalizeInstagramReelsPage({
+        items: [{ id: "bad", author: { username: "a" }, video_url: "file:///x.mp4" }],
+      }).items,
+    ).toEqual([]);
+  });
+
   it("accepts the server's numeric timestamps and nullable optional fields", () => {
     const feed = normalizeInstagramFeedPage({
       items: [

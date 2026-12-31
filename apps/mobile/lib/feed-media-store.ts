@@ -40,6 +40,10 @@ import {
 import type { FeedDownloadPolicy } from "./device-prefs";
 import type { FeedPost } from "./experimental-feed";
 import { translateCurrent } from "./i18n/locales";
+import {
+  mediaRequestHeaders,
+  resolveMediaPlaybackSource,
+} from "./media-playback";
 import { kv } from "./kv";
 import { registerMediaPurgeHook, savePhotoFile } from "./media";
 import type { UpdateNetwork } from "./update-network";
@@ -296,6 +300,63 @@ export async function getCachedFeedMedia(
   return entry.fileUri;
 }
 
+/**
+ * Drop one cached remote URL and its local file (used when playback failed on
+ * a corrupt/stale cached copy so Retry downloads a fresh one).
+ */
+export async function invalidateCachedFeedMedia(
+  uri: string | null | undefined,
+  kind: FeedMediaCacheKind = "photo",
+): Promise<void> {
+  const clean = typeof uri === "string" ? uri.trim() : "";
+  if (!clean || Platform.OS === "web") return;
+  const current = await loadIndex();
+  const key = feedMediaCacheKey(clean, kind);
+  const entry = current[key];
+  if (!entry) return;
+  delete current[key];
+  schedulePersist();
+  await deleteFile(entry.fileUri);
+}
+
+/**
+ * Re-key a cached file when the server refreshes a signed/proxy URL for the
+ * same media. The downloaded bytes stay valid; only the lookup key moves.
+ * Returns the local file URI when a copy existed under the old URL.
+ */
+export async function refreshCachedFeedMediaUrl(
+  oldUri: string | null | undefined,
+  newUri: string | null | undefined,
+  kind: FeedMediaCacheKind = "photo",
+): Promise<string | null> {
+  const cleanNew = typeof newUri === "string" ? newUri.trim() : "";
+  if (!cleanNew || Platform.OS === "web") return null;
+  const existingNew = await getCachedFeedMedia(cleanNew, kind);
+  if (existingNew) return existingNew;
+  const cleanOld = typeof oldUri === "string" ? oldUri.trim() : "";
+  if (!cleanOld || cleanOld === cleanNew) return null;
+  const current = await loadIndex();
+  const oldKey = feedMediaCacheKey(cleanOld, kind);
+  const entry = current[oldKey];
+  if (!entry || entry.kind !== kind || entry.url !== cleanOld) return null;
+  if (!(await fileExists(entry.fileUri))) {
+    delete current[oldKey];
+    schedulePersist();
+    return null;
+  }
+  const newKey = feedMediaCacheKey(cleanNew, kind);
+  delete current[oldKey];
+  const next: FeedMediaCacheEntry = {
+    ...entry,
+    key: newKey,
+    url: cleanNew,
+    lastAccessMs: Date.now(),
+  };
+  current[newKey] = next;
+  schedulePersist();
+  return next.fileUri;
+}
+
 /** Response MIME recorded for a cached file URI, when known. */
 export async function getCachedFeedMediaMime(
   fileUri: string | null | undefined,
@@ -360,6 +421,7 @@ export async function ensureCachedFeedMedia(
   options: {
     manual?: boolean;
     priority?: FeedMediaDownloadPriority;
+    headers?: Record<string, string>;
   } = {},
 ): Promise<string | null> {
   const clean = typeof uri === "string" ? uri.trim() : "";
@@ -369,6 +431,10 @@ export async function ensureCachedFeedMedia(
   const isManual = options.manual === true;
   const priority: FeedMediaDownloadPriority =
     options.priority === "high" ? "high" : "normal";
+  const headers =
+    options.headers && Object.keys(options.headers).length > 0
+      ? options.headers
+      : undefined;
   const key = feedMediaCacheKey(clean, kind);
   const existingPending = inFlightDownloads.get(key);
   if (existingPending) {
@@ -419,7 +485,9 @@ export async function ensureCachedFeedMedia(
     const discardTemp = () => deleteFile(tempTarget);
     try {
       await discardTemp();
-      const result = await FileSystem.downloadAsync(clean, tempTarget);
+      const result = headers
+        ? await FileSystem.downloadAsync(clean, tempTarget, { headers })
+        : await FileSystem.downloadAsync(clean, tempTarget);
       if (requestGeneration !== mediaGeneration || !isRequestAllowed()) {
         await discardTemp();
         return null;
@@ -625,6 +693,8 @@ export function prefetchFeedPostsMedia(
     network: UpdateNetwork;
     visible?: boolean;
     priority?: "active-first" | "normal";
+    baseUrl?: string | null;
+    token?: string | null;
   },
 ): void {
   setFeedMediaDownloadContext(options.policy, options.network);
@@ -636,28 +706,51 @@ export function prefetchFeedPostsMedia(
     if (!post) continue;
     const priority = activeFirst && postIndex === 0 ? "high" : "normal";
     for (const media of post.media) {
-      if (media.url) {
-        if (
-          shouldCacheFeedMedia({
-            policy: options.policy,
-            network: options.network,
+      if (
+        shouldCacheFeedMedia({
+          policy: options.policy,
+          network: options.network,
+          kind: "photo",
+          visible,
+        })
+      ) {
+        if (media.kind !== "video" && (media.url || media.streamUrl)) {
+          const photoSource = resolveMediaPlaybackSource(media, {
+            baseUrl: options.baseUrl,
+            token: options.token,
             kind: "photo",
-            visible,
-          })
-        ) {
+          });
+          if (photoSource) {
+            void ensureCachedFeedMedia(photoSource.uri, "photo", {
+              priority,
+              headers: photoSource.headers,
+            });
+          }
+        } else if (media.kind === "video" && media.url) {
+          // The poster is always served from the direct poster URL.
           void ensureCachedFeedMedia(media.url, "photo", { priority });
         }
       }
-      if (media.kind === "video" && media.videoUrl) {
-        if (
-          shouldCacheFeedMedia({
-            policy: options.policy,
-            network: options.network,
-            kind: "video",
-            visible,
-          })
-        ) {
-          void ensureCachedFeedMedia(media.videoUrl, "video", { priority });
+      if (media.kind === "video") {
+        const videoSource = resolveMediaPlaybackSource(media, {
+          baseUrl: options.baseUrl,
+          token: options.token,
+          kind: "video",
+        });
+        if (videoSource) {
+          if (
+            shouldCacheFeedMedia({
+              policy: options.policy,
+              network: options.network,
+              kind: "video",
+              visible,
+            })
+          ) {
+            void ensureCachedFeedMedia(videoSource.uri, "video", {
+              priority,
+              headers: videoSource.headers,
+            });
+          }
         }
       }
     }
@@ -672,6 +765,8 @@ export function prefetchFeedPostMedia(
     network: UpdateNetwork;
     visible?: boolean;
     priority?: "active-first" | "normal";
+    baseUrl?: string | null;
+    token?: string | null;
   },
 ): void {
   prefetchFeedPostsMedia([post], options);
@@ -736,9 +831,15 @@ export function useFeedMediaUri(
  */
 export async function saveFeedPostMedia(
   post: Pick<FeedPost, "media">,
+  options: {
+    baseUrl?: string | null;
+    token?: string | null;
+    headers?: Record<string, string>;
+  } = {},
 ): Promise<FeedSaveSummary> {
   const targets = selectFeedSaveTargets(post, {
     maxItems: Platform.OS === "web" ? 1 : FEED_SAVE_MAX_ITEMS,
+    baseUrl: options.baseUrl,
   });
   const outcomes: FeedSaveItemOutcome[] = [];
   for (const target of targets) {
@@ -747,8 +848,12 @@ export async function saveFeedPostMedia(
       if (Platform.OS === "web") {
         localUri = target.url;
       } else {
+        const headers =
+          options.headers ??
+          mediaRequestHeaders(target.url, options.baseUrl, options.token);
         localUri = await ensureCachedFeedMedia(target.url, target.kind, {
           manual: true,
+          headers,
         });
       }
       if (!localUri) {

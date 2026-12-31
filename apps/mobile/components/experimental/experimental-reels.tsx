@@ -32,6 +32,7 @@ import {
 import {
   ActivityIndicator,
   FlatList,
+  Linking,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -62,6 +63,7 @@ import { TextButton } from "@/components/ui/button";
 import { Icon, type IconName } from "@/components/ui/icons";
 import { Notice } from "@/components/ui/notice";
 import { VideoScrubber } from "@/components/ui/video-scrubber";
+import { getApiBaseUrl, getApiToken } from "@/lib/api";
 import { afterGesture } from "@/lib/close-guard";
 import type { FeedDownloadPolicy } from "@/lib/device-prefs";
 import { createDoubleTapDetector } from "@/lib/double-tap";
@@ -96,6 +98,8 @@ import {
 import type { FeedMode } from "@/lib/feed-mix";
 import {
   effectiveLikeState,
+  feedOpenActionLabelKey,
+  feedPermalink,
   feedPlatformActionCapabilities,
   likeAccessibilityLabel,
   type FeedLikeOverride,
@@ -108,10 +112,22 @@ import {
 } from "@/lib/feed-gestures";
 import {
   getCachedFeedMedia,
+  invalidateCachedFeedMedia,
   pinFeedMedia,
   prefetchFeedPostMedia,
   prefetchFeedPostsMedia,
+  refreshCachedFeedMediaUrl,
 } from "@/lib/feed-media-store";
+import {
+  classifyPlaybackError,
+  expoVideoSource,
+  logPlaybackFailure,
+  mediaPlaybackUrlCandidates,
+  planPlaybackRetry,
+  playbackErrorMessageKey,
+  resolveMediaPlaybackSource,
+  type PlaybackVideoSource,
+} from "@/lib/media-playback";
 import {
   centerOfFlyingLikeRect,
   fireFlyingLike,
@@ -589,7 +605,7 @@ interface ReelPlaybackState {
 
 function ReelVideoPlayer({
   video,
-  videoUri,
+  videoSource,
   posterUri,
   label,
   playbackId,
@@ -608,7 +624,7 @@ function ReelVideoPlayer({
   onError,
 }: {
   video: VideoModule;
-  videoUri: string;
+  videoSource: PlaybackVideoSource;
   posterUri: string | null;
   label: string;
   playbackId: string;
@@ -627,7 +643,8 @@ function ReelVideoPlayer({
   onError: (message: string | null) => void;
 }) {
   const { t } = useI18n();
-  const player = video.useVideoPlayer(videoUri, (instance) => {
+  const videoUri = videoSource.uri;
+  const player = video.useVideoPlayer(expoVideoSource(videoSource), (instance) => {
     instance.loop = true;
     instance.muted = muted;
     instance.timeUpdateEventInterval = 0.25;
@@ -767,7 +784,8 @@ function ReelVideoPlayer({
     appActive && !interrupted,
     screenFocused,
   );
-  const shouldPlay = eligible && !paused && !scrubbing;
+  const failed = status === "error";
+  const shouldPlay = eligible && !paused && !scrubbing && !failed;
   useEffect(() => {
     if (shouldPlay) {
       playback.requestPlay(playbackId);
@@ -785,17 +803,21 @@ function ReelVideoPlayer({
     setReelPlaybackRate(player, effectivePlaybackRate);
   }, [effectivePlaybackRate, player]);
 
-  const failed = status === "error";
   const loading =
     !failed &&
     shouldPlay &&
     (status === "loading" ||
       status === "idle" ||
       (status === "readyToPlay" && !firstFrame));
-  const playerError = error?.message?.trim();
-  const errorMessage = failed
-    ? playerError || t("experimental.reels.playbackFailed")
+  const errorKind = failed ? classifyPlaybackError(error) : null;
+  const errorMessage = errorKind
+    ? t(playbackErrorMessageKey(errorKind, "reel"))
     : null;
+
+  useEffect(() => {
+    if (!failed) return;
+    logPlaybackFailure("reel", error);
+  }, [error, failed]);
 
   useEffect(() => {
     onError(errorMessage);
@@ -996,6 +1018,7 @@ interface ReelPageProps {
   onSend: (post: FeedPost) => void;
   onSave: (post: FeedPost) => void;
   onOpenActions: (post: FeedPost) => void;
+  onRefreshPost?: (post: FeedPost) => Promise<FeedPost | null>;
   registerTargets?: ReelRegisterTargets;
 }
 
@@ -1020,17 +1043,41 @@ function ReelPage({
   onSend,
   onSave,
   onOpenActions,
+  onRefreshPost,
   registerTargets,
 }: ReelPageProps) {
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
-  const media = post.media[0] ?? null;
+  const [localPost, setLocalPost] = useState<{
+    source: FeedPost;
+    post: FeedPost;
+  } | null>(null);
+  const effectivePost = localPost && localPost.source === post ? localPost.post : post;
+  const media = effectivePost.media[0] ?? null;
   const postKey = feedPostKey(post);
   const pageKey = `${postKey}:${media?.id ?? "none"}`;
+  const baseUrl = getApiBaseUrl();
+  const token = getApiToken();
+  const [cacheBust, setCacheBust] = useState(0);
+  const [retrying, setRetrying] = useState(false);
+  const retryInFlightRef = useRef(false);
   const rawPoster = media?.url ?? null;
-  const rawVideo =
-    media && media.kind === "video" && media.videoUrl ? media.videoUrl : null;
+  const videoMediaCandidates =
+    media && media.kind === "video"
+      ? mediaPlaybackUrlCandidates(media, { baseUrl, kind: "video" })
+      : [];
+  const videoMediaKey = videoMediaCandidates.join("|");
+  const videoSource =
+    media && media.kind === "video"
+      ? resolveMediaPlaybackSource(media, {
+          baseUrl,
+          token,
+          kind: "video",
+          cacheBust,
+        })
+      : null;
+  const rawVideo = videoSource?.uri ?? null;
   const isVideo = Boolean(media && media.kind === "video" && rawVideo);
   const nearActive = Math.abs(index - activeIndex) <= 1;
   const isActive = index === activeIndex;
@@ -1052,6 +1099,7 @@ function ReelPage({
   const comments = knownCountLabel(post.commentCount);
 
   const [resolved, setResolved] = useState<ResolvedReelMedia | null>(null);
+  const resolvedKey = `${pageKey}:${rawVideo ?? ""}`;
   const [paused, setPaused] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
   const [playback, setPlayback] = useState<ReelPlaybackState | null>(null);
@@ -1092,32 +1140,39 @@ function ReelPage({
     }
     let cancelled = false;
     setResolved((previous) =>
-      previous && previous.key === pageKey ? previous : null,
+      previous && previous.key === resolvedKey ? previous : null,
     );
-    void Promise.all([
-      rawPoster
-        ? getCachedFeedMedia(rawPoster, "photo").catch(() => null)
-        : Promise.resolve(null),
-      rawVideo
-        ? getCachedFeedMedia(rawVideo, "video").catch(() => null)
-        : Promise.resolve(null),
-    ])
+    const posterPromise = rawPoster
+      ? getCachedFeedMedia(rawPoster, "photo").catch(() => null)
+      : Promise.resolve(null);
+    const videoPromise = (async () => {
+      for (const candidate of videoMediaCandidates) {
+        const hit = await getCachedFeedMedia(candidate, "video").catch(
+          () => null,
+        );
+        if (hit) return hit;
+      }
+      return null;
+    })();
+    void Promise.all([posterPromise, videoPromise])
       .then(([poster, video]) => {
-        if (!cancelled) setResolved({ key: pageKey, poster, video });
+        if (!cancelled) setResolved({ key: resolvedKey, poster, video });
       })
       .catch(() => {
         if (!cancelled) {
           setResolved((previous) =>
-            previous && previous.key === pageKey
+            previous && previous.key === resolvedKey
               ? previous
-              : { key: pageKey, poster: null, video: null },
+              : { key: resolvedKey, poster: null, video: null },
           );
         }
       });
     return () => {
       cancelled = true;
     };
-  }, [isActive, media, pageKey, rawPoster, rawVideo]);
+    // videoMediaCandidates is represented by the stable joined key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isActive, media, pageKey, rawPoster, resolvedKey, videoMediaKey]);
 
   // Prefetch and pin the posters/videos of the active reel and its neighbours
   // only; farther pages keep their players unmounted too.
@@ -1127,11 +1182,21 @@ function ReelPage({
       policy: downloadPolicy,
       network,
       visible: true,
+      baseUrl: getApiBaseUrl(),
+      token: getApiToken(),
     });
     const releases: Array<() => void> = [];
     for (const entry of post.media) {
       if (entry.url) releases.push(pinFeedMedia(entry.url, "photo"));
       if (entry.videoUrl) releases.push(pinFeedMedia(entry.videoUrl, "video"));
+      if (entry.streamUrl) {
+        releases.push(
+          pinFeedMedia(
+            entry.streamUrl,
+            entry.kind === "video" ? "video" : "photo",
+          ),
+        );
+      }
     }
     return () => {
       for (const release of releases) release();
@@ -1154,6 +1219,9 @@ function ReelPage({
     setScrubbing(false);
     setVideoError(null);
     setAttempt(0);
+    setRetrying(false);
+    setCacheBust(0);
+    setLocalPost(null);
     setExpanded(false);
   }, [cancelHold, pageKey]);
 
@@ -1161,6 +1229,7 @@ function ReelPage({
     if (!nearActive) {
       cancelHold();
       setVideoError(null);
+      setRetrying(false);
       setPaused(false);
       setScrubbing(false);
       setPlayback(null);
@@ -1170,6 +1239,12 @@ function ReelPage({
   useEffect(() => {
     if (videoError) setScrubbing(false);
   }, [videoError]);
+
+  // A refreshed stream URL invalidates any previous friendlier error card.
+  useEffect(() => {
+    if (!rawVideo) return;
+    setVideoError(null);
+  }, [rawVideo]);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -1387,9 +1462,87 @@ function ReelPage({
     setScrubbing(false);
   }, []);
 
-  const resolvedReady = resolved && resolved.key === pageKey ? resolved : null;
+  const resolvedReady =
+    resolved && resolved.key === resolvedKey ? resolved : null;
   const posterUri = resolvedReady ? (resolvedReady.poster ?? rawPoster) : null;
   const videoUri = resolvedReady ? (resolvedReady.video ?? rawVideo) : null;
+  const playerVideoSource: PlaybackVideoSource | null = videoUri
+    ? {
+        uri: videoUri,
+        proxy: Boolean(videoSource?.proxy),
+        ...(!resolvedReady?.video && videoSource?.headers
+          ? { headers: videoSource.headers }
+          : {}),
+      }
+    : null;
+  const reelPermalink = feedPermalink(post);
+  const handleRetryPlayback = useCallback(async () => {
+    if (retryInFlightRef.current) return;
+    retryInFlightRef.current = true;
+    setRetrying(true);
+    setVideoError(null);
+    setPaused(false);
+    setScrubbing(false);
+    const oldPost = post;
+    const failedBase =
+      media && media.kind === "video"
+        ? resolveMediaPlaybackSource(media, { baseUrl, token, kind: "video" })
+        : null;
+    const wasLocal = Boolean(resolvedReady?.video);
+    try {
+      if (wasLocal) {
+        for (const candidate of videoMediaCandidates) {
+          await invalidateCachedFeedMedia(candidate, "video").catch(
+            () => undefined,
+          );
+        }
+      }
+      let freshPost: FeedPost | null = null;
+      if (onRefreshPost) {
+        freshPost = await onRefreshPost(oldPost).catch(() => null);
+      }
+      if (freshPost) setLocalPost({ source: oldPost, post: freshPost });
+      const nextSourceMedia = (freshPost ?? effectivePost).media[0] ?? null;
+      const nextBase =
+        nextSourceMedia && nextSourceMedia.kind === "video"
+          ? resolveMediaPlaybackSource(nextSourceMedia, {
+              baseUrl: getApiBaseUrl(),
+              token: getApiToken(),
+              kind: "video",
+            })
+          : null;
+      const plan = planPlaybackRetry({
+        failedUri: failedBase?.uri ?? null,
+        freshUri: nextBase?.uri ?? null,
+        wasLocal,
+      });
+      if (plan.aliasFrom && plan.aliasTo) {
+        await refreshCachedFeedMediaUrl(
+          plan.aliasFrom,
+          plan.aliasTo,
+          "video",
+        ).catch(() => null);
+      }
+      setCacheBust((value) =>
+        plan.cacheBust === "reset" ? 0 : value + 1,
+      );
+    } finally {
+      retryInFlightRef.current = false;
+      if (mountedRef.current) {
+        setRetrying(false);
+        setAttempt((value) => value + 1);
+      }
+    }
+  }, [
+    baseUrl,
+    effectivePost,
+    media,
+    onRefreshPost,
+    post,
+    resolvedReady?.video,
+    token,
+    videoMediaCandidates,
+  ]);
   const canTogglePlayback =
     isVideo &&
     Boolean(videoModule) &&
@@ -1496,9 +1649,9 @@ function ReelPage({
   ) {
     mediaContent = (
       <ReelVideoPlayer
-        key={`${pageKey}:${attempt}`}
+        key={`${resolvedKey}:${attempt}`}
         video={videoModule}
-        videoUri={videoUri}
+        videoSource={playerVideoSource ?? { uri: videoUri, proxy: false }}
         posterUri={posterUri}
         label={label}
         playbackId={`feed-reel:${postKey}`}
@@ -1635,7 +1788,15 @@ function ReelPage({
         </View>
       ) : null}
 
-      {videoError && isActive ? (
+      {retrying && isActive ? (
+        <View style={styles.centerOverlay} pointerEvents="none">
+          <View style={styles.spinnerBadge}>
+            <ActivityIndicator size="small" color={REEL_INK} />
+          </View>
+        </View>
+      ) : null}
+
+      {videoError && isActive && !retrying ? (
         <View style={styles.centerOverlay} pointerEvents="box-none">
           <View style={styles.errorCard}>
             <Icon name="alert" size={20} color={REEL_INK} />
@@ -1647,18 +1808,28 @@ function ReelPage({
             >
               {videoError}
             </AppText>
-            <TextButton
-              color={REEL_INK}
-              accessibilityLabel={t("experimental.retry")}
-              onPress={() => {
-                setVideoError(null);
-                setPaused(false);
-                setScrubbing(false);
-                setAttempt((value) => value + 1);
-              }}
-            >
-              {t("experimental.retry")}
-            </TextButton>
+            <View style={styles.errorActions}>
+              <TextButton
+                color={REEL_INK}
+                accessibilityLabel={t("experimental.retry")}
+                onPress={() => {
+                  void handleRetryPlayback();
+                }}
+              >
+                {t("experimental.retry")}
+              </TextButton>
+              {reelPermalink ? (
+                <TextButton
+                  color={REEL_INK}
+                  accessibilityLabel={t(feedOpenActionLabelKey(post.platform))}
+                  onPress={() => {
+                    void Linking.openURL(reelPermalink).catch(() => undefined);
+                  }}
+                >
+                  {t(feedOpenActionLabelKey(post.platform))}
+                </TextButton>
+              ) : null}
+            </View>
           </View>
         </View>
       ) : null}
@@ -1925,6 +2096,7 @@ export interface ExperimentalReelsProps {
   onSend: (post: FeedPost) => void;
   onSave: (post: FeedPost) => void;
   onOpenActions: (post: FeedPost) => void;
+  onRefreshPost?: (post: FeedPost) => Promise<FeedPost | null>;
   registerTargets?: ReelRegisterTargets;
 }
 
@@ -1971,6 +2143,7 @@ export function ExperimentalReels({
   onSend,
   onSave,
   onOpenActions,
+  onRefreshPost,
   registerTargets,
 }: ExperimentalReelsProps) {
   const { t } = useI18n();
@@ -2149,12 +2322,22 @@ export function ExperimentalReels({
       network,
       visible: true,
       priority: "active-first",
+      baseUrl: getApiBaseUrl(),
+      token: getApiToken(),
     });
     const releases: Array<() => void> = [];
     for (const post of orderedPosts) {
       for (const entry of post.media) {
         if (entry.url) releases.push(pinFeedMedia(entry.url, "photo"));
         if (entry.videoUrl) releases.push(pinFeedMedia(entry.videoUrl, "video"));
+        if (entry.streamUrl) {
+          releases.push(
+            pinFeedMedia(
+              entry.streamUrl,
+              entry.kind === "video" ? "video" : "photo",
+            ),
+          );
+        }
       }
     }
     return () => {
@@ -2209,6 +2392,7 @@ export function ExperimentalReels({
         onSend={onSend}
         onSave={onSave}
         onOpenActions={onOpenActions}
+        onRefreshPost={onRefreshPost}
         registerTargets={registerTargets}
       />
     ),
@@ -2225,6 +2409,7 @@ export function ExperimentalReels({
       onLike,
       onOpenActions,
       onOpenComments,
+      onRefreshPost,
       onSave,
       onSend,
       pageHeight,
@@ -2695,6 +2880,13 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.18)",
     backgroundColor: "rgba(0,0,0,0.72)",
+  },
+  errorActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.sm,
   },
   centerText: { textAlign: "center" },
 

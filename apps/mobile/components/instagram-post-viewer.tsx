@@ -31,11 +31,16 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText } from "./ui/app-text";
 import { IconButton, TextButton } from "./ui/button";
 import { Icon } from "./ui/icons";
-import { api } from "@/lib/api";
+import { api, getApiBaseUrl, getApiToken } from "@/lib/api";
 import { pickInstagramAccount } from "@/lib/experimental-instagram";
 import { initials } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { useFeedSound } from "@/lib/use-feed-sound";
+import {
+  expoVideoSource,
+  logPlaybackFailure,
+  resolveMediaPlaybackSource,
+} from "@/lib/media-playback";
 import {
   clampInstagramPage,
   instagramReelErrorKind,
@@ -155,11 +160,17 @@ function PostVideoPage({
   onFailed,
 }: PostVideoPageProps) {
   const { t } = useI18n();
-  const player = video.useVideoPlayer(item.url, (instance) => {
+  const source =
+    resolveMediaPlaybackSource(item, {
+      baseUrl: getApiBaseUrl(),
+      token: getApiToken(),
+      kind: "video",
+    }) ?? { uri: item.url, proxy: false };
+  const player = video.useVideoPlayer(expoVideoSource(source), (instance) => {
     instance.loop = true;
     instance.muted = muted;
   });
-  const { status } = useEvent(player, "statusChange", {
+  const { status, error } = useEvent(player, "statusChange", {
     status: player.status,
   });
   const { isPlaying } = useEvent(player, "playingChange", {
@@ -172,6 +183,10 @@ function PostVideoPage({
   useEffect(() => {
     if (failed) onFailed();
   }, [failed, onFailed]);
+  useEffect(() => {
+    if (!failed) return;
+    logPlaybackFailure("video", error);
+  }, [error, failed]);
 
   useEffect(() => {
     player.muted = muted;
@@ -179,7 +194,7 @@ function PostVideoPage({
 
   useEffect(() => {
     setFirstFrame(false);
-  }, [item.url]);
+  }, [item.url, source.uri]);
 
   // Register with the app-wide arbiter; give the slot back on unmount.
   useEffect(() => {

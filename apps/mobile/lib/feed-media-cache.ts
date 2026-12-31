@@ -10,6 +10,7 @@
 
 import type { FeedDownloadPolicy } from "./device-prefs";
 import type { FeedPost, FeedPostMedia } from "./experimental-feed";
+import { pickStreamUrl, resolvePlaybackUrl } from "./media-playback";
 import type { UpdateNetwork } from "./update-network";
 
 /** Overall caps for the feed media cache folder. */
@@ -335,10 +336,19 @@ export interface FeedSaveTarget {
   mimeType: string;
 }
 
-/** Best download URL for a media item (video uses its video stream only). */
+/**
+ * Best download URL for a media item: the stable server proxy wins over the
+ * expiring Meta CDN URL. Relative proxy paths resolve against the API base.
+ */
 export function feedMediaDownloadUrl(
-  media: Pick<FeedPostMedia, "kind" | "url" | "videoUrl">,
+  media: Pick<FeedPostMedia, "kind" | "url" | "videoUrl"> & {
+    streamUrl?: string | null;
+  },
+  baseUrl?: string | null,
 ): string | null {
+  const proxy = pickStreamUrl(media);
+  const proxyUrl = resolvePlaybackUrl(proxy, baseUrl);
+  if (proxyUrl && /^https?:\/\//i.test(proxyUrl)) return proxyUrl;
   if (media.kind === "video") {
     const video = media.videoUrl?.trim() ?? "";
     return /^https?:\/\//i.test(video) ? video : null;
@@ -355,7 +365,7 @@ export function feedMediaDownloadUrl(
  */
 export function selectFeedSaveTargets(
   post: Pick<FeedPost, "media">,
-  options: { maxItems?: number } = {},
+  options: { maxItems?: number; baseUrl?: string | null } = {},
 ): FeedSaveTarget[] {
   const cap =
     Number.isFinite(options.maxItems) && (options.maxItems ?? 0) > 0
@@ -363,7 +373,7 @@ export function selectFeedSaveTargets(
       : FEED_SAVE_MAX_ITEMS;
   const targets: FeedSaveTarget[] = [];
   for (const media of post.media) {
-    const url = feedMediaDownloadUrl(media);
+    const url = feedMediaDownloadUrl(media, options.baseUrl);
     if (!url) continue;
     const kind: FeedMediaCacheKind = media.kind === "video" ? "video" : "photo";
     targets.push({
