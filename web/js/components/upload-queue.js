@@ -185,8 +185,9 @@ export const attach = makeAttachable('upload-queue', (el, options = {}) => {
     const item = typeof rawItem === 'string' ? { name: rawItem } : { ...rawItem };
     const id = item.id || uid('up');
     if (items.has(id)) return id;
-    const entry = { id, item, state: 'queued', progress: 0, timer: 0, controller: null, retried: false, ui: null };
+    const entry = { id, item, state: 'queued', progress: 0, timer: 0, controller: null, retried: false, ui: null, li: null };
     entry.ui = rowFor(entry);
+    entry.li = entry.ui.li;
     entry.li.dataset.state = 'queued';
     items.set(id, entry);
     list.append(entry.li);

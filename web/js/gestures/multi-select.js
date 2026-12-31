@@ -42,14 +42,16 @@ export const attach = makeAttachable('multi-select', (container, options = {}) =
   }
 
   function emitChange(item, id, active) {
-    emit(container, 'orbit:multi-select:change', {
+    const detail = {
       selected: Array.from(selected),
       count: selected.size,
       max,
       id,
       active,
       item,
-    });
+    };
+    emit(container, 'orbit:multi-select:change', detail);
+    options.onChange?.(detail);
   }
 
   /** Public: set the selection to an ordered list of ids. */
@@ -87,7 +89,9 @@ export const attach = makeAttachable('multi-select', (container, options = {}) =
     const adding = !selected.has(id);
     if (adding && selected.size >= max) {
       haptic('light');
-      emit(container, 'orbit:multi-select:limit', { max, count: selected.size, item: el, id });
+      const detail = { max, count: selected.size, item: el, id };
+      emit(container, 'orbit:multi-select:limit', detail);
+      options.onLimit?.(detail);
       return false;
     }
     if (range && lastId && lastId !== id) {

@@ -181,7 +181,7 @@ export const attach = makeAttachable('thread-panel', (panel, options = {}) => {
 
   function onInputKeydown(event) {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-      if (ac?.isOpen()) return; // autocomplete handles Enter/Tab itself
+      if (event.defaultPrevented || ac?.isOpen()) return; // autocomplete handled Enter
       event.preventDefault();
       send();
       return;
@@ -190,7 +190,7 @@ export const attach = makeAttachable('thread-panel', (panel, options = {}) => {
       if (!compact) {
         event.preventDefault();
         event.stopPropagation();
-        close('escape');
+        closePanel('escape');
       }
     }
   }
@@ -202,7 +202,7 @@ export const attach = makeAttachable('thread-panel', (panel, options = {}) => {
     input.addEventListener('keydown', onInputKeydown);
     input.addEventListener('input', onInputEvent);
   }
-  closeBtns.forEach((btn) => btn.addEventListener('click', () => close('button')));
+  closeBtns.forEach((btn) => btn.addEventListener('click', () => closePanel('button')));
 
   /* ------------------------------- open/close --------------------------- */
   function paintHeader({ title, subtitle, id } = {}) {
@@ -232,7 +232,7 @@ export const attach = makeAttachable('thread-panel', (panel, options = {}) => {
       trap = createFocusTrap(panel, {
         initialFocus: input || closeBtns[0] || panel,
         returnFocus: true,
-        onEscape: () => close('escape'),
+        onEscape: () => closePanel('escape'),
       });
       trap.activate();
     } else if (input && options.focusInput !== false) {

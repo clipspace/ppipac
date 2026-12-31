@@ -209,35 +209,38 @@ export const attach = makeAttachable('autocomplete', (input, options = {}) => {
 
   function onKeydown(event) {
     if (!open) return;
+    let handled = false;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      if (!items.length) return;
-      activeIndex = (activeIndex + 1) % items.length;
-      syncActive();
+      if (items.length) { activeIndex = (activeIndex + 1) % items.length; syncActive(); }
+      handled = true;
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      if (!items.length) return;
-      activeIndex = (activeIndex - 1 + items.length) % items.length;
-      syncActive();
+      if (items.length) { activeIndex = (activeIndex - 1 + items.length) % items.length; syncActive(); }
+      handled = true;
     } else if (event.key === 'Enter' || event.key === 'Tab') {
       if (!items.length) return;
       event.preventDefault();
       event.stopPropagation();
       selectIndex(activeIndex);
+      handled = true;
     } else if (event.key === 'Escape') {
-      if (!open) return;
       event.preventDefault();
       event.stopPropagation();
       close('escape');
+      handled = true;
     } else if (event.key === 'Home' && items.length) {
       event.preventDefault();
       activeIndex = 0;
       syncActive();
+      handled = true;
     } else if (event.key === 'End' && items.length) {
       event.preventDefault();
       activeIndex = items.length - 1;
       syncActive();
+      handled = true;
     }
+    if (handled) event.stopImmediatePropagation();
   }
 
   function onKeyup(event) {
