@@ -1,0 +1,50 @@
+# Standalone workspace: this showcase backend is intentionally independent of
+# any surrounding repository or workspace.
+[workspace]
+
+[package]
+name = "orbit-server"
+version = "0.1.0"
+edition = "2021"
+description = "Standalone Rust + Axum backend for the Orbit 'Soft Signal' showcase"
+license = "MIT"
+publish = false
+
+[lib]
+name = "orbit_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "orbit-server"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws", "multipart"] }
+chrono = { version = "0.4", features = ["serde"] }
+futures-util = "0.3"
+httpdate = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tower-http = { version = "0.6", default-features = false, features = [
+    "compression-br",
+    "compression-deflate",
+    "compression-gzip",
+    "cors",
+    "fs",
+    "limit",
+    "timeout",
+    "trace",
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+brotli = "8"
+flate2 = "1"
+http-body-util = "0.1"
+tokio-tungstenite = "0.29"
+tower = { version = "0.5", features = ["util"] }
