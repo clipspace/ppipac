@@ -36068,6 +36068,128 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compact_preserves_structured_activity_metadata_and_meaningful_system_text() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "compactactivity").await;
+        let chat_remote = "ig-activity@s.whatsapp.net";
+        let chat = json!({
+            "remote_id": chat_remote,
+            "title": "Activity",
+            "kind": "group",
+        });
+        let activity_metadata = json!({
+            "provider_blob": "x".repeat(300),
+            "activity_type": " member_added ",
+            "activity_id": "act-1",
+            "activity_actor_ids": ["7"],
+            "activity_target_ids": ["99"],
+            "activity_actor_names": [" Alice "],
+            "activity_target_names": ["Bob"],
+            "actor_name": "Alice",
+            "target_name": "Bob",
+        });
+        let history = json!({
+            "chats": [chat.clone()],
+            "contacts": [],
+            "messages": [
+                {
+                    "chat": chat.clone(),
+                    "message": {
+                        "remote_id": "hist-activity-1",
+                        "sender_remote_id": "7",
+                        "sender_name": "Alice",
+                        "timestamp": "2026-12-02T18:00:01Z",
+                        "direction": "incoming",
+                        "kind": "system",
+                        "text": "Alice added Bob",
+                        "historical": true,
+                    },
+                    "raw_metadata": activity_metadata,
+                },
+                {
+                    "chat": chat,
+                    "message": {
+                        "remote_id": "hist-generic-activity-1",
+                        "sender_remote_id": "7",
+                        "sender_name": "Alice",
+                        "timestamp": "2026-12-02T18:00:02Z",
+                        "direction": "incoming",
+                        "kind": "system",
+                        "text": "Chat updated.",
+                        "historical": true,
+                    },
+                    "raw_metadata": {
+                        "activity_type": "other",
+                        "activity_actor_ids": ["7"],
+                    },
+                },
+            ],
+        });
+        let (status, body) = server
+            .json(bridge_event(
+                &server,
+                "history",
+                user.id,
+                "evt-compact-activity-history",
+                history,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        let expected_metadata = json!({
+            "activity_type": "member_added",
+            "activity_id": "act-1",
+            "activity_actor_ids": ["7"],
+            "activity_target_ids": ["99"],
+            "activity_actor_names": ["Alice"],
+            "activity_target_names": ["Bob"],
+            "actor_name": "Alice",
+            "target_name": "Bob",
+        });
+        let (status, body) = server.json(get_request("/api/v1/chats", &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let chats = body["chats"].as_array().expect("chats");
+        assert_eq!(chats.len(), 1, "{body}");
+        let chat_id = chats[0]["id"].as_str().expect("chat id").to_owned();
+
+        let (status, body) = server
+            .json(get_request(
+                &format!("/api/v1/chats/{chat_id}/messages?compact=1"),
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let messages = body["messages"].as_array().expect("messages");
+        assert_eq!(messages.len(), 1, "generic placeholder filtered: {body}");
+        assert_eq!(messages[0]["kind"], "system");
+        assert_eq!(messages[0]["text"], "Alice added Bob");
+        assert_eq!(messages[0]["raw_metadata"], expected_metadata);
+
+        let (status, body) = server
+            .json(get_request(
+                "/api/v1/sync?since=1970-01-01T00:00:00Z&compact=1",
+                &token,
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let synced = body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .find(|message| message["text"] == "Alice added Bob")
+            .expect("synced activity message");
+        assert_eq!(synced["raw_metadata"], expected_metadata);
+
+        let (status, body) = server
+            .json(get_request("/api/v1/bootstrap?compact=1", &token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let last = &body["chats"][0]["last_message"];
+        assert_eq!(last["text"], "Alice added Bob");
+        assert_eq!(last["raw_metadata"], expected_metadata);
+    }
+
+    #[tokio::test]
     async fn upload_thumbnail_and_avatar_apply_exif_orientation() {
         let server = TestServer::new().await;
         let (token, user) = register_plain(&server, "exiforient").await;

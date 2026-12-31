@@ -274,7 +274,15 @@ mod tests {
                     "raw_metadata": {
                         "huge": "x".repeat(1024),
                         "media_group_id": "g1",
-                        "mention_all": true
+                        "mention_all": true,
+                        "activity_type": " member_joined ",
+                        "activity_id": "act-1",
+                        "activity_actor_ids": ["7"],
+                        "activity_target_ids": ["99"],
+                        "activity_actor_names": [" Alice "],
+                        "activity_target_names": ["Bob"],
+                        "actor_name": "Alice",
+                        "target_name": "Bob"
                     }
                 }
             }
@@ -284,7 +292,18 @@ mod tests {
             serde_json::from_str(&compact_event_payload(&payload)).expect("json");
         assert_eq!(
             compacted["data"]["message"]["raw_metadata"],
-            serde_json::json!({"media_group_id": "g1", "mention_all": true})
+            serde_json::json!({
+                "media_group_id": "g1",
+                "mention_all": true,
+                "activity_type": "member_joined",
+                "activity_id": "act-1",
+                "activity_actor_ids": ["7"],
+                "activity_target_ids": ["99"],
+                "activity_actor_names": ["Alice"],
+                "activity_target_names": ["Bob"],
+                "actor_name": "Alice",
+                "target_name": "Bob"
+            })
         );
         assert_eq!(compacted["data"]["message"]["text"], "hello");
 

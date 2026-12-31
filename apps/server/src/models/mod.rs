@@ -47,10 +47,60 @@ pub const COMPACT_RAW_METADATA_KEYS: &[&str] = &[
     "instagram_shortcode",
     "quoted_snapshot",
     "reply_to_remote_id",
+    // Structured system/activity rows (bridge-meta action_log + legacy
+    // bridges). Kept so compact clients localize the divider instead of
+    // rendering the raw sanitized text.
+    "activity_type",
+    "activity_id",
+    "activity_actor_ids",
+    "activity_actor_names",
+    "activity_target_ids",
+    "activity_target_names",
+    "actor_name",
+    "target_name",
 ];
+
+/// Max characters kept for `activity_type` in compact metadata.
+pub const ACTIVITY_TYPE_MAX_CHARS: usize = 64;
+/// Max characters kept for network/action ids in compact activity metadata.
+pub const ACTIVITY_ID_MAX_CHARS: usize = 256;
+/// Max characters kept for activity actor/target display names.
+pub const ACTIVITY_NAME_MAX_CHARS: usize = 200;
+/// Max ids/names kept in one compact activity participant array.
+pub const ACTIVITY_PARTICIPANT_MAX_ENTRIES: usize = 50;
+
+fn compact_activity_string(value: &Value, max_chars: usize) -> Option<Value> {
+    let trimmed = value.as_str()?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(Value::String(trimmed.chars().take(max_chars).collect()))
+}
+
+fn compact_activity_string_list(
+    value: &Value,
+    max_chars: usize,
+    max_entries: usize,
+) -> Option<Value> {
+    let Value::Array(items) = value else {
+        return None;
+    };
+    let mut kept = Vec::new();
+    for item in items {
+        if kept.len() >= max_entries {
+            break;
+        }
+        if let Some(value) = compact_activity_string(item, max_chars) {
+            kept.push(value);
+        }
+    }
+    (!kept.is_empty()).then_some(Value::Array(kept))
+}
 
 /// Filter `raw_metadata` down to [`COMPACT_RAW_METADATA_KEYS`]. Returns
 /// `None` for non-object metadata or when no allowlisted key is present.
+/// Activity fields are normalized to bounded strings / string arrays so a
+/// bridge cannot smuggle arbitrary nested payloads through compact.
 #[must_use]
 pub fn compact_raw_metadata(raw: &Value) -> Option<Value> {
     let Value::Object(source) = raw else {
@@ -58,8 +108,27 @@ pub fn compact_raw_metadata(raw: &Value) -> Option<Value> {
     };
     let mut kept = serde_json::Map::new();
     for key in COMPACT_RAW_METADATA_KEYS {
-        if let Some(value) = source.get(*key) {
-            kept.insert((*key).to_owned(), value.clone());
+        let Some(value) = source.get(*key) else {
+            continue;
+        };
+        let compacted = match *key {
+            "activity_type" => compact_activity_string(value, ACTIVITY_TYPE_MAX_CHARS),
+            "activity_id" => compact_activity_string(value, ACTIVITY_ID_MAX_CHARS),
+            "actor_name" | "target_name" => compact_activity_string(value, ACTIVITY_NAME_MAX_CHARS),
+            "activity_actor_ids" | "activity_target_ids" => compact_activity_string_list(
+                value,
+                ACTIVITY_ID_MAX_CHARS,
+                ACTIVITY_PARTICIPANT_MAX_ENTRIES,
+            ),
+            "activity_actor_names" | "activity_target_names" => compact_activity_string_list(
+                value,
+                ACTIVITY_NAME_MAX_CHARS,
+                ACTIVITY_PARTICIPANT_MAX_ENTRIES,
+            ),
+            _ => Some(value.clone()),
+        };
+        if let Some(compacted) = compacted {
+            kept.insert((*key).to_owned(), compacted);
         }
     }
     if kept.is_empty() {
@@ -2257,6 +2326,70 @@ pub fn from_ms(millis: i64) -> DateTime<Utc> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_raw_metadata_preserves_and_bounds_activity_fields() {
+        let raw = serde_json::json!({
+            "provider_blob": {"secret": "drop"},
+            "activity_type": "  member_added  ",
+            "activity_id": "  act-123  ",
+            "activity_actor_ids": [" 7 ", "", " 8 "],
+            "activity_target_ids": ["99"],
+            "activity_actor_names": [" Alice ", "  "],
+            "activity_target_names": ["Bob"],
+            "actor_name": "  Alice  ",
+            "target_name": " Bob ",
+        });
+        let compacted = compact_raw_metadata(&raw).expect("compacted metadata");
+        assert_eq!(
+            compacted,
+            serde_json::json!({
+                "activity_type": "member_added",
+                "activity_id": "act-123",
+                "activity_actor_ids": ["7", "8"],
+                "activity_target_ids": ["99"],
+                "activity_actor_names": ["Alice"],
+                "activity_target_names": ["Bob"],
+                "actor_name": "Alice",
+                "target_name": "Bob",
+            })
+        );
+
+        let long_name = "n".repeat(ACTIVITY_NAME_MAX_CHARS + 25);
+        let long_id = "i".repeat(ACTIVITY_ID_MAX_CHARS + 25);
+        let long_type = "t".repeat(ACTIVITY_TYPE_MAX_CHARS + 25);
+        let many_ids: Vec<String> = (0..(ACTIVITY_PARTICIPANT_MAX_ENTRIES + 10))
+            .map(|index| index.to_string())
+            .collect();
+        let compacted = compact_raw_metadata(&serde_json::json!({
+            "activity_type": long_type,
+            "activity_id": long_id,
+            "activity_actor_ids": many_ids,
+            "activity_actor_names": [long_name],
+            "activity_target_ids": {"nested": "not a string list"},
+        }))
+        .expect("compacted metadata");
+        assert_eq!(
+            compacted["activity_type"].as_str().map(str::len),
+            Some(ACTIVITY_TYPE_MAX_CHARS)
+        );
+        assert_eq!(
+            compacted["activity_id"].as_str().map(str::len),
+            Some(ACTIVITY_ID_MAX_CHARS)
+        );
+        assert_eq!(
+            compacted["activity_actor_ids"].as_array().map(Vec::len),
+            Some(ACTIVITY_PARTICIPANT_MAX_ENTRIES)
+        );
+        assert_eq!(
+            compacted["activity_actor_names"][0].as_str().map(str::len),
+            Some(ACTIVITY_NAME_MAX_CHARS)
+        );
+        assert!(compacted.get("activity_target_ids").is_none());
+
+        assert!(compact_raw_metadata(&serde_json::json!({"provider_blob": "x"})).is_none());
+        assert!(compact_raw_metadata(&serde_json::json!("not an object")).is_none());
+    }
 
     #[test]
     fn wire_enums_roundtrip() {
