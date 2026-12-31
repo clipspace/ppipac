@@ -20,6 +20,17 @@ use ppipac_desktop_core::models::{
     PIN_DEFAULT_DURATION_SECONDS, PIN_DURATIONS, SIGN_IN_MODES,
 };
 use ppipac_desktop_core::outbox;
+use ppipac_desktop_core::polls::{
+    poll_can_close, poll_choice_shape, poll_composer_presentation, poll_count_label,
+    poll_expiry_choice_for_hours, poll_expiry_text, poll_hint, poll_known_voter_count,
+    poll_option_rows, poll_prompt, poll_tally, poll_vote_affordance, poll_voter_label,
+    poll_votes_label, poll_votes_link_label, same_ballot, voters_for_option, PollChoiceShape,
+    PollVoteAffordance, POLL_EXPIRY_CHOICES,
+};
+use ppipac_desktop_core::sender::{
+    has_sender_identity, message_sender_label, sender_initials, sender_key, valid_display_name,
+    SenderContext, UNKNOWN_MEMBER,
+};
 use ppipac_desktop_core::sync;
 use ppipac_desktop_core::update;
 
@@ -150,6 +161,72 @@ fn quiet_action(
 
 fn glyph(symbol: &'static str, color: Color) -> Element<'static, Message> {
     text(symbol).size(11.0).font(ui_font()).color(color).into()
+}
+
+const AVATAR_INK: Color = Color::from_rgb8(0x16, 0x23, 0x1D);
+
+/// Coloured initials avatar mirroring mobile's `InitialsAvatar`: one stable
+/// pastel per identity key, dark initials, circle clip. Photos are not fetched
+/// yet, so the initials fallback is always painted rather than a grey hole.
+fn initials_avatar(title: &str, color_key: &str, size: f32) -> Element<'static, Message> {
+    let (r, g, b) = ppipac_desktop_core::sender::avatar_rgb(color_key);
+    let background = Color::from_rgb8(r, g, b);
+    let radius = (size / 2.0).round().max(1.0) as u32;
+    let font_size = (size * 0.36).round().clamp(8.0, 18.0) as u32;
+    container(label(sender_initials(title), font_size, AVATAR_INK))
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .clip(true)
+        .style(move |_theme| iced::widget::container::Style {
+            background: Some(background.into()),
+            border: iced::Border::default().rounded(radius),
+            ..iced::widget::container::Style::default()
+        })
+        .into()
+}
+
+/// Square checkbox for multi-choice and round radio for single-choice, with
+/// the accent fill ticking the selected options.
+fn poll_choice_marker(
+    shape: PollChoiceShape,
+    checked: bool,
+    active: bool,
+) -> Element<'static, Message> {
+    let border_color = if active {
+        theme::signal()
+    } else {
+        theme::rule_strong()
+    };
+    let background = if checked {
+        Some(theme::signal().into())
+    } else {
+        None
+    };
+    let radius = match shape {
+        PollChoiceShape::Square => 4,
+        PollChoiceShape::Circle => 10,
+    };
+    let inner: Element<'static, Message> = if checked {
+        label("✓", 10, theme::signal_ink()).into()
+    } else {
+        space().into()
+    };
+    container(inner)
+        .width(Length::Fixed(18.0))
+        .height(Length::Fixed(18.0))
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(move |_theme| iced::widget::container::Style {
+            background,
+            border: iced::Border::default()
+                .color(border_color)
+                .width(1.5)
+                .rounded(radius),
+            ..iced::widget::container::Style::default()
+        })
+        .into()
 }
 
 /// The muted mark. The UI font has no bell, so this is the one inline vector
@@ -984,7 +1061,10 @@ impl App {
         let unread_total: u32 = self
             .chats
             .iter()
-            .filter(|entry| entry.chat.unread_count > 0)
+            .filter(|entry| {
+                entry.chat.unread_count > 0
+                    && entry.chat.effective_level() != NotificationLevel::None
+            })
             .count() as u32;
 
         let header = column![
@@ -1254,7 +1334,11 @@ impl App {
             .or(entry.chat.last_message_at.as_deref())
             .map(format_list_time)
             .unwrap_or_default();
-        let unread = entry.chat.unread_count;
+        let level = entry.chat.effective_level();
+        let muted = level == NotificationLevel::None;
+        // A muted chat reveals nothing missed: no unread styling, badge or
+        // preview text (a local draft stays visible, like mobile).
+        let unread = if muted { 0 } else { entry.chat.unread_count };
         let meta = self.chat_meta_for(&entry.chat.id);
         let account = self.account_for(entry.chat.account_id.as_deref());
         let starred = self.starred_chats.contains(&entry.chat.id);
@@ -1279,7 +1363,6 @@ impl App {
         ]
         .align_y(Alignment::Center)
         .spacing(5);
-        let level = entry.chat.effective_level();
         if level == NotificationLevel::None {
             title_bits = title_bits.push(bell_off(theme::moss()));
         } else if level == NotificationLevel::Mentions {
@@ -1293,10 +1376,33 @@ impl App {
             title_bits = title_bits.push(glyph("▣", theme::moss()));
         }
 
-        let preview_text = draft
-            .as_ref()
-            .map(|draft| format!("Draft · {}", truncate(draft, 44)))
-            .unwrap_or_else(|| preview.clone());
+        let preview_text = if let Some(draft) = &draft {
+            format!("Draft · {}", truncate(draft, 44))
+        } else if muted {
+            "Muted".to_owned()
+        } else {
+            let sender_prefix = if entry.chat.kind != "direct" {
+                entry
+                    .last_message
+                    .as_ref()
+                    .filter(|message| message.direction == "incoming")
+                    .map(|message| {
+                        let context = SenderContext {
+                            chat_title: &entry.chat.title,
+                            direct: false,
+                            participants: &[],
+                            contacts: &self.contacts,
+                        };
+                        message_sender_label(message, &context)
+                    })
+                    .filter(|label| label != UNKNOWN_MEMBER)
+                    .map(|label| format!("{label}: "))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            format!("{sender_prefix}{preview}")
+        };
 
         let mut chips = row![].spacing(4).align_y(Alignment::Center);
         chips = chips.push(source_chip(
@@ -1336,10 +1442,17 @@ impl App {
         .spacing(6)
         .align_y(Alignment::Center);
 
+        let avatar = initials_avatar(&entry.chat.title, &entry.chat.id, 34.0);
         button(
-            column![title_bits, space().height(Length::Fixed(5.0)), lower]
-                .spacing(0)
-                .width(Length::Fill),
+            row![
+                avatar,
+                gap(10),
+                column![title_bits, space().height(Length::Fixed(5.0)), lower]
+                    .spacing(0)
+                    .width(Length::Fill),
+            ]
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
         )
         .width(Length::Fill)
         .padding(Padding::from([11, 16]))
@@ -1485,6 +1598,8 @@ impl App {
         let _ = caps;
 
         let mut header_column = column![row![
+            initials_avatar(&chat.title, &chat.id, 38.0),
+            gap(10),
             column![
                 text(chat.title.clone())
                     .size(18.0)
@@ -1708,7 +1823,11 @@ impl App {
 
         let mut previous_day = String::new();
         let mut previous: Option<&WireMessage> = None;
+        let mut previous_sender_key: Option<String> = None;
         let thread_root = self.thread_root.as_deref();
+        let selected_chat = self.selected_chat();
+        let direct_chat = selected_chat.is_some_and(|chat| chat.kind == "direct");
+        let chat_title = selected_chat.map(|chat| chat.title.as_str()).unwrap_or("");
 
         // Pair split Instagram media+caption rows into one visual bubble while
         // keeping each row's own status/retry state.
@@ -1751,10 +1870,22 @@ impl App {
                 previous_day.clone_from(&day);
                 content = content.push(day_separator(&message.timestamp));
                 previous = None;
+                previous_sender_key = None;
             }
 
+            let sender_context = SenderContext {
+                chat_title,
+                direct: direct_chat,
+                participants: &self.participants,
+                contacts: &self.contacts,
+            };
+            let sender_key = if message.is_outgoing() {
+                message.sender_id.clone()
+            } else {
+                sender_key(&message.sender_id, message.sender_name(), &sender_context)
+            };
             let show_meta = previous.is_none_or(|previous| {
-                previous.sender_id != message.sender_id
+                previous_sender_key.as_deref() != Some(sender_key.as_str())
                     || previous.direction != message.direction
                     || timestamp_gap(&previous.timestamp, &message.timestamp) > 5
             });
@@ -1762,6 +1893,7 @@ impl App {
 
             content = content.push(self.message_view(message, show_meta, caption));
             previous = Some(message);
+            previous_sender_key = Some(sender_key);
         }
 
         let inner = container(content)
@@ -1788,6 +1920,33 @@ impl App {
         let queued_like = outbox::is_queued(message) || outbox::is_uncertain_pending(message);
         let queued_detail =
             queued_like && outbox::outbox_wait_detail_visible(message, outbox_online, outbox_now);
+        let selected_chat = self.selected_chat();
+        let chat_title = selected_chat.map(|chat| chat.title.as_str()).unwrap_or("");
+        let direct_chat = selected_chat.is_some_and(|chat| chat.kind == "direct");
+        let chat_source = selected_chat
+            .map(|chat| chat.source.as_str())
+            .unwrap_or(message.source.as_str());
+        let sender_context = SenderContext {
+            chat_title,
+            direct: direct_chat,
+            participants: &self.participants,
+            contacts: &self.contacts,
+        };
+        let sender_name = if outgoing {
+            "You".to_owned()
+        } else if direct_chat {
+            if chat_title.is_empty() {
+                "Them".to_owned()
+            } else {
+                chat_title.to_owned()
+            }
+        } else {
+            message_sender_label(message, &sender_context)
+        };
+        let show_sender_avatar = show_meta
+            && !outgoing
+            && !direct_chat
+            && has_sender_identity(message, Some(chat_source));
         // Legacy modes keep using the shared ink/moss/link colours inside both
         // bubbles; YORD's outgoing accent fill gets its own readable ink
         // (mobile's bubbleOutText/metaOut/linkOut).
@@ -1888,13 +2047,6 @@ impl App {
         }
 
         if show_meta {
-            let name = if outgoing {
-                "You".to_owned()
-            } else {
-                self.selected_chat()
-                    .map(|chat| chat.title.clone())
-                    .unwrap_or_else(|| "Them".to_owned())
-            };
             let status = if outgoing {
                 let failed_caption = caption.is_some_and(|caption| caption.is_failed());
                 if failed_caption && !message.is_failed() {
@@ -1917,7 +2069,7 @@ impl App {
             let starred = if starred { " · starred" } else { "" };
             body = body.push(
                 row![
-                    medium(name, 12, bubble_ink),
+                    medium(sender_name.clone(), 12, bubble_ink),
                     label(
                         format!("  {}", format_time(&message.timestamp)),
                         11,
@@ -2264,7 +2416,7 @@ impl App {
             iced::Border::default().rounded(2)
         };
 
-        container(body)
+        let bubble = container(body)
             .width(Length::Fill)
             .padding(Padding {
                 top: 7.0 + (1.0 - arrival) * 5.0,
@@ -2286,8 +2438,19 @@ impl App {
                 }),
                 border: bubble_border,
                 ..iced::widget::container::Style::default()
-            })
+            });
+        if show_sender_avatar {
+            row![
+                initials_avatar(&sender_name, &message.sender_id, 28.0),
+                gap(8),
+                bubble,
+            ]
+            .align_y(Alignment::Start)
+            .width(Length::Fill)
             .into()
+        } else {
+            bubble.into()
+        }
     }
 
     fn media_view(
@@ -2369,7 +2532,6 @@ impl App {
             .map(|user| user.id.as_str())
             .unwrap_or("you");
         let my_votes = poll.voted_option_ids(me);
-        let selected = self.poll_selections.get(&message.id);
         // Native polls ride the ordinary vote endpoint now, but only a bridge
         // that is the account owner's own client can cast a real ballot. Local
         // polls are a plain message and depend on the local-poll capability.
@@ -2396,195 +2558,234 @@ impl App {
         } else {
             caps.local_polls
         };
-        let can_vote = voting_enabled && poll.can_vote_at(now) && !poll.has_voted(me);
-        let total = poll.total_votes();
-        let tally = if poll.counts_partial {
-            if total == 0 {
-                "No votes seen on this device".to_owned()
-            } else {
-                format!(
-                    "{total} {} · counts from this device",
-                    if total == 1 { "vote" } else { "votes" }
-                )
-            }
-        } else if total == 0 {
-            "No votes yet".to_owned()
-        } else {
-            format!("{total} {}", if total == 1 { "vote" } else { "votes" })
+        let affordance = poll_vote_affordance(poll, me, voting_enabled, now);
+        let accepting_votes = affordance != PollVoteAffordance::ReadOnly;
+        let is_mine = message.is_outgoing() || message.sender_id == me;
+        let can_close = poll_can_close(poll, caps, is_mine, now);
+        let tally = poll_tally(poll);
+        let shape = poll_choice_shape(poll);
+        let unknown_voter = "Unknown voter";
+        let lookup = |id: &str| -> Option<String> {
+            self.contacts
+                .iter()
+                .find(|contact| contact.id == id)
+                .and_then(|contact| valid_display_name(contact.name.as_deref()))
+                .or_else(|| {
+                    self.participants
+                        .iter()
+                        .find(|participant| participant.id == id)
+                        .and_then(|participant| valid_display_name(participant.name.as_deref()))
+                })
         };
+        let lookup_ref: Option<&dyn Fn(&str) -> Option<String>> = Some(&lookup);
+        let selected: Vec<String> = self
+            .poll_selections
+            .get(&message.id)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_else(|| my_votes.clone());
+        let rows = poll_option_rows(poll, &tally, &selected, unknown_voter, 3, lookup_ref);
+        let submitting = self.poll_busy;
+        // A native single-choice poll is one tap, like the network's app; the
+        // others keep an explicit submit so a multi-select can be finished.
+        let instant = accepting_votes && poll.native && !poll.multiple;
+        let changed = !same_ballot(&selected, &my_votes);
+        let removing = !my_votes.is_empty() && selected.is_empty();
 
-        let has_voter_names = poll
-            .options
-            .iter()
-            .any(|option| !poll.voter_names_for_option(&option.id).is_empty());
-        let mut card = column![
-            row![
-                medium(truncate(&poll.question, 72), 15, theme::ink()),
-                space().width(Length::Fill),
-                chip(poll.state_label(now), theme::moss(), theme::wash()),
-            ]
-            .align_y(Alignment::Center)
-            .spacing(4),
-            space().height(Length::Fixed(6.0)),
-            label(
-                format!(
-                    "{tally} · {}{}",
-                    if poll.multiple {
-                        "choose several"
-                    } else {
-                        "one choice"
-                    },
-                    if poll.anonymous && !has_voter_names {
-                        " · anonymous"
-                    } else {
-                        ""
-                    }
-                ),
-                10,
-                theme::moss()
-            ),
+        let mut card = column![row![
+            text(poll.question.clone())
+                .size(16.0)
+                .font(ui_semibold())
+                .color(theme::ink())
+                .width(Length::Fill)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+            chip(poll.state_label(now), theme::moss(), theme::wash()),
         ]
-        .spacing(0)
+        .align_y(Alignment::Start)
+        .spacing(6),]
+        .spacing(6)
         .width(Length::Fill);
+        if accepting_votes {
+            card = card.push(label(poll_prompt(poll), 10, theme::moss()));
+        }
 
-        // Three looks, so the card never implies a tap that cannot happen:
-        // selectable rows are accented buttons, a cast ballot is a neutral
-        // settled mark, and a poll nobody can vote on any more is plain text.
-        let voted = poll.has_voted(me);
-
-        for option in &poll.options {
-            let count = poll
-                .counts()
-                .into_iter()
-                .find(|(id, _)| id == &option.id)
-                .map(|(_, count)| count)
-                .unwrap_or(0);
-            let mine = my_votes.contains(&option.id)
-                || selected.is_some_and(|set| set.contains(&option.id));
-            let fraction = poll.fraction_for(&option.id);
-            let count_label = if total == 0 {
-                format!("{count}")
-            } else {
-                format!("{count} · {}%", (fraction * 100.0).round())
-            };
-            let voter_names = poll.voter_names_for_option(&option.id);
-            let voters = if voter_names.is_empty() {
-                if poll.anonymous && count > 0 {
-                    "Anonymous votes".to_owned()
-                } else {
-                    String::new()
-                }
-            } else if voter_names.len() > 6 {
-                format!(
-                    "{} +{} more",
-                    voter_names[..6].join(", "),
-                    voter_names.len() - 6
-                )
-            } else {
-                voter_names.join(", ")
-            };
-            // Accent rings while a vote is possible; neutral fills once the
-            // ballot is in; hollow neutral marks when only results remain.
-            let (marker, marker_color) = if can_vote {
-                (if mine { "●" } else { "○" }, theme::signal_text())
-            } else if voted && mine {
-                ("●", theme::moss())
-            } else {
-                ("○", theme::moss())
-            };
-            let content = column![
-                row![
-                    glyph(marker, marker_color),
-                    gap(6),
-                    label(option.text.clone(), 13, theme::ink()),
-                    space().width(Length::Fill),
-                    label(count_label, 11, theme::moss()),
-                ]
-                .align_y(Alignment::Center),
-                space().height(Length::Fixed(4.0)),
-                progress_bar(0.0..=1.0, fraction)
-                    .girth(Length::Fixed(4.0))
-                    .style(theme::progress),
-                if voters.is_empty() {
-                    Element::from(space().height(Length::Fixed(0.0)))
-                } else {
-                    Element::from(label(voters, 9, theme::moss()))
-                },
+        for row in &rows {
+            let checked = row.checked;
+            let marker = poll_choice_marker(shape, checked, accepting_votes);
+            let mut content_row = row![
+                marker,
+                gap(8),
+                text(row.text.clone())
+                    .size(14.0)
+                    .font(if checked { ui_semibold() } else { ui_font() })
+                    .color(theme::ink())
+                    .width(Length::Fill)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                gap(6),
             ]
-            .spacing(0)
-            .width(Length::Fill);
-
-            if can_vote {
+            .align_y(Alignment::Center);
+            if !row.avatars.is_empty() {
+                let mut stack = row![].spacing(2).align_y(Alignment::Center);
+                for avatar in &row.avatars {
+                    stack = stack.push(initials_avatar(&avatar.label, &avatar.id, 20.0));
+                }
+                content_row = content_row.push(stack);
+                content_row = content_row.push(gap(4));
+            }
+            content_row = content_row.push(label(
+                row.count_label.clone(),
+                12,
+                if row.count > 0 && tally.known {
+                    theme::ink()
+                } else {
+                    theme::moss()
+                },
+            ));
+            let row_content = content_row
+                .width(Length::Fill)
+                .padding(Padding::from([8, 8]));
+            if accepting_votes {
                 card = card.push(
-                    button(content)
+                    button(row_content)
                         .width(Length::Fill)
-                        .padding(Padding::from([7, 8]))
-                        .style(theme::choice(mine))
-                        .on_press(Message::PollSelect {
+                        .padding(Padding::from([0, 0]))
+                        .style(theme::poll_option(checked))
+                        .on_press_maybe((!submitting).then(|| Message::PollSelect {
                             message_id: message.id.clone(),
-                            option_id: option.id.clone(),
-                        }),
-                );
-            } else if voted {
-                // The ballot is settled: keep the row visible, drop the input
-                // affordances (no hover, no press).
-                card = card.push(
-                    container(content)
-                        .width(Length::Fill)
-                        .padding(Padding::from([7, 8]))
-                        .style(theme::paper_raised),
+                            option_id: row.id.clone(),
+                        })),
                 );
             } else {
                 // Results only: a plain row, deliberately not a button, so it
                 // cannot read as tappable.
-                card = card.push(
-                    container(content)
-                        .width(Length::Fill)
-                        .padding(Padding::from([7, 8])),
-                );
+                card = card.push(container(row_content).width(Length::Fill));
             }
-            card = card.push(space().height(Length::Fixed(4.0)));
         }
 
-        if voted {
-            card = card.push(label("You voted in this poll.", 10, theme::moss()));
-        } else if !voting_enabled && poll.is_open_at(now) {
-            card = card.push(label(
-                "Votes from the desktop are not available for this chat.",
-                10,
-                theme::moss(),
-            ));
-        } else if can_vote && poll.multiple {
-            card = card.push(label(
-                "Select one or more options, then vote.",
-                10,
-                theme::moss(),
-            ));
-        } else if can_vote {
-            card = card.push(label("Click an option to vote.", 10, theme::moss()));
+        let can_view_votes = poll_known_voter_count(poll) > 0;
+        let expiry = poll_expiry_text(poll, now);
+        let hint = poll_hint(poll, affordance, now);
+        let mut footer = row![].align_y(Alignment::Center).spacing(8);
+        if can_view_votes {
+            footer = footer.push(
+                button(label(
+                    poll_votes_link_label(&tally),
+                    11,
+                    theme::signal_text(),
+                ))
+                .padding(Padding::from([2, 4]))
+                .style(theme::ghost)
+                .on_press(Message::TogglePollVotes(message.id.clone())),
+            );
+        } else {
+            footer = footer.push(label(poll_votes_label(&tally), 11, theme::moss()));
         }
-        if poll.multiple && can_vote {
+        footer = footer.push(space().width(Length::Fill));
+        if !expiry.is_empty() {
+            footer = footer.push(label(expiry, 10, theme::moss()));
+        }
+        if submitting {
+            footer = footer.push(label("Saving…", 10, theme::moss()));
+        } else if let Some(hint) = hint {
+            footer = footer.push(label(hint, 10, theme::moss()));
+        }
+        card = card.push(footer);
+
+        if accepting_votes && !instant && changed {
+            let action_label = if submitting {
+                "Saving…"
+            } else if removing {
+                "Remove vote"
+            } else {
+                "Vote"
+            };
+            card = card.push(
+                button(label(action_label, 11, theme::signal_ink()))
+                    .padding(Padding::from([5, 10]))
+                    .style(theme::primary)
+                    .on_press_maybe((!submitting).then(|| Message::SubmitVote(message.id.clone()))),
+            );
+        }
+        if can_close {
             card = card.push(
                 button(label(
                     if self.poll_busy {
-                        "Sending vote…"
+                        "Closing…"
                     } else {
-                        "Vote"
+                        "Close poll"
                     },
                     11,
-                    theme::paper_color(),
+                    theme::moss(),
                 ))
-                .padding(Padding::from([5, 9]))
-                .style(theme::primary)
-                .on_press(Message::SubmitVote(message.id.clone())),
+                .padding(Padding::from([4, 7]))
+                .style(theme::ghost)
+                .on_press_maybe((!self.poll_busy).then(|| Message::ClosePoll(message.id.clone()))),
             );
         }
-        if let Some(expires_at) = &poll.expires_at {
-            card = card.push(label(
-                format!("Closes {}", expiry_label(expires_at)),
-                9,
-                theme::moss(),
-            ));
+
+        if self.poll_votes_open.as_deref() == Some(message.id.as_str()) && can_view_votes {
+            let mut panel = column![
+                row![
+                    medium("Votes", 13, theme::ink()),
+                    space().width(Length::Fill),
+                    button(label("Close", 10, theme::moss()))
+                        .padding(Padding::from([2, 4]))
+                        .style(theme::ghost)
+                        .on_press(Message::TogglePollVotes(message.id.clone())),
+                ]
+                .align_y(Alignment::Center),
+                label(truncate(&poll.question, 120), 10, theme::moss()),
+            ]
+            .spacing(6)
+            .width(Length::Fill);
+            for option in &poll.options {
+                let voters = voters_for_option(poll, &option.id);
+                if voters.is_empty() {
+                    continue;
+                }
+                let count = tally
+                    .counts
+                    .iter()
+                    .find(|(id, _)| id == &option.id)
+                    .map(|(_, count)| *count)
+                    .unwrap_or(0);
+                panel = panel.push(
+                    row![
+                        text(option.text.clone())
+                            .size(12.0)
+                            .font(ui_medium())
+                            .color(theme::ink())
+                            .width(Length::Fill)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                        label(poll_count_label(count, &tally), 10, theme::moss()),
+                    ]
+                    .align_y(Alignment::Center)
+                    .spacing(6),
+                );
+                for voter in &voters {
+                    let voter_label = poll_voter_label(voter, unknown_voter);
+                    panel = panel.push(
+                        row![
+                            initials_avatar(&voter_label, &voter.id, 26.0),
+                            gap(8),
+                            label(voter_label, 11, theme::ink()),
+                        ]
+                        .align_y(Alignment::Center),
+                    );
+                }
+            }
+            card = card.push(
+                container(panel)
+                    .width(Length::Fill)
+                    .padding(Padding::from([8, 10]))
+                    .style(|_theme| iced::widget::container::Style {
+                        background: Some(theme::paper_color().into()),
+                        border: iced::Border::default()
+                            .color(theme::rule())
+                            .width(1)
+                            .rounded(2),
+                        ..iced::widget::container::Style::default()
+                    }),
+            );
         }
 
         container(card)
@@ -3104,6 +3305,11 @@ impl App {
         let Some(form) = &self.poll_form else {
             return space().into();
         };
+        let question = form.question.clone();
+        let options = form.options.clone();
+        let multiple = form.multiple;
+        let anonymous = form.anonymous;
+        let expires_hours = form.expires_hours.clone();
         let caps = self.selected_capabilities();
         // The server resolves native vs local; fall back to the local check on
         // older servers. Native needs native_poll_create (IG user sessions can
@@ -3114,50 +3320,76 @@ impl App {
         let native = chat.and_then(|chat| chat.native_polls).unwrap_or_else(|| {
             caps.can_create_native_poll() && (account_backed || source == "whatsapp")
         });
-        let mode = if native {
-            "Native poll · votes sync with the chat app"
+        let presentation = poll_composer_presentation(native, source);
+        let source_name = source_label(source);
+        let subtitle = if native {
+            format!("Native poll on {source_name}")
         } else {
-            "Local poll · votes stay in ppipac and the bridge posts a summary"
+            format!("Local ppipac poll on {source_name}")
         };
-        let mut fields = column![
-            row![
-                chip("New poll", theme::signal_ink(), theme::signal()),
-                gap(6),
-                label(mode, 10, theme::moss()),
-                space().width(Length::Fill),
-                button(label("Cancel", 10, theme::moss()))
-                    .padding(Padding::from([2, 5]))
-                    .style(theme::ghost)
-                    .on_press(Message::TogglePollForm),
+        let note = if native {
+            "The poll is created on the network. Votes happen there; a bot cannot vote on your behalf."
+        } else {
+            "Votes are stored in ppipac. The bridge posts a readable summary to the chat, and results stay editable here."
+        };
+
+        let mut fields = column![row![
+            column![
+                medium("New poll", 14, theme::ink()),
+                label(subtitle, 10, theme::moss()),
             ]
-            .align_y(Alignment::Center),
-            space().height(Length::Fixed(6.0)),
-            text_input("Question", &form.question)
+            .spacing(1)
+            .width(Length::Fill),
+            button(label("Cancel", 10, theme::moss()))
+                .padding(Padding::from([2, 5]))
+                .style(theme::ghost)
+                .on_press(Message::TogglePollForm),
+        ]
+        .align_y(Alignment::Center)
+        .spacing(4),]
+        .spacing(0)
+        .width(Length::Fill);
+        if let Some(error) = &self.poll_error {
+            fields = fields.push(space().height(Length::Fixed(6.0)));
+            fields = fields.push(label(error.clone(), 10, theme::danger_color()));
+        }
+        fields = fields.push(space().height(Length::Fixed(8.0)));
+        fields = fields.push(label("Question", 11, theme::moss()));
+        fields = fields.push(space().height(Length::Fixed(3.0)));
+        fields = fields.push(
+            text_input("What should the group decide?", &question)
                 .on_input(Message::PollQuestionChanged)
                 .padding(7.0)
                 .size(13.0)
                 .font(ui_font())
                 .style(theme::field)
                 .width(Length::Fill),
-            space().height(Length::Fixed(5.0)),
-        ]
-        .spacing(0)
-        .width(Length::Fill);
+        );
+        fields = fields.push(space().height(Length::Fixed(8.0)));
+        fields = fields.push(label("Options · 2 to 10", 11, theme::moss()));
+        fields = fields.push(space().height(Length::Fixed(3.0)));
 
-        for (index, option) in form.options.iter().enumerate() {
+        for (index, option) in options.iter().enumerate() {
             fields = fields.push(
                 row![
-                    label(format!("{}", index + 1), 10, theme::moss()),
+                    label(format!("{}.", index + 1), 10, theme::moss()),
                     gap(5),
-                    text_input("Option", option)
-                        .on_input(move |value| Message::PollOptionChanged { index, value })
-                        .padding(6.0)
-                        .size(12.0)
-                        .font(ui_font())
-                        .style(theme::field)
-                        .width(Length::Fill),
+                    text_input(
+                        if index == 0 {
+                            "First option"
+                        } else {
+                            "Another option"
+                        },
+                        option,
+                    )
+                    .on_input(move |value| Message::PollOptionChanged { index, value })
+                    .padding(6.0)
+                    .size(12.0)
+                    .font(ui_font())
+                    .style(theme::field)
+                    .width(Length::Fill),
                     gap(4),
-                    if form.options.len() > 2 {
+                    if options.len() > 2 {
                         Element::from(
                             button(label("Remove", 9, theme::moss()))
                                 .padding(Padding::from([2, 4]))
@@ -3172,31 +3404,148 @@ impl App {
             );
             fields = fields.push(space().height(Length::Fixed(4.0)));
         }
-
-        fields = fields.push(
-            row![
+        if options.len() < 10 {
+            fields = fields.push(
                 button(label("Add option", 10, theme::moss()))
                     .padding(Padding::from([2, 5]))
                     .style(theme::ghost)
                     .on_press(Message::AddPollOption),
-                gap(6),
-                toggler(form.multiple)
-                    .label("Multiple")
-                    .on_toggle(Message::PollMultiple)
-                    .style(theme::toggler_style),
-                gap(6),
-                toggler(form.anonymous)
-                    .label("Anonymous")
-                    .on_toggle(Message::PollAnonymous)
-                    .style(theme::toggler_style),
-                gap(6),
-                text_input("Close in hours", &form.expires_hours)
-                    .on_input(Message::PollExpiryChanged)
-                    .padding(5.0)
-                    .size(11.0)
-                    .font(ui_font())
-                    .style(theme::field)
-                    .width(Length::Fixed(110.0)),
+            );
+        }
+        fields = fields.push(space().height(Length::Fixed(8.0)));
+
+        let checkbox_box = container(if multiple {
+            Element::from(label("✓", 10, theme::signal_ink()))
+        } else {
+            Element::from(space())
+        })
+        .width(Length::Fixed(16.0))
+        .height(Length::Fixed(16.0))
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(move |_theme| iced::widget::container::Style {
+            background: multiple.then(|| theme::signal().into()),
+            border: iced::Border::default()
+                .color(if multiple {
+                    theme::signal()
+                } else {
+                    theme::edge()
+                })
+                .width(1)
+                .rounded(3),
+            ..iced::widget::container::Style::default()
+        });
+        fields = fields.push(
+            button(
+                row![
+                    checkbox_box,
+                    gap(8),
+                    label("Allow multiple choices", 12, theme::ink()),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([4, 2]))
+            .style(theme::ghost)
+            .on_press(Message::PollMultiple(!multiple)),
+        );
+        fields = fields.push(space().height(Length::Fixed(6.0)));
+
+        if presentation.show_audience_options {
+            fields = fields.push(label("Who can see votes", 11, theme::moss()));
+            fields = fields.push(space().height(Length::Fixed(4.0)));
+            fields = fields.push(
+                row![
+                    button(label(
+                        "Visible to everyone",
+                        10,
+                        if !anonymous {
+                            theme::signal_text()
+                        } else {
+                            theme::ink()
+                        },
+                    ))
+                    .padding(Padding::from([4, 8]))
+                    .style(theme::choice(!anonymous))
+                    .on_press(Message::PollAnonymous(false)),
+                    gap(4),
+                    button(label(
+                        "Anonymous",
+                        10,
+                        if anonymous {
+                            theme::signal_text()
+                        } else {
+                            theme::ink()
+                        },
+                    ))
+                    .padding(Padding::from([4, 8]))
+                    .style(theme::choice(anonymous))
+                    .on_press(Message::PollAnonymous(true)),
+                ]
+                .align_y(Alignment::Center),
+            );
+            fields = fields.push(space().height(Length::Fixed(3.0)));
+            fields = fields.push(label(
+                if anonymous {
+                    "Votes are hidden from everyone, including you."
+                } else {
+                    "Everyone can see who voted for what."
+                },
+                10,
+                theme::moss(),
+            ));
+            fields = fields.push(space().height(Length::Fixed(8.0)));
+        }
+
+        if presentation.show_expiry_options {
+            fields = fields.push(label("Closes", 11, theme::moss()));
+            fields = fields.push(space().height(Length::Fixed(4.0)));
+            let active_choice = poll_expiry_choice_for_hours(&expires_hours);
+            let mut expiry_row = row![].spacing(4).align_y(Alignment::Center);
+            for choice in POLL_EXPIRY_CHOICES {
+                let active = active_choice == Some(choice);
+                expiry_row = expiry_row.push(
+                    button(label(
+                        choice.label(),
+                        10,
+                        if active {
+                            theme::signal_text()
+                        } else {
+                            theme::ink()
+                        },
+                    ))
+                    .padding(Padding::from([4, 8]))
+                    .style(theme::choice(active))
+                    .on_press(Message::PollExpiryChanged(
+                        choice
+                            .hours()
+                            .map(|hours| hours.to_string())
+                            .unwrap_or_default(),
+                    )),
+                );
+            }
+            fields = fields.push(expiry_row);
+            fields = fields.push(space().height(Length::Fixed(4.0)));
+            fields = fields.push(
+                row![
+                    label("Custom hours", 9, theme::moss()),
+                    gap(5),
+                    text_input("Hours", &expires_hours)
+                        .on_input(Message::PollExpiryChanged)
+                        .padding(5.0)
+                        .size(11.0)
+                        .font(ui_font())
+                        .style(theme::field)
+                        .width(Length::Fixed(110.0)),
+                ]
+                .align_y(Alignment::Center),
+            );
+            fields = fields.push(space().height(Length::Fixed(8.0)));
+        }
+
+        fields = fields.push(label(note, 10, theme::moss()));
+        fields = fields.push(space().height(Length::Fixed(6.0)));
+        fields = fields.push(
+            row![
                 space().width(Length::Fill),
                 button(label(
                     if self.poll_busy {
@@ -3205,22 +3554,18 @@ impl App {
                         "Create poll"
                     },
                     11,
-                    theme::paper_color()
+                    theme::signal_ink()
                 ))
-                .padding(Padding::from([5, 9]))
+                .padding(Padding::from([5, 10]))
                 .style(theme::primary)
-                .on_press(Message::SubmitPoll),
+                .on_press_maybe((!self.poll_busy).then(|| Message::SubmitPoll)),
             ]
-            .align_y(Alignment::Center)
-            .spacing(0),
+            .align_y(Alignment::Center),
         );
-        if let Some(error) = &self.poll_error {
-            fields = fields.push(label(error.clone(), 10, theme::danger_color()));
-        }
 
         container(fields)
             .width(Length::Fill)
-            .padding(Padding::from([8, 10]))
+            .padding(Padding::from([10, 12]))
             .style(|_theme| iced::widget::container::Style {
                 background: Some(theme::wash().into()),
                 border: iced::Border::default()
@@ -5651,16 +5996,7 @@ impl App {
             .is_none_or(|user| user.storage_mode == StorageMode::Encrypted);
 
         let identity = column![
-            container(label(initials(&name), 16, theme::spine_ink()))
-                .width(Length::Fixed(44.0))
-                .height(Length::Fixed(44.0))
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .style(|_theme| iced::widget::container::Style {
-                    background: Some(theme::spine_bg().into()),
-                    border: iced::Border::default().rounded(2),
-                    ..iced::widget::container::Style::default()
-                }),
+            initials_avatar(&name, &chat.id, 44.0),
             space().height(Length::Fixed(10.0)),
             medium(name.clone(), 17, theme::ink()),
             if phone.is_empty() {

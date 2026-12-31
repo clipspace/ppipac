@@ -789,7 +789,7 @@ pub struct MessageReplyPreview {
     pub created_at: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Message {
     pub id: String,
     pub chat_id: String,
@@ -861,7 +861,177 @@ fn default_status() -> String {
     "sent".to_owned()
 }
 
+/// Internal metadata keys that retain the bridge-reported sender identity
+/// without changing the cached wire struct layout (older rows and the FFI
+/// crate construct `Message` literals directly).
+pub const SENDER_NAME_META_KEY: &str = "desktop_sender_name";
+pub const SENDER_AVATAR_META_KEY: &str = "desktop_sender_avatar";
+
+/// Wire shape for deserialization: the server's `Message` carries
+/// `sender_name` and `sender_avatar` at the top level, which the desktop model
+/// preserves in `raw_metadata` because it round-trips through the cache.
+#[derive(Deserialize)]
+struct MessageWire {
+    id: String,
+    chat_id: String,
+    #[serde(default)]
+    client_id: Option<String>,
+    sender_id: String,
+    #[serde(default)]
+    sender_name: Option<String>,
+    #[serde(default)]
+    sender_avatar: Option<String>,
+    direction: String,
+    kind: String,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    mentions: Vec<MentionRef>,
+    #[serde(default)]
+    media: Option<MediaRef>,
+    timestamp: String,
+    #[serde(default)]
+    edited_at: Option<String>,
+    #[serde(default)]
+    deleted: bool,
+    #[serde(default)]
+    deleted_at: Option<String>,
+    #[serde(default)]
+    deleted_reason: Option<String>,
+    #[serde(default)]
+    view_once: bool,
+    #[serde(default)]
+    viewed_at: Option<String>,
+    #[serde(default)]
+    expires_at: Option<String>,
+    #[serde(default)]
+    reply_to: Option<String>,
+    #[serde(default)]
+    reply: Option<MessageReplyPreview>,
+    #[serde(default)]
+    reactions: Vec<Reaction>,
+    #[serde(default)]
+    poll: Option<Poll>,
+    #[serde(default)]
+    thread_id: Option<String>,
+    #[serde(default = "default_source")]
+    source: String,
+    #[serde(default)]
+    account_id: Option<String>,
+    #[serde(default)]
+    remote_id: Option<String>,
+    #[serde(default = "default_status")]
+    status: String,
+    #[serde(default)]
+    starred: bool,
+    #[serde(default)]
+    pinned_at: Option<String>,
+    #[serde(default)]
+    pinned_until: Option<String>,
+    #[serde(default)]
+    pinned_by: Option<String>,
+    #[serde(default)]
+    raw_metadata: Option<Value>,
+}
+
+fn store_message_sender_meta(metadata: &mut Option<Value>, key: &str, value: Option<String>) {
+    let Some(value) = value
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+    else {
+        return;
+    };
+    let object = match metadata.take() {
+        Some(Value::Object(object)) => Some(object),
+        Some(Value::Null) | None => Some(serde_json::Map::new()),
+        Some(other) => {
+            *metadata = Some(other);
+            return;
+        }
+    };
+    if let Some(mut object) = object {
+        object.insert(key.to_owned(), Value::String(value));
+        *metadata = Some(Value::Object(object));
+    }
+}
+
+impl From<MessageWire> for Message {
+    fn from(wire: MessageWire) -> Self {
+        let mut raw_metadata = wire.raw_metadata;
+        store_message_sender_meta(&mut raw_metadata, SENDER_NAME_META_KEY, wire.sender_name);
+        store_message_sender_meta(
+            &mut raw_metadata,
+            SENDER_AVATAR_META_KEY,
+            wire.sender_avatar,
+        );
+        Self {
+            id: wire.id,
+            chat_id: wire.chat_id,
+            client_id: wire.client_id,
+            sender_id: wire.sender_id,
+            direction: wire.direction,
+            kind: wire.kind,
+            text: wire.text,
+            mentions: wire.mentions,
+            media: wire.media,
+            timestamp: wire.timestamp,
+            edited_at: wire.edited_at,
+            deleted: wire.deleted,
+            deleted_at: wire.deleted_at,
+            deleted_reason: wire.deleted_reason,
+            view_once: wire.view_once,
+            viewed_at: wire.viewed_at,
+            expires_at: wire.expires_at,
+            reply_to: wire.reply_to,
+            reply: wire.reply,
+            reactions: wire.reactions,
+            poll: wire.poll,
+            thread_id: wire.thread_id,
+            source: wire.source,
+            account_id: wire.account_id,
+            remote_id: wire.remote_id,
+            status: wire.status,
+            starred: wire.starred,
+            pinned_at: wire.pinned_at,
+            pinned_until: wire.pinned_until,
+            pinned_by: wire.pinned_by,
+            raw_metadata,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Message {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        MessageWire::deserialize(deserializer).map(Message::from)
+    }
+}
+
 impl Message {
+    /// Display name the bridge reported for this sender, when it did.
+    #[must_use]
+    pub fn sender_name(&self) -> Option<&str> {
+        self.raw_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get(SENDER_NAME_META_KEY))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+
+    /// Bridge-reported sender profile photo URL (Instagram, Messenger).
+    #[must_use]
+    pub fn sender_avatar(&self) -> Option<&str> {
+        self.raw_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get(SENDER_AVATAR_META_KEY))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+
     #[must_use]
     pub fn is_outgoing(&self) -> bool {
         self.direction == "outgoing"
@@ -1548,10 +1718,10 @@ pub struct PollUpdate {
 pub fn poll_question(value: &str) -> Result<String, String> {
     let question = value.trim();
     if question.is_empty() {
-        return Err("Write a poll question.".to_owned());
+        return Err("A poll needs a question.".to_owned());
     }
-    if question.chars().count() > 300 {
-        return Err("Keep the poll question under 300 characters.".to_owned());
+    if question.chars().count() > 500 {
+        return Err("Keep the question under 500 characters.".to_owned());
     }
     Ok(question.to_owned())
 }
@@ -1564,19 +1734,19 @@ pub fn poll_options(options: &[String]) -> Result<Vec<String>, String> {
         if text.is_empty() {
             continue;
         }
-        if text.chars().count() > 100 {
-            return Err("Keep each poll option under 100 characters.".to_owned());
+        if text.chars().count() > 200 {
+            return Err("Keep each option under 200 characters.".to_owned());
         }
         if normalized
             .iter()
             .any(|existing: &String| existing.eq_ignore_ascii_case(text))
         {
-            return Err("Poll options must be different from each other.".to_owned());
+            return Err("Each option must be different.".to_owned());
         }
         normalized.push(text.to_owned());
     }
     if normalized.len() < 2 {
-        return Err("A poll needs at least two options.".to_owned());
+        return Err("Add at least two options.".to_owned());
     }
     if normalized.len() > 10 {
         return Err("A poll can have at most ten options.".to_owned());
@@ -2831,6 +3001,13 @@ mod tests {
         assert!(poll_options(&["Yes".to_owned(), " yes ".to_owned()]).is_err());
         let too_many = (0..11).map(|i| format!("Option {i}")).collect::<Vec<_>>();
         assert!(poll_options(&too_many).is_err());
+        // Server/mobile bounds: question 1-500, option 1-200 characters.
+        let long_question = "q".repeat(500);
+        assert!(poll_question(&long_question).is_ok());
+        assert!(poll_question(&"q".repeat(501)).is_err());
+        let long_option = "o".repeat(200);
+        assert!(poll_options(&[long_option.clone(), "No".to_owned()]).is_ok());
+        assert!(poll_options(&["o".repeat(201), "No".to_owned()]).is_err());
         assert!(poll_question("   ").is_err());
         assert_eq!(
             poll_question("  Best lunch? ").as_deref(),

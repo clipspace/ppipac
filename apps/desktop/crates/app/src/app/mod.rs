@@ -40,6 +40,9 @@ use ppipac_desktop_core::models::{
     WhatsAppStatus, WsEvent,
 };
 use ppipac_desktop_core::outbox;
+use ppipac_desktop_core::polls::{
+    next_poll_ballot, poll_composer_presentation, same_ballot as same_poll_ballot,
+};
 use ppipac_desktop_core::realtime::{RealtimeEvent, RealtimeHandle};
 use ppipac_desktop_core::sync;
 use ppipac_desktop_core::update;
@@ -797,6 +800,7 @@ pub enum Message {
         option_id: String,
     },
     SubmitVote(String),
+    TogglePollVotes(String),
     VoteDone {
         message_id: String,
         result: Result<PollActionResult, String>,
@@ -1033,6 +1037,8 @@ pub struct App {
     pub poll_error: Option<String>,
     pub poll_busy: bool,
     pub poll_selections: HashMap<String, HashSet<String>>,
+    /// Poll message whose inline votes panel is open, if any.
+    pub poll_votes_open: Option<String>,
 
     // Panels
     pub details_open: bool,
@@ -1221,6 +1227,7 @@ impl App {
             poll_error: None,
             poll_busy: false,
             poll_selections: HashMap::new(),
+            poll_votes_open: None,
             details_open: false,
             confirm: None,
             toast: None,
@@ -3722,6 +3729,9 @@ impl App {
                 message_id,
                 option_id,
             } => {
+                if self.poll_busy {
+                    return Task::none();
+                }
                 let Some(poll) = self.poll_for(&message_id) else {
                     return Task::none();
                 };
@@ -3734,33 +3744,64 @@ impl App {
                     .as_ref()
                     .map(|user| user.id.as_str())
                     .unwrap_or("you");
-                if poll.has_voted(me) {
-                    self.toast("You already voted in this poll.", ToastTone::Info);
+                let my_votes = poll.voted_option_ids(me);
+                let current: Vec<String> = self
+                    .poll_selections
+                    .get(&message_id)
+                    .map(|set| set.iter().cloned().collect())
+                    .unwrap_or_else(|| my_votes.clone());
+                let next = next_poll_ballot(&poll, &current, &option_id);
+                if same_poll_ballot(&current, &next) {
                     return Task::none();
                 }
-                if poll.multiple {
-                    let selected = self.poll_selections.entry(message_id.clone()).or_default();
-                    if !selected.remove(&option_id) {
-                        selected.insert(option_id);
-                    }
+                // A native single-choice poll is one tap, like the network's
+                // own app. Other polls keep an explicit Vote action so a
+                // multi-select can be finished or a vote taken back.
+                if poll.native && !poll.multiple {
+                    self.poll_selections
+                        .insert(message_id.clone(), next.iter().cloned().collect());
+                    return self.submit_vote(message_id, next);
+                }
+                if same_poll_ballot(&next, &my_votes) {
+                    self.poll_selections.remove(&message_id);
                 } else {
-                    // Single choice: one click is the whole vote, native polls
-                    // included.
-                    return self.submit_vote(message_id, vec![option_id]);
+                    self.poll_selections
+                        .insert(message_id.clone(), next.into_iter().collect());
                 }
                 Task::none()
             }
             Message::SubmitVote(message_id) => {
+                let Some(poll) = self.poll_for(&message_id) else {
+                    return Task::none();
+                };
+                let me = self
+                    .user
+                    .as_ref()
+                    .map(|user| user.id.as_str())
+                    .unwrap_or("you");
+                let my_votes = poll.voted_option_ids(me);
                 let selected: Vec<String> = self
                     .poll_selections
                     .get(&message_id)
                     .map(|set| set.iter().cloned().collect())
-                    .unwrap_or_default();
-                if selected.is_empty() {
+                    .unwrap_or_else(|| my_votes.clone());
+                if selected.is_empty() && my_votes.is_empty() {
                     self.toast("Choose at least one option.", ToastTone::Info);
                     return Task::none();
                 }
+                if same_poll_ballot(&selected, &my_votes) {
+                    return Task::none();
+                }
                 self.submit_vote(message_id, selected)
+            }
+            Message::TogglePollVotes(message_id) => {
+                self.poll_votes_open =
+                    if self.poll_votes_open.as_deref() == Some(message_id.as_str()) {
+                        None
+                    } else {
+                        Some(message_id)
+                    };
+                Task::none()
             }
             Message::VoteDone { message_id, result } => {
                 self.poll_busy = false;
@@ -3771,7 +3812,13 @@ impl App {
                         self.reload_selected_messages();
                         self.toast("Vote recorded.", ToastTone::Success);
                     }
-                    Err(error) => self.report_error(error),
+                    Err(error) => {
+                        // Roll back the optimistic selection so the card never
+                        // shows a ballot the server refused.
+                        self.poll_selections.remove(&message_id);
+                        self.reload_selected_messages();
+                        self.report_error(error);
+                    }
                 }
                 Task::none()
             }
@@ -4919,6 +4966,10 @@ impl App {
         self.search_results.clear();
         self.thread_root = None;
         self.poll_form = None;
+        self.poll_error = None;
+        self.poll_busy = false;
+        self.poll_selections.clear();
+        self.poll_votes_open = None;
         self.mute_busy = None;
         self.mute_error = None;
         self.mute_notice = None;
@@ -5862,13 +5913,30 @@ impl App {
                 return Task::none();
             }
         };
-        let expires_at = match poll_expiry(&form.expires_hours, Utc::now()) {
-            Ok(expires_at) => expires_at,
-            Err(error) => {
-                self.poll_error = Some(error);
-                return Task::none();
+        let form_chat = self
+            .chats
+            .iter()
+            .find(|entry| entry.chat.id == form.chat_id)
+            .map(|entry| entry.chat.clone());
+        let (native, source) = match &form_chat {
+            Some(chat) => {
+                let caps = self.capabilities_for_chat(chat);
+                let account_backed = self.account_for_chat(chat).is_some();
+                let native = chat.native_polls.unwrap_or_else(|| {
+                    caps.can_create_native_poll() && (account_backed || chat.source == "whatsapp")
+                });
+                (native, chat.source.clone())
             }
+            None => (false, "local".to_owned()),
         };
+        let expires_at =
+            match poll_expiry_for_form(native, &source, &form.expires_hours, Utc::now()) {
+                Ok(expires_at) => expires_at,
+                Err(error) => {
+                    self.poll_error = Some(error);
+                    return Task::none();
+                }
+            };
         let Some(api) = self.api.clone() else {
             return Task::none();
         };
@@ -6059,6 +6127,8 @@ impl App {
         self.thread_root = None;
         self.poll_form = None;
         self.poll_error = None;
+        self.poll_selections.clear();
+        self.poll_votes_open = None;
         self.mute_error = None;
         self.mute_notice = None;
         self.reaction_picker = None;
@@ -7703,6 +7773,21 @@ fn is_reserved_client_id(client_id: &str) -> bool {
 /// The retry handler accepts failed, queued, paused, or interrupted optimistic
 /// pending rows (same eligibility as the auto worker), but never while another
 /// send is actively in flight in this process.
+/// Resolve the composer's expiry input using the same presentation gate as the
+/// form: WhatsApp native polls wire no expiry field at all.
+fn poll_expiry_for_form(
+    native: bool,
+    source: &str,
+    expires_hours: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<String>, String> {
+    let presentation = poll_composer_presentation(native, source);
+    if !presentation.show_expiry_options {
+        return Ok(None);
+    }
+    poll_expiry(expires_hours, now)
+}
+
 fn retry_allowed(local: &WireMessage, send_in_flight: bool) -> bool {
     !send_in_flight && local.direction == "outgoing" && outbox::can_retry(local)
 }
@@ -8447,5 +8532,32 @@ mod tests {
         assert!(!outbox::outbox_wait_detail_visible(&queued, true, fresh));
         assert!(outbox::outbox_wait_detail_visible(&queued, true, stalled));
         assert!(outbox::outbox_wait_detail_visible(&queued, false, fresh));
+    }
+
+    #[test]
+    fn poll_composer_expiry_hidden_for_whatsapp_native_but_kept_elsewhere() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-30T12:00:00Z")
+            .expect("time")
+            .with_timezone(&Utc);
+        assert_eq!(
+            poll_expiry_for_form(true, "whatsapp", "not a number", now).expect("hidden"),
+            None
+        );
+        assert_eq!(
+            poll_expiry_for_form(false, "whatsapp", "1", now)
+                .expect("local expiry")
+                .as_deref(),
+            Some("2026-12-30T13:00:00Z")
+        );
+        assert_eq!(
+            poll_expiry_for_form(true, "telegram", "", now).expect("blank"),
+            None
+        );
+        assert!(poll_expiry_for_form(true, "telegram", "nope", now).is_err());
+        let form = PollFormState::new("c1");
+        assert_eq!(form.options, vec![String::new(), String::new()]);
+        assert!(!form.multiple);
+        assert!(!form.anonymous);
+        assert!(form.expires_hours.is_empty());
     }
 }

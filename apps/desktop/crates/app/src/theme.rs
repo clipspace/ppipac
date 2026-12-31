@@ -977,6 +977,27 @@ pub fn progress(_theme: &Theme) -> iced::widget::progress_bar::Style {
     }
 }
 
+/// Poll option row: compact card on the bubble, selected keeps a neutral
+/// highlight so the accent tick and square/round shape carry the selection.
+pub fn poll_option(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style + 'static {
+    move |_theme, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: if selected {
+                Some(Background::Color(rule()))
+            } else if hovered {
+                Some(Background::Color(wash()))
+            } else {
+                None
+            },
+            text_color: ink(),
+            border: Border::default().rounded(RADIUS_CONTROL),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
 pub fn choice(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style + 'static {
     move |_theme, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
