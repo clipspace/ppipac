@@ -6,6 +6,7 @@ import {
   applyReceipt,
   applyReceiptReaders,
   applyReceiptToChats,
+  canonicalHealSignature,
   canRetryMessage,
   clearFailedMessageTombstones,
   dedupeMessagePages,
@@ -14,6 +15,7 @@ import {
   isHeadStale,
   isMessageTombstoned,
   mergeMessages,
+  needsCanonicalHeadHeal,
   messageKey,
   patchMessage,
   patchMessageInPlace,
@@ -205,6 +207,184 @@ describe("isHeadStale", () => {
     expect(
       isHeadStale(pages(null), row(message("m1", "2026-12-11T18:33:00.000Z"))),
     ).toBe(true);
+  });
+
+  it("is stale when a newer canonical text row sits above an older placeholder seed", () => {
+    const newerText = message("47bf45c6", "2026-12-30T22:57:38.000Z");
+    const placeholder = message("864f503a", "2026-12-30T22:57:17.000Z");
+    placeholder.kind = "video";
+    placeholder.media = { id: "", kind: "video" } as BetaMessage["media"];
+    placeholder.raw_metadata = {
+      notification_seed: true,
+      notification_media_placeholder: true,
+    };
+    const data: MessagePages = {
+      pages: [
+        {
+          messages: [newerText, placeholder],
+          has_more: false,
+          next_cursor: null,
+        },
+      ],
+      pageParams: [null],
+    } as MessagePages;
+    const chatRow = row(newerText, newerText.timestamp);
+    expect(needsCanonicalHeadHeal(data)).toBe(true);
+    expect(isHeadStale(data, chatRow)).toBe(true);
+    expect(canonicalHealSignature(data)).toContain("864f503a");
+    expect(canonicalHealSignature(data)).not.toContain("47bf45c6");
+  });
+
+  it("scans older pages and every canonical-heal signal, not just the newest row", () => {
+    const makeOlder = (id: string): BetaMessage => {
+      const older = message(id, "2026-12-30T22:57:17.000Z");
+      older.kind = "video";
+      return older;
+    };
+    const cases: Array<(older: BetaMessage) => void> = [
+      (older) => {
+        older.kind = "image";
+        older.media = { id: "", kind: "image" } as BetaMessage["media"];
+      },
+      (older) => {
+        older.kind = "image";
+        older.media = {
+          id: "notification-media:40726634-fcc3-4328-824f-2af19d20e4d1",
+          kind: "image",
+        } as BetaMessage["media"];
+      },
+      (older) => {
+        older.media = { id: "", kind: "video" } as BetaMessage["media"];
+        older.raw_metadata = { notification_media_placeholder: true };
+      },
+      (older) => {
+        older.raw_metadata = { notification_seed: true };
+      },
+      (older) => {
+        older.id = "notification:c1:1767135437000:abcd1234";
+        older.raw_metadata = {
+          notification_seed: true,
+          notification_synthetic_id: true,
+        };
+      },
+      (older) => {
+        older.raw_metadata = { notification_picture: "https://ppipac.test/pic" };
+      },
+    ];
+    for (const apply of cases) {
+      const older = makeOlder("864f503a");
+      apply(older);
+      const newerText = message("47bf45c6", "2026-12-30T22:57:38.000Z");
+      const data: MessagePages = {
+        pages: [
+          {
+            messages: [newerText],
+            has_more: true,
+            next_cursor: "47bf45c6",
+          },
+          {
+            messages: [older],
+            has_more: false,
+            next_cursor: null,
+          },
+        ],
+        pageParams: [null, "47bf45c6"],
+      } as MessagePages;
+      const chatRow = row(newerText, newerText.timestamp);
+      expect(needsCanonicalHeadHeal(data)).toBe(true);
+      expect(isHeadStale(data, chatRow)).toBe(true);
+    }
+  });
+
+  it("heals a non-newest placeholder while keeping newer text and optimistic rows", () => {
+    const newerText = message("47bf45c6", "2026-12-30T22:57:38.000Z");
+    const seed = message("864f503a", "2026-12-30T22:57:17.000Z");
+    seed.kind = "video";
+    seed.media = { id: "", kind: "video" } as BetaMessage["media"];
+    seed.raw_metadata = {
+      notification_seed: true,
+      notification_media_placeholder: true,
+    };
+    const optimistic = message("local:1:2", "2026-12-30T22:58:00.000Z", "pending");
+    optimistic.client_id = "cid-pending";
+    optimistic.direction = "outgoing";
+    optimistic.kind = "image";
+    optimistic.pending_media_id = "local-media:file:///staged.mp4";
+    const data: MessagePages = {
+      pages: [
+        {
+          messages: [optimistic, newerText, seed],
+          has_more: false,
+          next_cursor: null,
+        },
+      ],
+      pageParams: [null],
+    } as MessagePages;
+    expect(needsCanonicalHeadHeal(data)).toBe(true);
+    expect(isHeadStale(data, row(newerText, newerText.timestamp))).toBe(true);
+    const canonical = message("864f503a", "2026-12-30T22:57:17.000Z");
+    canonical.kind = "video";
+    canonical.media = {
+      id: "40726634-fcc3-4328-824f-2af19d20e4d1",
+      kind: "video",
+    } as BetaMessage["media"];
+    const healed = mergeMessages(data, [canonical]);
+    const rows = healed.pages.flatMap((page) => page.messages);
+    const healedSeed = rows.find((item) => item.id === "864f503a")!;
+    expect(healedSeed.media?.id).toBe(
+      "40726634-fcc3-4328-824f-2af19d20e4d1",
+    );
+    expect(healedSeed.raw_metadata?.notification_seed).toBeUndefined();
+    expect(healedSeed.raw_metadata?.notification_media_placeholder).toBeUndefined();
+    expect(rows.some((item) => item.id === "47bf45c6")).toBe(true);
+    expect(rows.some((item) => item.id === "local:1:2")).toBe(true);
+    expect(needsCanonicalHeadHeal(healed)).toBe(false);
+    expect(canonicalHealSignature(healed)).toBe("");
+    expect(isHeadStale(healed, row(newerText, newerText.timestamp))).toBe(false);
+  });
+
+  it("ignores optimistic local rows with pending media for canonical heal", () => {
+    const optimistic = message("local:1:2", "2026-12-30T22:57:17.000Z", "pending");
+    optimistic.client_id = "cid-1";
+    optimistic.direction = "outgoing";
+    optimistic.kind = "video";
+    optimistic.pending_media_id = "local-media:file:///staged.mp4";
+    const data = pages(optimistic);
+    expect(needsCanonicalHeadHeal(data)).toBe(false);
+    expect(canonicalHealSignature(data)).toBe("");
+    expect(isHeadStale(data, row(optimistic, optimistic.timestamp))).toBe(false);
+  });
+
+  it("keeps canonical media when a duplicate seed row has the same score", () => {
+    const seed = message("864f503a", "2026-12-30T22:57:17.000Z");
+    seed.kind = "video";
+    seed.status = "sent";
+    seed.media = { id: "", kind: "video" } as BetaMessage["media"];
+    seed.raw_metadata = {
+      notification_seed: true,
+      notification_media_placeholder: true,
+    };
+    const canonical = message("864f503a", "2026-12-30T22:57:17.000Z");
+    canonical.kind = "video";
+    canonical.status = "sent";
+    canonical.media = {
+      id: "40726634-fcc3-4328-824f-2af19d20e4d1",
+      kind: "video",
+    } as BetaMessage["media"];
+    canonical.raw_metadata = null;
+    for (const merged of [dedupeMessages([seed, canonical]), dedupeMessages([canonical, seed])]) {
+      expect(merged).toHaveLength(1);
+      expect(merged[0]!.media?.id).toBe(
+        "40726634-fcc3-4328-824f-2af19d20e4d1",
+      );
+      expect(merged[0]!.raw_metadata).toBeNull();
+    }
+    // A late push replay cannot downgrade an already-canonical cached row.
+    const replayed = insertMessage(pages(canonical), seed);
+    expect(replayed.pages[0]!.messages[0]!.media?.id).toBe(
+      "40726634-fcc3-4328-824f-2af19d20e4d1",
+    );
+    expect(replayed.pages[0]!.messages[0]!.raw_metadata).toBeNull();
   });
 });
 

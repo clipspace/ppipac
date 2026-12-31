@@ -1228,7 +1228,7 @@ export const id: Record<TranslationKey, string> = {
   "media.kind.audio": "Audio",
   "media.kind.document": "Dokumen",
   "media.kind.media": "Media",
-  "media.notificationPlaceholder": "This attachment will load when the chat refreshes.",
+  "media.notificationPlaceholder": "Loading attachment…",
   "media.loadFailed": "Media tidak dapat dimuat.",
   "media.videoLoadFailed": "Video tidak dapat dimuat.",
   "media.loadingVideoProgress": "Memuat video · {progress}%",

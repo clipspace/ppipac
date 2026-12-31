@@ -1663,7 +1663,8 @@ const MediaViewBody = memo(function MediaViewBody({
   const label = t(mediaKindKey(media.kind));
   if (placeholderMedia) {
     // A notification seed from an older server has no real media id: show a
-    // quiet placeholder card and never request a fake `/media/<id>` file.
+    // quiet loading card and never request a fake `/media/<id>` file. The head
+    // refresh heals it to the canonical row with the real media ref.
     return (
       <View
         style={[
@@ -1675,9 +1676,12 @@ const MediaViewBody = memo(function MediaViewBody({
             minHeight: 0,
           },
         ]}
+        accessible
+        accessibilityRole="progressbar"
+        accessibilityLabel={t("media.notificationPlaceholder")}
       >
         <View style={styles.fileIcon}>
-          <Icon name={kindIcon(media.kind)} size={20} color={colors.text} />
+          <ActivityIndicator size="small" color={colors.muted} />
         </View>
         <View style={styles.fileBody}>
           <AppText variant="body" numberOfLines={1} color={colors.text}>

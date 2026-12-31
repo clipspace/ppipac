@@ -1228,7 +1228,7 @@ export const ja: Record<TranslationKey, string> = {
   "media.kind.audio": "音声",
   "media.kind.document": "ドキュメント",
   "media.kind.media": "メディア",
-  "media.notificationPlaceholder": "This attachment will load when the chat refreshes.",
+  "media.notificationPlaceholder": "Loading attachment…",
   "media.loadFailed": "メディアを読み込めませんでした。",
   "media.videoLoadFailed": "動画を読み込めませんでした。",
   "media.loadingVideoProgress": "動画を読み込み中 · {progress}%",

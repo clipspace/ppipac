@@ -1226,7 +1226,7 @@ export const cs: Record<TranslationKey, string> = {
   "media.kind.audio": "Audio",
   "media.kind.document": "Dokument",
   "media.kind.media": "Médium",
-  "media.notificationPlaceholder": "Tato příloha se načte po aktualizaci chatu.",
+  "media.notificationPlaceholder": "Načítám přílohu…",
   "media.loadFailed": "Média se nepodařilo načíst.",
   "media.videoLoadFailed": "Video se nepodařilo načíst.",
   "media.loadingVideoProgress": "Načítání videa · {progress}%",

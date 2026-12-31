@@ -1171,7 +1171,7 @@ export const zh: Record<TranslationKey, string> = {
   "media.kind.audio": "音频",
   "media.kind.document": "文档",
   "media.kind.media": "媒体",
-  "media.notificationPlaceholder": "This attachment will load when the chat refreshes.",
+  "media.notificationPlaceholder": "Loading attachment…",
   "media.loadFailed": "无法加载该媒体。",
   "media.videoLoadFailed": "无法加载该视频。",
   "media.loadingVideoProgress": "正在加载视频 · {progress}%",

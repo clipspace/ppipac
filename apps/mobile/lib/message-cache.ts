@@ -140,12 +140,72 @@ function isPlaceholderMediaRef(
 /**
  * A notification-seeded row is a paint-first approximation; its placeholder
  * media (or missing metadata) must be healed by the canonical server row even
- * when the timestamps match exactly.
+ * when the timestamps match exactly. Optimistic `local:*` rows are not server
+ * rows and are reconciled by their send/outbox response instead of a head
+ * refresh.
  */
 function needsCanonicalHeal(message: BetaMessage): boolean {
+  if (isOptimisticId(message.id)) return false;
   if (isNotificationSeedRow(message)) return true;
   if (message.raw_metadata?.notification_media_placeholder === true) return true;
+  if (
+    message.raw_metadata?.notification_picture !== undefined &&
+    message.raw_metadata?.notification_picture !== null
+  ) {
+    return true;
+  }
   return isPlaceholderMediaRef(message.media ?? null);
+}
+
+/**
+ * Whether any cached row (on any page) still needs its canonical server row,
+ * not just the newest one. A newer text message can arrive after the
+ * notification-seeded media row, leaving the placeholder one row older.
+ */
+export function needsCanonicalHeadHeal(
+  data: MessagePages | undefined,
+): boolean {
+  if (!data) return false;
+  for (const page of data.pages) {
+    for (const message of page.messages) {
+      if (needsCanonicalHeal(message)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Stable signature of all rows still awaiting canonical heal, so the head
+ * fetch de-dupe key changes when the pending placeholder set changes and goes
+ * empty once the canonical rows replace the seeds.
+ */
+export function canonicalHealSignature(
+  data: MessagePages | undefined,
+): string {
+  if (!data) return "";
+  const pending: string[] = [];
+  for (const page of data.pages) {
+    for (const message of page.messages) {
+      if (!needsCanonicalHeal(message)) continue;
+      const mediaId =
+        typeof message.media?.id === "string" ? message.media.id.trim() : "";
+      const flags: string[] = [];
+      if (message.raw_metadata?.notification_seed === true) flags.push("seed");
+      if (message.raw_metadata?.notification_synthetic_id === true) {
+        flags.push("synthetic");
+      }
+      if (message.raw_metadata?.notification_media_placeholder === true) {
+        flags.push("placeholder");
+      }
+      if (isPlaceholderMediaRef(message.media)) {
+        flags.push("media");
+      }
+      pending.push(
+        `${message.id}:${message.timestamp}:${mediaId}:${flags.join(",")}`,
+      );
+    }
+  }
+  return pending.sort().join("|");
 }
 
 /**
@@ -410,6 +470,18 @@ function mergeSavedMessage(
 ): BetaMessage {
   const existingSeeded = isNotificationSeedRow(existing);
   const incomingSeeded = isNotificationSeedRow(incoming);
+  // A late push replay must not downgrade an already-canonical row back to a
+  // seed placeholder; keep its real media/text/metadata and only fill gaps.
+  if (!existingSeeded && incomingSeeded) {
+    return {
+      ...existing,
+      client_id: existing.client_id ?? incoming.client_id,
+      sender_name: existing.sender_name ?? incoming.sender_name ?? null,
+      sender_avatar: existing.sender_avatar ?? incoming.sender_avatar ?? null,
+      reply: existing.reply ?? incoming.reply ?? null,
+      status: promoteReceiptStatus(existing.status, incoming.status),
+    };
+  }
   // A canonical server row always supersedes a notification seed, even when
   // the compact row omits `media`/`raw_metadata` or says there is no media.
   // Never let the seed's placeholder/fake media or pending marker survive.
@@ -428,6 +500,13 @@ function mergeSavedMessage(
       : incoming.raw_metadata !== undefined
         ? incoming.raw_metadata
         : existing.raw_metadata,
+    ...(dropSeedExtras
+      ? {
+          pending_media_id: incoming.pending_media_id ?? null,
+          pending_mentions: incoming.pending_mentions,
+          pending_mention_all: incoming.pending_mention_all,
+        }
+      : {}),
     // Compact server rows can omit a sender name/avatar the notification
     // already knew; never blank those while reconciling the same message.
     sender_name: incoming.sender_name ?? existing.sender_name ?? null,
@@ -515,6 +594,9 @@ function duplicateMessageScore(message: BetaMessage): number[] {
   return [
     isOptimisticId(message.id) ? 0 : 1,
     messageRemoteId(message) !== null ? 1 : 0,
+    // A canonical server row always beats a paint-first notification seed,
+    // even when both carry the same timestamp/status/media presence.
+    isNotificationSeedRow(message) ? 0 : 1,
     duplicateStatusScore(message.status),
     message.media ? 1 : 0,
     timeValue(message.timestamp),
@@ -1421,12 +1503,13 @@ export function isHeadStale(
   ]
     .filter((value): value is string => value !== null)
     .reduce<number>((latest, value) => Math.max(latest, timeValue(value)), -1);
-  const cached = newestMessage(data);
-  if (cached === null) return knownAt >= 0;
   // A notification seed or placeholder media card is not canonical, even when
   // its timestamp already equals the chat row: force one head refresh so the
-  // server row replaces the placeholder with the real media ref.
-  if (needsCanonicalHeal(cached)) return true;
+  // server row replaces the placeholder with the real media ref. Scan every
+  // cached page/row: a newer canonical message can sit above an older seed.
+  if (needsCanonicalHeadHeal(data)) return true;
+  const cached = newestMessage(data);
+  if (cached === null) return knownAt >= 0;
   if (knownAt < 0) return false;
   return timeValue(cached.timestamp) < knownAt;
 }

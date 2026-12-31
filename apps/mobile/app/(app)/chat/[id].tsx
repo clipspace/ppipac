@@ -140,6 +140,7 @@ import { tapLight, tapMedium } from "@/lib/haptics";
 import { motion } from "@/lib/motion";
 import {
   applyMessageToChats,
+  canonicalHealSignature,
   canRetryMessage,
   createClientId,
   dedupeMessages,
@@ -948,7 +949,7 @@ export default function ConversationScreen() {
   const staleHeadKey = staleHead
     ? `${chatId}:${row?.last_message?.timestamp ?? ""}:${
         row?.chat.last_message_at ?? ""
-      }`
+      }:${canonicalHealSignature(messagesQuery.data)}`
     : null;
   const refreshNewestPage = useCallback(() => {
     if (!chatId || auth.status !== "unlocked") return;
@@ -968,7 +969,7 @@ export default function ConversationScreen() {
     }
     const key = `${chatId}:${currentRow?.last_message?.timestamp ?? ""}:${
       currentRow?.chat.last_message_at ?? ""
-    }`;
+    }:${canonicalHealSignature(data)}`;
     if (headFetchRef.current === key) return;
     headFetchRef.current = key;
     void api

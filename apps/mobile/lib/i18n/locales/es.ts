@@ -1240,7 +1240,7 @@ export const es: Record<TranslationKey, string> = {
   "media.kind.audio": "Audio",
   "media.kind.document": "Documento",
   "media.kind.media": "Medios",
-  "media.notificationPlaceholder": "This attachment will load when the chat refreshes.",
+  "media.notificationPlaceholder": "Loading attachment…",
   "media.loadFailed": "No se pudieron cargar los medios.",
   "media.videoLoadFailed": "No se pudo cargar el vídeo.",
   "media.loadingVideoProgress": "Cargando vídeo · {progress} %",

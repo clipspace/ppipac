@@ -1228,7 +1228,7 @@ export const vi: Record<TranslationKey, string> = {
   "media.kind.audio": "Âm thanh",
   "media.kind.document": "Tài liệu",
   "media.kind.media": "Phương tiện",
-  "media.notificationPlaceholder": "This attachment will load when the chat refreshes.",
+  "media.notificationPlaceholder": "Loading attachment…",
   "media.loadFailed": "Không thể tải phương tiện này.",
   "media.videoLoadFailed": "Không thể tải video này.",
   "media.loadingVideoProgress": "Đang tải video · {progress}%",

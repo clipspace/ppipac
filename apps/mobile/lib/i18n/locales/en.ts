@@ -1233,7 +1233,7 @@ export const en = {
   "media.kind.audio": "Audio",
   "media.kind.document": "Document",
   "media.kind.media": "Media",
-  "media.notificationPlaceholder": "This attachment will load when the chat refreshes.",
+  "media.notificationPlaceholder": "Loading attachment…",
   "media.loadFailed": "The media could not be loaded.",
   "media.videoLoadFailed": "The video could not be loaded.",
   "media.loadingVideoProgress": "Loading video · {progress}%",

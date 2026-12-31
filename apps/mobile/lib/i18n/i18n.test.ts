@@ -126,18 +126,25 @@ describe("dictionary completeness", () => {
     );
   });
 
-  it("has notification-seed placeholder copy in every locale with Czech translated", () => {
+  it("has neutral loading placeholder copy in every locale with Czech translated", () => {
     for (const locale of SUPPORTED_LOCALES) {
       expect(
         dictionaries[locale]?.["media.notificationPlaceholder"]?.trim(),
         locale,
       ).toBeTruthy();
+      expect(
+        dictionaries[locale]?.["media.notificationPlaceholder"],
+        locale,
+      ).not.toMatch(/chat refreshes/i);
     }
+    expect(dictionaries.cs?.["media.notificationPlaceholder"]).toBe(
+      "Načítám přílohu…",
+    );
     expect(dictionaries.cs?.["media.notificationPlaceholder"]).not.toBe(
       dictionaries.en?.["media.notificationPlaceholder"],
     );
     expect(dictionaries.en?.["media.notificationPlaceholder"]).toBe(
-      "This attachment will load when the chat refreshes.",
+      "Loading attachment…",
     );
   });
 });

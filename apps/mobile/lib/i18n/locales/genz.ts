@@ -1160,7 +1160,7 @@ export const genz: Record<TranslationKey, string> = {
   "media.kind.audio": "Audio 🎧",
   "media.kind.document": "Document 📄",
   "media.kind.media": "Media 🖼️",
-  "media.notificationPlaceholder": "This attachment will load when the chat refreshes.",
+  "media.notificationPlaceholder": "Loading attachment…",
   "media.loadFailed": "Couldn't load that media 😵",
   "media.videoLoadFailed": "Video didn't load 💀",
   "media.loadingVideoProgress": "Loading video · {progress}% 🎞️",

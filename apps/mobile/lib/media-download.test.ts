@@ -510,7 +510,7 @@ describe("cache path and file system safety", () => {
         ...video,
         id: "notification-media:ca7d2498-2b3e-44ff-bea3-7f2950061c66",
       }),
-    ).rejects.toThrow("This attachment will load when the chat refreshes.");
+    ).rejects.toThrow("Loading attachment…");
     await expect(
       downloadMedia({ ...video, id: "local-media:file:///missing.mp4" }),
     ).rejects.toThrow("This file is no longer available.");
