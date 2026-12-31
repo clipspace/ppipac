@@ -6,11 +6,14 @@ import {
   avatarVariantKey,
   avatarVariantSize,
   canFetchSenderAvatar,
+  canonicalAvatarUri,
+  chatAvatarApiUri,
   chatAvatarCacheKey,
   chatAvatarVersion,
   firstLoadable,
   fullAvatarUri,
   isServerAvatarUri,
+  senderAvatarApiUri,
   senderAvatarCacheKey,
   sourceHasProfilePhotos,
 } from "./avatars";
@@ -190,6 +193,54 @@ describe("group avatar version", () => {
     expect(chatAvatarVersion({ kind: "group" }, [])).toBeNull();
     expect(chatAvatarVersion({ kind: "group" }, undefined)).toBeNull();
     expect(chatAvatarVersion(null, [{ id: "7" }])).toBeNull();
+  });
+});
+
+describe("canonical avatar URLs for notification seeds", () => {
+  const base = "https://ppipac.example";
+  const senderHex = "616e6e6140732e77686174736170702e6e6574";
+
+  it("rewrites signed notify routes to canonical API routes without the token", () => {
+    expect(
+      canonicalAvatarUri(
+        `${base}/api/v1/notify/avatar/user-1/chat-1/secret-token?v=abc123`,
+      ),
+    ).toBe(`${base}/api/v1/chats/chat-1/avatar?v=abc123`);
+    expect(
+      canonicalAvatarUri(
+        `${base}/api/v1/notify/sender/user-1/chat-1/${senderHex}/secret-token?v=def456`,
+      ),
+    ).toBe(
+      `${base}/api/v1/chats/chat-1/senders/anna%40s.whatsapp.net/avatar?v=def456`,
+    );
+  });
+
+  it("uses the configured API origin and keeps other URLs untouched", () => {
+    expect(
+      canonicalAvatarUri(
+        `${base}/api/v1/notify/avatar/u/c/t?v=1`,
+        "https://api.ppipac.example/",
+      ),
+    ).toBe("https://api.ppipac.example/api/v1/chats/c/avatar?v=1");
+    expect(canonicalAvatarUri("https://cdn.example/a.jpg?v=2")).toBe(
+      "https://cdn.example/a.jpg?v=2",
+    );
+    expect(canonicalAvatarUri("  https://cdn.example/a.jpg  ")).toBe(
+      "https://cdn.example/a.jpg",
+    );
+    expect(canonicalAvatarUri("")).toBeNull();
+    expect(canonicalAvatarUri(null)).toBeNull();
+  });
+
+  it("builds the same canonical route shape the API uses", () => {
+    expect(chatAvatarApiUri(base, "chat-1", { version: "v2", size: 44 })).toBe(
+      `${base}/api/v1/chats/chat-1/avatar?v=v2&s=128`,
+    );
+    expect(
+      senderAvatarApiUri(base, "chat-1", "anna@s.whatsapp.net", { size: 28 }),
+    ).toBe(
+      `${base}/api/v1/chats/chat-1/senders/anna%40s.whatsapp.net/avatar?s=64`,
+    );
   });
 });
 

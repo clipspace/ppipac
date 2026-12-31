@@ -31,6 +31,7 @@ vi.mock("./query", async () => {
       chats: ["chats"] as const,
       chat: (id: string) => ["chat", id] as const,
       messages: (chatId: string) => ["messages", chatId] as const,
+      contacts: ["contacts"] as const,
     },
     scheduleQueryCacheSave: vi.fn(),
     flushQueryCacheSave: vi.fn(),
@@ -59,6 +60,7 @@ import {
   extractNotificationPayloads,
   hasNotificationMessageTarget,
   normalizeNotificationPayload,
+  resolveNotificationAvatars,
   seedFromNotificationPayloads,
   seedFromPendingNotificationPayloads,
   seedLockedNotificationPayloads,
@@ -904,6 +906,250 @@ describe("inline reply cache seeding", () => {
     expect(
       await cacheSentNotificationMessage({ ...sent, id: "" } as BetaMessage),
     ).toBe(false);
+  });
+});
+
+describe("notification avatar seeding and fallback", () => {
+  const base = "https://ppipac.test";
+  const signedChat = `${base}/api/v1/notify/avatar/user-1/chat-1/token-a?v=chatv1`;
+  const signedSender =
+    `${base}/api/v1/notify/sender/user-1/chat-1/` +
+    `616e6e6140732e77686174736170702e6e6574/token-b?v=annav2`;
+  const canonicalChat = `${base}/api/v1/chats/chat-1/avatar?v=chatv1`;
+  const canonicalSender =
+    `${base}/api/v1/chats/chat-1/senders/anna%40s.whatsapp.net/avatar?v=annav2`;
+
+  it("normalizes signed notify avatar URLs in payloads and accepts aliases", () => {
+    const data = normalizeNotificationPayload(
+      basePayload({
+        sender_avatar: signedSender,
+        avatar: signedChat,
+      }),
+    );
+    expect(data?.senderAvatar).toBe(canonicalSender);
+    expect(data?.avatar).toBe(canonicalChat);
+
+    const camel = normalizeNotificationPayload(
+      basePayload({
+        sender_avatar: undefined,
+        senderAvatar: signedSender,
+        avatar: undefined,
+        chat_avatar: signedChat,
+      }),
+    );
+    expect(camel?.senderAvatar).toBe(canonicalSender);
+    expect(camel?.avatar).toBe(canonicalChat);
+  });
+
+  it("uses the chat photo for a direct sender row but never for a group row", () => {
+    const direct = buildNotificationMessage(
+      basePayload({
+        is_group: "false",
+        avatar: signedChat,
+        sender_avatar: undefined,
+      }),
+    );
+    expect(direct?.sender_avatar).toBe(canonicalChat);
+
+    const group = buildNotificationMessage(
+      basePayload({
+        is_group: "true",
+        avatar: signedChat,
+        sender_avatar: undefined,
+      }),
+    );
+    expect(group?.sender_avatar).toBeNull();
+  });
+
+  it("resolves sender fallback order and keeps the group composite off sender rows", () => {
+    const input = {
+      chatId: "chat-1",
+      senderId: "anna@s.whatsapp.net",
+      isGroup: true,
+      source: "whatsapp" as const,
+      apiBaseUrl: base,
+    };
+    expect(
+      resolveNotificationAvatars({
+        ...input,
+        senderAvatar: signedSender,
+        participantAvatar: "https://participant.test/photo",
+        contactAvatar: "https://contact.test/photo",
+        cachedSenderAvatar: "https://cached.test/photo",
+        avatar: signedChat,
+      }).senderAvatar,
+    ).toBe(canonicalSender);
+
+    expect(
+      resolveNotificationAvatars({
+        ...input,
+        participantAvatar: "https://participant.test/photo",
+        contactAvatar: "https://contact.test/photo",
+        cachedSenderAvatar: "https://cached.test/photo",
+      }).senderAvatar,
+    ).toBe("https://participant.test/photo");
+
+    expect(
+      resolveNotificationAvatars({
+        ...input,
+        contactAvatar: "https://contact.test/photo",
+      }).senderAvatar,
+    ).toBe("https://contact.test/photo");
+
+    expect(resolveNotificationAvatars(input).senderAvatar).toBe(
+      `${base}/api/v1/chats/chat-1/senders/anna%40s.whatsapp.net/avatar`,
+    );
+
+    expect(
+      resolveNotificationAvatars({
+        ...input,
+        source: "telegram",
+        cachedSenderAvatar: "https://cached.test/photo",
+      }).senderAvatar,
+    ).toBe("https://cached.test/photo");
+
+    expect(
+      resolveNotificationAvatars({
+        ...input,
+        source: "telegram",
+        avatar: "https://chat.test/photo",
+      }).senderAvatar,
+    ).toBeNull();
+    expect(
+      resolveNotificationAvatars({
+        ...input,
+        isGroup: false,
+        source: "telegram",
+        avatar: "https://chat.test/photo",
+      }).senderAvatar,
+    ).toBe("https://chat.test/photo");
+  });
+
+  it("seeds canonical avatar routes when the push omits sender_avatar", async () => {
+    await seedFromNotificationPayloads(
+      [
+        basePayload({
+          sender_avatar: undefined,
+          avatar: undefined,
+          sender_id: "anna@s.whatsapp.net",
+        }),
+      ],
+      { activeChatId: null, apiBaseUrl: base },
+    );
+    const pages = readMessagePages(
+      client.getQueryData(queryKeys.messages("chat-1")),
+    );
+    expect(pages?.pages[0]?.messages[0]?.sender_avatar).toBe(
+      `${base}/api/v1/chats/chat-1/senders/anna%40s.whatsapp.net/avatar`,
+    );
+    const rows = client.getQueryData<ChatRow[]>(queryKeys.chats)!;
+    expect(rows[0]?.chat.avatar_url).toBe(
+      `${base}/api/v1/chats/chat-1/avatar`,
+    );
+  });
+
+  it("resolves a missing sender avatar from cached contacts", async () => {
+    client.setQueryData(queryKeys.contacts, [
+      {
+        id: "anna@s.whatsapp.net",
+        name: "Anna",
+        avatar_url: "https://contact.test/anna",
+        alias_ids: [],
+      },
+    ]);
+    await seedFromNotificationPayloads(
+      [
+        basePayload({
+          sender_avatar: undefined,
+          sender_id: "anna@s.whatsapp.net",
+        }),
+      ],
+      { activeChatId: null, apiBaseUrl: base },
+    );
+    const pages = readMessagePages(
+      client.getQueryData(queryKeys.messages("chat-1")),
+    );
+    expect(pages?.pages[0]?.messages[0]?.sender_avatar).toBe(
+      "https://contact.test/anna",
+    );
+  });
+
+  it("fills missing avatars on an existing canonical message and last-good fallback", async () => {
+    const server = canonical({
+      sender_avatar: null,
+      raw_metadata: null,
+    });
+    client.setQueryData(queryKeys.messages("chat-1"), {
+      pages: [{ messages: [server], has_more: false, next_cursor: null }],
+      pageParams: [null],
+    });
+    client.setQueryData(queryKeys.chats, [
+      chatRow({ id: "chat-1", avatar_url: null }, server),
+    ]);
+
+    await seedFromNotificationPayloads(
+      [
+        basePayload({
+          sender_avatar: signedSender,
+          avatar: signedChat,
+        }),
+      ],
+      { activeChatId: null },
+    );
+
+    const pages = readMessagePages(
+      client.getQueryData(queryKeys.messages("chat-1")),
+    );
+    expect(pages?.pages[0]?.messages[0]).toMatchObject({
+      id: server.id,
+      sender_name: "Anna",
+      sender_avatar: canonicalSender,
+      text: "see you at six",
+    });
+    const rows = client.getQueryData<ChatRow[]>(queryKeys.chats)!;
+    expect(rows[0]?.chat.avatar_url).toBe(canonicalChat);
+    expect(rows[0]?.last_message?.sender_avatar).toBe(canonicalSender);
+
+    // A different message from the same sender without an avatar reuses the
+    // last-good photo already cached for that sender.
+    await seedFromNotificationPayloads(
+      [
+        basePayload({
+          message_id: "22222222-2222-4222-8222-222222222222",
+          timestamp: "1765000100000",
+          sender_avatar: undefined,
+          avatar: undefined,
+          source: "telegram",
+        }),
+      ],
+      { activeChatId: null, apiBaseUrl: base },
+    );
+    const after = readMessagePages(
+      client.getQueryData(queryKeys.messages("chat-1")),
+    );
+    const newest = after?.pages[0]?.messages.find(
+      (item) => item.id === "22222222-2222-4222-8222-222222222222",
+    );
+    expect(newest?.sender_avatar).toBe(canonicalSender);
+  });
+
+  it("keeps the notification avatar over a blank canonical echo", () => {
+    const seed = buildNotificationMessage(
+      basePayload({ sender_avatar: signedSender }),
+    )!;
+    const pages: MessagePages = {
+      pages: [{ messages: [seed], has_more: false, next_cursor: null }],
+      pageParams: [null],
+    };
+    const blank = canonical({
+      id: seed.id,
+      sender_avatar: "",
+      raw_metadata: null,
+    });
+    const next = insertMessage(pages, blank);
+    expect(next.pages[0]?.messages[0]?.sender_avatar).toBe(canonicalSender);
+    const deduped = dedupeMessages([seed, blank]);
+    expect(deduped[0]?.sender_avatar).toBe(canonicalSender);
   });
 });
 

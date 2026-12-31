@@ -93,6 +93,105 @@ export function fullAvatarUri(uri: string, apiBaseUrl: string): string | null {
   return `${path}?${[...kept, "size=full"].join("&")}`;
 }
 
+/** Canonical authenticated chat avatar route on this server. */
+export function chatAvatarApiUri(
+  apiBaseUrl: string,
+  chatId: string,
+  options: { version?: string | null; size?: number | null } = {},
+): string {
+  const base = apiBaseUrl.replace(/\/+$/, "");
+  return `${base}/api/v1/chats/${encodeURIComponent(chatId)}/avatar${avatarQueryString(options)}`;
+}
+
+/** Canonical authenticated sender avatar route on this server. */
+export function senderAvatarApiUri(
+  apiBaseUrl: string,
+  chatId: string,
+  senderId: string,
+  options: { size?: number | null } = {},
+): string {
+  const base = apiBaseUrl.replace(/\/+$/, "");
+  return `${base}/api/v1/chats/${encodeURIComponent(chatId)}/senders/${encodeURIComponent(senderId)}/avatar${avatarQueryString({ size: options.size })}`;
+}
+
+function decodeHexUtf8(hex: string): string | null {
+  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) {
+    return null;
+  }
+  let encoded = "";
+  for (let index = 0; index < hex.length; index += 2) {
+    encoded += `%${hex.slice(index, index + 2)}`;
+  }
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    return null;
+  }
+}
+
+function safeDecodeSegment(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function notificationVersionQuery(query: string): string {
+  const version = query
+    .split("&")
+    .find((part) => part.startsWith("v=") && part.length > 2);
+  return version ? `?${version}` : "";
+}
+
+/**
+ * Rewrite a push notification's session-free signed avatar URL
+ * (`/api/v1/notify/avatar/...` or `/api/v1/notify/sender/...`) into the
+ * canonical authenticated avatar route, keeping only the cache-busting `?v=`
+ * token. Persisting a signed URL in the offline cache would keep its bearer
+ * token around after it should have been scoped to one notification; the
+ * canonical route is also what the avatar viewer and full-size variant expect.
+ * Other URLs (bridge/CDN photos) pass through trimmed, and empty values become
+ * null. `apiBaseUrl` overrides the URL origin when the app's server origin
+ * differs from the public URL embedded in the push.
+ */
+export function canonicalAvatarUri(
+  uri: string | null | undefined,
+  apiBaseUrl?: string | null,
+): string | null {
+  if (typeof uri !== "string") return null;
+  const trimmed = uri.trim();
+  if (trimmed.length === 0) return null;
+  const withoutHash = trimmed.split("#", 2)[0] ?? "";
+  const queryIndex = withoutHash.indexOf("?");
+  const pathWithOrigin =
+    queryIndex >= 0 ? withoutHash.slice(0, queryIndex) : withoutHash;
+  const query = queryIndex >= 0 ? withoutHash.slice(queryIndex + 1) : "";
+  const originMatch = /^(https?:\/\/[^/]+)(\/.*)?$/i.exec(pathWithOrigin);
+  const origin = originMatch?.[1] ?? "";
+  const path = originMatch?.[2] ?? pathWithOrigin;
+  const base = (apiBaseUrl ?? "").trim().replace(/\/+$/, "") || origin;
+
+  const chatMatch = /^\/api\/v1\/notify\/avatar\/[^/]+\/([^/]+)\/[^/]+$/.exec(
+    path,
+  );
+  if (chatMatch) {
+    const chatId = safeDecodeSegment(chatMatch[1]!);
+    return `${base}/api/v1/chats/${encodeURIComponent(chatId)}/avatar${notificationVersionQuery(query)}`;
+  }
+
+  const senderMatch =
+    /^\/api\/v1\/notify\/sender\/[^/]+\/([^/]+)\/([^/]+)\/[^/]+$/.exec(path);
+  if (senderMatch) {
+    const chatId = safeDecodeSegment(senderMatch[1]!);
+    const senderId = decodeHexUtf8(senderMatch[2]!);
+    if (!senderId) return trimmed;
+    return `${base}/api/v1/chats/${encodeURIComponent(chatId)}/senders/${encodeURIComponent(senderId)}/avatar${notificationVersionQuery(query)}`;
+  }
+
+  return trimmed;
+}
+
 /** Use the first URL that loads; the last failure is reported when none does. */
 export async function firstLoadable<T>(
   uris: readonly string[],

@@ -18,6 +18,13 @@ import type {
   MessageKind,
 } from "@ppipac/contracts";
 
+import {
+  canFetchSenderAvatar,
+  canonicalAvatarUri,
+  chatAvatarApiUri,
+  senderAvatarApiUri,
+  sourceHasProfilePhotos,
+} from "./avatars";
 import { messageSnippet } from "./format";
 import {
   applyMessageToChats,
@@ -341,6 +348,16 @@ export function normalizeNotificationPayload(
   );
   const mediaId =
     rawMediaId && SERVER_MEDIA_ID.test(rawMediaId) ? rawMediaId : null;
+  const senderAvatar =
+    canonicalAvatarUri(nonEmptyString(record.sender_avatar)) ??
+    canonicalAvatarUri(nonEmptyString(record.senderAvatar)) ??
+    canonicalAvatarUri(nonEmptyString(record.sender_avatar_url)) ??
+    canonicalAvatarUri(nonEmptyString(record.senderAvatarUrl));
+  const avatar =
+    canonicalAvatarUri(nonEmptyString(record.avatar)) ??
+    canonicalAvatarUri(nonEmptyString(record.chat_avatar)) ??
+    canonicalAvatarUri(nonEmptyString(record.chatAvatar)) ??
+    canonicalAvatarUri(nonEmptyString(record.chat_avatar_url));
 
   return {
     chatId: nonEmptyString(record.chat_id),
@@ -350,8 +367,8 @@ export function normalizeNotificationPayload(
     text,
     senderName,
     senderId: nonEmptyString(record.sender_id),
-    senderAvatar: nonEmptyString(record.sender_avatar),
-    avatar: nonEmptyString(record.avatar),
+    senderAvatar,
+    avatar,
     picture,
     kind,
     timestampMs: parseTimestampMs(record.timestamp),
@@ -601,12 +618,18 @@ function buildMessageFromData(
     ...(media && !media.id ? { notification_media_placeholder: true } : {}),
     ...(data.picture ? { notification_picture: data.picture } : {}),
   };
+  // In a 1:1 conversation the person is the chat itself, so a payload that
+  // only carries the conversation photo still gives the sender row a face.
+  // A group row must never borrow the group-composite chat icon as one
+  // member's profile photo.
+  const senderAvatar =
+    data.senderAvatar ?? (!data.isGroup ? data.avatar : null);
   return {
     id,
     chat_id: chatId,
     sender_id: data.senderId ?? data.senderName ?? "",
     sender_name: data.senderName,
-    sender_avatar: data.senderAvatar,
+    sender_avatar: senderAvatar,
     direction: "incoming",
     kind: data.kind,
     text: data.text,
@@ -639,6 +662,230 @@ export function buildNotificationMessage(
   const data = normalizeNotificationPayload(raw);
   if (!data) return null;
   return buildMessageFromData(data, options);
+}
+
+function supportsSenderAvatarApi(source: ChatSource | null): boolean {
+  return (
+    source === "whatsapp" || source === "instagram" || source === "snapchat"
+  );
+}
+
+function supportsChatAvatarApi(source: ChatSource | null): boolean {
+  return sourceHasProfilePhotos(source) || source === "snapchat";
+}
+
+export interface NotificationAvatarInput {
+  chatId: string;
+  senderId: string | null;
+  isGroup: boolean;
+  source: ChatSource | null;
+  senderAvatar?: string | null;
+  avatar?: string | null;
+  /** Matched contact/participant photo from the local cache. */
+  contactAvatar?: string | null;
+  participantAvatar?: string | null;
+  /** Last-good avatar already known for this chat/sender. */
+  cachedChatAvatar?: string | null;
+  cachedSenderAvatar?: string | null;
+  apiBaseUrl?: string | null;
+}
+
+export interface ResolvedNotificationAvatars {
+  senderAvatar: string | null;
+  chatAvatar: string | null;
+}
+
+/**
+ * Fill missing push avatar URLs on the JS side, mirroring the native banner
+ * fallback order: the sender photo from the push, then group participant /
+ * contact photo, then the canonical authenticated sender route, then the last
+ * photo cached for that sender, and finally (only for a 1:1 conversation) the
+ * chat photo. Signed notify URLs are rewritten to the canonical API route so
+ * their bearer token is never persisted in the offline cache.
+ */
+export function resolveNotificationAvatars(
+  input: NotificationAvatarInput,
+): ResolvedNotificationAvatars {
+  const base = (input.apiBaseUrl ?? "").trim().replace(/\/+$/, "");
+  const chatAvatar =
+    canonicalAvatarUri(input.avatar) ??
+    canonicalAvatarUri(input.cachedChatAvatar) ??
+    (base && supportsChatAvatarApi(input.source)
+      ? chatAvatarApiUri(base, input.chatId)
+      : null);
+  const senderId = input.senderId?.trim() ?? "";
+  const senderAvatar =
+    canonicalAvatarUri(input.senderAvatar) ??
+    canonicalAvatarUri(input.participantAvatar) ??
+    canonicalAvatarUri(input.contactAvatar) ??
+    (base &&
+    senderId &&
+    supportsSenderAvatarApi(input.source) &&
+    canFetchSenderAvatar(senderId)
+      ? senderAvatarApiUri(base, input.chatId, senderId)
+      : null) ??
+    canonicalAvatarUri(input.cachedSenderAvatar) ??
+    (!input.isGroup ? chatAvatar : null);
+  return { senderAvatar, chatAvatar };
+}
+
+function avatarField(value: unknown): string | null {
+  return canonicalAvatarUri(nonEmptyString(value));
+}
+
+function collectContactAvatars(client: QueryClient): Map<string, string> {
+  const map = new Map<string, string>();
+  const contacts = client.getQueryData<unknown[]>(queryKeys.contacts);
+  if (!Array.isArray(contacts)) return map;
+  for (const entry of contacts) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    const avatar =
+      avatarField(record.avatar_url) ?? avatarField(record.avatar);
+    if (!avatar) continue;
+    const id = nonEmptyString(record.id);
+    if (id) map.set(id, avatar);
+    if (Array.isArray(record.alias_ids)) {
+      for (const alias of record.alias_ids) {
+        const key = nonEmptyString(alias);
+        if (key && !map.has(key)) map.set(key, avatar);
+      }
+    }
+  }
+  return map;
+}
+
+function collectParticipantAvatars(raw: unknown): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!Array.isArray(raw)) return map;
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const record = entry as Record<string, unknown>;
+    const id = nonEmptyString(record.id);
+    const avatar =
+      avatarField(record.avatar_url) ?? avatarField(record.avatar);
+    if (id && avatar) map.set(id, avatar);
+  }
+  return map;
+}
+
+function collectBatchSenderAvatars(
+  entries: readonly NormalizedNotificationData[],
+): Map<string, string> {
+  const best = new Map<string, { at: number; avatar: string }>();
+  for (const data of entries) {
+    if (!data.senderId || !data.senderAvatar) continue;
+    const at = data.timestampMs ?? data.notificationDateMs ?? 0;
+    const current = best.get(data.senderId);
+    if (!current || at >= current.at) {
+      best.set(data.senderId, { at, avatar: data.senderAvatar });
+    }
+  }
+  return new Map(
+    [...best.entries()].map(([senderId, value]) => [senderId, value.avatar]),
+  );
+}
+
+function findCachedSenderAvatar(
+  pages: MessagePages | undefined,
+  lastMessage: BetaMessage | null | undefined,
+  chatId: string,
+  senderId: string | null,
+  senderName: string | null,
+): string | null {
+  const matches = (message: BetaMessage): boolean => {
+    if (message.chat_id !== chatId) return false;
+    if (senderId) return message.sender_id === senderId;
+    return Boolean(senderName && message.sender_name === senderName);
+  };
+  if (lastMessage && matches(lastMessage)) {
+    const avatar = canonicalAvatarUri(lastMessage.sender_avatar);
+    if (avatar) return avatar;
+  }
+  if (!pages) return null;
+  for (const page of pages.pages) {
+    for (const message of page.messages) {
+      if (!matches(message)) continue;
+      const avatar = canonicalAvatarUri(message.sender_avatar);
+      if (avatar) return avatar;
+    }
+  }
+  return null;
+}
+
+function mergeChatAvatarUrl(
+  existing: string | null | undefined,
+  incoming: string | null,
+): string | null {
+  const normalizedExisting = canonicalAvatarUri(existing);
+  if (normalizedExisting) {
+    const raw = typeof existing === "string" ? existing.trim() : "";
+    const existingWasNotify =
+      raw.length > 0 && normalizedExisting !== raw;
+    if (existingWasNotify && incoming) return incoming;
+    return normalizedExisting;
+  }
+  return incoming;
+}
+
+function messageMatchesSeedIdentity(
+  item: BetaMessage,
+  message: BetaMessage,
+): boolean {
+  if (item.id === message.id) return true;
+  const syntheticIncoming = isSyntheticNotificationId(message.id);
+  return (
+    (syntheticIncoming || isSyntheticNotificationId(item.id)) &&
+    notificationSeedContentMatches(item, message)
+  );
+}
+
+/** Fill/normalize a matching cached message's sender avatar in place. */
+function patchExistingMessageAvatars(
+  pages: MessagePages,
+  message: BetaMessage,
+): MessagePages | null {
+  const incoming = canonicalAvatarUri(message.sender_avatar);
+  if (!incoming) return null;
+  let changed = false;
+  const nextPages = pages.pages.map((page) => {
+    let pageChanged = false;
+    const messages = page.messages.map((item) => {
+      if (!messageMatchesSeedIdentity(item, message)) return item;
+      const existing = canonicalAvatarUri(item.sender_avatar);
+      const raw =
+        typeof item.sender_avatar === "string" ? item.sender_avatar.trim() : "";
+      const existingWasNotify =
+        existing !== null && raw.length > 0 && existing !== raw;
+      if (existing && !existingWasNotify) return item;
+      if (item.sender_avatar === incoming) return item;
+      pageChanged = true;
+      return { ...item, sender_avatar: incoming };
+    });
+    if (!pageChanged) return page;
+    changed = true;
+    return { ...page, messages };
+  });
+  return changed ? { ...pages, pages: nextPages } : null;
+}
+
+function patchLastMessageSenderAvatar(
+  row: ChatRow,
+  message: BetaMessage,
+): ChatRow {
+  const last = row.last_message;
+  if (!last) return row;
+  const incoming = canonicalAvatarUri(message.sender_avatar);
+  const existing = canonicalAvatarUri(last.sender_avatar);
+  const raw =
+    typeof last.sender_avatar === "string" ? last.sender_avatar.trim() : "";
+  const existingWasNotify =
+    existing !== null && raw.length > 0 && existing !== raw;
+  let nextAvatar: string | null = null;
+  if (incoming && (!existing || existingWasNotify)) nextAvatar = incoming;
+  else if (existing && existing !== last.sender_avatar) nextAvatar = existing;
+  if (!nextAvatar || nextAvatar === last.sender_avatar) return row;
+  return { ...row, last_message: { ...last, sender_avatar: nextAvatar } };
 }
 
 function buildSyntheticChat(
@@ -699,8 +946,12 @@ function patchCachedChat(existing: BetaChat, updated: BetaChat): BetaChat {
     patched.title = updated.title;
     changed = true;
   }
-  if (!existing.avatar_url && updated.avatar_url) {
-    patched.avatar_url = updated.avatar_url;
+  const mergedAvatar = mergeChatAvatarUrl(
+    existing.avatar_url,
+    updated.avatar_url,
+  );
+  if (mergedAvatar && mergedAvatar !== existing.avatar_url) {
+    patched.avatar_url = mergedAvatar;
     changed = true;
   }
   return changed ? patched : existing;
@@ -728,36 +979,37 @@ function applyNotificationToChatRows(
 
   const current = rows[index]!;
   // A canonical row or an earlier seed for this exact message already owns
-  // the preview; never overwrite it with the lighter notification copy.
-  if (current.last_message?.id === message.id) return rows;
-  if (
+  // the preview; never overwrite it with the lighter notification copy, but
+  // still fill/normalize its sender avatar and the chat's photo.
+  const sameMessage = Boolean(
     current.last_message &&
-    (isSyntheticNotificationId(message.id) ||
-      isSyntheticNotificationId(current.last_message.id)) &&
-    notificationSeedContentMatches(current.last_message, message)
-  ) {
-    return rows;
-  }
-
-  let next = applyMessageToChats(rows, message, options.activeChatId);
-  let updated = next.find((row) => row.chat.id === message.chat_id);
-  if (!updated) return rows;
-
-  const newest = updated.last_message?.id === message.id;
-  if (
-    newest &&
-    !updated.chat.muted &&
-    message.chat_id !== options.activeChatId &&
-    data.unread !== null &&
-    data.unread > updated.chat.unread_count
-  ) {
-    updated = {
-      ...updated,
-      chat: { ...updated.chat, unread_count: data.unread },
-    };
-    next = next.map((row) =>
-      row.chat.id === message.chat_id ? updated! : row,
-    );
+      (current.last_message.id === message.id ||
+        ((isSyntheticNotificationId(message.id) ||
+          isSyntheticNotificationId(current.last_message.id)) &&
+          notificationSeedContentMatches(current.last_message, message))),
+  );
+  let next = rows;
+  let updated: ChatRow;
+  if (sameMessage) {
+    updated = patchLastMessageSenderAvatar(current, message);
+  } else {
+    next = applyMessageToChats(rows, message, options.activeChatId);
+    const found = next.find((row) => row.chat.id === message.chat_id);
+    if (!found) return rows;
+    updated = found;
+    const newest = updated.last_message?.id === message.id;
+    if (
+      newest &&
+      !updated.chat.muted &&
+      message.chat_id !== options.activeChatId &&
+      data.unread !== null &&
+      data.unread > updated.chat.unread_count
+    ) {
+      updated = {
+        ...updated,
+        chat: { ...updated.chat, unread_count: data.unread },
+      };
+    }
   }
 
   let chat = updated.chat;
@@ -766,30 +1018,31 @@ function applyNotificationToChatRows(
     chat = { ...chat, title: data.title };
     chatChanged = true;
   }
-  if (data.avatar && !chat.avatar_url) {
-    chat = { ...chat, avatar_url: data.avatar };
+  const mergedAvatar = mergeChatAvatarUrl(chat.avatar_url, data.avatar ?? null);
+  if (mergedAvatar && mergedAvatar !== chat.avatar_url) {
+    chat = { ...chat, avatar_url: mergedAvatar };
     chatChanged = true;
   }
-  if (chatChanged) {
-    updated = { ...updated, chat };
-    next = next.map((row) =>
-      row.chat.id === message.chat_id ? updated! : row,
-    );
+  if (chatChanged) updated = { ...updated, chat };
+  if (updated !== current) {
+    const rowIndex = next.findIndex((row) => row.chat.id === message.chat_id);
+    if (rowIndex >= 0) {
+      next = next.map((row, position) =>
+        position === rowIndex ? updated! : row,
+      );
+    } else {
+      next = rows.map((row) =>
+        row.chat.id === message.chat_id ? updated! : row,
+      );
+    }
   }
   return next;
 }
 
 function pagesHaveIdentity(pages: MessagePages, message: BetaMessage): boolean {
-  const syntheticIncoming = isSyntheticNotificationId(message.id);
   for (const page of pages.pages) {
     for (const item of page.messages) {
-      if (item.id === message.id) return true;
-      if (
-        (syntheticIncoming || isSyntheticNotificationId(item.id)) &&
-        notificationSeedContentMatches(item, message)
-      ) {
-        return true;
-      }
+      if (messageMatchesSeedIdentity(item, message)) return true;
     }
   }
   return false;
@@ -800,6 +1053,8 @@ export interface NotificationSeedOptions {
   activeChatId?: string | null;
   /** Forces a chat id (locked-vault banner resolved after unlock). */
   chatId?: string | null;
+  /** Server origin for canonical avatar fallback (defaults to the API base). */
+  apiBaseUrl?: string | null;
 }
 
 export interface NotificationSeedResult {
@@ -843,9 +1098,63 @@ export function applyNotificationSeedToClient(
   const insertedMessages: BetaMessage[] = [];
   const chatIds: string[] = [];
   let changed = false;
+  const apiBaseUrl = options.apiBaseUrl ?? null;
+  const contactAvatars = collectContactAvatars(client);
 
   for (const [chatId, entries] of groups) {
-    const built = entries
+    const existingPages = readMessagePages(
+      client.getQueryData(queryKeys.messages(chatId)),
+    );
+    const existingRows =
+      client.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
+    const existingRow = existingRows.find((row) => row.chat.id === chatId);
+    const cachedChatData = client.getQueryData<BetaChat>(
+      queryKeys.chat(chatId),
+    );
+    const cachedChat = cachedChatData ?? existingRow?.chat ?? null;
+    const participantAvatars = collectParticipantAvatars(
+      client.getQueryData(["chat-participants", chatId]),
+    );
+    const batchSenderAvatars = collectBatchSenderAvatars(entries);
+
+    const resolvedEntries = entries.map((data) => {
+      const source = data.source ?? cachedChat?.source ?? null;
+      const senderKey = data.senderId ?? null;
+      const cachedSenderAvatar =
+        (senderKey ? batchSenderAvatars.get(senderKey) ?? null : null) ??
+        findCachedSenderAvatar(
+          existingPages,
+          existingRow?.last_message ?? null,
+          chatId,
+          data.senderId,
+          data.senderName,
+        );
+      const resolved = resolveNotificationAvatars({
+        chatId,
+        senderId: data.senderId,
+        isGroup:
+          data.isGroup ||
+          cachedChat?.kind === "group" ||
+          cachedChat?.kind === "channel",
+        source,
+        senderAvatar: data.senderAvatar,
+        avatar: data.avatar,
+        contactAvatar: senderKey ? contactAvatars.get(senderKey) ?? null : null,
+        participantAvatar: senderKey
+          ? participantAvatars.get(senderKey) ?? null
+          : null,
+        cachedChatAvatar: cachedChat?.avatar_url ?? null,
+        cachedSenderAvatar,
+        apiBaseUrl,
+      });
+      return {
+        ...data,
+        avatar: resolved.chatAvatar,
+        senderAvatar: resolved.senderAvatar,
+      };
+    });
+
+    const built = resolvedEntries
       .map((data) => ({
         data,
         message: buildMessageFromData(data, { now, chatId }),
@@ -863,15 +1172,19 @@ export function applyNotificationSeedToClient(
       });
     if (built.length === 0) continue;
 
-    const existingPages = readMessagePages(
-      client.getQueryData(queryKeys.messages(chatId)),
-    );
     let pages = existingPages;
     let pageChanged = false;
     const freshMessages: BetaMessage[] = [];
 
     for (const { message } of built) {
-      if (pages && pagesHaveIdentity(pages, message)) continue;
+      if (pages && pagesHaveIdentity(pages, message)) {
+        const patched = patchExistingMessageAvatars(pages, message);
+        if (patched) {
+          pages = patched;
+          pageChanged = true;
+        }
+        continue;
+      }
       if (pages) {
         const next = insertMessage(pages, message);
         if (next !== pages) {
@@ -914,8 +1227,6 @@ export function applyNotificationSeedToClient(
     }
     if (pageChanged) changed = true;
 
-    const existingRows =
-      client.getQueryData<ChatRow[]>(queryKeys.chats) ?? [];
     let nextRows = existingRows;
     for (const { data, message } of built) {
       nextRows = applyNotificationToChatRows(nextRows, data, message, {
@@ -929,10 +1240,9 @@ export function applyNotificationSeedToClient(
 
     const row = nextRows.find((item) => item.chat.id === chatId);
     if (row) {
-      const cachedChat = client.getQueryData<BetaChat>(queryKeys.chat(chatId));
-      if (cachedChat) {
-        const patched = patchCachedChat(cachedChat, row.chat);
-        if (patched !== cachedChat) {
+      if (cachedChatData) {
+        const patched = patchCachedChat(cachedChatData, row.chat);
+        if (patched !== cachedChatData) {
           client.setQueryData(queryKeys.chat(chatId), patched);
           changed = true;
         }

@@ -23,7 +23,7 @@ import * as Notifications from "expo-notifications";
 
 import { bytesToBase64, zeroize } from "@ppipac/client-core";
 
-import { api, setApiBaseUrl, setApiToken } from "./api";
+import { api, getApiBaseUrl, setApiBaseUrl, setApiToken } from "./api";
 import { translateCurrent } from "./i18n/locales";
 import { flushDraftSave, saveDraft } from "./local-prefs";
 import {
@@ -148,7 +148,10 @@ export async function runBackgroundNotificationResponse(
       isAppUnlockedForNotifications() || (await prepareHeadlessVault());
     if (unlocked && incomingPayloads.length > 0) {
       try {
-        await seedFromPendingNotificationPayloads({ activeChatId: null });
+        await seedFromPendingNotificationPayloads({
+          activeChatId: null,
+          apiBaseUrl: getApiBaseUrl(),
+        });
       } catch {
         // Seed is best effort; the action below must still run.
       }

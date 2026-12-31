@@ -5,7 +5,7 @@ import { useRouter } from "expo-router";
 import * as Notifications from "expo-notifications";
 
 import { openChatFromNotification, type ChatNavRouter } from "@/lib/chat-nav";
-import { api, isLocked } from "@/lib/api";
+import { api, getApiBaseUrl, isLocked } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { normalizeChat } from "@/lib/beta";
 import { translateCurrent } from "@/lib/i18n/locales";
@@ -92,6 +92,7 @@ async function seedNativePendingMessages(): Promise<void> {
     if (withChat.length > 0) {
       await seedFromNotificationPayloads(withChat, {
         activeChatId: getActiveChatForNotifications(),
+        apiBaseUrl: getApiBaseUrl(),
       });
     }
   } catch {
@@ -150,6 +151,7 @@ async function openLockedChat(
       // payload against the resolved chat id before opening the thread.
       await seedLockedNotificationPayloads(chat.id, target, {
         activeChatId: getActiveChatForNotifications(),
+        apiBaseUrl: getApiBaseUrl(),
       });
     } catch {
       // The seed is an optimisation; opening the chat still works.
@@ -288,6 +290,7 @@ export function PushBridge() {
           if (unlockedNow) {
             await seedFromNotificationPayloads(payloads, {
               activeChatId: getActiveChatForNotifications(),
+              apiBaseUrl: getApiBaseUrl(),
             });
             // Locked-vault banners have no chat_id yet: keep them until
             // `openLockedChat` resolves the conversation after unlock.
@@ -518,6 +521,7 @@ export function PushBridge() {
       try {
         await seedFromPendingNotificationPayloads({
           activeChatId: getActiveChatForNotifications(),
+          apiBaseUrl: getApiBaseUrl(),
         });
       } catch {
         // Best effort.
@@ -529,6 +533,7 @@ export function PushBridge() {
       try {
         await seedFromPendingNotificationPayloads({
           activeChatId: getActiveChatForNotifications(),
+          apiBaseUrl: getApiBaseUrl(),
         });
       } catch {
         // Best effort.

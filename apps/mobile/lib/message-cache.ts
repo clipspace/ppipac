@@ -12,6 +12,7 @@ import type {
   Reaction,
 } from "@ppipac/contracts";
 
+import { canonicalAvatarUri } from "./avatars";
 import { normalizeChat, normalizeMessage } from "./beta";
 import { messageSnippet } from "./format";
 import {
@@ -464,6 +465,21 @@ function mergeSavedReactions(
  * Everything else in the incoming payload is authoritative, except readers and
  * reactions are merged so a stale snapshot cannot clobber concurrent arrivals.
  */
+/**
+ * Pick the first usable sender avatar while merging rows: blank strings count
+ * as absent, and a signed notification URL is rewritten to the canonical
+ * avatar route so it cannot linger in the persisted cache.
+ */
+function mergeSenderAvatar(
+  ...sources: Array<string | null | undefined>
+): string | null {
+  for (const source of sources) {
+    const avatar = canonicalAvatarUri(source);
+    if (avatar) return avatar;
+  }
+  return null;
+}
+
 function mergeSavedMessage(
   existing: BetaMessage,
   incoming: BetaMessage,
@@ -477,7 +493,10 @@ function mergeSavedMessage(
       ...existing,
       client_id: existing.client_id ?? incoming.client_id,
       sender_name: existing.sender_name ?? incoming.sender_name ?? null,
-      sender_avatar: existing.sender_avatar ?? incoming.sender_avatar ?? null,
+      sender_avatar: mergeSenderAvatar(
+        existing.sender_avatar,
+        incoming.sender_avatar,
+      ),
       reply: existing.reply ?? incoming.reply ?? null,
       status: promoteReceiptStatus(existing.status, incoming.status),
     };
@@ -510,7 +529,10 @@ function mergeSavedMessage(
     // Compact server rows can omit a sender name/avatar the notification
     // already knew; never blank those while reconciling the same message.
     sender_name: incoming.sender_name ?? existing.sender_name ?? null,
-    sender_avatar: incoming.sender_avatar ?? existing.sender_avatar ?? null,
+    sender_avatar: mergeSenderAvatar(
+      incoming.sender_avatar,
+      existing.sender_avatar,
+    ),
     // A compact/older echo without a hydrated preview must not erase one.
     reply: incoming.reply ?? existing.reply ?? null,
     status: promoteReceiptStatus(existing.status, incoming.status),
@@ -711,7 +733,10 @@ function mergeDuplicateMessages(left: BetaMessage, right: BetaMessage): BetaMess
     edited_at: carried.edited_at ?? loser.edited_at ?? null,
     starred: carried.starred || loser.starred,
     sender_name: carried.sender_name ?? loser.sender_name ?? null,
-    sender_avatar: carried.sender_avatar ?? loser.sender_avatar ?? null,
+    sender_avatar: mergeSenderAvatar(
+      carried.sender_avatar,
+      loser.sender_avatar,
+    ),
     transcript: carried.transcript ?? loser.transcript ?? null,
     source: carried.source ?? loser.source,
     account_id: carried.account_id ?? loser.account_id ?? null,
