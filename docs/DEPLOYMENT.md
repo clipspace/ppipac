@@ -656,10 +656,11 @@ An OpenCode automation keeps the bridge/source adapters fresh:
 
 ### Mobile OTA and APK
 
-- OTA runtime 0.9.4 latest `4c2a558f-8e3b-5ace-a3dc-bf7f839ad3a7`
+- OTA runtime 0.9.4 `4c2a558f-8e3b-5ace-a3dc-bf7f839ad3a7`
   (created `2026-12-31T17:46:53.280Z`, bundle 12,219,078 B, hash
   `RWtRLk-ncWBjq7jhJDzJz_KcqnbdxDQMDbXUp6d34xqc`, backup
-  `/tmp/opencode/ota-0.9.4-android-backup-pre-feed-proxy`); prior OTA
+  `/tmp/opencode/ota-0.9.4-android-backup-pre-feed-proxy`; **superseded by
+  `02b68568…` in §13**); prior OTA
   `09c4510a-76d7-541a-aea3-93fe12c1fa70` (created 14:48:27Z, bundle
   12,180,334 B, hash
   `3__kheAWY_5eqhSNhR8mBjRnqoIVSPWjfGZDbaPtmuk`, backup
@@ -711,3 +712,76 @@ An OpenCode automation keeps the bridge/source adapters fresh:
   locked; today's findings pending triage: node-forge 1.7.0, js-yaml 4.3.3,
   ws 8.23.4 (4 High), form-data 2.5.7, fastify 5.12.10, desktop
   zbus/zvariant RUSTSEC).
+
+## 13. 2026-12-31 third batch — Share option, desktop 0.2.11, OTA `02b68568`, web Share deploy
+
+### Web deploy (Share)
+
+- Deployed 2026-12-31 21:08:04 CET (backup at
+  `/tmp/opencode/ppipac-deploy-20261231-210804`; `STATE.txt` records backup at
+  21:08:06, HEAD/origin/beta `0c082f72`, deploy completed 21:10:37). Web
+  BUILD_ID **`WYb9abX2ZldqHuOh6ULJ9`**; checks `tsc --noEmit` clean, vitest
+  **70 files / 1091 tests**, `next build` exit 0; live chunk markers
+  `navigator.share`/`canShare`/`share.copied`/`share.failed`/
+  `share.unsupported`/`?message=` present. Server and bridges unchanged from
+  `7d843f23` (sha `d75d2d15a802e74cd4f856b4b93b4a47522a3495d07ef6de0e8bdea26
+  aa51132`).
+- Stack PIDs after restart: server 1987180, wa 1987183, web 1987201, chat
+  1987186, meta 1987190, snap 1987193, clip-pal 1987207 (mainpid 1987166);
+  ports 18090/18091/18092/18101/18102/18103 health 200; logs clean; whisper
+  `provider=whisper ready=true`; media proxy noauth 401. Public health 200;
+  `app.ppipac.solta.tech` still NXDOMAIN (known Laravel DNS blocker).
+- Vault locked after restart → user PIN unlock needed. DM sent:
+  `web-share-deploy-20261231-210804` (chat
+  `3c103ab2-b168-42e2-9279-b39b2665865f`). Rollback: restore backup `web/.next`
+  + env/server/sqlite as recorded in `STATE.txt`, restart
+  `ppipac-stack.service`.
+
+### Mobile OTA runtime 0.9.4 (Share)
+
+- Latest OTA **`02b68568-b570-5278-ad4b-924ef6b8c62f`** created
+  `2026-12-31T20:08:25.423Z`, bundle 12,247,313 B, hash
+  `b4uO9-h1SR_7FSlFhzQLr1zkH2ihB9OpouLzaBADEpY`, 42 assets, backup
+  `/tmp/opencode/ota-0.9.4-android-backup-pre-share`. It supersedes the
+  feed-proxy OTA `4c2a558f-8e3b-5ace-a3dc-bf7f839ad3a7` (backup
+  `/tmp/opencode/ota-0.9.4-android-backup-pre-feed-proxy`) and includes the
+  mobile feed-proxy fix. Runtime stays `0.9.4` for 0.9.4/64, 0.9.5/65 and
+  0.9.6/66. APK `latest.json` remains 0.9.6/66. Cloudflare `/dl` TTL caveat
+  unchanged.
+
+### Desktop 0.2.11 (Share)
+
+- Commit `a9f01a50`, tag `desktop-v0.2.11`, workflow `53031276895` success
+  5/5, release 14 assets. Tests core **231+26+6** / app **78** / ffi **22**,
+  fmt clean; Linux sha/`--help`/`--check-update` verified. Host
+  `jachym-desktop` offline self-update still pending/unverified.
+
+### Feed proxy deploy (correction/current status)
+
+- Deployed 2026-12-31 18:45:39 CET, backup
+  `/tmp/opencode/ppipac-deploy-20261231-184539`, server sha `d75d2d15…` with
+  `GET /api/v1/instagram/media/stream`, `stream_url`/`media_proxy_url`,
+  `upstream_expired` behavior. Server suite: **889 passed / 1 flaky retention
+  test (passes in isolation) / 1 ignored**, 3 new proxy tests pass (earlier
+  docs said 890/0/1). Proxy auth smoke: 401 unauthenticated / 400 bad request /
+  401 expired/tampered token / 502 expired upstream / 404 foreign account —
+  OK. Live Range `206` was not smoke-tested because the vault stayed locked
+  after restart and bridge-meta Instagram was disconnected; unlock with PIN
+  and verify transcribe UI + IG reconnect + ranged proxy `206`. Web BUILD_ID
+  unchanged from `j2dldlZpPMrBpbTCv12ZW` at that deploy.
+
+### Separate branches / pending
+
+- Orbit `beta-design`: HEAD `e1b377cd`; uncommitted modular CSS split, photos
+  `sq-*`, threads-search+qrcode-generator vendor files remain in worktree
+  `/home/jachym/ai_slop/ppipac-beta-design` (pending integration/QA agent
+  repeatedly rate-limited; not lost). 82-item QA checklist/report pending;
+  aggregate budget fails while index entry passes; real backend wiring/calls
+  placeholder/real device/T-Mobile not measured.
+- Blood `blood-port` worktree `/home/jachym/ai_slop/ppipac-blood` `cfb0814e`,
+  plan `blood/BLOOD-PORT-PLAN.md`, smoke VM tests 2/2; no actual Rust port
+  yet (waits user go-ahead); clang/lld/wasm-ld/Vulkan/wgpu-native blocker.
+- Recorded skips with reasons + **user OK pending**: desktop mic
+  recording/countdown; OS notification avatars Android-only; feed/reels UI
+  absent web+desktop; Linux desktop has no native OS share sheet → clipboard
+  copy + toast (Share implemented on all three clients).

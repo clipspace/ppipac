@@ -6,6 +6,66 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### Share option on mobile/web/desktop, desktop 0.2.11, OTA `02b68568`, web Share deploy (2026-12-31 third batch)
+
+- **Share option across all three clients (strict parity):**
+  - Mobile `6523a4a4`: `lib/share.ts` payload builders (text/context + deep
+    link `ppipac://chat/<id>?message=<id>`, poll, vCard, chat info, link, feed;
+    Android appends URL, iOS uses `url`); media uses cached URI or download
+    with progress → `expo-sharing`, fallback text/link; 17 new i18n keys ×19
+    locales; `MessageActionsSheet` prominent **Share / Sdílet** row after
+    Reply/Copy for text/photo/media/video/voice/poll/link/reel/transcript +
+    media viewer, voice bubble/transcript header, feed cards/reels/actions/
+    viewer, IG post/reel cards, link previews, poll, contact/member sheets,
+    chat details; `share.preparing` spinner, cancel/error friendly; **248 files
+    / 3324 tests**.
+  - Web `0c082f72`: `lib/share.ts` Web Share API (`navigator.share` +
+    `navigator.canShare`) + clipboard fallback (`shared/copied/aborted/
+    failed`); permalinks `/app/chat/{id}?message=...`; Share in message
+    actions, poll card, link preview, chat list menu, details/chat+contact,
+    member sheet, avatar photo viewer, media lightbox, voice transcript,
+    landing; 10 new i18n keys ×19 locales; **70 files / 1091 tests**.
+  - Desktop `86cd4899`: `core/share.rs` payload builders + `ShareAction`
+    (`Copied`/`Shared`/`Unavailable`/`Failed`), truncation/control-char
+    sanitize, vCard escaping, async clipboard + confirmation/error toast;
+    Share/Share link in message actions, media cards, voice/transcript, poll,
+    Details/contact; Linux desktop has no native OS share sheet → copies
+    payload/link + toast (recorded skip, user OK pending); core **231+26+6** /
+    app **78** / ffi **22**, fmt clean.
+- **Releases/deploys:**
+  - OTA runtime 0.9.4 latest **`02b68568-b570-5278-ad4b-924ef6b8c62f`**
+    created `2026-12-31T20:08:25.423Z`, bundle 12,247,313 B, hash
+    `b4uO9-h1SR_7FSlFhzQLr1zkH2ihB9OpouLzaBADEpY`, 42 assets, backup
+    `/tmp/opencode/ota-0.9.4-android-backup-pre-share`; supersedes feed-proxy
+    `4c2a558f-8e3b-5ace-a3dc-bf7f839ad3a7` (backup pre-feed-proxy) with mobile
+    proxy fix included; runtime 0.9.4 covers 0.9.4/64, 0.9.5/65, 0.9.6/66.
+  - Web deploy Share: **2026-12-31 21:08:04 CET**, backup
+    `/tmp/opencode/ppipac-deploy-20261231-210804`, BUILD_ID
+    **`WYb9abX2ZldqHuOh6ULJ9`** (tsc clean 70/1091, markers
+    `navigator.share`/`canShare`/`share.copied/failed/unsupported`/
+    `?message=`), server/bridges unchanged from `7d843f23` sha `d75d2d15…`,
+    stack PIDs server 1987180, wa 1987183, web 1987201, chat 1987186, meta
+    1987190, snap 1987193, clip-pal 1987207; health 200, whisper
+    `ready=true`, vault locked after restart → PIN; DM
+    `web-share-deploy-20261231-210804`.
+  - Desktop **0.2.11** `a9f01a50`, tag `desktop-v0.2.11`, workflow
+    `53031276895` success 5/5, release 14 assets, tests core 231+26+6 / app
+    78 / ffi 22; linux sha/`--help`/`--check-update` verified; host
+    self-update pending.
+- **Feed proxy live deploy correction:** deployed 2026-12-31 18:45:39 CET,
+  backup `/tmp/opencode/ppipac-deploy-20261231-184539`, server sha `d75d2d15…`
+  with `instagram/media/stream`, `stream_url`/`media_proxy_url`,
+  `upstream_expired`; tests **889 passed / 1 flaky retention test (passes
+  isolated) / 1 ignored**, 3 new proxy tests pass; proxy auth smoke
+  (401/400/401 expired/tampered/502 expired/404 foreign account) OK; live
+  Range 206 not smoke-tested (vault locked → bridge-meta IG disconnected —
+  unlock PIN); web BUILD_ID unchanged then `j2dldlZpPMrBpbTCv12ZW`.
+- **Separate branches (not in beta runtime):** Orbit `beta-design` HEAD
+  `e1b377cd`, uncommitted worktree files pending integration/QA (agent
+  rate-limited); Blood `blood-port` `cfb0814e`, no Rust port yet (waits user
+  go-ahead), toolchain blocker. Skips still need explicit user OK (details in
+  `TODO.md` / `docs/CLIENT-PARITY.md`).
+
 ### Voice recording/transcription, poll/avatar/reel/typing fixes, APK 0.9.6, desktop 0.2.8–0.2.10, OTA `4c2a558f` (2026-12-31 second batch)
 
 - **Voice recording upgrades:** mobile `827a7e9a` (live 32-bar waveform via
@@ -102,8 +162,8 @@ that stood when they were closed.
   `GET /accounts/{id}/instagram/media?shortcode=` 10 min cache / 502
   `upstream_expired`; feed/reels/stories media gains `stream_url`/
   `media_proxy_url`, feed/reel items also gain `shortcode`/`media_id`/
-  `permalink`; 890 passed/0 failed/1
-  ignored; deployed 18:45:39 backup
+  `permalink`; tests 889 passed / 1 flaky retention test (passes isolated) /
+  1 ignored, 3 new proxy tests pass; deployed 18:45:39 backup
   `/tmp/opencode/ppipac-deploy-20261231-184539`, server sha `d75d2d15…`,
   proxy auth/smoke OK, vault locked after restart → unlock PIN, bridge-meta IG
   disconnected while locked; live Range 206 not smoke-tested due locked; web
