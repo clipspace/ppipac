@@ -131,6 +131,7 @@ import {
   type ServerBackupStatus,
 } from "@/lib/server-backup";
 import { sanitizeWaveformPeaks } from "@/lib/recorder";
+import { parseTranscriptResponse, type MessageTranscript } from "@/lib/media";
 
 /**
  * API origin. Empty means "same origin as the web app", which is how a
@@ -1162,6 +1163,31 @@ export const api = {
       `/messages/${encodeURIComponent(messageId)}/viewed`,
       { method: "POST" },
     );
+  },
+
+  /** Ask the server to transcribe a voice note (200 ready or 202 pending). */
+  async transcribeMessage(messageId: string): Promise<MessageTranscript> {
+    const raw = await request<unknown>(
+      `/messages/${encodeURIComponent(messageId)}/transcribe`,
+      { method: "POST" },
+    );
+    const transcript = parseTranscriptResponse(raw, messageId);
+    if (!transcript) throw invalidResponse();
+    return transcript;
+  },
+
+  /** Read the current transcript job status for a voice note. */
+  async getTranscript(
+    messageId: string,
+    signal?: AbortSignal,
+  ): Promise<MessageTranscript> {
+    const raw = await request<unknown>(
+      `/messages/${encodeURIComponent(messageId)}/transcript`,
+      { signal },
+    );
+    const transcript = parseTranscriptResponse(raw, messageId);
+    if (!transcript) throw invalidResponse();
+    return transcript;
   },
 
   /**

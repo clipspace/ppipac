@@ -2,7 +2,9 @@
 
 import {
   useEffect,
+  useId,
   useMemo,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -46,12 +48,26 @@ import {
 } from "@/components/ui/icons";
 import { ApiError, api, apiErrorCode } from "@/lib/api";
 import {
+  TRANSCRIPT_MAX_POLLS,
+  TRANSCRIPT_POLL_INTERVAL_MS,
+  canTranscribeMessage,
+  copyTranscriptText,
+  initialTranscriptUiState,
   mediaViewOnceState,
+  pollTranscript,
   previewThumbnailAvailable,
+  shareTranscriptText,
+  transcriptResultUpdate,
+  transcriptUiReducer,
+  voiceTranscriptState,
+  type TranscriptErrorKind,
+  type TranscriptStatus,
+  type TranscriptUiState,
 } from "@/lib/media";
 import { SLOW_FILE_MS, mediaErrorKey } from "@/lib/drive-offload";
 import { formatDuration, mediaKindLabel } from "@/lib/format";
 import { useI18n } from "@/lib/i18n/provider";
+import type { TranslationKey } from "@/lib/i18n";
 import { outboxUploads } from "@/lib/outbox-upload";
 import { usePreferences } from "@/lib/use-preferences";
 
@@ -1326,21 +1342,26 @@ export function MediaView({
           </MediaTileState>
         );
       }
-      const transcript =
-        message.raw_metadata &&
-        typeof message.raw_metadata.transcript === "string" &&
-        message.raw_metadata.transcript.trim()
-          ? message.raw_metadata.transcript.trim()
-          : media.transcription && media.transcription.trim()
-            ? media.transcription.trim()
-            : null;
+      const voiceTranscript = voiceTranscriptState(message);
       return (
         <VoicePlayer
           url={url}
           durationMs={media.duration_ms}
           fileName={media.file_name}
           description={description}
-          transcript={transcript}
+          transcript={voiceTranscript.text}
+          transcriptStatus={voiceTranscript.status}
+          serverMessageId={canTranscribeMessage(message) ? message.id : null}
+          onTranscriptChange={(update) => {
+            onUpdated({
+              ...message,
+              media: {
+                ...media,
+                transcription: update.text,
+                transcription_status: update.status,
+              },
+            });
+          }}
           mediaId={media.id}
           waveform={media.waveform ?? null}
           uploadPending={uploadPending}
@@ -1373,12 +1394,232 @@ export function MediaView({
   }
 }
 
+function browserOnline(): boolean {
+  return typeof navigator === "undefined" || navigator.onLine !== false;
+}
+
+function browserVisible(): boolean {
+  return typeof document === "undefined" || document.visibilityState !== "hidden";
+}
+
+function transcriptErrorKey(kind: TranscriptErrorKind | null): TranslationKey {
+  switch (kind) {
+    case "offline":
+      return "voice.transcribeOffline";
+    case "locked":
+      return "voice.transcribeLocked";
+    case "auth":
+      return "voice.transcribeAuth";
+    case "not_audio":
+      return "voice.transcribeNotAudio";
+    case "busy":
+      return "voice.transcribeBusy";
+    case "timeout":
+      return "voice.transcribeTimeout";
+    case "unavailable":
+      return "voice.transcribeUnavailable";
+    default:
+      return "voice.transcriptFailed";
+  }
+}
+
+const TRANSCRIPT_ACTION_CLASS =
+  "inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-[10px] px-2.5 text-[11px] font-medium leading-4 text-current transition-colors motion-reduce:transition-none hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)] active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-paper)] disabled:cursor-not-allowed disabled:opacity-45 disabled:active:scale-100";
+
+export interface VoiceTranscriptPanelProps {
+  state: TranscriptUiState;
+  canRequest: boolean;
+  transcriptOpen: boolean;
+  online: boolean;
+  copyNotice: "copied" | "failed" | null;
+  onToggleOpen: () => void;
+  onTranscribe: () => void;
+  onCopy: () => void;
+  onShare: () => void;
+}
+
+export function VoiceTranscriptPanel({
+  state,
+  canRequest,
+  transcriptOpen,
+  online,
+  copyNotice,
+  onToggleOpen,
+  onTranscribe,
+  onCopy,
+  onShare,
+}: VoiceTranscriptPanelProps) {
+  const { t } = useI18n();
+  const panelId = useId();
+  const sectionClass =
+    "mt-1.5 border-t border-[color-mix(in_srgb,currentColor_16%,transparent)] pt-1.5";
+
+  if (state.phase === "ready" && state.text) {
+    return (
+      <div className={sectionClass}>
+        <div className="flex flex-wrap items-center gap-0.5">
+          <button
+            type="button"
+            onClick={onToggleOpen}
+            aria-expanded={transcriptOpen}
+            aria-controls={panelId}
+            className={`${TRANSCRIPT_ACTION_CLASS} underline decoration-current/30 underline-offset-4`}
+          >
+            {transcriptOpen
+              ? t("voice.hideTranscript")
+              : t("voice.showTranscript")}
+          </button>
+          {transcriptOpen ? (
+            <>
+              <button
+                type="button"
+                onClick={onCopy}
+                aria-label={t("voice.copyTranscript")}
+                className={TRANSCRIPT_ACTION_CLASS}
+              >
+                {t("voice.copyTranscript")}
+              </button>
+              <button
+                type="button"
+                onClick={onShare}
+                aria-label={t("voice.shareTranscript")}
+                className={TRANSCRIPT_ACTION_CLASS}
+              >
+                {t("voice.shareTranscript")}
+              </button>
+            </>
+          ) : null}
+        </div>
+        {transcriptOpen ? (
+          <div
+            id={panelId}
+            role="region"
+            aria-label={t("voice.transcript")}
+            aria-live="polite"
+            aria-atomic="true"
+            className="mt-1 space-y-1"
+          >
+            <p className={`text-[10px] leading-4 ${BUBBLE_MUTED}`}>
+              {t("voice.machineGenerated")}
+            </p>
+            <p
+              data-voice-transcript="true"
+              className="whitespace-pre-wrap break-words text-[15px] leading-6 text-current selection:bg-[color-mix(in_srgb,currentColor_25%,transparent)]"
+            >
+              {state.text}
+            </p>
+            {copyNotice ? (
+              <p
+                role="status"
+                aria-live="polite"
+                className={`text-[11px] leading-4 ${
+                  copyNotice === "failed" ? "bubble-danger" : BUBBLE_MUTED
+                }`}
+              >
+                {copyNotice === "copied"
+                  ? t("voice.copied")
+                  : t("voice.copyFailed")}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (state.phase === "submitting" || state.phase === "polling") {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className={`${sectionClass} flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] leading-4`}
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <span
+            aria-hidden="true"
+            className="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-2 border-current border-r-transparent motion-reduce:animate-none"
+          />
+          <span>{t("voice.transcribing")}</span>
+        </span>
+        {!online ? (
+          <span className={BUBBLE_MUTED}>{t("voice.transcribeOffline")}</span>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (state.phase === "failed") {
+    return (
+      <div role="alert" className={sectionClass}>
+        <p className="flex items-start gap-1.5 text-[11px] leading-4">
+          <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>{t(transcriptErrorKey(state.errorKind))}</span>
+        </p>
+        <div className="mt-1">
+          <button
+            type="button"
+            onClick={onTranscribe}
+            disabled={!online}
+            title={online ? undefined : t("voice.transcribeOffline")}
+            aria-label={
+              online ? t("voice.retry") : t("voice.transcribeOffline")
+            }
+            className={TRANSCRIPT_ACTION_CLASS}
+          >
+            <RetryIcon className="h-3.5 w-3.5 shrink-0" />
+            {t("voice.retry")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (state.phase === "unavailable") {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className={`${sectionClass} flex items-start gap-1.5 text-[11px] leading-4`}
+      >
+        <AlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <span>{t(transcriptErrorKey(state.errorKind ?? "unavailable"))}</span>
+      </div>
+    );
+  }
+
+  if (!canRequest) return null;
+
+  return (
+    <div className={sectionClass}>
+      <button
+        type="button"
+        onClick={onTranscribe}
+        disabled={!online}
+        title={online ? undefined : t("voice.transcribeOffline")}
+        aria-label={online ? t("voice.transcribe") : t("voice.transcribeOffline")}
+        className={TRANSCRIPT_ACTION_CLASS}
+      >
+        <MicIcon className="h-3.5 w-3.5 shrink-0" />
+        {t("voice.transcribe")}
+      </button>
+      {!online ? (
+        <p className={`mt-1 text-[11px] leading-4 ${BUBBLE_MUTED}`}>
+          {t("voice.transcribeOffline")}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function VoicePlayer({
   url,
   durationMs,
   fileName,
   description,
   transcript,
+  transcriptStatus,
+  serverMessageId,
+  onTranscriptChange,
   mediaId,
   waveform,
   uploadPending,
@@ -1389,11 +1630,18 @@ function VoicePlayer({
   fileName: string | null;
   description: string;
   transcript: string | null;
+  transcriptStatus: TranscriptStatus;
+  serverMessageId: string | null;
+  onTranscriptChange: (update: {
+    text: string | null;
+    status: TranscriptStatus;
+  }) => void;
   mediaId: string;
   waveform: number[] | null;
   uploadPending: boolean;
   uploadPercent: number | null;
 }) {
+  const { t } = useI18n();
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [current, setCurrent] = useState(0);
@@ -1401,8 +1649,24 @@ function VoicePlayer({
     durationMs && durationMs > 0 ? durationMs / 1000 : 0,
   );
   const [speed, setSpeed] = useState(1);
+  const [transcriptState, dispatchTranscript] = useReducer(
+    transcriptUiReducer,
+    initialTranscriptUiState(transcriptStatus, transcript),
+  );
   const [transcriptOpen, setTranscriptOpen] = useState(false);
-  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [copyNotice, setCopyNotice] = useState<"copied" | "failed" | null>(null);
+  const [online, setOnline] = useState(browserOnline);
+  const [visible, setVisible] = useState(browserVisible);
+  const [playbackError, setPlaybackError] = useState(false);
+  const onTranscriptChangeRef = useRef(onTranscriptChange);
+  onTranscriptChangeRef.current = onTranscriptChange;
+  const requestTokenRef = useRef(0);
+  const pollAbortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const identityRef = useRef(`${serverMessageId ?? ""}:${mediaId}`);
+  const previousPhaseRef = useRef(transcriptState.phase);
+  const transcriptStateRef = useRef(transcriptState);
+  transcriptStateRef.current = transcriptState;
 
   const bars = useMemo(
     () => mediaWaveform({ id: mediaId, waveform }, 28),
@@ -1411,17 +1675,115 @@ function VoicePlayer({
   const progress = duration > 0 ? Math.min(1, current / duration) : 0;
   const playedBars = Math.round(progress * bars.length);
 
+  useEffect(() => {
+    const update = () => setOnline(browserOnline());
+    update();
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
+
+  useEffect(() => {
+    const update = () => setVisible(browserVisible());
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+
+  useEffect(() => {
+    const identity = `${serverMessageId ?? ""}:${mediaId}`;
+    if (identityRef.current === identity) return;
+    identityRef.current = identity;
+    requestTokenRef.current += 1;
+    pollAbortRef.current?.abort();
+    pollAbortRef.current = null;
+    dispatchTranscript({ type: "reset", status: transcriptStatus, text: transcript });
+    setTranscriptOpen(false);
+    setCopyNotice(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mediaId, serverMessageId]);
+
+  useEffect(() => {
+    dispatchTranscript({ type: "sync", status: transcriptStatus, text: transcript });
+  }, [transcript, transcriptStatus]);
+
+  useEffect(() => {
+    const previous = previousPhaseRef.current;
+    previousPhaseRef.current = transcriptState.phase;
+    if (
+      transcriptState.phase === "ready" &&
+      transcriptState.text &&
+      (previous === "submitting" || previous === "polling")
+    ) {
+      setTranscriptOpen(true);
+    }
+  }, [transcriptState.phase, transcriptState.text]);
+
+  useEffect(() => {
+    if (transcriptState.phase !== "polling" || !serverMessageId) return;
+    if (!online || !visible) return;
+    const controller = new AbortController();
+    pollAbortRef.current?.abort();
+    pollAbortRef.current = controller;
+    const token = requestTokenRef.current;
+    void (async () => {
+      try {
+        const result = await pollTranscript({
+          messageId: serverMessageId,
+          getTranscript: (id, signal) => api.getTranscript(id, signal),
+          signal: controller.signal,
+          intervalMs: TRANSCRIPT_POLL_INTERVAL_MS,
+          maxAttempts: TRANSCRIPT_MAX_POLLS,
+          isVisible: browserVisible,
+        });
+        if (
+          !result ||
+          controller.signal.aborted ||
+          token !== requestTokenRef.current
+        ) {
+          return;
+        }
+        dispatchTranscript({ type: "result", result, source: "poll" });
+        onTranscriptChangeRef.current(transcriptResultUpdate(result));
+      } catch (cause) {
+        if (controller.signal.aborted || token !== requestTokenRef.current) return;
+        dispatchTranscript({
+          type: "error",
+          error: cause,
+          online: browserOnline(),
+        });
+      } finally {
+        if (pollAbortRef.current === controller) pollAbortRef.current = null;
+      }
+    })();
+    return () => {
+      controller.abort();
+      if (pollAbortRef.current === controller) pollAbortRef.current = null;
+    };
+  }, [transcriptState.phase, serverMessageId, online, visible]);
+
+  useEffect(() => {
+    return () => {
+      requestTokenRef.current += 1;
+      pollAbortRef.current?.abort();
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   function toggle() {
     const audio = audioRef.current;
     if (!audio) return;
-    setPlaybackError(null);
+    setPlaybackError(false);
     if (audio.paused) {
       void audio
         .play()
         .then(() => setPlaying(true))
         .catch(() => {
           setPlaying(false);
-          setPlaybackError("The voice note could not be played.");
+          setPlaybackError(true);
         });
     } else {
       audio.pause();
@@ -1443,6 +1805,74 @@ function VoicePlayer({
     if (audioRef.current) audioRef.current.playbackRate = next;
   }
 
+  function showCopyNotice(next: "copied" | "failed" | null) {
+    setCopyNotice(next);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    if (next) {
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopyNotice(null);
+        copyTimerRef.current = null;
+      }, 2200);
+    }
+  }
+
+  async function transcribe() {
+    if (
+      !serverMessageId ||
+      !browserOnline() ||
+      transcriptState.phase === "submitting" ||
+      transcriptState.phase === "polling"
+    ) {
+      return;
+    }
+    const token = ++requestTokenRef.current;
+    pollAbortRef.current?.abort();
+    pollAbortRef.current = null;
+    dispatchTranscript({ type: "start" });
+    showCopyNotice(null);
+    try {
+      const result = await api.transcribeMessage(serverMessageId);
+      if (token !== requestTokenRef.current) return;
+      if (
+        result.status === "pending" &&
+        transcriptStateRef.current.phase === "ready" &&
+        transcriptStateRef.current.text
+      ) {
+        return;
+      }
+      dispatchTranscript({ type: "result", result, source: "post" });
+      onTranscriptChangeRef.current(transcriptResultUpdate(result));
+    } catch (cause) {
+      if (token !== requestTokenRef.current) return;
+      dispatchTranscript({
+        type: "error",
+        error: cause,
+        online: browserOnline(),
+      });
+    }
+  }
+
+  async function copyTranscript() {
+    if (!transcriptState.text) return;
+    const ok = await copyTranscriptText(transcriptState.text);
+    showCopyNotice(ok ? "copied" : "failed");
+  }
+
+  async function shareTranscript() {
+    if (!transcriptState.text) return;
+    const result = await shareTranscriptText(
+      transcriptState.text,
+      t("voice.transcript"),
+    );
+    if (result === "cancelled") return;
+    if (result === "copied") showCopyNotice("copied");
+    else if (result === "failed") showCopyNotice("failed");
+    else showCopyNotice(null);
+  }
+
   return (
     <div className="w-full max-w-[280px] space-y-1">
       <div className={`rounded-[12px] p-2 ${BUBBLE_SURFACE}`}>
@@ -1451,7 +1881,7 @@ function VoicePlayer({
             type="button"
             onClick={toggle}
             className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-signal text-accent-ink transition-transform active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-paper)]"
-            aria-label={playing ? "Pause voice message" : "Play voice message"}
+            aria-label={playing ? t("voice.pause") : t("voice.play")}
           >
             {playing ? (
               <PauseIcon className="h-4 w-4" />
@@ -1486,7 +1916,7 @@ function VoicePlayer({
                 seek(Number(event.target.value))
               }
               className="absolute inset-x-0 top-1/2 h-11 w-full -translate-y-1/2 cursor-pointer opacity-0 focus-visible:opacity-100 motion-reduce:transition-none"
-              aria-label="Seek voice message"
+              aria-label={t("voice.seek")}
             />
           </div>
 
@@ -1498,14 +1928,14 @@ function VoicePlayer({
         <div className="mt-1 flex items-center justify-between gap-1">
           <span className={`inline-flex min-w-0 items-center gap-1 text-[11px] leading-4 ${BUBBLE_MUTED}`}>
             <MicIcon className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">Voice message</span>
+            <span className="truncate">{t("voice.voiceMessage")}</span>
           </span>
           <div className="flex shrink-0 items-center gap-0.5">
             <button
               type="button"
               onClick={cycleSpeed}
               className="min-h-11 min-w-11 shrink-0 rounded-[10px] px-1.5 text-[11px] tabular-nums text-current hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor] motion-reduce:transition-none"
-              aria-label={`Playback speed ${speed} times. Change speed.`}
+              aria-label={t("voice.speed", { speed })}
             >
               {speed}x
             </button>
@@ -1513,7 +1943,7 @@ function VoicePlayer({
               href={url}
               download={fileName ?? "voice-message"}
               className="grid h-11 w-11 shrink-0 place-items-center rounded-[10px] text-current hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor] motion-reduce:transition-none"
-              aria-label="Download voice message"
+              aria-label={t("voice.download")}
             >
               <DownloadIcon className="h-4 w-4" />
             </a>
@@ -1538,41 +1968,34 @@ function VoicePlayer({
           }}
           onError={() => {
             setPlaying(false);
-            setPlaybackError("The voice note could not be played.");
+            setPlaybackError(true);
           }}
           className="sr-only"
         />
 
-        {transcript ? (
-          <div className="mt-1.5 border-t border-[color-mix(in_srgb,currentColor_16%,transparent)] pt-1.5">
-            <button
-              type="button"
-              onClick={() => setTranscriptOpen((value) => !value)}
-              aria-expanded={transcriptOpen}
-              className="min-h-11 inline-flex items-center text-[11px] leading-4 text-current underline decoration-current/30 underline-offset-4 hover:bg-[color-mix(in_srgb,currentColor_8%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:currentColor]"
-            >
-              {transcriptOpen ? "Hide transcript" : "Show transcript"}
-            </button>
-            {transcriptOpen ? (
-              <p className="mt-1 whitespace-pre-wrap text-[15px] leading-6 text-current">
-                {transcript}
-              </p>
-            ) : null}
-          </div>
-        ) : null}
+        <VoiceTranscriptPanel
+          state={transcriptState}
+          canRequest={Boolean(serverMessageId)}
+          transcriptOpen={transcriptOpen}
+          online={online}
+          copyNotice={copyNotice}
+          onToggleOpen={() => setTranscriptOpen((value) => !value)}
+          onTranscribe={() => void transcribe()}
+          onCopy={() => void copyTranscript()}
+          onShare={() => void shareTranscript()}
+        />
       </div>
       {uploadPending ? (
         <MediaUploadProgress percent={uploadPercent} />
       ) : null}
       {playbackError ? (
         <p role="alert" className="text-[11px] leading-4 bubble-danger">
-          {playbackError}
+          {t("voice.playFailed")}
         </p>
       ) : null}
     </div>
   );
 }
-
 function RevealConfirm({
   busy,
   onConfirm,

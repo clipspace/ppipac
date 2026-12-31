@@ -222,6 +222,23 @@ describe("mobile parity key coverage", () => {
     "settings.searchPlaceholder",
     "settings.searchClear",
     "settings.searchNoMatchTitle",
+    // Voice transcription card + actions
+    "voice.transcribe",
+    "voice.transcribing",
+    "voice.transcriptFailed",
+    "voice.retry",
+    "voice.machineGenerated",
+    "voice.copyTranscript",
+    "voice.shareTranscript",
+    "voice.copied",
+    "voice.copyFailed",
+    "voice.transcribeUnavailable",
+    "voice.transcribeOffline",
+    "voice.transcribeLocked",
+    "voice.transcribeAuth",
+    "voice.transcribeBusy",
+    "voice.transcribeTimeout",
+    "voice.transcribeNotAudio",
   ];
 
   it("keeps every parity key present and translated in every locale", () => {

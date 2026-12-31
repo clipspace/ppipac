@@ -8,6 +8,7 @@ import type {
 } from "@ppipac/contracts";
 
 import { preserveLocalMediaCaption } from "@/lib/media-group";
+import { mergeMediaTranscription } from "@/lib/media";
 import {
   clearAllStoredChatCaches,
   readStoredChatCache,
@@ -41,6 +42,18 @@ export function sortMessages(messages: Message[]): Message[] {
   });
 }
 
+/** Keep a known voice transcript when a compact WS/refetch row omits it. */
+function preserveMediaTranscription<T extends Message>(
+  incoming: T,
+  existing: Pick<Message, "media"> | null | undefined,
+): T {
+  const media = incoming.media;
+  const prior = existing?.media;
+  if (!media || !prior || media.id !== prior.id) return incoming;
+  const nextMedia = mergeMediaTranscription(media, prior);
+  return nextMedia === media ? incoming : { ...incoming, media: nextMedia };
+}
+
 /**
  * Replace a message by id, or by `client_id` when it matches the optimistic
  * row (HTTP response and WS echo carry the same client_id under a server id).
@@ -60,7 +73,10 @@ export function upsertMessage(messages: Message[], message: Message): Message[] 
   if (needsCanonicalHeal(message) && !needsCanonicalHeal(existing)) {
     return messages;
   }
-  const merged = preserveLocalMediaCaption(message, existing);
+  const merged = preserveMediaTranscription(
+    preserveLocalMediaCaption(message, existing),
+    existing,
+  );
   // A canonical row always supersedes a notification seed, even when the
   // compact row omits media/raw_metadata: never let the seed's placeholder or
   // notification markers survive the merge.

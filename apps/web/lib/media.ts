@@ -469,3 +469,522 @@ export function mediaErrorMessage(
   if (trimmed && !isInternalMediaErrorMessage(trimmed)) return trimmed;
   return mediaFallbackCopy(fallbackKind);
 }
+
+/* -------------------------------------------------------------------------- */
+/* Voice transcription                                                        */
+/* -------------------------------------------------------------------------- */
+
+export type TranscriptStatus =
+  | "none"
+  | "pending"
+  | "ready"
+  | "failed"
+  | "unavailable";
+
+/** Normalized answer from `POST /messages/{id}/transcribe` and GET transcript. */
+export interface MessageTranscript {
+  message_id: string;
+  status: TranscriptStatus;
+  text: string | null;
+  language: string | null;
+  error: string | null;
+}
+
+/** Matches the desktop voice card: about 52 s of bounded background polling. */
+export const TRANSCRIPT_POLL_INTERVAL_MS = 1750;
+export const TRANSCRIPT_MAX_POLLS = 30;
+
+export function normalizeTranscriptStatus(value: unknown): TranscriptStatus {
+  if (typeof value !== "string") return "none";
+  const normalized = value.trim().toLowerCase();
+  if (
+    normalized === "pending" ||
+    normalized === "queued" ||
+    normalized === "processing"
+  ) {
+    return "pending";
+  }
+  if (
+    normalized === "ready" ||
+    normalized === "completed" ||
+    normalized === "done"
+  ) {
+    return "ready";
+  }
+  if (normalized === "failed" || normalized === "error") return "failed";
+  if (normalized === "unavailable" || normalized === "unsupported") {
+    return "unavailable";
+  }
+  return "none";
+}
+
+function transcriptString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+/** Validate one transcript response; malformed payloads yield null. */
+export function parseTranscriptResponse(
+  raw: unknown,
+  fallbackMessageId?: string,
+): MessageTranscript | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  const hasPayload =
+    record.status !== undefined ||
+    record.text !== undefined ||
+    record.language !== undefined ||
+    record.error !== undefined;
+  const messageId =
+    transcriptString(record.message_id) ??
+    (hasPayload ? transcriptString(fallbackMessageId) : null);
+  if (!messageId) return null;
+  const text = transcriptString(record.text);
+  let status = normalizeTranscriptStatus(record.status);
+  if (status === "none" && text) status = "ready";
+  const rawError = record.error;
+  let error: string | null = null;
+  if (typeof rawError === "string") {
+    error = transcriptString(rawError);
+  } else if (rawError && typeof rawError === "object" && !Array.isArray(rawError)) {
+    const detail = rawError as Record<string, unknown>;
+    error = transcriptString(detail.message) ?? transcriptString(detail.code);
+  }
+  return {
+    message_id: messageId,
+    status,
+    text,
+    language: transcriptString(record.language),
+    error,
+  };
+}
+
+export function voiceTranscriptText(message: {
+  raw_metadata?: unknown;
+  media?: Pick<MediaRef, "transcription"> | null;
+} | null | undefined): string | null {
+  if (!message) return null;
+  const raw = message.raw_metadata;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const metadataTranscript = (raw as Record<string, unknown>).transcript;
+    const text = transcriptString(metadataTranscript);
+    if (text) return text;
+  }
+  return transcriptString(message.media?.transcription);
+}
+
+export interface VoiceTranscriptSnapshot {
+  status: TranscriptStatus;
+  text: string | null;
+}
+
+/** Transcript text (legacy metadata first, then media) plus server status. */
+export function voiceTranscriptState(message: {
+  raw_metadata?: unknown;
+  media?: Pick<MediaRef, "transcription" | "transcription_status"> | null;
+} | null | undefined): VoiceTranscriptSnapshot {
+  const text = voiceTranscriptText(message);
+  if (text) return { status: "ready", text };
+  return {
+    status: normalizeTranscriptStatus(message?.media?.transcription_status),
+    text: null,
+  };
+}
+
+/** Unsent/local rows have no server message id to ask for a transcript. */
+export function canTranscribeMessage(message: {
+  id?: string | null;
+  status?: string | null;
+  deleted?: boolean | null;
+} | null | undefined): boolean {
+  if (!message || message.deleted) return false;
+  if (message.status === "pending" || message.status === "failed") return false;
+  const id = typeof message.id === "string" ? message.id.trim() : "";
+  if (!id) return false;
+  return !(
+    id.startsWith("local:") ||
+    id.startsWith("local-") ||
+    id.startsWith("notification:") ||
+    id.startsWith("notification-") ||
+    id.startsWith("notification-media:")
+  );
+}
+
+/**
+ * Keep transcription fields when a compact WS/refetch row omits them, while
+ * still accepting explicit null/pending/failed updates from the server.
+ */
+export function mergeMediaTranscription<
+  T extends {
+    transcription?: string | null;
+    transcription_status?: string | null;
+  },
+>(
+  incoming: T,
+  existing:
+    | { transcription?: string | null; transcription_status?: string | null }
+    | null
+    | undefined,
+): T {
+  if (!existing) return incoming;
+  if (
+    incoming.transcription !== undefined &&
+    incoming.transcription_status !== undefined
+  ) {
+    return incoming;
+  }
+  const next = { ...incoming };
+  if (incoming.transcription === undefined && existing.transcription !== undefined) {
+    next.transcription = existing.transcription;
+  }
+  if (
+    incoming.transcription_status === undefined &&
+    existing.transcription_status !== undefined
+  ) {
+    next.transcription_status = existing.transcription_status;
+  }
+  return next as T;
+}
+
+export type TranscriptErrorKind =
+  | "offline"
+  | "locked"
+  | "auth"
+  | "not_audio"
+  | "busy"
+  | "timeout"
+  | "unavailable"
+  | "failed";
+
+function errorStringField(
+  error: unknown,
+  key: "code" | "kind" | "message",
+): string {
+  if (!error || typeof error !== "object") return "";
+  const value = (error as Record<string, unknown>)[key];
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function errorNumericStatus(error: unknown): number | null {
+  if (!error || typeof error !== "object") return null;
+  const value = (error as Record<string, unknown>).status;
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** Map API/transport errors to the voice card's retry policy. */
+export function transcriptErrorKind(
+  error: unknown,
+  online = true,
+): TranscriptErrorKind {
+  if (!online) return "offline";
+  const status = errorNumericStatus(error);
+  const kind = errorStringField(error, "kind");
+  const code = errorStringField(error, "code");
+  if (
+    status === 0 ||
+    kind === "server_unreachable" ||
+    code === "server_unreachable" ||
+    code === "network"
+  ) {
+    return "offline";
+  }
+  if (
+    status === 423 ||
+    kind === "locked" ||
+    code === "locked" ||
+    code === "vault_locked"
+  ) {
+    return "locked";
+  }
+  if (
+    status === 401 ||
+    kind === "unauthorized" ||
+    code === "unauthorized" ||
+    code === "session_ended"
+  ) {
+    return "auth";
+  }
+  if (
+    code.includes("rate_limit") ||
+    code.includes("too_many") ||
+    code.includes("limit") ||
+    code.includes("quota") ||
+    code.includes("busy") ||
+    status === 429 ||
+    status === 413
+  ) {
+    return "busy";
+  }
+  if (
+    code === "transcription_timeout" ||
+    code === "timeout" ||
+    code === "transcription_failed"
+  ) {
+    return code === "transcription_failed" ? "failed" : "timeout";
+  }
+  if (
+    status === 404 ||
+    status === 405 ||
+    status === 410 ||
+    status === 501 ||
+    kind === "unsupported" ||
+    kind === "not_found" ||
+    kind === "gone" ||
+    code === "unsupported_capability"
+  ) {
+    return "unavailable";
+  }
+  if (
+    code === "not_audio" ||
+    code.includes("not_audio") ||
+    status === 400 ||
+    status === 422
+  ) {
+    return "not_audio";
+  }
+  if (status !== null && status >= 500) return "failed";
+  return "failed";
+}
+
+export type TranscriptPhase =
+  | "idle"
+  | "submitting"
+  | "polling"
+  | "ready"
+  | "failed"
+  | "unavailable";
+
+export interface TranscriptUiState {
+  phase: TranscriptPhase;
+  text: string | null;
+  errorKind: TranscriptErrorKind | null;
+}
+
+export type TranscriptUiAction =
+  | { type: "start" }
+  | { type: "result"; result: MessageTranscript; source: "post" | "poll" }
+  | { type: "error"; error: unknown; online?: boolean }
+  | { type: "sync"; status: TranscriptStatus; text: string | null }
+  | { type: "reset"; status: TranscriptStatus; text: string | null };
+
+export function initialTranscriptUiState(
+  status: TranscriptStatus,
+  text: string | null,
+): TranscriptUiState {
+  const trimmed = transcriptString(text);
+  if (trimmed) return { phase: "ready", text: trimmed, errorKind: null };
+  if (status === "pending") return { phase: "polling", text: null, errorKind: null };
+  if (status === "failed") return { phase: "failed", text: null, errorKind: "failed" };
+  if (status === "unavailable") {
+    return { phase: "unavailable", text: null, errorKind: "unavailable" };
+  }
+  return { phase: "idle", text: null, errorKind: null };
+}
+
+/** The server-side status/text to persist into the message media cache. */
+export function transcriptResultUpdate(result: MessageTranscript): {
+  status: TranscriptStatus;
+  text: string | null;
+} {
+  const text = transcriptString(result.text);
+  if (result.status === "ready") {
+    return text ? { status: "ready", text } : { status: "failed", text: null };
+  }
+  if (result.status === "failed") return { status: "failed", text: null };
+  if (result.status === "unavailable") return { status: "unavailable", text: null };
+  return { status: "pending", text: null };
+}
+
+export function transcriptUiReducer(
+  state: TranscriptUiState,
+  action: TranscriptUiAction,
+): TranscriptUiState {
+  switch (action.type) {
+    case "reset":
+      return initialTranscriptUiState(action.status, action.text);
+    case "start":
+      if (state.phase === "submitting" || state.phase === "polling") return state;
+      return { phase: "submitting", text: state.text, errorKind: null };
+    case "result": {
+      const text = transcriptString(action.result.text);
+      if (action.result.status === "ready") {
+        if (text) return { phase: "ready", text, errorKind: null };
+        return { phase: "failed", text: null, errorKind: "failed" };
+      }
+      if (action.result.status === "failed") {
+        return {
+          phase: "failed",
+          text: null,
+          errorKind: action.result.error === "timeout" ? "timeout" : "failed",
+        };
+      }
+      if (action.result.status === "unavailable") {
+        return { phase: "unavailable", text: null, errorKind: "unavailable" };
+      }
+      // pending / queued / processing / none after an accepted request.
+      if (action.source === "post" || action.result.status === "pending") {
+        return { phase: "polling", text: null, errorKind: null };
+      }
+      return state.phase === "polling" ? state : { phase: "polling", text: null, errorKind: null };
+    }
+    case "error": {
+      const kind = transcriptErrorKind(action.error, action.online);
+      if (kind === "unavailable" || kind === "not_audio") {
+        return { phase: "unavailable", text: null, errorKind: kind };
+      }
+      return { phase: "failed", text: state.text, errorKind: kind };
+    }
+    case "sync": {
+      const text = transcriptString(action.text);
+      if (text) return { phase: "ready", text, errorKind: null };
+      if (action.status === "pending") {
+        if (state.phase === "failed" || state.phase === "unavailable") return state;
+        if (state.phase === "ready") return state;
+        if (state.phase === "submitting" || state.phase === "polling") return state;
+        return { phase: "polling", text: null, errorKind: null };
+      }
+      if (action.status === "failed") {
+        if (
+          state.phase === "failed" ||
+          state.phase === "unavailable" ||
+          state.phase === "ready"
+        ) {
+          return state;
+        }
+        return { phase: "failed", text: null, errorKind: "failed" };
+      }
+      if (action.status === "unavailable") {
+        if (state.phase === "ready") return state;
+        return {
+          phase: "unavailable",
+          text: null,
+          errorKind: state.errorKind ?? "unavailable",
+        };
+      }
+      if (state.phase === "ready") return state;
+      if (state.phase === "submitting" || state.phase === "polling") return state;
+      return state;
+    }
+  }
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve(false);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export interface PollTranscriptOptions {
+  messageId: string;
+  getTranscript: (
+    messageId: string,
+    signal?: AbortSignal,
+  ) => Promise<MessageTranscript>;
+  signal?: AbortSignal;
+  intervalMs?: number;
+  maxAttempts?: number;
+  isVisible?: () => boolean;
+}
+
+/**
+ * Poll GET transcript every ~1.75 s until a terminal status. Stops on abort,
+ * hidden tab, or the bounded attempt cap (~52 s).
+ */
+export async function pollTranscript(
+  options: PollTranscriptOptions,
+): Promise<MessageTranscript | null> {
+  const intervalMs = options.intervalMs ?? TRANSCRIPT_POLL_INTERVAL_MS;
+  const maxAttempts = options.maxAttempts ?? TRANSCRIPT_MAX_POLLS;
+  const isVisible = options.isVisible ?? (() => true);
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (options.signal?.aborted || !isVisible()) return null;
+    if (!(await abortableDelay(intervalMs, options.signal))) return null;
+    if (options.signal?.aborted || !isVisible()) return null;
+    let result: MessageTranscript;
+    try {
+      result = await options.getTranscript(options.messageId, options.signal);
+    } catch (error) {
+      if (options.signal?.aborted) return null;
+      throw error;
+    }
+    if (options.signal?.aborted) return null;
+    if (result.status !== "pending" && result.status !== "none") return result;
+  }
+  if (options.signal?.aborted) return null;
+  return {
+    message_id: options.messageId,
+    status: "failed",
+    text: null,
+    language: null,
+    error: "timeout",
+  };
+}
+
+export async function copyTranscriptText(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to the legacy execCommand path.
+  }
+  try {
+    if (typeof document === "undefined") return false;
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok =
+      typeof document.execCommand === "function"
+        ? document.execCommand("copy")
+        : false;
+    area.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export type TranscriptShareResult = "shared" | "copied" | "cancelled" | "failed";
+
+/** Native share sheet, falling back to clipboard copy when unavailable. */
+export async function shareTranscriptText(
+  text: string,
+  title?: string,
+): Promise<TranscriptShareResult> {
+  if (!text) return "failed";
+  if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+    try {
+      await navigator.share(title ? { text, title } : { text });
+      return "shared";
+    } catch (error) {
+      if (
+        error &&
+        typeof error === "object" &&
+        (error as { name?: unknown }).name === "AbortError"
+      ) {
+        return "cancelled";
+      }
+      // Fall through to copy when the share sheet is not available.
+    }
+  }
+  return (await copyTranscriptText(text)) ? "copied" : "failed";
+}
