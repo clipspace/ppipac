@@ -4,6 +4,7 @@ use iced::widget::canvas::{self, Frame, Geometry, Path};
 use iced::{mouse, Color, Point, Rectangle, Renderer, Size, Theme};
 
 use crate::theme;
+use crate::voice;
 
 /// A scannable code keeps dark modules on a light quiet zone in every
 /// appearance mode — cameras do not follow the shell's palette.
@@ -129,16 +130,52 @@ impl<Message> canvas::Program<Message> for TypingDots {
     }
 }
 
-/// Voice-note envelope. Peaks are normalised 0..=1; the progress fraction is a
-/// visual hint only (this build does not decode or play audio).
-pub struct Waveform {
+/// Voice-note envelope. Peaks are normalised 0..=1 or empty, in which case a
+/// deterministic placeholder rhythm is drawn. Clicking the canvas publishes
+/// the seek fraction when `on_seek` is set.
+pub struct Waveform<Message = ()> {
     pub peaks: Vec<f32>,
     pub progress: f32,
     pub color: Color,
+    pub paused: bool,
+    pub on_seek: Option<Box<dyn Fn(f32) -> Message>>,
 }
 
-impl<Message> canvas::Program<Message> for Waveform {
+impl<Message> canvas::Program<Message> for Waveform<Message> {
     type State = ();
+
+    fn update(
+        &self,
+        _state: &mut Self::State,
+        event: &canvas::Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<canvas::Action<Message>> {
+        if let (
+            Some(on_seek),
+            canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        ) = (&self.on_seek, event)
+        {
+            let position = cursor.position_in(bounds)?;
+            let width = bounds.width.max(1.0);
+            let fraction = (position.x / width).clamp(0.0, 1.0);
+            return Some(canvas::Action::publish(on_seek(fraction)));
+        }
+        None
+    }
+
+    fn mouse_interaction(
+        &self,
+        _state: &Self::State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
+        if self.on_seek.is_some() && cursor.is_over(bounds) {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::default()
+        }
+    }
 
     fn draw(
         &self,
@@ -149,14 +186,24 @@ impl<Message> canvas::Program<Message> for Waveform {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        if self.peaks.is_empty() {
-            return vec![frame.into_geometry()];
-        }
-        let count = self.peaks.len().max(1);
+        let fallback;
+        let peaks: &[f32] = if self.peaks.is_empty() {
+            fallback = voice::waveform_bars("voice-message", voice::DEFAULT_BARS);
+            &fallback
+        } else {
+            &self.peaks
+        };
+        let count = peaks.len();
         let slot = bounds.width / count as f32;
         let bar = (slot * 0.62).max(1.0);
         let progress = self.progress.clamp(0.0, 1.0);
-        for (index, peak) in self.peaks.iter().enumerate() {
+        let played_color = if self.paused {
+            theme::with_alpha(self.color, 0.55)
+        } else {
+            self.color
+        };
+        let unplayed_color = theme::rule_strong();
+        for (index, peak) in peaks.iter().enumerate() {
             let height = (bounds.height * peak.clamp(0.05, 1.0)).max(2.0);
             let x = index as f32 * slot + (slot - bar) / 2.0;
             let y = (bounds.height - height) / 2.0;
@@ -164,7 +211,15 @@ impl<Message> canvas::Program<Message> for Waveform {
             frame.fill_rectangle(
                 Point::new(x, y),
                 Size::new(bar, height),
-                if played { self.color } else { theme::rule() },
+                if played { played_color } else { unplayed_color },
+            );
+        }
+        if progress > 0.0 {
+            let x = (bounds.width * progress - 1.0).clamp(0.0, (bounds.width - 2.0).max(0.0));
+            frame.fill_rectangle(
+                Point::new(x, 0.0),
+                Size::new(2.0, bounds.height),
+                played_color,
             );
         }
         vec![frame.into_geometry()]

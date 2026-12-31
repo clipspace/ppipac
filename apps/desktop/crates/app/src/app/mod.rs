@@ -55,6 +55,7 @@ use ppipac_desktop_core::vault::{self, SecretDek, VaultError};
 use crate::qr::QrCanvas;
 use crate::sound::Chime;
 use crate::theme;
+use crate::voice::{self, DecodedVoice, PlaybackClock, VoicePlayback, VoicePlayer, VoiceReady};
 
 const TYPING_DEBOUNCE: Duration = Duration::from_millis(1500);
 const TYPING_TTL: Duration = typing::TYPING_TTL;
@@ -881,6 +882,19 @@ pub enum Message {
         media_id: String,
         result: Result<String, String>,
     },
+    /// Play/pause a voice note; loads and decodes on first use.
+    VoicePlay(String),
+    /// Seek a ready voice note by clicking the waveform (0..=1).
+    VoiceSeek {
+        media_id: String,
+        fraction: f32,
+    },
+    /// Decoded voice note ready for the audio device.
+    VoiceReady {
+        media_id: String,
+        epoch: u64,
+        result: Result<DecodedVoice, String>,
+    },
     ToggleTranscript(String),
     SetReduceMotion(bool),
     SetAppearance(AppearanceMode),
@@ -1066,6 +1080,11 @@ pub struct App {
     pub reply_context_requested: HashSet<String>,
     pub voice_downloads: HashMap<String, String>,
     pub transcripts: HashSet<String>,
+    /// Inline voice-note playback state keyed by media id.
+    pub voice_playback: HashMap<String, VoicePlayback>,
+    /// Bumped whenever playback is stopped (chat switch, lock, logout) so a
+    /// late decode result cannot start playing in the new session/chat.
+    pub voice_epoch: u64,
 
     // Unified New chat
     pub new_chat_query: String,
@@ -1281,6 +1300,8 @@ impl App {
             reply_context_requested: HashSet::new(),
             voice_downloads: HashMap::new(),
             transcripts: HashSet::new(),
+            voice_playback: HashMap::new(),
+            voice_epoch: 0,
             new_chat_query: String::new(),
             new_chat_response: None,
             new_chat_loading: false,
@@ -1484,8 +1505,10 @@ impl App {
     }
 
     pub fn needs_frames(&self) -> bool {
+        let voice_playing = self.voice_playback.values().any(VoicePlayback::is_playing);
         if self.reduce_motion {
-            return false;
+            // Transport progress still needs frames even with reduced motion.
+            return voice_playing;
         }
         let typing = self.remote_typing.has_active(Instant::now(), TYPING_TTL);
         let arriving = self
@@ -1504,6 +1527,7 @@ impl App {
             || arriving
             || view_once
             || connecting
+            || voice_playing
             || self.rail.is_animating(self.now)
             || self.drawer.is_animating(self.now)
             || self.screen_fade.is_animating(self.now)
@@ -4421,6 +4445,10 @@ impl App {
                 };
                 let media_dir = self.media_dir.clone();
                 let task_id = media_id.clone();
+                let extension = self
+                    .voice_media_mime(&media_id)
+                    .map(|mime| voice::download_extension(&mime))
+                    .unwrap_or("audio");
                 Task::perform(
                     async move {
                         let bytes =
@@ -4431,7 +4459,7 @@ impl App {
                         tokio::fs::create_dir_all(&dir).await.map_err(|error| {
                             format!("Could not create the media cache: {error}")
                         })?;
-                        let path = dir.join(format!("{media_id}.audio"));
+                        let path = dir.join(format!("{media_id}.{extension}"));
                         tokio::fs::write(&path, &bytes)
                             .await
                             .map_err(|error| format!("Could not save the voice note: {error}"))?;
@@ -4453,6 +4481,134 @@ impl App {
                         self.toast(format!("Voice note ready at {path}"), ToastTone::Success);
                     }
                     Err(error) => self.toast(error, ToastTone::Error),
+                }
+                Task::none()
+            }
+            Message::VoicePlay(media_id) => {
+                let was_playing = matches!(
+                    self.voice_playback.get(&media_id),
+                    Some(VoicePlayback::Ready(ready)) if ready.clock.playing
+                );
+                if self.voice_playback.contains_key(&media_id) {
+                    match self.voice_playback.get(&media_id) {
+                        Some(VoicePlayback::Loading) => return Task::none(),
+                        Some(VoicePlayback::Failed(_)) => {
+                            self.voice_playback.remove(&media_id);
+                        }
+                        Some(VoicePlayback::Ready(_)) => {
+                            if !was_playing {
+                                self.pause_other_voices(&media_id);
+                            }
+                            let outcome = self
+                                .voice_playback
+                                .get_mut(&media_id)
+                                .map(|state| {
+                                    if let VoicePlayback::Ready(ready) = state {
+                                        if was_playing {
+                                            ready.player.pause()?;
+                                        } else {
+                                            ready.player.play()?;
+                                        }
+                                        ready.clock.position_ms = ready.player.position_ms();
+                                        ready.clock.toggle();
+                                    }
+                                    Ok(())
+                                })
+                                .unwrap_or(Ok(()));
+                            if let Err(error) = outcome {
+                                self.voice_playback
+                                    .insert(media_id, VoicePlayback::Failed(error));
+                            }
+                            return Task::none();
+                        }
+                        None => {}
+                    }
+                }
+                let Some(api) = self.api.clone() else {
+                    self.voice_playback.insert(
+                        media_id,
+                        VoicePlayback::Failed("Sign in again to play voice notes.".to_owned()),
+                    );
+                    return Task::none();
+                };
+                self.pause_other_voices(&media_id);
+                let hint = self
+                    .voice_media_mime(&media_id)
+                    .and_then(|mime| voice::mime_extension(&mime).map(str::to_owned));
+                let media_dir = self.media_dir.clone();
+                let epoch = self.voice_epoch;
+                let task_id = media_id.clone();
+                let load_id = task_id.clone();
+                self.voice_playback.insert(media_id, VoicePlayback::Loading);
+                Task::perform(
+                    async move {
+                        let bytes =
+                            load_media_bytes(&api, &load_id, false, media_dir.as_deref()).await?;
+                        tokio::task::spawn_blocking(move || {
+                            voice::decode_voice(&bytes, hint.as_deref())
+                        })
+                        .await
+                        .map_err(|_| voice::UNPLAYABLE_AUDIO.to_owned())?
+                    },
+                    move |result| Message::VoiceReady {
+                        media_id: task_id,
+                        epoch,
+                        result,
+                    },
+                )
+            }
+            Message::VoiceReady {
+                media_id,
+                epoch,
+                result,
+            } => {
+                if epoch != self.voice_epoch
+                    || !matches!(
+                        self.voice_playback.get(&media_id),
+                        Some(VoicePlayback::Loading)
+                    )
+                {
+                    return Task::none();
+                }
+                match result {
+                    Ok(clip) => {
+                        self.pause_other_voices(&media_id);
+                        match VoicePlayer::new(&clip) {
+                            Ok(player) => {
+                                let duration = player.duration_ms();
+                                let mut clock = PlaybackClock::new(duration);
+                                clock.resume();
+                                self.voice_playback.insert(
+                                    media_id,
+                                    VoicePlayback::Ready(VoiceReady { player, clock }),
+                                );
+                            }
+                            Err(error) => {
+                                self.voice_playback
+                                    .insert(media_id, VoicePlayback::Failed(error));
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.voice_playback
+                            .insert(media_id, VoicePlayback::Failed(error));
+                    }
+                }
+                Task::none()
+            }
+            Message::VoiceSeek { media_id, fraction } => {
+                if let Some(VoicePlayback::Ready(ready)) = self.voice_playback.get_mut(&media_id) {
+                    ready.clock.seek_ms(voice::seek_position_from_fraction(
+                        fraction,
+                        ready.clock.duration_ms,
+                    ));
+                    ready.player.seek_ms(ready.clock.position_ms);
+                    if ready.player.is_finished() {
+                        ready.clock.reset();
+                        ready.player.reset_paused();
+                    } else {
+                        ready.clock.position_ms = ready.player.position_ms();
+                    }
                 }
                 Task::none()
             }
@@ -5068,11 +5224,13 @@ impl App {
             Message::Frame(now) => {
                 self.now = now;
                 self.prune_ephemeral();
+                self.sync_voice_playback();
                 Task::none()
             }
             Message::Tick(now) => {
                 self.now = now;
                 self.prune_ephemeral();
+                self.sync_voice_playback();
                 if self.auto_lock_due() {
                     mark_input();
                     return self.update(Message::LockNow);
@@ -5424,6 +5582,52 @@ fn notification_mode_allows(mode: &str, mentioned: bool) -> bool {
 /* ------------------------------------------------------------------------- */
 
 impl App {
+    /// Pull real transport positions into the UI clocks and reset finished
+    /// clips to the start paused (matching mobile's `didJustFinish`).
+    fn sync_voice_playback(&mut self) {
+        for state in self.voice_playback.values_mut() {
+            if let VoicePlayback::Ready(ready) = state {
+                let finished = ready.player.is_finished();
+                let playing = ready.player.is_playing();
+                let position = ready.player.position_ms();
+                ready.clock.sync(position, playing, finished);
+                if finished {
+                    ready.player.reset_paused();
+                    ready.clock.reset();
+                }
+            }
+        }
+    }
+
+    /// Pause every other voice note before starting/toggling `keep`.
+    fn pause_other_voices(&mut self, keep: &str) {
+        for (id, state) in self.voice_playback.iter_mut() {
+            if id == keep {
+                continue;
+            }
+            if let VoicePlayback::Ready(ready) = state {
+                if ready.clock.playing || ready.player.is_playing() {
+                    let _ = ready.player.pause();
+                    ready.clock.pause();
+                }
+            }
+        }
+    }
+
+    /// Stop all inline playback and invalidate in-flight decode results.
+    fn stop_voice_playback(&mut self) {
+        self.voice_epoch = self.voice_epoch.wrapping_add(1);
+        self.voice_playback.clear();
+    }
+
+    fn voice_media_mime(&self, media_id: &str) -> Option<String> {
+        self.messages
+            .iter()
+            .filter_map(|message| message.media.as_ref())
+            .find(|media| media.id == media_id)
+            .map(|media| media.mime_type.clone())
+    }
+
     fn start_screen_fade(&mut self) {
         self.screen_fade = Animation::new(0.0)
             .easing(Easing::EaseOut)
@@ -5543,6 +5747,7 @@ impl App {
         self.revealed.clear();
         self.view_once_reveal.clear();
         self.voice_downloads.clear();
+        self.stop_voice_playback();
         self.reset_backup_state();
         self.close_drawer();
         self.start_screen_fade();
@@ -5569,6 +5774,7 @@ impl App {
 
     fn session_lost(&mut self) {
         self.auth_epoch = self.auth_epoch.wrapping_add(1);
+        self.stop_voice_playback();
         self.remote_typing.clear();
         self.cache.set_seal(None, None);
         self.dek = None;
@@ -5600,6 +5806,7 @@ impl App {
         self.revealed.clear();
         self.view_once_reveal.clear();
         self.voice_downloads.clear();
+        self.stop_voice_playback();
         self.dek = None;
         self.user = None;
         self.vault = None;
@@ -6987,6 +7194,7 @@ impl App {
     }
 
     fn select_chat(&mut self, chat_id: String) -> Task<Message> {
+        self.stop_voice_playback();
         if let Some(previous) = self.selected_chat.clone() {
             let text = self.composer.text();
             let _ = self.cache.set_draft(&previous, &text);
@@ -8981,6 +9189,10 @@ mod tests {
             height: Some(480),
             duration_ms: None,
             thumbnail_available: false,
+            voice_note: false,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
         });
         message
     }
@@ -9229,6 +9441,10 @@ mod tests {
             height: None,
             duration_ms: None,
             thumbnail_available: false,
+            voice_note: false,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
         });
         assert!(auto_retry_eligible(&media));
     }

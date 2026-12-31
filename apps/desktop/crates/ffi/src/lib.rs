@@ -1261,6 +1261,10 @@ mod tests {
             height: Some(480),
             duration_ms: None,
             thumbnail_available: true,
+            voice_note: false,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
         }
     }
 

@@ -189,6 +189,10 @@ mod tests {
             height: None,
             duration_ms: None,
             thumbnail_available: true,
+            voice_note: false,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
         }
     }
 

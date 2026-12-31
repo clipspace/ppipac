@@ -45,6 +45,7 @@ use super::{
 };
 use crate::qr::{QrCanvas, TypingDots, Waveform};
 use crate::theme;
+use crate::voice::{self, VoicePlayback};
 
 /* ------------------------------------------------------------------------- */
 /* Type helpers                                                              */
@@ -2948,14 +2949,87 @@ impl App {
     }
 
     fn voice_view(&self, message: &WireMessage, media: &MediaRef) -> Element<'static, Message> {
-        let duration = media
-            .duration_ms
-            .map(duration_label)
-            .unwrap_or_else(|| "Voice note".to_owned());
+        let state = self.voice_playback.get(&media.id);
+        let playing = state.is_some_and(VoicePlayback::is_playing);
+        let loading = matches!(state, Some(VoicePlayback::Loading));
+        let failed = match state {
+            Some(VoicePlayback::Failed(error)) => Some(error.clone()),
+            _ => None,
+        };
+        let clock = match state {
+            Some(VoicePlayback::Ready(ready)) => Some(ready.clock),
+            _ => None,
+        };
+        let duration_ms = clock
+            .map(|clock| clock.duration_ms)
+            .filter(|duration| *duration > 0)
+            .or(media.duration_ms)
+            .unwrap_or(0);
+        let position_ms = clock
+            .map(|clock| clock.position_ms)
+            .unwrap_or(0)
+            .min(duration_ms);
+        let progress = state.map(VoicePlayback::progress).unwrap_or(0.0);
+        let duration = if duration_ms > 0 {
+            duration_label(duration_ms)
+        } else {
+            "Voice note".to_owned()
+        };
+        let time_label = if duration_ms > 0 {
+            format!(
+                "{} / {}",
+                voice::format_clock(position_ms),
+                voice::format_clock(duration_ms)
+            )
+        } else {
+            "Voice note".to_owned()
+        };
         let peaks = waveform_peaks(message, media);
-        let transcript = voice_transcript(message);
+        let transcript = voice_transcript(message, media);
         let open = self.transcripts.contains(&message.id);
         let downloaded = self.voice_downloads.get(&media.id).cloned();
+
+        let play_label = if loading {
+            "Loading…"
+        } else if playing {
+            "Pause"
+        } else if failed.is_some() {
+            "Retry"
+        } else {
+            "Play"
+        };
+        let play_button = button(label(play_label, 10, theme::signal_ink()))
+            .padding(Padding::from([5, 10]))
+            .style(theme::primary)
+            .on_press_maybe((!loading).then(|| Message::VoicePlay(media.id.clone())));
+
+        let waveform = Waveform::<Message> {
+            peaks,
+            progress,
+            color: theme::signal(),
+            paused: clock.is_some() && !playing,
+            on_seek: clock.map(|_| {
+                let media_id = media.id.clone();
+                Box::new(move |fraction: f32| Message::VoiceSeek {
+                    media_id: media_id.clone(),
+                    fraction,
+                }) as Box<dyn Fn(f32) -> Message>
+            }),
+        };
+
+        let helper = if let Some(error) = failed.as_deref() {
+            label(error.to_owned(), 9, theme::danger_color())
+        } else if loading {
+            label("Preparing voice note…", 9, theme::moss())
+        } else if playing {
+            label("Playing · click the waveform to seek.", 9, theme::moss())
+        } else if position_ms > 0 {
+            label("Paused · click the waveform to seek.", 9, theme::moss())
+        } else if downloaded.is_some() {
+            label("Downloaded.", 9, theme::moss())
+        } else {
+            label("Play inline, or download as a file.", 9, theme::moss())
+        };
 
         let mut card = column![
             row![
@@ -2971,30 +3045,22 @@ impl App {
             .align_y(Alignment::Center)
             .spacing(5),
             space().height(Length::Fixed(5.0)),
-            if peaks.is_empty() {
-                Element::from(label(
-                    "Waveform unavailable: this build does not decode audio.",
-                    9,
-                    theme::moss(),
-                ))
-            } else {
+            row![
+                play_button,
+                gap(8),
                 Element::from(
-                    canvas(Waveform {
-                        peaks,
-                        progress: 0.0,
-                        color: theme::signal(),
-                    })
-                    .width(Length::Fill)
-                    .height(Length::Fixed(34.0)),
-                )
-            },
+                    canvas(waveform)
+                        .width(Length::Fill)
+                        .height(Length::Fixed(34.0)),
+                ),
+                gap(8),
+                label(time_label, 10, theme::ink()),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(0),
             space().height(Length::Fixed(4.0)),
             row![
-                label(
-                    "Audio playback is not bundled; download to play.",
-                    9,
-                    theme::moss()
-                ),
+                helper,
                 space().width(Length::Fill),
                 if let Some(path) = downloaded {
                     Element::from(label(truncate(&path, 28), 9, theme::moss()))
@@ -7262,21 +7328,11 @@ fn expiry_label(value: &str) -> String {
 }
 
 fn duration_label(duration_ms: u64) -> String {
-    let seconds = duration_ms / 1_000;
-    if seconds >= 3_600 {
-        format!(
-            "{}:{:02}:{:02}",
-            seconds / 3_600,
-            (seconds % 3_600) / 60,
-            seconds % 60
-        )
-    } else {
-        format!("{}:{:02}", seconds / 60, seconds % 60)
-    }
+    voice::format_clock(duration_ms)
 }
 
-fn waveform_peaks(message: &WireMessage, _media: &MediaRef) -> Vec<f32> {
-    message
+fn waveform_peaks(message: &WireMessage, media: &MediaRef) -> Vec<f32> {
+    let metadata_peaks = message
         .raw_metadata
         .as_ref()
         .and_then(|metadata| metadata.get("waveform"))
@@ -7285,15 +7341,22 @@ fn waveform_peaks(message: &WireMessage, _media: &MediaRef) -> Vec<f32> {
             peaks
                 .iter()
                 .filter_map(serde_json::Value::as_f64)
-                .map(|peak| peak.clamp(0.0, 1.0) as f32)
+                .map(|peak| {
+                    let normalized = if peak > 1.0 { peak / 100.0 } else { peak };
+                    normalized.clamp(0.08, 1.0) as f32
+                })
                 .take(96)
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_default()
+        .filter(|peaks| !peaks.is_empty());
+    if let Some(peaks) = metadata_peaks {
+        return peaks;
+    }
+    voice::resolve_peaks(media.waveform.as_deref(), &media.id, voice::DEFAULT_BARS)
 }
 
-fn voice_transcript(message: &WireMessage) -> Option<String> {
-    message
+fn voice_transcript(message: &WireMessage, media: &MediaRef) -> Option<String> {
+    let metadata_transcript = message
         .raw_metadata
         .as_ref()
         .and_then(|metadata| {
@@ -7302,8 +7365,17 @@ fn voice_transcript(message: &WireMessage) -> Option<String> {
                 .or_else(|| metadata.get("caption"))
         })
         .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_owned)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    metadata_transcript.or_else(|| {
+        media
+            .transcription
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    })
 }
 
 fn primary_action(
@@ -8042,6 +8114,10 @@ mod tests {
             height,
             duration_ms: None,
             thumbnail_available: true,
+            voice_note: false,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
         }
     }
 
@@ -8182,6 +8258,54 @@ mod tests {
     fn voice_durations_are_readable() {
         assert_eq!(duration_label(65_000), "1:05");
         assert_eq!(duration_label(3_725_000), "1:02:05");
+    }
+
+    fn voice_message(metadata: Option<serde_json::Value>) -> WireMessage {
+        let mut message: WireMessage = serde_json::from_value(serde_json::json!({
+            "id": "v1",
+            "chat_id": "c1",
+            "sender_id": "u1",
+            "direction": "incoming",
+            "kind": "audio",
+            "timestamp": "2026-12-31T10:00:00Z"
+        }))
+        .expect("voice message");
+        message.raw_metadata = metadata;
+        message
+    }
+
+    #[test]
+    fn voice_waveform_uses_media_peaks_then_metadata_then_fallback() {
+        let mut media = test_media("audio", None, None);
+        media.id = "voice-1".to_owned();
+        media.waveform = Some(vec![25, 75, 100]);
+        let message = voice_message(None);
+        assert_eq!(waveform_peaks(&message, &media), vec![0.25, 0.75, 1.0]);
+        let metadata = voice_message(Some(serde_json::json!({ "waveform": [50, 100] })));
+        assert_eq!(waveform_peaks(&metadata, &media), vec![0.5, 1.0]);
+        media.waveform = None;
+        assert_eq!(
+            waveform_peaks(&message, &media),
+            voice::waveform_bars("voice-1", voice::DEFAULT_BARS)
+        );
+    }
+
+    #[test]
+    fn voice_transcript_uses_metadata_then_media_transcription() {
+        let mut media = test_media("audio", None, None);
+        media.transcription = Some("  from server  ".to_owned());
+        let message = voice_message(None);
+        assert_eq!(
+            voice_transcript(&message, &media).as_deref(),
+            Some("from server")
+        );
+        let metadata = voice_message(Some(serde_json::json!({ "transcript": " from meta " })));
+        assert_eq!(
+            voice_transcript(&metadata, &media).as_deref(),
+            Some("from meta")
+        );
+        media.transcription = Some("   ".to_owned());
+        assert_eq!(voice_transcript(&message, &media), None);
     }
 
     #[test]

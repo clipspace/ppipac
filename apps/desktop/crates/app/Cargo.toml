@@ -16,7 +16,12 @@ ppipac-desktop-core = { path = "../core" }
 chrono.workspace = true
 futures-util.workspace = true
 iced = { version = "0.14", features = ["advanced", "canvas", "image", "qr_code", "svg", "tokio"] }
+# Voice-note playback: pure-Rust decoding (AAC/m4a, MP3, Ogg Vorbis, WAV,
+# FLAC) and runtime-loaded native audio output, so the headless/Linux build
+# needs no ALSA dev headers.
+oxideav-sysaudio = { version = "0.2.1", default-features = false, features = ["alsa", "pulse", "oss", "wasapi", "coreaudio"] }
 qrcode = "0.15"
+symphonia = { version = "0.5.5", default-features = false, features = ["aac", "adpcm", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 # Optional notification chime. rodio needs a system audio backend at build time
 # (ALSA dev headers on Linux), so it is not a default dependency on a headless
 # builder. `cargo build --features sound` enables it.

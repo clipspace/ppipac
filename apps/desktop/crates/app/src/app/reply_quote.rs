@@ -383,6 +383,10 @@ mod tests {
             height: Some(1),
             duration_ms: None,
             thumbnail_available: true,
+            voice_note: false,
+            waveform: None,
+            transcription: None,
+            transcription_status: None,
         });
         let quote = resolve_reply_quote(&reply, Some(&loaded), None, None);
         assert_eq!(quote.author, "Them");

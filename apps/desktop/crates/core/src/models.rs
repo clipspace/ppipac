@@ -787,6 +787,17 @@ pub struct MediaRef {
     pub duration_ms: Option<u64>,
     #[serde(default)]
     pub thumbnail_available: bool,
+    /// True when an audio attachment is a push-to-talk voice note.
+    #[serde(default)]
+    pub voice_note: bool,
+    /// Voice-note waveform peaks, normalised 0-100 (newer servers).
+    #[serde(default)]
+    pub waveform: Option<Vec<u32>>,
+    /// Bridge-provided voice transcript, when available.
+    #[serde(default)]
+    pub transcription: Option<String>,
+    #[serde(default)]
+    pub transcription_status: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3309,5 +3320,36 @@ mod tests {
         .expect("status");
         assert_eq!(status.state, "reconnecting");
         assert_eq!(status.sequence, Some(12));
+    }
+
+    #[test]
+    fn media_ref_deserializes_voice_waveform_and_transcript() {
+        let media: MediaRef = serde_json::from_value(serde_json::json!({
+            "id": "m1",
+            "kind": "audio",
+            "mime_type": "audio/mp4",
+            "size_bytes": 123,
+            "duration_ms": 4200,
+            "voice_note": true,
+            "waveform": [10, 40, 100],
+            "transcription": "hello",
+            "transcription_status": "ready"
+        }))
+        .expect("voice media");
+        assert!(media.voice_note);
+        assert_eq!(media.waveform, Some(vec![10, 40, 100]));
+        assert_eq!(media.transcription.as_deref(), Some("hello"));
+        assert_eq!(media.transcription_status.as_deref(), Some("ready"));
+        assert_eq!(media.duration_ms, Some(4200));
+        let legacy: MediaRef = serde_json::from_value(serde_json::json!({
+            "id": "m2",
+            "kind": "image",
+            "mime_type": "image/png",
+            "size_bytes": 1
+        }))
+        .expect("legacy media");
+        assert!(!legacy.voice_note);
+        assert!(legacy.waveform.is_none());
+        assert!(legacy.transcription.is_none());
     }
 }

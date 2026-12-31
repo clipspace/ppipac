@@ -8,6 +8,7 @@ mod app;
 mod qr;
 mod sound;
 mod theme;
+mod voice;
 
 use iced::{window, Font, Size};
 use ppipac_desktop_core::update;
