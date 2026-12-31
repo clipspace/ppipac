@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { SOURCE_META } from "./beta";
 import {
   pollAvatarStack,
+  pollCardState,
   pollChoiceShape,
   pollCountLabel,
   pollExpiryText,
@@ -321,15 +322,159 @@ describe("poll copy", () => {
         "whatsapp",
       ),
     ).toBe("settled");
-    // The card only makes it read-only when the poll itself refuses votes.
+    // A stale closed/expired flag on a WhatsApp native poll is ignored, so the
+    // settled ballot stays tappable and never flips to results only.
     expect(
       pollVoteAffordance(
-        poll({ native: true, votes: MY_VOTE, closed: true }),
+        poll({
+          native: true,
+          votes: MY_VOTE,
+          closed: true,
+          expires_at: "2026-01-01T11:00:00Z",
+        }),
         WHATSAPP,
         "u1",
         "whatsapp",
+        Date.parse("2026-01-01T12:00:00Z"),
+      ),
+    ).toBe("settled");
+    // Genuine provider closure still makes Instagram/Discord/Matrix read-only.
+    expect(
+      pollVoteAffordance(
+        poll({ native: true, closed: true, votes: MY_VOTE }),
+        SOURCE_META.instagram.capabilities,
+        "u1",
+        "instagram",
+        undefined,
+        true,
       ),
     ).toBe("read_only");
+    expect(
+      pollVoteAffordance(
+        poll({ native: true, closed: true, votes: MY_VOTE }),
+        SOURCE_META.discord.capabilities,
+        "u1",
+        "discord",
+      ),
+    ).toBe("read_only");
+    expect(
+      pollVoteAffordance(
+        poll({ native: true, closed: true, votes: MY_VOTE }),
+        SOURCE_META.matrix.capabilities,
+        "u1",
+        "matrix",
+      ),
+    ).toBe("read_only");
+  });
+
+  it("models the card state source-aware for WhatsApp, IG, Discord and Matrix", () => {
+    const now = Date.parse("2026-12-13T12:00:00Z");
+    const stale = poll({
+      native: true,
+      closed: true,
+      expires_at: new Date(now - 60 * 60 * 1000).toISOString(),
+      totals: [{ option_id: "a", count: 7 }],
+    });
+    // WhatsApp native stale cached state: open, votable, no Close, no footer.
+    const wa = pollCardState(
+      stale,
+      WHATSAPP,
+      "u1",
+      "whatsapp",
+      true,
+      now,
+    );
+    expect(wa).toEqual({
+      affordance: "vote",
+      acceptingVotes: true,
+      canClose: false,
+      hint: null,
+      expiry: "",
+    });
+    expect(pollExpiryText(stale, now, "whatsapp", WHATSAPP)).toBe("");
+    expect(pollFooter(stale, pollTally(stale), now, "whatsapp", WHATSAPP)).toBe(
+      "7 votes",
+    );
+    // Instagram provider closed: results only, Closed footer, no early Close.
+    const igClosed = poll({
+      native: true,
+      closed: true,
+      totals: [{ option_id: "a", count: 7 }],
+    });
+    const ig = pollCardState(
+      igClosed,
+      SOURCE_META.instagram.capabilities,
+      "u1",
+      "instagram",
+      true,
+      now,
+      true,
+    );
+    expect(ig.affordance).toBe("read_only");
+    expect(ig.acceptingVotes).toBe(false);
+    expect(ig.canClose).toBe(false);
+    expect(ig.expiry).toBe("Closed");
+    expect(ig.hint).toBeNull();
+    // Discord: finalized is closed, future expiry shows but cannot be closed.
+    const discordCaps = SOURCE_META.discord.capabilities;
+    const discordClosed = pollCardState(
+      igClosed,
+      discordCaps,
+      "u1",
+      "discord",
+      true,
+      now,
+    );
+    expect(discordClosed.affordance).toBe("read_only");
+    expect(discordClosed.canClose).toBe(false);
+    expect(discordClosed.expiry).toBe("Closed");
+    const discordExpiring = poll({
+      native: true,
+      expires_at: new Date(now + 3 * 60 * 60 * 1000).toISOString(),
+      totals: [{ option_id: "a", count: 7 }],
+    });
+    expect(
+      pollCardState(
+        discordExpiring,
+        discordCaps,
+        "u1",
+        "discord",
+        true,
+        now,
+      ),
+    ).toMatchObject({
+      affordance: "read_only",
+      canClose: false,
+      expiry: "Closes in 3 h",
+    });
+    expect(
+      pollFooter(discordExpiring, pollTally(discordExpiring), now, "discord", discordCaps),
+    ).toBe("7 votes · Closes in 3 h");
+    // Matrix: an author can close an open native poll, and closed is respected.
+    const matrixCaps = SOURCE_META.matrix.capabilities;
+    const matrixOpen = poll({ native: true });
+    const matrix = pollCardState(
+      matrixOpen,
+      matrixCaps,
+      "u1",
+      "matrix",
+      true,
+      now,
+    );
+    expect(matrix.canClose).toBe(true);
+    expect(matrix.affordance).toBe("read_only"); // no vote transport on Matrix
+    expect(matrix.hint).toBe("Results only");
+    const matrixClosed = pollCardState(
+      igClosed,
+      matrixCaps,
+      "u1",
+      "matrix",
+      true,
+      now,
+    );
+    expect(matrixClosed.canClose).toBe(false);
+    expect(matrixClosed.expiry).toBe("Closed");
+    expect(matrixClosed.hint).toBeNull();
   });
 
   it("labels voters with a fallback instead of dropping the nameless", () => {

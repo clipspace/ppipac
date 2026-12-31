@@ -1687,14 +1687,131 @@ export function pollPercent(count: number, total: number): number {
   return Math.round((count / total) * 100);
 }
 
-export function pollExpired(poll: Poll, now = Date.now()): boolean {
+/**
+ * What a poll's own lifecycle fields mean for a source. WhatsApp native polls
+ * cannot be closed or expired by anyone, so any stale `closed` / `expires_at`
+ * cached from an older bridge is ignored and the poll stays open and votable.
+ * Sources whose providers genuinely finalize or expire polls keep those flags;
+ * Matrix has no expiry but can be closed, and Discord only finalizes on its
+ * own schedule (no early close from ppipac). Local polls always honour both.
+ */
+export interface PollStateRules {
+  /** The provider can genuinely close/finalize the poll; `closed` is real. */
+  honoursClosed: boolean;
+  /** The source supports poll expiry; `expires_at` is real. */
+  honoursExpiry: boolean;
+  /** This account may close a native poll from ppipac on this source. */
+  canCloseNative: boolean;
+}
+
+function optionalCapabilityBoolean(
+  capabilities: Capabilities | null | undefined,
+  keys: readonly string[],
+): boolean | undefined {
+  if (!capabilities) return undefined;
+  const record = capabilities as unknown as Record<string, unknown>;
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "boolean") return value;
+  }
+  return undefined;
+}
+
+export function pollStateRules(
+  poll: Pick<Poll, "native">,
+  source: ChatSource | null | undefined,
+  capabilities?: Capabilities | null,
+): PollStateRules {
+  if (!poll.native) {
+    return { honoursClosed: true, honoursExpiry: true, canCloseNative: false };
+  }
+  // Hard override even if an older server still advertises stale capabilities.
+  if (source === "whatsapp") {
+    return { honoursClosed: false, honoursExpiry: false, canCloseNative: false };
+  }
+  if ((source as string | null | undefined) === "mock") {
+    return { honoursClosed: true, honoursExpiry: true, canCloseNative: true };
+  }
+  const declaredClose = optionalCapabilityBoolean(capabilities, [
+    "native_poll_close",
+    "poll_close",
+  ]);
+  const declaredExpiry = optionalCapabilityBoolean(capabilities, [
+    "native_poll_expiry",
+    "poll_expiry",
+  ]);
+  const nativeSupported = supports(capabilities, "native_polls");
+  const close = (fallback: boolean): boolean =>
+    nativeSupported && (declaredClose ?? fallback);
+  switch (source) {
+    case "matrix":
+      // Matrix polls can be closed from ppipac, but have no server expiry.
+      return {
+        honoursClosed: true,
+        // Respect an explicit capability if a future server adds expiry.
+        honoursExpiry: declaredExpiry ?? false,
+        canCloseNative: close(true),
+      };
+    case "instagram":
+      // Instagram user sessions cannot close polls; the provider can end one.
+      return {
+        honoursClosed: true,
+        honoursExpiry: declaredExpiry ?? true,
+        canCloseNative: close(false),
+      };
+    case "discord":
+      // Discord polls finalize on their own duration; there is no early close.
+      return {
+        honoursClosed: true,
+        honoursExpiry: declaredExpiry ?? true,
+        canCloseNative: close(false),
+      };
+    case "telegram":
+      // Telegram bot polls can close; user sessions cannot (they also cannot
+      // create native polls). Respect an explicit close capability when sent.
+      return {
+        honoursClosed: true,
+        honoursExpiry: declaredExpiry ?? true,
+        canCloseNative: close(capabilities?.native_poll_create !== false),
+      };
+    case "slack":
+      // Slack native polls are normally disabled; bridge-created native polls
+      // can still be closed when the account advertises native_polls.
+      return {
+        honoursClosed: true,
+        honoursExpiry: declaredExpiry ?? true,
+        canCloseNative: close(true),
+      };
+    default:
+      return {
+        honoursClosed: true,
+        honoursExpiry: declaredExpiry ?? true,
+        canCloseNative: close(false),
+      };
+  }
+}
+
+export function pollExpired(
+  poll: Poll,
+  now = Date.now(),
+  source?: ChatSource | null,
+  capabilities?: Capabilities | null,
+): boolean {
+  if (!pollStateRules(poll, source, capabilities).honoursExpiry) return false;
   if (!poll.expires_at) return false;
   const expires = new Date(poll.expires_at).getTime();
   return Number.isFinite(expires) && expires <= now;
 }
 
-export function pollIsOpen(poll: Poll, now = Date.now()): boolean {
-  return !poll.closed && !pollExpired(poll, now);
+export function pollIsOpen(
+  poll: Poll,
+  now = Date.now(),
+  source?: ChatSource | null,
+  capabilities?: Capabilities | null,
+): boolean {
+  const rules = pollStateRules(poll, source, capabilities);
+  const closed = rules.honoursClosed && poll.closed;
+  return !closed && !pollExpired(poll, now, source, capabilities);
 }
 
 export function selectedPollOptions(poll: Poll, voterId: string): string[] {
@@ -1742,7 +1859,7 @@ export function canVoteInPoll(
   now = Date.now(),
   account?: Pick<BridgeAccount, "id"> | boolean | null,
 ): boolean {
-  if (!pollIsOpen(poll, now)) return false;
+  if (!pollIsOpen(poll, now, source, capabilities)) return false;
   if (poll.native) {
     return (
       supports(capabilities, "native_polls") &&
@@ -1784,19 +1901,22 @@ export function canCreateNativePoll(
 }
 
 /**
- * Only local ppipac polls can be closed from the app. Native polls are closed
- * by the network itself (WhatsApp's linked device answers
- * `409 unsupported_capability`, and the other bridges do not close bot polls),
- * so the Close action is never offered for them.
+ * Close is offered for local ppipac polls where the account supports them, or
+ * for a native poll only when the source itself can close one (Matrix, Telegram
+ * bots, and Slack's bridge-created polls). WhatsApp and Instagram native polls
+ * cannot be closed by the user, and Discord only finalizes by expiry.
  */
 export function canClosePoll(
   poll: Poll,
   capabilities: Capabilities | null | undefined,
   isMine: boolean,
   now = Date.now(),
+  source?: ChatSource | null,
 ): boolean {
-  if (!isMine || !pollIsOpen(poll, now)) return false;
-  if (poll.native) return false;
+  if (!isMine || !pollIsOpen(poll, now, source, capabilities)) return false;
+  if (poll.native) {
+    return pollStateRules(poll, source, capabilities).canCloseNative;
+  }
   return supports(capabilities, "local_polls");
 }
 
@@ -1854,10 +1974,22 @@ export function votersForOption(poll: Poll, optionId: string): PollVoter[] {
   return [...fromVotes.values()];
 }
 
-export function pollExpiryLabel(poll: Poll, now = Date.now()): string {
-  if (poll.closed) return translateCurrent("beta.pollClosed");
-  if (!poll.expires_at) return translateCurrent("beta.pollNoExpiry");
-  if (pollExpired(poll, now)) return translateCurrent("beta.pollExpired");
+export function pollExpiryLabel(
+  poll: Poll,
+  now = Date.now(),
+  source?: ChatSource | null,
+  capabilities?: Capabilities | null,
+): string {
+  const rules = pollStateRules(poll, source, capabilities);
+  if (rules.honoursClosed && poll.closed) {
+    return translateCurrent("beta.pollClosed");
+  }
+  if (!poll.expires_at || !rules.honoursExpiry) {
+    return translateCurrent("beta.pollNoExpiry");
+  }
+  if (pollExpired(poll, now, source, capabilities)) {
+    return translateCurrent("beta.pollExpired");
+  }
   const remaining = new Date(poll.expires_at).getTime() - now;
   const minutes = Math.max(1, Math.round(remaining / 60_000));
   if (minutes < 60) {

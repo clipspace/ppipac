@@ -121,7 +121,9 @@ export function PollComposer({
         options: validated.options,
         multiple,
         anonymous,
-        expires_at: expiryIso(expiry),
+        // Sources without a wire expiry field (WhatsApp/Matrix native) never
+        // send an expiry at all; others keep the existing null/date shape.
+        ...(view.showExpiryOptions ? { expires_at: expiryIso(expiry) } : {}),
       });
       onClose();
     } catch (cause) {

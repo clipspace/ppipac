@@ -3,22 +3,16 @@ import { useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 
 import type { Capabilities, ChatSource, Poll } from "@/lib/types";
-import {
-  canClosePoll,
-  selectedPollOptions,
-  votersForOption,
-} from "@/lib/beta";
+import { selectedPollOptions, votersForOption } from "@/lib/beta";
 import { pollVoteFailure } from "@/lib/poll-error";
 import { ballotToSend, nextPollBallot, sameBallot } from "@/lib/poll-select";
 import {
+  pollCardState,
   pollChoiceShape,
   pollCountLabel,
-  pollExpiryText,
-  pollHint,
   pollOptionRows,
   pollPrompt,
   pollTally,
-  pollVoteAffordance,
   pollVoterLabel,
   pollVotesLabel,
   pollVotesLinkLabel,
@@ -92,19 +86,17 @@ export function PollCard({
   // included; a voter without a name renders under the fallback label.
   const canViewVotes = knownVoters > 0;
   // One of three looks: an offer to vote, a settled ballot that can still be
-  // changed or taken back, or results only.
-  const affordance = pollVoteAffordance(
+  // changed or taken back, or results only, plus the source-aware close and
+  // expiry state (WhatsApp native polls are always open and have no footer).
+  const { affordance, acceptingVotes, canClose, hint, expiry } = pollCardState(
     poll,
     capabilities,
     userId,
     source,
+    isMine,
     undefined,
     accountBacked,
   );
-  const acceptingVotes = affordance !== "read_only";
-  const canClose = canClosePoll(poll, capabilities, isMine);
-  const hint = pollHint(poll, affordance);
-  const expiry = pollExpiryText(poll);
   const submitting = pending || busy;
   // A native single-choice poll is one tap, like the network's own app. The
   // others keep an explicit submit so a multi-select can be finished.

@@ -29,4 +29,14 @@ describe("poll composer presentation", () => {
     expect(view.defaultAnonymous).toBe(false);
     expect(view.subtitle).toBe("Native poll on Telegram");
   });
+
+  it("hides expiry where the native wire has no expiry field", () => {
+    // Matrix native polls also have no server-side expiry.
+    const matrix = pollComposerPresentation(true, "matrix");
+    expect(matrix.showExpiryOptions).toBe(false);
+    // Local polls on Matrix still expire normally.
+    expect(pollComposerPresentation(false, "matrix").showExpiryOptions).toBe(true);
+    // Telegram and Discord native polls keep expiry.
+    expect(pollComposerPresentation(true, "discord").showExpiryOptions).toBe(true);
+  });
 });

@@ -46,6 +46,7 @@ import {
   pollFromResponse,
   pollExpiryLabel,
   pollIsOpen,
+  pollStateRules,
   pollKind,
   pollPercent,
   pollCreationReadOnly,
@@ -705,21 +706,109 @@ describe("poll helpers", () => {
     expect(canClosePoll(p, CAPS, false)).toBe(false);
   });
 
-  it("never offers Close on a native poll, even to its author", () => {
+  it("offers Close only where the source can close a poll", () => {
     const p = poll({ native: true });
-    for (const source of ["whatsapp", "telegram", "discord", "slack"] as const) {
+    // WhatsApp/Instagram user/Discord native polls cannot be closed early;
+    // Slack native polls are disabled while bridge-created ones can close.
+    for (const source of ["whatsapp", "instagram", "discord", "slack"] as const) {
       expect(
-        canClosePoll(p, SOURCE_META[source].capabilities, true),
+        canClosePoll(
+          p,
+          SOURCE_META[source].capabilities,
+          true,
+          undefined,
+          source,
+        ),
         source,
       ).toBe(false);
     }
-    // Local ppipac polls still close where local_polls is advertised.
+    // Matrix and Telegram bot native polls can be closed by their author.
     expect(
-      canClosePoll(poll(), SOURCE_META.whatsapp.capabilities, true),
+      canClosePoll(p, SOURCE_META.matrix.capabilities, true, undefined, "matrix"),
     ).toBe(true);
     expect(
-      canClosePoll(poll(), { ...CAPS, local_polls: false }, true),
+      canClosePoll(p, SOURCE_META.matrix.capabilities, false, undefined, "matrix"),
     ).toBe(false);
+    expect(
+      canClosePoll(
+        p,
+        SOURCE_META.telegram.capabilities,
+        true,
+        undefined,
+        "telegram",
+      ),
+    ).toBe(true);
+    // A Telegram user session cannot create/close native polls.
+    expect(
+      canClosePoll(
+        p,
+        { ...SOURCE_META.telegram.capabilities, native_poll_create: false },
+        true,
+        undefined,
+        "telegram",
+      ),
+    ).toBe(false);
+    expect(
+      canClosePoll(
+        p,
+        {
+          ...SOURCE_META.telegram.capabilities,
+          native_poll_close: false,
+        } as typeof CAPS,
+        true,
+        undefined,
+        "telegram",
+      ),
+    ).toBe(false);
+    // Local ppipac polls still close where local_polls is advertised.
+    expect(
+      canClosePoll(poll(), SOURCE_META.whatsapp.capabilities, true, undefined, "whatsapp"),
+    ).toBe(true);
+    expect(
+      canClosePoll(poll(), { ...CAPS, local_polls: false }, true, undefined, "telegram"),
+    ).toBe(false);
+  });
+
+  it("keeps a stale WhatsApp native poll open regardless of closed/expiry", () => {
+    const now = Date.parse("2026-01-01T12:00:00Z");
+    const stale = poll({
+      native: true,
+      closed: true,
+      expires_at: "2026-01-01T11:00:00Z",
+    });
+    const whatsapp = SOURCE_META.whatsapp.capabilities;
+    expect(pollStateRules(stale, "whatsapp", whatsapp)).toEqual({
+      honoursClosed: false,
+      honoursExpiry: false,
+      canCloseNative: false,
+    });
+    expect(pollIsOpen(stale, now, "whatsapp", whatsapp)).toBe(true);
+    expect(canVoteInPoll(stale, whatsapp, "whatsapp", now)).toBe(true);
+    expect(canCastPollVote(stale, whatsapp, "u1", "whatsapp", now)).toBe(true);
+    expect(canClosePoll(stale, whatsapp, true, now, "whatsapp")).toBe(false);
+    expect(pollExpiryLabel(stale, now, "whatsapp", whatsapp)).toBe("No expiry");
+  });
+
+  it("honours provider closed/expiry for Instagram, Discord and Telegram", () => {
+    const now = Date.parse("2026-01-01T12:00:00Z");
+    const expired = poll({ native: true, expires_at: "2026-01-01T11:00:00Z" });
+    const closed = poll({ native: true, closed: true });
+    expect(
+      pollIsOpen(closed, now, "instagram", SOURCE_META.instagram.capabilities),
+    ).toBe(false);
+    expect(
+      pollIsOpen(expired, now, "discord", SOURCE_META.discord.capabilities),
+    ).toBe(false);
+    expect(
+      pollIsOpen(closed, now, "telegram", SOURCE_META.telegram.capabilities),
+    ).toBe(false);
+    // Matrix has no expiry but does honour closed.
+    expect(
+      pollIsOpen(closed, now, "matrix", SOURCE_META.matrix.capabilities),
+    ).toBe(false);
+    expect(
+      pollIsOpen(expired, now, "matrix", SOURCE_META.matrix.capabilities),
+    ).toBe(true);
   });
 
   it("keeps only one option for a single-choice poll", () => {

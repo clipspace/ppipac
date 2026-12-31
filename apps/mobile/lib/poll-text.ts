@@ -6,11 +6,13 @@
  */
 
 import {
+  canClosePoll,
   canVoteInPoll,
   hasVotedInPoll,
   mergePollTotals,
   pollExpiryLabel,
   pollIsOpen,
+  pollStateRules,
   pollTotals,
   pollVoteCount,
   votersForOption,
@@ -139,8 +141,18 @@ export function pollVotesLinkLabel(tally: PollTally): string {
 }
 
 /** Closed/expiry note for the card footer; empty when the poll never expires. */
-export function pollExpiryText(poll: Poll, now = Date.now()): string {
-  return poll.closed || poll.expires_at ? pollExpiryLabel(poll, now) : "";
+export function pollExpiryText(
+  poll: Poll,
+  now = Date.now(),
+  source?: ChatSource | null,
+  capabilities?: Capabilities | null,
+): string {
+  const rules = pollStateRules(poll, source, capabilities);
+  const closed = rules.honoursClosed && poll.closed;
+  const expiring = rules.honoursExpiry && Boolean(poll.expires_at);
+  return closed || expiring
+    ? pollExpiryLabel(poll, now, source, capabilities)
+    : "";
 }
 
 /** `7 votes`, the unknown tally, plus the closed/expiry state. */
@@ -148,9 +160,11 @@ export function pollFooter(
   poll: Poll,
   tally: PollTally,
   now = Date.now(),
+  source?: ChatSource | null,
+  capabilities?: Capabilities | null,
 ): string {
   const votes = pollVotesLabel(tally);
-  const expiry = pollExpiryText(poll, now);
+  const expiry = pollExpiryText(poll, now, source, capabilities);
   return expiry ? `${votes} · ${expiry}` : votes;
 }
 
@@ -329,10 +343,50 @@ export function pollHint(
   poll: Poll,
   affordance: PollVoteAffordance,
   now = Date.now(),
+  source?: ChatSource | null,
+  capabilities?: Capabilities | null,
 ): string | null {
   if (affordance === "settled") return translateCurrent("poll.youVoted");
-  if (affordance === "read_only" && pollIsOpen(poll, now)) {
+  if (
+    affordance === "read_only" &&
+    pollIsOpen(poll, now, source, capabilities)
+  ) {
     return translateCurrent("poll.resultsOnly");
   }
   return null;
+}
+
+/** One pure card-state view so the component and tests share the same gates. */
+export interface PollCardState {
+  affordance: PollVoteAffordance;
+  acceptingVotes: boolean;
+  canClose: boolean;
+  hint: string | null;
+  expiry: string;
+}
+
+export function pollCardState(
+  poll: Poll,
+  capabilities: Capabilities | null | undefined,
+  voterId: string,
+  source: ChatSource | null | undefined,
+  isMine: boolean,
+  now = Date.now(),
+  accountBacked = false,
+): PollCardState {
+  const affordance = pollVoteAffordance(
+    poll,
+    capabilities,
+    voterId,
+    source,
+    now,
+    accountBacked,
+  );
+  return {
+    affordance,
+    acceptingVotes: affordance !== "read_only",
+    canClose: canClosePoll(poll, capabilities, isMine, now, source),
+    hint: pollHint(poll, affordance, now, source, capabilities),
+    expiry: pollExpiryText(poll, now, source, capabilities),
+  };
 }

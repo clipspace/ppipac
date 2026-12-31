@@ -30,10 +30,13 @@ export function pollComposerPresentation(
   /*
    * WhatsApp's wire default is a public poll (hideParticipantName unset); the
    * bridge only hides voters when the caller explicitly asks for anonymous.
-   * So the audience control is real everywhere. WhatsApp still has no expiry
-   * field on the message, so that control stays hidden there.
+   * So the audience control is real everywhere. WhatsApp and Matrix native
+   * polls have no expiry field on the wire, so that control stays hidden
+   * there (local polls on those sources still expire normally).
    */
-  const showExpiryOptions = !(native && source === "whatsapp");
+  const showExpiryOptions = !(
+    native && (source === "whatsapp" || source === "matrix")
+  );
   return {
     native,
     showAudienceOptions: true,
