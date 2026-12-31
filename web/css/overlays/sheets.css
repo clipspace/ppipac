@@ -1,0 +1,478 @@
+/* Orbit — overlays: onboarding/auth, sheets (create, new chat, settings),
+   story viewer, lightbox, reaction tray, context menu, snackbar.
+   Only sheets, the reaction tray and the context menu use glass. */
+
+/* ==========================================================================
+   1. Shared overlay mechanics
+   ========================================================================== */
+.overlay {
+  position: fixed;
+  inset: 0;
+  display: none;
+}
+
+#open-create:checked ~ .app-shell .overlay[data-sheet="create"],
+#open-newchat:checked ~ .app-shell .overlay[data-sheet="newchat"],
+#open-settings:checked ~ .app-shell .overlay[data-sheet="settings"] {
+  display: flex;
+}
+
+.overlay--sheet {
+  z-index: 60;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+@media (min-width: 600px) {
+  .overlay--sheet {
+    align-items: center;
+    padding: 24px;
+  }
+}
+
+.scrim {
+  position: absolute;
+  inset: 0;
+  display: block;
+  background: var(--scrim);
+  cursor: pointer;
+  animation: fade-in var(--d2) var(--standard);
+}
+
+.sheet {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 560px;
+  max-height: 90dvh;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  backdrop-filter: blur(24px) saturate(140%);
+  border: 1px solid var(--glass-border);
+  border-bottom: 0;
+  box-shadow: var(--e2);
+  overflow: hidden;
+  padding-bottom: env(safe-area-inset-bottom);
+  animation: sheet-up var(--d4) var(--spring-soft);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .sheet {
+    background: var(--glass-solid);
+  }
+}
+
+@keyframes sheet-up {
+  from { opacity: 0.6; transform: translateY(48px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes dialog-in {
+  from { opacity: 0; transform: translateY(12px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (min-width: 600px) {
+  .sheet {
+    max-height: min(86dvh, 780px);
+    border-radius: var(--r-sheet);
+    border-bottom: 1px solid var(--glass-border);
+    box-shadow: var(--e2-dialog);
+    padding-bottom: 0;
+    animation: dialog-in var(--d3) var(--spring-snappy);
+  }
+
+  .sheet__grab {
+    display: none;
+  }
+}
+
+.sheet__grab {
+  width: 40px;
+  height: 4px;
+  flex: none;
+  margin: 8px auto 0;
+  border-radius: 999px;
+  background: var(--outline);
+}
+
+.sheet__head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 52px;
+  padding: 4px 6px 4px 20px;
+}
+
+.sheet__title {
+  font: 600 var(--fs-title) / var(--lh-title) var(--font-ui);
+  color: var(--text);
+}
+
+.sheet__sub {
+  margin: -2px 6px 8px 0;
+  font: 400 var(--fs-body-sm) / 20px var(--font-ui);
+  color: var(--text-2);
+}
+
+.sheet__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 16px 20px;
+  scrollbar-width: thin;
+}
+
+.sheet--settings {
+  max-width: 580px;
+}
+
+.sheet--settings .sheet__body {
+  padding-bottom: 24px;
+}
+
+/* ==========================================================================
+   2. Create / attachment sheet
+   ========================================================================== */
+.create-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  padding-top: 6px;
+}
+
+.create-tile {
+  min-height: 88px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 4px;
+  border-radius: var(--r-media);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: 500 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  transition: background-color var(--d2) var(--standard),
+    color var(--d2) var(--standard), transform var(--d1) var(--standard);
+}
+
+.create-tile .icon {
+  width: 24px;
+  height: 24px;
+}
+
+.create-tile:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.create-tile:active {
+  transform: scale(0.96);
+}
+
+/* ==========================================================================
+   3. New chat sheet
+   ========================================================================== */
+.sheet--newchat .sheet__body {
+  padding-top: 2px;
+}
+
+.sheet-search {
+  margin: 0 4px 10px;
+}
+
+.people-title {
+  margin: 14px 10px 6px;
+  font: 600 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+  color: var(--text-3);
+}
+
+.people-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.person-row {
+  width: 100%;
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px;
+  border-radius: var(--r-media);
+  color: inherit;
+  text-align: left;
+  transition: background-color var(--d2) var(--standard);
+}
+
+.person-row:hover {
+  background: var(--surface-2);
+}
+
+.person-row__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.person-row__name {
+  font: 600 var(--fs-body) / var(--lh-body) var(--font-ui);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.person-row__sub {
+  font: 400 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.person-row__go {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--cobalt-tint);
+  color: var(--cobalt-tint-text);
+}
+
+.person-row__go .icon {
+  width: 18px;
+  height: 18px;
+}
+
+.quick-row {
+  width: 100%;
+  min-height: 56px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px;
+  border-radius: var(--r-media);
+  color: var(--text);
+  font: 500 var(--fs-body) / var(--lh-body) var(--font-ui);
+  text-align: left;
+  transition: background-color var(--d2) var(--standard);
+}
+
+.quick-row:hover {
+  background: var(--surface-2);
+}
+
+.quick-row__icon {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-btn);
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.quick-row__sub {
+  display: block;
+  font: 400 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  color: var(--text-3);
+}
+
+.quick-row .icon--chevron {
+  width: 18px;
+  height: 18px;
+  color: var(--text-3);
+}
+
+/* ==========================================================================
+   4. Settings sheet
+   ========================================================================== */
+.settings-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 8px 12px;
+}
+
+.settings-profile__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-profile__name {
+  font: 600 var(--fs-title-sm) / var(--lh-title-sm) var(--font-ui);
+  color: var(--text);
+}
+
+.settings-profile__handle {
+  font: 400 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+  color: var(--text-2);
+}
+
+.group-title {
+  margin: 16px 12px 6px;
+  font: 600 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+  color: var(--text-3);
+}
+
+.group {
+  border-radius: var(--r-bubble);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  overflow: hidden;
+}
+
+.row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 8px 14px;
+  color: var(--text);
+}
+
+a.row,
+label.row,
+button.row {
+  width: 100%;
+  text-align: left;
+  transition: background-color var(--d2) var(--standard);
+}
+
+a.row:hover,
+label.row:hover,
+button.row:hover {
+  background: var(--surface-2);
+}
+
+.row + .row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50px;
+  right: 0;
+  height: 1px;
+  background: var(--hairline);
+}
+
+.row--stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 12px 14px 14px;
+}
+
+.row--stack + .row::before {
+  left: 14px;
+}
+
+.row__head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.row__icon {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  color: var(--text-2);
+}
+
+.row__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.row__label {
+  font: 500 var(--fs-body) / var(--lh-body) var(--font-ui);
+  color: var(--text);
+}
+
+.row__sub {
+  font: 400 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  color: var(--text-3);
+}
+
+.row__value {
+  flex: none;
+  font: 400 var(--fs-body-sm) / 20px var(--font-ui);
+  color: var(--text-2);
+}
+
+.row__chev {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--text-3);
+}
+
+.row--danger .row__label,
+.row--danger .row__icon {
+  color: var(--danger);
+}
+
+.row--danger:hover {
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+
+.row .switch {
+  margin-left: auto;
+}
+
+.seg--theme {
+  width: 100%;
+}
+
+.seg--theme .seg__opt {
+  gap: 6px;
+}
+
+.seg--theme .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.settings-note {
+  margin: 10px 12px 0;
+  font: 400 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  color: var(--text-3);
+}
+
+.status-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 999px;
+  background: var(--emerald);
+  vertical-align: 1px;
+}
+
+.settings-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font: 500 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  color: var(--text-2);
+}

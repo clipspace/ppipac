@@ -1,0 +1,177 @@
+/* ==========================================================================
+   8. Reaction tray and context menu (glass, floating; hidden until JS opens)
+   ========================================================================== */
+.reaction-tray {
+  position: fixed;
+  z-index: 55;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 999px;
+  box-shadow: var(--e1);
+}
+
+.reaction-tray__emoji {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  font-size: 20px;
+  line-height: 1;
+  transition: background-color var(--d2) var(--standard), transform var(--d1) var(--spring-snappy);
+}
+
+.reaction-tray__emoji:hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  transform: scale(1.15);
+}
+
+.reaction-tray__more {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--text-2);
+}
+
+.reaction-tray__more:hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 55;
+  min-width: 208px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-bubble);
+  box-shadow: var(--e2-dialog);
+}
+
+.context-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: var(--r-md);
+  color: var(--text);
+  font: 500 var(--fs-body-sm) / 20px var(--font-ui);
+  text-align: left;
+  transition: background-color var(--d2) var(--standard);
+}
+
+.context-menu__item:hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.context-menu__item .icon {
+  width: 18px;
+  height: 18px;
+  color: var(--text-2);
+}
+
+.context-menu__item--danger,
+.context-menu__item--danger .icon {
+  color: var(--danger);
+}
+
+/* ==========================================================================
+   9. Snackbar, offline banner, skeletons (state hooks for app.js)
+   ========================================================================== */
+.snackbar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(84px + env(safe-area-inset-bottom));
+  z-index: 90;
+  min-height: 48px;
+  max-width: calc(100% - 24px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 16px;
+  border-radius: var(--r-btn);
+  background: var(--text);
+  color: var(--bg);
+  font: 500 var(--fs-body-sm) / 20px var(--font-ui);
+  box-shadow: var(--e1);
+  animation: dialog-in var(--d3) var(--spring-snappy);
+}
+
+@media (min-width: 600px) {
+  .snackbar {
+    bottom: 24px;
+  }
+}
+
+.snackbar__text {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 0;
+}
+
+.snackbar__action {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  color: #9DB8FF;
+  font: 600 var(--fs-body-sm) / 1 var(--font-ui);
+  white-space: nowrap;
+}
+
+.snackbar__action:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.offline-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 8px 4px 16px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: 500 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+}
+
+.offline-banner button {
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 999px;
+  color: var(--cobalt-text);
+  font-weight: 600;
+}
+
+.sk {
+  border-radius: var(--r-sm);
+  background: var(--sk);
+  animation: sk-pulse 1.6s ease-in-out infinite;
+}
+
+.sk--circle { border-radius: 999px; }
+.sk--pill { border-radius: 999px; }
+.sk--media { border-radius: var(--r-bubble); }
+.sk--bubble { border-radius: var(--r-bubble); }
+
+@keyframes sk-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sk {
+    animation: none;
+    opacity: 0.8;
+  }
+}
+
+:root[data-motion="reduce"] .sk {
+  animation: none;
+  opacity: 0.8;
+}

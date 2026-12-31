@@ -1,0 +1,399 @@
+/* ==========================================================================
+   3. Shared controls
+   ========================================================================== */
+.icon-btn {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--text-2);
+  background: transparent;
+  transition: background-color var(--d2) var(--standard),
+    color var(--d2) var(--standard), transform var(--d1) var(--standard);
+}
+
+.icon-btn:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.icon-btn:active {
+  transform: scale(0.94);
+}
+
+.btn {
+  min-height: 44px;
+  height: 48px;
+  padding: 0 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: var(--r-btn);
+  font: 600 var(--fs-body) / 1 var(--font-ui);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color var(--d2) var(--standard),
+    color var(--d2) var(--standard), border-color var(--d2) var(--standard),
+    transform var(--d1) var(--standard), box-shadow var(--d2) var(--standard);
+}
+
+.btn:active {
+  transform: scale(0.97);
+}
+
+.btn--primary {
+  background: var(--cobalt);
+  color: var(--on-cobalt);
+  border: 1px solid transparent;
+}
+
+.btn--primary:hover {
+  background: var(--cobalt-press);
+}
+
+.btn--secondary {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--outline);
+}
+
+.btn--secondary:hover {
+  background: var(--surface-2);
+  border-color: var(--text-3);
+}
+
+.btn--text {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  background: transparent;
+  color: var(--cobalt-text);
+}
+
+.btn--text:hover {
+  background: var(--cobalt-tint);
+}
+
+.btn--danger {
+  background: transparent;
+  color: var(--danger);
+  border: 1px solid currentColor;
+}
+
+.btn--danger:hover {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+
+.btn--sm {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 14px;
+  font-size: var(--fs-meta);
+  border-radius: 999px;
+}
+
+.btn--wide {
+  width: 100%;
+}
+
+.btn--icon {
+  width: 44px;
+  min-width: 44px;
+  padding: 0;
+}
+
+.btn:disabled,
+.btn[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* Wordmark */
+.wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 700 var(--fs-wordmark) / var(--lh-wordmark) var(--font-display);
+  letter-spacing: -0.02em;
+  text-transform: lowercase;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.wordmark__mark {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  overflow: visible;
+}
+
+/* Avatars: initials on six solid tones */
+.avatar {
+  --av-size: 40px;
+  width: var(--av-size);
+  height: var(--av-size);
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--tone-3);
+  color: #FFFFFF;
+  font: 600 calc(var(--av-size) * 0.4) / 1 var(--font-ui);
+  letter-spacing: 0;
+  overflow: hidden;
+  text-decoration: none;
+}
+
+.avatar--sm { --av-size: 32px; }
+.avatar--36 { --av-size: 36px; }
+.avatar--40 { --av-size: 40px; }
+.avatar--52 { --av-size: 52px; }
+.avatar--88 { --av-size: 88px; font-size: 30px; }
+
+.tone-1 { background: var(--tone-1); }
+.tone-2 { background: var(--tone-2); }
+.tone-3 { background: var(--tone-3); }
+.tone-4 { background: var(--tone-4); }
+.tone-5 { background: var(--tone-5); }
+.tone-6 { background: var(--tone-6); }
+
+.badge {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--cobalt);
+  color: var(--on-cobalt);
+  font: 700 var(--fs-caption) / 1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.chip {
+  height: 36px;
+  padding: 0 14px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: 500 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+  transition: background-color var(--d2) var(--standard),
+    color var(--d2) var(--standard), transform var(--d1) var(--standard);
+}
+
+.chip:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.chip:active {
+  transform: scale(0.97);
+}
+
+.chip[aria-pressed="true"],
+.chip.is-active {
+  background: var(--cobalt);
+  color: var(--on-cobalt);
+  font-weight: 600;
+}
+
+/* Segmented control */
+.seg {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--surface-2);
+}
+
+.seg__opt {
+  position: relative;
+  flex: 1;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 999px;
+  color: var(--text-2);
+  font: 500 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: background-color var(--d3) var(--standard),
+    color var(--d3) var(--standard), box-shadow var(--d3) var(--standard);
+}
+
+.seg__opt input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.seg__opt:hover {
+  color: var(--text);
+}
+
+.seg__opt:has(input:checked) {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: var(--e1);
+}
+
+.seg__opt:has(input:focus-visible) {
+  outline: 2px solid var(--focus-ring, var(--cobalt-text));
+  outline-offset: 2px;
+}
+
+/* Fields */
+.field-label {
+  display: block;
+  margin: 0 0 6px 2px;
+  font: 500 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+  color: var(--text-2);
+}
+
+.field {
+  width: 100%;
+  height: 48px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--r-btn);
+  background: var(--surface-2);
+  color: var(--text);
+  font: 400 var(--fs-body) / var(--lh-body) var(--font-ui);
+  transition: border-color var(--d2) var(--standard), background-color var(--d2) var(--standard);
+}
+
+.field::placeholder {
+  color: var(--text-3);
+}
+
+.field:hover {
+  background: var(--surface-3);
+}
+
+.field:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--cobalt-text));
+  outline-offset: 2px;
+  background: var(--surface);
+}
+
+.field--auth {
+  height: 52px;
+}
+
+.field-wrap {
+  position: relative;
+}
+
+.field-wrap .field {
+  padding-right: 48px;
+}
+
+.field-wrap__btn {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--text-3);
+}
+
+.field-wrap__btn:hover {
+  color: var(--text);
+  background: var(--surface-3);
+}
+
+/* Toggle */
+.switch {
+  position: relative;
+  width: 44px;
+  height: 26px;
+  flex: none;
+  display: inline-block;
+}
+
+.switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  z-index: 1;
+}
+
+.switch__track {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--surface-3);
+  border: 1px solid var(--outline);
+  transition: background-color var(--d2) var(--standard), border-color var(--d2) var(--standard);
+}
+
+.switch__track::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: #FFFFFF;
+  box-shadow: 0 1px 3px rgba(16, 19, 24, 0.25);
+  transition: transform var(--d2) var(--standard);
+}
+
+.switch input:checked + .switch__track {
+  background: var(--cobalt);
+  border-color: var(--cobalt);
+}
+
+.switch input:checked + .switch__track::after {
+  transform: translateX(18px);
+}
+
+.switch input:focus-visible + .switch__track {
+  outline: 2px solid var(--focus-ring, var(--cobalt-text));
+  outline-offset: 2px;
+}
+
+/* Checkbox (auth terms) */
+.check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font: 400 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.check input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--cobalt);
+}

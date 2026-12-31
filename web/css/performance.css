@@ -1,0 +1,111 @@
+/* Orbit — performance layer: lightweight defaults for slow mobile data.
+
+   - content-visibility skips painting offscreen feed/profile tiles.
+   - images use flat token backgrounds until decoded (no layout shift).
+   - html[data-data-saver="on"] (set by js/core/data-saver.js from manual
+     toggle, Save-Data or 2g/3g effective type) drops blur, shadows and
+     non-essential motion, and avoids downloading extra font subsets.
+   - prefers-reduced-data mirrors the same policy without JavaScript. */
+
+.post,
+.profile-tile,
+.explore-tile,
+.saved-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 420px;
+}
+
+.profile-tile,
+.explore-tile {
+  contain-intrinsic-size: auto 180px;
+}
+
+img {
+  background-color: var(--surface-2);
+  color: transparent;
+}
+
+img[loading="lazy"] {
+  content-visibility: auto;
+}
+
+/* Manual toggle, Save-Data header or slow Network Information type */
+html[data-data-saver="on"] *,
+html[data-data-saver="on"] *::before,
+html[data-data-saver="on"] *::after {
+  animation-duration: 1ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 1ms !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-data-saver="on"] .glass,
+html[data-data-saver="on"] .dock,
+html[data-data-saver="on"] .composer,
+html[data-data-saver="on"] .thread__bar,
+html[data-data-saver="on"] .sheet,
+html[data-data-saver="on"] .reaction-tray,
+html[data-data-saver="on"] .context-menu {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background: var(--glass-solid);
+}
+
+html[data-data-saver="on"] .dock,
+html[data-data-saver="on"] .reel__frame,
+html[data-data-saver="on"] .story,
+html[data-data-saver="on"] .lightbox__zoom {
+  box-shadow: none;
+}
+
+html[data-data-saver="on"] .reel__disc,
+html[data-data-saver="on"] .sk {
+  animation: none !important;
+}
+
+html[data-data-saver="on"] .reel__media,
+html[data-data-saver="on"] .story__media {
+  filter: saturate(0.92);
+}
+
+@media (prefers-reduced-data: reduce) {
+  .glass,
+  .dock,
+  .composer,
+  .thread__bar,
+  .sheet {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--glass-solid);
+  }
+
+  .reel__disc,
+  .sk,
+  .typing__dots span {
+    animation: none;
+  }
+
+  .dock,
+  .reel__frame,
+  .story,
+  .lightbox__zoom {
+    box-shadow: none;
+  }
+}
+
+.data-saver-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 20px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  background: var(--cobalt-tint);
+  color: var(--cobalt-tint-text);
+  font: 600 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+}
+
+html[data-data-saver="on"] .data-saver-chip {
+  background: var(--surface-3);
+  color: var(--text-2);
+}

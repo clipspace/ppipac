@@ -1,0 +1,203 @@
+/* Orbit — calls placeholder: log sheet, incoming/active call stage, controls.
+   Calls are a visual placeholder; no WebRTC transport is wired yet. */
+
+.calls-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 320px;
+  padding: 20px;
+  border-radius: var(--r-dialog);
+  background:
+    radial-gradient(circle at 50% 32%, var(--cobalt-tint), transparent 62%),
+    var(--surface);
+  border: 1px solid var(--hairline);
+  text-align: center;
+  overflow: hidden;
+}
+
+.calls-stage__who {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+}
+
+.calls-stage__name {
+  font: 600 var(--fs-title) / var(--lh-title) var(--font-ui);
+  color: var(--text);
+}
+
+.calls-stage__status {
+  font: 500 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+  color: var(--cobalt-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.calls-stage__note {
+  margin: 6px auto 0;
+  max-width: 34ch;
+  color: var(--text-2);
+  font: 400 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+}
+
+.calls-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding-top: 16px;
+}
+
+.call-ctl {
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text);
+  transition: background-color var(--d2) var(--standard), transform var(--d1) var(--standard);
+}
+
+.call-ctl:hover {
+  background: var(--surface-3);
+}
+
+.call-ctl:active {
+  transform: scale(0.94);
+}
+
+.call-ctl[aria-pressed="true"] {
+  background: var(--surface-3);
+  color: var(--cobalt-text);
+}
+
+.call-ctl--end {
+  background: var(--danger-fill);
+  color: var(--on-danger);
+}
+
+.call-ctl--end:hover {
+  background: var(--danger);
+  color: var(--on-danger);
+}
+
+.call-ctl--accept {
+  background: var(--cobalt);
+  color: var(--on-cobalt);
+}
+
+.call-ctl--accept:hover {
+  background: var(--cobalt-press);
+}
+
+.call-log {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.call-log__row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 60px;
+  padding: 8px 10px;
+  border-radius: var(--r-media);
+  text-align: left;
+  color: inherit;
+  transition: background-color var(--d2) var(--standard);
+}
+
+.call-log__row:hover {
+  background: var(--surface-2);
+}
+
+.call-log__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.call-log__name {
+  font: 600 var(--fs-body-sm) / 20px var(--font-ui);
+  color: var(--text);
+}
+
+.call-log__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: 400 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  color: var(--text-3);
+}
+
+.call-log__meta--missed {
+  color: var(--danger);
+}
+
+.call-log__meta .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.call-log__action {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--cobalt-text);
+}
+
+.call-log__action:hover {
+  background: var(--cobalt-tint);
+}
+
+.calls-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  background: var(--cobalt-tint);
+  color: var(--cobalt-tint-text);
+  font: 600 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+}
+
+.calls-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.calls-quick {
+  min-height: 76px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 4px;
+  border-radius: var(--r-media);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: 500 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+}
+
+.calls-quick:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.calls-quick .icon {
+  width: 22px;
+  height: 22px;
+}

@@ -1,0 +1,258 @@
+/* Orbit — extra sheets and global state previews: search/explore, saved,
+   calls placeholder, state gallery, offline banner trigger, skeleton feed and
+   empty/error feed states. No-JS clickable via state checkboxes. */
+
+/* Sheet visibility for the extra sheets */
+#open-search:checked ~ .app-shell .overlay[data-sheet="search"],
+#open-saved:checked ~ .app-shell .overlay[data-sheet="saved"],
+#open-calls:checked ~ .app-shell .overlay[data-sheet="calls"],
+#open-explore:checked ~ .app-shell .overlay[data-sheet="explore"],
+#open-states:checked ~ .app-shell .overlay[data-sheet="states"] {
+  display: flex;
+  animation: fade-in var(--d2) var(--standard);
+}
+
+.overlay[data-sheet="search"] .sheet,
+.overlay[data-sheet="explore"] .sheet {
+  max-width: 640px;
+}
+
+.overlay[data-sheet="calls"] .sheet {
+  max-width: 460px;
+}
+
+.overlay[data-sheet="states"] .sheet {
+  max-width: 620px;
+}
+
+.calls-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 4px 0;
+  justify-content: space-between;
+}
+
+/* Global offline banner: display when #state-offline is chosen */
+.offline-banner {
+  display: none;
+  position: relative;
+  z-index: 45;
+}
+
+#state-offline:checked ~ .app-shell .offline-banner {
+  display: flex;
+  min-height: 44px;
+}
+
+/* State preview hook classes on the feed */
+.sk-feed {
+  display: none;
+  padding: 12px 16px;
+  gap: 16px;
+  flex-direction: column;
+}
+
+#state-loading:checked ~ .app-shell .sk-feed {
+  display: flex;
+}
+
+#state-loading:checked ~ .app-shell .posts,
+#state-loading:checked ~ .app-shell .story-tray,
+#state-loading:checked ~ .app-shell .chips-row,
+#state-loading:checked ~ .app-shell .feed-end {
+  display: none;
+}
+
+.sk-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sk-row__text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sk-line {
+  height: 12px;
+  border-radius: 999px;
+}
+
+.sk-line--short { width: 36%; }
+.sk-line--mid { width: 62%; }
+.sk-line--wide { width: 88%; }
+
+.sk-feed__media {
+  height: 320px;
+  border-radius: var(--r-bubble);
+}
+
+.feed-state {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 40px 24px;
+  text-align: center;
+}
+
+.feed-state__art {
+  width: 72px;
+  height: 72px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--cobalt-tint);
+  color: var(--cobalt-tint-text);
+}
+
+.feed-state__title {
+  font: 600 var(--fs-title-sm) / var(--lh-title-sm) var(--font-ui);
+  color: var(--text);
+}
+
+.feed-state__copy {
+  max-width: 34ch;
+  font: 400 var(--fs-body-sm) / var(--lh-body-sm) var(--font-ui);
+  color: var(--text-2);
+}
+
+.feed-state--empty .feed-state__art {
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.feed-state--error .feed-state__art {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+}
+
+#state-empty:checked ~ .app-shell .feed-state--empty,
+#state-error:checked ~ .app-shell .feed-state--error {
+  display: flex;
+}
+
+#state-empty:checked ~ .app-shell .posts,
+#state-error:checked ~ .app-shell .posts,
+#state-empty:checked ~ .app-shell .story-tray,
+#state-error:checked ~ .app-shell .story-tray {
+  display: none;
+}
+
+#state-offline:checked ~ .app-shell .offline-banner {
+  display: flex;
+}
+
+#state-offline:checked ~ .app-shell .home-bar,
+#state-offline:checked ~ .app-shell .inbox__head,
+#state-offline:checked ~ .app-shell .profile-bar {
+  padding-top: 4px;
+}
+
+/* State preview cards inside the States sheet */
+.state-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--r-bubble);
+  background: var(--surface-2);
+  margin-bottom: 8px;
+}
+
+.state-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.state-card__title {
+  font: 600 var(--fs-body-sm) / 20px var(--font-ui);
+  color: var(--text);
+}
+
+.state-card__hint {
+  font: 400 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  color: var(--text-3);
+}
+
+.state-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.state-skeleton {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.state-skeleton .sk--circle { width: 40px; height: 40px; flex: none; }
+.state-skeleton .sk--pill { height: 12px; width: 40%; }
+.state-skeleton .sk--pill + .sk--pill { width: 62%; margin-top: 6px; }
+.state-skeleton__text { flex: 1; }
+
+.state-empty {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.state-empty__art {
+  width: 48px;
+  height: 48px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--cobalt-tint);
+  color: var(--cobalt-tint-text);
+}
+
+.state-empty__title {
+  font: 600 var(--fs-body-sm) / 20px var(--font-ui);
+  color: var(--text);
+}
+
+.state-empty__copy {
+  font: 400 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  color: var(--text-2);
+}
+
+.state-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.state-options label {
+  cursor: pointer;
+}
+
+.state-options input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.state-options label:has(input:checked) {
+  background: var(--cobalt);
+  color: var(--on-cobalt);
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .overlay[data-sheet="search"] .sheet,
+  .overlay[data-sheet="saved"] .sheet,
+  .overlay[data-sheet="calls"] .sheet,
+  .overlay[data-sheet="explore"] .sheet,
+  .overlay[data-sheet="states"] .sheet {
+    animation: none;
+  }
+}

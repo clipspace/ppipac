@@ -1,0 +1,99 @@
+/* Orbit — Slack-style threads glue. The engine panel itself lives in
+   js/orbit.css (.orbit-thread); these rules style the in-chat triggers and
+   reply-count links so they match Orbit tokens. */
+
+.thread-trigger {
+  position: relative;
+}
+
+.thread-trigger__count {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--cobalt);
+  color: var(--on-cobalt);
+  font: 700 11px / 1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.msg__thread-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  margin-top: 4px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  color: var(--cobalt-text);
+  font: 600 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+}
+
+.msg--out .msg__thread-link {
+  background: color-mix(in srgb, var(--bubble-out) 84%, var(--surface));
+  border-color: transparent;
+  color: #FFFFFF;
+}
+
+.msg__thread-link:hover {
+  border-color: var(--outline);
+}
+
+.msg__thread-link .icon {
+  width: 14px;
+  height: 14px;
+}
+
+/* Thread preview summary inside the chat header on desktop */
+.thread__context {
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  min-height: 36px;
+  background: var(--cobalt-tint);
+  color: var(--cobalt-tint-text);
+  font: 500 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+}
+
+@media (min-width: 600px) {
+  .thread__context {
+    display: flex;
+  }
+}
+
+/* Compact fallback when JavaScript is off: inline replies block */
+.thread-inline {
+  margin: 6px 0 0 12px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--hairline);
+  color: var(--text-2);
+  font: 400 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+}
+
+.thread-inline strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Engine overrides so the panel matches the showcase dark/light themes. */
+.orbit-thread {
+  background: var(--surface);
+  color: var(--text);
+  border-left-color: var(--hairline);
+}
+
+.orbit-thread__reply-text {
+  color: var(--text);
+}
+
+.orbit-thread__reply-time {
+  color: var(--text-3);
+}

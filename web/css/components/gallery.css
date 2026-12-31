@@ -1,0 +1,99 @@
+/* Orbit — gallery multi-photo picker wrapper and no-JS fallback grid.
+   The interactive engine component is styled in js/orbit.css (.orbit-gallery);
+   these rules cover the static fallback before hydration and the compact
+   photo strip embedded in the Create sheet. */
+
+.gallery-pick {
+  margin: 4px 0 8px;
+}
+
+.gallery-pick:not(.orbit-gallery) {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--r-media);
+  background: var(--surface-2);
+}
+
+.gallery-pick [data-gallery-item] {
+  position: relative;
+  display: block;
+  aspect-ratio: 1;
+  padding: 0;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  background: var(--surface-3);
+  cursor: pointer;
+}
+
+.gallery-pick [data-gallery-item] img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform var(--d4) var(--standard);
+}
+
+.gallery-pick [data-gallery-item]:hover img {
+  transform: scale(1.04);
+}
+
+.gallery-pick [data-gallery-item][data-selected="true"] {
+  outline: 2px solid var(--cobalt);
+  outline-offset: -2px;
+}
+
+/* Engine gallery inside a sheet: keep its own surface and hairlines */
+.sheet .orbit-gallery {
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-bubble);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.sheet .orbit-gallery__head {
+  padding: 10px 12px 4px;
+}
+
+.sheet .orbit-gallery__title {
+  color: var(--text);
+  font: 600 var(--fs-body-sm) / 20px var(--font-ui);
+}
+
+.sheet .orbit-gallery__hint {
+  color: var(--text-3);
+  font: 400 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+}
+
+.sheet .orbit-gallery__grid {
+  gap: 2px;
+  padding: 4px;
+}
+
+.sheet .orbit-gallery__tile {
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+
+.sheet .orbit-gallery__foot {
+  border-top-color: var(--hairline);
+  background: var(--surface);
+}
+
+/* Upload queue host in the create sheet */
+.upload-demo {
+  margin-top: 6px;
+}
+
+.upload-demo .orbit-uploads {
+  border-radius: var(--r-bubble);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.upload-demo__actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}

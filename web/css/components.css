@@ -1,0 +1,17 @@
+/* Orbit — component manifest. Every component family lives in its own file;
+   copy one file or rule block without pulling the rest. Load order:
+   controls -> navigation -> home -> chats -> bubbles (conversation + reels +
+   profile) -> rich chat extras -> slack threads -> calls -> search/explore/saved
+   -> gallery. Reels, profile and screens live in their own files too; this
+   manifest imports only unique rules to keep the initial payload lean. */
+@import url("./components/controls.css");
+@import url("./components/navigation.css");
+@import url("./components/home.css");
+@import url("./components/chats.css");
+@import url("./components/bubbles.css");
+@import url("./components/profile.css");
+@import url("./components/rich-chat.css");
+@import url("./components/slack.css");
+@import url("./components/calls.css");
+@import url("./components/search.css");
+@import url("./components/gallery.css");

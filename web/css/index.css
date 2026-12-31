@@ -1,0 +1,559 @@
+/* Orbit showcase entry — landing hero, framed live app demo and glue.
+   Component rules stay in css/components/* and css/overlays/*; tokens live in
+   css/tokens.css. No inline colours or one-off values: everything below reads
+   the Soft Signal token set. */
+
+/* ==========================================================================
+   1. Landing shell
+   ========================================================================== */
+.orbit-landing {
+  height: auto;
+  min-height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: auto;
+  background: var(--bg);
+}
+
+.landing-wrap {
+  width: 100%;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 0 clamp(16px, 3vw, 32px);
+}
+
+.landing-bar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 64px;
+  padding: 8px clamp(12px, 3vw, 32px);
+  background: var(--bg);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.landing-brand {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 8px 0 4px;
+  border-radius: var(--r-btn);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.landing-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 8px;
+}
+
+.landing-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 999px;
+  color: var(--text-2);
+  font: 500 var(--fs-body-sm) / 20px var(--font-ui);
+  text-decoration: none;
+  transition: background-color var(--d2) var(--standard), color var(--d2) var(--standard);
+}
+
+.landing-nav a:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.landing-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.landing-toggle {
+  min-height: 44px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  border: 1px solid var(--outline);
+  background: transparent;
+  color: var(--text);
+  font: 600 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+  white-space: nowrap;
+  transition: background-color var(--d2) var(--standard),
+    border-color var(--d2) var(--standard), color var(--d2) var(--standard),
+    transform var(--d1) var(--standard);
+}
+
+.landing-toggle:hover {
+  background: var(--surface-2);
+}
+
+.landing-toggle:active {
+  transform: scale(0.97);
+}
+
+.landing-toggle[aria-pressed="true"] {
+  background: var(--cobalt-tint);
+  border-color: transparent;
+  color: var(--cobalt-tint-text);
+}
+
+.landing-toggle .icon {
+  width: 18px;
+  height: 18px;
+}
+
+@media (max-width: 719px) {
+  .landing-nav {
+    display: none;
+  }
+}
+
+/* ==========================================================================
+   2. Hero and entry cards
+   ========================================================================== */
+.hero {
+  padding: clamp(32px, 6vw, 64px) 0 8px;
+}
+
+.hero__inner {
+  max-width: 780px;
+}
+
+.hero__wordmark {
+  margin-bottom: 12px;
+}
+
+.hero__title {
+  margin: 0;
+  font: 700 var(--fs-display) / var(--lh-display) var(--font-display);
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.hero__lead {
+  max-width: 58ch;
+  margin-top: 12px;
+  font: 400 var(--fs-body) / 23px var(--font-ui);
+  color: var(--text-2);
+}
+
+.hero__cta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.hero__meta {
+  margin-top: 14px;
+  font: 400 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+  color: var(--text-3);
+}
+
+.hero__meta strong {
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.entry-links {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 28px;
+}
+
+.entry-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 20px;
+  border-radius: var(--r-bubble);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--text);
+  text-decoration: none;
+  transition: border-color var(--d2) var(--standard),
+    transform var(--d2) var(--spring-snappy);
+}
+
+.entry-card:hover {
+  border-color: var(--outline);
+  transform: translateY(-2px);
+}
+
+.entry-card:active {
+  transform: scale(0.99);
+}
+
+.entry-card__art {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-btn);
+  background: var(--cobalt-tint);
+  color: var(--cobalt-tint-text);
+}
+
+.entry-card__art .icon {
+  width: 22px;
+  height: 22px;
+}
+
+.entry-card__title {
+  font: 600 var(--fs-title-sm) / var(--lh-title-sm) var(--font-ui);
+  color: var(--text);
+}
+
+.entry-card__copy {
+  flex: 1;
+  font: 400 var(--fs-body-sm) / 20px var(--font-ui);
+  color: var(--text-2);
+}
+
+.entry-card__foot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--cobalt-text);
+  font: 600 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+}
+
+.entry-card__foot .icon {
+  width: 16px;
+  height: 16px;
+  transition: transform var(--d2) var(--standard);
+}
+
+.entry-card:hover .entry-card__foot .icon {
+  transform: translateX(3px);
+}
+
+.entry-proto {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.entry-proto__label {
+  color: var(--text-3);
+  font: 500 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+}
+
+.entry-proto a {
+  min-height: 44px;
+  padding: 0 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--text);
+  font: 600 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+  text-decoration: none;
+  transition: background-color var(--d2) var(--standard),
+    border-color var(--d2) var(--standard);
+}
+
+.entry-proto a:hover {
+  background: var(--cobalt-tint);
+  border-color: transparent;
+  color: var(--cobalt-tint-text);
+}
+
+.entry-proto a .icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* ==========================================================================
+   3. Live app demo frame
+   ========================================================================== */
+.demo {
+  padding: clamp(32px, 5vw, 56px) 0 56px;
+}
+
+.demo__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.demo__title {
+  font: 600 var(--fs-headline) / var(--lh-headline) var(--font-display);
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+
+.demo__copy {
+  max-width: 56ch;
+  margin-top: 6px;
+  font: 400 var(--fs-body-sm) / 20px var(--font-ui);
+  color: var(--text-2);
+}
+
+.demo__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.orbit-demo {
+  position: relative;
+  margin-top: 18px;
+  border-radius: var(--r-sheet);
+  border: 1px solid var(--hairline);
+  background: var(--bg);
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.orbit-demo .app-shell {
+  height: min(760px, 78dvh);
+  min-height: 580px;
+  width: 100%;
+}
+
+/* Overlays stay inside the preview frame instead of covering the landing. */
+.orbit-demo .overlay {
+  position: absolute;
+}
+
+/* Desktop inbox always shows the open conversation; compact pushes it. */
+@media (min-width: 600px) {
+  .orbit-demo .thread {
+    display: flex;
+  }
+
+  .orbit-demo .chats-empty {
+    display: none;
+  }
+}
+
+.demo__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 12px;
+  color: var(--text-3);
+  font: 400 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+}
+
+.demo__foot code {
+  padding: 2px 6px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: 500 var(--fs-caption) / var(--lh-caption) var(--font-mono, ui-monospace, monospace);
+}
+
+/* ==========================================================================
+   4. Index glue for the app components
+   ========================================================================== */
+
+/* Dock stays visible on Home, Reels and Profile even when the chat layer
+   checkbox is still checked; it hides only inside the open conversation. */
+@media (max-width: 599px) {
+  #nav-home:checked ~ .app-shell .dock,
+  #nav-reels:checked ~ .app-shell .dock,
+  #nav-profile:checked ~ .app-shell .dock {
+    display: grid;
+  }
+}
+
+.dock__tab .avatar {
+  --av-size: 26px;
+  width: 26px;
+  height: 26px;
+  font-size: 12px;
+}
+
+.chat-row.is-selected {
+  background: var(--cobalt-tint);
+}
+
+.chat-row.is-selected:hover {
+  background: var(--cobalt-tint);
+}
+
+/* Recording pill wrapper: floats above the composer, no extra chrome. */
+.rec-wrap {
+  width: 100%;
+  max-width: 660px;
+  margin: 0 auto 8px;
+}
+
+.rec-wrap[hidden] {
+  display: none;
+}
+
+.rec-bar__wave i:nth-child(3n + 1) { --h: 36%; }
+.rec-bar__wave i:nth-child(3n + 2) { --h: 72%; }
+.rec-bar__wave i:nth-child(3n) { --h: 52%; }
+.rec-bar__wave i:nth-child(5n) { --h: 92%; }
+.rec-bar__wave i:nth-child(7n) { --h: 28%; }
+
+/* Poll fill driven by data-pct so no inline styles are needed. */
+.poll__opt[data-pct="50"] { --pct: 50%; }
+.poll__opt[data-pct="33"] { --pct: 33%; }
+.poll__opt[data-pct="25"] { --pct: 25%; }
+.poll__opt[data-pct="17"] { --pct: 17%; }
+
+.poll__opt .icon {
+  display: none;
+}
+
+.poll__opt[aria-pressed="true"] .icon {
+  display: block;
+}
+
+/* Voice note play/pause icon swap. */
+.voice__play .icon-pause,
+.voice__play[aria-pressed="true"] .icon-play {
+  display: none;
+}
+
+.voice__play[aria-pressed="true"] .icon-pause {
+  display: block;
+}
+
+/* Recording pause/resume icon swap. */
+.rec-bar__btn .icon-play,
+.rec-bar__btn[aria-pressed="true"] .icon-pause {
+  display: none;
+}
+
+.rec-bar__btn[aria-pressed="true"] .icon-play {
+  display: block;
+}
+
+/* Reels progress driven by data-progress attributes and JS updates. */
+.reel__progress span[data-progress="42"] { --progress: 42%; }
+.reel__progress span[data-progress="68"] { --progress: 68%; }
+.reel__progress span[data-progress="27"] { --progress: 27%; }
+
+/* Prominent showcase links to catalog, prototypes and lab. */
+.showcase-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 16px 10px;
+  padding: 8px 10px;
+  border-radius: var(--r-bubble);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font: 500 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+}
+
+.showcase-strip__label {
+  margin-right: 2px;
+  color: var(--text-3);
+}
+
+.showcase-strip a {
+  min-height: 44px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--cobalt-text);
+  font: 600 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  text-decoration: none;
+  border: 1px solid var(--hairline);
+  transition: background-color var(--d2) var(--standard), border-color var(--d2) var(--standard);
+}
+
+.showcase-strip a:hover {
+  background: var(--cobalt-tint);
+  border-color: var(--cobalt-tint);
+}
+
+/* Story tray buttons inherit button reset and keep the label focus ring. */
+button.story {
+  background: none;
+  border: 0;
+  color: inherit;
+}
+
+/* Profile grid tabs: labels live beside profile.css's #ptab-* sibling inputs. */
+.profile-tabs .seg__opt {
+  cursor: pointer;
+}
+
+/* Chat rows and nav labels behave like buttons for keyboard + pointer. */
+label.chat-row,
+label.rail-btn,
+label.dock__tab,
+label.icon-btn,
+label.sheet-close,
+label.rail-mini {
+  cursor: pointer;
+}
+
+label.chat-row:focus-visible,
+label.rail-btn:focus-visible,
+label.dock__tab:focus-visible,
+label.icon-btn:focus-visible,
+label.rail-mini:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--cobalt-text));
+  outline-offset: 2px;
+}
+
+/* Lightbox zoom container transform is applied at runtime by the engine. */
+.lightbox__zoom img {
+  max-width: 100%;
+}
+
+/* Hero wordmark mark colour. */
+.wordmark__mark {
+  color: var(--cobalt);
+}
+
+/* Narrow phones: tighten chrome so the frame never scrolls sideways. */
+@media (max-width: 374px) {
+  .orbit-demo {
+    margin-inline: -4px;
+  }
+
+  .showcase-strip {
+    margin-inline: 10px;
+  }
+
+  .rec-bar__wave {
+    display: none;
+  }
+
+  .composer__input {
+    padding-inline: 2px;
+  }
+
+  .landing-toggle {
+    padding: 0 10px;
+  }
+}
+
+/* Reduced motion: landing hover lift becomes static. */
+@media (prefers-reduced-motion: reduce) {
+  .entry-card:hover {
+    transform: none;
+  }
+}

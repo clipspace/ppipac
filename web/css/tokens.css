@@ -1,170 +1,271 @@
-/* ppipac new design — design tokens.
-   Light is the default; dark follows the system unless the user picks a theme.
-   Every colour has one job; the cobalt accent is reserved for the active tab,
-   unread state, primary action and focus. */
+/* Orbit — "Soft Signal" design tokens
+   Standalone greenfield showcase. No external network, fonts or assets.
 
-:root {
-  color-scheme: light;
+   Theme model
+   - Light "Porcelain" is the default.
+   - Dark "Graphite" applies when the OS is dark, when <html data-theme="dark">
+     is set (app.js), or when the Appearance radio in Settings is checked
+     (works without JavaScript).
+   - Keep app.js, the theme radios and data-theme in sync; whichever layer
+     switches theme should update both the attribute and the radio. */
 
-  /* Ground + surfaces */
-  --bg: #f1f3f6;
-  --surface: #ffffff;
-  --surface-2: #f7f8fa;
-  --surface-3: #eceff3;
-  --overlay: rgba(15, 23, 42, 0.36);
-
-  /* Ink */
-  --ink: #0f172a;
-  --ink-2: #3d4759;
-  --ink-3: #5f6b7d;
-  --ink-inverse: #ffffff;
-
-  /* Lines */
-  --line: #e2e6ec;
-  --line-strong: #cbd2dc;
-
-  /* Accent — cobalt. Used sparingly. */
-  --accent: #2f5bff;
-  --accent-pressed: #2347d8;
-  --accent-wash: #e8edff;
-  --accent-ink: #ffffff;
-
-  /* Bubbles */
-  --bubble-me: #2f5bff;
-  --bubble-me-ink: #ffffff;
-  --bubble-them: #ffffff;
-  --bubble-them-ink: #0f172a;
-  --bubble-border: #e2e6ec;
-
-  /* Semantic */
-  --online: #12a56a;
-  --danger: #c62f45;
-  --heart: #e0245e;
-
-  /* Avatars — fixed, legible pairs (ink on wash) */
-  --av-1-bg: #dbe4ff; --av-1-ink: #1d3bb8;
-  --av-2-bg: #d6f3e7; --av-2-ink: #0c6b48;
-  --av-3-bg: #ffe4cc; --av-3-ink: #8a4307;
-  --av-4-bg: #f1dcff; --av-4-ink: #6724a3;
-  --av-5-bg: #ffe0e6; --av-5-ink: #9c1f3c;
-  --av-6-bg: #d8f0ff; --av-6-ink: #0b5a86;
-
-  /* Type */
-  --font: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text",
-    "Segoe UI Variable Text", "Segoe UI", Inter, Roboto, "Helvetica Neue",
-    Arial, sans-serif;
-  --fs-xs: 12px;
-  --fs-sm: 13px;
-  --fs-base: 15px;
-  --fs-md: 17px;
-  --fs-lg: 22px;
-  --fs-xl: 28px;
-  --lh-tight: 1.2;
-  --lh-body: 1.45;
-  --tracking-tight: -0.02em;
-
-  /* Space + shape */
-  --sp-1: 4px;
-  --sp-2: 8px;
-  --sp-3: 12px;
-  --sp-4: 16px;
-  --sp-5: 20px;
-  --sp-6: 24px;
-  --sp-8: 32px;
-  --r-sm: 8px;
-  --r-md: 12px;
-  --r-lg: 18px;
-  --r-xl: 24px;
-  --r-pill: 999px;
-
-  /* Layout */
-  --rail-w: 72px;
-  --list-w: 348px;
-  --feed-w: 600px;
-  --thread-w: 760px;
-  --tabbar-h: 62px;
-
-  /* Motion */
-  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
-  --dur-fast: 140ms;
-  --dur: 220ms;
-  --dur-slow: 320ms;
-
-  /* Elevation — only where something floats */
-  --shadow-1: 0 1px 2px rgba(15, 23, 42, 0.06), 0 4px 14px rgba(15, 23, 42, 0.05);
-  --shadow-2: 0 10px 34px rgba(15, 23, 42, 0.16);
+/* ---------- Self-hosted variable fonts (OFL: Onest, Sora) ---------- */
+@font-face {
+  font-family: "Onest";
+  src: url("../assets/fonts/onest-var-latin-ext.woff2") format("woff2");
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Onest";
+  src: url("../assets/fonts/onest-var-latin.woff2") format("woff2");
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Sora";
+  src: url("../assets/fonts/sora-var-latin-ext.woff2") format("woff2");
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Sora";
+  src: url("../assets/fonts/sora-var-latin.woff2") format("woff2");
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-/* Dark palette: same roles, inverted surfaces, lifted accent for contrast. */
+/* ---------- Shared tokens ---------- */
+:root {
+  /* Type */
+  --font-ui: "Onest", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Sora", "Onest", ui-sans-serif, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+
+  /* 9-size scale (8 roles + wordmark) */
+  --fs-display: 34px;   --lh-display: 40px;
+  --fs-headline: 26px;  --lh-headline: 32px;
+  --fs-title: 20px;     --lh-title: 26px;
+  --fs-title-sm: 17px;  --lh-title-sm: 24px;
+  --fs-body: 15px;      --lh-body: 21px;
+  --fs-body-sm: 14px;   --lh-body-sm: 20px;
+  --fs-meta: 13px;      --lh-meta: 18px;
+  --fs-caption: 12px;   --lh-caption: 16px;
+  --fs-wordmark: 22px;  --lh-wordmark: 26px;
+
+  /* Spacing scale */
+  --s-1: 2px;  --s-2: 4px;  --s-3: 6px;  --s-4: 8px;
+  --s-5: 12px; --s-6: 16px; --s-7: 20px; --s-8: 24px;
+  --s-9: 32px; --s-10: 40px; --s-11: 56px;
+
+  /* Radius set (only these values exist in the system) */
+  --r-tail: 4px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-btn: 14px;
+  --r-media: 16px;
+  --r-bubble: 20px;
+  --r-dialog: 24px;
+  --r-sheet: 28px;
+  --r-full: 999px;
+
+  /* Motion */
+  --standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --exit: cubic-bezier(0.4, 0, 1, 1);
+  --spring-snappy: cubic-bezier(0.34, 1.25, 0.64, 1);
+  --spring-soft: cubic-bezier(0.22, 1.15, 0.36, 1);
+  --d1: 90ms;
+  --d2: 160ms;
+  --d3: 220ms;
+  --d4: 320ms;
+  --d5: 420ms;
+  --detent: 280ms;
+  --d-exit: 180ms;
+
+  /* Avatars: six solid tones, white text (5.9–7.9:1) */
+  --tone-1: #2F5D62;
+  --tone-2: #7A4E3A;
+  --tone-3: #4E4F9A;
+  --tone-4: #8A5A2B;
+  --tone-5: #3F6B4A;
+  --tone-6: #5B4B6E;
+
+  /* Story ring gradient: the only UI gradient */
+  --story-ring: linear-gradient(135deg, #2457F5, #38BDF8);
+
+  /* Layout */
+  --rail-w: 80px;
+  --dock-h: 56px;
+  --feed-col: 600px;
+  --inbox-col: 380px;
+
+  /* Skeleton pulse */
+  --pulse-a: 1;
+  --pulse-b: 0.55;
+}
+
+/* ---------- Light "Porcelain" ---------- */
+:root,
+:root[data-theme="light"],
+:root:has(.theme-radio[value="light"]:checked) {
+  color-scheme: light;
+
+  --bg: #F5F6F8;
+  --surface: #FFFFFF;
+  --surface-2: #ECEFF4;
+  --surface-3: #E4E8EE;
+  --text: #101318;
+  --text-2: #4B5563;
+  --text-3: #5F6979;
+  --meta-on-2: #4B5563;
+  --hairline: #E3E7ED;
+  --outline: #8A94A3;
+
+  --cobalt: #2457F5;
+  --cobalt-press: #1B46D1;
+  --cobalt-text: #2457F5;
+  --cobalt-tint: #E8EEFF;
+  --cobalt-tint-text: #1E46C7;
+  --on-cobalt: #FFFFFF;
+
+  --emerald: #15803D;
+  --danger: #B82318;
+  --danger-fill: #D92D20;
+  --on-danger: #FFFFFF;
+
+  --scrim: rgba(10, 11, 13, 0.55);
+  --backdrop: #0A0B0D;
+
+  --bubble-in: #ECEFF4;
+  --bubble-in-text: #101318;
+  --bubble-out: #2457F5;
+  --bubble-out-text: #FFFFFF;
+  --bubble-out-meta: rgba(255, 255, 255, 0.88);
+
+  --glass: rgba(255, 255, 255, 0.72);
+  --glass-solid: rgba(255, 255, 255, 0.96);
+  --glass-border: rgba(227, 231, 237, 0.9);
+  --glass-ink: #101318;
+
+  --e1: 0 6px 20px rgba(16, 19, 24, 0.10);
+  --e2: 0 -10px 36px rgba(16, 19, 24, 0.16);
+  --e2-dialog: 0 20px 60px rgba(16, 19, 24, 0.22);
+
+  --sk: #ECEFF4;
+  --sk-hi: #E4E8EE;
+}
+
+/* ---------- Dark "Graphite" ---------- */
+:root[data-theme="dark"],
+:root:has(.theme-radio[value="dark"]:checked) {
+  color-scheme: dark;
+
+  --bg: #0E1116;
+  --surface: #151A21;
+  --surface-2: #1E252F;
+  --surface-3: #232B36;
+  --text: #F3F5F8;
+  --text-2: #A7B0BD;
+  --text-3: #7F8A99;
+  --meta-on-2: #A7B0BD;
+  --hairline: #27303C;
+  --outline: #5F6C7E;
+
+  --cobalt: #2F5CF0;
+  --cobalt-press: #2449CC;
+  --cobalt-text: #7FA3FF;
+  --cobalt-tint: #1A2745;
+  --cobalt-tint-text: #9DB8FF;
+  --on-cobalt: #FFFFFF;
+
+  --emerald: #34D399;
+  --danger: #FCA5A5;
+  --danger-fill: #D92D20;
+  --on-danger: #FFFFFF;
+
+  --scrim: rgba(10, 11, 13, 0.55);
+  --backdrop: #0A0B0D;
+
+  --bubble-in: #1E252F;
+  --bubble-in-text: #F3F5F8;
+  --bubble-out: #2F5CF0;
+  --bubble-out-text: #FFFFFF;
+  --bubble-out-meta: rgba(255, 255, 255, 0.88);
+
+  --glass: rgba(21, 26, 33, 0.72);
+  --glass-solid: rgba(21, 26, 33, 0.96);
+  --glass-border: rgba(39, 48, 60, 0.9);
+  --glass-ink: #F3F5F8;
+
+  --e1: 0 10px 28px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --e2: 0 -12px 36px rgba(0, 0, 0, 0.55);
+  --e2-dialog: 0 24px 64px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  --sk: #1E252F;
+  --sk-hi: #232B36;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root[data-theme="auto"] {
+  :root:not([data-theme="light"]):not(:has(.theme-radio[value="light"]:checked)) {
     color-scheme: dark;
-    --bg: #0d1015;
-    --surface: #151a22;
-    --surface-2: #1b212b;
-    --surface-3: #232a36;
-    --overlay: rgba(0, 0, 0, 0.56);
-    --ink: #e9edf4;
-    --ink-2: #c3cad6;
-    --ink-3: #94a0b2;
-    --ink-inverse: #0d1015;
-    --line: #262e3a;
-    --line-strong: #374252;
-    --accent: #7f97ff;
-    --accent-pressed: #9aadff;
-    --accent-wash: #1b2444;
-    --accent-ink: #0b1020;
-    --bubble-me: #3454e0;
-    --bubble-me-ink: #ffffff;
-    --bubble-them: #1b212b;
-    --bubble-them-ink: #e9edf4;
-    --bubble-border: #262e3a;
-    --online: #34c98a;
-    --danger: #ff7a8c;
-    --heart: #ff5c85;
-    --av-1-bg: #1e2b5c; --av-1-ink: #b9c8ff;
-    --av-2-bg: #123a2d; --av-2-ink: #8fe6c1;
-    --av-3-bg: #43290f; --av-3-ink: #ffc98f;
-    --av-4-bg: #38204f; --av-4-ink: #dfb9ff;
-    --av-5-bg: #471a27; --av-5-ink: #ffb3c3;
-    --av-6-bg: #10344a; --av-6-ink: #9ad9ff;
-    --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 18px rgba(0, 0, 0, 0.28);
-    --shadow-2: 0 14px 40px rgba(0, 0, 0, 0.5);
+
+    --bg: #0E1116;
+    --surface: #151A21;
+    --surface-2: #1E252F;
+    --surface-3: #232B36;
+    --text: #F3F5F8;
+    --text-2: #A7B0BD;
+    --text-3: #7F8A99;
+    --meta-on-2: #A7B0BD;
+    --hairline: #27303C;
+    --outline: #5F6C7E;
+
+    --cobalt: #2F5CF0;
+    --cobalt-press: #2449CC;
+    --cobalt-text: #7FA3FF;
+    --cobalt-tint: #1A2745;
+    --cobalt-tint-text: #9DB8FF;
+    --on-cobalt: #FFFFFF;
+
+    --emerald: #34D399;
+    --danger: #FCA5A5;
+    --danger-fill: #D92D20;
+    --on-danger: #FFFFFF;
+
+    --scrim: rgba(10, 11, 13, 0.55);
+    --backdrop: #0A0B0D;
+
+    --bubble-in: #1E252F;
+    --bubble-in-text: #F3F5F8;
+    --bubble-out: #2F5CF0;
+    --bubble-out-text: #FFFFFF;
+    --bubble-out-meta: rgba(255, 255, 255, 0.88);
+
+    --glass: rgba(21, 26, 33, 0.72);
+    --glass-solid: rgba(21, 26, 33, 0.96);
+    --glass-border: rgba(39, 48, 60, 0.9);
+    --glass-ink: #F3F5F8;
+
+    --e1: 0 10px 28px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --e2: 0 -12px 36px rgba(0, 0, 0, 0.55);
+    --e2-dialog: 0 24px 64px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+    --sk: #1E252F;
+    --sk-hi: #232B36;
   }
 }
 
-:root[data-theme="dark"] {
+/* Reels, stories and lightbox always sit on a dark stage, in either theme. */
+.stage-dark {
+  --backdrop: #0A0B0D;
   color-scheme: dark;
-  --bg: #0d1015;
-  --surface: #151a22;
-  --surface-2: #1b212b;
-  --surface-3: #232a36;
-  --overlay: rgba(0, 0, 0, 0.56);
-  --ink: #e9edf4;
-  --ink-2: #c3cad6;
-  --ink-3: #94a0b2;
-  --ink-inverse: #0d1015;
-  --line: #262e3a;
-  --line-strong: #374252;
-  --accent: #7f97ff;
-  --accent-pressed: #9aadff;
-  --accent-wash: #1b2444;
-  --accent-ink: #0b1020;
-  --bubble-me: #3454e0;
-  --bubble-me-ink: #ffffff;
-  --bubble-them: #1b212b;
-  --bubble-them-ink: #e9edf4;
-  --bubble-border: #262e3a;
-  --online: #34c98a;
-  --danger: #ff7a8c;
-  --heart: #ff5c85;
-  --av-1-bg: #1e2b5c; --av-1-ink: #b9c8ff;
-  --av-2-bg: #123a2d; --av-2-ink: #8fe6c1;
-  --av-3-bg: #43290f; --av-3-ink: #ffc98f;
-  --av-4-bg: #38204f; --av-4-ink: #dfb9ff;
-  --av-5-bg: #471a27; --av-5-ink: #ffb3c3;
-  --av-6-bg: #10344a; --av-6-ink: #9ad9ff;
-  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 18px rgba(0, 0, 0, 0.28);
-  --shadow-2: 0 14px 40px rgba(0, 0, 0, 0.5);
 }

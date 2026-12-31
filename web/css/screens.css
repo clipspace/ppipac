@@ -1,0 +1,77 @@
+/* Orbit — state routing and shared view shells.
+   State inputs (#nav-*, #open-*, #ptab-*) are direct siblings before
+   .app-shell so the showcase is fully clickable without JavaScript. */
+
+.app-shell {
+  position: relative;
+  height: 100dvh;
+  width: 100%;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--bg);
+}
+
+.view {
+  position: absolute;
+  inset: 0;
+  display: none;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#nav-home:checked ~ .app-shell .view--home,
+#nav-chats:checked ~ .app-shell .view--chats,
+#nav-reels:checked ~ .app-shell .view--reels,
+#nav-profile:checked ~ .app-shell .view--profile {
+  display: flex;
+  animation: view-in var(--d3) var(--standard);
+}
+
+/* The conversation lives inside .chats-main on desktop; on compact screens
+   .chats-main is hidden until the thread is opened, then .thread takes over
+   as a fixed full-screen layer. */
+@media (max-width: 599px) {
+  #open-thread:checked ~ .app-shell .chats-main {
+    display: block;
+    position: static;
+    padding: 0;
+    background: transparent;
+  }
+}
+
+@keyframes view-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes typing-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.55; }
+  30% { transform: translateY(-4px); opacity: 1; }
+}
+
+@keyframes heart-burst {
+  0% { opacity: 0; transform: scale(0.4); }
+  35% { opacity: 1; transform: scale(1.2); }
+  60% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.05); }
+}
+
+@keyframes badge-pulse {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.25); }
+  100% { transform: scale(1); }
+}
+
+@keyframes story-progress {
+  from { width: 0%; }
+  to { width: 100%; }
+}

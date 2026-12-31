@@ -1,0 +1,425 @@
+/* Orbit — rich chat bubbles: location, contact, document, sticker, view-once,
+   live recording bar, edit state and lightweight message actions. Uses only
+   tokens from tokens.css. */
+
+/* Location card */
+.bubble--location {
+  width: 268px;
+  max-width: 86%;
+  padding: 6px;
+  overflow: hidden;
+}
+
+.loc-card__map {
+  position: relative;
+  height: 132px;
+  border-radius: var(--r-media);
+  overflow: hidden;
+  background:
+    linear-gradient(135deg, var(--cobalt-tint), var(--surface-2) 55%, var(--surface-3));
+}
+
+.loc-card__map::before,
+.loc-card__map::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.loc-card__map::before {
+  background:
+    repeating-linear-gradient(0deg, transparent 0 31px, color-mix(in srgb, var(--text) 8%, transparent) 31px 32px),
+    repeating-linear-gradient(90deg, transparent 0 47px, color-mix(in srgb, var(--text) 8%, transparent) 47px 48px);
+  transform: rotate(-8deg) scale(1.15);
+}
+
+.loc-card__map::after {
+  inset: 38% -10% auto 30%;
+  height: 8px;
+  background: var(--surface);
+  opacity: 0.7;
+  transform: rotate(-22deg);
+}
+
+.loc-card__pin {
+  position: absolute;
+  left: 50%;
+  top: 48%;
+  z-index: 1;
+  width: 40px;
+  height: 40px;
+  margin: -20px 0 0 -20px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--cobalt);
+  color: var(--on-cobalt);
+  box-shadow: var(--e1);
+}
+
+.loc-card__pin .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.loc-card__body {
+  padding: 8px 6px 4px;
+}
+
+.loc-card__name {
+  font: 600 var(--fs-body-sm) / 20px var(--font-ui);
+  color: inherit;
+}
+
+.loc-card__addr {
+  margin-top: 1px;
+  font: 400 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  color: var(--meta-on-2);
+}
+
+.loc-card__open {
+  margin-top: 6px;
+}
+
+/* Contact card */
+.bubble--contact {
+  width: 248px;
+  max-width: 84%;
+  padding: 12px;
+}
+
+.contact-card__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.contact-card__name {
+  font: 600 var(--fs-body) / var(--lh-body) var(--font-ui);
+  color: inherit;
+}
+
+.contact-card__sub {
+  font: 400 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  color: var(--meta-on-2);
+}
+
+.contact-card__qr {
+  width: 44px;
+  height: 44px;
+  margin-left: auto;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.contact-card__action {
+  margin-top: 10px;
+  width: 100%;
+}
+
+/* Document card */
+.bubble--doc {
+  width: 260px;
+  max-width: 86%;
+  padding: 10px 12px;
+}
+
+.doc-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.doc-card__icon {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  color: inherit;
+}
+
+.doc-card__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.doc-card__name {
+  font: 600 var(--fs-body-sm) / 20px var(--font-ui);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-card__meta {
+  font: 400 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  color: var(--meta-on-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.doc-card__dl {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  color: inherit;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.doc-card__dl:hover {
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+
+/* Sticker */
+.bubble--sticker {
+  padding: 8px;
+  background: transparent;
+  border-radius: var(--r-media);
+  max-width: 180px;
+}
+
+.msg--out .bubble--sticker {
+  background: transparent;
+}
+
+.sticker {
+  display: grid;
+  place-items: center;
+  width: 132px;
+  height: 132px;
+  border-radius: var(--r-dialog);
+  background: var(--cobalt-tint);
+  color: var(--cobalt-tint-text);
+}
+
+.sticker .icon {
+  width: 72px;
+  height: 72px;
+  stroke-width: 1.4;
+}
+
+.sticker__label {
+  margin-top: 4px;
+  text-align: center;
+  color: var(--text-2);
+  font: 500 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+}
+
+/* View-once media */
+.bubble--once {
+  width: 244px;
+  max-width: 84%;
+  padding: 2px;
+}
+
+.once {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: var(--r-media);
+  overflow: hidden;
+  background: var(--surface-3);
+}
+
+.once img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(16px) saturate(0.8);
+  transform: scale(1.06);
+  transition: filter var(--d4) var(--standard), transform var(--d4) var(--standard);
+}
+
+.once[data-revealed="true"] img {
+  filter: none;
+  transform: none;
+}
+
+.once__veil {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: rgba(10, 11, 13, 0.45);
+  color: #FFFFFF;
+  font: 600 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+}
+
+.once[data-revealed="true"] .once__veil {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.once__veil .icon {
+  width: 24px;
+  height: 24px;
+}
+
+.bubble--once .bubble__foot {
+  padding: 6px 8px 4px;
+}
+
+/* Live recording bar (paused / resumed / countdown / waveform) */
+.rec-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 4px 6px 4px 12px;
+  border-radius: var(--r-bubble);
+  background: var(--surface-2);
+  border: 1px solid var(--hairline);
+  color: var(--text);
+}
+
+.rec-bar__dot {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--danger-fill);
+  animation: rec-pulse 1s ease-in-out infinite;
+}
+
+.rec-bar[data-state="paused"] .rec-bar__dot {
+  animation: none;
+  background: var(--text-3);
+}
+
+@keyframes rec-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.82); }
+}
+
+.rec-bar__label {
+  font: 600 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.rec-bar__time {
+  font: 600 var(--fs-meta) / var(--lh-meta) var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  color: var(--cobalt-text);
+  min-width: 40px;
+}
+
+.rec-bar__wave {
+  flex: 1;
+  min-width: 44px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow: hidden;
+}
+
+.rec-bar__wave i {
+  flex: 1;
+  min-width: 2px;
+  max-width: 4px;
+  height: var(--h, 40%);
+  border-radius: 999px;
+  background: var(--cobalt-text);
+  opacity: 0.8;
+}
+
+.rec-bar__btn {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--text-2);
+}
+
+.rec-bar__btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.rec-bar__btn--send {
+  background: var(--cobalt);
+  color: var(--on-cobalt);
+}
+
+.rec-bar__btn--send:hover {
+  background: var(--cobalt-press);
+  color: var(--on-cobalt);
+}
+
+/* Composer edit/reply helpers */
+.reply-bar--edit {
+  background: color-mix(in srgb, var(--cobalt-tint) 48%, transparent);
+}
+
+.reply-bar__action {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  color: var(--text-3);
+}
+
+.reply-bar__action:hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
+}
+
+/* Bubble links and mono-free inline meta */
+.bubble__link {
+  color: var(--cobalt-text);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.msg--out .bubble__link {
+  color: #FFFFFF;
+}
+
+.bubble__edited {
+  font: 400 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  opacity: 0.8;
+}
+
+.msg__system {
+  align-self: center;
+  width: auto;
+  max-width: 30ch;
+  margin: 6px auto;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-3);
+  font: 500 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  text-align: center;
+}
+
+@media (max-width: 374px) {
+  .rec-bar__wave {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rec-bar__dot {
+    animation: none;
+  }
+}

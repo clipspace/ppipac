@@ -1,0 +1,375 @@
+/* ---------- Rail (compact >= 600px) ---------- */
+.rail {
+  display: none;
+}
+
+@media (min-width: 600px) {
+  .rail {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 25;
+    width: var(--rail-w);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 10px 0 calc(10px + env(safe-area-inset-bottom));
+    background: var(--bg);
+    border-right: 1px solid var(--hairline);
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  .rail::-webkit-scrollbar {
+    display: none;
+  }
+
+  .view {
+    left: var(--rail-w);
+  }
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --rail-w: 76px;
+  }
+}
+
+.rail__brand {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-btn);
+  color: var(--text);
+  transition: background-color var(--d2) var(--standard), color var(--d2) var(--standard);
+}
+
+.rail__brand:hover {
+  background: var(--surface-2);
+  color: var(--cobalt-text);
+}
+
+.rail__brand .wordmark__mark {
+  width: 26px;
+  height: 26px;
+}
+
+.rail__nav {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.rail-btn {
+  position: relative;
+  width: 68px;
+  padding: 4px 2px 2px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  border-radius: var(--r-media);
+  color: var(--text-3);
+  font: 500 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  text-align: center;
+}
+
+.rail-btn__tile {
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-media);
+  transition: background-color var(--d2) var(--standard),
+    color var(--d2) var(--standard), transform var(--d1) var(--standard);
+}
+
+.rail-btn:hover .rail-btn__tile {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.rail-btn:active .rail-btn__tile {
+  transform: scale(0.95);
+}
+
+.rail-btn__tile .icon {
+  width: 24px;
+  height: 24px;
+}
+
+.rail-btn .icon--fill {
+  display: none;
+}
+
+.rail-btn__badge {
+  position: absolute;
+  top: 4px;
+  right: 9px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--cobalt);
+  color: var(--on-cobalt);
+  font: 700 var(--fs-caption) / 1 var(--font-ui);
+  border: 2px solid var(--bg);
+  font-variant-numeric: tabular-nums;
+}
+
+.rail-btn--create .rail-btn__tile {
+  width: 44px;
+  height: 44px;
+  margin: 2px 0;
+  border-radius: 999px;
+  background: var(--cobalt);
+  color: var(--on-cobalt);
+}
+
+.rail-btn--create:hover .rail-btn__tile {
+  background: var(--cobalt-press);
+  color: var(--on-cobalt);
+  transform: scale(1.04);
+}
+
+.rail-btn::before {
+  content: "";
+}
+
+.rail-btn[data-tab="profile"] .avatar {
+  width: 28px;
+  height: 28px;
+  font-size: 12px;
+}
+
+.rail-foot {
+  margin-top: auto;
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.rail-mini {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-btn);
+  color: var(--text-3);
+  transition: background-color var(--d2) var(--standard), color var(--d2) var(--standard);
+}
+
+.rail-mini:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+/* Active rail / dock states */
+#nav-home:checked ~ .app-shell [data-tab="home"] .rail-btn__tile,
+#nav-home:checked ~ .app-shell [data-tab="home"] .dock__tab::before,
+#nav-chats:checked ~ .app-shell [data-tab="chats"] .rail-btn__tile,
+#nav-chats:checked ~ .app-shell [data-tab="chats"] .dock__tab::before,
+#nav-reels:checked ~ .app-shell [data-tab="reels"] .rail-btn__tile,
+#nav-reels:checked ~ .app-shell [data-tab="reels"] .dock__tab::before,
+#nav-profile:checked ~ .app-shell [data-tab="profile"] .rail-btn__tile,
+#nav-profile:checked ~ .app-shell [data-tab="profile"] .dock__tab::before {
+  background: var(--cobalt-tint);
+  color: var(--cobalt-text);
+}
+
+#nav-home:checked ~ .app-shell .rail-btn[data-tab="home"],
+#nav-chats:checked ~ .app-shell .rail-btn[data-tab="chats"],
+#nav-reels:checked ~ .app-shell .rail-btn[data-tab="reels"],
+#nav-profile:checked ~ .app-shell .rail-btn[data-tab="profile"] {
+  color: var(--cobalt-text);
+  font-weight: 600;
+}
+
+#nav-home:checked ~ .app-shell [data-tab="home"] .icon--outline,
+#nav-chats:checked ~ .app-shell [data-tab="chats"] .icon--outline,
+#nav-reels:checked ~ .app-shell [data-tab="reels"] .icon--outline,
+#nav-profile:checked ~ .app-shell [data-tab="profile"] .icon--outline {
+  display: none;
+}
+
+#nav-home:checked ~ .app-shell [data-tab="home"] .icon--fill,
+#nav-chats:checked ~ .app-shell [data-tab="chats"] .icon--fill,
+#nav-reels:checked ~ .app-shell [data-tab="reels"] .icon--fill,
+#nav-profile:checked ~ .app-shell [data-tab="profile"] .icon--fill {
+  display: block;
+}
+
+/* ---------- Dashed circular play (reels glyph) ---------- */
+/* ---------- Dock (compact < 600px) ---------- */
+.dock {
+  --dock-ink: var(--text-3);
+  --dock-active: var(--cobalt-text);
+  --dock-pill: var(--cobalt-tint);
+  position: fixed;
+  left: 50%;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  z-index: 30;
+  width: min(calc(100% - 24px), 440px);
+  height: var(--dock-h);
+  padding: 0 6px;
+  transform: translateX(-50%);
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  align-items: center;
+  border-radius: var(--r-sheet);
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  backdrop-filter: blur(24px) saturate(140%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--e1);
+}
+
+@media (min-width: 600px) {
+  .dock {
+    display: none;
+  }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .dock {
+    background: var(--glass-solid);
+  }
+}
+
+#nav-reels:checked ~ .app-shell .dock {
+  --dock-ink: rgba(255, 255, 255, 0.82);
+  --dock-active: #9DB8FF;
+  --dock-pill: rgba(127, 163, 255, 0.18);
+  background: rgba(21, 26, 33, 0.72);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  #nav-reels:checked ~ .app-shell .dock {
+    background: rgba(21, 26, 33, 0.96);
+  }
+}
+
+#open-thread:checked ~ .app-shell .dock {
+  display: none;
+}
+
+.dock__tab {
+  position: relative;
+  height: 48px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  border-radius: var(--r-sheet);
+  color: var(--dock-ink);
+  font: 500 var(--fs-caption) / var(--lh-caption) var(--font-ui);
+  text-align: center;
+}
+
+.dock__tab::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  width: 44px;
+  height: 26px;
+  margin-left: -22px;
+  border-radius: 999px;
+  background: transparent;
+  transition: background-color var(--d3) var(--standard);
+}
+
+.dock__tab .icon {
+  position: relative;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  transition: transform var(--d1) var(--standard);
+}
+
+.dock__tab .icon--fill {
+  display: none;
+}
+
+.dock__label {
+  position: relative;
+  z-index: 1;
+}
+
+.dock__tab:active .icon {
+  transform: scale(0.9);
+}
+
+.dock__tab:active::before {
+  transform: scale(0.94);
+}
+
+#nav-home:checked ~ .app-shell .dock__tab[data-tab="home"],
+#nav-chats:checked ~ .app-shell .dock__tab[data-tab="chats"],
+#nav-profile:checked ~ .app-shell .dock__tab[data-tab="profile"] {
+  color: var(--dock-active);
+  font-weight: 600;
+}
+
+#nav-reels:checked ~ .app-shell .dock__tab[data-tab="reels"] {
+  color: var(--dock-active);
+  font-weight: 600;
+}
+
+.dock__badge {
+  position: absolute;
+  top: 1px;
+  left: 50%;
+  z-index: 2;
+  margin-left: 2px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--cobalt);
+  color: #FFFFFF;
+  font: 700 var(--fs-caption) / 1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+.dock__tab--create::before {
+  display: none;
+}
+
+.dock__create {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--cobalt);
+  color: var(--on-cobalt);
+  transition: transform var(--d1) var(--standard), background-color var(--d2) var(--standard);
+}
+
+.dock__tab--create:hover .dock__create {
+  background: var(--cobalt-press);
+}
+
+.dock__tab--create:active .dock__create {
+  transform: scale(0.94);
+}
+
+.dock__create .icon {
+  width: 24px;
+  height: 24px;
+}
