@@ -606,7 +606,10 @@ An OpenCode automation keeps the bridge/source adapters fresh:
   BUILD `j2dldlZpPMrBpbTCv12ZW`, server transcription), `…-184539` (18:45:39,
   server Instagram media proxy, web BUILD unchanged
   `j2dldlZpPMrBpbTCv12ZW`). Symlink `/tmp/opencode/ppipac-deploy-latest`
-  currently points at `…-132444` as of docs write. Disk cleanup freed ~25.6G
+  currently points at `…-132444` as of docs write; helper
+  `ppipac-deploy-current.txt` points at `…-154647`, not the 18:45 deploy, and
+  the historical `…-025658` directory was no longer on disk at verification
+  (the other five backup dirs exist). Disk cleanup freed ~25.6G
   (185G used / 26G free after; `df -h /` at docs write 194G used / 17G free,
   93%).
 - Live steps after each server restart: vault locked → **user PIN unlock**

@@ -34,10 +34,12 @@ that stood when they were closed.
   /api/v1/messages/{id}/transcript` `{message_id,status,text,language,error}`
   with `none|pending|ready|failed|unavailable`; encrypted at rest
   `transcription_enc` AAD `media.transcription:<media_id>` + legacy plaintext
-  auto-encrypt; transient view-once/deleted/expired rejection; ffmpeg 16k
-  mono whitelist, 20 MiB / 5 min / 120 s limits, semaphore 2, single-flight,
-  stale pending settle, WS `message.updated`; server **886 passed / 0 failed /
-  1 ignored**. Live `deploy/.env` sets whisper paths + `STT_LANGUAGE`, log
+  auto-encrypt; message-level transient view-once/deleted/expired rejection
+  `transient_media` (hidden/deleted media state or left chat returns `404`);
+  ffmpeg 16k mono whitelist, 20 MiB / 5 min / 120 s limits (Google Speech V1
+  effective sync caps 10 MiB / 60 s), semaphore 2, single-flight, stale
+  pending settle, WS `message.updated`; server **886 passed / 0 failed / 1
+  ignored**. Live `deploy/.env` sets whisper paths + `STT_LANGUAGE`, log
   `provider=whisper ready=true`. Mobile UI `263e0a58` (Transcribe/Přepisuji…/
   transcript disclosure/copy/share, API POST/GET, 1.75 s ×60 s poll + WS merge,
   18 keys ×19; 245/3277). Web UI `386ff99b` (`VoicePlayer` disclosure/
@@ -98,8 +100,9 @@ that stood when they were closed.
   `*.fbcdn.net`/`*.cdninstagram.com`/`*.fbsbx.com` + private/loopback reject +
   redirect DNS check max 3, refresh via bridge
   `GET /accounts/{id}/instagram/media?shortcode=` 10 min cache / 502
-  `upstream_expired`; feed/reels/stories payload `stream_url`/
-  `media_proxy_url`/`shortcode`/`media_id`/`permalink`; 890 passed/0 failed/1
+  `upstream_expired`; feed/reels/stories media gains `stream_url`/
+  `media_proxy_url`, feed/reel items also gain `shortcode`/`media_id`/
+  `permalink`; 890 passed/0 failed/1
   ignored; deployed 18:45:39 backup
   `/tmp/opencode/ppipac-deploy-20261231-184539`, server sha `d75d2d15…`,
   proxy auth/smoke OK, vault locked after restart → unlock PIN, bridge-meta IG
@@ -123,8 +126,8 @@ that stood when they were closed.
   scroll, i18n ×19; 63/973); desktop `ec7a2eba` (`TypingStore` per-chat/user,
   TTL, header removed, 3-dot canvas bubble at end `message_list` incl empty,
   group avatar/name, reduce-motion static, labels typing…/X is typing…/X and
-  Y…/N people…; core 210+26+6 / app 52 / ffi 22). Desktop includes in 0.2.10
-  later (was 0.2.8/0.2.9).
+  Y…/N people…; core 210+26+6 / app 52 / ffi 22). Shipped in desktop 0.2.8
+  `3af7c6e3` (and remains in 0.2.9/0.2.10).
 - **Reel placeholder heal:** mobile `f87ce043` (`needsCanonicalHeal` all
   rows/pages, `canonicalHealSignature` in `staleHeadKey`/`headFetchRef`,
   canonical beats seeds, late seed replay safe, spinner + neutral
@@ -182,13 +185,14 @@ that stood when they were closed.
   vendored), gallery-media `5bba65de` (SortableJS MIT vendored), Rust Axum
   backend `backend-rust/` `3546b707` (13/13 tests, clippy/fmt, gzip/br/deflate,
   ETag/304, WS+SSE, perf script), per-component open-source licenses
-  (`mobile-kotlin/OPEN-SOURCE.md`, `web/js/OPEN-SOURCE.md`). Pending/honest
-  gaps: uncommitted worktree files (CSS split, chat-extras, threads-search,
-  vendored qrcode/sortable, photos) still present at docs time (HEAD
-  `891c00fd` = `origin/beta-design`); full 82-check QA report pending; real
-  backend not wired beyond typed placeholder/mock; WebRTC/calls placeholder;
-  no real device/60fps/T-Mobile measurement; budget checker aggregate fails
-  though index entry passes.
+  (`mobile-kotlin/OPEN-SOURCE.md`, `web/js/OPEN-SOURCE.md`); chat-extras
+  prototype committed `e1b377cd` (pushed `origin/beta-design`, same as HEAD at
+  docs verification). Pending/honest gaps: uncommitted worktree files (CSS
+  split, threads-search prototype, vendored qrcode-generator, photos) still
+  present at docs verification; full 82-check QA report pending; real backend
+  not wired beyond typed placeholder/mock; WebRTC/calls placeholder; no real
+  device/60fps/T-Mobile measurement; budget checker aggregate fails though
+  index entry passes.
 - **Blood port prep:** Blood 0.0.28 installed `~/.blood` (`~/.blood/bin/blood`),
   skill read, worktree `/home/jachym/ai_slop/ppipac-blood` branch `blood-port`
   from beta `53ef4db3` commit `cfb0814e` pushed (`origin/blood-port` same);

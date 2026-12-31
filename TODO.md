@@ -39,11 +39,13 @@ Caddy perf, Orbit `beta-design`, Blood port prep**.
     /api/v1/messages/{id}/transcript` returns `{message_id,status,text,
     language,error}`, `status none|pending|ready|failed|unavailable`;
     encrypted at rest `transcription_enc` AAD
-    `media.transcription:<media_id>` + legacy plaintext auto-encrypt; transient
-    view-once/deleted/expired rejection; ffmpeg 16 kHz mono whitelist; 20 MiB /
-    5 min / 120 s job limits; semaphore 2; single-flight; stale pending
-    settled on read; WS `message.updated`; server **886 passed / 0 failed / 1
-    ignored**. Live `deploy/.env` has `PPIPAC_STT_PROVIDER=whisper` +
+    `media.transcription:<media_id>` + legacy plaintext auto-encrypt;
+    message-level transient view-once/deleted/expired rejection
+    `transient_media` (hidden/deleted media state or left chat returns `404`);
+    ffmpeg 16 kHz mono whitelist; 20 MiB / 5 min / 120 s job limits (Google
+    Speech V1 effective sync caps 10 MiB / 60 s); semaphore 2; single-flight;
+    stale pending settled on read; WS `message.updated`; server **886 passed /
+    0 failed / 1 ignored**. Live `deploy/.env` has `PPIPAC_STT_PROVIDER=whisper` +
     `WHISPER_BIN`/`WHISPER_MODEL`/`WHISPER_THREADS`/`STT_LANGUAGE`; server log
     `provider=whisper ready=true`. Local whisper default is privacy-safe;
     Gemini free tier caveat (30 RPM / 300 RPD, free-tier data may be used).
@@ -111,10 +113,10 @@ Caddy perf, Orbit `beta-design`, Blood port prep**.
   Range `206`/`416` headers, `Accept-Encoding: identity`, 512 MiB/timeouts,
   SSRF HTTPS allowlist `*.fbcdn.net`/`*.cdninstagram.com`/`*.fbsbx.com` +
   private/loopback reject + redirect DNS check max 3, refresh via bridge
-  `GET /accounts/{id}/instagram/media?shortcode=` with 10 min cache / `502
-  upstream_expired`; feed/reels/stories payload adds
-  `stream_url`/`media_proxy_url`/`shortcode`/`media_id`/`permalink`; **890
-  passed / 0 failed / 1 ignored**). Deployed 18:45:39 backup
+  `GET /accounts/{id}/instagram/media?shortcode=` with 10 min cache / `502 upstream_expired`;
+  feed/reels/stories media gains `stream_url`/
+  `media_proxy_url`, feed/reel items also gain `shortcode`/`media_id`/
+  `permalink`; **890 passed / 0 failed / 1 ignored**). Deployed 18:45:39 backup
   `/tmp/opencode/ppipac-deploy-20261231-184539`, server sha `d75d2d15…`,
   proxy auth/smoke OK, vault locked after restart → unlock PIN, bridge-meta
   IG disconnected while locked; live Range 206 not smoke-tested due locked;
@@ -138,7 +140,7 @@ Caddy perf, Orbit `beta-design`, Blood port prep**.
   `ec7a2eba` (`TypingStore` per-chat/user, TTL, header removed, 3-dot canvas
   bubble at end `message_list` incl empty, group avatar/name, reduce-motion
   static, labels typing…/X is typing…/X and Y…/N people…; core 210+26+6 / app
-  52 / ffi 22). Desktop includes in 0.2.10 later (was 0.2.8/0.2.9).
+  52 / ffi 22). Shipped in desktop 0.2.8 `3af7c6e3` (and remains in 0.2.9/0.2.10).
 - **Reel placeholder heal:** mobile `f87ce043` (`needsCanonicalHeal` all
   rows/pages, `canonicalHealSignature` in `staleHeadKey`/`headFetchRef`,
   canonical beats seeds, late seed replay safe, spinner + neutral
@@ -203,15 +205,15 @@ Caddy perf, Orbit `beta-design`, Blood port prep**.
   `5bba65de` (SortableJS MIT vendored), Rust Axum backend `backend-rust/`
   `3546b707` (13/13 tests, clippy/fmt, gzip/br/deflate, ETag/304, WS+SSE,
   perf script), open-source strategy/licenses per-component,
-  `mobile-kotlin/OPEN-SOURCE.md`, `web/js/OPEN-SOURCE.md`. **Pending/honest
-  gaps:** uncommitted worktree files (modular CSS split, chat-extras,
-  threads-search, vendored qrcode/sortable, photos) still present at docs
-  time (HEAD `891c00fd`, `origin/beta-design` same) — being
-  integrated/committed by a follow-up agent; full 82-check QA report pending;
+  `mobile-kotlin/OPEN-SOURCE.md`, `web/js/OPEN-SOURCE.md`; chat-extras
+  prototype committed `e1b377cd` (pushed `origin/beta-design`, same as HEAD at
+  docs verification). **Pending/honest gaps:** uncommitted worktree files
+  (modular CSS split, threads-search prototype, vendored qrcode-generator,
+  photos) still present at docs verification; full 82-check QA report pending;
   real backend not wired into web/Kotlin beyond typed placeholder/mock;
   WebRTC/calls placeholder; no real device/60fps/T-Mobile measurement; budget
   checker aggregate fails though index entry passes;
-  `prototypes/chat-extras.html` & `threads-search.html` uncommitted.
+  `prototypes/threads-search.html` uncommitted.
 - **Blood port prep:** Blood 0.0.28 installed `~/.blood` (`~/.blood/bin/blood`),
   skill read, worktree `/home/jachym/ai_slop/ppipac-blood` branch `blood-port`
   from beta `53ef4db3`, commit `cfb0814e` pushed (`origin/blood-port` same);

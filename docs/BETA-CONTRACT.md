@@ -203,9 +203,9 @@ migrated. New sources always have an account.
   [Voice-note transcription](#voice-note-transcription) below.
 - Instagram media stream proxy (`7d843f23`, 2026-12-31):
   `GET /api/v1/instagram/media/stream` (Bearer or signed token, Range
-  206/416, SSRF allowlist, bridge refresh) and feed/reels/stories payload
-  fields `stream_url`/`media_proxy_url`/`shortcode`/`media_id`/`permalink`;
-  see [Instagram media stream proxy](#instagram-media-stream-proxy) below.
+  206/416, SSRF allowlist, bridge refresh); feed/reels/stories media gains
+  `stream_url`/`media_proxy_url`, feed/reel items also gain
+  `shortcode`/`media_id`/`permalink`; see [Instagram media stream proxy](#instagram-media-stream-proxy) below.
 - `GET /api/v1/messages/:id/poll` — current poll state (or use message fetch).
 - `POST /api/v1/messages/:id/react` `{ emoji, remove? }` — add, remove, or toggle
   the current user's reaction; returns the updated message and emits
@@ -388,9 +388,11 @@ Source-aware close/expiry (`ea616e21`, 2026-12-31): `Source::poll_capabilities`
 and `Poll::normalize_for_source` are the source of truth used by merge, create/
 send, close and reads. WhatsApp has no provider close/expiry and never reports
 a provider-finalized state, so its polls always stay open/votable; Telegram
-supports close+expiry; Discord supports expiry + provider closed; Matrix
-supports close; Slack/Instagram/others follow their capabilities (Instagram
-provider closed/expiry only). `POST /api/v1/messages/:id/poll/close` requires
+supports close+expiry (user-mode MTProto accounts cannot close native polls;
+only bot accounts can); Discord has expiry + provider closed
+(`provider_expiry=true`); Slack has `provider_closed=true` (no close/expiry);
+Matrix has close + `provider_closed=true` (no expiry); Instagram has provider
+closed/expiry only (no close/expiry); Facebook/Snapchat/SMS/local none. `POST /api/v1/messages/:id/poll/close` requires
 the source/owner and a successful bridge close; if the bridge rejects/errors,
 the server returns `409` (or the bridge error) and does **not** mutate local
 state. Creating/sending a poll with an unsupported `expires_at` is rejected;
@@ -449,9 +451,11 @@ transcription; shared rules every client/bridge relies on:
   `{message_id,status,text,language,error}` with `status`
   `none|pending|ready|failed|unavailable`.
 - **Errors:** `423 vault_locked` while locked; `400 not_audio`; `400
-  transient_media` for view-once/ephemeral/expired/deleted/hidden/tombstoned
-  media; `413 audio_too_large` (> 20 MiB default); `400 audio_too_long` (> 5
-  min default); `404` for missing message. Friendly failure codes include
+  transient_media` for message-level view-once/ephemeral/expired/deleted media
+  (hidden/deleted media state or left chat returns `404 message not found`);
+  `413 audio_too_large` (> 20 MiB default; Google Speech V1 effective cap
+  10 MiB); `400 audio_too_long` (> 5 min default; Google Speech V1 effective
+  cap 60 s); `404` for missing message. Friendly failure codes include
   `transcription_interrupted` (stale pending settled on read).
 - **Providers/env:** `PPIPAC_STT_PROVIDER=whisper|gemini|google|mock|none`
   (auto whisper→gemini→google→disabled); local `whisper-cli` b5907 +
@@ -464,8 +468,9 @@ transcription; shared rules every client/bridge relies on:
   `GOOGLE_APPLICATION_CREDENTIALS`, `PPIPAC_STT_TIMEOUT_MS=120000`,
   `PPIPAC_STT_MAX_BYTES=20971520`, `PPIPAC_STT_MAX_DURATION_MS=300000`,
   `PPIPAC_STT_CONCURRENCY=2`.
-- **Media fields:** `waveform` (0–100 ints, ≤64 peaks uploaded on media
-  upload; mobile live 32 bars / web 28 bars), `transcription`,
+- **Media fields:** `waveform` (JSON array of unsigned ints; clients send ≤64
+  normalized 0–100 peaks, server stores as provided without length/range
+  validation; mobile live 32 bars / web 28 bars), `transcription`,
   `transcription_status`, `transcription_language`, `transcription_error`;
   upload accepts optional `waveform` JSON + `duration_ms`.
 - **Privacy/storage/lifecycle:** ffmpeg decodes to 16 kHz mono 16-bit PCM WAV
@@ -486,9 +491,11 @@ Shipped `7d843f23` (server) + mobile `9ad9af83` OTA; contract details in
 
 - **Endpoint/auth:** `GET /api/v1/instagram/media/stream` accepts Bearer auth
   **or** query signed token (`account_id`, `user_id`, `token` =
-  `<expires_hex>.<hmac>`, 24 h TTL HMAC-SHA256 with `BRIDGE_TOKEN`) plus
-  `url` or `shortcode`/`media_id` (+ `index`/`media_index`). Invalid/missing
-  auth `401 invalid_media_token`.
+  `<expires_hex>.<hmac>`, 24 h TTL: HMAC-SHA256 keyed by `BRIDGE_TOKEN` over
+  domain `ppipac-instagram-media-v1` + user id + account id + length-prefixed
+  resource + expiry ms, truncated to 16 bytes) plus `url` or
+  `shortcode`/`media_id` (+ `index`/`media_index`). Invalid/missing auth
+  `401 invalid_media_token`; expired token `401 media_token_expired`.
 - **Range/limits:** forwards `Range` with `206`/`416` + `Content-Range`/
   `Accept-Ranges`; upstream `Accept-Encoding: identity`; 512 MiB cap; connect
   5 s / read 20 s; redirects max 3 with DNS revalidation per hop.
@@ -502,12 +509,15 @@ Shipped `7d843f23` (server) + mobile `9ad9af83` OTA; contract details in
   entries), retries once; else `502 upstream_expired` (`upstream_unavailable`/
   `upstream_invalid_response`/`upstream_too_large`), session/rate-limit errors
   passed through.
-- **Payload fields:** feed/reels/stories items/media gain optional
-  `stream_url` + alias `media_proxy_url` (absolute signed proxy URL),
-  `shortcode`/`media_id`, and feed/reel `permalink`
-  (`https://www.instagram.com/p|reel/<shortcode>/`). Direct CDN URL fields
-  remain fallback. Web and desktop have no feed/reels UI (recorded skip);
-  proxy is shared for future clients.
+- **Payload fields:** feed/reels/stories media gain optional `stream_url` +
+  alias `media_proxy_url` (absolute signed proxy URL); only feed/reel
+  top-level items also gain `shortcode`/`media_id`/`permalink`
+  (`https://www.instagram.com/p|reel/<shortcode>/`); stories and media entries
+  do not carry `shortcode`/`media_id`/`permalink`. Direct CDN URL fields
+  remain fallback. `packages/contracts/openapi.yaml` /
+  `packages/contracts/src/index.ts` do not yet include the stream route or
+  these Instagram fields (`7d843f23` server-only). Web and desktop have no
+  feed/reels UI (recorded skip); proxy is shared for future clients.
 
 ## Internal bridge protocol
 

@@ -30,9 +30,10 @@ unmute + proxy, typing bubble, placeholder heal; APK 0.9.6/66, desktop
   /transcript` `{message_id,status,text,language,error}` `none|pending|ready|
   failed|unavailable`; encrypted at rest `transcription_enc` AAD
   `media.transcription:<media_id>` + legacy plaintext auto-encrypt; transient
-  view-once/deleted/expired rejected; ffmpeg 16k mono whitelist, 20 MiB / 5 min
-  / 120 s limits, semaphore 2, single-flight, WS `message.updated`; server
-  886 passed/0 failed/1 ignored; live env whisper paths, log
+  view-once/deleted/expired rejected (`transient_media`; hidden/deleted media
+  state or left chat returns `404`); ffmpeg 16k mono whitelist, default 20 MiB
+  / 5 min / 120 s limits (Google Speech V1 effective sync caps 10 MiB / 60 s),
+  semaphore 2, single-flight, WS `message.updated`; server 886 passed/0 failed/1 ignored; live env whisper paths, log
   `provider=whisper ready=true`). Clients: mobile `263e0a58` (Transcribe/
   Přepisuji…/transcript disclosure/copy/share, POST/GET, 1.75 s×60 s poll + WS
   merge, 18 keys ×19; 245/3277); web `386ff99b` (`VoicePlayer` disclosure/
@@ -84,8 +85,9 @@ unmute + proxy, typing bubble, placeholder heal; APK 0.9.6/66, desktop
   `*.fbcdn.net`/`*.cdninstagram.com`/`*.fbsbx.com` + private/loopback reject +
   redirect DNS check max 3, refresh via bridge
   `GET /accounts/{id}/instagram/media?shortcode=` 10 min cache / 502
-  `upstream_expired`; feed/reels/stories payload `stream_url`/
-  `media_proxy_url`/`shortcode`/`media_id`/`permalink`; 890 passed/0 failed/1
+  `upstream_expired`; feed/reels/stories media gains `stream_url`/
+  `media_proxy_url`, feed/reel items also gain `shortcode`/`media_id`/
+  `permalink`; 890 passed/0 failed/1
   ignored; deploy 18:45:39 backup
   `/tmp/opencode/ppipac-deploy-20261231-184539`, server sha `d75d2d15…`,
   proxy auth/smoke OK, vault locked after restart → unlock PIN, bridge-meta IG
@@ -109,7 +111,7 @@ unmute + proxy, typing bubble, placeholder heal; APK 0.9.6/66, desktop
   63/973); desktop `ec7a2eba` (`TypingStore` per-chat/user + TTL, header
   removed, 3-dot canvas bubble at end `message_list` incl empty, group avatar/
   name, reduce-motion static, labels typing…/X is typing…/X and Y…/N people…;
-  core 210+26+6 / app 52 / ffi 22; shipped in 0.2.10).
+  core 210+26+6 / app 52 / ffi 22; shipped in 0.2.8).
 - **Reel placeholder heal:** mobile `f87ce043` (`needsCanonicalHeal` all
   rows/pages, `canonicalHealSignature` in `staleHeadKey`/`headFetchRef`,
   canonical beats seeds, late seed replay safe, spinner + neutral
@@ -140,14 +142,15 @@ unmute + proxy, typing bubble, placeholder heal; APK 0.9.6/66, desktop
   DNS blockers remain.
 - **Orbit `beta-design` / Blood `blood-port` (separate branches, not in beta
   runtime):** Orbit standalone "Orbit / Soft Signal" worktree
-  `/home/jachym/ai_slop/ppipac-beta-design`, HEAD `891c00fd` =
-  `origin/beta-design` (Kotlin Compose 50 components/catalog, JS engine,
-  catalog 48 components, index/prototypes, Rust Axum mock backend 13/13,
-  docs/checklist 82 items, budget checker); **pending:** uncommitted
-  CSS-split/chat-extras/threads-search/vendored files still in worktree at
-  docs time, full 82-check QA report, real backend wiring, WebRTC/calls
-  placeholder, no real device/60fps/T-Mobile measurement, aggregate budget
-  fail (index passes). Blood 0.0.28 installed `~/.blood`, branch `blood-port`
+  `/home/jachym/ai_slop/ppipac-beta-design`, HEAD `e1b377cd` =
+  `origin/beta-design` at docs verification (chat-extras prototype committed
+  `e1b377cd`; Kotlin Compose 50 components/catalog, JS engine, catalog 48
+  components, index/prototypes, Rust Axum mock backend 13/13, docs/checklist
+  82 items, budget checker); **pending:** uncommitted CSS-split/
+  threads-search/qrcode-vendor/photos files still in worktree at verification,
+  full 82-check QA report, real backend wiring, WebRTC/calls placeholder, no
+  real device/60fps/T-Mobile measurement, aggregate budget fail (index
+  passes). Blood 0.0.28 installed `~/.blood`, branch `blood-port`
   worktree `/home/jachym/ai_slop/ppipac-blood` commit `cfb0814e` pushed
   (`origin/blood-port`), plan 186,609 LOC/82 files, smoke VM test 2/2; blocker
   no clang/lld/wasm-ld/Vulkan/wgpu-native, Rust port not started.
@@ -755,7 +758,8 @@ poll directory. Remaining:
   countdown `4bbaf41` PHPUnit 54/635 + JS 7; Caddy perf backup
   `Caddyfile.bak-20261231-115133`; disk cleanup ~25.6G freed (185G used/26G
   free after; docs-time `df -h /` 194G used/17G free, 93%). Separate branches:
-  Orbit `beta-design` HEAD `891c00fd` (uncommitted follow-up files present);
+  Orbit `beta-design` HEAD `e1b377cd` (chat-extras committed; uncommitted
+  CSS-split/threads-search/qrcode-vendor/photos files present at verification);
   Blood `blood-port` `cfb0814e`. Skipped platforms still need explicit user OK.
 - 2026-12-31 release/web/Laravel batch: web `tsc --noEmit` clean, vitest
   **62 files / 963 tests**, `next build` success (Next 16.5.0 Turbopack, 22

@@ -118,8 +118,9 @@ bridge protocol (not part of the public API).
 >   providers whisper/gemini/google/mock/none; see [Voice
 >   transcription](#voice-transcription)); Instagram feed/reel media stream
 >   proxy (`GET /api/v1/instagram/media/stream`, Bearer or signed token, Range
->   206/416, SSRF allowlist; feed/reels/stories payload gains `stream_url`/
->   `media_proxy_url`/`shortcode`/`media_id`/`permalink`; see [Instagram media
+>   206/416, SSRF allowlist; feed/reels/stories media gains `stream_url`/
+>   `media_proxy_url`, feed/reel items also gain `shortcode`/`media_id`/
+>   `permalink`; see [Instagram media
 >   stream proxy](#instagram-media-stream-proxy)); source-aware poll close/
 >   expiry (`ea616e21`: WhatsApp never closes/expires, close requires
 >   source/owner + bridge success else 409, create/send reject unsupported
@@ -596,7 +597,7 @@ open on demand, and `/restore/retry` still brings all of them.
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| POST | `/api/v1/media` | yes | Multipart upload (`file`, optional `kind`, `view_once`, and for voice notes `waveform` JSON array ≤64 peaks + `duration_ms`) |
+| POST | `/api/v1/media` | yes | Multipart upload (`file`, optional `kind`, `view_once`; for voice notes optional `waveform` JSON array + `duration_ms`; clients send ≤64 normalized 0–100 peaks, server parses `Vec<u32>` without length/range validation) |
 | GET | `/api/v1/media/:id` | yes | Download bytes; view-once rules apply |
 | GET | `/api/v1/media/:id/thumbnail` | yes | Download a generated thumbnail (base 512×512; optional `?w=128\|256\|512\|1280`, see [Thumbnails](#thumbnails)) |
 | POST | `/api/v1/messages/:id/transcribe` | yes | Start or read a voice-note transcription (`202` pending / `200` cached; see [Voice transcription](#voice-transcription)) |
@@ -622,12 +623,14 @@ or MIME `audio/*`).
   longer in flight (restart/lock) settles to `failed`
   `transcription_interrupted` on `GET`.
 - **Errors:** `423` `vault_locked` while locked; `400` `not_audio` for
-  non-audio; `400` `transient_media` for view-once, ephemeral, expired,
-  deleted, hidden or tombstoned-chat media; `413` `audio_too_large` (>
-  `PPIPAC_STT_MAX_BYTES`, default 20 MiB); `400` `audio_too_long` (>
-  `PPIPAC_STT_MAX_DURATION_MS`, default 5 min); `404` for unknown message.
-  Provider errors map to stable friendly codes (for example
-  `audio_too_large`, `audio_too_long`, `transcription_interrupted`).
+  non-audio; `400` `transient_media` for message-level view-once, ephemeral,
+  expired or deleted media (hidden/deleted media state or left chat returns
+  `404 message not found`); `413` `audio_too_large` (> `PPIPAC_STT_MAX_BYTES`,
+  default 20 MiB); `400` `audio_too_long` (> `PPIPAC_STT_MAX_DURATION_MS`,
+  default 5 min); `404` for unknown message. Google Speech V1 has stricter
+  provider-specific effective caps: 10 MiB and 60 s. Provider errors map to
+  stable friendly codes (for example `audio_too_large`, `audio_too_long`,
+  `transcription_interrupted`).
 - **Provider config:** `PPIPAC_STT_PROVIDER=whisper|gemini|google|mock|none`;
   auto selects local whisper when `WHISPER_BIN` + `WHISPER_MODEL` are set,
   else Gemini when `GEMINI_API_KEY` is set,
@@ -640,8 +643,9 @@ or MIME `audio/*`).
   `provider=whisper ready=true`; Gemini free tier is 30 RPM / 300 RPD and may
   use free-tier data to improve products; Google Cloud Speech V1 has 60
   min/month free. Audio bytes, transcripts and API keys are never logged.
-- **Media fields:** `Media` gains `waveform` (array of ints 0–100, ≤64
-  peaks, or null), `transcription` (decrypted text when ready),
+- **Media fields:** `Media` gains `waveform` (JSON array of unsigned ints;
+  clients send ≤64 normalized 0–100 peaks, server stores as provided without
+  length/range validation, or null), `transcription` (decrypted text when ready),
   `transcription_status` (`none|pending|ready|failed|unavailable`),
   `transcription_language`, `transcription_error` (stable friendly code).
 - **Privacy/storage:** ffmpeg decodes to 16 kHz mono 16-bit PCM WAV in private
@@ -658,11 +662,13 @@ authenticated stable URL that resolves/fetches Meta's expiring signed CDN URLs
 server-side (fixes carrier `UnknownHostException` and stale cached feed URLs).
 
 - **Auth:** `Authorization: Bearer <token>` **or** query signed token
-  `account_id`, `user_id`, `token` (`<expires_hex>.<hmac>` HMAC-SHA256 over
-  user/account/resource with `BRIDGE_TOKEN`, 24 h TTL) plus the media target
-  (`url`, or `shortcode`/`media_id`, optional `index`/`media_index` for
-  carousel items). Missing/invalid auth is `401` `invalid_media_token` /
-  `missing bearer token`.
+  `account_id`, `user_id`, `token` (`<expires_hex>.<hmac>`: HMAC-SHA256 keyed
+  by `BRIDGE_TOKEN` over domain `ppipac-instagram-media-v1` + user id +
+  account id + length-prefixed resource key + expiry ms, truncated to 16 bytes
+  / 32 hex chars, 24 h TTL) plus the media target (`url`, or
+  `shortcode`/`media_id`, optional `index`/`media_index` for carousel items).
+  Missing/invalid auth is `401` `invalid_media_token` / `missing bearer
+  token`; an expired signed token is `401` `media_token_expired`.
 - **Request/response:** forwards optional `Range` (including `206 Partial
   Content` / `416 Range Not Satisfiable` with `Content-Range`/
   `Accept-Ranges`), sends upstream `Accept-Encoding: identity`, caps media at
@@ -682,13 +688,19 @@ server-side (fixes carrier `UnknownHostException` and stale cached feed URLs).
   `GET /accounts/{id}/instagram/media?shortcode=` (10 min in-memory cache, 256
   entries) and retries once; refresh failure returns `502 upstream_expired`
   unless bridge reports session/rate-limit error.
-- **Feed/reels/stories payload enrichment:** `InstagramFeedItem`,
-  `InstagramFeedMedia`, `InstagramPostMedia`, `InstagramReelItem`,
-  `InstagramStoryItem` gain optional `stream_url` + alias `media_proxy_url`
-  (absolute `<PUBLIC_URL>/api/v1/instagram/media/stream?...` signed URLs) and
-  optional `shortcode`/`media_id`; feed/reel items also get `permalink`
-  (`https://www.instagram.com/p|reel/<shortcode>/`). Root media URL fields
+- **Feed/reels/stories payload enrichment:** all five types
+  (`InstagramFeedItem`, `InstagramFeedMedia`, `InstagramPostMedia`,
+  `InstagramReelItem`, `InstagramStoryItem`) gain optional `stream_url` +
+  alias `media_proxy_url` (absolute
+  `<PUBLIC_URL>/api/v1/instagram/media/stream?...` signed URLs). Only
+  feed/reel top-level items also gain `shortcode`/`media_id`/`permalink`
+  (`https://www.instagram.com/p|reel/<shortcode>/`); stories and media entries
+  do not carry `shortcode`/`media_id`/`permalink`. Root media URL fields
   remain as fallback. `Cache-Control: private, max-age=3600, no-transform`.
+  Note: `packages/contracts/openapi.yaml` and `packages/contracts/src/index.ts`
+  do not yet include the new stream route or these Instagram fields
+  (`7d843f23` server-only change); this section documents the current server
+  contract.
 
 ### Link previews
 
@@ -1026,9 +1038,13 @@ Source-aware poll capabilities (`ea616e21`, 2026-12-31): `Source::poll_capabilit
 and `Poll::normalize_for_source` define which sources can close/expire native
 polls and whether the provider reports closed/expiry. WhatsApp polls are
 always open/votable (`can_close=false`, `can_expire=false`,
-`provider_closed=false`, `provider_expiry=false`); Instagram, Telegram,
-Discord and Matrix honor their capabilities (Telegram close/expiry, Discord
-expiry, Matrix close, Instagram provider closed/expiry only). `POST
+`provider_closed=false`, `provider_expiry=false`); Telegram supports
+close+expiry (user-mode MTProto accounts cannot close native polls — only bot
+accounts); Discord has `can_close=false`, `can_expire=true`,
+`provider_closed=true`, `provider_expiry=true`; Slack has `provider_closed=true`
+(no close/expiry); Matrix has `can_close=true` + `provider_closed=true` (no
+expiry); Instagram has `provider_closed=true` + `provider_expiry=true` (no
+close/expiry); Facebook/Snapchat/SMS/local have none. `POST
 /api/v1/messages/{id}/poll/close` requires the source/owner and a successful
 bridge close; unsupported/denied closes return `409` (or bridge error) with
 **no local state mutation**; `POST /api/v1/chats/{id}/polls` and message send
