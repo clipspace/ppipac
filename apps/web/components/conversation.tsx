@@ -47,6 +47,7 @@ import { activePinnedMessages, cyclePinIndex } from "@/lib/pinned";
 import {
   collectMissingReplyTargets,
 } from "@/lib/reply-quote";
+import { typingLabel, type TypingUser } from "@/lib/typing";
 
 function conversationErrorKey(
   cause: unknown,
@@ -71,7 +72,9 @@ interface ConversationProps {
   hasMore: boolean;
   error: Error | null;
   catalogError?: Error | null;
-  typing: boolean;
+  /** Legacy boolean indicator; prefer `typingUsers` when available. */
+  typing?: boolean;
+  typingUsers?: TypingUser[];
   online: boolean;
   source: ChatSource;
   account: BridgeAccount | null;
@@ -119,7 +122,8 @@ export function Conversation({
   hasMore,
   error,
   catalogError,
-  typing,
+  typing = false,
+  typingUsers,
   online,
   source,
   account,
@@ -318,6 +322,33 @@ export function Conversation({
     return { nameFor: (id: string) => names.get(id) ?? null };
   }, [chat, participants, messages]);
 
+  const activeTypingUsers = useMemo<TypingUser[]>(() => {
+    if (typingUsers && typingUsers.length > 0) return typingUsers;
+    return typing ? [{ id: "typing", name: null }] : [];
+  }, [typing, typingUsers]);
+  const typingDisplayUsers = useMemo(
+    () =>
+      activeTypingUsers.map((user) => {
+        const provided = user.name?.trim() ?? "";
+        const fromDirectory = directory.nameFor(user.id)?.trim() ?? "";
+        const directFallback =
+          directChat && chat ? chat.title.trim() : "";
+        return {
+          id: user.id,
+          name: provided || fromDirectory || directFallback || null,
+        };
+      }),
+    [activeTypingUsers, directory, directChat, chat],
+  );
+  const typingCopy = useMemo(() => {
+    const label = typingLabel(typingDisplayUsers);
+    return label ? t(label.key, label.params) : "";
+  }, [typingDisplayUsers, t]);
+  const typingSignature = typingDisplayUsers
+    .map((user) => user.id)
+    .join("|");
+  const previousTypingCountRef = useRef(0);
+
   const latestSeenById = useMemo(
     () =>
       latestSeenByMessageId(messages, {
@@ -452,6 +483,26 @@ export function Conversation({
     previousCountRef.current = messages.length;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages.length, loading, chatId, highlightMessageId]);
+
+  // Show the typing bubble only when the reader is already at the live edge.
+  useEffect(() => {
+    const previousCount = previousTypingCountRef.current;
+    previousTypingCountRef.current = typingDisplayUsers.length;
+    if (typingDisplayUsers.length === 0 || previousCount > 0) return;
+    const element = scrollRef.current;
+    if (!element || loading || highlightMessageId) return;
+    const nearBottom =
+      element.scrollHeight - element.scrollTop - element.clientHeight < 220;
+    if (!nearBottom) return;
+    requestAnimationFrame(() => {
+      element.scrollTop = element.scrollHeight;
+    });
+  }, [
+    typingSignature,
+    typingDisplayUsers.length,
+    loading,
+    highlightMessageId,
+  ]);
 
   async function loadOlder() {
     const element = scrollRef.current;
@@ -605,15 +656,9 @@ export function Conversation({
             className="truncate text-micro leading-[15.4px] text-moss"
             aria-live="polite"
           >
-            {typing ? (
-              <span className="text-signal">typing…</span>
-            ) : (
-              <>
-                <SourceBadge source={source} className="mr-1.5 align-middle" />
-                {account ? account.display_name : SOURCE_LABELS[source]}
-                {online ? " · online" : ""}
-              </>
-            )}
+            <SourceBadge source={source} className="mr-1.5 align-middle" />
+            {account ? account.display_name : SOURCE_LABELS[source]}
+            {online ? " · online" : ""}
           </p>
         </div>
 
@@ -1022,6 +1067,45 @@ export function Conversation({
                   })}
                 </div>
               ))}
+
+              {!loading && !error && typingDisplayUsers.length > 0 ? (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="mt-2.5 flex items-start gap-2 px-3"
+                >
+                  {isGroupChat ? (
+                    <div className="mt-px w-7 shrink-0">
+                      {typingDisplayUsers.length === 1 &&
+                      typingDisplayUsers[0]?.name ? (
+                        <Avatar
+                          name={typingDisplayUsers[0].name}
+                          chatId={chat.id}
+                          senderId={typingDisplayUsers[0].id}
+                          enabled={sourceHasProfilePhotos(source)}
+                          size={28}
+                        />
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <div className="flex min-w-0 flex-col items-start">
+                    <span
+                      className={
+                        isGroupChat
+                          ? "msg-sender mb-0.5 px-[var(--bubble-pad-x,9px)] text-micro font-semibold leading-[15.4px] text-signal"
+                          : "sr-only"
+                      }
+                    >
+                      {typingCopy}
+                    </span>
+                    <div className="inline-flex items-center gap-1 rounded-[16px] border border-rule bg-paper-raised px-3.5 py-2.5">
+                      <span className="typing-dot" aria-hidden="true" />
+                      <span className="typing-dot" aria-hidden="true" />
+                      <span className="typing-dot" aria-hidden="true" />
+                    </div>
+                  </div>
+                </div>
+              ) : null}
             </>
           )}
         </div>

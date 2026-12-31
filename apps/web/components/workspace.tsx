@@ -163,6 +163,13 @@ import { mergePollUpdate, normalizePoll } from "@/lib/polls";
 import { rememberReturnTo } from "@/lib/storage";
 import { formatDueTime } from "@/lib/scheduling";
 import { replyPreviewFromMessage } from "@/lib/reply-quote";
+import {
+  TYPING_TTL_MS,
+  applyTypingEvent,
+  pruneTyping,
+  typingUsersList,
+  type TypingState,
+} from "@/lib/typing";
 import type { RealtimeEvent } from "@/lib/ws";
 
 interface WorkspaceProps {
@@ -241,6 +248,23 @@ function prependPrivateReplyDraft(chatId: string, quote: string): void {
   } catch {
     // Storage can be unavailable in private modes; opening the chat still works.
   }
+}
+
+function resolveTypingName(
+  chat: Chat | undefined,
+  messages: readonly Message[],
+  userId: string,
+): string | null {
+  if (!chat) return null;
+  if (chat.kind === "direct") return chat.title.trim() || null;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (!message || message.sender_id !== userId) continue;
+    const metadata = message.raw_metadata?.sender_name;
+    if (typeof metadata === "string" && metadata.trim()) return metadata.trim();
+    if (message.sender_name?.trim()) return message.sender_name.trim();
+  }
+  return null;
 }
 
 function privateReplyErrorKey(
@@ -327,7 +351,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const [refreshNonce, setRefreshNonce] = useState(0);
 
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [typing, setTyping] = useState(false);
+  const [typingState, setTypingState] = useState<TypingState>({});
   const [presence, setPresence] = useState<Record<string, boolean>>({});
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [highlightMessageId, setHighlightMessageId] = useState<string | null>(null);
@@ -380,7 +404,16 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   );
   const muteTokenRef = useRef(0);
   const syncSinceRef = useRef<string | null>(null);
-  const typingTimerRef = useRef<number | null>(null);
+  const typingTimersRef = useRef<Map<string, number>>(new Map());
+  const clearIncomingTyping = useCallback(() => {
+    for (const timer of typingTimersRef.current.values()) {
+      window.clearTimeout(timer);
+    }
+    typingTimersRef.current.clear();
+    setTypingState((current) =>
+      Object.keys(current).length === 0 ? current : {},
+    );
+  }, []);
   const lastTypingSentRef = useRef(0);
   const previousReadyRef = useRef(0);
   const activeChatIdRef = useRef<string | null>(chatId);
@@ -659,6 +692,10 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       return true;
     });
   }, [messages]);
+  const typingUsers = useMemo(
+    () => typingUsersList(typingState, Date.now()),
+    [typingState],
+  );
   const threadPanelMessages = useMemo(() => {
     const ids = new Set(threadMessages.map((entry) => entry.id));
     const linkedCaptions = messages.filter(
@@ -1005,13 +1042,13 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
 
   useEffect(() => {
     setDetailsOpen(window.matchMedia("(min-width: 1280px)").matches);
-    setTyping(false);
+    clearIncomingTyping();
     threadRequestRef.current += 1;
     setThreadParent(null);
     setThreadMessages([]);
     setThreadError(null);
     setThreadLoading(false);
-  }, [chatId]);
+  }, [chatId, clearIncomingTyping]);
 
   const loadOlder = useCallback(async () => {
     if (!chatId || !nextCursor || loadingOlder) return;
@@ -1755,6 +1792,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         ),
       );
       commitOutbox(upsertOutboxEntry(outboxRef.current, entry));
+      clearIncomingTyping();
 
       if (!online) {
         pushToast({
@@ -1781,6 +1819,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       activeAccount?.id,
       activeSource,
       chatId,
+      clearIncomingTyping,
       commitOutbox,
       flushOutbox,
       locked,
@@ -3022,15 +3061,37 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         }
         case "typing": {
           if (event.data.chat_id !== chatId) break;
-          if (event.data.user_id === user?.id) break;
-          setTyping(event.data.is_typing);
-          if (typingTimerRef.current !== null) {
-            window.clearTimeout(typingTimerRef.current);
-            typingTimerRef.current = null;
+          const userId = event.data.user_id?.trim();
+          if (!userId || userId === user?.id) break;
+          const pendingTimer = typingTimersRef.current.get(userId);
+          if (pendingTimer !== undefined) {
+            window.clearTimeout(pendingTimer);
+            typingTimersRef.current.delete(userId);
           }
-          if (event.data.is_typing) {
-            typingTimerRef.current = window.setTimeout(() => setTyping(false), 4500);
+          const now = Date.now();
+          if (!event.data.is_typing) {
+            setTypingState((current) =>
+              applyTypingEvent(current, { user_id: userId, is_typing: false }, {
+                selfId: user?.id,
+                now,
+              }),
+            );
+            break;
           }
+          const chat = chatsRef.current.find((entry) => entry.id === chatId);
+          const name = resolveTypingName(chat, messagesRef.current, userId);
+          setTypingState((current) =>
+            applyTypingEvent(current, { user_id: userId, is_typing: true }, {
+              selfId: user?.id,
+              now,
+              name,
+            }),
+          );
+          const timer = window.setTimeout(() => {
+            typingTimersRef.current.delete(userId);
+            setTypingState((current) => pruneTyping(current, Date.now()));
+          }, TYPING_TTL_MS);
+          typingTimersRef.current.set(userId, timer);
           break;
         }
         case "poll.updated": {
@@ -3120,9 +3181,10 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
 
   useEffect(() => {
     return () => {
-      if (typingTimerRef.current !== null) {
-        window.clearTimeout(typingTimerRef.current);
+      for (const timer of typingTimersRef.current.values()) {
+        window.clearTimeout(timer);
       }
+      typingTimersRef.current.clear();
     };
   }, []);
 
@@ -3232,7 +3294,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             hasMore={hasMore}
             error={messagesError}
             catalogError={chatsError}
-            typing={Boolean(typing)}
+            typingUsers={typingUsers}
             online={chatId ? Boolean(presence[chatId]) : false}
             source={activeSource}
             account={activeAccount}
