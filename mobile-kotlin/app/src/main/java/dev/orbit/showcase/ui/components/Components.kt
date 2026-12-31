@@ -692,7 +692,7 @@ fun StoryRing(
 @Composable
 fun OrbitSkeleton(modifier: Modifier = Modifier, shape: Shape = OrbitShapes.small) {
     val c = Orbit.colors
-    val reduced = Orbit.reducedMotion
+    val reduced = Orbit.reducedMotion || Orbit.dataSaver
     val alpha = if (reduced) {
         0.8f
     } else {

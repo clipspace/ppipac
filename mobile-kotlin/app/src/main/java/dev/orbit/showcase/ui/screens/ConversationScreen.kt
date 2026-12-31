@@ -415,7 +415,7 @@ fun ConversationScreen(store: OrbitStore, chatId: String, paneMode: Boolean = fa
                                         }
                                     }
                                 }
-                                items(reversed, key = { it.id }) { msg ->
+                                items(reversed, key = { it.id }, contentType = { it.kind }) { msg ->
                                     val chronoIndex = visibleMessages.indexOfFirst { it.id == msg.id }
                                     val older = visibleMessages.getOrNull(chronoIndex - 1)
                                     val newer = visibleMessages.getOrNull(chronoIndex + 1)

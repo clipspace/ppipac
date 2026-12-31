@@ -64,7 +64,7 @@ fun PostCard(
     expandedMedia: Boolean = false,
 ) {
     val c = Orbit.colors
-    val reduced = Orbit.reducedMotion
+    val reduced = Orbit.reducedMotion || Orbit.dataSaver
     var showBurst by remember(post.id) { mutableIntStateOf(0) }
     var captionExpanded by remember(post.id) { mutableStateOf(false) }
     val pagerState = rememberPagerState(pageCount = { post.photos.size.coerceAtLeast(1) })

@@ -88,6 +88,8 @@ fun ReelsScreen(store: OrbitStore, initialReelId: String? = null, fromChat: Bool
     val haptics = rememberOrbitHaptics()
     val state = store.dataState
     val reels = store.reels
+    val dataSaver = Orbit.dataSaver
+    val prefetch = dev.orbit.showcase.data.OrbitPerf.reelPrefetch(dataSaver)
 
     Box(Modifier.fillMaxSize().background(c.backdrop)) {
         when {
@@ -135,7 +137,7 @@ fun ReelsScreen(store: OrbitStore, initialReelId: String? = null, fromChat: Bool
                                         .clip(OrbitShapes.bubble)
                                         .background(Color.Black),
                                 ) {
-                                    VerticalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
+                                    VerticalPager(state = pager, modifier = Modifier.fillMaxSize(), key = { reels.getOrNull(it)?.id ?: it }) { page ->
                                         ReelPage(store, reels[page], isCurrent = page == pager.currentPage, modifier = Modifier.fillMaxSize())
                                     }
                                 }
@@ -150,7 +152,8 @@ fun ReelsScreen(store: OrbitStore, initialReelId: String? = null, fromChat: Bool
                         VerticalPager(
                             state = pager,
                             modifier = Modifier.fillMaxSize(),
-                            beyondViewportPageCount = 1,
+                            beyondViewportPageCount = prefetch,
+                            key = { reels.getOrNull(it)?.id ?: it },
                         ) { page ->
                             ReelPage(store, reels[page], isCurrent = page == pager.currentPage, modifier = Modifier.fillMaxSize())
                         }
@@ -257,16 +260,28 @@ private fun ReelsError(onRetry: () -> Unit) {
 private fun ReelPage(store: OrbitStore, reel: Reel, isCurrent: Boolean, modifier: Modifier = Modifier) {
     val c = Orbit.colors
     val reduced = Orbit.reducedMotion
+    val dataSaver = Orbit.dataSaver
+    val motionReduced = reduced || dataSaver
     val haptics = rememberOrbitHaptics()
     val scope = rememberCoroutineScope()
     val author = store.user(reel.authorId) ?: store.me
     var paused by remember(reel.id) { mutableStateOf(false) }
+    var startedByUser by remember(reel.id) { mutableStateOf(!dataSaver) }
     var burstTick by remember(reel.id) { mutableIntStateOf(0) }
-    val progress = remember(reel.id) { Animatable(0f) }
-    val active = isCurrent && !paused && !reduced && store.dataState != DataState.OFFLINE
+    val progress = remember(reel.id) { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(dataSaver) { if (dataSaver) { startedByUser = false; paused = false } }
+    val offline = store.dataState == DataState.OFFLINE
+    // Data saver: no autoplay and no offscreen preload; a tap starts playback explicitly.
+    val active = isCurrent && if (dataSaver && !startedByUser) false else dev.orbit.showcase.data.OrbitPerf.shouldAutoplay(
+        dataSaver = false, reducedMotion = reduced, offline = offline, paused = paused,
+    )
 
-    LaunchedEffect(reel.id, isCurrent, paused, reduced) {
+    LaunchedEffect(reel.id, isCurrent, paused, reduced, dataSaver, startedByUser) {
         if (!isCurrent) {
+            progress.snapTo(0f)
+            return@LaunchedEffect
+        }
+        if (dataSaver && !startedByUser) {
             progress.snapTo(0f)
             return@LaunchedEffect
         }
@@ -274,7 +289,7 @@ private fun ReelPage(store: OrbitStore, reel: Reel, isCurrent: Boolean, modifier
             progress.snapTo(0.35f)
             return@LaunchedEffect
         }
-        if (paused || store.dataState == DataState.OFFLINE) return@LaunchedEffect
+        if (paused || offline) return@LaunchedEffect
         while (true) {
             val remaining = (reel.durMs * (1f - progress.value)).toInt().coerceAtLeast(1)
             progress.animateTo(1f, tween(remaining, easing = LinearEasing))
@@ -282,8 +297,8 @@ private fun ReelPage(store: OrbitStore, reel: Reel, isCurrent: Boolean, modifier
         }
     }
 
-    // Audio disc rotation (8s linear, static under reduced motion)
-    val discRotation = if (reduced) 0f else {
+    // Audio disc rotation (8s linear, static under reduced motion or Data saver)
+    val discRotation = if (motionReduced) 0f else {
         val transition = rememberInfiniteTransition(label = "disc")
         val angle by transition.animateFloat(
             initialValue = 0f,
@@ -325,7 +340,12 @@ private fun ReelPage(store: OrbitStore, reel: Reel, isCurrent: Boolean, modifier
                 .pointerInput(reel.id, reduced) {
                     detectTapGestures(
                         onTap = {
-                            paused = !paused
+                            if (dataSaver && !startedByUser) {
+                                startedByUser = true
+                                paused = false
+                            } else {
+                                paused = !paused
+                            }
                             haptics.tick()
                         },
                         onDoubleTap = {
@@ -337,9 +357,10 @@ private fun ReelPage(store: OrbitStore, reel: Reel, isCurrent: Boolean, modifier
                 },
         )
         // Play glyph when paused (fade 120ms)
+        val showPlayGlyph = isCurrent && ((dataSaver && !startedByUser) || paused)
         val pauseAlpha by androidx.compose.animation.core.animateFloatAsState(
-            targetValue = if (paused) 1f else 0f,
-            animationSpec = tween(if (reduced) 0 else 120),
+            targetValue = if (showPlayGlyph) 1f else 0f,
+            animationSpec = tween(if (motionReduced) 0 else 120),
             label = "pauseGlyph",
         )
         Box(
@@ -355,11 +376,23 @@ private fun ReelPage(store: OrbitStore, reel: Reel, isCurrent: Boolean, modifier
         }
         HeartBurst(
             trigger = burstTick,
-            reducedMotion = reduced,
+            reducedMotion = motionReduced,
             tint = Color.White,
             size = 112,
             modifier = Modifier.align(Alignment.Center),
         )
+        if (isCurrent && dataSaver && !startedByUser) {
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 124.dp)
+                    .clip(OrbitShapes.pill)
+                    .background(Color(0x990A0B0D))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                OrbitText("Data saver: tap to play", style = Orbit.type.caption, color = Color.White)
+            }
+        }
 
         // Top 2dp progress hairline (drag to seek)
         Box(

@@ -198,6 +198,21 @@ fun SettingsScreen(store: OrbitStore, expanded: Boolean = false) {
                         SettingsGroup("Chats & media") {
                             SettingsToggleRow(store, "autoDownload", Glyph.Image, "Auto-download photos")
                             SettingsToggleRow(store, "saveGallery", Glyph.ArrowDown, "Save to gallery", divider = true)
+                            SettingsRow(
+                                glyph = Glyph.Globe,
+                                label = "Data saver",
+                                value = if (store.dataSaver) "On" else "Off",
+                                onClick = { haptics.tick(); store.toggleDataSaver() },
+                                trailing = {
+                                    OrbitToggle(checked = store.dataSaver, onCheckedChange = { haptics.tick(); store.toggleDataSaver() })
+                                },
+                            )
+                            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                OrbitText(
+                                    "Turns off reel autoplay and preload, loads low-resolution thumbnails, pauses decorative motion and requests smaller API pages. Android system Data Saver is detected automatically.",
+                                    style = Orbit.type.caption, color = c.text3,
+                                )
+                            }
                         }
                     }
                     item(key = "privacy") {

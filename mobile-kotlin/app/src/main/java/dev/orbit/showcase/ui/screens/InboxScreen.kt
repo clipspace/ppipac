@@ -214,7 +214,7 @@ fun InboxScreen(store: OrbitStore, split: Boolean, bottomPad: Dp, modifier: Modi
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = PaddingValues(top = 4.dp, bottom = bottomPad),
                             ) {
-                                items(filtered, key = { it.id }) { chat ->
+                                items(filtered, key = { it.id }, contentType = { if (it.kind == "group") "group" else "dm" }) { chat ->
                                     val draft = store.drafts[chat.id]?.takeIf { it.isNotBlank() }
                                     val user = if (chat.kind == "dm") {
                                         chat.members.firstOrNull { it != store.me.id }?.let { store.user(it) }

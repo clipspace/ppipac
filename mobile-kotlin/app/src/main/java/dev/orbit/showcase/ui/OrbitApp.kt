@@ -65,6 +65,8 @@ import dev.orbit.showcase.ui.theme.Orbit
 import dev.orbit.showcase.ui.theme.OrbitTheme
 import dev.orbit.showcase.ui.theme.rememberOrbitHaptics
 import dev.orbit.showcase.ui.theme.rememberSystemReducedMotion
+import dev.orbit.showcase.ui.theme.rememberSystemDataSaver
+import dev.orbit.showcase.data.OrbitPerf
 import dev.orbit.showcase.ui.theme.resolveDark
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -82,14 +84,16 @@ fun OrbitApp() {
     val store = remember { OrbitStore(scope, initialTheme = initialTheme) }
     val systemDark = isSystemInDarkTheme()
     val systemReduced = rememberSystemReducedMotion()
+    val systemDataSaver = rememberSystemDataSaver()
     val dark = resolveDark(store.themeMode, systemDark)
     val reduced = systemReduced || store.devReducedMotion || store.reducedMotionSetting
+    val dataSaver = OrbitPerf.effectiveDataSaver(store.dataSaver, systemDataSaver)
 
     LaunchedEffect(store.themeMode) {
         prefs.edit().putString("theme", store.themeMode.name).apply()
     }
 
-    OrbitTheme(darkTheme = dark, reducedMotion = reduced) {
+    OrbitTheme(darkTheme = dark, reducedMotion = reduced, dataSaver = dataSaver) {
         OrbitRoot(store)
     }
 }

@@ -1,6 +1,9 @@
 package dev.orbit.showcase.data
 
+import androidx.compose.runtime.Immutable
+
 /** Pure, framework-free models for the Orbit showcase. Mirrors the shared fixtures contract. */
+@Immutable
 data class OrbitUser(
     val id: String,
     val name: String,
@@ -15,6 +18,7 @@ data class OrbitUser(
     val photo: String? = null,
 )
 
+@Immutable
 data class Capabilities(
     val send: Boolean = true,
     val edit: Boolean = true,
@@ -29,6 +33,7 @@ data class Capabilities(
 
 enum class PreviewKind { TEXT, MEDIA, VOICE, POLL, DRAFT, OUTBOX }
 
+@Immutable
 data class Chat(
     val id: String,
     val kind: String,
@@ -47,8 +52,10 @@ data class Chat(
 
 enum class MessageKind { TEXT, IMAGE, ALBUM, REEL, VOICE, POLL, STORY_REPLY, DELETED, LOCATION, CONTACT, DOCUMENT, STICKER }
 
+@Immutable
 data class LinkPreviewData(val url: String, val title: String, val domain: String, val photo: String? = null)
 
+@Immutable
 data class LocationData(
     val name: String,
     val address: String,
@@ -58,18 +65,24 @@ data class LocationData(
     val photo: String? = "lake",
 )
 
+@Immutable
 data class ContactData(val name: String, val phone: String, val initials: String, val colorKey: Int = 2, val handle: String = "")
 
+@Immutable
 data class DocumentData(val name: String, val size: String, val kind: String = "PDF")
 
 enum class MessageStatus { SENDING, SENT, DELIVERED, READ, FAILED }
 
+@Immutable
 data class Reaction(val emoji: String, val count: Int, val me: Boolean = false)
 
+@Immutable
 data class ReplyRef(val id: String, val authorName: String, val preview: String)
 
+@Immutable
 data class PollOption(val id: String, val label: String, val votes: Int)
 
+@Immutable
 data class Poll(
     val id: String,
     val question: String,
@@ -82,6 +95,7 @@ data class Poll(
     val totalVotes: Int get() = options.sumOf { it.votes }
 }
 
+@Immutable
 data class VoiceNote(
     val durMs: Int = 12_000,
     val bars: List<Float> = DEFAULT_BARS,
@@ -100,6 +114,7 @@ data class VoiceNote(
     }
 }
 
+@Immutable
 data class Message(
     val id: String,
     val clientId: String,
@@ -142,6 +157,7 @@ data class Message(
     }
 }
 
+@Immutable
 data class StoryItem(
     val id: String,
     val photo: String,
@@ -150,6 +166,7 @@ data class StoryItem(
     val seen: Boolean = false,
 )
 
+@Immutable
 data class Story(
     val id: String,
     val userId: String,
@@ -160,6 +177,7 @@ data class Story(
     val allSeen: Boolean get() = items.all { it.seen }
 }
 
+@Immutable
 data class Post(
     val id: String,
     val authorId: String,
@@ -173,6 +191,7 @@ data class Post(
     val chatId: String? = null,
 )
 
+@Immutable
 data class Reel(
     val id: String,
     val authorId: String,
@@ -188,6 +207,7 @@ data class Reel(
     val chatId: String? = null,
 )
 
+@Immutable
 data class CallLog(
     val id: String,
     val chatId: String,
@@ -198,6 +218,7 @@ data class CallLog(
     val durSec: Int,
 )
 
+@Immutable
 data class Call(
     val id: String,
     val chatId: String,
@@ -216,6 +237,7 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
 enum class BubbleDensity { COMFORTABLE, COMPACT }
 
+@Immutable
 data class SearchResults(
     val people: List<OrbitUser> = emptyList(),
     val chats: List<Chat> = emptyList(),

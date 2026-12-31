@@ -114,6 +114,7 @@ class OrbitStore(
     var devReducedMotion by mutableStateOf(false)
     var hapticsEnabled by mutableStateOf(true)
     var pauseTimers by mutableStateOf(false)
+    var dataSaver by mutableStateOf(false)
     var showDevPanel by mutableStateOf(false)
     var themeMode by mutableStateOf(initialTheme)
     var bubbleDensity by mutableStateOf(BubbleDensity.COMFORTABLE)
@@ -208,6 +209,11 @@ class OrbitStore(
         )
         threads = threads + (parentId to ((threads[parentId] ?: emptyList()) + reply))
         updateMessage(chatId, parentId) { it.copy(threadCount = it.threadCount + 1) }
+    }
+
+    fun toggleDataSaver() {
+        dataSaver = !dataSaver
+        showSnackbar(if (dataSaver) "Data saver on. Reels play only when you tap, images load as thumbnails." else "Data saver off.")
     }
 
     fun toggleSetting(key: String) {

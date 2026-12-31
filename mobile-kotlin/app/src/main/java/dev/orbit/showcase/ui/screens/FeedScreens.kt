@@ -190,7 +190,7 @@ fun HomeScreen(store: OrbitStore, expanded: Boolean, bottomPad: Dp) {
                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                                             modifier = Modifier.padding(vertical = 4.dp),
                                         ) {
-                                            items(store.stories, key = { it.id }) { story ->
+                                            items(store.stories, key = { it.id }, contentType = { "story" }) { story ->
                                                 val owner = store.user(story.userId) ?: store.me
                                                 StoryRing(
                                                     story = story,
@@ -229,7 +229,7 @@ fun HomeScreen(store: OrbitStore, expanded: Boolean, bottomPad: Dp) {
                                             )
                                         }
                                     }
-                                    items(visiblePosts, key = { it.id }) { post ->
+                                    items(visiblePosts, key = { it.id }, contentType = { "post" }) { post ->
                                         val author = store.user(post.authorId)
                                         PostCard(
                                             post = post,
@@ -496,6 +496,8 @@ private fun StoryPreviewOverlay(
 fun StoryViewerScreen(store: OrbitStore, storyId: String) {
     val c = Orbit.colors
     val reduced = Orbit.reducedMotion
+    val dataSaver = Orbit.dataSaver
+    val manualMode = reduced || dataSaver
     val haptics = rememberOrbitHaptics()
     val story = store.stories.firstOrNull { it.id == storyId }
     val scope = rememberCoroutineScope()
@@ -556,8 +558,8 @@ fun StoryViewerScreen(store: OrbitStore, storyId: String) {
     LaunchedEffect(storyId, index) {
         items.getOrNull(index)?.let { store.markStoryItemSeen(story.id, it.id) }
     }
-    LaunchedEffect(storyId, index, paused, reduced) {
-        if (reduced || paused) return@LaunchedEffect
+    LaunchedEffect(storyId, index, paused, reduced, dataSaver) {
+        if (manualMode || paused) return@LaunchedEffect
         val dur = items.getOrNull(index)?.durMs ?: 5000
         val remaining = (dur * (1f - progress.value)).toInt().coerceAtLeast(1)
         progress.animateTo(1f, tween(remaining, easing = LinearEasing))
@@ -660,7 +662,7 @@ fun StoryViewerScreen(store: OrbitStore, storyId: String) {
                     ) {
                         val fraction = when {
                             i < index -> 1f
-                            i == index -> if (reduced) 0f else progress.value
+                            i == index -> if (manualMode) 0f else progress.value
                             else -> 0f
                         }
                         if (fraction > 0f) {
@@ -688,7 +690,7 @@ fun StoryViewerScreen(store: OrbitStore, storyId: String) {
                 }
                 OrbitIconButton(Glyph.Close, "Close story", onClick = { finish() }, tint = Color.White)
             }
-            if (reduced) {
+            if (manualMode) {
                 Row(
                     Modifier.padding(start = 16.dp, top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

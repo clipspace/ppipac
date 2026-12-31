@@ -299,18 +299,22 @@ val LocalOrbitColors = staticCompositionLocalOf { PorcelainColors }
 val LocalOrbitType = staticCompositionLocalOf { OrbitType() }
 val LocalReducedMotion = staticCompositionLocalOf { false }
 val LocalOrbitDark = staticCompositionLocalOf { false }
+val LocalOrbitDataSaver = staticCompositionLocalOf { false }
 
 object Orbit {
     val colors: OrbitColors @Composable get() = LocalOrbitColors.current
     val type: OrbitType @Composable get() = LocalOrbitType.current
     val reducedMotion: Boolean @Composable get() = LocalReducedMotion.current
     val isDark: Boolean @Composable get() = LocalOrbitDark.current
+    /** True when the user enabled Data saver or Android's system Data Saver is active. */
+    val dataSaver: Boolean @Composable get() = LocalOrbitDataSaver.current
 }
 
 @Composable
 fun OrbitTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     reducedMotion: Boolean = false,
+    dataSaver: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val colors = if (darkTheme) GraphiteColors else PorcelainColors
@@ -320,6 +324,7 @@ fun OrbitTheme(
         LocalOrbitType provides type,
         LocalReducedMotion provides reducedMotion,
         LocalOrbitDark provides darkTheme,
+        LocalOrbitDataSaver provides dataSaver,
     ) {
         MaterialTheme(
             colorScheme = orbitMaterialColors(colors),
@@ -343,6 +348,18 @@ fun rememberSystemReducedMotion(): Boolean {
 
 @Composable
 fun isSystemDark(): Boolean = isSystemInDarkTheme()
+
+/** Reads Android's system Data Saver without any runtime permission (ACCESS_NETWORK_STATE is normal). */
+@Composable
+fun rememberSystemDataSaver(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
+            cm != null && cm.restrictBackgroundStatus == android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+        }.getOrDefault(false)
+    }
+}
 
 fun resolveDark(mode: ThemeMode, systemDark: Boolean): Boolean = when (mode) {
     ThemeMode.SYSTEM -> systemDark
