@@ -183,6 +183,73 @@ function stored(message: BetaMessage): Message {
   return message as Message;
 }
 
+const PRIVATE_REPLY_MAX_SENDER = 80;
+const PRIVATE_REPLY_MAX_TEXT = 500;
+
+function truncatePrivateReply(value: string, max: number): string {
+  if (value.length <= max) return value;
+  return `${value.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+}
+
+function privateReplyQuoteFor(
+  message: Message,
+  senderName: string | null | undefined,
+): string {
+  if (message.deleted || message.view_once) return "";
+  const raw = (message.text ?? "").trim();
+  if (!raw) return "";
+  const text = truncatePrivateReply(
+    raw
+      .replace(/\r\n?/g, "\n")
+      .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, " ")
+      .trim(),
+    PRIVATE_REPLY_MAX_TEXT,
+  );
+  if (!text) return "";
+  const cleanedSender = (senderName ?? "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const sender = cleanedSender
+    ? truncatePrivateReply(cleanedSender, PRIVATE_REPLY_MAX_SENDER)
+    : "Unknown member";
+  const quoted = text
+    .split("\n")
+    .map((line, index) => (index === 0 ? `> ${sender}: ${line}` : `> ${line}`))
+    .join("\n");
+  return `${quoted}\n\n`;
+}
+
+function prependPrivateReplyDraft(chatId: string, quote: string): void {
+  if (!quote) return;
+  try {
+    const key = `ppipac:draft:${chatId}`;
+    const existing = window.sessionStorage.getItem(key) ?? "";
+    if (existing.startsWith(quote)) return;
+    window.sessionStorage.setItem(key, quote + existing);
+  } catch {
+    // Storage can be unavailable in private modes; opening the chat still works.
+  }
+}
+
+function privateReplyErrorKey(
+  error: unknown,
+): "chat.replyPrivatelyUnsupported" | "chat.replyPrivatelyUnavailable" | "chat.replyPrivatelyFailed" {
+  if (isApiError(error)) {
+    if (error.code === "unsupported_capability" || error.status === 409) {
+      return "chat.replyPrivatelyUnsupported";
+    }
+    if (
+      error.code === "cannot_open_direct" ||
+      error.status === 400 ||
+      error.status === 404
+    ) {
+      return "chat.replyPrivatelyUnavailable";
+    }
+  }
+  return "chat.replyPrivatelyFailed";
+}
+
 function describeChatActionError(error: unknown): string {
   if (isApiError(error) && [404, 405, 501].includes(error.status)) {
     return "This server does not support conversation settings yet.";
@@ -1896,6 +1963,23 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     [router],
   );
 
+  const replyPrivately = useCallback(
+    async (message: Message, senderName: string) => {
+      try {
+        const opened = await api.openDirectChatFromMessage(message.id);
+        const quote = privateReplyQuoteFor(message, senderName);
+        prependPrivateReplyDraft(opened.id, quote);
+        addAndOpenChat(opened as BetaChat);
+      } catch (error) {
+        pushToast({
+          message: tRef.current(privateReplyErrorKey(error)),
+          tone: "error",
+        });
+      }
+    },
+    [addAndOpenChat, pushToast],
+  );
+
   const remindMessage = useCallback(
     async (message: Message, at: Date) => {
       try {
@@ -2910,14 +2994,14 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       />
 
       <div
-        className={`shell-workspace-panes grid min-h-0 flex-1 gap-2 md:grid-cols-[18.75rem_minmax(0,1fr)] md:p-2 ${
+        className={`shell-workspace-panes grid min-h-0 flex-1 gap-0 md:grid-cols-[18.75rem_minmax(0,1fr)] ${
           rightOpen
             ? "xl:grid-cols-[20rem_minmax(0,1fr)_22rem]"
             : "xl:grid-cols-[20rem_minmax(0,1fr)]"
         }`}
       >
         <div className={chatId ? "hidden min-h-0 min-w-0 md:flex" : "flex min-h-0 min-w-0"}>
-          <div className="shell-pane shell-pane-list flex min-h-0 w-full flex-1 overflow-hidden md:rounded-[20px] md:border md:border-rule md:bg-paper-sunk">
+          <div className="flex min-h-0 w-full flex-1 overflow-hidden md:border-r md:border-rule md:bg-paper-sunk">
           <ChatList
             chats={chats}
             loading={chatsLoading}
@@ -2939,7 +3023,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         </div>
 
         <div className={chatId ? "flex min-h-0 min-w-0" : "hidden min-h-0 min-w-0 md:flex"}>
-          <div className="shell-pane shell-pane-chat flex min-h-0 w-full flex-1 overflow-hidden md:rounded-[20px] md:border md:border-rule md:bg-paper">
+          <div className="flex min-h-0 w-full flex-1 overflow-hidden md:bg-paper">
           <Conversation
             chat={activeChat}
             chatId={chatId}
@@ -2989,6 +3073,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             onClosePoll={closePoll}
             onOpenThread={(message) => void openThread(message)}
             onCreatePoll={createPoll}
+            onReplyPrivately={replyPrivately}
           />
           </div>
         </div>
@@ -3003,7 +3088,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
               }}
               className="fixed inset-0 z-30 bg-[color-mix(in_srgb,var(--color-backdrop)_35%,transparent)] xl:hidden"
             />
-            <div className="shell-pane shell-pane-side contents xl:block xl:min-h-0 xl:overflow-hidden xl:rounded-[20px] xl:border xl:border-rule xl:bg-paper [&>aside]:xl:h-full [&>aside]:xl:border-l-0">
+            <div className="contents xl:block xl:min-h-0 xl:overflow-hidden xl:border-l xl:border-rule xl:bg-paper [&>aside]:xl:h-full [&>aside]:xl:border-l-0">
             {threadParent && chatForDetails ? (
               <ThreadPanel
                 chat={chatForDetails}
@@ -3027,6 +3112,9 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
                 onUpdated={updateMessage}
                 onReact={reactToMessage}
                 onTyping={sendTyping}
+                onVotePoll={votePoll}
+                onClosePoll={closePoll}
+                onReplyPrivately={replyPrivately}
               />
             ) : detailsOpen && chatForDetails ? (
               <DetailsDrawer

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import type { Message } from "@ppipac/contracts";
+import type { Chat, Message } from "@ppipac/contracts";
 
 import { LinkPreviewCard } from "@/components/link-preview-card";
 import { MediaView } from "@/components/media-view";
@@ -91,6 +91,8 @@ interface MessageItemProps {
   showSeenBy?: boolean;
   /** Chat-level muted/archived/snoozed/preview privacy gate. */
   linkPreviewsDisabled?: boolean;
+  /** Chat kind enables the group-only private reply action. */
+  chatKind?: Chat["kind"] | null;
   threadReplies?: number;
   onJumpToMessage?: (messageId: string) => void;
   onReply: (message: Message) => void;
@@ -107,6 +109,7 @@ interface MessageItemProps {
   onVotePoll?: (message: Message, optionIds: string[]) => Promise<void>;
   onClosePoll?: (message: Message) => Promise<void>;
   onOpenThread?: (message: Message) => void;
+  onReplyPrivately?: (message: Message, sender: string) => Promise<void> | void;
   /** Search jump target; drawn with a temporary highlight. */
   highlighted?: boolean;
 }
@@ -140,6 +143,7 @@ export function MessageItem({
   directChat = false,
   showSeenBy = false,
   linkPreviewsDisabled = false,
+  chatKind = null,
   threadReplies = 0,
   onJumpToMessage,
   onReply,
@@ -156,6 +160,7 @@ export function MessageItem({
   onVotePoll,
   onClosePoll,
   onOpenThread,
+  onReplyPrivately,
   highlighted = false,
 }: MessageItemProps) {
   const { pushToast } = useToast();
@@ -255,6 +260,19 @@ export function MessageItem({
   // creation on arbitrary messages (bridges do not support it).
   const canThread =
     capabilities.threads && !message.deleted && Boolean(threadId);
+  const privateReplySender = message.sender_id?.trim() ?? "";
+  const canPrivateReply =
+    Boolean(onReplyPrivately) &&
+    chatKind === "group" &&
+    supports(capabilities, "private_reply") &&
+    source === "whatsapp" &&
+    !message.deleted &&
+    message.direction === "incoming" &&
+    privateReplySender !== "" &&
+    privateReplySender !== currentUserId &&
+    /@(s\.whatsapp\.net|lid|hosted\.lid|hosted|c\.us)$/i.test(
+      privateReplySender,
+    );
   const canPin =
     supports(capabilities, "pin") &&
     !message.deleted &&
@@ -755,7 +773,7 @@ export function MessageItem({
               </div>
             ) : null}
 
-            {poll && onVotePoll && onClosePoll ? (
+            {poll ? (
               <PollCard
                 poll={poll}
                 message={message}
@@ -763,12 +781,18 @@ export function MessageItem({
                 capabilities={capabilities}
                 currentUserId={currentUserId}
                 accountBacked={accountBacked}
-                canClose={outgoing}
-                disabled={message.status === "pending"}
+                canClose={outgoing && Boolean(onClosePoll)}
+                disabled={message.status === "pending" || !onVotePoll || !onClosePoll}
                 directory={directory}
                 chatId={chatId ?? message.chat_id}
-                onVote={(optionIds) => onVotePoll(message, optionIds)}
-                onClosePoll={() => onClosePoll(message)}
+                onVote={(optionIds) =>
+                  onVotePoll
+                    ? onVotePoll(message, optionIds)
+                    : Promise.resolve()
+                }
+                onClosePoll={() =>
+                  onClosePoll ? onClosePoll(message) : Promise.resolve()
+                }
               />
             ) : null}
 
@@ -895,8 +919,12 @@ export function MessageItem({
         </div>
       ) : null}
 
-      <div className="msg-foot mt-0.5 flex min-h-8 items-center justify-end gap-0.5 text-moss max-md:min-h-11">
-        <div className="ml-auto flex items-center gap-0.5">
+      <div
+        className={`msg-foot absolute right-1 top-0 z-20 flex items-center justify-end gap-0.5 text-moss transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover/message:pointer-events-auto group-hover/message:opacity-100 max-md:pointer-events-auto max-md:opacity-100 ${
+          menuOpen ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"
+        }`}
+      >
+        <div className="ml-auto flex items-center gap-0.5 rounded-full border border-rule/60 bg-paper/90 px-0.5 shadow-[var(--shadow-card)] backdrop-blur-sm">
           {capabilities.reactions && onReact && !message.deleted ? (
             <ReactionPicker onReact={(emoji) => onReact(message, emoji)} />
           ) : null}
@@ -930,6 +958,20 @@ export function MessageItem({
                   >
                     <ReplyIcon className="h-4 w-4 shrink-0" />
                     Reply
+                  </button>
+                ) : null}
+                {canPrivateReply ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={MENU_ITEM_CLASS}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void onReplyPrivately?.(message, senderLabel);
+                    }}
+                  >
+                    <ReplyIcon className="h-4 w-4 shrink-0" />
+                    {t("chat.replyPrivately")}
                   </button>
                 ) : null}
                 {canThread && onOpenThread ? (

@@ -858,7 +858,7 @@ export function DetailsDrawer({
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  aria-controls={`details-panel-${entry.id}`}
+                  aria-controls={active ? `details-panel-${entry.id}` : undefined}
                   onClick={() => setTab(entry.id)}
                   className="relative min-h-11 shrink-0 pt-2 pb-2 text-ui transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-sheet)] md:focus-visible:ring-offset-[var(--color-paper-raised)] xl:focus-visible:ring-offset-paper"
                 >

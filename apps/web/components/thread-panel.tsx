@@ -9,7 +9,9 @@ import { SourceBadge } from "@/components/source-badge";
 import { IconButton } from "@/components/ui/icon-button";
 import { CloseIcon, ThreadIcon } from "@/components/ui/icons";
 import { messageThreadId, type Capabilities, type ChatSource } from "@/lib/beta";
+import { messageSenderName } from "@/lib/display-name";
 import { formatTime, messageSnippet } from "@/lib/format";
+import { chatAllowsLinkPreviews } from "@/lib/link-preview";
 import { useI18n } from "@/lib/i18n";
 import {
   groupedMediaForDisplay,
@@ -37,6 +39,9 @@ interface ThreadPanelProps {
   onUpdated: (message: Message) => void;
   onReact: (message: Message, emoji: string) => Promise<void>;
   onTyping: () => void;
+  onVotePoll?: (message: Message, optionIds: string[]) => Promise<void>;
+  onClosePoll?: (message: Message) => Promise<void>;
+  onReplyPrivately?: (message: Message, sender: string) => Promise<void> | void;
 }
 
 const FOCUSABLE =
@@ -89,6 +94,9 @@ export function ThreadPanel({
   onUpdated,
   onReact,
   onTyping,
+  onVotePoll,
+  onClosePoll,
+  onReplyPrivately,
 }: ThreadPanelProps) {
   const { t } = useI18n();
   const [replyTo, setReplyTo] = useState<Message | null>(null);
@@ -113,6 +121,18 @@ export function ThreadPanel({
     for (const message of messages) map.set(message.id, message);
     return map;
   }, [messages]);
+  const directory = useMemo(() => {
+    const names = new Map<string, string>();
+    if (chat.remote_id && chat.title.trim()) {
+      names.set(chat.remote_id, chat.title.trim());
+    }
+    for (const message of [parent, ...messages]) {
+      const name = message.sender_name?.trim() ?? "";
+      if (message.sender_id && name) names.set(message.sender_id, name);
+    }
+    return { nameFor: (id: string) => names.get(id) ?? null };
+  }, [chat.remote_id, chat.title, messages, parent]);
+  const linkPreviewsDisabled = !chatAllowsLinkPreviews(chat);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
@@ -300,17 +320,10 @@ export function ThreadPanel({
                 ? groupedMediaForDisplay(message, caption)
                 : message;
               const outgoing = message.direction === "outgoing";
-              const senderLabel = outgoing ? "You" : chat.title;
+              const senderLabel = messageSenderName(message, chat);
               return (
-                <div
-                  key={message.id}
-                  className={
-                    outgoing
-                      ? "msg-group msg-group-out"
-                      : "msg-group msg-group-in"
-                  }
-                >
-                  <div className="msg-meta mb-0.5 flex items-baseline gap-2 text-micro">
+                <div key={message.id} className="mb-1">
+                  <div className="msg-meta mb-0.5 flex items-baseline gap-2 px-1 text-micro text-moss">
                     <span className="msg-sender font-medium">{senderLabel}</span>
                     <time
                       dateTime={message.timestamp}
@@ -334,6 +347,10 @@ export function ThreadPanel({
                       capabilities={capabilities}
                       source={source}
                       currentUserId={currentUserId}
+                      chatId={chat.id}
+                      directory={directory}
+                      chatKind={chat.kind}
+                      linkPreviewsDisabled={linkPreviewsDisabled}
                       onReply={setReplyTo}
                       onEdit={(target) => {
                         setEditing(target);
@@ -344,6 +361,9 @@ export function ThreadPanel({
                       onRetry={onRetry}
                       onUpdated={onUpdated}
                       onReact={onReact}
+                      onVotePoll={onVotePoll}
+                      onClosePoll={onClosePoll}
+                      onReplyPrivately={onReplyPrivately}
                     />
                   </ul>
                 </div>

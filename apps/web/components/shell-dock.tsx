@@ -81,6 +81,12 @@ export function ShellDock({ unreadCount = 0, className = "" }: ShellDockProps) {
     return pathname === item.href || pathname.startsWith(`${item.href}/`);
   };
 
+  // Conversations own the bottom edge (composer + safe area), so the dock
+  // stays out of /app/chat/* even if a future shell mounts it globally.
+  if (pathname === "/app/chat" || pathname.startsWith("/app/chat/")) {
+    return null;
+  }
+
   const activeId = items.find(isActive)?.id ?? null;
   const badge = activeId === "chats" ? 0 : unreadCount;
 

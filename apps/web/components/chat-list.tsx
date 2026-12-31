@@ -253,8 +253,8 @@ export function ChatList({
       className={`flex h-full min-h-0 flex-col border-rule bg-paper md:border-r ${className}`}
       aria-label={t("nav.conversations")}
     >
-      <div className="shrink-0 border-b border-rule bg-paper pt-3 pb-2">
-        <div className="flex min-h-12 items-center gap-1 pr-2 pl-4">
+      <div className="shrink-0 border-b border-rule bg-paper pt-2 pb-1.5">
+        <div className="flex min-h-10 items-center gap-1 pr-2 pl-4">
           <div className="flex min-w-0 flex-1 items-baseline gap-2">
             <h2 className="truncate font-sans text-[22px] leading-[27px] font-semibold tracking-[-0.2px] text-signal">
               {t("nav.conversations")}
@@ -285,7 +285,7 @@ export function ChatList({
           </div>
         </div>
 
-        <div className="mx-4 mt-2 flex min-h-12 items-center gap-1 rounded-[24px] border border-rule bg-paper-sunk pr-0.5 pl-1 transition-colors focus-within:border-signal focus-within:ring-2 focus-within:ring-signal focus-within:ring-offset-2 focus-within:ring-offset-paper">
+        <div className="mx-4 mt-1.5 flex min-h-12 items-center gap-1 rounded-[24px] border border-rule bg-paper-sunk pr-0.5 pl-1 transition-colors focus-within:border-signal focus-within:ring-2 focus-within:ring-signal focus-within:ring-offset-2 focus-within:ring-offset-paper">
           {onOpenSearch ? (
             <button
               type="button"
@@ -332,90 +332,102 @@ export function ChatList({
           </Link>
         </div>
 
-        <div className="mt-2.5 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {(["all", "unread", "snoozed", "archived"] as const).map((value) => {
-            const active = filter === value;
-            const count =
-              value === "unread"
-                ? unreadTotal
-                : value === "snoozed"
-                  ? snoozedTotal
-                  : value === "archived"
-                    ? archivedTotal
-                    : 0;
-            return (
-              <button
-                key={value}
-                type="button"
-                onClick={() => setFilter(value)}
-                aria-pressed={active}
-                className={`yord-chip relative min-h-9 shrink-0 gap-1.5 px-3.5 text-[14px] leading-[18px] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] ${
-                  active ? "yord-chip-active" : ""
-                }`}
-              >
-                {t(FILTER_LABELS[value])}
-                {count > 0 ? (
-                  <span
-                    className={`text-[11px] leading-[15.4px] ${
-                      active ? "text-accent-ink" : "text-signal"
-                    }`}
-                  >
-                    {count}
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
-
-        {sourceOptions.length > 0 ? (
+        <div className="mt-1.5 flex items-center gap-2 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <div
             role="group"
-            aria-label={t("chat.filterBySource")}
-            className="mt-2 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            aria-label={t("nav.conversations")}
+            className="flex shrink-0 items-center gap-2"
           >
-            <button
-              type="button"
-              onClick={() => setSourceFilter("all")}
-              aria-pressed={sourceFilter === "all"}
-              className={`yord-chip relative min-h-9 shrink-0 px-3.5 text-[14px] leading-[18px] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] ${
-                sourceFilter === "all" ? "yord-chip-active" : ""
-              }`}
-            >
-              {t("chat.filterAll")}
-            </button>
-            {sourceOptions.map((source) => {
-              const count = chats.filter(
-                (chat) => chatSourceId(chat) === source,
-              ).length;
+            {(["all", "unread", "snoozed", "archived"] as const).map((value) => {
+              const active = filter === value;
+              const count =
+                value === "unread"
+                  ? unreadTotal
+                  : value === "snoozed"
+                    ? snoozedTotal
+                    : value === "archived"
+                      ? archivedTotal
+                      : 0;
               return (
                 <button
-                  key={source}
+                  key={value}
                   type="button"
-                  onClick={() => setSourceFilter(source)}
-                  aria-pressed={sourceFilter === source}
+                  onClick={() => setFilter(value)}
+                  aria-pressed={active}
                   className={`yord-chip relative min-h-9 shrink-0 gap-1.5 px-3.5 text-[14px] leading-[18px] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] ${
-                    sourceFilter === source ? "yord-chip-active" : ""
+                    active ? "yord-chip-active" : ""
                   }`}
                 >
-                  {SOURCE_LABELS[source]}
-                  <span
-                    className={`text-[11px] leading-[15.4px] ${
-                      sourceFilter === source
-                        ? "text-accent-ink"
-                        : "text-signal"
-                    }`}
-                  >
-                    {count}
-                  </span>
+                  {t(FILTER_LABELS[value])}
+                  {count > 0 ? (
+                    <span
+                      className={`text-[11px] leading-[15.4px] ${
+                        active ? "text-accent-ink" : "text-signal"
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  ) : null}
                 </button>
               );
             })}
           </div>
-        ) : null}
 
-        {accountOptions.length > 0 ? (
-          <div className="mt-2 px-4">
+          {sourceOptions.length > 0 ? (
+            <>
+              <span
+                aria-hidden="true"
+                className="h-5 w-px shrink-0 bg-rule"
+              />
+              <div
+                role="group"
+                aria-label={t("chat.filterBySource")}
+                className="flex shrink-0 items-center gap-2"
+              >
+                <button
+                  type="button"
+                  onClick={() => setSourceFilter("all")}
+                  aria-pressed={sourceFilter === "all"}
+                  className={`yord-chip relative min-h-9 shrink-0 px-3.5 text-[14px] leading-[18px] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] ${
+                    sourceFilter === "all" ? "yord-chip-active" : ""
+                  }`}
+                >
+                  {t("chat.filterAll")}
+                </button>
+                {sourceOptions.map((source) => {
+                  const count = chats.filter(
+                    (chat) => chatSourceId(chat) === source,
+                  ).length;
+                  return (
+                    <button
+                      key={source}
+                      type="button"
+                      onClick={() => setSourceFilter(source)}
+                      aria-pressed={sourceFilter === source}
+                      className={`yord-chip relative min-h-9 shrink-0 gap-1.5 px-3.5 text-[14px] leading-[18px] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] ${
+                        sourceFilter === source ? "yord-chip-active" : ""
+                      }`}
+                    >
+                      {SOURCE_LABELS[source]}
+                      <span
+                        className={`text-[11px] leading-[15.4px] ${
+                          sourceFilter === source
+                            ? "text-accent-ink"
+                            : "text-signal"
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          ) : null}
+        </div>
+
+        {accountOptions.length > 1 ? (
+          <div className="mt-1.5 px-4">
             <label className="flex min-w-0 items-center gap-2 text-meta text-moss">
               <span className="sr-only">{t("chat.filterByAccount")}</span>
               <select

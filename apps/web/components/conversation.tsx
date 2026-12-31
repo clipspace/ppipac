@@ -24,6 +24,12 @@ import { groupMessages } from "@/lib/format";
 import { messageSenderName } from "@/lib/display-name";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import { isApiError, api } from "@/lib/api";
+import {
+  filterSearchMessages,
+  mergeSearchMessages,
+  searchTimestamp,
+} from "@/lib/chat-search";
+import { chatAllowsLinkPreviews } from "@/lib/link-preview";
 import { useI18n } from "@/lib/i18n";
 import {
   groupedMediaForDisplay,
@@ -87,6 +93,7 @@ interface ConversationProps {
   onClosePoll: (message: Message) => Promise<void>;
   onOpenThread: (message: Message) => void;
   onCreatePoll: (request: PollCreateRequest) => Promise<void>;
+  onReplyPrivately?: (message: Message, sender: string) => Promise<void> | void;
 }
 
 export function Conversation({
@@ -132,6 +139,7 @@ export function Conversation({
   onClosePoll,
   onOpenThread,
   onCreatePoll,
+  onReplyPrivately,
 }: ConversationProps) {
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -151,6 +159,13 @@ export function Conversation({
   const [editing, setEditing] = useState<Message | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [serverSearch, setServerSearch] = useState<{
+    query: string;
+    messages: Message[];
+  } | null>(null);
+  const [searchPending, setSearchPending] = useState(false);
+  const searchRequestRef = useRef(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
   const [participants, setParticipants] = useState<ChatParticipant[]>([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [pinIndex, setPinIndex] = useState(0);
@@ -167,9 +182,63 @@ export function Conversation({
     setEditing(null);
     setSearchOpen(false);
     setQuery("");
+    setServerSearch(null);
+    setSearchPending(false);
     setPinIndex(0);
     setPinError(null);
   }, [chatId]);
+
+  useEffect(
+    () => () => {
+      searchRequestRef.current += 1;
+      searchAbortRef.current?.abort();
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const needle = query.trim();
+    const generation = ++searchRequestRef.current;
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
+    if (!needle || !chatId) {
+      setServerSearch(null);
+      setSearchPending(false);
+      return;
+    }
+    setSearchPending(true);
+    const handle = window.setTimeout(() => {
+      if (generation !== searchRequestRef.current) return;
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+      void api
+        .search(
+          { q: needle, chat_id: chatId, limit: 30 },
+          controller.signal,
+        )
+        .then((result) => {
+          if (
+            generation !== searchRequestRef.current ||
+            controller.signal.aborted
+          ) {
+            return;
+          }
+          setServerSearch({ query: needle, messages: result.messages });
+          setSearchPending(false);
+        })
+        .catch(() => {
+          if (
+            generation !== searchRequestRef.current ||
+            controller.signal.aborted
+          ) {
+            return;
+          }
+          // Local loaded matches stay searchable when server search fails.
+          setSearchPending(false);
+        });
+    }, 250);
+    return () => window.clearTimeout(handle);
+  }, [chatId, query]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
@@ -312,20 +381,28 @@ export function Conversation({
         });
     }
   }, [chatId, messages, messageById, replyContextById]);
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  const visibleMessages = useMemo(
-    () =>
-      normalizedQuery
-        ? messages.filter((message) => {
-            const text = message.text?.toLocaleLowerCase() ?? "";
-            return text.includes(normalizedQuery);
-          })
-        : messages,
-    [messages, normalizedQuery],
-  );
+  const searchNeedle = query.trim();
+  const linkPreviewsDisabled = !chatAllowsLinkPreviews(chat, nowMs);
+  const visibleMessages = useMemo(() => {
+    if (!searchNeedle) return messages;
+    const local = filterSearchMessages(messages, searchNeedle, {
+      order: "newest",
+    });
+    const remote =
+      serverSearch && serverSearch.query === searchNeedle
+        ? serverSearch.messages
+        : [];
+    const merged = mergeSearchMessages(local, remote, { query: searchNeedle });
+    return [...merged].sort(
+      (left, right) =>
+        (searchTimestamp(left.timestamp) ?? 0) -
+          (searchTimestamp(right.timestamp) ?? 0) ||
+        left.id.localeCompare(right.id),
+    );
+  }, [messages, searchNeedle, serverSearch]);
   const visibleDays = useMemo(
-    () => (normalizedQuery ? groupMessages(visibleMessages) : days),
-    [days, normalizedQuery, visibleMessages],
+    () => (searchNeedle ? groupMessages(visibleMessages) : days),
+    [days, searchNeedle, visibleMessages],
   );
 
   // Reset to the newest message when the conversation changes.
@@ -541,7 +618,7 @@ export function Conversation({
           type="button"
           onClick={onToggleDetails}
           aria-expanded={detailsOpen}
-          aria-controls="conversation-details"
+          aria-controls={detailsOpen ? "conversation-details" : undefined}
           aria-label="Details"
           className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-[12px] px-2.5 text-meta font-medium text-moss transition-colors hover:bg-paper-sunk hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
         >
@@ -651,19 +728,26 @@ export function Conversation({
 
       {searchOpen ? (
         <div className="shrink-0 border-b border-rule bg-paper-sunk px-3 py-2 sm:px-4">
-          <div className="mx-auto flex w-full max-w-[72ch] items-center gap-2 rounded-[22px] border border-rule bg-paper px-3">
+          <div className="mx-auto flex w-full max-w-[72ch] items-center gap-2 rounded-[22px] border border-rule bg-paper px-3 transition-colors focus-within:border-signal focus-within:ring-2 focus-within:ring-signal focus-within:ring-offset-2 focus-within:ring-offset-paper">
             <SearchIcon className="h-[18px] w-[18px] shrink-0 text-moss" />
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search loaded messages"
-              aria-label="Search loaded messages"
-              className="min-h-11 w-full min-w-0 border-0 bg-transparent text-message text-ink placeholder:text-moss focus-visible:outline-none"
+              placeholder={t("chat.searchAllMessages")}
+              aria-label={t("chat.searchAllMessages")}
+              className="min-h-11 min-w-0 flex-1 border-0 bg-transparent text-message text-ink placeholder:text-moss focus-visible:outline-none"
             />
-            <span className="hidden shrink-0 text-micro text-moss sm:inline">
-              {normalizedQuery
-                ? `${visibleMessages.length} ${visibleMessages.length === 1 ? "match" : "matches"}`
-                : "Loaded messages only"}
+            <span
+              className="hidden shrink-0 text-micro text-moss sm:inline"
+              aria-live="polite"
+            >
+              {searchNeedle
+                ? searchPending
+                  ? t("search.searching")
+                  : visibleMessages.length === 1
+                    ? t("chat.matchOne")
+                    : t("chat.matchOther", { count: visibleMessages.length })
+                : t("chat.searchHint")}
             </span>
             <button
               type="button"
@@ -673,7 +757,7 @@ export function Conversation({
               }}
               className="min-h-11 shrink-0 rounded-[12px] px-2 text-meta font-medium text-moss transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal"
             >
-              Close
+              {t("chat.closeSearch")}
             </button>
           </div>
         </div>
@@ -758,14 +842,13 @@ export function Conversation({
                 </div>
               ) : null}
 
-              {normalizedQuery && visibleMessages.length === 0 ? (
+              {searchNeedle && visibleMessages.length === 0 ? (
                 <div className="px-7 py-10">
                   <p className="text-message font-medium leading-[21px] text-ink">
-                    No loaded messages match.
+                    {t("chat.searchNoMatches")}
                   </p>
                   <p className="mt-1 text-meta leading-[18px] text-moss">
-                    Search covers the messages loaded in this conversation. Load older
-                    messages, then search again.
+                    {t("search.noMatchBody")}
                   </p>
                 </div>
               ) : null}
@@ -888,6 +971,8 @@ export function Conversation({
                                     chatId={chat.id}
                                     directory={directory}
                                     directChat={directChat}
+                                    chatKind={chat.kind}
+                                    linkPreviewsDisabled={linkPreviewsDisabled}
                                     showSeenBy={latestSeenById === message.id}
                                     threadReplies={
                                       threadCounts[messageThreadId(message) ?? ""] ?? 0
@@ -913,6 +998,7 @@ export function Conversation({
                                     onVotePoll={onVotePoll}
                                     onClosePoll={onClosePoll}
                                     onOpenThread={onOpenThread}
+                                    onReplyPrivately={onReplyPrivately}
                                     highlighted={highlightMessageId === message.id}
                                   />
                                 </Fragment>
