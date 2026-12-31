@@ -31,6 +31,81 @@ See [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md) for the per-client matrix
 (mobile/web/desktop), remaining web/desktop parity gaps and mobile-only
 rationale.
 
+## Current status (2026-12-31)
+
+**Releases live today**
+
+- **Mobile:** APK **0.9.6 / versionCode 66** (tag `mobile-v0.9.6-beta`,
+  `runtimeVersion` **0.9.4**; latest OTA manifest
+  `02b68568-b570-5278-ad4b-924ef6b8c62f`). Still debug-signed (no release
+  key/IPA).
+- **Desktop:** **0.2.11** (tag `desktop-v0.2.11`, 14 release assets).
+- **Web:** mobile YORD design-language redesign live; current `BUILD_ID`
+  `WYb9abX2ZldqHuOh6ULJ9` (deploy backup
+  `/tmp/opencode/ppipac-deploy-20261231-210804`).
+- **Sites:** Laravel sites `clipspace.solta.tech` and `ppipac.solta.tech`
+  live, with release countdown `2027-01-01 13:00 Europe/Prague`
+  (`RELEASE_AT`).
+- Release assets/tags: <https://github.com/clipspace/ppipac/releases>.
+
+**Feature batch**
+
+- **Strict client parity rule:** every mobile-originated change, feature, fix
+  or design change must ship on mobile + desktop + web in the same batch;
+  skipping a platform needs a recorded reason in `TODO.md` and
+  `docs/CLIENT-PARITY.md` plus explicit user OK.
+- **Share option on all clients:** text/media/reels/transcript/contacts/polls/
+  links/chats — native Android share sheet on mobile, Web Share API with copy
+  fallback on web, clipboard payload plus toast on desktop.
+- **Web YORD redesign:** the web app matches the mobile design language across
+  screens, components, i18n and accessibility ([spec](docs/WEB-MOBILE-DESIGN-LANGUAGE.md)).
+- **Voice notes:** live waveform, pause/resume and countdown on recording;
+  server-side transcription with local `whisper` default, optional Gemini
+  Transcribe 1 / Google Cloud STT, encrypted at rest, `POST /api/v1/messages/{id}/transcribe`
+  and `GET /api/v1/messages/{id}/transcript`.
+- **Fixes and polish:** WhatsApp poll false-closed fix with source-aware
+  capabilities/heal; Android notification sender avatars (server signed URLs,
+  native retry/repost, JS seed); reels audio default on (beta + main); feed
+  reel media proxy with Range/refresh/SSRF allowlist, friendly playback errors,
+  real retry and Open in Instagram; WhatsApp-style typing bubble; reel
+  placeholder auto-heal with neutral loading; Caddy compression/caching for
+  slow mobile data. STT/Share/typing/media/sound updates are in the docs.
+
+**Design side branches (not part of the beta runtime)**
+
+- **Orbit / `beta-design`:** standalone showcase with no ppipac context, in
+  `/home/jachym/ai_slop/ppipac-beta-design` (branch `beta-design`, HEAD
+  `8d8e9f2a`): Rust Axum backend, Kotlin Compose app, and HTML/JS showcase
+  with index, catalog, lab, stories-reels, gallery-media and chat-extras
+  prototypes; threads-search HTML/CSS is pending its JS. Full QA report and
+  aggregate budget check are pending. Docs live in that worktree:
+  `docs/NEW-DESIGN.md`, `docs/ORBIT-COMPONENT-ARCHITECTURE.md`,
+  `docs/ORBIT-PERFORMANCE.md`, `docs/ORBIT-UI-CHECKLIST.md`.
+- **Blood 0.0.28 rewrite prep:** plan on branch `blood-port`
+  (`blood/BLOOD-PORT-PLAN.md` in `/home/jachym/ai_slop/ppipac-blood`); no port
+  started yet — waiting for user go-ahead and the clang/Vulkan toolchain
+  blocker.
+
+**Key docs:** [API](docs/API.md), [Beta contract](docs/BETA-CONTRACT.md),
+[Deployment](docs/DEPLOYMENT.md), [Client parity](docs/CLIENT-PARITY.md),
+[Web mobile design language](docs/WEB-MOBILE-DESIGN-LANGUAGE.md), plus the
+Orbit docs above.
+
+**Known limits / TODO**
+
+- Parity skips awaiting explicit user OK: desktop microphone
+  recording/countdown; OS notification avatars Android-only; feed/reels absent
+  on web/desktop; Linux desktop has no native share sheet (clipboard + toast).
+- Vault PIN unlock needed for live STT and Instagram media-proxy Range smoke
+  tests.
+- Laravel/DNS/tunnel blockers: `app.ppipac.solta.tech` NXDOMAIN; djt-group
+  domains still on old Vercel/CNAME.
+- Cloudflare edge TTL still serves stale `/dl`, `/build/assets` and OTA assets
+  until expiry; desktop host `jachym-desktop` self-update is untested.
+- Daily social digest security findings await acknowledgement; mail
+  `bot.solta.tech` API key is unauthorized (inbox DM fallback works).
+- Orbit QA/budget cleanup and Blood rewrite pending; see [TODO.md](TODO.md).
+
 ## What works today
 
 - **Rust server** (Axum + SQLite): accounts, sessions, client-generated vaults,
@@ -77,7 +152,8 @@ rationale.
   Messages are copied per account, encrypted with each vault, and held in memory
   for locked vaults. Text only for now; see
   [docs/LOCAL-MESSAGING.md](docs/LOCAL-MESSAGING.md).
-- **Web client** (Next.js 16): register/login, PIN unlock, responsive workspace,
+- **Web client** (Next.js 16): register/login, PIN unlock, mobile-aligned YORD
+  redesign, responsive workspace,
   optimistic send, media, view-once, deleted-message reveal, WhatsApp pairing,
   settings, profile photos with initials fallback, poll voters, SMS text-only
   source, per-chat notification levels, unified New chat, mentions/`@all`,
@@ -85,7 +161,7 @@ rationale.
   grouping, pure Material Design 3 baseline look with System/Light/Dark color
   scheme, Google Drive encrypted backup settings, and honest lock/bridge
   status.
-- **Desktop client** (pure Rust, iced 0.14, 0.2.0): native window, no Tauri, no
+- **Desktop client** (pure Rust, iced 0.14, 0.2.11): native window, no Tauri, no
   webview, no HTML/JS. Own HTTP/WS client, Rust vault, SQLite cache,
   bootstrap/delta sync, QR pairing, pure Material Design 3 baseline look
   (System/Light/Dark color scheme), SMS text-only source support, per-chat
@@ -128,16 +204,16 @@ rationale.
 Still needs: Google Cloud OAuth client ID/secret for Drive backups (redirect
 `https://ppipac.solta.tech/api/v1/backup/drive/callback`, scopes
 `openid email drive.file`; UI currently shows `drive_not_configured`); unlock
-the vault with the PIN and re-add/verify Instagram; device QA of M3
-light/dark/system, Drive backup UI, Slack/Discord WebView login, IG call
-events and the Dec 21–23 native modules (SMS, camera, notification inline
-reply, image manipulator) on 0.8.0; desktop host update to 0.2.0; provider
-credentials/App Review for live chat and Meta accounts; remaining web/desktop
-parity gaps (desktop avatars/Instagram carousel/partial Seen by/sync params/
-Drive backup UI; web partial Seen by/sync params/Instagram carousel/browser
-E2E — [TODO.md](TODO.md), [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md)),
-true zero-knowledge E2E, release signing/EAS for mobile, and desktop visual QA
-on a real display.
+the vault with the PIN to smoke live STT and the Instagram media proxy;
+device QA of 0.9.6 (M3 light/dark/system, Drive backup UI, Slack/Discord
+WebView login, IG call events and native modules SMS, camera, notification
+inline reply, image manipulator, share); desktop host update to 0.2.11;
+provider credentials/App Review for live chat and Meta accounts; recorded
+parity skips awaiting explicit OK (desktop microphone recording, OS
+notification avatars Android-only, feed/reels on web/desktop, Linux desktop
+clipboard share fallback — [TODO.md](TODO.md),
+[docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md)); true zero-knowledge E2E,
+release signing/EAS for mobile, and desktop visual QA on a real display.
 Native polls are only available where the provider exposes them; elsewhere
 ppipac uses local poll cards. See [docs/SECURITY.md](docs/SECURITY.md) and
 [docs/FEATURE-PARITY.md](docs/FEATURE-PARITY.md) for the honest tradeoff.
@@ -408,8 +484,8 @@ protocol is separate and never exposed to clients — see
 
 - Real Baileys pairing and media transfer have not been exercised against a
   phone; the mock bridge covers the protocol, not WhatsApp's real quirks.
-- The desktop GUI compiles and its 186 tests pass in 0.2.0, but it was not
-  launched on a display here.
+- The desktop GUI compiles and its core/app/ffi tests pass in 0.2.11, but it
+  was not launched on a display here.
 - The mobile APK is signed with the Android debug certificate, not a release
   key, and there is no IPA build. Expo Go and the web export are also verified.
 - Video/audio use the system player; account deletion is not offered; message
@@ -418,27 +494,18 @@ protocol is separate and never exposed to clients — see
   server now serves size variants and `ETag`/Range conditional responses, but
   web/desktop do not opt into compact sync/size variants yet and native/raster
   PNG icon assets under `apps/mobile/assets/` still need an M3 refresh.
-- The Android APK is still signed with the debug certificate; release 0.8.0 /
-  versionCode 59 (commit `342c795`, tag `mobile-v0.8.0-beta`) is published as
-  `ppipac-mobile-0.8.0-beta.apk` (51,632,939 B, SHA-256
-  `dbc0a885c840c57de78e3e76a88e3783a72ea7078482a5cd5240300ccd81d58f`) with
-  public `latest.json` serving 0.8.0 / 59, `/dl` verified, and OTA runtime
-  0.8.0 republished with Drive UI copy/deep-link fixes (`fa003a4`, `249789e`)
-  as `40d08070-6970-5840-a486-883b2ee42619` (10.85 MB, created
-  2026-12-24T02:01:11Z), superseding `894e4cb1-8733-5ed5-a993-f0ece54b6669`
-  (10.99 MB); public manifest verified; 0.7.0 / 0.6.0 OTA untouched. Desktop
-  release 0.2.0 (`f12f9df`, tag `desktop-v0.2.0`) has 5
-  platform archives + `.sha256` sidecars published; host `jachym-desktop` is
-  still offline pending `ppipac-desktop --self-update`. Users on 0.7.0/58 must
-  install APK 59 manually (Play
-  Protect bypass needed for SMS permissions), then Wi-Fi OTA. Resend mail
-  (domain verification) is currently failing; iOS has no build pipeline.
-- Remaining web/desktop parity gaps: desktop lacks avatars, the inline
-  Instagram carousel viewer, partial group Seen-by names, data-saver sync
-  params and the Drive backup UI; web lacks partial Seen-by names,
-  data-saver/sync params, the IG carousel and browser E2E. Experimental
-  feed/TikTok chats, camera, native SMS gateway and inline notification reply
-  stay mobile-only — see [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
+- The Android APK is still signed with the debug certificate; 0.9.6 /
+  versionCode 66 (tag `mobile-v0.9.6-beta`, runtime 0.9.4, latest OTA
+  `02b68568-b570-5278-ad4b-924ef6b8c62f`) is the current release and
+  `latest.json` serves it. Desktop 0.2.11 (`desktop-v0.2.11`) has its release
+  assets published; host `jachym-desktop` is still offline pending
+  `ppipac-desktop --self-update`. Cloudflare edge TTL can serve stale
+  `/dl`, `/build/assets` and OTA assets until expiry. iOS has no build
+  pipeline.
+- Recorded parity skips pending explicit user OK: desktop microphone
+  recording/countdown, OS notification avatars Android-only, feed/reels absent
+  on web/desktop, and Linux desktop clipboard share fallback. See
+  [docs/CLIENT-PARITY.md](docs/CLIENT-PARITY.md).
 - This is encryption at rest, not E2E. The server can read while unlocked.
 - `npm audit` reports transitive advisories in the Expo/Metro toolchain; review
   before exposing the app beyond a trusted network.
