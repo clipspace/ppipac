@@ -7,6 +7,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, ContentFit, Element, Font, Length, Padding};
 
+use ppipac_desktop_core::backup;
 use ppipac_desktop_core::directory::{
     directory_contact_key, directory_contact_subtitle, group_directory_contacts,
     local_username_for_query, normalize_new_chat_query, query_sms_e164, resolve_contact_action,
@@ -33,6 +34,7 @@ use ppipac_desktop_core::sender::{
 };
 use ppipac_desktop_core::sync;
 use ppipac_desktop_core::update;
+use ppipac_desktop_core::vault;
 
 use super::reply_quote;
 use super::{
@@ -312,12 +314,21 @@ impl App {
             .style(theme::paper)
             .into();
 
-        if self.toast.is_some() && self.confirm.is_none() {
-            stack_root(root, self.toast_view())
-        } else if self.confirm.is_some() {
-            stack_root(root, self.confirm_view())
+        let content: Element<'_, Message> = if backup::server_backup_gate_open(
+            self.screen == Screen::Workspace,
+            self.server_backup.as_ref(),
+        ) {
+            stack_root(root, self.server_backup_gate_view())
         } else {
             root
+        };
+
+        if self.toast.is_some() && self.confirm.is_none() {
+            stack_root(content, self.toast_view())
+        } else if self.confirm.is_some() {
+            stack_root(content, self.confirm_view())
+        } else {
+            content
         }
     }
 
@@ -686,7 +697,24 @@ impl App {
             .or_else(|| self.config.username.clone())
             .unwrap_or_else(|| "this account".to_owned());
 
-        let body = column![
+        let uses_password = self.vault.as_ref().is_some_and(vault::vault_uses_password);
+        let secret_label = if uses_password {
+            "Account password"
+        } else {
+            "Vault PIN"
+        };
+        let secret_placeholder = if uses_password {
+            "Your account password"
+        } else {
+            "Your PIN"
+        };
+        let secret_note = if uses_password {
+            "Your password never leaves this device. It derives the key that protects your messages."
+        } else {
+            "Your PIN never leaves this device. It derives the key that protects your messages."
+        };
+
+        let mut body = column![
             container(label("Vault", 11, theme::spine_ink()))
                 .padding(Padding::from([2, 7]))
                 .style(|_theme| iced::widget::container::Style {
@@ -702,10 +730,30 @@ impl App {
                 body_color,
             )
             .width(Length::Fill),
-            space().height(Length::Fixed(24.0)),
-            label("Vault PIN", 12, theme::moss()),
-            space().height(Length::Fixed(6.0)),
-            text_input("Your PIN", &self.pin_input)
+        ]
+        .spacing(0)
+        .max_width(430.0);
+        if let Some(notice) = &self.unlock_notice {
+            body = body.push(space().height(Length::Fixed(14.0)));
+            body = body.push(
+                container(label(notice.clone(), 12, theme::signal_text()))
+                    .width(Length::Fill)
+                    .padding(Padding::from([8, 10]))
+                    .style(|_theme| iced::widget::container::Style {
+                        background: Some(theme::with_alpha(theme::signal(), 0.12).into()),
+                        border: iced::Border::default()
+                            .color(theme::rule())
+                            .width(1)
+                            .rounded(2),
+                        ..iced::widget::container::Style::default()
+                    }),
+            );
+        }
+        body = body.push(space().height(Length::Fixed(24.0)));
+        body = body.push(label(secret_label, 12, theme::moss()));
+        body = body.push(space().height(Length::Fixed(6.0)));
+        body = body.push(
+            text_input(secret_placeholder, &self.pin_input)
                 .secure(true)
                 .on_input(Message::PinInput)
                 .on_submit(Message::SubmitUnlock)
@@ -714,28 +762,27 @@ impl App {
                 .font(ui_font())
                 .style(theme::field)
                 .width(Length::Fill),
-            space().height(Length::Fixed(14.0)),
-            primary_action(
-                if self.auth_busy { "Unlocking…" } else { "Unlock" },
-                Message::SubmitUnlock,
-                !self.auth_busy,
-            ),
-            space().height(Length::Fixed(12.0)),
-            reading(
-                "Your PIN never leaves this device. It derives the key that protects your messages.",
-                12,
-                body_color,
-            )
-            .width(Length::Fill),
-            error_line(self.auth_error.as_deref()),
-            space().height(Length::Fixed(24.0)),
+        );
+        body = body.push(space().height(Length::Fixed(14.0)));
+        body = body.push(primary_action(
+            if self.auth_busy {
+                "Unlocking…"
+            } else {
+                "Unlock"
+            },
+            Message::SubmitUnlock,
+            !self.auth_busy,
+        ));
+        body = body.push(space().height(Length::Fixed(12.0)));
+        body = body.push(reading(secret_note, 12, body_color).width(Length::Fill));
+        body = body.push(error_line(self.auth_error.as_deref()));
+        body = body.push(space().height(Length::Fixed(24.0)));
+        body = body.push(
             button(label("Sign out", 12, theme::moss()))
                 .padding(Padding::from([4, 6]))
                 .style(theme::ghost)
                 .on_press(Message::Logout),
-        ]
-        .spacing(0)
-        .max_width(430.0);
+        );
 
         container(
             container(body)
@@ -4962,15 +5009,33 @@ impl App {
             space().height(Length::Fixed(10.0)),
             if encrypted {
                 Element::from(
-                    row![
-                        button(label("Lock now", 11, theme::ink()))
-                            .padding(Padding::from([5, 8]))
-                            .style(theme::secondary)
-                            .on_press(Message::RequestConfirm(Confirm::Lock)),
-                        gap(8),
-                        label("The server zeroizes the key immediately.", 11, theme::moss()),
+                    column![
+                        row![
+                            button(label("Lock now", 11, theme::ink()))
+                                .padding(Padding::from([5, 8]))
+                                .style(theme::secondary)
+                                .on_press(Message::RequestConfirm(Confirm::Lock)),
+                            gap(8),
+                            label("The server zeroizes the key immediately.", 11, theme::moss()),
+                        ]
+                        .align_y(Alignment::Center),
+                        if self.config.server_check_pending {
+                            Element::from(
+                                column![
+                                    space().height(Length::Fixed(8.0)),
+                                    label(
+                                        "Unlocked on this device. The server will confirm the key once you're back online.",
+                                        11,
+                                        theme::signal_text(),
+                                    ),
+                                ]
+                                .spacing(0),
+                            )
+                        } else {
+                            Element::from(space().height(Length::Fixed(0.0)))
+                        },
                     ]
-                    .align_y(Alignment::Center),
+                    .spacing(0),
                 )
             } else {
                 Element::from(label(
@@ -5058,6 +5123,7 @@ impl App {
             space().height(Length::Fixed(22.0)),
             section("Account", account.into()),
             section("Storage mode", storage.into()),
+            section("Backup", self.backup_section()),
             section("Appearance", self.appearance_section()),
             section("Preferences", self.preferences_section()),
             section("Motion", motion.into()),
@@ -5082,6 +5148,261 @@ impl App {
         .height(Length::Fill)
         .style(theme::paper)
         .into()
+    }
+
+    /* --------------------------------------------------------------------- */
+    /* Backup policy / Google Drive                                         */
+    /* --------------------------------------------------------------------- */
+
+    /// Drive-only backup card: backups live only in the user's Google Drive;
+    /// the server keeps none. Legacy server snapshots are resolved through the
+    /// forced gate or the inline actions here.
+    fn backup_section(&self) -> Element<'static, Message> {
+        let plain = self
+            .user
+            .as_ref()
+            .is_some_and(|user| user.storage_mode == StorageMode::Plain);
+        let mut col = column![
+            reading(backup::DRIVE_POLICY_LEDE, 13, theme::ink()).width(Length::Fill),
+            space().height(Length::Fixed(8.0)),
+            reading(backup::DRIVE_PRIVACY, 11, theme::moss()).width(Length::Fill),
+        ]
+        .spacing(0);
+        if plain {
+            col = col.push(space().height(Length::Fixed(12.0)));
+            col = col.push(medium(backup::DRIVE_PLAIN_TITLE, 14, theme::ink()));
+            col = col.push(space().height(Length::Fixed(4.0)));
+            col =
+                col.push(reading(backup::DRIVE_PLAIN_BODY, 12, theme::moss()).width(Length::Fill));
+            return col.into();
+        }
+
+        col = col.push(space().height(Length::Fixed(14.0)));
+        let status = self.drive_status.clone();
+        let drive_busy = self.drive_busy;
+        let auth_url = self.drive_auth_url.clone();
+        let drive_error = self.drive_error.clone();
+        let load_error = self.server_backup_load_error.clone();
+        let backup_error = self.server_backup_error.clone();
+        let server_status = self.server_backup.clone();
+
+        if let Some(status) = status {
+            if !status.configured {
+                col = col.push(medium(backup::DRIVE_NOT_CONFIGURED_TITLE, 14, theme::ink()));
+                col = col.push(space().height(Length::Fixed(4.0)));
+                col = col.push(
+                    reading(backup::DRIVE_NOT_CONFIGURED_BODY, 11, theme::moss())
+                        .width(Length::Fill),
+                );
+            } else {
+                let state_color = if status.connected {
+                    theme::signal_text()
+                } else {
+                    theme::moss()
+                };
+                let mut header = row![chip(
+                    if status.connected {
+                        "Google Drive connected"
+                    } else {
+                        "Google Drive not connected"
+                    },
+                    state_color,
+                    if status.connected {
+                        theme::signal()
+                    } else {
+                        theme::sunk_color()
+                    },
+                ),]
+                .align_y(Alignment::Center)
+                .spacing(6);
+                if let Some(email) = &status.google_email {
+                    header = header.push(label(email.clone(), 11, theme::moss()));
+                }
+                col = col.push(header);
+                if status.connected {
+                    col = col.push(space().height(Length::Fixed(8.0)));
+                    let last = status
+                        .last_backup_at
+                        .clone()
+                        .unwrap_or_else(|| "Never".to_owned());
+                    col = col.push(label(format!("Last backup · {last}"), 12, theme::ink()));
+                    col = col.push(space().height(Length::Fixed(3.0)));
+                    col = col.push(label(
+                        format!(
+                            "Backups on Drive · {} · {}",
+                            status.backup_count,
+                            if status.dirty {
+                                "Waiting for backup"
+                            } else {
+                                "Up to date"
+                            }
+                        ),
+                        11,
+                        theme::moss(),
+                    ));
+                    if let Some(size) = status.last_backup_size {
+                        col = col.push(space().height(Length::Fixed(3.0)));
+                        col = col.push(label(
+                            format!(
+                                "Last backup size · {}",
+                                backup::format_bytes(size.max(0) as u64)
+                            ),
+                            11,
+                            theme::moss(),
+                        ));
+                    }
+                    if let Some(code) = &status.last_error_code {
+                        col = col.push(space().height(Length::Fixed(3.0)));
+                        col = col.push(label(
+                            format!("Last error · {code}"),
+                            11,
+                            theme::danger_color(),
+                        ));
+                    }
+                    if status.restoring {
+                        col = col.push(space().height(Length::Fixed(4.0)));
+                        col = col.push(label(
+                            "A restore from Drive is running; backups rest meanwhile.",
+                            11,
+                            theme::moss(),
+                        ));
+                    }
+                    if status.disconnecting {
+                        col = col.push(space().height(Length::Fixed(4.0)));
+                        col = col.push(label(
+                            "Deleting copies from your Google Drive…",
+                            11,
+                            theme::moss(),
+                        ));
+                    }
+                }
+                col = col.push(space().height(Length::Fixed(10.0)));
+                let connect_label = if status.connected {
+                    "Reconnect Google Drive"
+                } else {
+                    "Connect Google Drive"
+                };
+                let mut actions = row![button(label(
+                    if drive_busy && !status.connected {
+                        "Opening Google…"
+                    } else {
+                        connect_label
+                    },
+                    12,
+                    theme::signal_ink(),
+                ))
+                .padding(Padding::from([7, 11]))
+                .style(theme::primary)
+                .on_press_maybe((!drive_busy).then_some(Message::DriveConnect)),]
+                .align_y(Alignment::Center)
+                .spacing(8);
+                if status.connected {
+                    actions = actions.push(
+                        button(label(
+                            if drive_busy {
+                                "Backing up…"
+                            } else {
+                                "Back up now"
+                            },
+                            12,
+                            theme::ink(),
+                        ))
+                        .padding(Padding::from([7, 10]))
+                        .style(theme::secondary)
+                        .on_press_maybe((!drive_busy).then_some(Message::DriveRunBackup)),
+                    );
+                }
+                actions = actions.push(
+                    button(label("Refresh", 11, theme::moss()))
+                        .padding(Padding::from([5, 8]))
+                        .style(theme::ghost)
+                        .on_press(Message::DriveStatusRefresh),
+                );
+                col = col.push(actions);
+                col = col.push(space().height(Length::Fixed(6.0)));
+                col = col.push(label(
+                    "Retention and file backup settings are managed on mobile/web; this desktop card shows status, connects Drive and runs a backup.",
+                    10,
+                    theme::moss(),
+                ));
+            }
+        } else if drive_error.is_none() {
+            col = col.push(label("Checking Google Drive backup…", 12, theme::moss()));
+            col = col.push(space().height(Length::Fixed(8.0)));
+            col = col.push(
+                button(label("Refresh", 11, theme::moss()))
+                    .padding(Padding::from([5, 8]))
+                    .style(theme::secondary)
+                    .on_press(Message::DriveStatusRefresh),
+            );
+        }
+
+        if let Some(url) = auth_url {
+            col = col.push(space().height(Length::Fixed(10.0)));
+            col = col.push(label(
+                "Finish Google Drive sign-in in your browser. The app polls status automatically.",
+                11,
+                theme::moss(),
+            ));
+            col = col.push(space().height(Length::Fixed(4.0)));
+            col = col.push(
+                container(
+                    label(url.clone(), 10, theme::ink())
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                )
+                .width(Length::Fill)
+                .padding(Padding::from([7, 8]))
+                .style(theme::paper_raised),
+            );
+            col = col.push(space().height(Length::Fixed(6.0)));
+            col = col.push(
+                button(label("Copy sign-in URL", 11, theme::moss()))
+                    .padding(Padding::from([4, 7]))
+                    .style(theme::secondary)
+                    .on_press(Message::CopyText(url)),
+            );
+        }
+
+        if let Some(error) = drive_error {
+            col = col.push(space().height(Length::Fixed(8.0)));
+            col = col.push(label(error, 11, theme::danger_color()));
+        }
+        if let Some(error) = load_error {
+            col = col.push(space().height(Length::Fixed(8.0)));
+            col = col.push(
+                row![
+                    label(error, 11, theme::danger_color()),
+                    gap(8),
+                    button(label("Retry", 11, theme::moss()))
+                        .padding(Padding::from([4, 7]))
+                        .style(theme::secondary)
+                        .on_press(Message::ServerBackupRefresh),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+        if let Some(error) = backup_error {
+            col = col.push(space().height(Length::Fixed(8.0)));
+            col = col.push(label(error, 11, theme::danger_color()));
+        }
+        if let Some(status) = server_status {
+            if status.pending {
+                let summary = backup::server_backup_summary(&status);
+                col = col.push(space().height(Length::Fixed(12.0)));
+                col = col.push(medium(
+                    format!("Legacy server backup pending · {summary}"),
+                    13,
+                    theme::signal_text(),
+                ));
+                col = col.push(space().height(Length::Fixed(4.0)));
+                col = col.push(label(
+                    "Move it to Google Drive (verified upload before delete) or delete it permanently.",
+                    11,
+                    theme::moss(),
+                ));
+            }
+        }
+        col.into()
     }
 
     /* --------------------------------------------------------------------- */
@@ -6243,6 +6564,231 @@ impl App {
     /* Overlays                                                              */
     /* --------------------------------------------------------------------- */
 
+    /// Forced, non-dismissible gate shown over the workspace while a legacy
+    /// server backup exists. Move uploads a verified fresh Drive archive
+    /// before the server deletes anything; delete always confirms first.
+    fn server_backup_gate_view(&self) -> Element<'static, Message> {
+        let Some(status) = self.server_backup.clone() else {
+            return space().into();
+        };
+        if !status.pending {
+            return space().into();
+        }
+        let plain_mode = self
+            .user
+            .as_ref()
+            .is_some_and(|user| user.storage_mode == StorageMode::Plain);
+        let mode = backup::server_backup_action_mode(Some(&status), plain_mode);
+        let block_reason = backup::server_backup_block_reason(Some(&status), plain_mode);
+        let busy = self.server_backup_busy || self.server_backup_delete_busy;
+        let move_busy = self.server_backup_busy;
+        let delete_busy = self.server_backup_delete_busy;
+        let drive_busy = self.drive_busy;
+        let summary = format!(
+            "Files on the server: {} ({})",
+            status.files.len(),
+            backup::format_bytes(status.total_bytes)
+        );
+
+        let mut files = column![].spacing(2);
+        for file in &status.files {
+            files = files.push(
+                row![
+                    label(file.name.clone(), 11, theme::ink()).width(Length::Fill),
+                    label(backup::format_bytes(file.size_bytes), 11, theme::moss()),
+                ]
+                .align_y(Alignment::Center)
+                .spacing(8),
+            );
+        }
+
+        let mut body = column![
+            label(backup::COPY_TITLE, 21, theme::ink()),
+            space().height(Length::Fixed(8.0)),
+            reading(backup::COPY_BODY, 13, theme::moss())
+                .width(Length::Fill)
+                .line_height(1.45),
+            space().height(Length::Fixed(14.0)),
+            container(
+                column![
+                    medium(summary, 13, theme::ink()),
+                    space().height(Length::Fixed(4.0)),
+                    files,
+                ]
+                .spacing(0),
+            )
+            .width(Length::Fill)
+            .padding(Padding::from([9, 10]))
+            .style(theme::paper_raised),
+        ]
+        .spacing(0)
+        .max_width(560.0);
+
+        if let Some(reason) = block_reason {
+            body = body.push(space().height(Length::Fixed(10.0)));
+            body = body.push(label(reason, 11, theme::signal_text()));
+        }
+        if let Some(error) = &self.server_backup_load_error {
+            body = body.push(space().height(Length::Fixed(8.0)));
+            body = body.push(label(error.clone(), 11, theme::danger_color()));
+        }
+        if let Some(error) = &self.server_backup_error {
+            body = body.push(space().height(Length::Fixed(8.0)));
+            body = body.push(label(error.clone(), 11, theme::danger_color()));
+        }
+        if let Some(error) = &self.drive_error {
+            body = body.push(space().height(Length::Fixed(8.0)));
+            body = body.push(label(error.clone(), 11, theme::danger_color()));
+        }
+        if let Some(url) = &self.drive_auth_url {
+            body = body.push(space().height(Length::Fixed(10.0)));
+            body = body.push(label(
+                "Finish Google Drive sign-in in your browser, then return here.",
+                11,
+                theme::moss(),
+            ));
+            body = body.push(space().height(Length::Fixed(4.0)));
+            body = body.push(
+                container(
+                    label(url.clone(), 10, theme::ink())
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                )
+                .width(Length::Fill)
+                .padding(Padding::from([7, 8]))
+                .style(theme::paper_raised),
+            );
+            body = body.push(space().height(Length::Fixed(6.0)));
+            body = body.push(
+                button(label("Copy sign-in URL", 11, theme::moss()))
+                    .padding(Padding::from([4, 7]))
+                    .style(theme::secondary)
+                    .on_press(Message::CopyText(url.clone())),
+            );
+        }
+
+        let primary_label = match mode {
+            backup::ServerBackupActionMode::Connect => {
+                if drive_busy || move_busy {
+                    backup::COPY_MOVING
+                } else {
+                    backup::COPY_CONNECT_AND_MOVE
+                }
+            }
+            backup::ServerBackupActionMode::Move => {
+                if move_busy {
+                    backup::COPY_MOVING
+                } else {
+                    backup::COPY_MOVE_TO_DRIVE
+                }
+            }
+            backup::ServerBackupActionMode::Unlock => "Unlock ppipac",
+            backup::ServerBackupActionMode::Blocked => backup::COPY_MOVE_TO_DRIVE,
+        };
+        let primary_enabled = matches!(
+            mode,
+            backup::ServerBackupActionMode::Connect | backup::ServerBackupActionMode::Move
+        ) && !busy
+            && !drive_busy;
+        let primary_message = match mode {
+            backup::ServerBackupActionMode::Connect => Message::DriveConnect,
+            _ => Message::ServerBackupMove,
+        };
+
+        body = body.push(space().height(Length::Fixed(16.0)));
+        body = body.push(
+            row![
+                button(label(
+                    primary_label,
+                    12,
+                    if primary_enabled {
+                        theme::signal_ink()
+                    } else {
+                        theme::moss()
+                    },
+                ))
+                .padding(Padding::from([8, 12]))
+                .style(if primary_enabled {
+                    theme::primary
+                } else {
+                    theme::secondary
+                })
+                .on_press_maybe(primary_enabled.then_some(primary_message)),
+                gap(8),
+                button(label(
+                    if delete_busy {
+                        backup::COPY_DELETING
+                    } else {
+                        backup::COPY_DELETE_ACTION
+                    },
+                    12,
+                    theme::danger_color(),
+                ))
+                .padding(Padding::from([8, 12]))
+                .style(theme::danger_outline)
+                .on_press_maybe(
+                    (!busy).then_some(Message::RequestConfirm(Confirm::ServerBackupDelete)),
+                ),
+                space().width(Length::Fill),
+                button(label("Refresh", 11, theme::moss()))
+                    .padding(Padding::from([5, 8]))
+                    .style(theme::ghost)
+                    .on_press_maybe(
+                        (!self.server_backup_in_flight).then_some(Message::ServerBackupRefresh),
+                    ),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(8),
+        );
+        body = body.push(space().height(Length::Fixed(12.0)));
+        body = body.push(
+            row![
+                label(
+                    "There is no dismiss button: move the backup to Google Drive or delete it to continue.",
+                    10,
+                    theme::moss(),
+                )
+                .width(Length::Fill),
+                button(label("Log out", 11, theme::moss()))
+                    .padding(Padding::from([5, 8]))
+                    .style(theme::ghost)
+                    .on_press_maybe(
+                        (!busy).then_some(Message::RequestConfirm(Confirm::Logout)),
+                    ),
+            ]
+            .align_y(Alignment::Center)
+            .spacing(8),
+        );
+
+        let dialog = container(body)
+            .width(Length::Fixed(600.0))
+            .padding(Padding::from([24, 26]))
+            .style(|_theme| iced::widget::container::Style {
+                background: Some(theme::raised_color().into()),
+                border: iced::Border::default()
+                    .color(theme::edge())
+                    .width(1.0)
+                    .rounded(2),
+                shadow: iced::Shadow {
+                    color: Color::from_rgba8(0, 0, 0, 0.20),
+                    offset: iced::Vector::new(0.0, 8.0),
+                    blur_radius: 28.0,
+                },
+                ..iced::widget::container::Style::default()
+            });
+
+        iced::widget::opaque(
+            container(dialog)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+                .style(|_theme| iced::widget::container::Style {
+                    background: Some(Color::from_rgba8(0, 0, 0, 0.42).into()),
+                    ..iced::widget::container::Style::default()
+                }),
+        )
+    }
+
     fn toast_view(&self) -> Element<'_, Message> {
         let Some(toast) = &self.toast else {
             return space().into();
@@ -6336,6 +6882,10 @@ impl App {
                     )
                 }
             }
+            Confirm::ServerBackupDelete => (
+                backup::COPY_DELETE_CONFIRM_TITLE,
+                backup::COPY_DELETE_CONFIRM_BODY.to_owned(),
+            ),
         };
 
         let mut actions = row![].spacing(8).align_y(Alignment::Center);
@@ -6367,6 +6917,18 @@ impl App {
                             message_id: message_id.clone(),
                             for_everyone: true,
                         }),
+                );
+            }
+            Confirm::ServerBackupDelete => {
+                actions = actions.push(
+                    button(label(
+                        backup::COPY_DELETE_CONFIRM_ACTION,
+                        11,
+                        theme::paper_color(),
+                    ))
+                    .padding(Padding::from([7, 10]))
+                    .style(theme::danger)
+                    .on_press(Message::ConfirmAction),
                 );
             }
             _ => {

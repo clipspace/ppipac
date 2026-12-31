@@ -23,6 +23,7 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use crate::error::CoreError;
 use crate::models::{Vault, VaultKdf};
 
 pub const PIN_MIN_LENGTH: usize = 6;
@@ -72,7 +73,7 @@ impl Default for KdfCost {
     }
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum VaultError {
     #[error("PIN must be at least {PIN_MIN_LENGTH} characters")]
     PinTooShort,
@@ -375,6 +376,122 @@ pub fn pin_meets_minimum(pin: &str) -> bool {
     pin.chars().count() >= PIN_MIN_LENGTH
 }
 
+/// Older/linked vaults can wrap the key with the account password instead of
+/// a separate vault PIN. The unlock flow labels the field accordingly.
+#[must_use]
+pub fn vault_uses_password(vault: &Vault) -> bool {
+    matches!(
+        vault,
+        Vault::Encrypted { kdf, .. } if kdf.kek_source.as_deref() == Some("password")
+    )
+}
+
+/// What to do with a locally opened vault key after asking the server to
+/// unlock the session. Mirrors web `decideUnlockKey` and mobile
+/// `decideUnlockKey` / `decideRestoreFailure`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnlockKeyDecision {
+    /// The server accepted the key, or there was nothing to send.
+    Unlock,
+    /// The request never reached the server (transport failure or server
+    /// 5xx). The key was verified against the local vault, so use it now and
+    /// confirm once connectivity returns (`serverCheckPending`).
+    Keep,
+    /// The server answered and rejected the key/session. Zeroize it.
+    Zeroize,
+}
+
+#[must_use]
+pub fn decide_unlock_key(error: Option<&CoreError>) -> UnlockKeyDecision {
+    let Some(error) = error else {
+        return UnlockKeyDecision::Unlock;
+    };
+    match error {
+        CoreError::Network(_) | CoreError::Io(_) | CoreError::BridgeUnavailable => {
+            UnlockKeyDecision::Keep
+        }
+        CoreError::Http { status, code, .. } => {
+            if *status >= 500 || code.to_ascii_lowercase().starts_with("http_5") {
+                UnlockKeyDecision::Keep
+            } else {
+                UnlockKeyDecision::Zeroize
+            }
+        }
+        _ => UnlockKeyDecision::Zeroize,
+    }
+}
+
+/// Same key derivation as the web client's sealed chat cache:
+/// `HMAC-SHA256(DEK, "ppipac:v1:cache-key:<user_id>")`.
+fn derive_cache_key(dek: &SecretDek, user_id: &str) -> Zeroizing<[u8; DEK_BYTES]> {
+    let mut mac =
+        <HmacSha256 as Mac>::new_from_slice(dek.as_bytes()).expect("HMAC accepts a 32-byte key");
+    mac.update(format!("ppipac:v1:cache-key:{user_id}").as_bytes());
+    let output = mac.finalize().into_bytes();
+    let mut key = Zeroizing::new([0_u8; DEK_BYTES]);
+    key.copy_from_slice(&output);
+    key
+}
+
+fn cache_aad(user_id: &str) -> String {
+    format!("ppipac:v1:cache:{user_id}")
+}
+
+fn seal_cache_payload_with_nonce(
+    dek: &SecretDek,
+    user_id: &str,
+    plaintext: &[u8],
+    nonce: [u8; NONCE_BYTES],
+) -> Option<String> {
+    let key = derive_cache_key(dek, user_id);
+    let cipher = XChaCha20Poly1305::new_from_slice(key.as_slice()).ok()?;
+    let aad = cache_aad(user_id);
+    let ciphertext = cipher
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: plaintext,
+                aad: aad.as_bytes(),
+            },
+        )
+        .ok()?;
+    let mut sealed = Vec::with_capacity(NONCE_BYTES + ciphertext.len());
+    sealed.extend_from_slice(&nonce);
+    sealed.extend_from_slice(&ciphertext);
+    Some(STANDARD.encode(sealed))
+}
+
+/// Seal a persisted cache payload with the unlocked vault key. Bound to both
+/// the DEK and the user id, byte-for-byte compatible with web `sealCachePayload`.
+#[must_use]
+pub fn seal_cache_payload(dek: &SecretDek, user_id: &str, plaintext: &[u8]) -> String {
+    seal_cache_payload_with_nonce(dek, user_id, plaintext, random_nonce())
+        .expect("XChaCha20-Poly1305 accepts a 32-byte key")
+}
+
+/// Open a sealed cache payload. `None` when the key is wrong, the user id does
+/// not match, or the payload is corrupt.
+#[must_use]
+pub fn open_cache_payload(dek: &SecretDek, user_id: &str, sealed: &str) -> Option<Vec<u8>> {
+    let bytes = STANDARD.decode(sealed).ok()?;
+    if bytes.len() < NONCE_BYTES + TAG_BYTES {
+        return None;
+    }
+    let (nonce, ciphertext) = bytes.split_at(NONCE_BYTES);
+    let key = derive_cache_key(dek, user_id);
+    let cipher = XChaCha20Poly1305::new_from_slice(key.as_slice()).ok()?;
+    let aad = cache_aad(user_id);
+    cipher
+        .decrypt(
+            XNonce::from_slice(nonce),
+            Payload {
+                msg: ciphertext,
+                aad: aad.as_bytes(),
+            },
+        )
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,5 +646,114 @@ mod tests {
         assert_eq!(pin_strength("123").score, 0);
         assert_eq!(pin_strength("12345678").score, 2);
         assert_eq!(pin_strength("correct horse battery staple").score, 4);
+    }
+
+    #[test]
+    fn cache_payload_seals_and_binds_dek_and_user() {
+        let created = encrypted_vault();
+        let other = encrypted_vault();
+        let plaintext = br#"{"chats":[{"title":"Secret chat"}],"messages":["hello"]}"#;
+        let sealed = seal_cache_payload(&created.dek, "user-1", plaintext);
+        assert_eq!(
+            open_cache_payload(&created.dek, "user-1", &sealed).as_deref(),
+            Some(plaintext.as_slice())
+        );
+        assert_eq!(open_cache_payload(&other.dek, "user-1", &sealed), None);
+        assert_eq!(open_cache_payload(&created.dek, "user-2", &sealed), None);
+        assert_eq!(
+            open_cache_payload(&created.dek, "user-1", "not-base64!"),
+            None
+        );
+        assert_eq!(open_cache_payload(&created.dek, "user-1", ""), None);
+
+        let mut tampered = STANDARD.decode(&sealed).expect("b64");
+        let last = tampered.len() - 1;
+        tampered[last] ^= 1;
+        assert_eq!(
+            open_cache_payload(&created.dek, "user-1", &STANDARD.encode(tampered)),
+            None
+        );
+    }
+
+    #[test]
+    fn cache_payload_layout_is_nonce_plus_ciphertext_and_plaintext_hides() {
+        let created = encrypted_vault();
+        let plaintext = "the quick brown fox jumps over the lazy dog";
+        let sealed = seal_cache_payload(&created.dek, "alice", plaintext.as_bytes());
+        let bytes = STANDARD.decode(&sealed).expect("b64");
+        assert!(bytes.len() >= NONCE_BYTES + plaintext.len() + TAG_BYTES);
+        assert!(!sealed.contains("quick"));
+        // The first 24 bytes are the nonce and must vary between seals.
+        let other = seal_cache_payload(&created.dek, "alice", plaintext.as_bytes());
+        let other_bytes = STANDARD.decode(&other).expect("b64");
+        assert_ne!(bytes[..NONCE_BYTES], other_bytes[..NONCE_BYTES]);
+        assert_eq!(
+            open_cache_payload(&created.dek, "alice", &other).as_deref(),
+            Some(plaintext.as_bytes())
+        );
+    }
+
+    #[test]
+    fn unlock_decision_keeps_key_only_for_transport_or_5xx() {
+        assert_eq!(decide_unlock_key(None), UnlockKeyDecision::Unlock);
+        assert_eq!(
+            decide_unlock_key(Some(&CoreError::Network("offline".to_owned()))),
+            UnlockKeyDecision::Keep
+        );
+        assert_eq!(
+            decide_unlock_key(Some(&CoreError::Http {
+                status: 503,
+                code: "internal_error".to_owned(),
+                message: "down".to_owned(),
+            })),
+            UnlockKeyDecision::Keep
+        );
+        assert_eq!(
+            decide_unlock_key(Some(&CoreError::Http {
+                status: 400,
+                code: "http_500".to_owned(),
+                message: "proxy".to_owned(),
+            })),
+            UnlockKeyDecision::Keep
+        );
+        assert_eq!(
+            decide_unlock_key(Some(&CoreError::Unauthorized)),
+            UnlockKeyDecision::Zeroize
+        );
+        assert_eq!(
+            decide_unlock_key(Some(&CoreError::Locked)),
+            UnlockKeyDecision::Zeroize
+        );
+        assert_eq!(
+            decide_unlock_key(Some(&CoreError::Http {
+                status: 400,
+                code: "bad_request".to_owned(),
+                message: "no".to_owned(),
+            })),
+            UnlockKeyDecision::Zeroize
+        );
+    }
+
+    #[test]
+    fn password_wrapped_vault_is_detected() {
+        let created = encrypted_vault();
+        assert!(!vault_uses_password(&created.vault));
+        let Vault::Encrypted {
+            version,
+            mut kdf,
+            wrapped_dek_b64,
+            verifier_b64,
+        } = created.vault
+        else {
+            unreachable!()
+        };
+        kdf.kek_source = Some("password".to_owned());
+        assert!(vault_uses_password(&Vault::Encrypted {
+            version,
+            kdf,
+            wrapped_dek_b64,
+            verifier_b64,
+        }));
+        assert!(!vault_uses_password(&Vault::plain()));
     }
 }

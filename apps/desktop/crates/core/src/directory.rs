@@ -221,7 +221,7 @@ pub fn new_chat_error_message(error: &CoreError) -> String {
         CoreError::Locked => (423, "locked"),
         CoreError::Unauthorized => (401, "unauthorized"),
         CoreError::NotFound => (404, "not_found"),
-        CoreError::Conflict(_) => (409, "conflict"),
+        CoreError::Conflict { .. } => (409, "conflict"),
         CoreError::UnsupportedCapability(_) => (422, "unsupported_source"),
         CoreError::AccountNotFound => (404, "account_not_found"),
         CoreError::BridgeUnavailable => (502, "bridge_unavailable"),

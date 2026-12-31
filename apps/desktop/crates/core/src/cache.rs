@@ -15,6 +15,12 @@ use crate::error::{CoreError, Result};
 use crate::models::{
     BridgeAccount, Chat, ChatMeta, ChatWithLastMessage, Contact, Message, Poll, WhatsAppStatus,
 };
+use crate::vault::{open_cache_payload, seal_cache_payload, SecretDek};
+
+/// Prefix marking a value sealed with the vault DEK. A locked cache (no DEK)
+/// can never read a sealed row, and legacy plaintext rows are purged when the
+/// seal is first enabled for an encrypted account.
+const SEALED_PREFIX: &str = "ppipac:v1:sealed:";
 
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
@@ -96,8 +102,18 @@ CREATE TABLE IF NOT EXISTS settings (
 "#;
 
 #[derive(Clone)]
+struct CacheSeal {
+    dek: SecretDek,
+    user_id: String,
+}
+
+#[derive(Clone)]
 pub struct Cache {
     connection: Arc<Mutex<Connection>>,
+    seal: Arc<Mutex<Option<CacheSeal>>>,
+    /// True for encrypted accounts even while locked, so a late background
+    /// task can never fall back to writing plaintext into the cache.
+    seal_required: Arc<Mutex<bool>>,
 }
 
 impl std::fmt::Debug for Cache {
@@ -136,6 +152,8 @@ impl Cache {
             .map_err(|error| CoreError::Cache(error.to_string()))?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
+            seal: Arc::new(Mutex::new(None)),
+            seal_required: Arc::new(Mutex::new(false)),
         })
     }
 
@@ -146,11 +164,169 @@ impl Cache {
     }
 
     /* --------------------------------------------------------------------- */
+    /* At-rest cache sealing                                                 */
+    /* --------------------------------------------------------------------- */
+
+    /// Enable or clear at-rest sealing for encrypted accounts. With a DEK and
+    /// user id every content-bearing JSON/text value is sealed with
+    /// XChaCha20-Poly1305 (same construction as web `sealCachePayload`).
+    /// Legacy plaintext rows are purged on enable so no raw content lingers.
+    /// Passing `None` clears the in-memory key; sealed rows stay on disk and
+    /// become unreadable until the same vault key opens them again.
+    pub fn set_seal(&self, dek: Option<&SecretDek>, user_id: Option<&str>) {
+        let next = match (dek, user_id) {
+            (Some(dek), Some(user_id)) if !user_id.trim().is_empty() => Some(CacheSeal {
+                dek: dek.clone(),
+                user_id: user_id.to_owned(),
+            }),
+            _ => None,
+        };
+        let enabled = next.is_some();
+        {
+            let mut guard = self
+                .seal
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *guard = next;
+        }
+        if enabled {
+            *self
+                .seal_required
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            let _ = self.purge_unsealed_content();
+        }
+    }
+
+    /// Mark whether cached content must always be sealed (encrypted accounts).
+    /// Keeping this true after the DEK is dropped blocks late tasks from
+    /// silently writing plaintext while the vault is locked.
+    pub fn set_seal_required(&self, required: bool) {
+        let mut guard = self
+            .seal_required
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = required;
+    }
+
+    #[must_use]
+    fn sealing_required(&self) -> bool {
+        *self
+            .seal_required
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[must_use]
+    pub fn has_seal(&self) -> bool {
+        self.seal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
+    fn current_seal(&self) -> Option<CacheSeal> {
+        self.seal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn seal_text(&self, plaintext: &str) -> Result<String> {
+        match self.current_seal() {
+            Some(seal) => {
+                let sealed = seal_cache_payload(&seal.dek, &seal.user_id, plaintext.as_bytes());
+                Ok(format!("{SEALED_PREFIX}{sealed}"))
+            }
+            None if self.sealing_required() => Err(CoreError::Locked),
+            None => Ok(plaintext.to_owned()),
+        }
+    }
+
+    fn open_text(&self, stored: &str) -> Option<String> {
+        match self.current_seal() {
+            Some(seal) => {
+                let sealed = stored.strip_prefix(SEALED_PREFIX)?;
+                let bytes = open_cache_payload(&seal.dek, &seal.user_id, sealed)?;
+                String::from_utf8(bytes).ok()
+            }
+            None => {
+                if self.sealing_required() || stored.starts_with(SEALED_PREFIX) {
+                    None
+                } else {
+                    Some(stored.to_owned())
+                }
+            }
+        }
+    }
+
+    fn seal_json<T: Serialize>(&self, value: &T) -> Result<String> {
+        let json = to_json(value)?;
+        self.seal_text(&json)
+    }
+
+    fn open_json<T: DeserializeOwned>(&self, stored: &str) -> Option<T> {
+        let raw = self.open_text(stored)?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    fn purge_unsealed_content(&self) -> Result<()> {
+        let pattern = format!("{SEALED_PREFIX}%");
+        let connection = self.lock();
+        for sql in [
+            "DELETE FROM chats WHERE json NOT LIKE ?1 OR (last_message_json IS NOT NULL AND last_message_json NOT LIKE ?1)",
+            "DELETE FROM messages WHERE json NOT LIKE ?1",
+            "DELETE FROM contacts WHERE json NOT LIKE ?1",
+            "DELETE FROM whatsapp WHERE json NOT LIKE ?1",
+            "DELETE FROM accounts WHERE json NOT LIKE ?1",
+            "DELETE FROM polls WHERE json NOT LIKE ?1",
+            "DELETE FROM chat_meta WHERE json NOT LIKE ?1",
+            "DELETE FROM drafts WHERE text NOT LIKE ?1",
+        ] {
+            connection
+                .execute(sql, params![pattern])
+                .map_err(cache_error)?;
+        }
+        Ok(())
+    }
+
+    /// Drop cached conversations/messages/drafts while keeping locally queued
+    /// outgoing rows so the offline outbox survives a lock. Used on explicit
+    /// lock; logout uses [`Cache::clear`] to wipe everything.
+    pub fn purge_chat_cache(&self) -> Result<()> {
+        let keep: Vec<Message> = self
+            .load_outgoing_unsettled_messages()?
+            .into_iter()
+            .collect();
+        {
+            let connection = self.lock();
+            connection
+                .execute_batch(
+                    "DELETE FROM messages;
+                     DELETE FROM chats;
+                     DELETE FROM contacts;
+                     DELETE FROM whatsapp;
+                     DELETE FROM accounts;
+                     DELETE FROM polls;
+                     DELETE FROM chat_meta;
+                     DELETE FROM drafts;
+                     DELETE FROM starred;
+                     DELETE FROM meta;",
+                )
+                .map_err(cache_error)?;
+        }
+        for message in keep {
+            self.upsert_message(&message)?;
+        }
+        Ok(())
+    }
+
+    /* --------------------------------------------------------------------- */
     /* Chats                                                                 */
     /* --------------------------------------------------------------------- */
 
     pub fn upsert_chat(&self, chat: &Chat) -> Result<()> {
-        let json = to_json(chat)?;
+        let json = self.seal_json(chat)?;
         self.lock()
             .execute(
                 "INSERT INTO chats (id, json, last_message_at, unread_count)
@@ -166,8 +342,12 @@ impl Cache {
     }
 
     pub fn upsert_chat_with_last(&self, entry: &ChatWithLastMessage) -> Result<()> {
-        let json = to_json(&entry.chat)?;
-        let last_json = entry.last_message.as_ref().map(to_json).transpose()?;
+        let json = self.seal_json(&entry.chat)?;
+        let last_json = entry
+            .last_message
+            .as_ref()
+            .map(|message| self.seal_json(message))
+            .transpose()?;
         let last_at = entry
             .last_message
             .as_ref()
@@ -213,12 +393,12 @@ impl Cache {
         let mut chats = Vec::new();
         for row in rows {
             let (chat_json, last_json) = row.map_err(cache_error)?;
-            let Ok(chat) = serde_json::from_str::<Chat>(&chat_json) else {
+            let Some(chat) = self.open_json::<Chat>(&chat_json) else {
                 continue;
             };
             let last_message = last_json
                 .as_deref()
-                .and_then(|json| serde_json::from_str::<Message>(json).ok());
+                .and_then(|json| self.open_json::<Message>(json));
             chats.push(ChatWithLastMessage { chat, last_message });
         }
         Ok(chats)
@@ -232,7 +412,7 @@ impl Cache {
             })
             .optional()
             .map_err(cache_error)?;
-        json.map(|json| from_json(&json)).transpose()
+        Ok(json.and_then(|json| self.open_json(&json)))
     }
 
     pub fn remove_chat(&self, id: &str) -> Result<()> {
@@ -282,7 +462,7 @@ impl Cache {
             .query_map(params![chat_id], |row| row.get::<_, String>(0))
             .map_err(cache_error)?;
         for json in rows.filter_map(std::result::Result::ok) {
-            if let Ok(message) = serde_json::from_str::<Message>(&json) {
+            if let Some(message) = self.open_json::<Message>(&json) {
                 if message.client_id.as_deref() == Some(client_id) {
                     return Ok(Some(message));
                 }
@@ -315,7 +495,7 @@ impl Cache {
             if id == keep_id {
                 continue;
             }
-            if let Ok(message) = serde_json::from_str::<Message>(&json) {
+            if let Some(message) = self.open_json::<Message>(&json) {
                 if message.client_id.as_deref() == Some(client_id)
                     && crate::sync::is_optimistic(&message)
                 {
@@ -343,9 +523,9 @@ impl Cache {
             .optional()
             .map_err(cache_error)?;
         if let Some(json) = json {
-            if let Ok(mut chat) = serde_json::from_str::<Chat>(&json) {
+            if let Some(mut chat) = self.open_json::<Chat>(&json) {
                 chat.unread_count = unread;
-                let updated = to_json(&chat)?;
+                let updated = self.seal_json(&chat)?;
                 transaction
                     .execute(
                         "UPDATE chats SET json = ?1, unread_count = ?2 WHERE id = ?3",
@@ -363,7 +543,7 @@ impl Cache {
     /* --------------------------------------------------------------------- */
 
     pub fn upsert_message(&self, message: &Message) -> Result<()> {
-        let json = to_json(message)?;
+        let json = self.seal_json(message)?;
         let mut connection = self.lock();
         let transaction = connection.transaction().map_err(cache_error)?;
         transaction
@@ -390,7 +570,7 @@ impl Cache {
             .map_err(cache_error)?;
 
         if let Some(poll) = &message.poll {
-            let poll_json = to_json(poll)?;
+            let poll_json = self.seal_json(poll)?;
             transaction
                 .execute(
                     "INSERT INTO polls (message_id, chat_id, json) VALUES (?1, ?2, ?3)
@@ -445,7 +625,7 @@ impl Cache {
             )
             .optional()
             .map_err(cache_error)?;
-        json.map(|json| from_json(&json)).transpose()
+        Ok(json.and_then(|json| self.open_json(&json)))
     }
 
     /// Newest-first page, matching `GET /chats/{id}/messages`.
@@ -501,7 +681,7 @@ impl Cache {
 
         Ok(rows
             .into_iter()
-            .filter_map(|json| serde_json::from_str::<Message>(&json).ok())
+            .filter_map(|json| self.open_json::<Message>(&json))
             .collect())
     }
 
@@ -518,7 +698,7 @@ impl Cache {
             .map_err(cache_error)?;
         Ok(rows
             .filter_map(std::result::Result::ok)
-            .filter_map(|json| serde_json::from_str::<Message>(&json).ok())
+            .filter_map(|json| self.open_json::<Message>(&json))
             .filter(|message| {
                 message.direction == "outgoing"
                     && !message.deleted
@@ -543,7 +723,7 @@ impl Cache {
             .map_err(cache_error)?;
         Ok(rows
             .filter_map(std::result::Result::ok)
-            .filter_map(|json| serde_json::from_str::<Message>(&json).ok())
+            .filter_map(|json| self.open_json::<Message>(&json))
             .collect())
     }
 
@@ -632,7 +812,7 @@ impl Cache {
     /* --------------------------------------------------------------------- */
 
     pub fn upsert_contact(&self, contact: &Contact) -> Result<()> {
-        let json = to_json(contact)?;
+        let json = self.seal_json(contact)?;
         self.lock()
             .execute(
                 "INSERT INTO contacts (id, json) VALUES (?1, ?2)
@@ -660,12 +840,12 @@ impl Cache {
             .map_err(cache_error)?;
         Ok(rows
             .filter_map(std::result::Result::ok)
-            .filter_map(|json| serde_json::from_str::<Contact>(&json).ok())
+            .filter_map(|json| self.open_json::<Contact>(&json))
             .collect())
     }
 
     pub fn set_whatsapp_status(&self, status: &WhatsAppStatus) -> Result<()> {
-        let json = to_json(status)?;
+        let json = self.seal_json(status)?;
         self.lock()
             .execute(
                 "INSERT INTO whatsapp (id, json) VALUES (1, ?1)
@@ -684,7 +864,7 @@ impl Cache {
             })
             .optional()
             .map_err(cache_error)?;
-        json.map(|json| from_json(&json)).transpose()
+        Ok(json.and_then(|json| self.open_json(&json)))
     }
 
     /* --------------------------------------------------------------------- */
@@ -692,7 +872,7 @@ impl Cache {
     /* --------------------------------------------------------------------- */
 
     pub fn upsert_account(&self, account: &BridgeAccount) -> Result<()> {
-        let json = to_json(account)?;
+        let json = self.seal_json(account)?;
         self.lock()
             .execute(
                 "INSERT INTO accounts (id, source, status, json) VALUES (?1, ?2, ?3, ?4)
@@ -714,7 +894,7 @@ impl Cache {
             .execute("DELETE FROM accounts", [])
             .map_err(cache_error)?;
         for account in accounts {
-            let json = to_json(account)?;
+            let json = self.seal_json(account)?;
             transaction
                 .execute(
                     "INSERT INTO accounts (id, source, status, json) VALUES (?1, ?2, ?3, ?4)
@@ -737,7 +917,7 @@ impl Cache {
             .map_err(cache_error)?;
         Ok(rows
             .filter_map(std::result::Result::ok)
-            .filter_map(|json| serde_json::from_str::<BridgeAccount>(&json).ok())
+            .filter_map(|json| self.open_json::<BridgeAccount>(&json))
             .collect())
     }
 
@@ -805,7 +985,7 @@ impl Cache {
     /* --------------------------------------------------------------------- */
 
     pub fn upsert_poll(&self, message_id: &str, chat_id: &str, poll: &Poll) -> Result<()> {
-        let json = to_json(poll)?;
+        let json = self.seal_json(poll)?;
         self.lock()
             .execute(
                 "INSERT INTO polls (message_id, chat_id, json) VALUES (?1, ?2, ?3)
@@ -828,7 +1008,7 @@ impl Cache {
             )
             .optional()
             .map_err(cache_error)?;
-        json.map(|json| from_json(&json)).transpose()
+        Ok(json.and_then(|json| self.open_json(&json)))
     }
 
     /// Apply a poll update without a full message payload.
@@ -847,7 +1027,7 @@ impl Cache {
     /* --------------------------------------------------------------------- */
 
     pub fn upsert_chat_meta(&self, meta: &ChatMeta) -> Result<()> {
-        let json = to_json(meta)?;
+        let json = self.seal_json(meta)?;
         self.lock()
             .execute(
                 "INSERT INTO chat_meta (chat_id, json) VALUES (?1, ?2)
@@ -868,7 +1048,7 @@ impl Cache {
             .map_err(cache_error)?;
         Ok(rows
             .filter_map(std::result::Result::ok)
-            .filter_map(|json| serde_json::from_str::<ChatMeta>(&json).ok())
+            .filter_map(|json| self.open_json::<ChatMeta>(&json))
             .collect())
     }
 
@@ -877,6 +1057,7 @@ impl Cache {
             return self.clear_draft(chat_id);
         }
         let updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let text = self.seal_text(text)?;
         self.lock()
             .execute(
                 "INSERT INTO drafts (chat_id, text, updated_at) VALUES (?1, ?2, ?3)
@@ -890,14 +1071,16 @@ impl Cache {
     }
 
     pub fn draft(&self, chat_id: &str) -> Result<Option<String>> {
-        self.lock()
+        let stored: Option<String> = self
+            .lock()
             .query_row(
                 "SELECT text FROM drafts WHERE chat_id = ?1",
                 params![chat_id],
                 |row| row.get(0),
             )
             .optional()
-            .map_err(cache_error)
+            .map_err(cache_error)?;
+        Ok(stored.and_then(|text| self.open_text(&text)))
     }
 
     pub fn clear_draft(&self, chat_id: &str) -> Result<()> {
@@ -958,29 +1141,27 @@ impl Cache {
         if query.is_empty() {
             return Ok(Vec::new());
         }
-        let limit = i64::from(limit.clamp(1, 200));
+        let limit = usize::try_from(limit.clamp(1, 200)).unwrap_or(200);
         let connection = self.lock();
         let mut statement = connection
-            .prepare(
-                "SELECT json FROM messages
-                 WHERE json LIKE ?1
-                 ORDER BY timestamp DESC LIMIT ?2",
-            )
+            .prepare("SELECT json FROM messages ORDER BY timestamp DESC, id DESC")
             .map_err(cache_error)?;
-        let pattern = format!("%{}%", query.replace('\\', "\\\\"));
         let rows = statement
-            .query_map(params![pattern, limit], |row| row.get::<_, String>(0))
+            .query_map([], |row| row.get::<_, String>(0))
             .map_err(cache_error)?;
         let mut matches = Vec::new();
         for row in rows {
             let Ok(json) = row else { continue };
-            let Ok(message) = serde_json::from_str::<Message>(&json) else {
+            let Some(message) = self.open_json::<Message>(&json) else {
                 continue;
             };
             let haystack = message.text.as_deref().unwrap_or("").to_lowercase();
             let sender = message.sender_id.to_lowercase();
             if haystack.contains(&query) || sender.contains(&query) {
                 matches.push(message);
+                if matches.len() >= limit {
+                    break;
+                }
             }
         }
         Ok(matches)
@@ -1042,10 +1223,6 @@ impl Cache {
 
 fn to_json<T: Serialize>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(|error| CoreError::Cache(error.to_string()))
-}
-
-fn from_json<T: DeserializeOwned>(json: &str) -> Result<T> {
-    serde_json::from_str(json).map_err(|error| CoreError::Cache(error.to_string()))
 }
 
 fn cache_error(error: rusqlite::Error) -> CoreError {
@@ -1423,5 +1600,183 @@ mod tests {
             .search_messages("no such text", 20)
             .expect("search")
             .is_empty());
+    }
+
+    fn test_dek() -> (SecretDek, SecretDek) {
+        let one =
+            crate::vault::create_vault("alice", "correct horse", crate::vault::KdfCost::testing())
+                .expect("vault")
+                .dek;
+        let two =
+            crate::vault::create_vault("alice", "another horse", crate::vault::KdfCost::testing())
+                .expect("vault")
+                .dek;
+        (one, two)
+    }
+
+    #[test]
+    fn sealed_cache_hides_plaintext_and_requires_same_key_and_user() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("cache.sqlite3");
+        let (dek, other_dek) = test_dek();
+        {
+            let cache = Cache::open(&path).expect("cache");
+            cache.set_seal(Some(&dek), Some("alice"));
+            assert!(cache.has_seal());
+            cache.upsert_chat(&chat("c1")).expect("chat");
+            cache
+                .upsert_message(&message("m1", "c1", "2026-12-02T18:00:01Z"))
+                .expect("message");
+            cache.set_draft("c1", "secret draft").expect("draft");
+            assert_eq!(
+                cache.load_all_messages("c1").expect("messages")[0]
+                    .text
+                    .as_deref(),
+                Some("Message m1")
+            );
+            assert_eq!(
+                cache.draft("c1").expect("draft").as_deref(),
+                Some("secret draft")
+            );
+        }
+        // Nothing readable may remain on disk after sealing.
+        let mut raw = std::fs::read(&path).expect("raw main");
+        if let Ok(wal) = std::fs::read(path.with_extension("sqlite3-wal")) {
+            raw.extend_from_slice(&wal);
+        }
+        let raw_text = String::from_utf8_lossy(&raw);
+        assert!(
+            !raw_text.contains("Chat c1"),
+            "chat title leaked in plaintext"
+        );
+        assert!(
+            !raw_text.contains("Message m1"),
+            "message text leaked in plaintext"
+        );
+        assert!(
+            !raw_text.contains("secret draft"),
+            "draft leaked in plaintext"
+        );
+
+        // Locked (no DEK) or another user's/key cannot read the sealed rows.
+        {
+            let cache = Cache::open(&path).expect("cache");
+            assert!(cache.load_chats().expect("chats").is_empty());
+            assert!(cache.get_message("m1").expect("get").is_none());
+            assert!(cache.draft("c1").expect("draft").is_none());
+            assert!(cache
+                .search_messages("message", 20)
+                .expect("search")
+                .is_empty());
+        }
+        {
+            let cache = Cache::open(&path).expect("cache");
+            cache.set_seal(Some(&other_dek), Some("alice"));
+            assert!(cache.load_chats().expect("chats").is_empty());
+            assert!(cache.get_message("m1").expect("get").is_none());
+        }
+        {
+            let cache = Cache::open(&path).expect("cache");
+            cache.set_seal(Some(&dek), Some("alice"));
+            assert_eq!(cache.load_chats().expect("chats")[0].chat.id, "c1");
+            let stored = cache.get_message("m1").expect("get").expect("some");
+            assert_eq!(stored.text.as_deref(), Some("Message m1"));
+            assert_eq!(
+                cache.draft("c1").expect("draft").as_deref(),
+                Some("secret draft")
+            );
+            assert_eq!(
+                cache
+                    .search_messages("message m1", 20)
+                    .expect("search")
+                    .len(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn enabling_seal_purges_legacy_plaintext_rows() {
+        let cache = Cache::open_in_memory().expect("cache");
+        cache.upsert_chat(&chat("c1")).expect("chat");
+        cache
+            .upsert_message(&message("m1", "c1", "2026-12-02T18:00:01Z"))
+            .expect("message");
+        cache.set_draft("c1", "old plaintext").expect("draft");
+        let (dek, _) = test_dek();
+        cache.set_seal(Some(&dek), Some("alice"));
+        assert!(cache.load_chats().expect("chats").is_empty());
+        assert!(cache.get_message("m1").expect("get").is_none());
+        assert!(cache.draft("c1").expect("draft").is_none());
+
+        // New writes after enabling are sealed and readable.
+        cache.upsert_chat(&chat("c1")).expect("chat");
+        cache
+            .upsert_message(&message("m1", "c1", "2026-12-02T18:00:01Z"))
+            .expect("message");
+        assert_eq!(cache.load_chats().expect("chats").len(), 1);
+        assert_eq!(cache.load_all_messages("c1").expect("messages").len(), 1);
+    }
+
+    #[test]
+    fn lock_purge_drops_chats_but_keeps_queued_outbox() {
+        let cache = Cache::open_in_memory().expect("cache");
+        let (dek, _) = test_dek();
+        cache.set_seal(Some(&dek), Some("alice"));
+        cache.upsert_chat(&chat("c1")).expect("chat");
+        cache
+            .upsert_message(&message("m1", "c1", "2026-12-02T18:00:01Z"))
+            .expect("incoming");
+        let mut queued = message("local-1", "c1", "2026-12-02T18:00:02Z");
+        queued.direction = "outgoing".to_owned();
+        queued.status = "pending".to_owned();
+        queued.client_id = Some("client-1".to_owned());
+        queued.raw_metadata = Some(serde_json::json!({ "optimistic": true }));
+        cache.upsert_message(&queued).expect("queued");
+        cache.set_draft("c1", "draft").expect("draft");
+        cache.set_starred("m1", "c1", true).expect("star");
+
+        cache.purge_chat_cache().expect("purge");
+        assert!(cache.load_chats().expect("chats").is_empty());
+        assert!(cache.get_message("m1").expect("get").is_none());
+        assert!(cache.draft("c1").expect("draft").is_none());
+        assert!(!cache.is_starred("m1").expect("star"));
+        let remaining = cache.load_outgoing_unsettled_messages().expect("outbox");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "local-1");
+
+        // Clear with the seal dropped still leaves sealed/cleared on disk.
+        cache.set_seal(None, None);
+        assert!(!cache.has_seal());
+        assert!(cache.get_message("local-1").expect("locked read").is_none());
+    }
+
+    #[test]
+    fn locked_encrypted_cache_refuses_plaintext_writes_from_late_tasks() {
+        let cache = Cache::open_in_memory().expect("cache");
+        let (dek, _) = test_dek();
+        cache.set_seal(Some(&dek), Some("alice"));
+        cache.set_seal(None, None);
+        assert!(!cache.has_seal());
+        // `set_seal(Some)` set required=true; dropping the key keeps it true.
+        assert!(cache.sealing_required());
+        assert!(matches!(
+            cache.upsert_chat(&chat("c1")),
+            Err(CoreError::Locked)
+        ));
+        assert!(matches!(
+            cache.upsert_message(&message("m1", "c1", "2026-12-02T18:00:01Z")),
+            Err(CoreError::Locked)
+        ));
+        assert!(matches!(
+            cache.set_draft("c1", "secret"),
+            Err(CoreError::Locked)
+        ));
+        assert!(cache.get_message("m1").expect("read").is_none());
+
+        // Plain accounts opt out explicitly and persist normally again.
+        cache.set_seal_required(false);
+        cache.upsert_chat(&chat("c1")).expect("plain chat");
+        assert_eq!(cache.load_chats().expect("chats").len(), 1);
     }
 }

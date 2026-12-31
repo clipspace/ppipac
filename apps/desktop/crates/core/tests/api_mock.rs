@@ -950,3 +950,208 @@ async fn saved_messages_page_and_star_roundtrip() {
     assert_eq!(starred.id, "m1");
     assert!(starred.starred);
 }
+
+#[tokio::test]
+async fn server_backup_routes_and_conflict_code_roundtrip() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/backup/server/status"))
+        .and(header("authorization", "Bearer pp_secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "pending": true,
+            "files": [{"name":"messages.db.bak-1","size_bytes":42,"modified_at":"2026-12-30T10:00:00Z"}],
+            "total_bytes": 42,
+            "drive_configured": true,
+            "drive_connected": true,
+            "can_move": true,
+            "vault_locked": false,
+            "plain_mode": false
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/backup/server/move"))
+        .and(header("authorization", "Bearer pp_secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "moved_files": 1,
+            "bytes": 42,
+            "drive_backup_id": "drive-1"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/backup/server/delete"))
+        .and(header("authorization", "Bearer pp_secret"))
+        .and(body_partial_json(json!({"confirm": true})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "deleted_files": 1,
+            "bytes": 42
+        })))
+        .mount(&server)
+        .await;
+
+    let client = ApiClient::new(&server.uri()).expect("client");
+    client.set_token(Some("pp_secret".to_owned()));
+    let status = client.server_backup_status().await.expect("status");
+    assert!(status.pending);
+    assert_eq!(status.files.len(), 1);
+    assert_eq!(status.signature(), "messages.db.bak-1:42");
+    let moved = client.move_server_backups().await.expect("move");
+    assert_eq!(moved.moved_files, 1);
+    assert_eq!(moved.drive_backup_id.as_deref(), Some("drive-1"));
+    let deleted = client.delete_server_backups().await.expect("delete");
+    assert_eq!(deleted.deleted_files, 1);
+}
+
+#[tokio::test]
+async fn server_backup_409_pending_and_unsupported_404_are_typed() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/export"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "error": {"code": "server_backup_pending", "message": "pending"}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/backup/server/status"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "error": {"code": "not_found", "message": "nope"}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/backup/server/move"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "error": {"code": "verify_failed", "message": "bad"}
+        })))
+        .mount(&server)
+        .await;
+
+    let client = ApiClient::new(&server.uri()).expect("client");
+    let status_error = client.server_backup_status().await.expect_err("404");
+    assert!(ppipac_desktop_core::backup::is_server_backup_unsupported_error(&status_error));
+    let move_error = client.move_server_backups().await.expect_err("409");
+    assert!(matches!(move_error, CoreError::Conflict { .. }));
+    assert_eq!(move_error.code(), Some("verify_failed"));
+    assert_eq!(
+        ppipac_desktop_core::backup::server_backup_error_message(&move_error),
+        "The uploaded backup could not be verified. Nothing was deleted; try again."
+    );
+}
+
+#[tokio::test]
+async fn drive_backup_connect_status_and_run_routes() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/backup/drive/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "configured": true,
+            "connected": true,
+            "google_email": "alice@example.com",
+            "backup_count": 2,
+            "last_backup_at": "2026-12-30T10:00:00Z",
+            "last_error_code": null,
+            "last_backup_size": 999,
+            "auto_enabled": true,
+            "include_media": false,
+            "media_enabled": false,
+            "retention_keep": 10,
+            "dirty": true,
+            "prompt_dismissed": true,
+            "disconnecting": false,
+            "restoring": false,
+            "media": {"state": "idle"},
+            "offload": {"state": "idle"}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/backup/drive/connect"))
+        .and(body_partial_json(json!({})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "auth_url": "https://accounts.google.com/o/oauth2/v2/auth?state=abc"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/backup/drive/run"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "configured": true,
+            "connected": true,
+            "backup_count": 3,
+            "last_backup_at": "2026-12-30T11:00:00Z",
+            "auto_enabled": true,
+            "include_media": false,
+            "media_enabled": false,
+            "retention_keep": 10,
+            "dirty": false,
+            "prompt_dismissed": true,
+            "disconnecting": false,
+            "restoring": false
+        })))
+        .mount(&server)
+        .await;
+
+    let client = ApiClient::new(&server.uri()).expect("client");
+    let status = client.drive_backup_status().await.expect("status");
+    assert!(status.configured);
+    assert!(status.connected);
+    assert_eq!(status.google_email.as_deref(), Some("alice@example.com"));
+    assert_eq!(status.backup_count, 2);
+    assert!(status.dirty);
+    let connect = client.drive_backup_connect().await.expect("connect");
+    assert!(connect.auth_url.contains("accounts.google.com"));
+    let run = client.drive_backup_run().await.expect("run");
+    assert_eq!(run.backup_count, 3);
+    assert!(!run.dirty);
+}
+
+#[tokio::test]
+async fn server_backup_delete_requires_confirm_on_server_side_error_copy() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/backup/server/delete"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "error": {"code": "confirm_required", "message": "confirm first"}
+        })))
+        .mount(&server)
+        .await;
+    let client = ApiClient::new(&server.uri()).expect("client");
+    let error = client.delete_server_backups().await.expect_err("400");
+    assert_eq!(error.code(), Some("confirm_required"));
+    assert!(ppipac_desktop_core::backup::server_backup_error_message(&error).contains("Confirm"));
+}
+
+#[tokio::test]
+async fn bounded_session_and_unlock_helpers_use_the_same_routes() {
+    use std::time::Duration;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/auth/session"))
+        .and(header("authorization", "Bearer pp_secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "user": user_json(),
+            "expires_at": "2026-12-31T10:00:00Z",
+            "locked": true
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/auth/unlock"))
+        .and(body_partial_json(json!({"dek_b64": "AAAA"})))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let client = ApiClient::new(&server.uri()).expect("client");
+    client.set_token(Some("pp_secret".to_owned()));
+    let session = client
+        .session_with_timeout(Duration::from_secs(1))
+        .await
+        .expect("session");
+    assert!(session.locked);
+    client
+        .unlock_with_timeout("AAAA", Duration::from_secs(1))
+        .await
+        .expect("unlock");
+}

@@ -4,7 +4,7 @@ use thiserror::Error;
 
 use crate::vault::VaultError;
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub enum CoreError {
     #[error("network error: {0}")]
     Network(String),
@@ -22,8 +22,8 @@ pub enum CoreError {
     Gone,
     #[error("not found")]
     NotFound,
-    #[error("conflict: {0}")]
-    Conflict(String),
+    #[error("conflict ({code}): {message}")]
+    Conflict { code: String, message: String },
     #[error("this source does not support that action: {0}")]
     UnsupportedCapability(String),
     #[error("that bridge account no longer exists")]
@@ -74,6 +74,53 @@ impl CoreError {
         matches!(self, Self::BridgeUnavailable)
     }
 
+    /// Stable server error code when the transport preserved one.
+    #[must_use]
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            Self::Http { code, .. } | Self::Conflict { code, .. } => Some(code.as_str()),
+            Self::Unauthorized => Some("unauthorized"),
+            Self::Locked => Some("locked"),
+            Self::Gone => Some("gone"),
+            Self::NotFound => Some("not_found"),
+            Self::BridgeUnavailable => Some("bridge_unavailable"),
+            Self::UnsupportedCapability(_) => Some("unsupported_capability"),
+            Self::AccountNotFound => Some("account_not_found"),
+            Self::PollClosed => Some("poll_closed"),
+            Self::AlreadyVoted => Some("already_voted"),
+            Self::Network(_) => Some("network_error"),
+            Self::Io(_) => Some("io_error"),
+            Self::Decode(_) => Some("invalid_response"),
+            Self::Url(_) => Some("invalid_url"),
+            Self::Vault(_) | Self::Cache(_) | Self::Unsupported(_) => None,
+        }
+    }
+
+    /// HTTP status when this error came from an HTTP response.
+    #[must_use]
+    pub fn http_status(&self) -> Option<u16> {
+        match self {
+            Self::Http { status, .. } => Some(*status),
+            Self::Unauthorized => Some(401),
+            Self::NotFound => Some(404),
+            Self::Locked => Some(423),
+            Self::Gone => Some(410),
+            Self::BridgeUnavailable => Some(502),
+            Self::Conflict { .. } => Some(409),
+            _ => None,
+        }
+    }
+
+    /// A transport failure or a server 5xx: the request did not get a real
+    /// application answer, so the local key/cache may be used and retried.
+    #[must_use]
+    pub fn is_network_or_server_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::Network(_) | Self::Io(_) | Self::BridgeUnavailable
+        ) || self.http_status().is_some_and(|status| status >= 500)
+    }
+
     /// A short, non-technical sentence suitable for inline UI copy.
     #[must_use]
     pub fn user_message(&self) -> String {
@@ -85,7 +132,7 @@ impl CoreError {
             Self::Locked => "The vault is locked. Unlock to continue.".to_owned(),
             Self::Gone => "This view-once media was already opened and is gone.".to_owned(),
             Self::NotFound => "That item no longer exists.".to_owned(),
-            Self::Conflict(message) => message.clone(),
+            Self::Conflict { message, .. } => message.clone(),
             Self::UnsupportedCapability(message) => {
                 if message.trim().is_empty() {
                     "This source does not support that action.".to_owned()

@@ -323,6 +323,109 @@ pub struct UnlockRequest {
 }
 
 /* ------------------------------------------------------------------------- */
+/* Backup policy / Google Drive / legacy server backups                      */
+/* ------------------------------------------------------------------------- */
+
+/// One legacy `messages.db.bak-*` snapshot still on the server.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerBackupFile {
+    pub name: String,
+    pub size_bytes: u64,
+    pub modified_at: Option<String>,
+}
+
+/// `GET /api/v1/backup/server/status`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerBackupStatus {
+    pub pending: bool,
+    pub files: Vec<ServerBackupFile>,
+    pub total_bytes: u64,
+    pub drive_configured: bool,
+    pub drive_connected: bool,
+    pub can_move: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vault_locked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plain_mode: Option<bool>,
+}
+
+impl ServerBackupStatus {
+    /// Clean "nothing pending" status for older servers without the route.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    /// Stable identity of the pending files so auto-move tries once per change.
+    #[must_use]
+    pub fn signature(&self) -> String {
+        if !self.pending {
+            return String::new();
+        }
+        let files: Vec<String> = self
+            .files
+            .iter()
+            .map(|file| format!("{}:{}", file.name, file.size_bytes))
+            .collect();
+        if files.is_empty() {
+            self.total_bytes.to_string()
+        } else {
+            files.join("|")
+        }
+    }
+}
+
+/// `POST /api/v1/backup/server/move`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerBackupMoveResult {
+    pub moved_files: usize,
+    pub bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drive_backup_id: Option<String>,
+}
+
+/// `POST /api/v1/backup/server/delete`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerBackupDeleteResult {
+    pub deleted_files: usize,
+    pub bytes: u64,
+}
+
+/// `POST /api/v1/backup/drive/connect`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DriveConnectResponse {
+    pub auth_url: String,
+}
+
+/// Subset of `GET /api/v1/backup/drive/status` rendered by the desktop
+/// settings card. Fields are tolerant so a newer server can add keys.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DriveBackupStatus {
+    pub configured: bool,
+    pub connected: bool,
+    pub google_email: Option<String>,
+    pub last_backup_at: Option<String>,
+    pub last_attempt_at: Option<String>,
+    pub last_error_code: Option<String>,
+    pub backup_count: u32,
+    pub last_backup_size: Option<i64>,
+    pub auto_enabled: bool,
+    pub include_media: bool,
+    pub media_enabled: bool,
+    pub retention_keep: i64,
+    pub dirty: bool,
+    pub prompt_dismissed: bool,
+    pub disconnecting: bool,
+    pub restoring: bool,
+}
+
+/* ------------------------------------------------------------------------- */
 /* Chats and messages                                                        */
 /* ------------------------------------------------------------------------- */
 

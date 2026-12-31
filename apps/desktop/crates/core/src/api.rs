@@ -20,11 +20,12 @@ use crate::models::{
     AccountUpdateRequest, AccountsResponse, AuthResponse, BootstrapResponse, BridgeAccount, Chat,
     ChatParticipant, ChatParticipantsResponse, ChatPatchResponse, ChatUpdateRequest,
     ChatWithLastMessage, ChatsResponse, ContactsResponse, DirectStartRequest, DirectStartResponse,
-    DirectorySearchResponse, Health, LoginQrStart, LoginQrStatus, LoginRequest, LoginResponse,
-    MediaResponse, Message, MessageContext, MessageCreate, MessagePage, MessagePatch, PinRequest,
-    PollActionResult, PollCreateRequest, PollVoteRequest, ReactionCreate, RegisterRequest,
-    SavedMessages, SessionResponse, SourcesResponse, StarRequest, SyncResponse, UnlockRequest,
-    UserPreferences, UsernameCheck, WhatsAppStatus,
+    DirectorySearchResponse, DriveBackupStatus, DriveConnectResponse, Health, LoginQrStart,
+    LoginQrStatus, LoginRequest, LoginResponse, MediaResponse, Message, MessageContext,
+    MessageCreate, MessagePage, MessagePatch, PinRequest, PollActionResult, PollCreateRequest,
+    PollVoteRequest, ReactionCreate, RegisterRequest, SavedMessages, ServerBackupDeleteResult,
+    ServerBackupMoveResult, ServerBackupStatus, SessionResponse, SourcesResponse, StarRequest,
+    SyncResponse, UnlockRequest, UserPreferences, UsernameCheck, WhatsAppStatus,
 };
 
 const API_PREFIX: &str = "api/v1";
@@ -184,6 +185,19 @@ impl ApiClient {
         self.execute_empty(request).await
     }
 
+    /// Bounded unlock confirmation so offline local unlock falls back to
+    /// `serverCheckPending` promptly instead of waiting for the global timeout.
+    pub async fn unlock_with_timeout(&self, dek_b64: &str, timeout: Duration) -> Result<()> {
+        let body = UnlockRequest {
+            dek_b64: dek_b64.to_owned(),
+        };
+        let request = self
+            .request(Method::POST, "auth/unlock")?
+            .timeout(timeout)
+            .json(&body);
+        self.execute_empty(request).await
+    }
+
     pub async fn lock(&self) -> Result<()> {
         self.execute_empty(self.request(Method::POST, "auth/lock")?)
             .await
@@ -196,6 +210,13 @@ impl ApiClient {
 
     pub async fn session(&self) -> Result<SessionResponse> {
         self.execute(self.request(Method::GET, "auth/session")?)
+            .await
+    }
+
+    /// Bounded session restore used at startup (mirrors mobile's restore
+    /// deadline) so an unreachable server opens the local session quickly.
+    pub async fn session_with_timeout(&self, timeout: Duration) -> Result<SessionResponse> {
+        self.execute(self.request(Method::GET, "auth/session")?.timeout(timeout))
             .await
     }
 
@@ -724,6 +745,51 @@ impl ApiClient {
     }
 
     /* --------------------------------------------------------------------- */
+    /* Backup policy: Google Drive only, legacy server archive gate         */
+    /* --------------------------------------------------------------------- */
+
+    /// Legacy server-backed snapshot status. Older servers answer 404/405.
+    pub async fn server_backup_status(&self) -> Result<ServerBackupStatus> {
+        self.execute(self.request(Method::GET, "backup/server/status")?)
+            .await
+    }
+
+    /// Upload a fresh archive to Drive, verify it, then remove the server
+    /// copy. The server never deletes anything unless verification succeeds.
+    pub async fn move_server_backups(&self) -> Result<ServerBackupMoveResult> {
+        self.execute(self.request(Method::POST, "backup/server/move")?)
+            .await
+    }
+
+    /// Explicitly delete the legacy server backup. Sends `confirm: true` so the
+    /// server cannot mistake an accidental empty POST for consent.
+    pub async fn delete_server_backups(&self) -> Result<ServerBackupDeleteResult> {
+        self.execute(
+            self.request(Method::POST, "backup/server/delete")?
+                .json(&serde_json::json!({ "confirm": true })),
+        )
+        .await
+    }
+
+    pub async fn drive_backup_status(&self) -> Result<DriveBackupStatus> {
+        self.execute(self.request(Method::GET, "backup/drive/status")?)
+            .await
+    }
+
+    pub async fn drive_backup_connect(&self) -> Result<DriveConnectResponse> {
+        self.execute(
+            self.request(Method::POST, "backup/drive/connect")?
+                .json(&serde_json::json!({})),
+        )
+        .await
+    }
+
+    pub async fn drive_backup_run(&self) -> Result<DriveBackupStatus> {
+        self.execute(self.request(Method::POST, "backup/drive/run")?)
+            .await
+    }
+
+    /* --------------------------------------------------------------------- */
     /* WhatsApp                                                              */
     /* --------------------------------------------------------------------- */
 
@@ -808,7 +874,7 @@ async fn check_response(response: Response) -> Result<Response> {
             },
             StatusCode::GONE => CoreError::Gone,
             StatusCode::LOCKED => CoreError::Locked,
-            StatusCode::CONFLICT => CoreError::Conflict(message),
+            StatusCode::CONFLICT => CoreError::Conflict { code, message },
             StatusCode::BAD_GATEWAY => CoreError::BridgeUnavailable,
             _ => CoreError::Http {
                 status: status.as_u16(),
@@ -993,7 +1059,8 @@ mod tests {
             .await;
         let client = ApiClient::new(&server.uri()).expect("client");
         let error = client.pin_message("m1", None).await.expect_err("limit");
-        assert!(matches!(error, CoreError::Conflict(_)));
+        assert!(matches!(error, CoreError::Conflict { .. }));
+        assert_eq!(error.code(), Some("pin_limit"));
         assert!(error.user_message().contains("at most 3"));
     }
 }

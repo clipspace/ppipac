@@ -133,6 +133,12 @@ pub struct DesktopConfig {
     /// version", and the last check timestamp).
     #[serde(default)]
     pub update_prefs: UpdatePrefs,
+    /// A vault key was verified locally while the server was unreachable, so
+    /// `POST /auth/unlock` still has to confirm it once connectivity returns.
+    /// Holds no secret, only the outstanding-check flag; mirrors web
+    /// `serverCheckPending`.
+    #[serde(default)]
+    pub server_check_pending: bool,
 }
 
 impl std::fmt::Debug for DesktopConfig {
@@ -149,6 +155,7 @@ impl std::fmt::Debug for DesktopConfig {
             .field("appearance_dark", &self.appearance_dark)
             .field("check_updates", &self.check_updates)
             .field("update_prefs", &self.update_prefs)
+            .field("server_check_pending", &self.server_check_pending)
             .finish()
     }
 }
@@ -167,6 +174,7 @@ impl Default for DesktopConfig {
             appearance_dark: true,
             check_updates: true,
             update_prefs: UpdatePrefs::default(),
+            server_check_pending: false,
         }
     }
 }
@@ -378,6 +386,20 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600, "token file must not be group/world readable");
+    }
+
+    #[test]
+    fn server_check_pending_roundtrips_without_secrets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = ConfigStore::new(dir.path().join("desktop.json"));
+        let mut config = DesktopConfig::default();
+        assert!(!config.server_check_pending);
+        config.server_check_pending = true;
+        store.save(&config).expect("save");
+        let loaded = store.load().expect("load");
+        assert!(loaded.server_check_pending);
+        let raw = fs::read_to_string(store.path()).expect("raw");
+        assert!(raw.contains("server_check_pending"));
     }
 
     #[test]

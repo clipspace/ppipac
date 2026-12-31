@@ -15,6 +15,7 @@ use iced::animation::Easing;
 use iced::widget::{image, text_editor};
 use iced::{window, Animation, Subscription, Task};
 use ppipac_desktop_core::api::ApiClient;
+use ppipac_desktop_core::backup;
 use ppipac_desktop_core::cache::Cache;
 use ppipac_desktop_core::config::{AppearanceMode, ConfigStore, DesktopConfig};
 use ppipac_desktop_core::directory::{
@@ -33,11 +34,12 @@ use ppipac_desktop_core::models::{
     AccountUpdateRequest, AccountsResponse, AuthResponse, BootstrapResponse, BridgeAccount,
     Capabilities, Chat, ChatMeta, ChatParticipant, ChatPatchResponse, ChatUpdateRequest,
     ChatWithLastMessage, Contact, CredentialField, DirectoryContact, DirectorySearchResponse,
-    Health, LoginPhase, LoginQrPhase, LoginQrStart, LoginQrStatus, LoginResponse, MediaRef,
-    MediaResponse, MentionRef, Message as WireMessage, MessageContext, MessageCreate, MessagePage,
-    NotificationLevel, Poll, PollActionResult, PollCreateRequest, SavedMessages, SessionResponse,
-    SourceInfo, SourcesResponse, StorageMode, SyncResponse, User, UserPreferences, Vault,
-    WhatsAppStatus, WsEvent,
+    DriveBackupStatus, Health, LoginPhase, LoginQrPhase, LoginQrStart, LoginQrStatus,
+    LoginResponse, MediaRef, MediaResponse, MentionRef, Message as WireMessage, MessageContext,
+    MessageCreate, MessagePage, NotificationLevel, Poll, PollActionResult, PollCreateRequest,
+    SavedMessages, ServerBackupDeleteResult, ServerBackupMoveResult, ServerBackupStatus,
+    SessionResponse, SourceInfo, SourcesResponse, StorageMode, SyncResponse, User, UserPreferences,
+    Vault, WhatsAppStatus, WsEvent,
 };
 use ppipac_desktop_core::outbox;
 use ppipac_desktop_core::polls::{
@@ -56,6 +58,12 @@ const TYPING_DEBOUNCE: Duration = Duration::from_millis(1500);
 const TYPING_TTL: Duration = Duration::from_secs(4);
 const TOAST_TTL: Duration = Duration::from_secs(7);
 const SAVED_PAGE_SIZE: u32 = 50;
+/// Startup session restore deadline; matches mobile's 6 s restore budget so
+/// an unreachable server lands on local unlock instead of a long spinner.
+const RESTORE_TIMEOUT: Duration = Duration::from_secs(6);
+/// Local unlock's server-confirmation timeout before keeping the key for a
+/// later `serverCheckPending` retry.
+const UNLOCK_CONFIRM_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// Process-relative clock for idle detection. Mouse movement is recorded here
 /// instead of as a message, so moving the cursor never forces a redraw.
@@ -494,6 +502,7 @@ pub enum Confirm {
         account_id: String,
         display_name: String,
     },
+    ServerBackupDelete,
 }
 
 #[derive(Debug, Clone)]
@@ -509,6 +518,22 @@ pub struct RegisterOutcome {
     pub auth: AuthResponse,
     pub vault: Vault,
     pub dek: Option<SecretDek>,
+}
+
+/// Result of a local vault unlock. `server_check_pending` means the key was
+/// verified against the local vault while the server was unreachable (or 5xx);
+/// `/auth/unlock` must confirm it once connectivity returns.
+#[derive(Debug, Clone)]
+pub struct UnlockOutcome {
+    pub dek: SecretDek,
+    pub server_check_pending: bool,
+}
+
+/// A rejected unlock that must not keep key material.
+#[derive(Debug, Clone)]
+pub struct UnlockFailure {
+    pub message: String,
+    pub session_ended: bool,
 }
 
 type RevealPayload = (WireMessage, Option<(String, Vec<u8>)>);
@@ -549,8 +574,21 @@ pub enum Message {
     RegisterDone(Result<RegisterOutcome, String>),
     PinInput(String),
     SubmitUnlock,
-    UnlockDone(Result<SecretDek, String>),
-    SessionRestored(Result<SessionResponse, String>),
+    UnlockDone(Result<UnlockOutcome, UnlockFailure>),
+    SessionRestored(Result<SessionResponse, CoreError>),
+    ServerCheckDone(Result<(), CoreError>),
+    ServerBackupRefresh,
+    ServerBackupStatusLoaded(Result<ServerBackupStatus, CoreError>),
+    ServerBackupMove,
+    ServerBackupMoved(Result<ServerBackupMoveResult, CoreError>),
+    ServerBackupDelete,
+    ServerBackupDeleted(Result<ServerBackupDeleteResult, CoreError>),
+    DriveConnect,
+    DriveConnected(Result<String, CoreError>),
+    DriveStatusRefresh,
+    DriveStatusLoaded(Result<DriveBackupStatus, CoreError>),
+    DriveRunBackup,
+    DriveBackupDone(Result<DriveBackupStatus, CoreError>),
     // Workspace data
     BootstrapDone(Result<BootstrapResponse, String>),
     SyncDone(Result<SyncResponse, String>),
@@ -900,6 +938,24 @@ pub struct App {
     pub user: Option<User>,
     pub vault: Option<Vault>,
     pub dek: Option<SecretDek>,
+    /// Non-error notice on the unlock screen (offline unlock, pending check).
+    pub unlock_notice: Option<String>,
+    pub server_check_in_flight: bool,
+    pub server_check_retry_at: Option<Instant>,
+    /// Legacy server-backup gate state. `None` before the first status reply.
+    pub server_backup: Option<ServerBackupStatus>,
+    pub server_backup_error: Option<String>,
+    pub server_backup_load_error: Option<String>,
+    pub server_backup_busy: bool,
+    pub server_backup_delete_busy: bool,
+    pub server_backup_in_flight: bool,
+    pub server_backup_next_poll: Option<Instant>,
+    pub server_backup_auto_moved: Option<String>,
+    pub drive_status: Option<DriveBackupStatus>,
+    pub drive_status_in_flight: bool,
+    pub drive_busy: bool,
+    pub drive_error: Option<String>,
+    pub drive_auth_url: Option<String>,
 
     // Setup form
     pub server_input: String,
@@ -1126,6 +1182,22 @@ impl App {
             user: None,
             vault: None,
             dek: None,
+            unlock_notice: None,
+            server_check_in_flight: false,
+            server_check_retry_at: None,
+            server_backup: None,
+            server_backup_error: None,
+            server_backup_load_error: None,
+            server_backup_busy: false,
+            server_backup_delete_busy: false,
+            server_backup_in_flight: false,
+            server_backup_next_poll: None,
+            server_backup_auto_moved: None,
+            drive_status: None,
+            drive_status_in_flight: false,
+            drive_busy: false,
+            drive_error: None,
+            drive_auth_url: None,
             test_state: TestState::Idle,
             login_username: String::new(),
             login_password: String::new(),
@@ -1271,7 +1343,7 @@ impl App {
         let task = if app.config.token.is_some() {
             if let Some(api) = app.api.clone() {
                 Task::perform(
-                    async move { api.session().await.map_err(|error| error.user_message()) },
+                    async move { api.session_with_timeout(RESTORE_TIMEOUT).await },
                     Message::SessionRestored,
                 )
             } else {
@@ -1461,7 +1533,11 @@ impl App {
                         self.config.token = None;
                         self.config.vault = None;
                         self.config.user = None;
+                        self.config.server_check_pending = false;
                         self.api = Some(client);
+                        self.reset_backup_state();
+                        self.cache.set_seal(None, None);
+                        self.cache.set_seal_required(false);
                         let _ = self.cache.clear();
                         let _ = self
                             .cache
@@ -1544,11 +1620,15 @@ impl App {
                         self.config.username = Some(login.user.username.clone());
                         self.config.vault = Some(login.vault.clone());
                         self.config.user = Some(login.user.clone());
+                        self.config.server_check_pending = false;
+                        self.unlock_notice = None;
                         if let Some(api) = &self.api {
                             api.set_token(Some(login.token.clone()));
                         }
                         let _ = self.store.save(&self.config);
                         let task = if login.vault.is_encrypted() {
+                            self.cache.set_seal(None, None);
+                            self.cache.set_seal_required(true);
                             self.screen = Screen::Unlock;
                             self.pin_input.clear();
                             self.auth_error = None;
@@ -1694,6 +1774,8 @@ impl App {
                         self.config.username = Some(outcome.auth.user.username.clone());
                         self.config.vault = Some(outcome.vault);
                         self.config.user = Some(outcome.auth.user.clone());
+                        self.config.server_check_pending = false;
+                        self.unlock_notice = None;
                         if let Some(api) = &self.api {
                             api.set_token(Some(outcome.auth.token));
                         }
@@ -1725,26 +1807,75 @@ impl App {
                 self.pin_input.clear();
                 self.auth_busy = true;
                 self.auth_error = None;
+                self.unlock_notice = None;
                 Task::perform(
                     async move {
                         let username = user.username.clone();
+                        let uses_password = vault::vault_uses_password(&vault);
                         let dek = tokio::task::spawn_blocking(move || {
                             vault::unlock_vault(&vault, &pin, &username)
                         })
                         .await
-                        .map_err(|error| format!("Unlock failed: {error}"))?
-                        .map_err(|error| match error {
-                            VaultError::WrongPin | VaultError::VerifierMismatch => {
-                                "That PIN did not unlock the vault.".to_owned()
-                            }
-                            other => other.to_string(),
+                        .map_err(|error| UnlockFailure {
+                            message: format!("Unlock failed: {error}"),
+                            session_ended: false,
+                        })?
+                        .map_err(|error| UnlockFailure {
+                            message: match error {
+                                VaultError::WrongPin | VaultError::VerifierMismatch => {
+                                    if uses_password {
+                                        "That password did not unlock the vault.".to_owned()
+                                    } else {
+                                        "That PIN did not unlock the vault.".to_owned()
+                                    }
+                                }
+                                other => other.to_string(),
+                            },
+                            session_ended: false,
                         })?;
 
+                        // Verify the key locally first, then try to confirm it
+                        // with the server. Transport/5xx failures keep the key
+                        // for offline use with `serverCheckPending`; a server
+                        // rejection (401 etc.) zeroizes it and gates access.
+                        let mut server_check_pending = false;
                         let encoded = dek.to_base64();
-                        api.unlock(encoded.as_str())
+                        match api
+                            .unlock_with_timeout(encoded.as_str(), UNLOCK_CONFIRM_TIMEOUT)
                             .await
-                            .map_err(|error| error.user_message())?;
-                        Ok(dek)
+                        {
+                            Ok(()) => {}
+                            Err(error) => match vault::decide_unlock_key(Some(&error)) {
+                                vault::UnlockKeyDecision::Unlock => {}
+                                vault::UnlockKeyDecision::Keep => {
+                                    server_check_pending = true;
+                                }
+                                vault::UnlockKeyDecision::Zeroize => {
+                                    if matches!(error, CoreError::Unauthorized) {
+                                        let session_ended = matches!(
+                                            api.session().await,
+                                            Err(CoreError::Unauthorized)
+                                        );
+                                        return Err(UnlockFailure {
+                                            message: if session_ended {
+                                                "Your session ended. Sign in again.".to_owned()
+                                            } else {
+                                                "The server rejected this vault key.".to_owned()
+                                            },
+                                            session_ended,
+                                        });
+                                    }
+                                    return Err(UnlockFailure {
+                                        message: error.user_message(),
+                                        session_ended: false,
+                                    });
+                                }
+                            },
+                        }
+                        Ok(UnlockOutcome {
+                            dek,
+                            server_check_pending,
+                        })
                     },
                     Message::UnlockDone,
                 )
@@ -1752,14 +1883,31 @@ impl App {
             Message::UnlockDone(result) => {
                 self.auth_busy = false;
                 match result {
-                    Ok(dek) => {
-                        self.dek = Some(dek);
+                    Ok(outcome) => {
+                        self.dek = Some(outcome.dek);
+                        self.config.server_check_pending = outcome.server_check_pending;
+                        self.unlock_notice = outcome.server_check_pending.then(|| {
+                            "Unlocked on this device. The server will confirm the key once you're back online."
+                                .to_owned()
+                        });
+                        if let Some(user) = &self.user {
+                            self.config.username = Some(user.username.clone());
+                        }
+                        let _ = self.store.save(&self.config);
                         self.auth_error = None;
+                        self.server_check_retry_at = outcome
+                            .server_check_pending
+                            .then(|| Instant::now() + Duration::from_secs(5));
                         self.start_screen_fade();
                         self.enter_workspace()
                     }
-                    Err(error) => {
-                        self.auth_error = Some(error);
+                    Err(failure) => {
+                        if failure.session_ended {
+                            self.session_lost();
+                            self.auth_error = Some(failure.message);
+                        } else {
+                            self.auth_error = Some(failure.message);
+                        }
                         Task::none()
                     }
                 }
@@ -1768,16 +1916,24 @@ impl App {
                 Ok(session) => {
                     self.user = Some(session.user.clone());
                     self.config.user = Some(session.user.clone());
+                    self.config.username = Some(session.user.username.clone());
                     let _ = self.store.save(&self.config);
                     if session.user.storage_mode == StorageMode::Encrypted {
+                        self.cache.set_seal(None, None);
+                        self.cache.set_seal_required(true);
                         if self.vault.as_ref().is_some_and(Vault::is_encrypted) {
                             self.screen = Screen::Unlock;
                             self.auth_error = None;
+                            self.unlock_notice = self.config.server_check_pending.then(|| {
+                                "Unlocked on this device. The server will confirm the key once you're back online."
+                                    .to_owned()
+                            });
                             self.start_screen_fade();
                             Task::none()
                         } else {
                             self.config.token = None;
                             self.config.vault = None;
+                            self.config.server_check_pending = false;
                             let _ = self.store.save(&self.config);
                             if let Some(api) = &self.api {
                                 api.set_token(None);
@@ -1788,16 +1944,329 @@ impl App {
                             Task::none()
                         }
                     } else {
+                        self.config.server_check_pending = false;
                         self.enter_workspace()
                     }
                 }
-                Err(error) => {
-                    self.screen = Screen::Login;
-                    self.auth_error = Some(error);
-                    self.start_screen_fade();
+                Err(error) if error.is_unauthorized() => {
+                    self.session_lost();
                     Task::none()
                 }
+                Err(error) => {
+                    // Server unreachable (or another non-401 failure): keep the
+                    // cached session. Encrypted accounts go to local unlock,
+                    // plain accounts open the cached workspace immediately.
+                    self.restore_offline_session(&error)
+                }
             },
+            Message::ServerCheckDone(result) => {
+                self.server_check_in_flight = false;
+                match result {
+                    Ok(()) => {
+                        self.config.server_check_pending = false;
+                        self.unlock_notice = None;
+                        let _ = self.store.save(&self.config);
+                        self.toast("Server confirmed your vault key.", ToastTone::Success);
+                    }
+                    Err(error) => match vault::decide_unlock_key(Some(&error)) {
+                        vault::UnlockKeyDecision::Keep => {
+                            self.server_check_retry_at =
+                                Some(Instant::now() + Duration::from_secs(10));
+                        }
+                        vault::UnlockKeyDecision::Unlock => {
+                            self.config.server_check_pending = false;
+                            let _ = self.store.save(&self.config);
+                        }
+                        vault::UnlockKeyDecision::Zeroize => {
+                            if error.is_unauthorized() {
+                                self.session_lost();
+                            } else {
+                                self.cache.set_seal(None, None);
+                                self.dek = None;
+                                self.config.server_check_pending = false;
+                                let _ = self.store.save(&self.config);
+                                self.screen = Screen::Unlock;
+                                self.pin_input.clear();
+                                self.unlock_notice = None;
+                                self.auth_error = Some(
+                                    "The server rejected this vault key. Unlock again.".to_owned(),
+                                );
+                                self.reset_backup_state();
+                                self.close_drawer();
+                                self.start_screen_fade();
+                            }
+                        }
+                    },
+                }
+                Task::none()
+            }
+            Message::ServerBackupRefresh => self.refresh_server_backup(),
+            Message::ServerBackupStatusLoaded(result) => {
+                self.server_backup_in_flight = false;
+                let now = Instant::now();
+                match result {
+                    Ok(status) => {
+                        self.server_backup_load_error = None;
+                        let pending = status.pending;
+                        let plain_mode = self.plain_storage();
+                        let auto_move =
+                            backup::should_auto_move_server_backup(Some(&status), plain_mode);
+                        let signature = status.signature();
+                        self.server_backup = Some(status);
+                        self.server_backup_next_poll =
+                            Some(now + Duration::from_secs(if pending { 10 } else { 30 }));
+                        if pending
+                            && auto_move
+                            && !self.server_backup_busy
+                            && !self.server_backup_delete_busy
+                            && self.server_backup_auto_moved.as_deref() != Some(signature.as_str())
+                        {
+                            self.server_backup_auto_moved = Some(signature);
+                            return self.update(Message::ServerBackupMove);
+                        }
+                        let drive_changed = self.drive_status.as_ref().is_none_or(|drive| {
+                            drive.configured
+                                != self
+                                    .server_backup
+                                    .as_ref()
+                                    .is_some_and(|status| status.drive_configured)
+                                || drive.connected
+                                    != self
+                                        .server_backup
+                                        .as_ref()
+                                        .is_some_and(|status| status.drive_connected)
+                        });
+                        if drive_changed && !self.drive_busy {
+                            return self.refresh_drive_status();
+                        }
+                    }
+                    Err(error) if backup::is_server_backup_unsupported_error(&error) => {
+                        self.server_backup = Some(ServerBackupStatus::empty());
+                        self.server_backup_load_error = None;
+                        self.server_backup_next_poll = Some(now + Duration::from_secs(60));
+                    }
+                    Err(error) => {
+                        self.server_backup_load_error =
+                            Some(backup::server_backup_error_message(&error));
+                        let pending = self
+                            .server_backup
+                            .as_ref()
+                            .is_some_and(|status| status.pending);
+                        self.server_backup_next_poll =
+                            Some(now + Duration::from_secs(if pending { 10 } else { 30 }));
+                    }
+                }
+                Task::none()
+            }
+            Message::ServerBackupMove => {
+                if self.server_backup_busy || self.server_backup_delete_busy {
+                    return Task::none();
+                }
+                let plain_mode = self.plain_storage();
+                match backup::server_backup_action_mode(self.server_backup.as_ref(), plain_mode) {
+                    backup::ServerBackupActionMode::Connect => {
+                        return self.update(Message::DriveConnect);
+                    }
+                    backup::ServerBackupActionMode::Unlock => {
+                        self.server_backup_error =
+                            Some("Unlock the ppipac vault first, then try again.".to_owned());
+                        return Task::none();
+                    }
+                    backup::ServerBackupActionMode::Blocked => {
+                        self.server_backup_error = backup::server_backup_block_reason(
+                            self.server_backup.as_ref(),
+                            plain_mode,
+                        )
+                        .or_else(|| {
+                            Some(
+                                "This server backup can't be moved to Google Drive right now."
+                                    .to_owned(),
+                            )
+                        });
+                        return Task::none();
+                    }
+                    backup::ServerBackupActionMode::Move => {}
+                }
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                if let Some(status) = &self.server_backup {
+                    self.server_backup_auto_moved = Some(status.signature());
+                }
+                self.server_backup_busy = true;
+                self.server_backup_error = None;
+                Task::perform(
+                    async move { api.move_server_backups().await },
+                    Message::ServerBackupMoved,
+                )
+            }
+            Message::ServerBackupMoved(result) => {
+                self.server_backup_busy = false;
+                match result {
+                    Ok(_) => {
+                        self.server_backup_error = None;
+                        if let Some(status) = &mut self.server_backup {
+                            status.pending = false;
+                            status.files.clear();
+                            status.total_bytes = 0;
+                        }
+                        // Keep the attempted file-set signature so a stale
+                        // refresh cannot start a tight auto-move loop.
+                        self.toast(backup::COPY_MOVED, ToastTone::Success);
+                        let refresh = self.refresh_server_backup();
+                        let drive = self.refresh_drive_status();
+                        return Task::batch([refresh, drive]);
+                    }
+                    Err(error) => {
+                        self.server_backup_error =
+                            Some(backup::server_backup_error_message(&error));
+                        if matches!(error.code(), Some("no_pending_backup"))
+                            || backup::is_server_backup_pending_error(&error)
+                        {
+                            return self.refresh_server_backup();
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::ServerBackupDelete => {
+                if self.server_backup_busy || self.server_backup_delete_busy {
+                    return Task::none();
+                }
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.server_backup_delete_busy = true;
+                self.server_backup_error = None;
+                Task::perform(
+                    async move { api.delete_server_backups().await },
+                    Message::ServerBackupDeleted,
+                )
+            }
+            Message::ServerBackupDeleted(result) => {
+                self.server_backup_delete_busy = false;
+                self.confirm = None;
+                match result {
+                    Ok(_) => {
+                        self.server_backup_error = None;
+                        if let Some(status) = &mut self.server_backup {
+                            status.pending = false;
+                            status.files.clear();
+                            status.total_bytes = 0;
+                        }
+                        self.server_backup_auto_moved = None;
+                        self.toast(backup::COPY_DELETED, ToastTone::Success);
+                        return self.refresh_server_backup();
+                    }
+                    Err(error) => {
+                        self.server_backup_error =
+                            Some(backup::server_backup_error_message(&error));
+                    }
+                }
+                Task::none()
+            }
+            Message::DriveConnect => {
+                if self.drive_busy || self.server_backup_busy || self.server_backup_delete_busy {
+                    return Task::none();
+                }
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.drive_busy = true;
+                self.drive_error = None;
+                self.drive_auth_url = None;
+                Task::perform(async move { api.drive_backup_connect().await }, |result| {
+                    Message::DriveConnected(result.map(|response| response.auth_url))
+                })
+            }
+            Message::DriveConnected(result) => {
+                self.drive_busy = false;
+                match result {
+                    Ok(auth_url) => {
+                        if !backup::is_safe_drive_auth_url(&auth_url) {
+                            self.drive_error =
+                                Some("Could not start Google Drive connection.".to_owned());
+                            return Task::none();
+                        }
+                        self.drive_auth_url = Some(auth_url.clone());
+                        match open_login_url(&auth_url) {
+                            Ok(()) => {
+                                self.toast(
+                                    "Continue Google Drive sign-in in your browser, then return here.",
+                                    ToastTone::Info,
+                                );
+                            }
+                            Err(error) => {
+                                self.drive_error = Some(format!(
+                                    "Could not open the browser ({error}). Copy the Google sign-in URL above."
+                                ));
+                            }
+                        }
+                        self.server_backup_next_poll =
+                            Some(Instant::now() + Duration::from_secs(5));
+                    }
+                    Err(error) => {
+                        self.drive_error = Some(backup::drive_error_message(&error));
+                        if matches!(error.code(), Some("plain_mode_unsupported")) {
+                            return self.refresh_server_backup();
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::DriveStatusRefresh => self.refresh_drive_status(),
+            Message::DriveStatusLoaded(result) => {
+                self.drive_status_in_flight = false;
+                match result {
+                    Ok(status) => {
+                        self.drive_status = Some(status);
+                        self.drive_error = None;
+                    }
+                    Err(error)
+                        if matches!(
+                            error.code(),
+                            Some("plain_mode_unsupported" | "drive_not_configured")
+                        ) || backup::is_server_backup_unsupported_error(&error) =>
+                    {
+                        self.drive_status = None;
+                        self.drive_error = None;
+                    }
+                    Err(error) => {
+                        self.drive_error = Some(backup::drive_error_message(&error));
+                    }
+                }
+                Task::none()
+            }
+            Message::DriveRunBackup => {
+                if self.drive_busy {
+                    return Task::none();
+                }
+                let Some(api) = self.api.clone() else {
+                    return Task::none();
+                };
+                self.drive_busy = true;
+                self.drive_error = None;
+                Task::perform(
+                    async move { api.drive_backup_run().await },
+                    Message::DriveBackupDone,
+                )
+            }
+            Message::DriveBackupDone(result) => {
+                self.drive_busy = false;
+                match result {
+                    Ok(status) => {
+                        self.drive_status = Some(status);
+                        self.drive_error = None;
+                        self.toast("Backup finished.", ToastTone::Success);
+                        let refresh = self.refresh_server_backup();
+                        return refresh;
+                    }
+                    Err(error) => {
+                        self.drive_error = Some(backup::drive_error_message(&error));
+                    }
+                }
+                Task::none()
+            }
             /* ------------------------------------------------------------- */
             /* Workspace data                                                */
             /* ------------------------------------------------------------- */
@@ -4239,11 +4708,16 @@ impl App {
                         self.config.token = None;
                         self.config.vault = None;
                         self.config.user = None;
+                        self.config.server_check_pending = false;
                         let _ = self.store.save(&self.config);
                         self.api = Some(client);
                         self.dek = None;
                         self.user = None;
                         self.vault = None;
+                        self.unlock_notice = None;
+                        self.reset_backup_state();
+                        self.cache.set_seal(None, None);
+                        self.cache.set_seal_required(false);
                         let _ = self.cache.clear();
                         let _ = self
                             .cache
@@ -4281,13 +4755,7 @@ impl App {
                 )
             }
             Message::Locked(result) => {
-                self.dek = None;
-                self.screen = Screen::Unlock;
-                self.pin_input.clear();
-                self.selected_chat = None;
-                self.messages.clear();
-                self.close_drawer();
-                self.start_screen_fade();
+                self.enter_locked_state();
                 match result {
                     Ok(()) => self.toast("Vault locked.", ToastTone::Info),
                     Err(error) => self.toast(
@@ -4341,6 +4809,7 @@ impl App {
                 match confirm {
                     Confirm::Lock => self.update(Message::LockNow),
                     Confirm::Logout => self.update(Message::Logout),
+                    Confirm::ServerBackupDelete => self.update(Message::ServerBackupDelete),
                     Confirm::WhatsAppLogout => self.update(Message::WhatsAppLogoutConfirmed),
                     Confirm::AccountDelete { account_id, .. } => {
                         self.update(Message::DeleteAccount(account_id))
@@ -4518,7 +4987,9 @@ impl App {
                 let update = self.maybe_check_update(update::CheckTrigger::Periodic);
                 let typing = self.typing_stop_task();
                 let retry = self.maybe_auto_retry();
-                Task::batch([update, typing, retry])
+                let check = self.maybe_confirm_server_check();
+                let backup = self.maybe_server_backup_poll();
+                Task::batch([update, typing, retry, check, backup])
             }
             Message::KeyPressed { key, modifiers } => {
                 mark_input();
@@ -4533,7 +5004,16 @@ impl App {
                     self.window_size = size;
                     Task::none()
                 }
-                window::Event::FileDropped(path) => self.update(Message::FileDropped(path)),
+                window::Event::FileDropped(path) => {
+                    if backup::server_backup_gate_open(
+                        self.screen == Screen::Workspace,
+                        self.server_backup.as_ref(),
+                    ) {
+                        Task::none()
+                    } else {
+                        self.update(Message::FileDropped(path))
+                    }
+                }
                 window::Event::Focused => {
                     let update = self.maybe_check_update(update::CheckTrigger::Foreground);
                     if self.screen == Screen::Workspace {
@@ -4883,10 +5363,7 @@ impl App {
     /// pretending a locked or ended session is still usable.
     fn report_error(&mut self, error: String) {
         if error.contains("vault is locked") || error.contains("Unlock to continue") {
-            self.dek = None;
-            self.screen = Screen::Unlock;
-            self.pin_input.clear();
-            self.start_screen_fade();
+            self.enter_locked_state();
             self.toast(error, ToastTone::Info);
         } else if error.contains("session ended") || error.contains("Sign in again") {
             self.session_lost();
@@ -4924,15 +5401,51 @@ impl App {
         }
     }
 
+    /// Local state after the vault is locked (explicit lock, server lock or
+    /// Websocket lock notice). Purges cached conversations/drafts while the
+    /// seal is still active so queued outgoing rows stay encrypted.
+    fn enter_locked_state(&mut self) {
+        let _ = self.cache.purge_chat_cache();
+        self.config.server_check_pending = false;
+        let _ = self.store.save(&self.config);
+        self.cache.set_seal(None, None);
+        self.dek = None;
+        self.screen = Screen::Unlock;
+        self.pin_input.clear();
+        self.unlock_notice = None;
+        self.selected_chat = None;
+        self.messages.clear();
+        self.chats.clear();
+        self.contacts.clear();
+        self.accounts.clear();
+        self.chat_meta.clear();
+        self.starred.clear();
+        self.starred_chats.clear();
+        self.saved_messages.clear();
+        self.search_results.clear();
+        self.thread_root = None;
+        self.server_check_in_flight = false;
+        self.server_check_retry_at = None;
+        self.reset_backup_state();
+        self.close_drawer();
+        self.start_screen_fade();
+    }
+
     fn session_lost(&mut self) {
+        self.cache.set_seal(None, None);
         self.dek = None;
         self.config.token = None;
         self.config.vault = None;
         self.config.user = None;
+        self.config.server_check_pending = false;
         let _ = self.store.save(&self.config);
         if let Some(api) = &self.api {
             api.set_token(None);
         }
+        self.unlock_notice = None;
+        self.server_check_in_flight = false;
+        self.server_check_retry_at = None;
+        self.reset_backup_state();
         self.screen = Screen::Login;
         self.auth_error = Some("Your session ended. Sign in again.".to_owned());
         self.start_screen_fade();
@@ -4945,8 +5458,15 @@ impl App {
         self.config.token = None;
         self.config.vault = None;
         self.config.user = None;
+        self.config.server_check_pending = false;
+        self.unlock_notice = None;
+        self.server_check_in_flight = false;
+        self.server_check_retry_at = None;
         let _ = self.store.save(&self.config);
+        self.cache.set_seal(None, None);
+        self.cache.set_seal_required(false);
         let _ = self.cache.clear();
+        self.reset_backup_state();
         if let Some(api) = &self.api {
             api.set_token(None);
         }
@@ -5019,6 +5539,9 @@ impl App {
     fn enter_workspace(&mut self) -> Task<Message> {
         self.screen = Screen::Workspace;
         mark_input();
+        // Enable at-rest cache sealing before any cache read/write so an
+        // encrypted account never persists or hydrates plaintext.
+        self.apply_cache_seal();
         self.outbox_retrying = false;
         self.outbox_retry_after.clear();
         self.outbox_attempts.clear();
@@ -5039,11 +5562,27 @@ impl App {
         self.reload_chats();
         self.reload_accounts();
         self.reload_local_meta();
+        // Hydrate the first cached conversation immediately so an offline
+        // startup shows readable messages before any network attempt settles.
+        let hydrate = if self.selected_chat.is_none() {
+            if let Some(first) = self.filtered_chats().first() {
+                let id = first.chat.id.clone();
+                self.select_chat(id)
+            } else {
+                Task::none()
+            }
+        } else {
+            self.reload_selected_messages();
+            Task::none()
+        };
         self.sync_state = SyncState::Syncing;
         self.start_screen_fade();
 
+        let backup = self.refresh_server_backup();
+        let drive = self.refresh_drive_status();
+        let check = self.maybe_confirm_server_check();
         let Some(api) = self.api.clone() else {
-            return Task::none();
+            return Task::batch([hydrate, backup, drive, check]);
         };
         let retry = self.maybe_auto_retry();
         Task::batch([
@@ -5056,7 +5595,182 @@ impl App {
             self.refresh_preferences(),
             self.mark_read_if_needed(),
             retry,
+            hydrate,
+            backup,
+            drive,
+            check,
         ])
+    }
+
+    fn plain_storage(&self) -> bool {
+        self.user
+            .as_ref()
+            .is_some_and(|user| user.storage_mode == StorageMode::Plain)
+    }
+
+    fn apply_cache_seal(&self) {
+        match (&self.dek, &self.user) {
+            (Some(dek), Some(user)) if user.storage_mode == StorageMode::Encrypted => {
+                self.cache.set_seal(Some(dek), Some(&user.id));
+            }
+            (_, Some(user)) if user.storage_mode == StorageMode::Encrypted => {
+                self.cache.set_seal(None, None);
+                self.cache.set_seal_required(true);
+            }
+            _ => {
+                self.cache.set_seal(None, None);
+                self.cache.set_seal_required(false);
+            }
+        }
+    }
+
+    fn reset_backup_state(&mut self) {
+        self.server_backup = None;
+        self.server_backup_error = None;
+        self.server_backup_load_error = None;
+        self.server_backup_busy = false;
+        self.server_backup_delete_busy = false;
+        self.server_backup_in_flight = false;
+        self.server_backup_next_poll = None;
+        self.server_backup_auto_moved = None;
+        self.drive_status = None;
+        self.drive_status_in_flight = false;
+        self.drive_busy = false;
+        self.drive_error = None;
+        self.drive_auth_url = None;
+    }
+
+    /// Restore the last known session when `/auth/session` cannot be reached.
+    /// Only a missing session, a 401, or a missing encrypted vault sends the
+    /// person back to sign in; everything else stays usable offline.
+    fn restore_offline_session(&mut self, error: &CoreError) -> Task<Message> {
+        let Some(user) = self.config.user.clone() else {
+            self.screen = Screen::Login;
+            self.auth_error = Some(error.user_message());
+            self.start_screen_fade();
+            return Task::none();
+        };
+        self.user = Some(user.clone());
+        if user.storage_mode == StorageMode::Encrypted {
+            if !self.vault.as_ref().is_some_and(Vault::is_encrypted) {
+                self.config.token = None;
+                self.config.vault = None;
+                self.config.server_check_pending = false;
+                let _ = self.store.save(&self.config);
+                if let Some(api) = &self.api {
+                    api.set_token(None);
+                }
+                self.screen = Screen::Login;
+                self.auth_error = Some("Sign in to fetch your encrypted vault.".to_owned());
+                self.start_screen_fade();
+                return Task::none();
+            }
+            self.cache.set_seal(None, None);
+            self.cache.set_seal_required(true);
+            self.screen = Screen::Unlock;
+            self.auth_error = None;
+            self.unlock_notice = Some(
+                "Server unreachable. Unlock on this device; the server will confirm your key once you're back online."
+                    .to_owned(),
+            );
+            self.start_screen_fade();
+            return Task::none();
+        }
+        let task = self.enter_workspace();
+        self.sync_state = SyncState::Offline;
+        self.toast(
+            "Server unreachable. Showing this device's cached conversations.",
+            ToastTone::Info,
+        );
+        task
+    }
+
+    fn refresh_server_backup(&mut self) -> Task<Message> {
+        if self.server_backup_in_flight || self.screen != Screen::Workspace {
+            return Task::none();
+        }
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        self.server_backup_in_flight = true;
+        Task::perform(
+            async move { api.server_backup_status().await },
+            Message::ServerBackupStatusLoaded,
+        )
+    }
+
+    fn refresh_drive_status(&mut self) -> Task<Message> {
+        if self.plain_storage()
+            || self.screen != Screen::Workspace
+            || self.drive_status_in_flight
+            || self.drive_busy
+        {
+            return Task::none();
+        }
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        self.drive_status_in_flight = true;
+        Task::perform(
+            async move { api.drive_backup_status().await },
+            Message::DriveStatusLoaded,
+        )
+    }
+
+    fn maybe_confirm_server_check(&mut self) -> Task<Message> {
+        if !self.config.server_check_pending
+            || self.screen != Screen::Workspace
+            || self.server_check_in_flight
+        {
+            return Task::none();
+        }
+        if self
+            .server_check_retry_at
+            .is_some_and(|retry_at| Instant::now() < retry_at)
+        {
+            return Task::none();
+        }
+        let (Some(dek), Some(api)) = (self.dek.clone(), self.api.clone()) else {
+            return Task::none();
+        };
+        self.server_check_in_flight = true;
+        self.server_check_retry_at = None;
+        Task::perform(
+            async move {
+                let encoded = dek.to_base64();
+                api.unlock_with_timeout(encoded.as_str(), UNLOCK_CONFIRM_TIMEOUT)
+                    .await
+            },
+            Message::ServerCheckDone,
+        )
+    }
+
+    fn maybe_server_backup_poll(&mut self) -> Task<Message> {
+        if self.screen != Screen::Workspace || self.server_backup_in_flight {
+            return Task::none();
+        }
+        if self
+            .server_backup_next_poll
+            .is_some_and(|next| Instant::now() < next)
+        {
+            return Task::none();
+        }
+        let task = self.refresh_server_backup();
+        if self.server_backup_in_flight {
+            // While a Drive OAuth round trip is in flight, poll faster so the
+            // gate resolves as soon as the browser callback completes.
+            let interval = if self
+                .server_backup
+                .as_ref()
+                .is_some_and(|status| status.pending)
+            {
+                5
+            } else {
+                30
+            };
+            self.server_backup_next_poll = Some(Instant::now() + Duration::from_secs(interval));
+        }
+        task
     }
 
     fn reload_chats(&mut self) {
@@ -6002,6 +6716,15 @@ impl App {
     }
 
     fn export_conversation(&mut self) -> Task<Message> {
+        if backup::server_backup_gate_open(true, self.server_backup.as_ref())
+            || self
+                .server_backup
+                .as_ref()
+                .is_some_and(|status| status.pending)
+        {
+            self.toast(backup::COPY_EXPORT_BLOCKED, ToastTone::Error);
+            return Task::none();
+        }
         let Some(chat) = self.selected_chat().cloned() else {
             return Task::none();
         };
@@ -7306,19 +8029,18 @@ impl App {
                 Task::none()
             }
             WsEvent::VaultLocked => {
-                self.dek = None;
                 if self
                     .user
                     .as_ref()
                     .is_some_and(|user| user.storage_mode == StorageMode::Encrypted)
                 {
-                    self.screen = Screen::Unlock;
-                    self.pin_input.clear();
-                    self.start_screen_fade();
+                    self.enter_locked_state();
                     self.toast(
                         "The vault locked. Unlock to read and send messages.",
                         ToastTone::Info,
                     );
+                } else {
+                    self.dek = None;
                 }
                 Task::none()
             }
@@ -7464,6 +8186,16 @@ impl App {
         modifiers: iced::keyboard::Modifiers,
     ) -> Task<Message> {
         use iced::keyboard::Key;
+
+        // The pending-backup gate is non-dismissible and blocks keyboard
+        // shortcuts too (except while its own confirmation dialog is open).
+        if backup::server_backup_gate_open(
+            self.screen == Screen::Workspace,
+            self.server_backup.as_ref(),
+        ) && self.confirm.is_none()
+        {
+            return Task::none();
+        }
 
         match key {
             Key::Named(iced::keyboard::key::Named::Escape) => {
