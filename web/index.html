@@ -1,236 +1,284 @@
 <!doctype html>
-<html lang="en" data-theme="auto">
+<html lang="en" data-theme="light" data-saver="false">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#f1f3f6">
   <meta name="color-scheme" content="light dark">
-  <title>ppipac — new design</title>
-  <link rel="stylesheet" href="css/tokens.css">
-  <link rel="stylesheet" href="css/app.css">
+  <meta name="theme-color" content="#F5F6F8">
+  <meta name="description" content="Orbit showcase: a calm social chat with stories, reels and a frameless feed. Clickable app shell, 48 puzzle components and self-contained feature prototypes.">
+  <title>Orbit · Soft Signal showcase</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='%232457F5'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="catalog.css">
+  <link rel="stylesheet" href="index.css">
+  <script>
+    /* Paint-time preferences: theme + data saver, stored per origin. */
+    (function () {
+      try {
+        var p = JSON.parse(localStorage.getItem('orbit-entry-prefs-v1') || '{}') || {};
+        var root = document.documentElement;
+        root.setAttribute('data-theme', p.theme === 'dark' ? 'dark' : 'light');
+        root.setAttribute('data-saver', p.saver ? 'true' : 'false');
+      } catch (e) { /* preferences are optional */ }
+    })();
+  </script>
 </head>
-<body data-view="chats" data-thread="off">
-  <!-- Icon sprite: hand-drawn 24px stroke icons, no external assets. -->
-  <svg class="sprite" aria-hidden="true" focusable="false">
-    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.2A.6.6 0 0 1 5 18.7V16h-.5A.5.5 0 0 1 4 15.5Z"/></symbol>
-    <symbol id="i-feed" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><circle cx="12" cy="12" r="3.6"/><circle cx="17" cy="7" r=".9" fill="currentColor" stroke="none"/></symbol>
-    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.7"/><path d="M4.8 20a7.2 7.2 0 0 1 14.4 0"/></symbol>
-    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.2"/><path d="m20 20-4.2-4.2"/></symbol>
-    <symbol id="i-back" viewBox="0 0 24 24"><path d="M14.5 5.5 8 12l6.5 6.5"/></symbol>
-    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.1" fill="currentColor" stroke="none"/></symbol>
-    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
-    <symbol id="i-send" viewBox="0 0 24 24"><path d="M4.5 12 19.5 5l-3.2 14-4.6-4.3-3.4 2.6.1-3.9Z"/></symbol>
-    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20s-7.2-4.35-7.2-9.3A4.1 4.1 0 0 1 12 8.3a4.1 4.1 0 0 1 7.2 2.4C19.2 15.65 12 20 12 20Z"/></symbol>
-    <symbol id="i-comment" viewBox="0 0 24 24"><path d="M20 11.6a7.6 7.6 0 0 1-11.1 6.8L4 19.6l1.3-4.5A7.6 7.6 0 1 1 20 11.6Z"/></symbol>
-    <symbol id="i-sendplane" viewBox="0 0 24 24"><path d="M20 4 9.5 14.5M20 4l-6.2 16-3.4-6.3L4 10.4Z"/></symbol>
-    <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1Z"/></symbol>
-    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5 7.2 7.2M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></symbol>
-    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9.5 6 4 11.5 9.5 17"/><path d="M4.8 11.5h9.2a6 6 0 0 1 6 6v.5"/></symbol>
-    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
-    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7"/></symbol>
-    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5Z"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/></symbol>
-    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.4 1.4"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.4-1.4"/></symbol>
-    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="4" rx="1"/><path d="M5.5 9v9a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9M10 13h4"/></symbol>
-  </svg>
+<body>
+  <a class="skip-link" href="#shell">Skip to the live shell</a>
 
-  <div id="app" class="app">
-    <!-- Desktop rail (hidden on mobile) -->
-    <aside class="rail" aria-label="ppipac">
-      <div class="rail__mark" aria-hidden="true">
-        <span class="mark-dot"></span>
-      </div>
-      <nav class="rail__nav" aria-label="Primary">
-        <button class="rail-btn" type="button" data-tab="chats" aria-label="Chats" title="Chats">
-          <svg class="icon"><use href="#i-chat"/></svg>
-          <span class="rail-btn__badge" id="rail-unread" hidden></span>
-        </button>
-        <button class="rail-btn" type="button" data-tab="feed" aria-label="Feed" title="Feed">
-          <svg class="icon"><use href="#i-feed"/></svg>
-        </button>
-        <button class="rail-btn" type="button" data-tab="profile" aria-label="Profile" title="Profile">
-          <svg class="icon"><use href="#i-user"/></svg>
-        </button>
+  <header class="site-bar" id="site-bar">
+    <div class="site-bar__inner">
+      <a class="brand" href="#top" aria-label="Orbit, back to top">
+        <span class="brand__mark">orbit</span>
+        <span class="brand__tag">Soft Signal</span>
+      </a>
+      <nav class="site-nav" aria-label="Showcase sections and tools">
+        <a href="#shell">Live shell</a>
+        <a href="#prototypes">Prototypes</a>
+        <a href="catalog.html">Catalog</a>
+        <a href="lab.html">Lab</a>
       </nav>
-      <div class="rail__foot">
-        <button class="rail-btn" type="button" id="theme-toggle" aria-label="Change theme" title="Theme">
-          <svg class="icon"><use href="#i-sun"/></svg>
+      <div class="site-actions">
+        <button class="saver-btn" id="saver-toggle" type="button" role="switch" aria-checked="false" aria-label="Data saver">
+          <span class="icon" data-icon="download" aria-hidden="true"></span>
+          <span class="saver-btn__label">Data saver</span>
         </button>
-        <button class="avatar avatar--sm avatar--me" type="button" data-tab="profile" aria-label="Your profile">J</button>
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="Switch to dark theme" title="Switch theme">
+          <span class="icon" data-icon="moon" aria-hidden="true"></span>
+        </button>
       </div>
-    </aside>
+    </div>
+  </header>
 
-    <!-- List pane: conversations (also mobile home of the Chats tab) -->
-    <section class="pane pane--list" id="pane-list" aria-label="Conversations">
-      <header class="list-head">
-        <div class="list-head__row">
-          <h1 class="list-title">Chats</h1>
-          <div class="list-head__actions">
-            <button class="icon-btn" type="button" id="theme-toggle-mobile" aria-label="Change theme" title="Theme">
-              <svg class="icon"><use href="#i-sun"/></svg>
-            </button>
-            <button class="icon-btn icon-btn--accent" type="button" id="new-chat-btn" aria-label="New chat" title="New chat">
-              <svg class="icon"><use href="#i-plus"/></svg>
-            </button>
+  <main id="top">
+    <!-- ============================================================
+         Hero
+         ============================================================ -->
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap hero__grid">
+        <div class="hero__copy">
+          <p class="eyebrow">Orbit showcase</p>
+          <h1 class="hero__title" id="hero-title">Every chat, story and reel in one calm place.</h1>
+          <p class="hero__lead">Orbit is a standalone social chat with a porcelain shell, graphite dark mode and one cobalt signal for action. Chats, a frameless photo feed, stories and short vertical reels share one canvas. Everything here is local, dependency-free and built to be taken apart.</p>
+          <div class="hero__cta">
+            <a class="orbit-c-btn orbit-c-btn--primary" href="#shell">
+              <span class="icon" data-icon="play" aria-hidden="true"></span>
+              <span>Try the live shell</span>
+            </a>
+            <a class="orbit-c-btn orbit-c-btn--secondary" href="catalog.html">Browse 48 components</a>
+          </div>
+          <ul class="hero-facts" aria-label="Showcase facts">
+            <li><span class="icon" data-icon="check" aria-hidden="true"></span>48 puzzle components</li>
+            <li><span class="icon" data-icon="check" aria-hidden="true"></span>Light and dark, data saver built in</li>
+            <li><span class="icon" data-icon="check" aria-hidden="true"></span>Self-hosted Onest and Sora</li>
+            <li><span class="icon" data-icon="check" aria-hidden="true"></span>No build step or runtime dependencies</li>
+          </ul>
+        </div>
+
+        <div class="hero__art" aria-hidden="true">
+          <div class="hero-story">
+            <img class="orbit-c-photo" src="assets/photos/reel-paddle-sm.webp" alt="" width="359" height="639" loading="lazy" decoding="async" data-photo>
+            <span class="orbit-c-story__scrim orbit-c-story__scrim--top"></span>
+            <span class="orbit-c-story__scrim orbit-c-story__scrim--bottom"></span>
+            <span class="orbit-c-story__bars">
+              <span class="orbit-c-story__bar is-done"><span class="orbit-c-story__fill"></span></span>
+              <span class="orbit-c-story__bar is-current"><span class="orbit-c-story__fill"></span></span>
+              <span class="orbit-c-story__bar"><span class="orbit-c-story__fill"></span></span>
+            </span>
+            <div class="orbit-c-story__head">
+              <span class="orbit-c-avatar orbit-c-avatar--md orbit-c-avatar--tone-1">MK</span>
+              <span class="orbit-c-story__who">
+                <span class="orbit-c-story__name">Mira Kovář</span>
+                <span class="orbit-c-story__time">3 h</span>
+              </span>
+            </div>
+            <div class="orbit-c-story__foot">
+              <span class="orbit-c-story__caption">Evening paddle, no filter.</span>
+              <span class="orbit-c-story__reply">Reply to story</span>
+            </div>
+          </div>
+
+          <div class="hero-float hero-float--rings">
+            <span class="hero-float__label">Stories</span>
+            <span class="hero-rings">
+              <span class="orbit-c-story-ring orbit-c-story-ring--unseen"><span class="orbit-c-avatar orbit-c-avatar--md orbit-c-avatar--tone-1">MI</span></span>
+              <span class="orbit-c-story-ring orbit-c-story-ring--unseen"><span class="orbit-c-avatar orbit-c-avatar--md orbit-c-avatar--tone-2">TO</span></span>
+              <span class="orbit-c-story-ring orbit-c-story-ring--seen"><span class="orbit-c-avatar orbit-c-avatar--md orbit-c-avatar--tone-3">AN</span></span>
+            </span>
+          </div>
+
+          <div class="hero-float hero-float--chat">
+            <div class="orbit-c-msg orbit-c-msg--out">
+              <div class="orbit-c-bubble-row">
+                <div class="orbit-c-bubble orbit-c-bubble--tail">
+                  <span class="orbit-c-bubble__text">See you at the lake at six?</span>
+                  <span class="orbit-c-bubble__meta"><span class="orbit-c-bubble__time">14:32</span></span>
+                </div>
+              </div>
+            </div>
+            <div class="orbit-c-msg orbit-c-msg--in">
+              <div class="orbit-c-bubble-row">
+                <div class="orbit-c-bubble">
+                  <span class="orbit-c-bubble__text">Bringing the blue blanket.</span>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
-        <label class="search" for="chat-search">
-          <svg class="icon search__icon"><use href="#i-search"/></svg>
-          <input id="chat-search" class="search__input" type="search" placeholder="Search conversations" autocomplete="off" enterkeyhint="search">
-        </label>
-      </header>
-      <ul class="chat-list" id="chat-list" role="list"></ul>
-      <p class="list-empty" id="list-empty" hidden>No conversations match that search.</p>
+      </div>
     </section>
 
-    <!-- Main pane: thread / feed / profile -->
-    <main class="pane pane--main" id="pane-main">
-      <!-- Thread view -->
-      <section class="view view--thread" id="view-thread" aria-label="Conversation">
-        <header class="thread-head">
-          <button class="icon-btn" type="button" id="thread-back" aria-label="Back to chats">
-            <svg class="icon"><use href="#i-back"/></svg>
-          </button>
-          <button class="thread-peer" type="button" id="thread-peer" aria-label="Conversation details">
-            <span class="avatar avatar--sm" id="thread-avatar"></span>
-            <span class="thread-peer__text">
-              <span class="thread-peer__name" id="thread-name"></span>
-              <span class="thread-peer__status" id="thread-status"></span>
+    <!-- ============================================================
+         Live app shell
+         ============================================================ -->
+    <section class="shell-section" id="shell" aria-labelledby="shell-title">
+      <div class="wrap">
+        <header class="section-head">
+          <div class="section-head__copy">
+            <p class="eyebrow">Clickable app shell</p>
+            <h2 id="shell-title">Try Orbit without leaving the page.</h2>
+            <p class="section-lead">Every control below responds. The rail switches views on desktop and the dock does it on mobile. Open a chat, vote in the poll, play the voice note, record a reply, or flip the demo state to see loading, empty and offline treatments.</p>
+          </div>
+          <div class="demo-controls" role="group" aria-label="Demo options">
+            <label class="demo-select" for="demo-state">
+              <span class="demo-select__label">Demo state</span>
+              <select id="demo-state">
+                <option value="live">Live</option>
+                <option value="loading">Loading skeleton</option>
+                <option value="empty">Empty</option>
+                <option value="offline">Offline</option>
+              </select>
+            </label>
+            <p class="saver-note" id="saver-note" hidden></p>
+          </div>
+        </header>
+
+        <div class="shell-frame" id="shell-frame" data-view="chats" data-pane="list" data-demo="live">
+          <div class="shell-rail" id="rail-slot"></div>
+          <div class="shell-body">
+            <aside class="shell-list" id="list-pane" aria-label="Chats"></aside>
+            <section class="shell-main" id="main-pane" aria-label="Orbit app" tabindex="-1"></section>
+          </div>
+          <div class="shell-dock" id="dock-slot"></div>
+        </div>
+
+        <p class="shell-foot">
+          Prefer the pieces on their own? Open <a href="catalog.html">the component catalog</a> for live controls, copyable HTML snippets and Kotlin Compose porting notes, or <a href="lab.html">the interaction lab</a> for gesture and motion demos. Story, reels and feed live in <a href="prototypes/stories-reels.html">their own prototype</a>.
+        </p>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         Feature prototypes
+         ============================================================ -->
+    <section class="protos" id="prototypes" aria-labelledby="protos-title">
+      <div class="wrap">
+        <header class="section-head">
+          <div class="section-head__copy">
+            <p class="eyebrow">Feature prototypes</p>
+            <h2 id="protos-title">Go deeper on the pieces.</h2>
+            <p class="section-lead">Each prototype is a standalone static page built on the same Soft Signal tokens. Open one to test the full interaction, gestures and edge cases without the shell around it.</p>
+          </div>
+        </header>
+
+        <div class="proto-grid">
+          <a class="proto-card" href="prototypes/stories-reels.html">
+            <span class="proto-card__art" aria-hidden="true"><span class="icon" data-icon="reels"></span></span>
+            <span class="proto-card__body">
+              <span class="proto-card__title">Stories, reels and feed</span>
+              <span class="proto-card__copy">Full-bleed story viewer with progress bars and reply pill, a vertical reel pager with action rail, and the frameless 4:5 feed post.</span>
+              <span class="proto-card__foot">Open prototype <span class="icon" data-icon="chevron-right" aria-hidden="true"></span></span>
             </span>
-          </button>
-          <button class="icon-btn" type="button" id="thread-more" aria-label="Conversation options">
-            <svg class="icon"><use href="#i-more"/></svg>
-          </button>
-        </header>
-
-        <div class="thread-scroll" id="thread-scroll" tabindex="-1">
-          <div class="thread-day" id="thread-day">Today</div>
-          <ol class="messages" id="thread-messages" role="log" aria-live="polite" aria-label="Messages"></ol>
-          <div class="typing" id="typing" hidden aria-label="Someone is typing">
-            <span class="typing__dot"></span><span class="typing__dot"></span><span class="typing__dot"></span>
-          </div>
+          </a>
+          <a class="proto-card" href="prototypes/chat-extras.html">
+            <span class="proto-card__art" aria-hidden="true"><span class="icon" data-icon="chats"></span></span>
+            <span class="proto-card__body">
+              <span class="proto-card__title">Chat extras</span>
+              <span class="proto-card__copy">Reaction tray, swipe to reply, editing, voice notes, polls, location sharing and the long-press message menu in one conversation.</span>
+              <span class="proto-card__foot">Open prototype <span class="icon" data-icon="chevron-right" aria-hidden="true"></span></span>
+            </span>
+          </a>
+          <a class="proto-card" href="prototypes/gallery-media.html">
+            <span class="proto-card__art" aria-hidden="true"><span class="icon" data-icon="image"></span></span>
+            <span class="proto-card__body">
+              <span class="proto-card__title">Gallery and media</span>
+              <span class="proto-card__copy">Multi-photo picker with ordered selection, album grids with upload progress, and a zoomable lightbox with drag to dismiss.</span>
+              <span class="proto-card__foot">Open prototype <span class="icon" data-icon="chevron-right" aria-hidden="true"></span></span>
+            </span>
+          </a>
+          <a class="proto-card" href="prototypes/threads-search.html">
+            <span class="proto-card__art" aria-hidden="true"><span class="icon" data-icon="search"></span></span>
+            <span class="proto-card__body">
+              <span class="proto-card__title">Threads and search</span>
+              <span class="proto-card__copy">Reply thread panel beside the conversation plus command-palette style search with sections, recent chips and keyboard navigation.</span>
+              <span class="proto-card__foot">Open prototype <span class="icon" data-icon="chevron-right" aria-hidden="true"></span></span>
+            </span>
+          </a>
+          <a class="proto-card" href="catalog.html">
+            <span class="proto-card__art" aria-hidden="true"><span class="icon" data-icon="grid"></span></span>
+            <span class="proto-card__body">
+              <span class="proto-card__title">Component catalog</span>
+              <span class="proto-card__copy">48 puzzle components with live variant controls, copyable HTML snippets, open-source credits and Kotlin Compose porting notes.</span>
+              <span class="proto-card__foot">Open catalog <span class="icon" data-icon="chevron-right" aria-hidden="true"></span></span>
+            </span>
+          </a>
+          <a class="proto-card" href="lab.html">
+            <span class="proto-card__art" aria-hidden="true"><span class="icon" data-icon="settings"></span></span>
+            <span class="proto-card__body">
+              <span class="proto-card__title">Interaction lab</span>
+              <span class="proto-card__copy">Gesture, spring, sheet and overlay playground with a viewport frame and reduced-motion controls for the Orbit engine.</span>
+              <span class="proto-card__foot">Open lab <span class="icon" data-icon="chevron-right" aria-hidden="true"></span></span>
+            </span>
+          </a>
         </div>
+      </div>
+    </section>
+  </main>
 
-        <div class="composer-wrap">
-          <div class="reply-bar" id="reply-bar" hidden>
-            <svg class="icon"><use href="#i-reply"/></svg>
-            <div class="reply-bar__text">
-              <span class="reply-bar__label">Replying to <strong id="reply-name"></strong></span>
-              <span class="reply-bar__snippet" id="reply-snippet"></span>
-            </div>
-            <button class="icon-btn icon-btn--sm" type="button" id="reply-cancel" aria-label="Cancel reply">
-              <svg class="icon"><use href="#i-close"/></svg>
-            </button>
-          </div>
-          <form class="composer" id="composer" autocomplete="off">
-            <button class="icon-btn" type="button" id="composer-plus" aria-label="Add attachment">
-              <svg class="icon"><use href="#i-plus"/></svg>
-            </button>
-            <textarea id="composer-input" class="composer__input" rows="1" placeholder="Message" enterkeyhint="send" aria-label="Message"></textarea>
-            <button class="composer__send" type="submit" id="composer-send" aria-label="Send message" disabled>
-              <svg class="icon"><use href="#i-send"/></svg>
-            </button>
-          </form>
-        </div>
-      </section>
+  <footer class="site-foot">
+    <div class="wrap site-foot__inner">
+      <p>Orbit is a standalone showcase for the “Soft Signal” design language. Onest and Sora are self-hosted under the SIL Open Font License; icons are vendored from Lucide under ISC. No analytics, no external requests.</p>
+      <p class="site-foot__links">
+        <a href="catalog.html">Component catalog</a>
+        <a href="lab.html">Interaction lab</a>
+        <a href="catalog-sources.md">Sources and licences</a>
+      </p>
+    </div>
+  </footer>
 
-      <!-- Mobile empty state on chats? hidden by layout; desktop empty state when no thread -->
-      <section class="view view--empty" id="view-empty" aria-label="No conversation selected">
-        <div class="empty-art" aria-hidden="true">
-          <span class="empty-art__bubble empty-art__bubble--a"></span>
-          <span class="empty-art__bubble empty-art__bubble--b"></span>
-          <span class="empty-art__bubble empty-art__bubble--c"></span>
-        </div>
-        <h2 class="empty-title">Pick a conversation</h2>
-        <p class="empty-copy">Your messages from every chat service land here. Choose one on the left to start reading.</p>
-      </section>
+  <div id="overlay-root"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <noscript>
+    <div class="noscript-note">
+      <strong>JavaScript is off.</strong> The live shell and prototypes need JavaScript, but the <a href="catalog.html">component catalog</a> and the prototype pages still describe every piece.
+    </div>
+  </noscript>
 
-      <!-- Feed view -->
-      <section class="view view--feed" id="view-feed" aria-label="Feed">
-        <header class="feed-head">
-          <h1 class="feed-title">Feed</h1>
-          <span class="demo-pill">Static demo</span>
-        </header>
-        <div class="feed-scroll" id="feed-scroll">
-          <div class="feed-inner">
-            <div class="stories" id="stories" aria-label="Stories"></div>
-            <div class="posts" id="posts"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Profile view -->
-      <section class="view view--profile" id="view-profile" aria-label="Profile">
-        <header class="feed-head">
-          <h1 class="feed-title">Profile</h1>
-          <span class="demo-pill">Static demo</span>
-        </header>
-        <div class="profile-scroll">
-          <div class="profile-inner">
-            <div class="profile-card">
-              <button class="avatar avatar--xl avatar--me" type="button" aria-label="Change profile photo">J</button>
-              <div class="profile-id">
-                <h2 class="profile-name">Jáchym</h2>
-                <p class="profile-handle">@jachym · ppipac.local</p>
-              </div>
-              <button class="btn btn--primary" type="button" data-stub="Edit profile">Edit profile</button>
-            </div>
-            <dl class="stats">
-              <div class="stat"><dt>Chats</dt><dd>6</dd></div>
-              <div class="stat"><dt>Posts</dt><dd>3</dd></div>
-              <div class="stat"><dt>Services</dt><dd>4</dd></div>
-            </dl>
-            <section class="settings" aria-label="Settings">
-              <h3 class="settings-title">Appearance</h3>
-              <div class="segmented" role="group" aria-label="Theme">
-                <button class="segmented__opt" type="button" data-theme-choice="auto">Auto</button>
-                <button class="segmented__opt" type="button" data-theme-choice="light">Light</button>
-                <button class="segmented__opt" type="button" data-theme-choice="dark">Dark</button>
-              </div>
-              <ul class="rows">
-                <li class="row">
-                  <span class="row__icon"><svg class="icon"><use href="#i-bell"/></svg></span>
-                  <span class="row__text"><span class="row__title">Haptics</span><span class="row__sub">A short tick on reactions and swipes</span></span>
-                  <button class="switch" type="button" role="switch" aria-checked="true" id="switch-haptics" aria-label="Haptics"><span class="switch__thumb"></span></button>
-                </li>
-                <li class="row">
-                  <span class="row__icon"><svg class="icon"><use href="#i-link"/></svg></span>
-                  <span class="row__text"><span class="row__title">Connected services</span><span class="row__sub">WhatsApp, Telegram, Matrix, Discord</span></span>
-                  <button class="btn btn--ghost" type="button" data-stub="Connect a service">Connect</button>
-                </li>
-                <li class="row">
-                  <span class="row__icon"><svg class="icon"><use href="#i-archive"/></svg></span>
-                  <span class="row__text"><span class="row__title">Backend</span><span class="row__sub">Not wired yet — API adapter is a stub</span></span>
-                  <button class="btn btn--ghost" type="button" data-stub="Backend status">Status</button>
-                </li>
-              </ul>
-              <button class="btn btn--quiet btn--wide" type="button" id="reset-demo">Reset demo data</button>
-            </section>
-          </div>
-        </div>
-      </section>
-    </main>
-
-    <!-- Mobile bottom tab bar -->
-    <nav class="tabbar" aria-label="Primary">
-      <button class="tab" type="button" data-tab="chats" aria-label="Chats">
-        <span class="tab__icon"><svg class="icon"><use href="#i-chat"/></svg><span class="tab__badge" id="tab-unread" hidden></span></span>
-        <span class="tab__label">Chats</span>
-      </button>
-      <button class="tab" type="button" data-tab="feed" aria-label="Feed">
-        <span class="tab__icon"><svg class="icon"><use href="#i-feed"/></svg></span>
-        <span class="tab__label">Feed</span>
-      </button>
-      <button class="tab" type="button" data-tab="profile" aria-label="Profile">
-        <span class="tab__icon"><svg class="icon"><use href="#i-user"/></svg></span>
-        <span class="tab__label">Profile</span>
-      </button>
-    </nav>
-  </div>
-
-  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-
-  <script src="js/data.js"></script>
-  <script src="js/api.js"></script>
-  <script src="js/app.js"></script>
+  <!-- Orbit puzzle component modules (classic scripts, no build step). -->
+  <script src="components/_kit.js"></script>
+  <script src="components/search.js"></script>
+  <script src="components/chat-row.js"></script>
+  <script src="components/chat-bubble.js"></script>
+  <script src="components/typing-bubble.js"></script>
+  <script src="components/composer.js"></script>
+  <script src="components/voice-note.js"></script>
+  <script src="components/poll-card.js"></script>
+  <script src="components/location-card.js"></script>
+  <script src="components/top-bar.js"></script>
+  <script src="components/rail.js"></script>
+  <script src="components/dock.js"></script>
+  <script src="components/story-tray.js"></script>
+  <script src="components/story-viewer.js"></script>
+  <script src="components/media-card.js"></script>
+  <script src="components/reel-shell.js"></script>
+  <script src="components/gallery-grid.js"></script>
+  <script src="components/segmented.js"></script>
+  <script src="components/settings-row.js"></script>
+  <script src="components/list-row.js"></script>
+  <script src="components/call-log-row.js"></script>
+  <script src="components/call-screen.js"></script>
+  <script src="components/skeleton.js"></script>
+  <script src="components/empty-state.js"></script>
+  <script src="components/offline-banner.js"></script>
+  <script src="index.js"></script>
 </body>
 </html>
