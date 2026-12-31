@@ -245,10 +245,15 @@ pub fn poll_votes_link_label(tally: &PollTally) -> String {
     format!("{} ›", poll_votes_label(tally))
 }
 
-/// Closed/expiry note for the card footer; empty when the poll never expires.
+/// Closed/expiry note for the card footer; empty when the poll never expires
+/// or the source has no close/expiry state (WhatsApp native polls always stay
+/// open, so stale cached `closed`/`expires_at` values are hidden).
 #[must_use]
-pub fn poll_expiry_text(poll: &Poll, now: DateTime<Utc>) -> String {
-    if poll.closed {
+pub fn poll_expiry_text(poll: &Poll, source: &str, now: DateTime<Utc>) -> String {
+    if poll.ignores_provider_state(source) {
+        return String::new();
+    }
+    if poll.is_closed_for(source) {
         return "Closed".to_owned();
     }
     let Some(expires_at) = poll.expires_at.as_deref() else {
@@ -258,7 +263,7 @@ pub fn poll_expiry_text(poll: &Poll, now: DateTime<Utc>) -> String {
         return String::new();
     };
     let expires = expires.with_timezone(&Utc);
-    if expires <= now {
+    if poll.is_expired_at_for(source, now) {
         return "Expired".to_owned();
     }
     let remaining_ms = (expires - now).num_milliseconds();
@@ -498,9 +503,10 @@ pub fn poll_vote_affordance(
     poll: &Poll,
     voter_id: &str,
     voting_enabled: bool,
+    source: &str,
     now: DateTime<Utc>,
 ) -> PollVoteAffordance {
-    if !voting_enabled || !poll.can_vote_at(now) {
+    if !voting_enabled || !poll.can_vote_at_for(source, now) {
         return PollVoteAffordance::ReadOnly;
     }
     if poll.has_voted(voter_id) {
@@ -514,19 +520,30 @@ pub fn poll_vote_affordance(
 pub fn poll_hint(
     poll: &Poll,
     affordance: PollVoteAffordance,
+    source: &str,
     now: DateTime<Utc>,
 ) -> Option<String> {
     match affordance {
         PollVoteAffordance::Settled => Some("You voted".to_owned()),
-        PollVoteAffordance::ReadOnly if poll.is_open_at(now) => Some("Results only".to_owned()),
+        PollVoteAffordance::ReadOnly if poll.is_open_at_for(source, now) => {
+            Some("Results only".to_owned())
+        }
         _ => None,
     }
 }
 
-/// Local polls can be closed by their author while open.
+/// Local polls can be closed by their author while open. Native polls are
+/// owned/closed by the network (WhatsApp cannot close at all); the source-aware
+/// open check keeps a stale cached WhatsApp poll from claiming a close action.
 #[must_use]
-pub fn poll_can_close(poll: &Poll, caps: &Capabilities, is_mine: bool, now: DateTime<Utc>) -> bool {
-    if !is_mine || !poll.is_open_at(now) {
+pub fn poll_can_close(
+    poll: &Poll,
+    caps: &Capabilities,
+    is_mine: bool,
+    source: &str,
+    now: DateTime<Utc>,
+) -> bool {
+    if !is_mine || !poll.is_open_at_for(source, now) {
         return false;
     }
     if poll.native {
@@ -568,7 +585,8 @@ pub fn same_ballot(left: &[String], right: &[String]) -> bool {
 }
 
 /// Presentation rules for the poll composer, matching mobile: the audience
-/// choice is real everywhere, while WhatsApp's native wire has no expiry field.
+/// choice is real everywhere, while WhatsApp and Matrix native wires have no
+/// expiry field (local polls on those sources still expire normally).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PollComposerPresentation {
     pub native: bool,
@@ -583,7 +601,7 @@ pub fn poll_composer_presentation(native_polls: bool, source: &str) -> PollCompo
     PollComposerPresentation {
         native,
         show_audience_options: true,
-        show_expiry_options: !(native && source == "whatsapp"),
+        show_expiry_options: !(native && matches!(source, "whatsapp" | "matrix")),
         default_anonymous: false,
     }
 }
@@ -746,14 +764,109 @@ mod tests {
     #[test]
     fn expiry_text_matches_relative_and_closed_states() {
         let at = now();
-        assert_eq!(poll_expiry_text(&poll(json!({})), at), "");
+        assert_eq!(poll_expiry_text(&poll(json!({})), "telegram", at), "");
         let closes = (at + chrono::Duration::hours(3)).to_rfc3339();
         let active = poll(json!({"expires_at": closes}));
-        assert_eq!(poll_expiry_text(&active, at), "Closes in 3 h");
+        assert_eq!(poll_expiry_text(&active, "telegram", at), "Closes in 3 h");
+        let soon = poll(json!({
+            "expires_at": (at + chrono::Duration::minutes(30)).to_rfc3339()
+        }));
+        assert_eq!(poll_expiry_text(&soon, "telegram", at), "Closes in 30 min");
         let closed = poll(json!({"expires_at": closes, "closed": true}));
-        assert_eq!(poll_expiry_text(&closed, at), "Closed");
+        assert_eq!(poll_expiry_text(&closed, "telegram", at), "Closed");
         let expired = poll(json!({"expires_at": (at - chrono::Duration::minutes(1)).to_rfc3339()}));
-        assert_eq!(poll_expiry_text(&expired, at), "Expired");
+        assert_eq!(poll_expiry_text(&expired, "telegram", at), "Expired");
+    }
+
+    #[test]
+    fn whatsapp_native_hides_stale_closed_and_expiry_state() {
+        let at = now();
+        let stale = poll(json!({
+            "native": true,
+            "closed": true,
+            "expires_at": (at - chrono::Duration::hours(1)).to_rfc3339()
+        }));
+        assert!(stale.ignores_provider_state("whatsapp"));
+        assert!(!stale.is_closed_for("whatsapp"));
+        assert!(!stale.is_expired_at_for("whatsapp", at));
+        assert!(stale.is_open_at_for("whatsapp", at));
+        assert!(stale.can_vote_at_for("whatsapp", at));
+        assert_eq!(stale.state_label_for("whatsapp", at), "Open");
+        assert_eq!(poll_expiry_text(&stale, "whatsapp", at), "");
+        let caps = Capabilities::for_source("whatsapp");
+        assert!(!poll_can_close(&stale, &caps, true, "whatsapp", at));
+        assert_eq!(
+            poll_vote_affordance(&stale, "u1", true, "whatsapp", at),
+            PollVoteAffordance::Vote
+        );
+
+        // A local poll on WhatsApp still expires/closes normally.
+        let local = poll(json!({
+            "native": false,
+            "closed": true,
+            "expires_at": (at - chrono::Duration::hours(1)).to_rfc3339()
+        }));
+        assert_eq!(poll_expiry_text(&local, "whatsapp", at), "Closed");
+        assert_eq!(local.state_label_for("whatsapp", at), "Closed");
+        assert!(!local.is_open_at_for("whatsapp", at));
+    }
+
+    #[test]
+    fn provider_closed_and_expiry_state_respected_outside_whatsapp() {
+        let at = now();
+        let closer = (at + chrono::Duration::hours(2)).to_rfc3339();
+        let instagram_closed = poll(json!({"native": true, "closed": true}));
+        assert_eq!(instagram_closed.state_label_for("instagram", at), "Closed");
+        assert_eq!(
+            poll_expiry_text(&instagram_closed, "instagram", at),
+            "Closed"
+        );
+        assert_eq!(
+            poll_vote_affordance(&instagram_closed, "u1", true, "instagram", at),
+            PollVoteAffordance::ReadOnly
+        );
+
+        let telegram_closed = poll(json!({"native": true, "closed": true}));
+        assert_eq!(telegram_closed.state_label_for("telegram", at), "Closed");
+
+        let discord_closed = poll(json!({"native": true, "closed": true}));
+        assert_eq!(discord_closed.state_label_for("discord", at), "Closed");
+        let discord_expired = poll(json!({
+            "native": true,
+            "expires_at": (at - chrono::Duration::minutes(5)).to_rfc3339()
+        }));
+        assert_eq!(discord_expired.state_label_for("discord", at), "Expired");
+        assert_eq!(poll_expiry_text(&discord_expired, "discord", at), "Expired");
+        let discord_active = poll(json!({"native": true, "expires_at": closer}));
+        assert_eq!(discord_active.state_label_for("discord", at), "Open");
+        assert_eq!(
+            poll_expiry_text(&discord_active, "discord", at),
+            "Closes in 2 h"
+        );
+
+        let matrix_closed = poll(json!({"native": true, "closed": true}));
+        assert_eq!(matrix_closed.state_label_for("matrix", at), "Closed");
+        assert!(!matrix_closed.is_open_at_for("matrix", at));
+    }
+
+    #[test]
+    fn only_local_polls_can_be_closed_by_their_open_author() {
+        let at = now();
+        let caps = Capabilities::for_source("whatsapp");
+        let local = poll(json!({}));
+        assert!(poll_can_close(&local, &caps, true, "whatsapp", at));
+        assert!(!poll_can_close(&local, &caps, false, "whatsapp", at));
+        let no_local = Capabilities {
+            local_polls: false,
+            ..Capabilities::for_source("whatsapp")
+        };
+        assert!(!poll_can_close(&local, &no_local, true, "whatsapp", at));
+        let closed = poll(json!({"closed": true}));
+        assert!(!poll_can_close(&closed, &caps, true, "whatsapp", at));
+        let native = poll(json!({"native": true}));
+        for source in ["whatsapp", "telegram", "discord", "matrix"] {
+            assert!(!poll_can_close(&native, &caps, true, source, at));
+        }
     }
 
     #[test]
@@ -761,7 +874,7 @@ mod tests {
         let mut p = poll(json!({"native": true}));
         let at = now();
         assert_eq!(
-            poll_vote_affordance(&p, "u1", true, at),
+            poll_vote_affordance(&p, "u1", true, "telegram", at),
             PollVoteAffordance::Vote
         );
         p.votes.push(PollVote {
@@ -771,27 +884,43 @@ mod tests {
             at: "2026-12-13T10:00:00Z".to_owned(),
         });
         assert_eq!(
-            poll_vote_affordance(&p, "u1", true, at),
+            poll_vote_affordance(&p, "u1", true, "telegram", at),
             PollVoteAffordance::Settled
         );
         assert_eq!(
-            poll_vote_affordance(&p, "u1", false, at),
+            poll_vote_affordance(&p, "u1", false, "telegram", at),
             PollVoteAffordance::ReadOnly
         );
         assert_eq!(
-            poll_hint(&p, PollVoteAffordance::Settled, at).as_deref(),
+            poll_hint(&p, PollVoteAffordance::Settled, "telegram", at).as_deref(),
             Some("You voted")
         );
         assert_eq!(
-            poll_hint(&p, PollVoteAffordance::ReadOnly, at).as_deref(),
+            poll_hint(&p, PollVoteAffordance::ReadOnly, "telegram", at).as_deref(),
             Some("Results only")
         );
         p.closed = true;
         assert_eq!(
-            poll_vote_affordance(&p, "u1", true, at),
+            poll_vote_affordance(&p, "u1", true, "telegram", at),
             PollVoteAffordance::ReadOnly
         );
-        assert_eq!(poll_hint(&p, PollVoteAffordance::ReadOnly, at), None);
+        assert_eq!(
+            poll_hint(&p, PollVoteAffordance::ReadOnly, "telegram", at),
+            None
+        );
+        // A stale cached WhatsApp native poll still offers the ballot.
+        assert_eq!(
+            poll_vote_affordance(&p, "u1", true, "whatsapp", at),
+            PollVoteAffordance::Settled
+        );
+        assert_eq!(
+            poll_vote_affordance(&p, "u2", true, "whatsapp", at),
+            PollVoteAffordance::Vote
+        );
+        assert_eq!(
+            poll_hint(&p, PollVoteAffordance::ReadOnly, "whatsapp", at).as_deref(),
+            Some("Results only")
+        );
     }
 
     #[test]
@@ -990,6 +1119,8 @@ mod tests {
         let local = poll_composer_presentation(false, "whatsapp");
         assert!(!local.native);
         assert!(local.show_expiry_options);
+        assert!(!poll_composer_presentation(true, "matrix").show_expiry_options);
+        assert!(poll_composer_presentation(false, "matrix").show_expiry_options);
         assert!(poll_composer_presentation(true, "telegram").show_expiry_options);
     }
 

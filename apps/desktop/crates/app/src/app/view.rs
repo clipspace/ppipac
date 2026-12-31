@@ -2072,6 +2072,11 @@ impl App {
         let chat_source = selected_chat
             .map(|chat| chat.source.as_str())
             .unwrap_or(message.source.as_str());
+        let me = self
+            .user
+            .as_ref()
+            .map(|user| user.id.as_str())
+            .unwrap_or("you");
         let sender_context = SenderContext {
             chat_title,
             direct: direct_chat,
@@ -2486,7 +2491,14 @@ impl App {
             ));
         }
         if let Some(poll) = &message.poll {
-            if caps.polls() && !poll.closed && !poll.native {
+            let is_mine = outgoing || message.sender_id == me;
+            let poll_source = self
+                .chats
+                .iter()
+                .find(|entry| entry.chat.id == message.chat_id)
+                .map(|entry| entry.chat.source.as_str())
+                .unwrap_or(message.source.as_str());
+            if poll_can_close(poll, &caps, is_mine, poll_source, Utc::now()) {
                 actions = actions.push(quiet_action(
                     "Close poll",
                     bubble_muted,
@@ -2704,10 +2716,10 @@ impl App {
         } else {
             caps.local_polls
         };
-        let affordance = poll_vote_affordance(poll, me, voting_enabled, now);
+        let affordance = poll_vote_affordance(poll, me, voting_enabled, chat_source, now);
         let accepting_votes = affordance != PollVoteAffordance::ReadOnly;
         let is_mine = message.is_outgoing() || message.sender_id == me;
-        let can_close = poll_can_close(poll, caps, is_mine, now);
+        let can_close = poll_can_close(poll, caps, is_mine, chat_source, now);
         let tally = poll_tally(poll);
         let shape = poll_choice_shape(poll);
         let unknown_voter = "Unknown voter";
@@ -2744,7 +2756,11 @@ impl App {
                 .color(theme::ink())
                 .width(Length::Fill)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-            chip(poll.state_label(now), theme::moss(), theme::wash()),
+            chip(
+                poll.state_label_for(chat_source, now),
+                theme::moss(),
+                theme::wash(),
+            ),
         ]
         .align_y(Alignment::Start)
         .spacing(6),]
@@ -2808,8 +2824,8 @@ impl App {
         }
 
         let can_view_votes = poll_known_voter_count(poll) > 0;
-        let expiry = poll_expiry_text(poll, now);
-        let hint = poll_hint(poll, affordance, now);
+        let expiry = poll_expiry_text(poll, chat_source, now);
+        let hint = poll_hint(poll, affordance, chat_source, now);
         let mut footer = row![].align_y(Alignment::Center).spacing(8);
         if can_view_votes {
             footer = footer.push(

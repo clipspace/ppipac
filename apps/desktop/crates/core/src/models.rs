@@ -1720,6 +1720,16 @@ impl Poll {
         self.votes.iter().any(|vote| vote.voter_id == voter_id)
     }
 
+    /// Whether the source owns a native poll state that can be closed or
+    /// expired. WhatsApp's linked-device wire has no close or expiry at all,
+    /// so a stale cached `closed` flag or `expires_at` from an older server is
+    /// ignored and the poll stays open/votable. Every other provider's genuine
+    /// closed/finalized/expiry state is respected.
+    #[must_use]
+    pub fn ignores_provider_state(&self, source: &str) -> bool {
+        self.native && source == "whatsapp"
+    }
+
     #[must_use]
     pub fn is_expired_at(&self, now: DateTime<Utc>) -> bool {
         self.expires_at
@@ -1729,8 +1739,23 @@ impl Poll {
     }
 
     #[must_use]
+    pub fn is_expired_at_for(&self, source: &str, now: DateTime<Utc>) -> bool {
+        !self.ignores_provider_state(source) && self.is_expired_at(now)
+    }
+
+    #[must_use]
     pub fn is_open_at(&self, now: DateTime<Utc>) -> bool {
         !self.closed && !self.is_expired_at(now)
+    }
+
+    #[must_use]
+    pub fn is_closed_for(&self, source: &str) -> bool {
+        !self.ignores_provider_state(source) && self.closed
+    }
+
+    #[must_use]
+    pub fn is_open_at_for(&self, source: &str, now: DateTime<Utc>) -> bool {
+        !self.is_closed_for(source) && !self.is_expired_at_for(source, now)
     }
 
     /// Whether the poll's own state accepts a vote. Whether this chat's
@@ -1739,6 +1764,13 @@ impl Poll {
     #[must_use]
     pub fn can_vote_at(&self, now: DateTime<Utc>) -> bool {
         self.is_open_at(now)
+    }
+
+    /// Source-aware version of [`Self::can_vote_at`]: WhatsApp native polls
+    /// always accept votes even when a stale cached row says closed/expired.
+    #[must_use]
+    pub fn can_vote_at_for(&self, source: &str, now: DateTime<Utc>) -> bool {
+        self.is_open_at_for(source, now)
     }
 
     #[must_use]
@@ -1761,6 +1793,17 @@ impl Poll {
         if self.closed {
             "Closed"
         } else if self.is_expired_at(now) {
+            "Expired"
+        } else {
+            "Open"
+        }
+    }
+
+    #[must_use]
+    pub fn state_label_for(&self, source: &str, now: DateTime<Utc>) -> &'static str {
+        if self.is_closed_for(source) {
+            "Closed"
+        } else if self.is_expired_at_for(source, now) {
             "Expired"
         } else {
             "Open"
@@ -3081,6 +3124,43 @@ mod tests {
         assert_eq!(expired.state_label(now), "Expired");
         assert_eq!(poll(true, false).state_label(now), "Open");
         assert_eq!(poll(true, true).state_label(now), "Closed");
+    }
+
+    #[test]
+    fn poll_source_aware_state_ignores_whatsapp_native_stale_closed_and_expiry() {
+        let now = DateTime::parse_from_rfc3339("2026-12-03T12:00:00Z")
+            .expect("time")
+            .with_timezone(&Utc);
+        let mut stale = poll(true, true);
+        stale.expires_at = Some("2026-12-03T11:59:00Z".to_owned());
+        assert!(stale.ignores_provider_state("whatsapp"));
+        assert!(!stale.is_closed_for("whatsapp"));
+        assert!(!stale.is_expired_at_for("whatsapp", now));
+        assert!(stale.is_open_at_for("whatsapp", now));
+        assert!(stale.can_vote_at_for("whatsapp", now));
+        assert_eq!(stale.state_label_for("whatsapp", now), "Open");
+
+        // Genuine provider closed/expiry states remain read-only elsewhere.
+        for source in ["instagram", "telegram", "discord", "matrix"] {
+            assert!(!stale.ignores_provider_state(source), "{source}");
+            assert!(stale.is_closed_for(source), "{source}");
+            assert!(!stale.is_open_at_for(source, now), "{source}");
+            assert!(!stale.can_vote_at_for(source, now), "{source}");
+            assert_eq!(stale.state_label_for(source, now), "Closed", "{source}");
+        }
+        let mut ig_expired = poll(true, false);
+        ig_expired.expires_at = Some("2026-12-03T11:59:00Z".to_owned());
+        assert!(ig_expired.is_expired_at_for("instagram", now));
+        assert!(!ig_expired.is_open_at_for("instagram", now));
+        assert_eq!(ig_expired.state_label_for("instagram", now), "Expired");
+
+        // WhatsApp's own local ppipac polls still honor close/expiry.
+        let mut local = poll(false, true);
+        local.expires_at = Some("2026-12-03T11:59:00Z".to_owned());
+        assert!(!local.ignores_provider_state("whatsapp"));
+        assert!(local.is_closed_for("whatsapp"));
+        assert!(!local.is_open_at_for("whatsapp", now));
+        assert_eq!(local.state_label_for("whatsapp", now), "Closed");
     }
 
     #[test]

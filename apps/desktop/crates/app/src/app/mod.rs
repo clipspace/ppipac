@@ -44,7 +44,7 @@ use ppipac_desktop_core::models::{
 };
 use ppipac_desktop_core::outbox;
 use ppipac_desktop_core::polls::{
-    next_poll_ballot, poll_composer_presentation, same_ballot as same_poll_ballot,
+    next_poll_ballot, poll_can_close, poll_composer_presentation, same_ballot as same_poll_ballot,
 };
 use ppipac_desktop_core::realtime::{RealtimeEvent, RealtimeHandle};
 use ppipac_desktop_core::sync;
@@ -4319,10 +4319,10 @@ impl App {
                 if self.poll_busy {
                     return Task::none();
                 }
-                let Some(poll) = self.poll_for(&message_id) else {
+                let Some((poll, source, _is_mine)) = self.poll_context_for(&message_id) else {
                     return Task::none();
                 };
-                if !poll.is_open_at(Utc::now()) {
+                if !poll.is_open_at_for(&source, Utc::now()) {
                     self.toast("This poll is not open for votes.", ToastTone::Info);
                     return Task::none();
                 }
@@ -4358,9 +4358,13 @@ impl App {
                 Task::none()
             }
             Message::SubmitVote(message_id) => {
-                let Some(poll) = self.poll_for(&message_id) else {
+                let Some((poll, source, _is_mine)) = self.poll_context_for(&message_id) else {
                     return Task::none();
                 };
+                if !poll.is_open_at_for(&source, Utc::now()) {
+                    self.toast("This poll is not open for votes.", ToastTone::Info);
+                    return Task::none();
+                }
                 let me = self
                     .user
                     .as_ref()
@@ -4410,6 +4414,14 @@ impl App {
                 Task::none()
             }
             Message::ClosePoll(message_id) => {
+                let Some((poll, source, is_mine)) = self.poll_context_for(&message_id) else {
+                    return Task::none();
+                };
+                let caps = self.selected_capabilities();
+                if !poll_can_close(&poll, &caps, is_mine, &source, Utc::now()) {
+                    self.toast("This poll can't be closed here.", ToastTone::Info);
+                    return Task::none();
+                }
                 let Some(api) = self.api.clone() else {
                     return Task::none();
                 };
@@ -7054,12 +7066,37 @@ impl App {
         )
     }
 
-    fn poll_for(&self, message_id: &str) -> Option<Poll> {
-        self.messages
+    fn poll_context_for(&self, message_id: &str) -> Option<(Poll, String, bool)> {
+        let message = self
+            .messages
             .iter()
             .find(|message| message.id == message_id)
+            .cloned()
+            .or_else(|| self.cache.get_message(message_id).ok().flatten());
+        let poll = message
+            .as_ref()
             .and_then(|message| message.poll.clone())
-            .or_else(|| self.cache.load_poll(message_id).ok().flatten())
+            .or_else(|| self.cache.load_poll(message_id).ok().flatten())?;
+        let source = message
+            .as_ref()
+            .and_then(|message| {
+                self.chats
+                    .iter()
+                    .find(|entry| entry.chat.id == message.chat_id)
+                    .map(|entry| entry.chat.source.clone())
+                    .or_else(|| Some(message.source.clone()))
+            })
+            .or_else(|| self.selected_chat().map(|chat| chat.source.clone()))
+            .unwrap_or_else(|| "local".to_owned());
+        let me = self
+            .user
+            .as_ref()
+            .map(|user| user.id.as_str())
+            .unwrap_or("you");
+        let is_mine = message
+            .as_ref()
+            .is_some_and(|message| message.is_outgoing() || message.sender_id == me);
+        Some((poll, source, is_mine))
     }
 
     fn apply_poll_action(&mut self, message_id: &str, action: PollActionResult) {
@@ -7773,6 +7810,28 @@ impl App {
             // The failed row may be server-created without a client_id, and
             // the server's retry-existing path does not refresh the poll
             // payload; send a fresh poll row and hide the old failed row.
+            let chat = self
+                .chats
+                .iter()
+                .find(|entry| entry.chat.id == local.chat_id)
+                .map(|entry| entry.chat.clone());
+            let (native, source) = match chat {
+                Some(chat) => {
+                    let caps = self.capabilities_for_chat(&chat);
+                    let account_backed = self.account_for_chat(&chat).is_some();
+                    let native = chat.native_polls.unwrap_or_else(|| {
+                        caps.can_create_native_poll()
+                            && (account_backed || chat.source == "whatsapp")
+                    });
+                    (native, chat.source)
+                }
+                None => (poll.native, local.source.clone()),
+            };
+            let expires_at = if poll_composer_presentation(native, &source).show_expiry_options {
+                poll.expires_at.clone()
+            } else {
+                None
+            };
             input.client_id = Some(uuid::Uuid::new_v4().to_string());
             input.text = None;
             input.media_ids.clear();
@@ -7783,7 +7842,7 @@ impl App {
                 options,
                 multiple: poll.multiple,
                 anonymous: poll.anonymous,
-                expires_at: poll.expires_at.clone(),
+                expires_at,
             });
             if !optimistic {
                 hidden_old = Some(local.id.clone());
@@ -9980,6 +10039,16 @@ mod tests {
             Some("2026-12-30T13:00:00Z")
         );
         assert_eq!(
+            poll_expiry_for_form(true, "matrix", "not a number", now).expect("hidden"),
+            None
+        );
+        assert_eq!(
+            poll_expiry_for_form(false, "matrix", "1", now)
+                .expect("local expiry")
+                .as_deref(),
+            Some("2026-12-30T13:00:00Z")
+        );
+        assert_eq!(
             poll_expiry_for_form(true, "telegram", "", now).expect("blank"),
             None
         );
@@ -9989,6 +10058,46 @@ mod tests {
         assert!(!form.multiple);
         assert!(!form.anonymous);
         assert!(form.expires_hours.is_empty());
+    }
+
+    #[test]
+    fn stale_cached_whatsapp_native_poll_resolves_open_and_votable() {
+        use ppipac_desktop_core::polls::{
+            poll_expiry_text, poll_vote_affordance, PollVoteAffordance,
+        };
+
+        let app = test_app();
+        let at = Utc::now();
+        let stale: Poll = serde_json::from_value(serde_json::json!({
+            "id": "p1",
+            "question": "Lunch?",
+            "options": [{"id": "a", "text": "Yes"}, {"id": "b", "text": "No"}],
+            "native": true,
+            "closed": true,
+            "expires_at": (at - chrono::Duration::hours(1)).to_rfc3339(),
+            "votes": [],
+            "totals": []
+        }))
+        .expect("poll");
+        let mut message = saved("m-poll");
+        message.kind = "poll".to_owned();
+        message.text = None;
+        message.source = "whatsapp".to_owned();
+        message.poll = Some(stale);
+        app.cache.upsert_message(&message).expect("cache");
+
+        // The cached row is not in the loaded page; resolve through the cache.
+        let (poll, source, is_mine) = app.poll_context_for("m-poll").expect("poll");
+        assert_eq!(source, "whatsapp");
+        assert!(!is_mine);
+        assert!(poll.is_open_at_for(&source, at));
+        assert!(poll.can_vote_at_for(&source, at));
+        assert_eq!(poll.state_label_for(&source, at), "Open");
+        assert_eq!(poll_expiry_text(&poll, &source, at), "");
+        assert_eq!(
+            poll_vote_affordance(&poll, "you", true, &source, at),
+            PollVoteAffordance::Vote
+        );
     }
     #[test]
     fn trusted_browser_url_accepts_snapchat_and_google_oauth_only() {
