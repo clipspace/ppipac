@@ -220,4 +220,24 @@ describe("reels and stories sound", () => {
       expect(mergeDevicePrefs(JSON.parse(stored)).experimentalFeedMuted).toBe(muted);
     }
   });
+
+  it("keeps sound on by default and never resets an explicit choice on reopen", () => {
+    // A fresh install has no stored choice, so the viewer opens with sound on.
+    const fresh = mergeDevicePrefs(null);
+    expect(fresh.experimentalFeedMuted).not.toBe(true);
+
+    // Muting persists and survives closing and reopening the viewer.
+    const muted = mergeDevicePrefs({ ...fresh, experimentalFeedMuted: true });
+    const afterReopenMuted = mergeDevicePrefs(JSON.parse(JSON.stringify(muted)));
+    expect(afterReopenMuted.experimentalFeedMuted).toBe(true);
+
+    // Explicitly unmuting is also a real choice, not a reset to the old
+    // session-only "starts muted" state.
+    const unmuted = mergeDevicePrefs({
+      ...afterReopenMuted,
+      experimentalFeedMuted: false,
+    });
+    const afterReopenUnmuted = mergeDevicePrefs(JSON.parse(JSON.stringify(unmuted)));
+    expect(afterReopenUnmuted.experimentalFeedMuted).toBe(false);
+  });
 });

@@ -35,6 +35,7 @@ import { api } from "@/lib/api";
 import { pickInstagramAccount } from "@/lib/experimental-instagram";
 import { initials } from "@/lib/format";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
+import { useFeedSound } from "@/lib/use-feed-sound";
 import {
   clampInstagramPage,
   instagramReelErrorKind,
@@ -342,7 +343,7 @@ export function InstagramPostViewer({
   );
   const [media, setMedia] = useState<InlineInstagramMedia | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [muted, setMuted] = useState(true);
+  const { muted, toggleMuted } = useFeedSound();
   const [videoFailed, setVideoFailed] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [appActive, setAppActive] = useState(
@@ -422,14 +423,12 @@ export function InstagramPostViewer({
       setErrorKind(null);
       setMedia(null);
       setActiveIndex(0);
-      setMuted(true);
       setVideoFailed(false);
       setAvatarFailed(false);
       return;
     }
     requestRef.current?.abort();
     setActiveIndex(0);
-    setMuted(true);
     setVideoFailed(false);
     setAvatarFailed(false);
     if (initialMedia) {
@@ -654,7 +653,7 @@ export function InstagramPostViewer({
                 icon={muted ? "volumeOff" : "volume"}
                 label={muted ? t("reels.unmute") : t("reels.mute")}
                 color={WHITE}
-                onPress={() => setMuted((value) => !value)}
+                onPress={toggleMuted}
                 style={styles.headerButton}
               />
             ) : null}
