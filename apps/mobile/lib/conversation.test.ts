@@ -732,3 +732,37 @@ describe("conversation item key stability with client_id", () => {
     expect(after[0]!.key).toBe("album-c1");
   });
 });
+
+describe("system notice filtering", () => {
+  it("drops generic Chat updated rows and their orphan day separator", () => {
+    const items = buildConversationItems([
+      message("updated", {
+        kind: "system",
+        text: "Chat updated.",
+        timestamp: "2026-12-10T09:00:00.000Z",
+      }),
+      message("visible", { timestamp: "2026-12-09T10:00:00.000Z" }),
+    ]);
+    expect(items.filter((item) => item.kind === "message")).toHaveLength(1);
+    expect(items.filter((item) => item.kind === "day").map((item) => item.key)).toEqual([
+      "day-2026-12-09",
+    ]);
+  });
+
+  it("keeps meaningful system notices as standalone rows", () => {
+    const items = buildConversationItems([
+      message("newest", { timestamp: "2026-12-09T10:00:02.000Z" }),
+      message("notice", {
+        kind: "system",
+        text: "Alice joined",
+        timestamp: "2026-12-09T10:00:01.000Z",
+      }),
+      message("oldest", { timestamp: "2026-12-09T10:00:00.000Z" }),
+    ]);
+    expect(flags(items)).toEqual([
+      { id: "newest", showMeta: true, showTime: true },
+      { id: "notice", showMeta: true, showTime: true },
+      { id: "oldest", showMeta: true, showTime: true },
+    ]);
+  });
+});

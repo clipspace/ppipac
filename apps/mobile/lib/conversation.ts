@@ -9,6 +9,7 @@ import {
   isLinkedMediaMessage,
 } from "./media-group";
 import type { BetaMessage } from "./types";
+import { isHiddenSystemMessage } from "./system-message";
 
 export type ConversationItem =
   | {
@@ -79,6 +80,7 @@ function sameGroup(
   newer: BetaMessage,
   senderKey: SenderKey,
 ): boolean {
+  if (older.kind === "system" || newer.kind === "system") return false;
   if (older.direction !== newer.direction) return false;
   if (senderKey(older) !== senderKey(newer)) return false;
   if (dayKey(older.timestamp) !== dayKey(newer.timestamp)) return false;
@@ -180,6 +182,9 @@ export function buildConversationItems(
   for (let index = 0; index < messagesNewestFirst.length; index += 1) {
     if (consumed.has(index)) continue;
     const message = messagesNewestFirst[index]!;
+    // Legacy generic/empty system placeholders draw nothing; skip them before
+    // day anchors and grouping so they leave no blank row or orphan date.
+    if (isHiddenSystemMessage(message)) continue;
     const day = dayKey(message.timestamp);
     if (currentDay && day !== currentDay) {
       items.push({

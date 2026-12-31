@@ -14,6 +14,11 @@ import {
   mentionSnippet,
 } from "./mentions";
 import type { BetaMessage } from "./types";
+import {
+  isGenericSystemPlaceholder,
+  isReactionOnlySystemText,
+  resolveSystemMessage,
+} from "./system-message";
 
 export { mentionToken } from "./mentions";
 
@@ -224,34 +229,7 @@ export function mediaKindLabel(kind: MediaKind): string {
  * emoji and a timestamp; real system notices are sentences.
  */
 export function isReactionOnlyText(text: string): boolean {
-  const trimmed = text.trim();
-  if (trimmed === "") return false;
-  const points = Array.from(trimmed);
-  if (points.length > 8) return false;
-  let hasEmoji = false;
-  for (const character of points) {
-    const point = character.codePointAt(0) ?? 0;
-    const emoji =
-      (point >= 0x1f000 && point <= 0x1faff) ||
-      (point >= 0x2600 && point <= 0x27bf) ||
-      (point >= 0x2b00 && point <= 0x2bff) ||
-      point === 0x2764 ||
-      point === 0x00a9 ||
-      point === 0x00ae;
-    const joiner =
-      point === 0xfe0f ||
-      point === 0xfe0e ||
-      point === 0x200d ||
-      point === 0x20e3 ||
-      (point >= 0x1f3fb && point <= 0x1f3ff) ||
-      (point >= 0xe0020 && point <= 0xe007f);
-    if (emoji) {
-      hasEmoji = true;
-    } else if (!joiner) {
-      return false;
-    }
-  }
-  return hasEmoji;
+  return isReactionOnlySystemText(text);
 }
 
 /**
@@ -282,9 +260,11 @@ export function messageSnippet(message: BetaMessage | null | undefined): string 
   if (message.kind === "system") {
     if (!message.text) return "";
     if (isReactionOnlyText(message.text)) return "";
-    return isWhatsAppPlaceholder(message.text)
-      ? translateCurrent("format.messageNotArrived")
-      : message.text;
+    if (isWhatsAppPlaceholder(message.text)) {
+      return translateCurrent("format.messageNotArrived");
+    }
+    const resolved = resolveSystemMessage(message, translateCurrent);
+    return resolved.hidden ? "" : resolved.text;
   }
   if (message.text && isWhatsAppPlaceholder(message.text)) {
     return translateCurrent("format.messageNotArrived");
@@ -320,7 +300,9 @@ export function chatPreview(
     const snippet = messageSnippet(lastMessage);
     if (snippet) return snippet;
   }
-  return preview && !isReactionOnlyText(preview)
+  return preview &&
+    !isReactionOnlyText(preview) &&
+    !isGenericSystemPlaceholder(preview)
     ? preview
     : translateCurrent("format.noMessagesYet");
 }

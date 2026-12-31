@@ -189,6 +189,49 @@ describe("chatPreview", () => {
   });
 });
 
+describe("system notice snippets", () => {
+  const system = (overrides: Partial<BetaMessage> = {}) =>
+    ({
+      id: "s1",
+      chat_id: "c1",
+      sender_id: "bob",
+      timestamp: "2026-12-14T14:10:00.000Z",
+      direction: "incoming",
+      kind: "system",
+      status: "delivered",
+      text: "Chat updated.",
+      media: null,
+      poll: null,
+      reactions: [],
+      raw_metadata: null,
+      ...overrides,
+    }) as unknown as BetaMessage;
+
+  it("hides the legacy generic placeholder from snippets and previews", () => {
+    expect(messageSnippet(system())).toBe("");
+    expect(chatPreview("Chat updated.", null)).toBe("No messages yet");
+    expect(
+      chatPreview("Chat updated.", system({ text: "Alice joined" })),
+    ).toBe("Alice joined");
+  });
+
+  it("uses the sanitized text for meaningful system rows", () => {
+    expect(
+      messageSnippet(system({ text: "  Alice \n joined   again " })),
+    ).toBe("Alice joined again");
+  });
+
+  it("localises structured activity rows", () => {
+    const snippet = messageSnippet(
+      system({
+        raw_metadata: { activity_type: "member_joined", actor_name: "Alice" },
+      }),
+    );
+    expect(snippet).toContain("Alice");
+    expect(snippet).not.toBe("Chat updated.");
+  });
+});
+
 describe("WhatsApp placeholders", () => {
   it("recognises the wait-for-a-message stand-in", () => {
     expect(

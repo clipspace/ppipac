@@ -44,6 +44,16 @@ export const RAW_METADATA_KEYS = [
   // target row was never stored or the server predates hydrated previews
   "quoted_snapshot",
   "reply_to_remote_id",
+  // system/activity rows (lib/system-message.ts), including bridge-meta's
+  // activity_actor_ids / activity_target_ids used to resolve participant names
+  "activity_type",
+  "activity_id",
+  "activity_actor_ids",
+  "activity_actor_names",
+  "activity_target_ids",
+  "activity_target_names",
+  "actor_name",
+  "target_name",
 ] as const;
 
 const KEPT = new Set<string>(RAW_METADATA_KEYS);

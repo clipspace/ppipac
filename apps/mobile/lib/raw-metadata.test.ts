@@ -32,6 +32,14 @@ describe("trimRawMetadata", () => {
         kind: "text",
       },
       reply_to_remote_id: "wa-remote-1",
+      activity_type: "member_joined",
+      activity_id: "act-1",
+      activity_actor_ids: ["ig-1"],
+      activity_actor_names: ["Alice"],
+      activity_target_ids: ["ig-2"],
+      activity_target_names: ["Bob"],
+      actor_name: "Alice",
+      target_name: "Bob",
     };
     expect(trimRawMetadata(raw)).toEqual(raw);
     expect(Object.keys(trimRawMetadata(raw) ?? {}).sort()).toEqual(

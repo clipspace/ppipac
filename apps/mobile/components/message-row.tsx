@@ -128,13 +128,13 @@ import {
 import {
   deliveryLabel,
   formatTime,
-  isReactionOnlyText,
   isWhatsAppPlaceholder,
   linkify,
   messageSnippet,
 } from "@/lib/format";
 import { isMessagePinned } from "@/lib/pinned-message";
 import { resolveReplyQuote } from "@/lib/reply-quote";
+import { resolveSystemMessage } from "@/lib/system-message";
 import {
   isLocalSend,
   MESSAGE_ENTRANCE_MS,
@@ -151,7 +151,7 @@ import { senderColor } from "@/lib/sender-color";
 import { bubbleTokens, colors, fonts, scheme, variant } from "@/lib/theme";
 import { bubbleFrame, bubbleMetaInk, bubbleTextInk, tickInk } from "@/lib/variant-style";
 import { AppText } from "./ui/app-text";
-import { Icon } from "./ui/icons";
+import { Icon, type IconName } from "./ui/icons";
 import { TextButton } from "./ui/button";
 import { SenderAvatar } from "./chat-avatar";
 import { MediaView } from "./media-view";
@@ -327,33 +327,68 @@ const measureCache = createMeasureCache();
 const separatorStyle = variant["separator.style"];
 
 /** A day/system notice in the mode's own shape: rules, chip or plain text. */
-function SystemNotice({ text }: { text: string }) {
+function SystemNotice({
+  text,
+  icon = null,
+  accessibilityLabel,
+}: {
+  text: string;
+  icon?: IconName | null;
+  accessibilityLabel?: string;
+}) {
+  const glyph = icon ? (
+    <Icon name={icon} size={13} color={colors.muted} />
+  ) : null;
   if (separatorStyle === "text") {
     return (
-      <View style={styles.systemTextRow}>
-        <AppText variant="micro" style={styles.systemPlainText}>
-          {text}
-        </AppText>
-      </View>
-    );
-  }
-  if (separatorStyle === "chip") {
-    return (
-      <View style={styles.systemChipRow}>
-        <View style={styles.systemChip}>
-          <AppText variant="micro" style={styles.systemChipText}>
+      <View
+        style={styles.systemTextRow}
+        accessible
+        accessibilityRole="text"
+        accessibilityLabel={accessibilityLabel ?? text}
+      >
+        <View style={styles.systemLabel}>
+          {glyph}
+          <AppText variant="micro" style={styles.systemPlainText}>
             {text}
           </AppText>
         </View>
       </View>
     );
   }
+  if (separatorStyle === "chip") {
+    return (
+      <View
+        style={styles.systemChipRow}
+        accessible
+        accessibilityRole="text"
+        accessibilityLabel={accessibilityLabel ?? text}
+      >
+        <View style={styles.systemChip}>
+          <View style={styles.systemLabel}>
+            {glyph}
+            <AppText variant="micro" style={styles.systemChipText}>
+              {text}
+            </AppText>
+          </View>
+        </View>
+      </View>
+    );
+  }
   return (
-    <View style={styles.systemRow}>
+    <View
+      style={styles.systemRow}
+      accessible
+      accessibilityRole="text"
+      accessibilityLabel={accessibilityLabel ?? text}
+    >
       <View style={styles.systemRule} />
-      <AppText variant="micro" style={styles.systemText}>
-        {text}
-      </AppText>
+      <View style={styles.systemLabel}>
+        {glyph}
+        <AppText variant="micro" style={styles.systemText}>
+          {text}
+        </AppText>
+      </View>
       <View style={styles.systemRule} />
     </View>
   );
@@ -1636,15 +1671,19 @@ export const MessageRow = memo(function MessageRow({
   }
 
   if (message.kind === "system" && !(unavailableViewOnceStub && unavailableMedia)) {
-    // Old bridge builds stored encrypted add-ons as empty system rows, and
-    // WhatsApp's duplicate reaction copies as an emoji in a system row. Both
-    // are noise; skip them (new rows are no longer stored at all). An
+    // Old bridge builds stored encrypted add-ons as empty system rows, WhatsApp
+    // duplicate reaction copies as emoji, and Instagram action_log items
+    // without a description as the generic "Chat updated." fallback. They are
+    // noise and render nothing; new rows are no longer stored at all. An
     // unavailable view-once stub is stored as kind "system" too, but it falls
     // through to the media card instead of becoming a generic notice.
-    if (!message.text || isReactionOnlyText(message.text)) return null;
+    const notice = resolveSystemMessage(message, t, { names: participantNames });
+    if (notice.hidden) return null;
     return (
       <SystemNotice
-        text={`${message.text ?? t("message.systemNotice")} · ${formatTime(message.timestamp)}`}
+        text={`${notice.text} · ${formatTime(message.timestamp)}`}
+        icon={notice.icon}
+        accessibilityLabel={`${t("message.systemNotice")}: ${notice.text}`}
       />
     );
   }
@@ -3072,6 +3111,13 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 24,
     paddingVertical: 10,
+  },
+  systemLabel: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    flexShrink: 1,
   },
   systemRule: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.rule },
   systemText: { textAlign: "center", color: colors.muted },

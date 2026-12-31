@@ -1164,3 +1164,20 @@ describe("pure applyNotificationSeedToClient", () => {
     expect(result.chatIds).toEqual(["chat-1"]);
   });
 });
+
+describe("legacy system placeholder payloads", () => {
+  it("keeps kind and text so the renderer can filter without deleting cache", () => {
+    const normalized = normalizeNotificationPayload(
+      basePayload({
+        kind: "system",
+        body: "Chat updated.",
+        text: "Chat updated.",
+      }),
+    );
+    expect(normalized).toMatchObject({
+      kind: "system",
+      text: "Chat updated.",
+      body: "Chat updated.",
+    });
+  });
+});

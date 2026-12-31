@@ -391,3 +391,40 @@ describe("share copy", () => {
     );
   });
 });
+
+describe("system activity copy", () => {
+  const keys = [
+    "message.activity.unknownActor",
+    "message.activity.memberJoined",
+    "message.activity.memberLeft",
+    "message.activity.titleChanged",
+    "message.activity.photoChanged",
+    "message.activity.disappearingChanged",
+    "message.activity.pinnedMessage",
+    "message.activity.themeChanged",
+    "message.activity.created",
+    "message.activity.memberAdded",
+    "message.activity.nicknameChanged",
+    "message.activity.call",
+  ] as const;
+
+  it("ships every activity label in every locale with actors and Czech translated", () => {
+    for (const locale of SUPPORTED_LOCALES) {
+      const dictionary = dictionaries[locale] ?? {};
+      for (const key of keys) {
+        expect(dictionary[key]?.trim(), `${locale} ${key}`).toBeTruthy();
+      }
+      for (const key of keys.slice(1)) {
+        expect(dictionary[key], `${locale} ${key}`).toContain("{name}");
+      }
+      expect(dictionary["message.activity.memberAdded"], `${locale} target`).toContain(
+        "{target}",
+      );
+    }
+    expect(dictionaries.en?.["message.activity.unknownActor"]).toBe("Someone");
+    expect(dictionaries.cs?.["message.activity.unknownActor"]).toBe("Někdo");
+    expect(dictionaries.cs?.["message.activity.memberJoined"]).not.toBe(
+      dictionaries.en?.["message.activity.memberJoined"],
+    );
+  });
+});
