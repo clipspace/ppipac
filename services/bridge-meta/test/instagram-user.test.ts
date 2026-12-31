@@ -3180,12 +3180,223 @@ describe("InstagramUserSession", () => {
       kind: "system",
       text: "Video call Started at 23:11",
     });
+    expect(payloads[2]?.raw_metadata).toMatchObject({
+      item_type: "action_log",
+      activity_type: "theme_changed",
+      activity_actor_ids: ["7"],
+    });
     expect(payloads[2]?.message).toMatchObject({
       remote_id: "log-3",
       kind: "system",
       text: "You changed the chat theme",
     });
     await session.stop();
+  });
+
+  it("skips missing, blank, and generic Chat updated action_log entries and marks them seen", async () => {
+    events = [];
+    const store = new MemoryInstagramStateStore();
+    const client = new FakeInstagram();
+    const actionLogItem = (
+      id: string,
+      timestamp: string,
+      actionLog?: Json,
+    ): Json => ({
+      item_id: id,
+      user_id: 7,
+      timestamp,
+      item_type: "action_log",
+      ...(actionLog === undefined ? {} : { action_log: actionLog }),
+    });
+    client.pages = [
+      [
+        thread([
+          actionLogItem("log-missing", "1700000000000001"),
+          actionLogItem("log-blank", "1700000000000002", {
+            description: "   \n  ",
+          }),
+          actionLogItem("log-generic-dot", "1700000000000003", {
+            description: "Chat updated.",
+          }),
+          actionLogItem("log-generic", "1700000000000004", {
+            description: "  CHAT UPDATED  ",
+          }),
+          actionLogItem("log-generic-thread", "1700000000000005", {
+            description: "Thread updated.",
+          }),
+        ]),
+      ],
+    ];
+    const session = new InstagramUserSession(
+      context({}),
+      () => client.asClient(),
+      store,
+    );
+    await startSynced(session);
+    expect(events.filter((event) => event.type === "message")).toEqual([]);
+    await session.stop();
+
+    const saved = store.load(INSTAGRAM_ACCOUNT_ID);
+    expect(saved?.seen).toEqual(
+      expect.arrayContaining([
+        "log-missing",
+        "log-blank",
+        "log-generic-dot",
+        "log-generic",
+        "log-generic-thread",
+      ]),
+    );
+    expect(saved?.threads["t1"]?.itemId).toBe("log-generic-thread");
+  });
+
+  it("emits meaningful action_log entries once, trimmed, with activity metadata", async () => {
+    events = [];
+    const client = new FakeInstagram();
+    client.pages = [
+      [
+        thread([
+          {
+            item_id: "log-join",
+            user_id: 7,
+            timestamp: "1700000001000000",
+            item_type: "action_log",
+            action_log: {
+              description: "  Alice   joined\n the group  ",
+              action_id: "act-join-1",
+              target_user_ids: [99],
+            },
+          },
+        ]),
+      ],
+    ];
+    const session = new InstagramUserSession(context({}), () => client.asClient());
+    await startSynced(session);
+    const payloads = events
+      .filter((event) => event.type === "message")
+      .map(
+        (event) =>
+          event.data as {
+            message: Record<string, unknown>;
+            raw_metadata: Json;
+          },
+      );
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]?.message).toMatchObject({
+      remote_id: "log-join",
+      kind: "system",
+      text: "Alice joined the group",
+    });
+    expect(payloads[0]?.raw_metadata).toMatchObject({
+      platform: "instagram",
+      item_id: "log-join",
+      item_type: "action_log",
+      thread_id: "t1",
+      activity_id: "act-join-1",
+      activity_type: "member_joined",
+      activity_actor_ids: ["7"],
+      activity_target_ids: ["99"],
+    });
+    await session.stop();
+  });
+
+  it("dedupes repeated action_log entries across polls and reconnects", async () => {
+    events = [];
+    const store = new MemoryInstagramStateStore();
+    const timerLog = (id: string, timestamp: string): Json => ({
+      item_id: id,
+      user_id: 7,
+      timestamp,
+      item_type: "action_log",
+      action_log: {
+        description: "You changed the disappearing message timer",
+        action_id: "act-timer-1",
+      },
+    });
+    const pinnedLog = (id: string, timestamp: string): Json => ({
+      item_id: id,
+      user_id: 7,
+      timestamp,
+      item_type: "action_log",
+      action_log: { description: "You pinned a message" },
+    });
+    const texts = (): Array<string | null | undefined> =>
+      events
+        .filter((event) => event.type === "message")
+        .map(
+          (event) =>
+            (event.data as { message: { text?: string | null } }).message.text,
+        );
+
+    const client = new FakeInstagram();
+    client.pages = [[thread([timerLog("a1", "1700000001000000")])]];
+    const session = new InstagramUserSession(
+      context({}),
+      () => client.asClient(),
+      store,
+    );
+    await startSynced(session);
+    expect(texts()).toEqual(["You changed the disappearing message timer"]);
+
+    // A repeated action id with a new item id, plus an action without an id
+    // repeated at the same timestamp under another item id, must stay silent.
+    client.pages = [
+      [
+        thread([
+          timerLog("a1", "1700000001000000"),
+          timerLog("a2", "1700000002000000"),
+          pinnedLog("p1", "1700000003000000"),
+        ]),
+      ],
+    ];
+    await (
+      session as unknown as { syncInbox(): Promise<void> }
+    ).syncInbox();
+    expect(texts()).toEqual([
+      "You changed the disappearing message timer",
+      "You pinned a message",
+    ]);
+
+    client.pages = [
+      [
+        thread([
+          timerLog("a1", "1700000001000000"),
+          timerLog("a2", "1700000002000000"),
+          pinnedLog("p1", "1700000003000000"),
+          pinnedLog("p2", "1700000003000000"),
+        ]),
+      ],
+    ];
+    await (
+      session as unknown as { syncInbox(): Promise<void> }
+    ).syncInbox();
+    expect(texts()).toEqual([
+      "You changed the disappearing message timer",
+      "You pinned a message",
+    ]);
+    await session.stop();
+
+    // After a restart the same action id arriving with a newer cursor and a
+    // new item id must still be deduped from persisted state.
+    events = [];
+    const reconnected = new FakeInstagram();
+    reconnected.pages = [
+      [
+        thread([
+          timerLog("a1", "1700000001000000"),
+          timerLog("a2", "1700000002000000"),
+          pinnedLog("p1", "1700000003000000"),
+          timerLog("a3", "1700000004000000"),
+        ]),
+      ],
+    ];
+    const restarted = new InstagramUserSession(
+      context({}),
+      () => reconnected.asClient(),
+      store,
+    );
+    await startSynced(restarted);
+    expect(events.filter((event) => event.type === "message")).toEqual([]);
+    await restarted.stop();
   });
 
   it("resolves start before the initial inbox sync finishes and emits after release", async () => {

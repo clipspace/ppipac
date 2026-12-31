@@ -106,6 +106,11 @@ import {
 } from "./media.js";
 import { instagramSendToken } from "./tokens.js";
 import {
+  instagramActionLogDedupeKey,
+  isGenericInstagramActionLogText,
+  parseInstagramActionLog,
+} from "./action-log.js";
+import {
   instagramPollNativeId,
   isPollLikeItem,
   normalizeInstagramPoll,
@@ -3088,7 +3093,8 @@ export class InstagramUserSession implements MetaSession {
       return;
     }
     if (type === "action_log") {
-      const description = asString(asRecord(item["action_log"])?.["description"]);
+      const action = parseInstagramActionLog(item);
+      const description = action.text;
       if (description !== null) {
         const callStatus = callStatusFromActionLogDescription(description);
         if (callStatus !== null && hasInstagramCallFields(item)) {
@@ -3115,10 +3121,42 @@ export class InstagramUserSession implements MetaSession {
           return;
         }
       }
+      if (
+        description === null ||
+        isGenericInstagramActionLogText(description)
+      ) {
+        // No-op/placeholder action_log: the item is already marked seen and
+        // the thread cursor advances without emitting a synthetic divider.
+        return;
+      }
+      const dedupeKey = instagramActionLogDedupeKey({
+        threadId: thread.id,
+        itemId,
+        actionId: action.actionId,
+        timestamp: item["timestamp"] ?? timestamp,
+        text: description,
+      });
+      if (this.seen.has(dedupeKey)) return;
+      this.markSeen(dedupeKey);
+      const actionMetadata: Json = {
+        ...metadata,
+        activity_type: action.activityType,
+        activity_actor_ids:
+          action.actorIds.length > 0 ? action.actorIds : [senderId],
+        ...(action.targetIds.length > 0
+          ? { activity_target_ids: action.targetIds }
+          : {}),
+        ...(action.actionId === null ? {} : { activity_id: action.actionId }),
+      };
       this.emitMessage(
         thread,
-        { ...base, remote_id: itemId, kind: "system", text: description ?? "Chat updated." },
-        metadata,
+        {
+          ...base,
+          remote_id: itemId,
+          kind: "system",
+          text: description,
+        },
+        actionMetadata,
         timestamp,
       );
       this.emitItemReactions(thread, item, itemId, timestamp);
