@@ -113,6 +113,18 @@ bridge protocol (not part of the public API).
 >   below; web offline chat/outbox cache format is client-local with **no API
 >   change**; scheduled messages still do not carry `mentions`/`mention_all`
 >   (known gap below).
+> - 2026-12-31 second batch (later): voice-note transcription (`POST
+>   /api/v1/messages/{id}/transcribe`, `GET /api/v1/messages/{id}/transcript`;
+>   providers whisper/gemini/google/mock/none; see [Voice
+>   transcription](#voice-transcription)); Instagram feed/reel media stream
+>   proxy (`GET /api/v1/instagram/media/stream`, Bearer or signed token, Range
+>   206/416, SSRF allowlist; feed/reels/stories payload gains `stream_url`/
+>   `media_proxy_url`/`shortcode`/`media_id`/`permalink`; see [Instagram media
+>   stream proxy](#instagram-media-stream-proxy)); source-aware poll close/
+>   expiry (`ea616e21`: WhatsApp never closes/expires, close requires
+>   source/owner + bridge success else 409, create/send reject unsupported
+>   expiry); notification avatars on all push paths with signed
+>   `avatar`/`sender_avatar`, ETag/Cache-Control/304 (`b28d3010`).
 >
 > Check the OpenAPI file for exact request/response shapes.
 
@@ -584,9 +596,99 @@ open on demand, and `/restore/retry` still brings all of them.
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| POST | `/api/v1/media` | yes | Multipart upload (`file`, optional `kind`, `view_once`) |
+| POST | `/api/v1/media` | yes | Multipart upload (`file`, optional `kind`, `view_once`, and for voice notes `waveform` JSON array ≤64 peaks + `duration_ms`) |
 | GET | `/api/v1/media/:id` | yes | Download bytes; view-once rules apply |
 | GET | `/api/v1/media/:id/thumbnail` | yes | Download a generated thumbnail (base 512×512; optional `?w=128\|256\|512\|1280`, see [Thumbnails](#thumbnails)) |
+| POST | `/api/v1/messages/:id/transcribe` | yes | Start or read a voice-note transcription (`202` pending / `200` cached; see [Voice transcription](#voice-transcription)) |
+| GET | `/api/v1/messages/:id/transcript` | yes | Current transcript state `{message_id,status,text,language,error}` |
+| GET | `/api/v1/instagram/media/stream` | yes / signed | Authenticated proxy for Instagram feed/reel/story CDN media with Range support (see [Instagram media stream proxy](#instagram-media-stream-proxy)) |
+
+### Voice transcription
+
+Voice-note transcription (`26d8fd99` + `6124dc8a`; UI on mobile `263e0a58`,
+web `386ff99b`, desktop `deeeb438`) is asynchronous, single-flight per media
+and opt-in per message. Only audio/voice messages are accepted
+(`is_transcribable_audio`: `MediaKind::Audio`, message kind `voice`/`audio`,
+or MIME `audio/*`).
+
+| Method | Path | Auth | Response |
+| --- | --- | --- | --- |
+| POST | `/api/v1/messages/{id}/transcribe` | Bearer | `200` cached ready transcript; `202` `{status:"pending"}` when queued or already in flight; retry allowed for `failed`/`unavailable` |
+| GET | `/api/v1/messages/{id}/transcript` | Bearer | `200` `{message_id,status,text,language,error}` |
+
+- **Status values:** `none` (never requested), `pending`, `ready` (decrypted
+  `text`, optional `language`), `failed` (friendly `error` code, retryable),
+  `unavailable` (no STT provider configured). A `pending` row whose job is no
+  longer in flight (restart/lock) settles to `failed`
+  `transcription_interrupted` on `GET`.
+- **Errors:** `423` `vault_locked` while locked; `400` `not_audio` for
+  non-audio; `400` `transient_media` for view-once, ephemeral, expired,
+  deleted, hidden or tombstoned-chat media; `413` `audio_too_large` (>
+  `PPIPAC_STT_MAX_BYTES`, default 20 MiB); `400` `audio_too_long` (>
+  `PPIPAC_STT_MAX_DURATION_MS`, default 5 min); `404` for unknown message.
+  Provider errors map to stable friendly codes (for example
+  `audio_too_large`, `audio_too_long`, `transcription_interrupted`).
+- **Provider config:** `PPIPAC_STT_PROVIDER=whisper|gemini|google|mock|none`;
+  auto selects local whisper when `WHISPER_BIN` + `WHISPER_MODEL` are set,
+  else Gemini when `GEMINI_API_KEY` is set,
+  else Google Speech (`GOOGLE_SPEECH_API_KEY` or
+  `GOOGLE_APPLICATION_CREDENTIALS`), else disabled. `STT_LANGUAGE`
+  (BCP-47-ish hint, empty = auto), `WHISPER_THREADS`,
+  `GEMINI_STT_MODEL=gemini-transcribe-1`, `PPIPAC_STT_TIMEOUT_MS=120000`,
+  `PPIPAC_STT_MAX_BYTES=20971520`, `PPIPAC_STT_MAX_DURATION_MS=300000`,
+  `PPIPAC_STT_CONCURRENCY=2`. Live server logs
+  `provider=whisper ready=true`; Gemini free tier is 30 RPM / 300 RPD and may
+  use free-tier data to improve products; Google Cloud Speech V1 has 60
+  min/month free. Audio bytes, transcripts and API keys are never logged.
+- **Media fields:** `Media` gains `waveform` (array of ints 0–100, ≤64
+  peaks, or null), `transcription` (decrypted text when ready),
+  `transcription_status` (`none|pending|ready|failed|unavailable`),
+  `transcription_language`, `transcription_error` (stable friendly code).
+- **Privacy/storage:** ffmpeg decodes to 16 kHz mono 16-bit PCM WAV in private
+  temp files (mode `0600`, removed immediately); transcript is encrypted at
+  rest in encrypted vaults in `transcription_enc` with AAD
+  `media.transcription:<media_id>`; legacy plaintext rows auto-encrypt on
+  unlock; backup archive includes `transcription_enc` flag; completion
+  broadcasts WebSocket `message.updated`.
+
+### Instagram media stream proxy
+
+`GET /api/v1/instagram/media/stream` (`7d843f23`) gives mobile feed/reels an
+authenticated stable URL that resolves/fetches Meta's expiring signed CDN URLs
+server-side (fixes carrier `UnknownHostException` and stale cached feed URLs).
+
+- **Auth:** `Authorization: Bearer <token>` **or** query signed token
+  `account_id`, `user_id`, `token` (`<expires_hex>.<hmac>` HMAC-SHA256 over
+  user/account/resource with `BRIDGE_TOKEN`, 24 h TTL) plus the media target
+  (`url`, or `shortcode`/`media_id`, optional `index`/`media_index` for
+  carousel items). Missing/invalid auth is `401` `invalid_media_token` /
+  `missing bearer token`.
+- **Request/response:** forwards optional `Range` (including `206 Partial
+  Content` / `416 Range Not Satisfiable` with `Content-Range`/
+  `Accept-Ranges`), sends upstream `Accept-Encoding: identity`, caps media at
+  512 MiB, connect timeout 5 s / read timeout 20 s, redirects max 3 with DNS
+  revalidation per hop. Errors: `400 invalid_media_url` (not allowlisted),
+  `502 upstream_expired` (expired signed URL and no bridge refresh),
+  `502 upstream_unavailable`, `502 upstream_invalid_response`,
+  `502 upstream_too_large`, `403 blocked_media_url`, bridge auth/session
+  errors (`instagram_session_expired`, `rate_limited`).
+- **SSRF guard:** production requires HTTPS on allowlisted Meta CDN hosts
+  (`*.fbcdn.net`, `*.cdninstagram.com`, `*.fbsbx.com`), no URL credentials/odd
+  ports, rejects private/loopback literals and DNS answers, revalidates each
+  redirect hop; test-only private/loopback HTTP mocks gated by
+  `avatar_allow_private_network`.
+- **Refresh:** if the upstream URL is expired/transport-failing and
+  `shortcode` is present, the server refreshes through the bridge
+  `GET /accounts/{id}/instagram/media?shortcode=` (10 min in-memory cache, 256
+  entries) and retries once; refresh failure returns `502 upstream_expired`
+  unless bridge reports session/rate-limit error.
+- **Feed/reels/stories payload enrichment:** `InstagramFeedItem`,
+  `InstagramFeedMedia`, `InstagramPostMedia`, `InstagramReelItem`,
+  `InstagramStoryItem` gain optional `stream_url` + alias `media_proxy_url`
+  (absolute `<PUBLIC_URL>/api/v1/instagram/media/stream?...` signed URLs) and
+  optional `shortcode`/`media_id`; feed/reel items also get `permalink`
+  (`https://www.instagram.com/p|reel/<shortcode>/`). Root media URL fields
+  remain as fallback. `Cache-Control: private, max-age=3600, no-transform`.
 
 ### Link previews
 
@@ -919,6 +1021,20 @@ never overrides an explicit user stop and never inserts a duplicate message
 row. The internal `bridge_accounts.user_disconnected` column/flag is not part
 of the public account payload. Rules-engine forward/caption sends do not use
 this lazy self-heal yet.
+
+Source-aware poll capabilities (`ea616e21`, 2026-12-31): `Source::poll_capabilities`
+and `Poll::normalize_for_source` define which sources can close/expire native
+polls and whether the provider reports closed/expiry. WhatsApp polls are
+always open/votable (`can_close=false`, `can_expire=false`,
+`provider_closed=false`, `provider_expiry=false`); Instagram, Telegram,
+Discord and Matrix honor their capabilities (Telegram close/expiry, Discord
+expiry, Matrix close, Instagram provider closed/expiry only). `POST
+/api/v1/messages/{id}/poll/close` requires the source/owner and a successful
+bridge close; unsupported/denied closes return `409` (or bridge error) with
+**no local state mutation**; `POST /api/v1/chats/{id}/polls` and message send
+reject unsupported `expires_at`; merge no longer ORs stale closed/expiry flags;
+`heal_stale_polls` repairs stored stale closed/expired rows on unlock/startup
+(re-encrypt safe) and broadcasts `message.updated`.
 
 ### Pinned messages
 
@@ -1704,14 +1820,24 @@ ThreadLine) exposes these fields/methods (Kotlin `9fd5f48b`, `7b926ae9`,
   fields in the pending payload store so notification-seeded photos/videos
   download by the real media id instead of showing a placeholder. Older
   Android builds ignore the extra keys.
-- **Sender avatars:** every `renderBanner` schedules missing loads; per-sender
-  last-good bitmap cache (`sender-<sha>` disk+memory, seeded on URL cache hit,
-  prune), retry 3× 500/1500 ms for 408/425/429/5xx, connect 4 s/read 12 s,
-  4 workers, negative cache 12 s cleared on new push, shortcut `setPerson`.
-  JS `appendSentNotificationForMessage` wired for direct/retry/thread/poll/
-  outbox sent/share/feed sends (preview sanitized/truncated 200/localized
-  media labels/view-once hidden); clear on chat focus/foreground/mark-read/
-  mark-all-read and expo dismiss fallback.
+- **Sender avatars (`b28d3010`, `730e295b`, `516efa9d`, 2026-12-31):** every
+  notification push path (including locked-vault and call pushes) includes
+  signed `avatar` + `sender_avatar` URLs on lock-safe routes; avatar responses
+  serve `ETag`/`Cache-Control` and `304` (UA `ppipac-notifications` plus
+  native/JS callers), verified live. Android `renderBanner` loads missing
+  avatars with bounded backoff retries (408/425/429/5xx, 4 workers), persists
+  and reuses per-sender URLs, repairs rows from the latest push, never uses
+  the chat icon as a group sender photo, sets shortcut Person icon + summary
+  icon, calls `setImportant(true)`, relaxes repost gating and falls back to
+  1:1 avatar; per-sender last-good bitmap cache (`sender-<sha>` disk+memory,
+  seeded on URL cache hit, prune), negative cache cleared on new push. JS
+  canonicalizes signed `sender_avatar`/`avatar` to API routes + aliases,
+  preserves/merges on seed eviction, falls back
+  sender→participant→API→last-good→direct chat, and never uses the group
+  composite. Native needs APK 0.9.6/66; JS `appendSentNotificationForMessage`
+  wired for direct/retry/thread/poll/outbox sent/share/feed sends (preview
+  sanitized/truncated 200/localized media labels/view-once hidden); clear on
+  chat focus/foreground/mark-read/mark-all-read and expo dismiss fallback.
 
 ## WebSocket events
 

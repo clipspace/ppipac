@@ -1,5 +1,248 @@
 # ppipac project status
 
+2026-12-31 second batch (later): **voice recording/transcription
+(mobile+web+desktop), WhatsApp poll false-close fix, Android notification
+sender avatars, reels default unmute + Instagram media proxy, WhatsApp-style
+typing bubble, placeholder heal, APK 0.9.6/66, desktop 0.2.8/0.2.9/0.2.10,
+OTA runtime 0.9.4 `4c2a558f`, live server/web deploys, Laravel countdown +
+Caddy perf, Orbit `beta-design`, Blood port prep**.
+- **Voice messages — recording upgrades:**
+  - Mobile `827a7e9a`: live 32-bar waveform via `isMeteringEnabled` metering
+    (real peaks JSON ≤64 peaks), elapsed + countdown `0:56`, distinct
+    pause/resume + dimmed paused overlay, 700 ms minimum, 60 s auto-stop + 5 s
+    haptic alert, waveform JSON + duration uploaded through outbox, real peaks
+    in bubble + tap-to-seek with fallback; 6 i18n keys ×19 locales; 243 files /
+    3227 tests.
+  - Web `03427ecc`: `AnalyserNode` 28-bar waveform, `MediaRecorder`
+    pause/resume + `RecordingClock`, countdown `0:56`, min/max durations,
+    waveform/duration upload via `mediaUploadFields`/outbox/scheduled; 6 keys
+    ×19; 66 files / 1022 tests.
+  - Desktop `338b3012`: playback parity with Symphonia (m4a/AAC/mp3/ogg/wav/
+    flac) + runtime `oxideav-sysaudio`, play/pause, waveform progress + click
+    seek/elapsed/total, loading/unsupported/error states, cross-track pause,
+    server waveform/transcription wired; new deps Symphonia MPL-2.0 +
+    oxideav-sysaudio/dlsym/oscall MIT; core 214+26+6 / app 67 / ffi 22.
+  - **Skipped:** desktop microphone recording/capture + countdown not
+    implemented (needs mic capture permission + encoder); playback/waveform/
+    seek present. Gap recorded here + `docs/CLIENT-PARITY.md`; **explicit user
+    OK pending** for closing.
+- **Voice messages — transcription:**
+  - Server `26d8fd99` + `6124dc8a`: providers
+    `PPIPAC_STT_PROVIDER=whisper|gemini|google|mock|none` (auto
+    whisper→gemini→google→disabled; local `whisper-cli` b5907 +
+    `ggml-base.bin` checksum-verified installed gitignored `.tools/whisper/`,
+    smoke-tested with flite; Gemini `gemini-transcribe-1` free tier + Google
+    Cloud Speech V1 60 min/month free + deterministic mock).
+    `POST /api/v1/messages/{id}/transcribe` (`202` pending / `200` cached /
+    `423` locked / `400` `not_audio` / `413` `audio_too_large` / `400`
+    `audio_too_long` / `400` `transient_media`), `GET
+    /api/v1/messages/{id}/transcript` returns `{message_id,status,text,
+    language,error}`, `status none|pending|ready|failed|unavailable`;
+    encrypted at rest `transcription_enc` AAD
+    `media.transcription:<media_id>` + legacy plaintext auto-encrypt; transient
+    view-once/deleted/expired rejection; ffmpeg 16 kHz mono whitelist; 20 MiB /
+    5 min / 120 s job limits; semaphore 2; single-flight; stale pending
+    settled on read; WS `message.updated`; server **886 passed / 0 failed / 1
+    ignored**. Live `deploy/.env` has `PPIPAC_STT_PROVIDER=whisper` +
+    `WHISPER_BIN`/`WHISPER_MODEL`/`WHISPER_THREADS`/`STT_LANGUAGE`; server log
+    `provider=whisper ready=true`. Local whisper default is privacy-safe;
+    Gemini free tier caveat (30 RPM / 300 RPD, free-tier data may be used).
+  - Mobile `263e0a58`: Transcribe/Přepisuji…/transcript disclosure/copy/share,
+    API POST/GET, 1.75 s × 60 s poll + WS merge, 18 keys ×19; 245 files / 3277
+    tests.
+  - Web `386ff99b`: `VoicePlayer` disclosure/transcribe states, polling
+    1.75 s × 30, 23 `voice.*` keys ×19; 68 files / 1063 tests.
+  - Desktop `deeeb438`: voice card transcribe/loading/error/copy/share, API
+    helpers, polling, recovery/focus, `501 unsupported`; core 220+26+6 / app
+    75 / ffi 22.
+  - Deployed server + web 2026-12-31 15:46:47 CET, backup
+    `/tmp/opencode/ppipac-deploy-20261231-154647`, web BUILD_ID
+    `j2dldlZpPMrBpbTCv12ZW`, server sha `e31acdb8…`; OTA runtime 0.9.4
+    `09c4510a-76d7-541a-aea3-93fe12c1fa70` (created 14:48:27Z, bundle
+    12,180,334 B, hash
+    `3__kheAWY_5eqhSNhR8mBjRnqoIVSPWjfGZDbaPtmuk`, backup
+    `pre-transcribe`); desktop 0.2.10 `53ef4db3` tag/workflow `52985262204`
+    success 5/5, 14 assets; live vault unlock required.
+- **WhatsApp polls false closed fix:** root causes were (1) server close
+  endpoint swallowed bridge error/unconditionally closed, (2) sticky OR merge
+  of closed/expiry, (3) web composer showed expiry for WhatsApp, (4) server
+  accepted unsupported expiry. Server `ea616e21`: capability matrix
+  `poll_capabilities`/`normalize_for_source`, close requires source/owner +
+  successful bridge else `409`/error with no local mutation, create/send
+  reject unsupported expiry, storage `heal_stale_polls` re-encrypt safe, state
+  heal on unlock/startup + broadcast; tests **873 passed / 1 ignored** (newer
+  than prior 872 count). Mobile `797815bd`: source-aware helpers, WhatsApp
+  always open/votable, IG/Discord/Telegram/Matrix respected, composer omits
+  expiry; 243 files / 3231 tests. Web `b4565e37`: source-aware, composer hides
+  expiry + strips it; 66 files / 1030 tests. Desktop `b0f6ac8e`: source-aware
+  helpers/view/composer; core 218+26+6 / app 68 / ffi 22. Deployed in
+  13:24:44 deploy backup `/tmp/opencode/ppipac-deploy-20261231-132444` (with
+  server avatar push `b28d3010`, 872 passed / 1 ignored); web BUILD_ID
+  `G6Q2oOIJT7teRnBmsBfPV`; vault unlocked 12:48Z; live bad poll `73a3848e…`
+  heal-write not observed but reads normalize via `get_message`.
+- **Android notification sender avatars:** root causes (missing
+  `sender_avatar` in locked/call push paths, native negative cache 403/404
+  permanent, repost gated by activeNotifications/slot, shortcut icon missing, no fallback; live server cache/signed URLs verified). Server
+  `b28d3010`: all notify paths signed `avatar` + `sender_avatar`, lock-safe
+  routes, ETag/Cache-Control/304 with UA `ppipac-notifications`; 872 passed /
+  1 ignored. Native `730e295b`: bounded backoff retries, per-sender URL
+  persisted/reused, latest push repairs row, group never uses chat icon as
+  sender photo, shortcut Person icon, summary icon, `setImportant(true)`,
+  relaxed repost, 1:1 avatar fallback; Kotlin 25 tests + compile OK. JS
+  `516efa9d`: canonicalize signed `sender_avatar`/`avatar` to API routes,
+  aliases, preserve/merge on seed eviction, fallback
+  sender→participant→API→last-good→direct chat, never group composite; 243
+  files / 3241 tests. Native requires **APK 0.9.6/66** (released).
+  **Skipped:** OS notification avatars are Android-native only (web
+  Notification single icon, desktop chat-level, iOS no MessagingStyle); gap +
+  reason recorded here + `docs/CLIENT-PARITY.md`, **explicit user OK
+  pending**.
+- **Reels/feed — default unmuted:** mobile `00d677a7` (`InstagramPostViewer`
+  uses `useFeedSound`, default on/persisted/no reset; inline cards muted; 241
+  files / 3194 tests) + main backport `3f8b4458` pushed `origin/main` (old
+  `instagram-reels.tsx` `useFeedSound`/pref; 125 files / 1647 tests); web
+  `7b599a12` (media-lightbox attempts unmuted play, `NotAllowedError` fallback
+  muted + localized `media.tapToUnmute` ×19, first gesture unmutes, manual
+  mute wins; 64 files / 989 tests; deployed 10:37:17 backup
+  `/tmp/opencode/ppipac-deploy-20261231-103717`, web BUILD_ID
+  `3XSN6qGYo7qd2h3loBMe-`); desktop has no video/reels surface → skip note.
+- **Feed reel `UnknownHost` playback:** server `7d843f23` adds
+  `GET /api/v1/instagram/media/stream` (Bearer **or** signed token 24 h,
+  Range `206`/`416` headers, `Accept-Encoding: identity`, 512 MiB/timeouts,
+  SSRF HTTPS allowlist `*.fbcdn.net`/`*.cdninstagram.com`/`*.fbsbx.com` +
+  private/loopback reject + redirect DNS check max 3, refresh via bridge
+  `GET /accounts/{id}/instagram/media?shortcode=` with 10 min cache / `502
+  upstream_expired`; feed/reels/stories payload adds
+  `stream_url`/`media_proxy_url`/`shortcode`/`media_id`/`permalink`; **890
+  passed / 0 failed / 1 ignored**). Deployed 18:45:39 backup
+  `/tmp/opencode/ppipac-deploy-20261231-184539`, server sha `d75d2d15…`,
+  proxy auth/smoke OK, vault locked after restart → unlock PIN, bridge-meta
+  IG disconnected while locked; live Range 206 not smoke-tested due locked;
+  web unchanged BUILD_ID `j2dldlZpPMrBpbTCv12ZW`. Mobile `9ad9af83`: proxy
+  preferred relative/signed/fallback CDN, cache uses proxy, cache
+  invalidate/re-key/refresh on retry, friendly Exo/Java error mapper
+  offline/expired/notFound/unsupported/generic for reels + video-player, real
+  retry refetch post + pool/cache update + remount + spinner, Open in
+  Instagram permalink, 4 i18n keys ×19; 246 files / 3303 tests. OTA
+  `4c2a558f-8e3b-5ace-a3dc-bf7f839ad3a7` created 17:46:53Z bundle 12,219,078 B
+  hash `RWtRLk-ncWBjq7jhJDzJz_KcqnbdxDQMDbXUp6d34xqc` (backup
+  `pre-feed-proxy`), applies runtime 0.9.4. **Skipped:** web/desktop have no
+  feed/reels UI; server proxy shared for future.
+- **Typing indicator WhatsApp-style:** mobile `931923ce` (per-user typing
+  state `lib/typing-state.ts`, 5 s TTL/6 s visibility, own filter, cleanup,
+  removed header dots, typing bubble as inverted FlashList header above
+  composer incl empty chat/keyboard/RTL/reduced motion/group avatar names,
+  `chat.typingOne/Two/Many` ×19; 241 files / 3188 tests); web `b7e47e71`
+  (per-user map, bubble in scroll log above composer, group names,
+  `role=status`, near-bottom scroll, i18n ×19; 63 files / 973 tests); desktop
+  `ec7a2eba` (`TypingStore` per-chat/user, TTL, header removed, 3-dot canvas
+  bubble at end `message_list` incl empty, group avatar/name, reduce-motion
+  static, labels typing…/X is typing…/X and Y…/N people…; core 210+26+6 / app
+  52 / ffi 22). Desktop includes in 0.2.10 later (was 0.2.8/0.2.9).
+- **Reel placeholder heal:** mobile `f87ce043` (`needsCanonicalHeal` all
+  rows/pages, `canonicalHealSignature` in `staleHeadKey`/`headFetchRef`,
+  canonical beats seeds, late seed replay safe, spinner + neutral
+  `media.notificationPlaceholder` "Loading attachment…"/"Načítám přílohu…"
+  ×19; 241 files / 3193 tests); web `5d02d9e3` (all-rows `isHeadStale` scan,
+  `canonicalHealSignature` dedupe, seed merge, loading status + i18n copy ×19;
+  63 files / 982 tests); desktop `7f3b6d44` (retry failed media bounded
+  backoff/dedupe on chat open/focus/foreground/`SyncDone` + canonical heal;
+  core 213+26+6 / app 56 / ffi 22); desktop has no notification seed path.
+- **Releases/versions:** OTA runtime **0.9.4** latest
+  `4c2a558f-8e3b-5ace-a3dc-bf7f839ad3a7`; APK **0.9.6/66** (`146a6be1`, APK
+  47,367,770 B sha256
+  `a0ef26a5388af202622894a3fb8f6a0bfdb4514e5eff65fb62e56767f22155f1`,
+  signer debug cert `fac61745…` same, release `mobile-v0.9.6-beta`, rollback
+  backup `/tmp/opencode/apk-0.9.5-backup-20261231-133506`; Cloudflare bare
+  `/dl` stale 0.9.5 until TTL, self-updater OK via `latest.json` no-store +
+  immutable GitHub asset); desktop **0.2.8** `3af7c6e3` (typing + media
+  retry), **0.2.9** `4f906172` (voice playback + poll fix; workflow
+  52963631046 success 5/5, 14 assets), **0.2.10** `53ef4db3` (voice
+  transcription UI; workflow 52985262204 success 5/5, 14 assets); previous
+  0.2.7/0.2.6 exist. Web deploys: 02:58:48 backup 025658 BUILD
+  `5e3VNuDHYzo_434RWFB8B`; 10:11:33 backup 101133 BUILD
+  `KbqGHeSluTL1EZ1hQxjul`; 10:37:17 backup 103717 BUILD
+  `3XSN6qGYo7qd2h3loBMe-`; 13:24:44 backup 132444 BUILD
+  `G6Q2oOIJT7teRnBmsBfPV`; 15:46:47 backup 154647 BUILD
+  `j2dldlZpPMrBpbTCv12ZW`; 18:45:39 backup 184539 server proxy, web BUILD
+  unchanged. Backups symlink `/tmp/opencode/ppipac-deploy-latest` (currently
+  →132444 as of docs write); disk cleanup freed ~25.6G (185G used/26G free
+  after cleanup; `df -h /` at docs write 194G used/17G free, 93%).
+- **Laravel websites / countdown / perf / Caddy:** countdown release
+  `2027-01-01T13:00+01:00` live on `ppipac.solta.tech` (feature card) +
+  `clipspace.solta.tech` (compact band), config `RELEASE_AT`,
+  `HandleInertiaRequests` `release` prop, `ReleaseCountdown.jsx` +
+  `lib/countdown`, EN/CZ, hydration-safe, reduced-motion, PHPUnit 54/635 + JS
+  7, Vite build, container bind-mount no restart, commit `4bbaf41` in
+  `clipspace-laravel` main (no remote). Caddy perf:
+  `/home/jachym/web/Caddyfile` backup `Caddyfile.bak-20261231-115133`,
+  immutable cache `/build/assets/*` + OTA
+  `assets/_expo/static/js/android/*`, `i.sh` `text/plain` compressed, encode
+  zstd gzip already; reload OK; sizes HTML 3.1k→1.3k, Laravel JS 360k→116k,
+  CSS 73k→15k, Next home 64.6k→13.7k, 15 chunks 3.81M→1.05M; Cloudflare TTL
+  caveat for `/build/assets` & OTA. Earlier Laravel DNS blockers remain
+  (`app.ppipac.solta.tech` NXDOMAIN; `clipspace.djt-group.com` old Vercel;
+  `ppipac.djt-group.com` dead CNAME; steps for Jáchym recorded).
+- **Orbit redesign (`beta-design` branch, worktree
+  `/home/jachym/ai_slop/ppipac-beta-design`, standalone "Orbit / Soft Signal"
+  no ppipac/PHP/Laravel context, Rust-only mock backend):** spec
+  `/tmp/opencode/new-design-spec.md` 227 lines; separate branch `beta-design`
+  pushed origin; docs `docs/NEW-DESIGN.md`,
+  `ORBIT-UI-CHECKLIST.md` (82 items),
+  `ORBIT-COMPONENT-ARCHITECTURE.md` (+§10 open-source strategy),
+  `ORBIT-PERFORMANCE.md` + `scripts/orbit-budget-check.mjs`; Kotlin Compose
+  app `mobile-kotlin/` (`dev.halo.newdesign`/Orbit; 50 components + catalog
+  screen, all expanded screens/gestures/animations, data saver, bitmap LRU,
+  R8 release APK 2.70MB, debug 13.14MB, 36 tests,
+  `assembleDebug/Release --offline` pass; commit `d72a0dde`), JS engine
+  `web/js/**` (core/gestures/components, low-data/lazy/net cache/ETag/
+  compress, lab, 255 smoke + Chromium tests; `3fcc787a`), catalog
+  `web/catalog.html` 48 components (`3910c182`), index `web/index.html`
+  (`891c00fd`, lean HTML 3.1KB br/CSS 6.9KB/JS 14.8KB br), stories-reels
+  prototype `00c6c8ee` (Embla+interact.js MIT vendored), gallery-media
+  `5bba65de` (SortableJS MIT vendored), Rust Axum backend `backend-rust/`
+  `3546b707` (13/13 tests, clippy/fmt, gzip/br/deflate, ETag/304, WS+SSE,
+  perf script), open-source strategy/licenses per-component,
+  `mobile-kotlin/OPEN-SOURCE.md`, `web/js/OPEN-SOURCE.md`. **Pending/honest
+  gaps:** uncommitted worktree files (modular CSS split, chat-extras,
+  threads-search, vendored qrcode/sortable, photos) still present at docs
+  time (HEAD `891c00fd`, `origin/beta-design` same) — being
+  integrated/committed by a follow-up agent; full 82-check QA report pending;
+  real backend not wired into web/Kotlin beyond typed placeholder/mock;
+  WebRTC/calls placeholder; no real device/60fps/T-Mobile measurement; budget
+  checker aggregate fails though index entry passes;
+  `prototypes/chat-extras.html` & `threads-search.html` uncommitted.
+- **Blood port prep:** Blood 0.0.28 installed `~/.blood` (`~/.blood/bin/blood`),
+  skill read, worktree `/home/jachym/ai_slop/ppipac-blood` branch `blood-port`
+  from beta `53ef4db3`, commit `cfb0814e` pushed (`origin/blood-port` same);
+  `blood/BLOOD-PORT-PLAN.md` mapping 186,609 Rust LOC / 82 files (server
+  142.5k/51/887 test markers, desktop 44k, Orbit backend-rust 11.6k/28/13
+  tests); smoke `blood/smoke` `blood check` OK, `blood test --engine vm` 2/2,
+  lint 0 errors; **blocker:** no clang/lld/wasm-ld/Vulkan/wgpu-native (needed
+  for native/wasm/UI builds; VM tests work); no actual Rust port started
+  (only after current batch done).
+- **Other:** daily social-platforms update automation active (4 runs 0 fail,
+  last 2026-12-31 05:00→05:19, next 2027-01-01 05:00; digest in session +
+  daily Czech ppipac DM queued when vault locked; `.run/clip-pal-research.json`
+  absent but automation DB active; findings today node-forge 1.7.0, js-yaml
+  4.3.3, ws 8.23.4 (4 High), desktop zbus/zvariant RUSTSEC, form-data 2.5.7,
+  fastify 5.12.10 pending; main session hadn't actively read digests — note
+  ack pending).
+- **Parity skips recorded with reason + user OK pending** (details in
+  `docs/CLIENT-PARITY.md` §2 and below): desktop microphone recording/capture
+  + countdown; OS notification sender avatars Android-native only; feed/reels
+  UI absent on web+desktop (server proxy shared).
+- **Open items/validation:** live vault unlock PIN after 18:45 deploy →
+  verify transcription UI live + bridge-meta IG reconnect + Range 206 smoke
+  through proxy; bad poll `73a3848e…` heal-write unobserved (reads normalize);
+  desktop host offline self-update untested; Cloudflare TTL for `/dl` and
+  `/build/assets`/OTA; Laravel djt-group domains + `app.ppipac.solta.tech` DNS
+  still blockers; Orbit follow-up commit + 82-check QA + real backend wiring;
+  Blood toolchain blocker; skip acknowledgments from user; digest
+  acknowledgement; earlier open items remain (desktop Drive restore/offload
+  UI, web/desktop residual parity, real device/OTP/Drive OAuth tests, 5,501
+  old WA group rows replay, Wookie saved name, Snapchat live validation).
+
 2026-12-31 release/web/Laravel batch: **web YORD redesign deployed, mobile
 0.9.5/65 + OTA runtime 0.9.4 republished, desktop 0.2.6/0.2.7 released,
 Laravel websites live on `solta.tech`**.

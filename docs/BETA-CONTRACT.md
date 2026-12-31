@@ -191,8 +191,21 @@ migrated. New sources always have an account.
   bridge `group` event and is also pushed as `chat.participants`.
 - `POST /api/v1/messages/:id/vote` `{ option_ids: string[] }` — vote on a local
   poll; for native polls this is `409` unless the source supports bot voting.
-- `POST /api/v1/messages/:id/poll/close` — close a local poll / native poll where
-  supported.
+- `POST /api/v1/messages/:id/poll/close` — close a local poll / native poll
+  where supported (source/owner + bridge success required; unsupported/denied
+  returns `409` with no local mutation).
+- Voice-note transcription (`26d8fd99` + `6124dc8a`, 2026-12-31):
+  `POST /api/v1/messages/:id/transcribe` (`202` pending / `200` cached ready /
+  `423 vault_locked` / `400 not_audio` / `413 audio_too_large` / `400
+  audio_too_long` / `400 transient_media`) and `GET
+  /api/v1/messages/:id/transcript` `{message_id,status,text,language,error}`
+  with `status none|pending|ready|failed|unavailable`; see
+  [Voice-note transcription](#voice-note-transcription) below.
+- Instagram media stream proxy (`7d843f23`, 2026-12-31):
+  `GET /api/v1/instagram/media/stream` (Bearer or signed token, Range
+  206/416, SSRF allowlist, bridge refresh) and feed/reels/stories payload
+  fields `stream_url`/`media_proxy_url`/`shortcode`/`media_id`/`permalink`;
+  see [Instagram media stream proxy](#instagram-media-stream-proxy) below.
 - `GET /api/v1/messages/:id/poll` — current poll state (or use message fetch).
 - `POST /api/v1/messages/:id/react` `{ emoji, remove? }` — add, remove, or toggle
   the current user's reaction; returns the updated message and emits
@@ -371,6 +384,21 @@ allows. Native polls whose tally the bridge could not count come back with
 `counts_partial: true`; with every count at zero that means the tally is
 *unknown*, and clients must not render it as `0 votes`.
 
+Source-aware close/expiry (`ea616e21`, 2026-12-31): `Source::poll_capabilities`
+and `Poll::normalize_for_source` are the source of truth used by merge, create/
+send, close and reads. WhatsApp has no provider close/expiry and never reports
+a provider-finalized state, so its polls always stay open/votable; Telegram
+supports close+expiry; Discord supports expiry + provider closed; Matrix
+supports close; Slack/Instagram/others follow their capabilities (Instagram
+provider closed/expiry only). `POST /api/v1/messages/:id/poll/close` requires
+the source/owner and a successful bridge close; if the bridge rejects/errors,
+the server returns `409` (or the bridge error) and does **not** mutate local
+state. Creating/sending a poll with an unsupported `expires_at` is rejected;
+incoming merge no longer ORs closed/expiry flags; `heal_stale_polls` repairs
+stale stored closed/expired rows on unlock/startup (re-encrypt safe) and
+broadcasts `message.updated`. Client composers hide/omit expiry for sources
+without expiry; mobile/web/desktop helpers respect the same matrix.
+
 ## Rules engine (v1)
 
 Rules are per-user automations evaluated on the server after a message is
@@ -407,6 +435,79 @@ inserted. The JSON is versioned and validated before storage:
 Routes: `GET/POST /rules`, `GET/PATCH/DELETE /rules/{id}`,
 `POST /rules/{id}/enable`, `POST /rules/reorder`, `POST /rules/preview`,
 `GET /rules/{id}/runs`. Preview is read-only and samples the newest messages.
+
+## Voice-note transcription
+
+Shipped `26d8fd99` + `6124dc8a` (server) with mobile `263e0a58`, web
+`386ff99b`, desktop `deeeb438` UI. Contract details in `docs/API.md` §Voice
+transcription; shared rules every client/bridge relies on:
+
+- **Endpoints:** `POST /api/v1/messages/:id/transcribe` starts/reads a
+  transcription (returns `200` cached `ready`, `202` pending when queued or in
+  flight, retry allowed for `failed`/`unavailable`); `GET
+  /api/v1/messages/:id/transcript` returns
+  `{message_id,status,text,language,error}` with `status`
+  `none|pending|ready|failed|unavailable`.
+- **Errors:** `423 vault_locked` while locked; `400 not_audio`; `400
+  transient_media` for view-once/ephemeral/expired/deleted/hidden/tombstoned
+  media; `413 audio_too_large` (> 20 MiB default); `400 audio_too_long` (> 5
+  min default); `404` for missing message. Friendly failure codes include
+  `transcription_interrupted` (stale pending settled on read).
+- **Providers/env:** `PPIPAC_STT_PROVIDER=whisper|gemini|google|mock|none`
+  (auto whisper→gemini→google→disabled); local `whisper-cli` b5907 +
+  `ggml-base.bin` in gitignored `.tools/whisper/` (privacy-safe default;
+  live log `provider=whisper ready=true`), Gemini `gemini-transcribe-1` free
+  tier (30 RPM / 300 RPD, free-tier data may be used) or Google Cloud Speech
+  V1 (60 min/month free), deterministic mock for tests. `WHISPER_BIN`,
+  `WHISPER_MODEL`, `WHISPER_THREADS`, `STT_LANGUAGE`, `GEMINI_API_KEY`,
+  `GEMINI_STT_MODEL`, `GOOGLE_SPEECH_API_KEY`,
+  `GOOGLE_APPLICATION_CREDENTIALS`, `PPIPAC_STT_TIMEOUT_MS=120000`,
+  `PPIPAC_STT_MAX_BYTES=20971520`, `PPIPAC_STT_MAX_DURATION_MS=300000`,
+  `PPIPAC_STT_CONCURRENCY=2`.
+- **Media fields:** `waveform` (0–100 ints, ≤64 peaks uploaded on media
+  upload; mobile live 32 bars / web 28 bars), `transcription`,
+  `transcription_status`, `transcription_language`, `transcription_error`;
+  upload accepts optional `waveform` JSON + `duration_ms`.
+- **Privacy/storage/lifecycle:** ffmpeg decodes to 16 kHz mono 16-bit PCM WAV
+  in private mode `0600` temp files removed immediately; audio bytes,
+  transcripts and API keys never logged; transcript encrypted at rest in
+  encrypted vaults (`transcription_enc`, AAD
+  `media.transcription:<media_id>`) + legacy plaintext auto-encrypted at
+  unlock, backup archive carries the flag; transient media never decrypted or
+  persisted; single-flight per media, semaphore 2, 120 s job timeout; WS
+  `message.updated` broadcast on state changes. Clients poll (mobile 1.75 s
+  ×60 s, web 1.75 s ×30 s) + merge WS updates. Desktop surfaces `501
+  unsupported` if the server lacks transcription.
+
+## Instagram media stream proxy
+
+Shipped `7d843f23` (server) + mobile `9ad9af83` OTA; contract details in
+`docs/API.md` §Instagram media stream proxy.
+
+- **Endpoint/auth:** `GET /api/v1/instagram/media/stream` accepts Bearer auth
+  **or** query signed token (`account_id`, `user_id`, `token` =
+  `<expires_hex>.<hmac>`, 24 h TTL HMAC-SHA256 with `BRIDGE_TOKEN`) plus
+  `url` or `shortcode`/`media_id` (+ `index`/`media_index`). Invalid/missing
+  auth `401 invalid_media_token`.
+- **Range/limits:** forwards `Range` with `206`/`416` + `Content-Range`/
+  `Accept-Ranges`; upstream `Accept-Encoding: identity`; 512 MiB cap; connect
+  5 s / read 20 s; redirects max 3 with DNS revalidation per hop.
+- **SSRF:** production HTTPS only on `*.fbcdn.net`, `*.cdninstagram.com`,
+  `*.fbsbx.com`; no credentials/odd ports; reject private/loopback literals
+  and DNS answers; blocked redirect `403 blocked_media_url`; invalid source
+  `400 invalid_media_url`; test-only private/loopback HTTP mock gated by
+  `avatar_allow_private_network`.
+- **Refresh/errors:** expired/transport failure with `shortcode` refreshes via
+  bridge `GET /accounts/{id}/instagram/media?shortcode=` (10 min cache, 256
+  entries), retries once; else `502 upstream_expired` (`upstream_unavailable`/
+  `upstream_invalid_response`/`upstream_too_large`), session/rate-limit errors
+  passed through.
+- **Payload fields:** feed/reels/stories items/media gain optional
+  `stream_url` + alias `media_proxy_url` (absolute signed proxy URL),
+  `shortcode`/`media_id`, and feed/reel `permalink`
+  (`https://www.instagram.com/p|reel/<shortcode>/`). Direct CDN URL fields
+  remain fallback. Web and desktop have no feed/reels UI (recorded skip);
+  proxy is shared for future clients.
 
 ## Internal bridge protocol
 

@@ -54,6 +54,7 @@ Copy `deploy/.env.example` to `deploy/.env` (mode `0600`) and set at least:
 | `DOWNLOAD_HISTORY_MEDIA` | `1` archives images/videos/documents from history sync; `0` stores empty bubbles with no file |
 | `MEDIA_BACKFILL_ON_START` | `1` runs one bounded backfill at connect; the same pass is `POST /sessions/<user>/media/backfill` |
 | `POLL_STATE_DIR` | directory for encrypted per-user poll-state sidecars; default `.run` for `run.sh`/systemd, while Compose mounts `ppipac-bridge-state` at `/app/.run` |
+| `PPIPAC_STT_PROVIDER` | optional voice-note transcription (`whisper\|gemini\|google\|mock\|none`); auto picks whisper→gemini→google→disabled; see §12 |
 
 A real account should keep `DOWNLOAD_HISTORY_MEDIA=1`. When it is `0` the
 bridge logs a warning at startup and counts every skipped file, and repeated
@@ -590,3 +591,120 @@ An OpenCode automation keeps the bridge/source adapters fresh:
   djt-group; tunnel ingress `127.0.0.1:18099`; AAAA alternative
   `2a00:1028:8392:3156:ba85:84ff:fea0:afd5`. DM/ask sent
   `laravel-dns-blockers-20261230` (agent-notify ok; phone/mail failed).
+
+## 12. 2026-12-31 second batch — voice transcription, deploys, releases, caching
+
+### Deploy backups and live web builds
+
+- Deploy backups (each taken before server/web restart, restored by copying
+  the backup directory back and restarting the user unit):
+  `/tmp/opencode/ppipac-deploy-20261231-025658` (02:58:48, web BUILD
+  `5e3VNuDHYzo_434RWFB8B`), `…-101133` (10:11:33, BUILD
+  `KbqGHeSluTL1EZ1hQxjul`), `…-103717` (10:37:17, BUILD
+  `3XSN6qGYo7qd2h3loBMe-`), `…-132444` (13:24:44, BUILD
+  `G6Q2oOIJT7teRnBmsBfPV`, server poll/avatar fixes), `…-154647` (15:46:47,
+  BUILD `j2dldlZpPMrBpbTCv12ZW`, server transcription), `…-184539` (18:45:39,
+  server Instagram media proxy, web BUILD unchanged
+  `j2dldlZpPMrBpbTCv12ZW`). Symlink `/tmp/opencode/ppipac-deploy-latest`
+  currently points at `…-132444` as of docs write. Disk cleanup freed ~25.6G
+  (185G used / 26G free after; `df -h /` at docs write 194G used / 17G free,
+  93%).
+- Live steps after each server restart: vault locked → **user PIN unlock**
+  required. After 13:24:44 vault was unlocked 12:48Z; live bad poll
+  `73a3848e…` heal-write was not observed, but reads normalize via
+  `get_message`. After 18:45:39 vault was locked, bridge-meta Instagram showed
+  disconnected while locked; live Range `206` proxy smoke was not exercised
+  due locked state (auth + basic smoke OK). Verify after unlock:
+  `POST /api/v1/messages/{id}/transcribe` + transcript UI, IG reconnect, and a
+  ranged `GET /api/v1/instagram/media/stream?...` returning `206`.
+- Web deploys did `tsc --noEmit`, vitest, `next build`; live build verified
+  from `apps/web/.next/BUILD_ID`. Earlier Laravel DNS blockers unchanged:
+  `app.ppipac.solta.tech` NXDOMAIN, `clipspace.djt-group.com` old Vercel,
+  `ppipac.djt-group.com` dead CNAME.
+
+### Voice-note transcription environment (`deploy/.env`)
+
+- `PPIPAC_STT_PROVIDER=whisper|gemini|google|mock|none`; when unset, auto
+  picks local whisper if both paths are set, else Gemini when
+  `GEMINI_API_KEY` is set, else Google Speech, else disabled.
+- Local whisper: `whisper-cli` b5907 + `ggml-base.bin` are installed in
+  gitignored `.tools/whisper/` (checksum verified, flite smoke-tested). Live
+  `deploy/.env` sets `PPIPAC_STT_PROVIDER=whisper`, `WHISPER_BIN`,
+  `WHISPER_MODEL`, `WHISPER_THREADS`, `STT_LANGUAGE`; server log confirms
+  `provider=whisper ready=true`. Local whisper is the privacy-safe default.
+- Optional cloud: `GEMINI_API_KEY` with `GEMINI_STT_MODEL=gemini-transcribe-1`
+  (free tier caveat: 30 RPM / 300 RPD and free-tier data may be used to
+  improve products), or `GOOGLE_SPEECH_API_KEY` /
+  `GOOGLE_APPLICATION_CREDENTIALS` (Google Cloud Speech V1, 60 min/month
+  free). Never commit `deploy/.env`; keep mode `0600`.
+- Limits: `PPIPAC_STT_TIMEOUT_MS=120000` (120 s job),
+  `PPIPAC_STT_MAX_BYTES=20971520` (20 MiB),
+  `PPIPAC_STT_MAX_DURATION_MS=300000` (5 min),
+  `PPIPAC_STT_CONCURRENCY=2`; ffmpeg decodes to 16 kHz mono WAV in private
+  temp files; semaphore 2 + single-flight per media; transcript encrypted at
+  rest (`transcription_enc`, AAD `media.transcription:<media_id>`), legacy
+  plaintext auto-encrypted at unlock; view-once/ephemeral/deleted/expired
+  media rejected `transient_media`; WS `message.updated` broadcast on finish.
+- API contract: `POST /api/v1/messages/{id}/transcribe` (202 pending / 200
+  cached / 423 locked / 400 `not_audio` / 413 `audio_too_large` / 400
+  `audio_too_long` / 400 `transient_media`) and `GET
+  /api/v1/messages/{id}/transcript` (`{message_id,status,text,language,
+  error}`, status `none|pending|ready|failed|unavailable`). See `docs/API.md`.
+
+### Mobile OTA and APK
+
+- OTA runtime 0.9.4 latest `4c2a558f-8e3b-5ace-a3dc-bf7f839ad3a7`
+  (created `2026-12-31T17:46:53.280Z`, bundle 12,219,078 B, hash
+  `RWtRLk-ncWBjq7jhJDzJz_KcqnbdxDQMDbXUp6d34xqc`, backup
+  `/tmp/opencode/ota-0.9.4-android-backup-pre-feed-proxy`); prior OTA
+  `09c4510a-76d7-541a-aea3-93fe12c1fa70` (created 14:48:27Z, bundle
+  12,180,334 B, hash
+  `3__kheAWY_5eqhSNhR8mBjRnqoIVSPWjfGZDbaPtmuk`, backup
+  `/tmp/opencode/ota-0.9.4-android-backup-pre-transcribe`); other backups
+  `pre-voice-poll-avatar`, `pre-typing-reel`, `pre-reels-sound`,
+  `pre-lean-send`. Runtime stays `0.9.4` for 0.9.4/64, 0.9.5/65, 0.9.6/66.
+- APK **0.9.6 / versionCode 66** (`146a6be1`, tag `mobile-v0.9.6-beta`,
+  runtimeVersion `0.9.4`), APK 47,367,770 B sha256
+  `a0ef26a5388af202622894a3fb8f6a0bfdb4514e5eff65fb62e56767f22155f1`, signer
+  debug cert `fac61745…` (same key), rollback backup
+  `/tmp/opencode/apk-0.9.5-backup-20261231-133506`. `latest.json` local/public
+  + cache-busted APK serve 0.9.6/66; Cloudflare bare `/dl` may still HIT old
+  0.9.5 until TTL (`max-age=14400`), self-updater unaffected (`latest.json`
+  no-store + immutable GitHub release asset).
+- Native notification avatars require APK 0.9.6/66; previous APK 0.9.5/65
+  remains compatible via runtime 0.9.4 OTA.
+
+### Desktop releases
+
+- **0.2.8** `3af7c6e3` — typing indicator + failed-media retry/placeholder
+  heal.
+- **0.2.9** `4f906172` — voice note playback/waveform/seek + poll source-aware
+  fix; tag `desktop-v0.2.9`, workflow 52963631046 success 5/5, 14 assets.
+- **0.2.10** `53ef4db3` — voice transcription UI/API/polling; tag
+  `desktop-v0.2.10`, workflow 52985262204 success 5/5, 14 assets.
+- Previous 0.2.6/0.2.7 exist; host `jachym-desktop` offline self-update still
+  untested. Desktop has no mic recording/capture + countdown (recorded skip,
+  user OK pending); playback/waveform/seek + transcription are present.
+
+### Caching and websites
+
+- Caddy `/home/jachym/web/Caddyfile` backup
+  `/home/jachym/web/Caddyfile.bak-20261231-115133`: immutable cache for
+  `/build/assets/*` and OTA `assets/_expo/static/js/android/*`, `i.sh`
+  `text/plain` compressed; zstd/gzip encoding already enabled; reload OK.
+  Response size drops: HTML 3.1k→1.3k, Laravel JS 360k→116k, CSS 73k→15k,
+  Next home 64.6k→13.7k, 15 chunks 3.81M→1.05M. Cloudflare edge TTL caveat
+  applies to `/build/assets` and OTA paths too.
+- Laravel countdown commit `4bbaf41` in
+  `/home/jachym/ai_slop/clipspace-laravel` main (no remote): release
+  `2027-01-01T13:00+01:00` live on `ppipac.solta.tech` (feature card,
+  `RELEASE_AT`, `HandleInertiaRequests` `release` prop,
+  `ReleaseCountdown.jsx`/lib/countdown, EN/CZ, hydration-safe, reduced-motion)
+  and `clipspace.solta.tech` (compact band); tests PHPUnit 54/635 + JS 7,
+  Vite build, container bind-mount no restart. Legacy `/api/*`, `/ws`,
+  `/downloads/*`, `/dl`, `/i*` preserved on `ppipac.solta.tech`.
+- Daily social-platforms update automation active (4 runs 0 fail, last
+  2026-12-31 05:00→05:19, next 2027-01-01 05:00; digest DM queued when vault
+  locked; today's findings pending triage: node-forge 1.7.0, js-yaml 4.3.3,
+  ws 8.23.4 (4 High), form-data 2.5.7, fastify 5.12.10, desktop
+  zbus/zvariant RUSTSEC).

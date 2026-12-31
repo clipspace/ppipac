@@ -1,5 +1,18 @@
 # Web / Desktop parity re-audit (Wave 3, agent 06/15)
 
+> **Historical status note (2026-12-31 second batch):** this audit snapshot
+> `c3f746da` predates the later 2026-12-31 batches; many findings here were
+> subsequently addressed (`ea616e21`/`797815bd`/`b4565e37`/`b0f6ac8e`
+> source-aware polls, `f87ce043`/`5d02d9e3`/`7f3b6d44` placeholder heal +
+> media retry, `931923ce`/`b7e47e71`/`ec7a2eba` typing, `827a7e9a`/`03427ecc`/
+> `338b3012` voice recording/playback, `263e0a58`/`386ff99b`/`deeeb438`
+> transcription, `00d677a7`/`7b599a12`/`7d843f23`/`9ad9af83` reels unmute +
+> proxy, `b28d3010`/`730e295b`/`516efa9d` notification avatars). Remaining
+> gaps/skips are tracked in `TODO.md` and `docs/CLIENT-PARITY.md`; desktop
+> Drive restore/offload UI etc. and explicit skips (desktop mic recording,
+> Android-only OS notification avatars, web/desktop feed/reels surface) still
+> await user OK where applicable.
+
 Date: 2026-12-31 · branch `beta` · snapshot `c3f746da` (audited `52440beb`,
 `4cec3019`; earlier `c1296a3f`, `c6ddcf4d`) and **in-progress working-tree
 edits** by parallel agents (desktop `polls.rs`/`sender.rs`/`models.rs`/`view.rs`/
