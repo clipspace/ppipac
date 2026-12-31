@@ -5175,6 +5175,54 @@ impl UserStorage {
         Ok(message.poll)
     }
 
+    /// Repair stale native poll state on disk: sources that cannot close or
+    /// expire native polls (WhatsApp) must not keep a locally-invented
+    /// `closed`/`expires_at` from the old close endpoint. Provider-closed
+    /// sources (Instagram, Telegram, Discord, Matrix) are left untouched.
+    ///
+    /// Polls are stored as encrypted JSON (`poll_json` + `poll_enc`), so the
+    /// repair decrypts through `set_poll`, which re-encrypts with the same AAD.
+    /// Returns the updated messages for `message.updated`/`poll.updated`
+    /// broadcasts.
+    pub async fn heal_stale_polls(&self) -> Result<Vec<Message>, AppError> {
+        let rows = sqlx::query("SELECT id FROM messages WHERE poll_json IS NOT NULL")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut updated = Vec::new();
+        for row in rows {
+            let raw_id: String = row.try_get("id")?;
+            let Ok(message_id) = Uuid::parse_str(&raw_id) else {
+                continue;
+            };
+            let _poll_guard = self.lock_poll(message_id).await;
+            let Some(row) =
+                sqlx::query("SELECT source, poll_json, poll_enc FROM messages WHERE id = ?")
+                    .bind(&raw_id)
+                    .fetch_optional(&self.pool)
+                    .await?
+            else {
+                continue;
+            };
+            let source_raw: String = row.try_get("source")?;
+            let Some(source) = Source::parse(&source_raw) else {
+                continue;
+            };
+            let poll_json: Option<String> = row.try_get("poll_json")?;
+            let poll_enc: i64 = row.try_get("poll_enc")?;
+            let Some(poll_json) =
+                self.decrypt_text("message.poll", message_id, poll_json, poll_enc)?
+            else {
+                continue;
+            };
+            let mut poll: Poll = serde_json::from_str(&poll_json)
+                .map_err(|error| AppError::internal(format_args!("invalid poll JSON: {error}")))?;
+            if poll.normalize_for_source(source) {
+                updated.push(self.set_poll(message_id, &poll).await?);
+            }
+        }
+        Ok(updated)
+    }
+
     /// Serialize read-modify-write updates to one poll message.
     ///
     /// Concurrent bridge events and local votes each load the poll, merge into
@@ -10287,7 +10335,7 @@ impl UserStorage {
         let poll_json: Option<String> = row.try_get("poll_json")?;
         let poll_enc: i64 = row.try_get("poll_enc")?;
         let poll_json = self.decrypt_text("message.poll", id, poll_json, poll_enc)?;
-        let poll: Option<Poll> = poll_json
+        let mut poll: Option<Poll> = poll_json
             .map(|value| {
                 let mut poll: Poll = serde_json::from_str(&value).map_err(|error| {
                     AppError::internal(format_args!("invalid poll JSON: {error}"))
@@ -10300,6 +10348,9 @@ impl UserStorage {
         let source: String = row.try_get("source")?;
         let source =
             Source::parse(&source).ok_or_else(|| AppError::internal("invalid message source"))?;
+        if let Some(poll) = poll.as_mut() {
+            poll.normalize_for_source(source);
+        }
         let account_id: Option<String> = row.try_get("account_id")?;
         let account_id = account_id
             .map(|value| {

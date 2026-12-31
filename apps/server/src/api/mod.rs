@@ -1030,6 +1030,22 @@ fn broadcast_poll(state: &AppState, user_id: Uuid, message: &Message, poll: &Pol
     );
 }
 
+/// Persist any stale native poll state on disk (old WhatsApp polls falsely
+/// marked closed/expired) and tell open clients to reopen them.
+pub(crate) async fn heal_stale_polls(state: &AppState, user_id: Uuid, storage: &UserStorage) {
+    match storage.heal_stale_polls().await {
+        Ok(messages) => {
+            for message in messages {
+                broadcast_message(state, user_id, "message.updated", &message);
+                if let Some(poll) = message.poll.as_ref() {
+                    broadcast_poll(state, user_id, &message, poll);
+                }
+            }
+        }
+        Err(error) => tracing::debug!(code = error.code(), "could not heal stale poll state"),
+    }
+}
+
 /// Resolve the capabilities that apply to a chat. Account-backed chats use the
 /// account's stored snapshot; legacy chats fall back to the static source matrix,
 /// except when exactly one connected account of the same source exists: that
@@ -1129,6 +1145,25 @@ fn parse_poll_draft(input: &PollCreateInput) -> Result<NewPoll, AppError> {
         anonymous: input.anonymous,
         expires_at,
     })
+}
+
+fn enforce_poll_expiry_support(
+    draft: &mut NewPoll,
+    native: bool,
+    source: Source,
+) -> Result<(), AppError> {
+    if !native {
+        return Ok(());
+    }
+    if !source.poll_capabilities().can_expire {
+        if draft.expires_at.is_some() {
+            return Err(AppError::unsupported_capability(
+                "this source does not support poll expiry",
+            ));
+        }
+        draft.expires_at = None;
+    }
+    Ok(())
 }
 
 fn build_poll(draft: NewPoll, native: bool) -> Poll {
@@ -6813,7 +6848,11 @@ async fn send_message(
         .as_ref()
         .map(parse_poll_draft)
         .transpose()?
-        .map(|draft| build_poll(draft, native));
+        .map(|mut draft| {
+            enforce_poll_expiry_support(&mut draft, native, source)?;
+            Ok::<Poll, AppError>(build_poll(draft, native))
+        })
+        .transpose()?;
 
     if poll.is_none() && text.is_none() && media.is_none() {
         return Err(AppError::bad_request("a message needs text or media"));
@@ -10793,13 +10832,14 @@ async fn create_chat_poll(
             },
         ));
     }
-    let draft = parse_poll_draft(&input)?;
+    let mut draft = parse_poll_draft(&input)?;
     if !preference_flag(&state, session.user.id, "messaging.local_polls", true).await {
         return Err(AppError::forbidden(
             "polls are turned off in this account's settings",
         ));
     }
     let native = chat_native_polls(&state, session.user.id, &chat).await?;
+    enforce_poll_expiry_support(&mut draft, native, source)?;
     let poll = build_poll(draft, native);
 
     let message = storage
@@ -11055,6 +11095,31 @@ async fn vote_message(
     Ok(Json(poll))
 }
 
+async fn can_close_native_poll(
+    storage: &UserStorage,
+    source: Source,
+    account: Option<&BridgeAccount>,
+) -> bool {
+    if !source.poll_capabilities().can_close {
+        return false;
+    }
+    // Telegram user sessions (MTProto) cannot close native polls; only bot
+    // accounts can. Credentials are encrypted at rest and already unlocked.
+    if source == Source::Telegram {
+        if let Some(account) = account {
+            if let Ok(credentials) = storage.read_account_credentials(account.id, source) {
+                if matches!(
+                    credentials.get("mode").and_then(Value::as_str),
+                    Some(mode) if mode.trim() == "user"
+                ) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 async fn close_message_poll(
     State(state): State<Arc<AppState>>,
     AuthUser(session): AuthUser,
@@ -11065,23 +11130,33 @@ async fn close_message_poll(
     let chat = load_chat(&storage, message.chat_id).await?;
     let (source, account, _capabilities) =
         chat_capabilities(&state, session.user.id, &chat).await?;
+    let poll = message
+        .poll
+        .as_ref()
+        .ok_or_else(|| AppError::not_found("message has no poll"))?;
 
-    if let Some(poll) = &message.poll {
-        if poll.native {
-            if let (Some(account), Some(remote_id), Some(message_remote_id)) = (
-                account.as_ref(),
-                chat.remote_id.as_deref(),
-                storage.get_remote_id(id).await?,
-            ) {
-                if let Err(error) = state
-                    .bridge_for(source)
-                    .close_poll_account(account.id, remote_id, &message_remote_id)
-                    .await
-                {
-                    tracing::debug!(kind = ?error, "bridge poll close failed");
-                }
-            }
+    if poll.native {
+        if !can_close_native_poll(&storage, source, account.as_ref()).await {
+            return Err(AppError::unsupported_capability(
+                "this source cannot close native polls",
+            ));
         }
+        let (Some(account), Some(remote_id), Some(message_remote_id)) = (
+            account.as_ref(),
+            chat.remote_id.as_deref(),
+            storage.get_remote_id(id).await?,
+        ) else {
+            return Err(AppError::unsupported_capability(
+                "this poll cannot be closed from ppipac",
+            ));
+        };
+        // Only mark the poll closed locally after the network accepted the
+        // close. A bridge error (or unsupported transport) must surface to the
+        // client and leave the poll open so voting keeps working.
+        state
+            .bridge_for(source)
+            .close_poll_account(account.id, remote_id, &message_remote_id)
+            .await?;
     }
 
     let (message, poll) = storage.close_poll(id).await?;
@@ -18317,6 +18392,7 @@ async fn handle_history_messages(
         }
         let mut poll = event.message.poll;
         if let Some(poll) = poll.as_mut() {
+            poll.normalize_for_source(context.source);
             resolve_poll_voter_names(storage, chat.id, poll).await?;
         }
         let client_id = event
@@ -18645,7 +18721,11 @@ async fn handle_bridge_message(
                         || stored.voters != incoming.voters
                         || stored.counts_partial != incoming.counts_partial)
                 {
-                    let mut merged = merge_native_poll(Some(stored), incoming.clone());
+                    let mut merged = merge_native_poll_for_source(
+                        Some(stored),
+                        incoming.clone(),
+                        context.source,
+                    );
                     resolve_poll_voter_names(storage, chat.id, &mut merged).await?;
                     let updated = storage.set_poll(latest.id, &merged).await?;
                     if let Some(poll) = updated.poll.clone() {
@@ -18857,6 +18937,7 @@ async fn handle_bridge_message(
     }
     let mut poll = event.message.poll;
     if let Some(poll) = poll.as_mut() {
+        poll.normalize_for_source(context.source);
         resolve_poll_voter_names(storage, chat.id, poll).await?;
     }
 
@@ -20345,11 +20426,11 @@ async fn handle_poll_event(
     // message_remote_id and keep the stored poll identity.
     let mut poll = match message.poll.as_ref() {
         Some(stored) if stored.native && event.poll.native => {
-            let mut merged = merge_native_poll(Some(stored), event.poll);
+            let mut merged = merge_native_poll_for_source(Some(stored), event.poll, context.source);
             merged.id = stored.id;
             merged
         }
-        None if event.poll.native => merge_native_poll(None, event.poll),
+        None if event.poll.native => merge_native_poll_for_source(None, event.poll, context.source),
         Some(_) => {
             tracing::warn!(
                 kind = "poll_update",
@@ -20386,8 +20467,16 @@ async fn handle_poll_event(
 /// merged monotonically: counts never decrease, voters are unioned by identity
 /// (the incoming ballot replaces the same person's old one), and the tally is
 /// marked partial because it is only a lower bound.
+#[cfg(test)]
 fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
+    merge_native_poll_for_source(existing, incoming, Source::Whatsapp)
+}
+
+fn merge_native_poll_for_source(existing: Option<&Poll>, incoming: Poll, source: Source) -> Poll {
+    let caps = source.poll_capabilities();
     let Some(existing) = existing.filter(|existing| existing.native && incoming.native) else {
+        let mut incoming = incoming;
+        incoming.normalize_for_source(source);
         return incoming;
     };
 
@@ -20482,8 +20571,24 @@ fn merge_native_poll(existing: Option<&Poll>, incoming: Poll) -> Poll {
     // expiry and audience flags must not be reset by an update.
     merged.multiple = existing.multiple;
     merged.anonymous = existing.anonymous;
-    merged.expires_at = existing.expires_at.or(incoming.expires_at);
-    merged.closed = existing.closed || incoming.closed;
+    if caps.can_expire || caps.provider_expiry {
+        merged.expires_at = existing.expires_at.or(incoming.expires_at);
+    } else {
+        merged.expires_at = None;
+    }
+    merged.closed = if caps.provider_closed && !caps.can_close {
+        // Provider owns closed state (Instagram/Discord/Telegram user): a
+        // bridge snapshot may reopen or keep finalized state; never OR a stale
+        // local closed flag into it.
+        incoming.closed
+    } else if caps.can_close || caps.provider_closed {
+        // Sources with a real close action keep a local close until the bridge
+        // reports its own finalized update.
+        existing.closed || incoming.closed
+    } else {
+        false
+    };
+    merged.normalize_for_source(source);
     // Anonymous is only a display flag on WhatsApp: the bridge still reports
     // the ballots it counted, so they are kept and the clients decide whether
     // to show the names.
@@ -21797,7 +21902,8 @@ mod tests {
         ];
         incoming.closed = false;
 
-        let merged = merge_native_poll(Some(&existing), incoming);
+        let merged =
+            merge_native_poll_for_source(Some(&existing), incoming.clone(), Source::Matrix);
         assert_eq!(merged.id, existing.id);
         assert_eq!(
             merged
@@ -21810,8 +21916,30 @@ mod tests {
         assert_eq!(merged.totals[0].count, 5);
         assert_eq!(merged.totals[1].count, 4);
         assert_eq!(merged.voters[0].options, vec!["uuid-a".to_owned()]);
-        // Bridge updates hardcode closed:false; a locally closed poll stays closed.
+        // A source with a real close action keeps its locally closed state.
         assert!(merged.closed);
+
+        // WhatsApp has no close action: a stale locally closed flag must not
+        // stick through a bridge update, and expiry is never network-owned.
+        let mut stale = existing.clone();
+        stale.expires_at = Some(crate::models::now());
+        let whatsapp =
+            merge_native_poll_for_source(Some(&stale), incoming.clone(), Source::Whatsapp);
+        assert!(!whatsapp.closed);
+        assert!(whatsapp.expires_at.is_none());
+
+        // A provider-closed source (Instagram) uses the incoming provider
+        // state, so a reopened snapshot is not stuck closed.
+        let mut provider_closed = incoming.clone();
+        provider_closed.closed = true;
+        provider_closed.expires_at = Some(crate::models::now());
+        let ig_closed =
+            merge_native_poll_for_source(Some(&existing), provider_closed, Source::Instagram);
+        assert!(ig_closed.closed);
+        assert!(ig_closed.expires_at.is_some());
+        let ig_reopened =
+            merge_native_poll_for_source(Some(&existing), incoming, Source::Instagram);
+        assert!(!ig_reopened.closed);
     }
 
     #[test]
@@ -45697,7 +45825,23 @@ mod tests {
                 Some(&token),
             ))
             .await;
-        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+
+        // An unknown option is refused before any ballot reaches WhatsApp.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{message_id}/vote"),
+                &json!({"option_ids": ["nope"]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            captured.lock().expect("capture").votes.is_empty(),
+            "a refused vote must not reach the bridge"
+        );
 
         let (status, body) = server
             .json(json_request(
@@ -45707,12 +45851,644 @@ mod tests {
                 Some(&token),
             ))
             .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(captured.lock().expect("capture").votes.len(), 1);
+    }
+
+    async fn insert_poll_message(
+        storage: &UserStorage,
+        chat: &Chat,
+        remote_id: &str,
+        source: Source,
+        account_id: Option<Uuid>,
+        poll: Poll,
+    ) -> Message {
+        storage
+            .insert_message(NewMessage {
+                client_id: None,
+                id: None,
+                chat_id: chat.id,
+                remote_id: Some(remote_id.to_owned()),
+                sender_id: Some("15550001111@s.whatsapp.net".to_owned()),
+                sender_name: Some("Anna".to_owned()),
+                sender_avatar: None,
+                direction: Direction::Incoming,
+                kind: MessageKind::Poll,
+                text: Some(poll.question.clone()),
+                media_id: None,
+                timestamp: now(),
+                view_once: false,
+                reply_to: None,
+                status: DeliveryStatus::Delivered,
+                raw_metadata: None,
+                poll: Some(poll),
+                thread_id: None,
+                source,
+                account_id,
+            })
+            .await
+            .expect("poll message")
+    }
+
+    #[tokio::test]
+    async fn whatsapp_native_poll_rejects_expiry_but_local_poll_accepts_it() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "wa-expiry").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_group_chat(
+            &storage,
+            "WA",
+            "120363-expiry@g.us",
+            Source::Whatsapp,
+            Some(account.id),
+        )
+        .await;
+        let expires = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/polls", chat.id),
+                &json!({
+                    "question": "Lunch?",
+                    "options": ["Pizza", "Sushi"],
+                    "expires_at": expires,
+                }),
+                Some(&token),
+            ))
+            .await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert_eq!(body["error"]["code"], "poll_closed");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/messages", chat.id),
+                &json!({"poll": {
+                    "question": "Lunch?",
+                    "options": ["Pizza", "Sushi"],
+                    "expires_at": expires,
+                }}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+
+        let page = storage
+            .list_messages(chat.id, None, 10, false, None)
+            .await
+            .expect("messages");
         assert!(
-            captured.lock().expect("capture").votes.is_empty(),
-            "a refused vote must not reach the bridge"
+            page.messages.is_empty(),
+            "a rejected poll expiry must not store a message"
         );
+
+        // A ppipac-owned local poll is still allowed to expire.
+        let local = storage
+            .upsert_chat(NewChat {
+                id: None,
+                remote_id: None,
+                title: "Local poll".to_owned(),
+                kind: ChatKind::Direct,
+                avatar_url: None,
+                source: Source::Slack,
+                account_id: None,
+            })
+            .await
+            .expect("local chat");
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/chats/{}/polls", local.id),
+                &json!({
+                    "question": "Local?",
+                    "options": ["Pizza", "Sushi"],
+                    "expires_at": expires,
+                }),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["poll"]["native"], false);
+        assert!(body["poll"]["expires_at"].is_string(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn close_poll_rejects_unsupported_sources_and_foreign_accounts() {
+        let server = TestServer::new().await;
+        let (token, user) = register_plain(&server, "close-denied").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+
+        for (source, capabilities) in [
+            (Source::Whatsapp, Source::Whatsapp.capabilities()),
+            (Source::Instagram, Capabilities::instagram_user()),
+            (Source::Discord, Source::Discord.capabilities()),
+        ] {
+            let account = make_account(&server, user.id, source, capabilities).await;
+            let chat = seed_group_chat(
+                &storage,
+                "Close denied",
+                &format!("close-{}@{}.test", source.as_str(), source.as_str()),
+                source,
+                Some(account.id),
+            )
+            .await;
+            let message = insert_poll_message(
+                &storage,
+                &chat,
+                &format!("close-{}-msg", source.as_str()),
+                source,
+                Some(account.id),
+                visible_native_poll(Vec::new()),
+            )
+            .await;
+            let (status, body) = server
+                .json(json_request(
+                    Method::POST,
+                    &format!("/api/v1/messages/{}/poll/close", message.id),
+                    &json!({}),
+                    Some(&token),
+                ))
+                .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{source:?} -> {body}");
+            assert_eq!(body["error"]["code"], "unsupported_capability");
+            let poll = storage
+                .get_poll(message.id)
+                .await
+                .expect("poll")
+                .expect("row");
+            assert!(!poll.closed, "{source:?} poll must stay open");
+        }
+
+        // Telegram user sessions cannot close native polls either.
+        let tg_account = make_account(
+            &server,
+            user.id,
+            Source::Telegram,
+            Source::Telegram.capabilities(),
+        )
+        .await;
+        storage
+            .write_account_credentials(
+                tg_account.id,
+                Source::Telegram,
+                &json!({"mode": "user", "phone": "+420777000000"}),
+            )
+            .expect("telegram user creds");
+        let tg_chat = seed_group_chat(
+            &storage,
+            "TG user",
+            "tg-user-room",
+            Source::Telegram,
+            Some(tg_account.id),
+        )
+        .await;
+        let tg_message = insert_poll_message(
+            &storage,
+            &tg_chat,
+            "tg-user-poll-msg",
+            Source::Telegram,
+            Some(tg_account.id),
+            visible_native_poll(Vec::new()),
+        )
+        .await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/poll/close", tg_message.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+        assert!(
+            !storage
+                .get_poll(tg_message.id)
+                .await
+                .expect("poll")
+                .expect("row")
+                .closed
+        );
+
+        // A chat row referencing another user's account cannot be closed.
+        let (_other_token, other) = register_plain(&server, "close-owner").await;
+        let foreign = make_account(
+            &server,
+            other.id,
+            Source::Matrix,
+            Source::Matrix.capabilities(),
+        )
+        .await;
+        let foreign_chat = seed_group_chat(
+            &storage,
+            "Foreign",
+            "foreign-room",
+            Source::Matrix,
+            Some(foreign.id),
+        )
+        .await;
+        let foreign_message = insert_poll_message(
+            &storage,
+            &foreign_chat,
+            "foreign-poll-msg",
+            Source::Matrix,
+            Some(foreign.id),
+            visible_native_poll(Vec::new()),
+        )
+        .await;
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/poll/close", foreign_message.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(body["error"]["code"], "account_not_found");
+        assert!(
+            !storage
+                .get_poll(foreign_message.id)
+                .await
+                .expect("poll")
+                .expect("row")
+                .closed
+        );
+    }
+
+    #[tokio::test]
+    async fn native_poll_close_surfaces_bridge_error_without_closing_local() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fail_next = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let close_calls = std::sync::Arc::clone(&calls);
+        let close_fail = std::sync::Arc::clone(&fail_next);
+        let bridge = Router::new().route(
+            "/accounts/{account}/poll/close",
+            post(move |Path(_account): Path<String>| {
+                let close_calls = std::sync::Arc::clone(&close_calls);
+                let close_fail = std::sync::Arc::clone(&close_fail);
+                async move {
+                    close_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if close_fail.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        (
+                            StatusCode::CONFLICT,
+                            Json(json!({"error": {
+                                "code": "unsupported_capability",
+                                "message": "bridge cannot close this poll",
+                            }})),
+                        )
+                    } else {
+                        (StatusCode::OK, Json(json!({})))
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, bridge).await;
+        });
+        let server = TestServer::with_config(|config| {
+            config.bridge_chat_url = format!("http://{addr}");
+        })
+        .await;
+        let (token, user) = register_plain(&server, "matrix-close").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Matrix,
+            Source::Matrix.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_group_chat(
+            &storage,
+            "Matrix",
+            "!room:matrix.test",
+            Source::Matrix,
+            Some(account.id),
+        )
+        .await;
+        let message = insert_poll_message(
+            &storage,
+            &chat,
+            "matrix-poll-msg",
+            Source::Matrix,
+            Some(account.id),
+            visible_native_poll(Vec::new()),
+        )
+        .await;
+
+        // The bridge rejects: the poll must stay open and voting must work.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/poll/close", message.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "unsupported_capability");
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "bridge close must be attempted"
+        );
+        let poll = storage
+            .get_poll(message.id)
+            .await
+            .expect("poll")
+            .expect("row");
+        assert!(!poll.closed, "bridge error must not mark the poll closed");
+
+        // A later successful bridge close marks it closed.
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/poll/close", message.id),
+                &json!({}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["closed"], true);
+        let poll = storage
+            .get_poll(message.id)
+            .await
+            .expect("poll")
+            .expect("row");
+        assert!(poll.closed);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn heal_stale_whatsapp_poll_reopens_and_accepts_votes() {
+        let (bridge_url, captured) = mock_whatsapp_poll_bridge().await;
+        let server = TestServer::with_config(|config| {
+            config.bridge_url = bridge_url;
+        })
+        .await;
+        let (token, user) = register_plain(&server, "wa-heal").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_group_chat(
+            &storage,
+            "WA heal",
+            "120363-heal@g.us",
+            Source::Whatsapp,
+            Some(account.id),
+        )
+        .await;
+        let mut stale = visible_native_poll(Vec::new());
+        stale.closed = true;
+        stale.expires_at = Some(now() + chrono::Duration::hours(1));
+        stale.totals = stale
+            .options
+            .iter()
+            .map(|option| PollTotal {
+                option_id: option.id.clone(),
+                count: 0,
+            })
+            .collect();
+        let message = insert_poll_message(
+            &storage,
+            &chat,
+            "wa-stale-poll",
+            Source::Whatsapp,
+            Some(account.id),
+            stale,
+        )
+        .await;
+
+        let mut rx = server.state.ws.subscribe();
+        heal_stale_polls(&server.state, user.id, &storage).await;
+        let mut saw_message = false;
+        let mut saw_poll = false;
+        while let Ok(event) = rx.try_recv() {
+            let payload: Value = serde_json::from_str(&event.payload).expect("json");
+            if payload["type"] == "message.updated"
+                && payload["data"]["message"]["id"] == message.id.to_string()
+            {
+                assert_eq!(payload["data"]["message"]["poll"]["closed"], false);
+                saw_message = true;
+            }
+            if payload["type"] == "poll.updated"
+                && payload["data"]["message_id"] == message.id.to_string()
+            {
+                assert_eq!(payload["data"]["poll"]["closed"], false);
+                assert!(payload["data"]["poll"]["expires_at"].is_null());
+                saw_poll = true;
+            }
+        }
+        assert!(saw_message, "heal must broadcast message.updated");
+        assert!(saw_poll, "heal must broadcast poll.updated");
+
+        let poll = storage
+            .get_poll(message.id)
+            .await
+            .expect("poll")
+            .expect("row");
+        assert!(!poll.closed);
+        assert!(poll.expires_at.is_none());
+        assert!(
+            storage
+                .heal_stale_polls()
+                .await
+                .expect("second heal")
+                .is_empty(),
+            "heal is idempotent once the row is repaired"
+        );
+
+        let option = poll.options[0].id.clone();
+        let (status, body) = server
+            .json(json_request(
+                Method::POST,
+                &format!("/api/v1/messages/{}/vote", message.id),
+                &json!({"option_ids": [option]}),
+                Some(&token),
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(captured.lock().expect("capture").votes.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn heal_stale_poll_reencrypts_for_an_encrypted_vault() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_encrypted_unlocked(&server, "wa-enc-heal").await;
+        let account = make_account(
+            &server,
+            user.id,
+            Source::Whatsapp,
+            Source::Whatsapp.capabilities(),
+        )
+        .await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let chat = seed_group_chat(
+            &storage,
+            "WA enc heal",
+            "120363-enc-heal@g.us",
+            Source::Whatsapp,
+            Some(account.id),
+        )
+        .await;
+        let mut stale = visible_native_poll(Vec::new());
+        stale.closed = true;
+        stale.expires_at = Some(now() + chrono::Duration::hours(1));
+        let message = insert_poll_message(
+            &storage,
+            &chat,
+            "wa-enc-stale-poll",
+            Source::Whatsapp,
+            Some(account.id),
+            stale,
+        )
+        .await;
+
+        let changed = storage.heal_stale_polls().await.expect("heal");
+        assert_eq!(changed.len(), 1);
+        let poll = storage
+            .get_poll(message.id)
+            .await
+            .expect("poll")
+            .expect("row");
+        assert!(!poll.closed);
+        assert!(poll.expires_at.is_none());
+        let option = poll.options[0].id.clone();
+        storage
+            .validate_vote(message.id, &[option.clone()], true)
+            .await
+            .expect("ballot accepted after heal");
+        let (_message, voted) = storage
+            .vote_poll(
+                message.id,
+                &[option],
+                &user.id.to_string(),
+                Some("Me"),
+                true,
+            )
+            .await
+            .expect("vote after heal");
+        assert_eq!(voted.votes.len(), 1);
+        assert!(storage
+            .heal_stale_polls()
+            .await
+            .expect("second heal")
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn heal_stale_polls_preserves_provider_closed_and_local_state() {
+        let server = TestServer::new().await;
+        let (_token, user) = register_plain(&server, "heal-preserve").await;
+        let storage = server.state.storage_for(&user).await.expect("storage");
+        let deadline = now() + chrono::Duration::hours(1);
+        let mut expected = Vec::new();
+        for (source, capabilities, expires_at, expect_expiry) in [
+            (
+                Source::Instagram,
+                Capabilities::instagram_user(),
+                Some(deadline),
+                true,
+            ),
+            (
+                Source::Discord,
+                Source::Discord.capabilities(),
+                Some(deadline),
+                true,
+            ),
+            (Source::Matrix, Source::Matrix.capabilities(), None, false),
+        ] {
+            let account = make_account(&server, user.id, source, capabilities).await;
+            let chat = seed_group_chat(
+                &storage,
+                "Provider closed",
+                &format!("heal-{}@test", source.as_str()),
+                source,
+                Some(account.id),
+            )
+            .await;
+            let mut poll = visible_native_poll(Vec::new());
+            poll.closed = true;
+            poll.expires_at = expires_at;
+            let message = insert_poll_message(
+                &storage,
+                &chat,
+                &format!("heal-{}-poll", source.as_str()),
+                source,
+                Some(account.id),
+                poll,
+            )
+            .await;
+            expected.push((message.id, source, expect_expiry));
+        }
+
+        let local_chat = seed_group_chat(
+            &storage,
+            "Local closed",
+            "heal-local-poll-chat",
+            Source::Whatsapp,
+            None,
+        )
+        .await;
+        let mut local_poll = visible_native_poll(Vec::new());
+        local_poll.native = false;
+        local_poll.closed = true;
+        local_poll.expires_at = Some(deadline);
+        let local = insert_poll_message(
+            &storage,
+            &local_chat,
+            "heal-local-poll",
+            Source::Whatsapp,
+            None,
+            local_poll,
+        )
+        .await;
+
+        let changed = storage.heal_stale_polls().await.expect("heal");
+        assert!(
+            changed.is_empty(),
+            "provider/local rows must not be rewritten: {:?}",
+            changed.iter().map(|message| message.id).collect::<Vec<_>>()
+        );
+        for (message_id, source, expect_expiry) in expected {
+            let poll = storage
+                .get_poll(message_id)
+                .await
+                .expect("poll")
+                .expect("row");
+            assert!(poll.closed, "{source:?} genuine closed state must survive");
+            assert_eq!(
+                poll.expires_at.is_some(),
+                expect_expiry,
+                "{source:?} expiry state must survive"
+            );
+        }
+        let local_poll = storage
+            .get_poll(local.id)
+            .await
+            .expect("poll")
+            .expect("row");
+        assert!(local_poll.closed);
+        assert!(local_poll.expires_at.is_some());
     }
 
     /// A WhatsApp deployment without account rows keeps its chats on the bridge

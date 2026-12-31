@@ -1265,6 +1265,21 @@ pub struct Capabilities {
     pub pin: bool,
 }
 
+/// Native poll capabilities of one source. Local ppipac polls are owned
+/// locally and always support closing and expiry; this matrix describes the
+/// network poll object that a bridge reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PollCapabilities {
+    /// The user can close a native poll from ppipac (the bridge exposes close).
+    pub can_close: bool,
+    /// Poll creation accepts an `expires_at` that the network honours.
+    pub can_expire: bool,
+    /// The provider reports authoritative closed/finalized state on updates.
+    pub provider_closed: bool,
+    /// The provider reports an authoritative `expires_at`/close date.
+    pub provider_expiry: bool,
+}
+
 const fn default_true() -> bool {
     true
 }
@@ -1415,6 +1430,72 @@ impl Capabilities {
 }
 
 impl Source {
+    /// Native poll capabilities for this source. Telegram's bot transport can
+    /// close and set a short open period; a Telegram user session cannot close
+    /// (the API checks the account credential mode before allowing it).
+    #[must_use]
+    pub const fn poll_capabilities(self) -> PollCapabilities {
+        match self {
+            // WhatsApp has no close/expiry on linked devices and never reports
+            // a provider-side finalized state.
+            Self::Whatsapp => PollCapabilities {
+                can_close: false,
+                can_expire: false,
+                provider_closed: false,
+                provider_expiry: false,
+            },
+            // Bot API stopPoll/open_period; user sessions reject close from the
+            // bridge and provider updates carry is_closed/close_date.
+            Self::Telegram => PollCapabilities {
+                can_close: true,
+                can_expire: true,
+                provider_closed: true,
+                provider_expiry: true,
+            },
+            Self::Discord => PollCapabilities {
+                can_close: false,
+                can_expire: true,
+                provider_closed: true,
+                provider_expiry: true,
+            },
+            // Slack has no native poll API for bots; the bridge can only close
+            // polls it created itself.
+            Self::Slack => PollCapabilities {
+                can_close: false,
+                can_expire: false,
+                provider_closed: true,
+                provider_expiry: false,
+            },
+            Self::Matrix => PollCapabilities {
+                can_close: true,
+                can_expire: false,
+                provider_closed: true,
+                provider_expiry: false,
+            },
+            // Instagram user sessions can read/vote native polls and the
+            // provider reports closed/expiry, but cannot close or create them.
+            Self::Instagram => PollCapabilities {
+                can_close: false,
+                can_expire: false,
+                provider_closed: true,
+                provider_expiry: true,
+            },
+            // Meta Graph accounts only create local polls.
+            Self::Facebook => PollCapabilities {
+                can_close: false,
+                can_expire: false,
+                provider_closed: false,
+                provider_expiry: false,
+            },
+            Self::Snapchat | Self::Sms | Self::Local => PollCapabilities {
+                can_close: false,
+                can_expire: false,
+                provider_closed: false,
+                provider_expiry: false,
+            },
+        }
+    }
+
     /// Bridge sources advertised by `/sources`. `Local` is intentionally not
     /// in this list: it has no bridge account, credentials or connection.
     pub const ALL: [Self; 8] = [
@@ -2000,6 +2081,26 @@ impl Poll {
     pub fn is_expired(&self, at: DateTime<Utc>) -> bool {
         self.expires_at.is_some_and(|expires| expires <= at)
     }
+
+    /// Clear locally-invented closed/expiry state on a native poll whose source
+    /// cannot close or expire polls (WhatsApp). Genuine provider-closed or
+    /// provider-expiring sources keep their state. Returns whether it changed.
+    pub fn normalize_for_source(&mut self, source: Source) -> bool {
+        if !self.native {
+            return false;
+        }
+        let caps = source.poll_capabilities();
+        let mut changed = false;
+        if self.closed && !caps.can_close && !caps.provider_closed {
+            self.closed = false;
+            changed = true;
+        }
+        if self.expires_at.is_some() && !caps.can_expire && !caps.provider_expiry {
+            self.expires_at = None;
+            changed = true;
+        }
+        changed
+    }
 }
 
 /// Validated poll creation input. The API builds this before touching storage.
@@ -2328,6 +2429,73 @@ mod tests {
         assert!(Source::Instagram.capabilities().media_captions);
         assert!(!Source::Instagram.capabilities().native_polls);
         assert!(Source::Facebook.capabilities().media_captions);
+    }
+
+    #[test]
+    fn source_poll_capabilities_and_heal_rules_match_the_matrix() {
+        let wa = Source::Whatsapp.poll_capabilities();
+        assert!(!wa.can_close && !wa.can_expire && !wa.provider_closed && !wa.provider_expiry);
+
+        let ig = Source::Instagram.poll_capabilities();
+        assert!(!ig.can_close && ig.provider_closed && ig.provider_expiry);
+        let discord = Source::Discord.poll_capabilities();
+        assert!(!discord.can_close && discord.can_expire);
+        assert!(discord.provider_closed && discord.provider_expiry);
+        let telegram = Source::Telegram.poll_capabilities();
+        assert!(telegram.can_close && telegram.can_expire);
+        let matrix = Source::Matrix.poll_capabilities();
+        assert!(matrix.can_close && !matrix.can_expire && matrix.provider_closed);
+
+        let native_poll = |closed: bool, expires_at: Option<chrono::DateTime<Utc>>| Poll {
+            id: Uuid::new_v4(),
+            question: "Lunch?".to_owned(),
+            options: vec![
+                PollOption {
+                    id: "a".to_owned(),
+                    text: "Pizza".to_owned(),
+                },
+                PollOption {
+                    id: "b".to_owned(),
+                    text: "Sushi".to_owned(),
+                },
+            ],
+            multiple: false,
+            anonymous: false,
+            expires_at,
+            closed,
+            native: true,
+            counts_partial: false,
+            votes: Vec::new(),
+            voters: Vec::new(),
+            totals: Vec::new(),
+        };
+        let deadline = Some(Utc::now() + chrono::Duration::hours(1));
+
+        // WhatsApp stale close/expiry is cleared; genuine IG/Discord state and
+        // Matrix closed state are preserved.
+        for (source, closed, expiry, expect_closed, expect_expiry) in [
+            (Source::Whatsapp, true, deadline, false, false),
+            (Source::Instagram, true, deadline, true, true),
+            (Source::Discord, true, deadline, true, true),
+            (Source::Matrix, true, deadline, true, false),
+        ] {
+            let mut poll = native_poll(closed, expiry);
+            let changed = poll.normalize_for_source(source);
+            assert_eq!(poll.closed, expect_closed, "{source:?}");
+            assert_eq!(poll.expires_at.is_some(), expect_expiry, "{source:?}");
+            assert_eq!(
+                changed,
+                matches!(source, Source::Whatsapp | Source::Matrix),
+                "{source:?}"
+            );
+        }
+
+        // Local ppipac polls are owned locally: close/expiry always remain.
+        let mut local = native_poll(true, deadline);
+        local.native = false;
+        assert!(!local.normalize_for_source(Source::Whatsapp));
+        assert!(local.closed);
+        assert!(local.expires_at.is_some());
     }
 
     #[test]

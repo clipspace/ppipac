@@ -379,6 +379,7 @@ impl AppState {
         };
         state.spawn_unlock_listener();
         state.spawn_plain_name_catch_up().await?;
+        state.spawn_plain_poll_heal().await?;
         if scheduler_enabled {
             crate::scheduler::spawn(&state);
         }
@@ -627,6 +628,25 @@ impl AppState {
         Ok(())
     }
 
+    /// Repair stale native poll state (old WhatsApp polls falsely closed or
+    /// expired) at startup for plain vaults; encrypted vaults heal on unlock.
+    async fn spawn_plain_poll_heal(&self) -> Result<(), AppError> {
+        let mut users = self.db.list_users().await?;
+        users.retain(|user| user.storage_mode == StorageMode::Plain);
+        if users.is_empty() {
+            return Ok(());
+        }
+        let app = self.detached();
+        tokio::spawn(async move {
+            for user in users {
+                if let Ok(storage) = app.storage_for(&user).await {
+                    crate::api::heal_stale_polls(&app, user.id, &storage).await;
+                }
+            }
+        });
+        Ok(())
+    }
+
     /// React to vault lock/unlock by dropping cached per-user handles, stopping
     /// the bridge session (which holds plaintext), and telling the UI.
     fn spawn_unlock_listener(&self) {
@@ -683,10 +703,26 @@ impl AppState {
                             // Beeper-style user sessions live only while the
                             // vault is open; reconnect them after a restart.
                             let resume_state = Arc::new(app.detached());
+                            let resume_user = user.clone();
                             let names_state = Arc::clone(&resume_state);
                             let names_user = user.clone();
                             tokio::spawn(async move {
-                                crate::api::resume_accounts(&resume_state, &user).await;
+                                crate::api::resume_accounts(&resume_state, &resume_user).await;
+                            });
+                            // Heal stale native poll state (falsely closed or
+                            // expired WhatsApp polls) now that the vault is
+                            // open, then notify connected clients to reopen.
+                            let heal_state = Arc::new(app.detached());
+                            let heal_user = user.clone();
+                            tokio::spawn(async move {
+                                if let Ok(storage) = heal_state.storage_for(&heal_user).await {
+                                    crate::api::heal_stale_polls(
+                                        &heal_state,
+                                        heal_user.id,
+                                        &storage,
+                                    )
+                                    .await;
+                                }
                             });
                             // On its own: catching up on names must not hold
                             // back the reconnect above.
