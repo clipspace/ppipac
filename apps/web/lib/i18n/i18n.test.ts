@@ -277,6 +277,61 @@ describe("mobile parity key coverage", () => {
       expect(placeholders(cs), key).toEqual(placeholders(en));
     }
   });
+
+  it("ships every WhatsApp pairing recovery key in all 19 locales", () => {
+    const keys = [
+      "connect.alreadyLinkedTitle",
+      "connect.alreadyLinkedBody",
+      "connect.codeExpiredNotice",
+      "connect.codeExpiryProgress",
+      "connect.copyCode",
+      "connect.deviceLabelNote",
+      "connect.expiresSoon",
+      "connect.linkedDeviceTitle",
+      "connect.linkedDeviceValue",
+      "connect.pairingStoppedTitle",
+      "connect.pairingStoppedBody",
+      "connect.refreshCode",
+      "connect.refreshConfirmTitle",
+      "connect.refreshConfirmBody",
+      "connect.refreshConfirmAction",
+      "connect.requestingCode",
+      "connect.stopPairing",
+      "connect.waitingForApproval",
+      "connect.errors.alreadyLinked",
+      "connect.errors.unsupported",
+      "connect.errors.locked",
+      "connect.errors.unauthorized",
+      "connect.errors.unavailable",
+      "connect.errors.rateLimited",
+      "connect.errors.expired",
+      "connect.errors.network",
+      "connect.errors.refreshFailed",
+      "connect.errors.stopFailed",
+      "connect.errors.generic",
+    ] as const;
+    expect(SUPPORTED_LOCALES).toHaveLength(19);
+    for (const locale of SUPPORTED_LOCALES) {
+      for (const key of keys) {
+        expect(dictionaries[locale][key]?.trim(), `${locale} ${key}`).toBeTruthy();
+      }
+    }
+    expect(dictionaries.en["connect.refreshCode"]).toBe("Get new code");
+    expect(dictionaries.cs["connect.refreshCode"]).toBe("Získat nový kód");
+    expect(dictionaries.en["connect.waitingForApproval"]).toContain("Waiting");
+    expect(dictionaries.cs["connect.waitingForApproval"]).toContain("Čekáme");
+    expect(dictionaries.en["connect.codeExpiredNotice"]).toContain("Code expired");
+    expect(dictionaries.cs["connect.codeExpiredNotice"]).toContain("vypršela");
+    expect(dictionaries.en["connect.pairingStoppedTitle"]).toBe("Pairing stopped");
+    expect(dictionaries.cs["connect.pairingStoppedTitle"]).toBe("Párování zastaveno");
+    expect(dictionaries.en["connect.errors.alreadyLinked"]).toContain("already linked");
+    expect(dictionaries.cs["connect.errors.alreadyLinked"]).toContain("už propojený");
+    for (const locale of SUPPORTED_LOCALES.filter((code) => code !== "cs")) {
+      expect(dictionaries[locale]["connect.stopPairing"]).toBe(
+        dictionaries.en["connect.stopPairing"],
+      );
+    }
+  });
 });
 
 describe("translation feedback URL", () => {

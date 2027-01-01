@@ -290,8 +290,10 @@ export function pairingView(
 }
 
 /**
- * True once per code. The caller records `lastRefreshKey` *before* asking the
- * bridge, so a slow request cannot be started twice for the same code.
+ * True once per code key. A still-valid code is never rotated proactively:
+ * the user keeps the same code for its full TTL and asks for another one only
+ * with the explicit refresh action. Only an already-expired code reports
+ * `true` here, so a caller can label its manual retry.
  */
 export function shouldRefreshPairing(
   view: WhatsAppPairingView | null,
@@ -299,7 +301,811 @@ export function shouldRefreshPairing(
 ): boolean {
   if (view === null) return false;
   if (view.refreshKey === lastRefreshKey) return false;
-  return view.expiring || view.expired;
+  return view.expired;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Recoverable pairing state (REST + WebSocket replay)                       */
+/* ------------------------------------------------------------------------- */
+
+export type WhatsAppPairingPhase =
+  | "idle"
+  | "requesting"
+  | "waiting"
+  | "expired"
+  | "stopped"
+  | "linked"
+  | "error";
+
+export interface WhatsAppPairingState {
+  phase: WhatsAppPairingPhase;
+  /** Raw server status/phase word, when one was sent. */
+  status: string | null;
+  code: string | null;
+  phoneNumber: string | null;
+  expiresAt: string | null;
+  error: string | null;
+  errorCode: string | null;
+  deviceName: string | null;
+  updatedAt: string | null;
+  sequence: number | null;
+  /** The payload carried pairing-specific fields (not only a bare status). */
+  explicit: boolean;
+}
+
+const PHASE_ALIASES: Record<string, WhatsAppPairingPhase> = {
+  idle: "idle",
+  none: "idle",
+  inactive: "idle",
+  new: "idle",
+  disconnected: "idle",
+  stop: "stopped",
+  stopped: "stopped",
+  cancel: "stopped",
+  cancelled: "stopped",
+  canceled: "stopped",
+  abandon: "stopped",
+  abandoned: "stopped",
+  off: "stopped",
+  requesting: "requesting",
+  requesting_code: "requesting",
+  requestingcode: "requesting",
+  preparing: "requesting",
+  preparing_code: "requesting",
+  starting: "requesting",
+  pending_code: "requesting",
+  connecting: "requesting",
+  waiting: "waiting",
+  waiting_for_approval: "waiting",
+  waitingforapproval: "waiting",
+  awaiting_approval: "waiting",
+  awaitingapproval: "waiting",
+  code_ready: "waiting",
+  code_issued: "waiting",
+  code_sent: "waiting",
+  active: "waiting",
+  pending: "waiting",
+  expired: "expired",
+  code_expired: "expired",
+  timeout: "expired",
+  timed_out: "expired",
+  qr: "requesting",
+  linked: "linked",
+  connected: "linked",
+  paired: "linked",
+  complete: "linked",
+  completed: "linked",
+  finished: "linked",
+  done: "linked",
+  error: "error",
+  failed: "error",
+  rejected: "error",
+  pairing_error: "error",
+  unavailable: "error",
+};
+
+function normalizedWord(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed) return null;
+  return trimmed.replace(/[\s-]+/g, "_");
+}
+
+/** `pairing`, `requesting`, `waiting`, `expired`, `stopped`, `linked`, `error`. */
+export function normalizeWhatsAppPairingPhase(
+  value: unknown,
+): WhatsAppPairingPhase | null {
+  const normalized = normalizedWord(value);
+  if (normalized === null) return null;
+  return PHASE_ALIASES[normalized] ?? null;
+}
+
+function firstString(
+  sources: LooseRecord[],
+  keys: readonly string[],
+): string | null {
+  for (const key of keys) {
+    for (const source of sources) {
+      const raw = source[key];
+      if (typeof raw === "string" && raw.trim() !== "") return raw.trim();
+    }
+  }
+  return null;
+}
+
+function firstRaw(
+  sources: LooseRecord[],
+  keys: readonly string[],
+): unknown {
+  for (const key of keys) {
+    for (const source of sources) {
+      if (source[key] !== undefined && source[key] !== null) return source[key];
+    }
+  }
+  return undefined;
+}
+
+function firstNumber(
+  sources: LooseRecord[],
+  keys: readonly string[],
+): number | null {
+  const raw = firstRaw(sources, keys);
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && /^\d+$/.test(raw.trim())) {
+    const parsed = Number(raw.trim());
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function isoFromUnknown(value: unknown): string | null {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const ms = value > 1e12 ? value : value * 1_000;
+    const date = new Date(ms);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  }
+  return null;
+}
+
+function normalizePairingCode(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().toUpperCase();
+  if (!trimmed) return null;
+  const compact = trimmed.replace(/[\s-]+/g, "");
+  if (/^[A-Z0-9]{8}$/.test(compact)) return compact;
+  return trimmed;
+}
+
+function deviceNameFromValue(value: unknown): string | null {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed === "" ? null : trimmed;
+  }
+  const record = recordOf(value);
+  if (!record) return null;
+  const label = firstString([record], [
+    "label",
+    "display_name",
+    "displayName",
+    "device_name",
+    "deviceName",
+    "name",
+  ]);
+  const platform = firstString([record], ["platform", "os", "browser"]);
+  if (label && platform && label.toLowerCase() !== platform.toLowerCase()) {
+    return `${platform} (${label})`;
+  }
+  return label ?? platform;
+}
+
+function pairingSources(value: unknown): {
+  sources: LooseRecord[];
+  root: LooseRecord | null;
+  nested: boolean;
+} {
+  const root = recordOf(value);
+  if (!root) return { sources: [], root: null, nested: false };
+  const pairing = recordOf(root.pairing) ?? recordOf(root.pairingState) ?? recordOf(root.pairing_state);
+  const data = recordOf(root.data);
+  const codeObject = recordOf(root.pairing_code) ?? recordOf(root.pairingCode);
+  const statusObject = recordOf(root.status);
+  const sources: LooseRecord[] = [];
+  if (codeObject) sources.push(codeObject);
+  if (pairing) sources.push(pairing);
+  if (data) {
+    const nestedData = pairingSources(data);
+    for (const source of nestedData.sources) {
+      if (source !== data && !sources.includes(source)) sources.push(source);
+    }
+    sources.push(data);
+  }
+  if (statusObject) sources.push(statusObject);
+  sources.push(root);
+  return {
+    sources,
+    root,
+    nested: Boolean(pairing || codeObject || data || statusObject),
+  };
+}
+
+function hasMeaningfulValue(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value === "string") return value.trim() !== "";
+  return true;
+}
+
+function explicitPairingFields(record: LooseRecord | null): boolean {
+  if (!record) return false;
+  const recordSources = pairingSources(record);
+  for (const source of recordSources.sources) {
+    for (const key of [
+      "phase",
+      "pairing_state",
+      "pairingState",
+      "pairing_status",
+      "pairingStatus",
+      "code",
+      "pairing_code",
+      "pairingCode",
+      "shown_code",
+      "shownCode",
+      "expires_at",
+      "expiresAt",
+      "code_expires_at",
+      "codeExpiresAt",
+      "device_name",
+      "deviceName",
+      "linked_device",
+      "linkedDevice",
+      "linked_device_name",
+      "linkedDeviceName",
+    ]) {
+      if (hasMeaningfulValue(source[key])) return true;
+    }
+  }
+  return recordSources.sources.some(
+    (source) =>
+      recordOf(source.pairing) !== null ||
+      recordOf(source.pairing_state) !== null ||
+      recordOf(source.pairingState) !== null,
+  );
+}
+
+/**
+ * Read pairing state from any of the server's documented/flexible shapes:
+ * `{ pairing: {...} }`, `{ status: {...} }`, a bare payload, camelCase or
+ * snake_case fields, and legacy `whatsapp.pairing_code` event data.
+ */
+export function parseWhatsAppPairingPayload(
+  value: unknown,
+  options: { requireExplicit?: boolean; now?: number } = {},
+): WhatsAppPairingState | null {
+  const { sources, root, nested } = pairingSources(value);
+  if (!root) return null;
+
+  const explicit = explicitPairingFields(root);
+  if (options.requireExplicit && !explicit) return null;
+
+  const rawPhase =
+    firstString(sources, [
+      "phase",
+      "pairing_phase",
+      "pairingPhase",
+      "pairing_state",
+      "pairingState",
+      "pairing_status",
+      "pairingStatus",
+      "status",
+      "state",
+    ]) ?? null;
+
+  const code = normalizePairingCode(
+    firstRaw(sources, [
+      "code",
+      "pairing_code",
+      "pairingCode",
+      "shown_code",
+      "shownCode",
+    ]),
+  );
+  const phoneNumber = firstString(sources, [
+    "phone_number",
+    "phoneNumber",
+    "phone",
+    "number",
+  ]);
+  const expiresAt = isoFromUnknown(
+    firstRaw(sources, [
+      "expires_at",
+      "expiresAt",
+      "expires",
+      "code_expires_at",
+      "codeExpiresAt",
+    ]),
+  );
+
+  const errorEnv = firstRaw(sources, ["error", "pairing_error", "pairingError"]);
+  const errorRecord = recordOf(errorEnv);
+  const errorCode =
+    firstString(sources, [
+      "error_code",
+      "errorCode",
+      "last_error_code",
+      "lastErrorCode",
+    ]) ??
+    firstString(errorRecord ? [errorRecord] : [], ["code", "error_code", "errorCode"]);
+  const error =
+    typeof errorEnv === "string" && errorEnv.trim() !== ""
+      ? errorEnv.trim()
+      : firstString(sources, [
+          "last_error",
+          "lastError",
+          "error_message",
+          "errorMessage",
+        ]) ??
+        firstString(errorRecord ? [errorRecord] : [], ["message", "error"]);
+  const deviceName = deviceNameFromValue(
+    firstRaw(sources, [
+      "linked_device_name",
+      "linkedDeviceName",
+      "linked_device",
+      "linkedDevice",
+      "device_name",
+      "deviceName",
+      "device",
+    ]),
+  );
+  const updatedAt = isoFromUnknown(
+    firstRaw(sources, ["updated_at", "updatedAt"]),
+  );
+  const sequence =
+    firstNumber(sources, ["sequence", "seq", "revision", "status_seq", "statusSeq"]) ??
+    null;
+
+  const normalizedPhase = normalizeWhatsAppPairingPhase(rawPhase);
+  const normalized = normalizedWord(rawPhase);
+  const hasPairingSignal =
+    explicit ||
+    code !== null ||
+    expiresAt !== null ||
+    deviceName !== null ||
+    error !== null ||
+    errorCode !== null ||
+    nested;
+
+  if (!hasPairingSignal) return null;
+
+  const now = options.now ?? Date.now();
+  const expiryMs = expiresAt === null ? Number.NaN : Date.parse(expiresAt);
+  const expiredByClock =
+    Number.isFinite(expiryMs) && expiryMs <= now;
+
+  let phase: WhatsAppPairingPhase;
+  if (normalizedPhase !== null) {
+    phase = normalizedPhase;
+  } else if (normalized === "pairing") {
+    phase = code !== null ? "waiting" : "requesting";
+  } else if (error !== null || errorCode !== null) {
+    phase = "error";
+  } else if (code !== null) {
+    phase = expiredByClock ? "expired" : "waiting";
+  } else if (normalized === "reconnecting") {
+    phase = "requesting";
+  } else {
+    phase = "idle";
+  }
+
+  if (
+    phase === "waiting" &&
+    expiredByClock &&
+    expiresAt !== null
+  ) {
+    phase = "expired";
+  }
+  if (phase === "requesting" && code !== null) {
+    phase = expiredByClock ? "expired" : "waiting";
+  }
+  if (
+    (phase === "waiting" || phase === "requesting") &&
+    errorCode === "pairing_expired"
+  ) {
+    phase = "expired";
+  }
+  if (
+    phase === "waiting" &&
+    expiresAt !== null &&
+    Number.isFinite(expiryMs) &&
+    expiryMs <= now
+  ) {
+    phase = "expired";
+  }
+
+  return {
+    phase,
+    status: rawPhase,
+    code,
+    phoneNumber,
+    expiresAt,
+    error,
+    errorCode,
+    deviceName,
+    updatedAt,
+    sequence,
+    explicit,
+  };
+}
+
+/** Extended status payloads may carry pairing fields; plain statuses do not. */
+export function pairingStateFromStatus(
+  status: WhatsAppStatus | null | undefined,
+): WhatsAppPairingState | null {
+  const state = parseWhatsAppPairingPayload(status, { requireExplicit: true });
+  if (state) return state;
+  if (whatsappStateWord(status) === "pairing") {
+    const record = recordOf(status);
+    if (!record) return null;
+    return parseWhatsAppPairingPayload(
+      { ...record, phase: "pairing" },
+      { requireExplicit: true },
+    );
+  }
+  return null;
+}
+
+/** Pairing phase with the clock applied, so an unrefreshed UI expires exactly. */
+export function pairingPhaseAt(
+  state: WhatsAppPairingState | null | undefined,
+  now: number,
+): WhatsAppPairingPhase {
+  if (!state) return "idle";
+  if (
+    (state.phase === "waiting" || state.phase === "requesting") &&
+    state.expiresAt !== null
+  ) {
+    const expiry = Date.parse(state.expiresAt);
+    if (Number.isFinite(expiry) && expiry <= now) return "expired";
+  }
+  if (
+    state.phase === "waiting" &&
+    state.code === null &&
+    state.expiresAt === null
+  ) {
+    return state.status && normalizeWhatsAppPairingPhase(state.status) === "waiting"
+      ? "waiting"
+      : state.phase;
+  }
+  return state.phase;
+}
+
+function pairingStatesEqual(
+  a: WhatsAppPairingState,
+  b: WhatsAppPairingState,
+): boolean {
+  return (
+    a.phase === b.phase &&
+    a.status === b.status &&
+    a.code === b.code &&
+    a.phoneNumber === b.phoneNumber &&
+    a.expiresAt === b.expiresAt &&
+    a.error === b.error &&
+    a.errorCode === b.errorCode &&
+    a.deviceName === b.deviceName &&
+    a.updatedAt === b.updatedAt &&
+    a.sequence === b.sequence &&
+    a.explicit === b.explicit
+  );
+}
+
+/**
+ * Merge a fresh pairing snapshot over the previous one. A replay without the
+ * code never erases a still-valid code, and older REST/WS payloads never
+ * overwrite newer phases. New codes always replace old ones.
+ */
+export function mergeWhatsAppPairingState(
+  current: WhatsAppPairingState | null,
+  incoming: WhatsAppPairingState | null,
+): WhatsAppPairingState | null {
+  if (!current) return incoming;
+  if (!incoming) return current;
+
+  const currentTime =
+    current.updatedAt === null ? null : Date.parse(current.updatedAt);
+  const incomingTime =
+    incoming.updatedAt === null ? null : Date.parse(incoming.updatedAt);
+  if (
+    currentTime !== null &&
+    incomingTime !== null &&
+    Number.isFinite(currentTime) &&
+    Number.isFinite(incomingTime)
+  ) {
+    if (incomingTime < currentTime) return current;
+    if (incomingTime === currentTime) {
+      const currentSeq = current.sequence ?? 0;
+      const incomingSeq = incoming.sequence ?? 0;
+      if (incomingSeq > 0 && currentSeq > 0 && incomingSeq < currentSeq) {
+        return current;
+      }
+    }
+  }
+
+  const keepCode =
+    incoming.code === null &&
+    (incoming.phase === "waiting" ||
+      incoming.phase === "requesting" ||
+      incoming.phase === "expired");
+  if (
+    incoming.phase === "idle" &&
+    incoming.code === null &&
+    current.code !== null &&
+    current.expiresAt !== null &&
+    incoming.updatedAt === null
+  ) {
+    // A bare legacy/empty snapshot must not erase a still-usable recovered code.
+    return current;
+  }
+  const code = keepCode ? current.code : incoming.code;
+  const expiresAt = keepCode
+    ? incoming.expiresAt ?? current.expiresAt
+    : incoming.expiresAt;
+  const phase =
+    keepCode &&
+    incoming.phase === "requesting" &&
+    current.code !== null &&
+    (current.phase === "waiting" || current.phase === "expired")
+      ? current.phase
+      : incoming.phase;
+  const phoneNumber = incoming.phoneNumber ?? current.phoneNumber;
+  const deviceName = incoming.deviceName ?? current.deviceName;
+  const error =
+    incoming.phase === "error"
+      ? incoming.error ?? current.error
+      : incoming.error;
+  const errorCode =
+    incoming.phase === "error"
+      ? incoming.errorCode ?? current.errorCode
+      : incoming.errorCode;
+
+  const merged: WhatsAppPairingState = {
+    phase,
+    status: incoming.status ?? current.status,
+    code,
+    phoneNumber,
+    expiresAt,
+    error,
+    errorCode,
+    deviceName,
+    updatedAt: incoming.updatedAt ?? current.updatedAt,
+    sequence: incoming.sequence ?? current.sequence,
+    explicit: incoming.explicit || current.explicit,
+  };
+  return pairingStatesEqual(current, merged) ? current : merged;
+}
+
+/** Normalize a WS event: `whatsapp.pairing_code` or `whatsapp.pairing_state`. */
+export function pairingStateFromEvent(
+  type: string,
+  data: unknown,
+  now = Date.now(),
+): WhatsAppPairingState | null {
+  if (type === "whatsapp.pairing_code" || type === "pairing_code") {
+    const state = parseWhatsAppPairingPayload(data, { now });
+    if (!state || state.code === null) return null;
+    return {
+      ...state,
+      phase:
+        state.phase === "idle" || state.phase === "requesting"
+          ? "waiting"
+          : state.phase,
+      explicit: true,
+    };
+  }
+  if (
+    type === "whatsapp.pairing_state" ||
+    type === "whatsapp.pairing" ||
+    type === "pairing_state"
+  ) {
+    return parseWhatsAppPairingPayload(data, { now });
+  }
+  return null;
+}
+
+export function pairingCodeFromState(
+  state: WhatsAppPairingState | null | undefined,
+): WhatsAppPairingCode | null {
+  if (!state || !state.code || !state.expiresAt) return null;
+  return {
+    code: state.code,
+    phone_number: state.phoneNumber ?? "",
+    expires_at: state.expiresAt,
+  };
+}
+
+/** True while a presented code is still usable and has not expired. */
+export function hasValidPairingCode(
+  state: WhatsAppPairingState | null | undefined,
+  now: number,
+): boolean {
+  if (!state || !state.code || !state.expiresAt) return false;
+  const phase = pairingPhaseAt(state, now);
+  if (phase !== "waiting" && phase !== "requesting") return false;
+  return Date.parse(state.expiresAt) > now;
+}
+
+/** Localized header word for the connection status. */
+export function whatsappStatusKey(
+  status: WhatsAppStatus | null | undefined,
+): TranslationKey {
+  switch (whatsappUiState(status)) {
+    case "connected":
+      return "connect.statusConnected";
+    case "reconnecting":
+      return "connect.statusReconnecting";
+    case "pairing":
+      return "connect.statusPairing";
+    case "error":
+      return "connect.statusError";
+    default:
+      return "connect.statusOff";
+  }
+}
+
+/** Real linked-device label supplied by the bridge, never guessed. */
+export function whatsappDeviceName(value: unknown): string | null {
+  const record = recordOf(value);
+  if (!record) return null;
+  const sources = pairingSources(value).sources;
+  const explicitDevice = firstRaw(sources, [
+    "linked_device_name",
+    "linkedDeviceName",
+    "linked_device",
+    "linkedDevice",
+    "device_name",
+    "deviceName",
+    "device",
+  ]);
+  const device = deviceNameFromValue(explicitDevice);
+  if (device) return device;
+  return deviceNameFromValue(firstRaw(sources, ["linked_device_info", "linkedDeviceInfo"]));
+}
+
+export function linkedDeviceLabel(
+  status: WhatsAppStatus | null | undefined,
+  pairingState: WhatsAppPairingState | null | undefined,
+): string {
+  return (
+    pairingState?.deviceName ??
+    whatsappDeviceName(status) ??
+    WHATSAPP_DEVICE_NAME
+  );
+}
+
+export type WhatsAppActionErrorKind =
+  | "already_linked"
+  | "unsupported"
+  | "locked"
+  | "unauthorized"
+  | "unavailable"
+  | "rate_limited"
+  | "network"
+  | "expired"
+  | "refresh_failed"
+  | "stop_failed"
+  | "generic";
+
+export type WhatsAppAction = "start" | "refresh" | "stop" | "unlink";
+
+const ACTION_ERROR_KEYS: Record<WhatsAppActionErrorKind, TranslationKey> = {
+  already_linked: "connect.errors.alreadyLinked",
+  unsupported: "connect.errors.unsupported",
+  locked: "connect.errors.locked",
+  unauthorized: "connect.errors.unauthorized",
+  unavailable: "connect.errors.unavailable",
+  rate_limited: "connect.errors.rateLimited",
+  network: "connect.errors.network",
+  expired: "connect.errors.expired",
+  refresh_failed: "connect.errors.refreshFailed",
+  stop_failed: "connect.errors.stopFailed",
+  generic: "connect.errors.generic",
+};
+
+export function whatsappActionErrorKind(
+  error: unknown,
+  action: WhatsAppAction = "start",
+): WhatsAppActionErrorKind {
+  const record = recordOf(error);
+  const code = String(record?.code ?? "").trim().toLowerCase();
+  const kind = String(record?.kind ?? "").trim().toLowerCase();
+  const rawStatus = record?.status;
+  const status =
+    typeof rawStatus === "number"
+      ? rawStatus
+      : typeof rawStatus === "string" && rawStatus.trim() !== ""
+        ? Number(rawStatus)
+        : Number.NaN;
+  const message = String(record?.message ?? "").toLowerCase();
+
+  if (
+    code === "already_linked" ||
+    code.startsWith("already_linked") ||
+    code === "already_linked_other" ||
+    (status === 409 && message.includes("already linked"))
+  ) {
+    return "already_linked";
+  }
+  if (
+    code === "unsupported" ||
+    code === "unsupported_capability" ||
+    code === "not_implemented" ||
+    code === "method_not_allowed" ||
+    status === 405 ||
+    status === 501 ||
+    kind === "unsupported"
+  ) {
+    return "unsupported";
+  }
+  if (
+    code === "locked" ||
+    code === "vault_locked" ||
+    code === "vault_locked_encrypted" ||
+    status === 423 ||
+    kind === "locked"
+  ) {
+    return "locked";
+  }
+  if (
+    code === "unauthorized" ||
+    code === "invalid_token" ||
+    code === "session_expired" ||
+    status === 401 ||
+    kind === "unauthorized"
+  ) {
+    return "unauthorized";
+  }
+  if (
+    code === "pairing_expired" ||
+    code === "expired" ||
+    kind === "expired"
+  ) {
+    return "expired";
+  }
+  if (
+    code === "pairing_timeout" ||
+    code === "pairing_rejected" ||
+    code === "pairing_wrong_number"
+  ) {
+    if (action === "refresh") return "refresh_failed";
+    if (action === "stop") return "stop_failed";
+    return "generic";
+  }
+  if (code === "pairing_rate_limited" || code === "rate_limited" || code === "too_many_requests" || status === 429) {
+    return "rate_limited";
+  }
+  if (
+    code === "bridge_unavailable" ||
+    code === "bridge_not_configured" ||
+    code === "unsupported_bridge" ||
+    code === "pairing_unavailable" ||
+    status === 502 ||
+    kind === "bridge_unavailable"
+  ) {
+    return action === "refresh" ? "refresh_failed" : "unavailable";
+  }
+  if (
+    code === "server_unreachable" ||
+    code === "network" ||
+    code === "network_error" ||
+    code === "timeout" ||
+    status === 0 ||
+    status === 503 ||
+    status === 504 ||
+    kind === "server_unreachable"
+  ) {
+    return "network";
+  }
+  if (action === "refresh") return "refresh_failed";
+  if (action === "stop") return "stop_failed";
+  return "generic";
+}
+
+export function whatsappActionErrorKey(
+  error: unknown,
+  action: WhatsAppAction = "start",
+): TranslationKey {
+  return ACTION_ERROR_KEYS[whatsappActionErrorKind(error, action)];
+}
+
+export function whatsappActionErrorMessage(
+  error: unknown,
+  locale: Locale = "en",
+  action: WhatsAppAction = "start",
+): string {
+  return translate(locale, whatsappActionErrorKey(error, action));
 }
 
 export type WhatsAppPairingFailureKind =
@@ -310,6 +1116,7 @@ export type WhatsAppPairingFailureKind =
   | "unavailable"
   | "device_removed"
   | "logged_out"
+  | "already_linked"
   | "network"
   | "unknown";
 
@@ -366,6 +1173,11 @@ const PAIRING_COPY_KEYS: Record<
     body: "pairing.fail.loggedOutBody",
     action: "new_code",
   },
+  already_linked: {
+    title: "connect.alreadyLinkedTitle",
+    body: "connect.alreadyLinkedBody",
+    action: "new_code",
+  },
   network: {
     title: "pairing.fail.networkTitle",
     body: "pairing.fail.networkBody",
@@ -384,8 +1196,11 @@ const PAIRING_ERROR_KINDS: Record<string, WhatsAppPairingFailureKind> = {
   pairing_rate_limited: "rate_limited",
   pairing_wrong_number: "wrong_number",
   pairing_unavailable: "unavailable",
+  pairing_timeout: "unavailable",
+  unsupported: "unavailable",
   device_removed: "device_removed",
   logged_out: "logged_out",
+  already_linked: "already_linked",
   network: "network",
 };
 

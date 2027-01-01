@@ -20,6 +20,34 @@ export interface WhatsAppPairingCodeEvent {
     code: string;
     phone_number: string;
     expires_at: string;
+    /** Newer bridge replays also include the phase and linked device label. */
+    phase?: string;
+    status?: string;
+    device_name?: string | null;
+    deviceName?: string | null;
+  };
+}
+
+/** Recoverable pairing phase/code snapshot pushed by newer servers. */
+export interface WhatsAppPairingStateEvent {
+  type: "whatsapp.pairing_state";
+  data: {
+    phase?: string;
+    status?: string;
+    state?: string;
+    code?: string | null;
+    phone_number?: string | null;
+    phoneNumber?: string | null;
+    expires_at?: string | null;
+    expiresAt?: string | null;
+    error?: string | { code?: string | null; message?: string | null } | null;
+    error_code?: string | null;
+    last_error?: string | null;
+    last_error_code?: string | null;
+    device_name?: string | null;
+    deviceName?: string | null;
+    updated_at?: string;
+    sequence?: number;
   };
 }
 
@@ -58,6 +86,7 @@ export type RealtimeEvent =
   | WsEvent
   | VaultEvent
   | WhatsAppPairingCodeEvent
+  | WhatsAppPairingStateEvent
   | ChatParticipantsEvent
   | RealtimePongEvent;
 
@@ -93,6 +122,12 @@ export function isPairingCodeEvent(
   event: RealtimeEvent,
 ): event is WhatsAppPairingCodeEvent {
   return event.type === "whatsapp.pairing_code";
+}
+
+export function isPairingStateEvent(
+  event: RealtimeEvent,
+): event is WhatsAppPairingStateEvent {
+  return event.type === "whatsapp.pairing_state";
 }
 
 export function isChatParticipantsEvent(

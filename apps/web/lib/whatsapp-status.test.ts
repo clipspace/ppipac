@@ -148,14 +148,25 @@ import {
   dialCodeForRegion,
   flagEmoji,
   formatPairingCode,
+  linkedDeviceLabel,
+  mergeWhatsAppPairingState,
+  normalizeWhatsAppPairingPhase,
   pairingFailureCopy,
+  pairingPhaseAt,
+  pairingStateFromEvent,
+  pairingStateFromStatus,
   pairingView,
+  parseWhatsAppPairingPayload,
   preferredPhoneRegion,
   regionFromLocale,
   regionFromTimeZone,
   shouldRefreshPairing,
   toInternationalDigits,
+  whatsappActionErrorKey,
+  whatsappActionErrorMessage,
+  whatsappDeviceName,
   whatsappReconnectingCopy,
+  whatsappStatusKey,
   whatsappStatusWord,
 } from "./whatsapp-status";
 
@@ -186,7 +197,8 @@ describe("WhatsApp phone pairing view", () => {
       EXPIRES - PAIRING_REFRESH_LEAD_SECONDS * 1_000,
     );
     expect(expiring?.expiring).toBe(true);
-    expect(shouldRefreshPairing(expiring, null)).toBe(true);
+    // A still-valid code is never rotated automatically before it expires.
+    expect(shouldRefreshPairing(expiring, null)).toBe(false);
     expect(shouldRefreshPairing(expiring, expiring!.refreshKey)).toBe(false);
 
     const expired = pairingView(pairingCode(), EXPIRES);
@@ -194,6 +206,7 @@ describe("WhatsApp phone pairing view", () => {
     expect(expired?.expired).toBe(true);
     expect(expired?.expiring).toBe(false);
     expect(shouldRefreshPairing(expired, null)).toBe(true);
+    expect(shouldRefreshPairing(expired, expired!.refreshKey)).toBe(false);
     expect(pairingView(pairingCode(), EXPIRES + 90_000)?.secondsLeft).toBe(0);
   });
 
@@ -206,7 +219,7 @@ describe("WhatsApp phone pairing view", () => {
     expect(shouldRefreshPairing(null, null)).toBe(false);
   });
 
-  it("asks for a fresh code once a new code key arrives", () => {
+  it("asks for a fresh code only when a code key is expired", () => {
     const first = pairingView(pairingCode(), EXPIRES - 5_000)!;
     const second = pairingView(
       pairingCode({
@@ -224,7 +237,16 @@ describe("WhatsApp phone pairing view", () => {
       }),
       EXPIRES + 55_000,
     )!;
-    expect(shouldRefreshPairing(late, first.refreshKey)).toBe(true);
+    expect(shouldRefreshPairing(late, first.refreshKey)).toBe(false);
+    const dead = pairingView(
+      pairingCode({
+        code: "WXYZ6789",
+        expires_at: new Date(EXPIRES + 60_000).toISOString(),
+      }),
+      EXPIRES + 60_000,
+    )!;
+    expect(shouldRefreshPairing(dead, first.refreshKey)).toBe(true);
+    expect(shouldRefreshPairing(dead, dead.refreshKey)).toBe(false);
   });
 });
 
@@ -351,5 +373,274 @@ describe("WhatsApp pairing phone and device details", () => {
     expect(WHATSAPP_PAIRING_STEPS).toHaveLength(5);
     expect(WHATSAPP_PAIRING_STEPS.join(" ")).toContain("Linked devices");
     expect(WHATSAPP_DEVICE_NAME).toBe("ppipac");
+  });
+});
+
+describe("recoverable WhatsApp pairing state", () => {
+  const future = new Date(EXPIRES + 60_000).toISOString();
+  const serverPairing = (overrides: Record<string, unknown> = {}) => ({
+    phase: "code_ready",
+    active: true,
+    code: "ABCD2345",
+    phone_number: "+420792266256",
+    expires_at: future,
+    retryable: false,
+    error: null,
+    error_code: null,
+    device_name: "ppipac",
+    linked_device_name: null,
+    updated_at: "2026-12-14T10:35:05.000Z",
+    ...overrides,
+  });
+
+  it("parses the server's snake_case pairing payload and camelCase variants", () => {
+    const parsed = parseWhatsAppPairingPayload(serverPairing(), { now: EXPIRES });
+    expect(parsed).toMatchObject({
+      phase: "waiting",
+      status: "code_ready",
+      code: "ABCD2345",
+      phoneNumber: "+420792266256",
+      expiresAt: future,
+      deviceName: "ppipac",
+    });
+
+    const nested = parseWhatsAppPairingPayload(
+      {
+        pairing: {
+          status: "waiting_for_approval",
+          code: "wxyz-6789",
+          phoneNumber: "+420777123456",
+          expiresAt: future,
+          deviceName: "Android (ppipac)",
+        },
+      },
+      { now: EXPIRES },
+    );
+    expect(nested).toMatchObject({
+      phase: "waiting",
+      code: "WXYZ6789",
+      phoneNumber: "+420777123456",
+      deviceName: "Android (ppipac)",
+    });
+
+    const envelope = parseWhatsAppPairingPayload(
+      {
+        status: { state: "pairing", connected: false },
+        pairing: serverPairing({ linked_device_name: "Android (ppipac)" }),
+      },
+      { now: EXPIRES },
+    );
+    expect(envelope?.phase).toBe("waiting");
+    expect(envelope?.deviceName).toBe("Android (ppipac)");
+
+    expect(parseWhatsAppPairingPayload(null)).toBeNull();
+    expect(parseWhatsAppPairingPayload({})).toBeNull();
+  });
+
+  it("maps every server pairing phase and expires waiting codes by clock", () => {
+    expect(normalizeWhatsAppPairingPhase("starting")).toBe("requesting");
+    expect(normalizeWhatsAppPairingPhase("code_ready")).toBe("waiting");
+    expect(normalizeWhatsAppPairingPhase("expired")).toBe("expired");
+    expect(normalizeWhatsAppPairingPhase("failed")).toBe("error");
+    expect(normalizeWhatsAppPairingPhase("abandoned")).toBe("stopped");
+    expect(normalizeWhatsAppPairingPhase("linked")).toBe("linked");
+    expect(normalizeWhatsAppPairingPhase("unavailable")).toBe("error");
+    expect(normalizeWhatsAppPairingPhase("qr")).toBe("requesting");
+
+    const state = parseWhatsAppPairingPayload(
+      serverPairing({ expires_at: new Date(EXPIRES - 1_000).toISOString() }),
+      { now: EXPIRES },
+    );
+    expect(state?.phase).toBe("expired");
+    expect(pairingPhaseAt(state, EXPIRES)).toBe("expired");
+
+    const live = parseWhatsAppPairingPayload(serverPairing(), { now: EXPIRES });
+    expect(pairingPhaseAt(live, EXPIRES)).toBe("waiting");
+    expect(pairingPhaseAt(live, EXPIRES + 60_000)).toBe("expired");
+  });
+
+  it("keeps plain status payloads separate from pairing snapshots", () => {
+    expect(pairingStateFromStatus(status())).toBeNull();
+    expect(
+      pairingStateFromStatus(
+        status({ state: "disconnected", connected: false, phone_number: null }),
+      ),
+    ).toBeNull();
+    expect(
+      pairingStateFromStatus(
+        status({ state: "pairing", connected: false, phone_number: null }),
+      ),
+    )?.toMatchObject({ phase: "requesting" });
+    const extended = pairingStateFromStatus(
+      status({
+        device_name: "ppipac",
+        linked_device_name: "Android (ppipac)",
+      }),
+    );
+    expect(extended?.phase).toBe("linked");
+    expect(extended?.deviceName).toBe("Android (ppipac)");
+  });
+
+  it("merges replays without erasing a valid code and replaces with new codes", () => {
+    const waiting = parseWhatsAppPairingPayload(serverPairing(), { now: EXPIRES })!;
+    const replay = parseWhatsAppPairingPayload(
+      serverPairing({ code: null, expires_at: null, phase: "starting" }),
+      { now: EXPIRES },
+    )!;
+    const merged = mergeWhatsAppPairingState(waiting, replay);
+    expect(merged?.code).toBe("ABCD2345");
+    expect(merged?.expiresAt).toBe(future);
+    expect(merged?.phase).toBe("waiting");
+
+    const newer = parseWhatsAppPairingPayload(
+      serverPairing({
+        code: "EFGH9876",
+        expires_at: new Date(EXPIRES + 120_000).toISOString(),
+        updated_at: "2026-12-14T10:36:05.000Z",
+      }),
+      { now: EXPIRES },
+    )!;
+    const replaced = mergeWhatsAppPairingState(waiting, newer);
+    expect(replaced?.code).toBe("EFGH9876");
+    expect(replaced?.expiresAt).toBe(new Date(EXPIRES + 120_000).toISOString());
+
+    const older = parseWhatsAppPairingPayload(
+      serverPairing({
+        code: "OLD23456",
+        updated_at: "2026-12-14T10:34:00.000Z",
+      }),
+      { now: EXPIRES },
+    )!;
+    expect(mergeWhatsAppPairingState(waiting, older)).toBe(waiting);
+
+    const stopped = parseWhatsAppPairingPayload(
+      serverPairing({
+        phase: "abandoned",
+        code: null,
+        expires_at: null,
+        updated_at: "2026-12-14T10:36:10.000Z",
+      }),
+      { now: EXPIRES },
+    )!;
+    const afterStop = mergeWhatsAppPairingState(waiting, stopped);
+    expect(afterStop?.phase).toBe("stopped");
+    expect(afterStop?.code).toBeNull();
+
+    const legacyIdle = parseWhatsAppPairingPayload({ status: "idle", phase: "idle" })!;
+    expect(mergeWhatsAppPairingState(waiting, legacyIdle)?.code).toBe("ABCD2345");
+  });
+
+  it("normalizes pairing_code and pairing_state WS events", () => {
+    const codeEvent = pairingStateFromEvent("whatsapp.pairing_code", {
+      code: "ABCD2345",
+      phone_number: "+420792266256",
+      expires_at: future,
+      phase: "code_ready",
+      device_name: "ppipac",
+    }, EXPIRES);
+    expect(codeEvent).toMatchObject({ phase: "waiting", code: "ABCD2345" });
+
+    const stateEvent = pairingStateFromEvent(
+      "whatsapp.pairing_state",
+      serverPairing({ phase: "expired", code: null, expires_at: null, error_code: "pairing_expired" }),
+      EXPIRES,
+    );
+    expect(stateEvent?.phase).toBe("expired");
+    expect(pairingStateFromEvent("whatsapp.pairing_code", { code: "" })).toBeNull();
+    expect(pairingStateFromEvent("whatsapp.pairing_state", null)).toBeNull();
+  });
+
+  it("shows real linked device labels and never invents Android", () => {
+    expect(
+      linkedDeviceLabel(
+        status({ linked_device_name: "Android (ppipac)" }),
+        null,
+      ),
+    ).toBe("Android (ppipac)");
+    expect(
+      linkedDeviceLabel(status(), {
+        phase: "linked",
+        status: "linked",
+        code: null,
+        phoneNumber: null,
+        expiresAt: null,
+        error: null,
+        errorCode: null,
+        deviceName: "Chrome (ppipac)",
+        updatedAt: null,
+        sequence: null,
+        explicit: true,
+      }),
+    ).toBe("Chrome (ppipac)");
+    expect(linkedDeviceLabel(status(), null)).toBe("ppipac");
+    expect(whatsappDeviceName({ device: { platform: "Android", name: "ppipac" } })).toBe(
+      "Android (ppipac)",
+    );
+    expect(whatsappDeviceName(status())).toBeNull();
+  });
+
+  it("maps 409 already_linked, unsupported, locked and network errors to friendly copy", () => {
+    const err = (statusCode: number, code: string, kind?: string) => ({
+      status: statusCode,
+      code,
+      kind,
+      message: "raw technical message",
+    });
+    expect(whatsappActionErrorKey(err(409, "already_linked"))).toBe(
+      "connect.errors.alreadyLinked",
+    );
+    expect(whatsappActionErrorKey(err(400, "unsupported"))).toBe(
+      "connect.errors.unsupported",
+    );
+    expect(whatsappActionErrorKey(err(501, "not_implemented"))).toBe(
+      "connect.errors.unsupported",
+    );
+    expect(whatsappActionErrorKey(err(423, "locked", "locked"))).toBe(
+      "connect.errors.locked",
+    );
+    expect(whatsappActionErrorKey(err(401, "unauthorized"))).toBe(
+      "connect.errors.unauthorized",
+    );
+    expect(whatsappActionErrorKey(err(502, "bridge_unavailable"))).toBe(
+      "connect.errors.unavailable",
+    );
+    expect(whatsappActionErrorKey(err(429, "pairing_rate_limited"))).toBe(
+      "connect.errors.rateLimited",
+    );
+    expect(whatsappActionErrorKey(err(0, "server_unreachable"))).toBe(
+      "connect.errors.network",
+    );
+    expect(whatsappActionErrorKey(err(500, "internal_error"), "refresh")).toBe(
+      "connect.errors.refreshFailed",
+    );
+    expect(whatsappActionErrorKey(err(500, "internal_error"), "stop")).toBe(
+      "connect.errors.stopFailed",
+    );
+    expect(whatsappActionErrorKey(err(400, "pairing_expired"))).toBe(
+      "connect.errors.expired",
+    );
+    expect(whatsappActionErrorKey({ message: "opaque failure" })).toBe(
+      "connect.errors.generic",
+    );
+    expect(whatsappActionErrorMessage(err(409, "already_linked"), "cs")).toBe(
+      "WhatsApp je na tomto serveru už propojený. Pro spárování jiného telefonu ho nejdřív odpojte.",
+    );
+    expect(whatsappStatusKey(status())).toBe("connect.statusConnected");
+    expect(whatsappStatusKey(status({ state: "disconnected", connected: false }))).toBe(
+      "connect.statusOff",
+    );
+  });
+
+  it("maps already_linked and pairing_timeout failure codes to actionable copy", () => {
+    const linked = pairingFailureCopy(
+      status({ state: "error", connected: false, last_error_code: "already_linked" }),
+    );
+    expect(linked?.kind).toBe("already_linked");
+    expect(linked?.body).toContain("Unlink");
+    const timeout = pairingFailureCopy(
+      status({ state: "error", connected: false, last_error_code: "pairing_timeout" }),
+    );
+    expect(timeout?.kind).toBe("unavailable");
+    expect(timeout?.body).toContain("Try again");
   });
 });
