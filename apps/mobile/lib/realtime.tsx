@@ -77,6 +77,13 @@ import { parseUserUpdated, type ProfileUser } from "./profile-name";
 import { applyUserUpdated } from "./profile-name-cache";
 import { bootstrapAll, syncDelta, updateChat } from "./sync";
 import { noteServerMessagesForOutbox } from "./outbox-server-hook";
+import {
+  mergePairingSnapshot,
+  normalizePairingSnapshot,
+  pairingDeviceLabel,
+  type PairingSnapshot,
+  type ServerPairingPhase,
+} from "./pairing";
 import type {
   AccountStatus,
   BetaChat,
@@ -125,6 +132,14 @@ interface RealtimeContextValue {
   clearQr: () => void;
   pairingCode: PairingCode | null;
   clearPairingCode: () => void;
+  /** Device label reported by the server/bridge, never invented locally. */
+  pairingDeviceLabel: string | null;
+  /** Server pairing phase (`code_ready`, `qr`, `abandoned`, …). */
+  pairingPhase: ServerPairingPhase | null;
+  /** Phone number attached to the current pairing attempt, if any. */
+  pairingPhoneNumber: string | null;
+  /** Re-read the authoritative pairing state/code from REST. */
+  syncPairing: () => Promise<void>;
   typing: TypingStateMap;
   /** Drop all local typing indicators for one chat (send, leave). */
   clearTyping: (chatId: string) => void;
@@ -190,6 +205,41 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   const whatsappRef = useRef<WhatsAppStatus | null>(null);
   const [qr, setQr] = useState<PairingQr | null>(null);
   const [pairingCode, setPairingCode] = useState<PairingCode | null>(null);
+  const [deviceLabel, setDeviceLabel] = useState<string | null>(null);
+  const [pairingPhase, setPairingPhase] = useState<ServerPairingPhase | null>(
+    null,
+  );
+  const [pairingPhone, setPairingPhone] = useState<string | null>(null);
+  const qrRef = useRef<PairingQr | null>(null);
+  const pairingCodeRef = useRef<PairingCode | null>(null);
+  const deviceLabelRef = useRef<string | null>(null);
+  const pairingPhaseRef = useRef<ServerPairingPhase | null>(null);
+  const pairingPhoneRef = useRef<string | null>(null);
+  const sessionTokenRef = useRef(sessionToken);
+  sessionTokenRef.current = sessionToken;
+  const setQrState = useCallback((next: PairingQr | null) => {
+    qrRef.current = next;
+    setQr(next);
+  }, []);
+  const setPairingCodeState = useCallback((next: PairingCode | null) => {
+    pairingCodeRef.current = next;
+    setPairingCode(next);
+  }, []);
+  const setDeviceLabelState = useCallback((next: string | null) => {
+    deviceLabelRef.current = next;
+    setDeviceLabel(next);
+  }, []);
+  const setPairingPhaseState = useCallback(
+    (next: ServerPairingPhase | null) => {
+      pairingPhaseRef.current = next;
+      setPairingPhase(next);
+    },
+    [],
+  );
+  const setPairingPhoneState = useCallback((next: string | null) => {
+    pairingPhoneRef.current = next;
+    setPairingPhone(next);
+  }, []);
   const [typing, setTyping] = useState<TypingStateMap>(EMPTY_TYPING_STATE);
   const [presence, setPresence] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<MessageNotice | null>(null);
@@ -224,10 +274,79 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     whatsappRef.current = next;
     setWhatsappState(next);
     queryClient.setQueryData(queryKeys.whatsapp, next);
+    const label = pairingDeviceLabel(next);
+    if (label && label !== deviceLabelRef.current) {
+      deviceLabelRef.current = label;
+      setDeviceLabel(label);
+    }
   }, []);
 
-  const clearQr = useCallback(() => setQr(null), []);
-  const clearPairingCode = useCallback(() => setPairingCode(null), []);
+  const clearQr = useCallback(() => setQrState(null), [setQrState]);
+  const clearPairingCode = useCallback(
+    () => setPairingCodeState(null),
+    [setPairingCodeState],
+  );
+
+  const applyPairingSnapshot = useCallback(
+    (incoming: PairingSnapshot) => {
+      if (!enabledRef.current) return;
+      const live = mergePairingSnapshot(
+        {
+          status: whatsappRef.current,
+          pairingCode: pairingCodeRef.current,
+          qr: qrRef.current,
+          deviceLabel: deviceLabelRef.current,
+          phoneNumber: pairingPhoneRef.current,
+          phase: pairingPhaseRef.current,
+        },
+        incoming,
+      );
+      if (live.status && live.status !== whatsappRef.current) {
+        setWhatsapp(live.status);
+      }
+      if (live.pairingCode !== pairingCodeRef.current) {
+        setPairingCodeState(live.pairingCode);
+      }
+      if (live.qr !== qrRef.current) {
+        setQrState(live.qr);
+      }
+      if (live.deviceLabel !== deviceLabelRef.current) {
+        setDeviceLabelState(live.deviceLabel);
+      }
+      if (live.phoneNumber !== pairingPhoneRef.current) {
+        setPairingPhoneState(live.phoneNumber);
+      }
+      if (live.phase !== pairingPhaseRef.current) {
+        setPairingPhaseState(live.phase);
+      }
+    },
+    [
+      setDeviceLabelState,
+      setPairingCodeState,
+      setPairingPhaseState,
+      setPairingPhoneState,
+      setQrState,
+      setWhatsapp,
+    ],
+  );
+
+  const syncPairing = useCallback(async () => {
+    if (!enabledRef.current) return;
+    const tokenAtStart = sessionTokenRef.current;
+    const current = () =>
+      enabledRef.current && sessionTokenRef.current === tokenAtStart;
+    try {
+      const snapshot = await api.whatsappPairing();
+      if (!current()) return;
+      if (snapshot !== null) applyPairingSnapshot(snapshot);
+      // Ask the server to replay the pairing state/code over the socket too.
+      const replay = await api.subscribeWhatsAppPairing();
+      if (!current()) return;
+      if (replay !== null) applyPairingSnapshot(replay);
+    } catch {
+      // Older server/offline: status + WebSocket replay still work.
+    }
+  }, [applyPairingSnapshot]);
   const dismissNotice = useCallback(() => setNotice(null), []);
   const setActiveChat = useCallback((chatId: string | null) => {
     activeChatRef.current = chatId;
@@ -309,6 +428,9 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           // The socket may have been away while texts arrived: catch the
           // gateway up (throttled, so ready + foreground collapse into one).
           void syncSmsOnOpen();
+          // Recovery: a pairing code/QR may have been issued while the socket
+          // was down, and REST is the source of truth across reloads.
+          void syncPairing();
           return;
         }
         case "sync": {
@@ -741,13 +863,30 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           const event = data as PairingQr | null;
           if (!event?.qr) return;
           if (remember(`qr:${event.qr}:${event.expires_at}`)) return;
-          setQr({ qr: event.qr, expires_at: event.expires_at });
+          setQrState({ qr: event.qr, expires_at: event.expires_at });
           return;
         }
         case "whatsapp.pairing_code": {
           const event = data as PairingCode | null;
           if (!event?.code) return;
-          setPairingCode(event);
+          setPairingCodeState(event);
+          const label = pairingDeviceLabel(event);
+          if (label && label !== deviceLabelRef.current) {
+            setDeviceLabelState(label);
+          }
+          return;
+        }
+        case "whatsapp.pairing":
+        case "whatsapp.pairing_state": {
+          const snapshot = normalizePairingSnapshot(data);
+          if (
+            snapshot.status ||
+            snapshot.pairingCodePresent ||
+            snapshot.qrPresent ||
+            snapshot.deviceLabelPresent
+          ) {
+            applyPairingSnapshot(snapshot);
+          }
           return;
         }
         case "whatsapp.status": {
@@ -756,13 +895,14 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           if (isStaleWhatsAppStatus(whatsappRef.current, next)) return;
           setWhatsapp(next);
           const ui = whatsappUiState(next);
-          if (ui === "connected" || ui === "disconnected") {
-            setQr(null);
-            setPairingCode(null);
-          } else if (ui === "error") {
-            // A failed attempt leaves no usable code; the screen shows the
-            // reason and offers a fresh one instead of a dead number.
-            setPairingCode(null);
+          if (ui === "connected" || ui === "disconnected" || ui === "error") {
+            setQrState(null);
+            setPairingCodeState(null);
+          }
+          if (ui === "connected" && !deviceLabelRef.current) {
+            // The link landed; refresh once for the device label the server
+            // knows about (never invent one locally).
+            void syncPairing();
           }
           return;
         }
@@ -984,9 +1124,11 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           if (event?.source && event.source !== "whatsapp") return;
           if (!event?.qr) return;
           if (remember(`qr:${event.qr}:${event.expires_at ?? ""}`)) return;
-          setQr({
+          setQrState({
             qr: event.qr,
-            expires_at: event.expires_at ?? new Date(Date.now() + 60_000).toISOString(),
+            expires_at:
+              event.expires_at ??
+              new Date(Date.now() + 160_000).toISOString(),
           });
           return;
         }
@@ -1011,13 +1153,18 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     },
     [
       adoptDisplayName,
+      applyPairingSnapshot,
       clearAllTyping,
       clearTyping,
       forgetTypingEntry,
       lockFromServer,
       remember,
       runDelta,
+      setPairingCodeState,
+      setDeviceLabelState,
+      setQrState,
       setWhatsapp,
+      syncPairing,
       user,
     ],
   );
@@ -1216,12 +1363,56 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           setReconnectNonce((value) => value + 1);
         }
       }
+      // Recovery after background: the pairing code/QR may have changed while
+      // suspended; fetch the authoritative state and keep the WS subscribed.
+      void syncPairing();
       void syncSmsOnOpen();
     };
 
     const subscription = AppState.addEventListener("change", onChange);
     return () => subscription.remove();
-  }, [enabled, runDelta]);
+  }, [enabled, runDelta, syncPairing]);
+
+  useEffect(() => {
+    if (!enabled) {
+      setQrState(null);
+      setPairingCodeState(null);
+      setDeviceLabelState(null);
+      setPairingPhaseState(null);
+      setPairingPhoneState(null);
+    }
+  }, [
+    enabled,
+    setDeviceLabelState,
+    setPairingCodeState,
+    setPairingPhaseState,
+    setPairingPhoneState,
+    setQrState,
+  ]);
+
+  // Per-user isolation: a different session never inherits the previous
+  // account's pairing code, QR, phase or device label.
+  useEffect(() => {
+    setQrState(null);
+    setPairingCodeState(null);
+    setDeviceLabelState(null);
+    setPairingPhaseState(null);
+    setPairingPhoneState(null);
+  }, [
+    dataEpoch,
+    sessionToken,
+    user?.id,
+    setDeviceLabelState,
+    setPairingCodeState,
+    setPairingPhaseState,
+    setPairingPhoneState,
+    setQrState,
+  ]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    void syncPairing();
+  }, [dataEpoch, enabled, sessionToken, user?.id, syncPairing]);
 
   /* ------------------------------------------------------------ query sync */
 
@@ -1244,10 +1435,14 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         }
         whatsappRef.current = incoming;
         setWhatsappState(incoming);
+        const label = pairingDeviceLabel(incoming);
+        if (label && label !== deviceLabelRef.current) {
+          setDeviceLabelState(label);
+        }
       }
     });
     return unsubscribe;
-  }, [enabled, setWhatsapp]);
+  }, [enabled, setDeviceLabelState, setWhatsapp]);
 
   const value = useMemo<RealtimeContextValue>(
     () => ({
@@ -1260,6 +1455,10 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       clearQr,
       pairingCode,
       clearPairingCode,
+      pairingDeviceLabel: deviceLabel,
+      pairingPhase,
+      pairingPhoneNumber: pairingPhone,
+      syncPairing,
       typing,
       clearTyping,
       presence,
@@ -1275,6 +1474,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       clearQr,
       clearPairingCode,
       clearTyping,
+      deviceLabel,
       dismissNotice,
       runDelta,
       connection,
@@ -1284,11 +1484,14 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
       phase,
       presence,
       pairingCode,
+      pairingPhone,
+      pairingPhase,
       qr,
       readyCount,
       reconnect,
       setActiveChat,
       setWhatsapp,
+      syncPairing,
       typing,
       whatsapp,
     ],

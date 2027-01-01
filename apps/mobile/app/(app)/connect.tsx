@@ -27,9 +27,14 @@ import { formatCountdown, formatPhone } from "@/lib/format";
 import { useI18n, type I18nValue } from "@/lib/i18n";
 import {
   pairingCountdown,
+  pairingDeviceLabel as readDeviceLabel,
   pairingFailureCopy,
+  pairingFlowPhase,
+  pairingQrView,
+  pairingRequestFailure,
+  pairingScreenBranch,
   pairingView,
-  shouldRefreshPairing,
+  type PairingFailureCopy,
 } from "@/lib/pairing";
 import { openWhatsApp } from "@/lib/pairing-deeplink";
 import {
@@ -104,6 +109,12 @@ export default function ConnectScreen() {
   /** False when the code cannot live in the shade; the screen then says so. */
   const [notifyReady, setNotifyReady] = useState(false);
   const [openNote, setOpenNote] = useState<string | null>(null);
+  /** Localized copy for a failed start/refresh request. */
+  const [requestFailure, setRequestFailure] = useState<PairingFailureCopy | null>(
+    null,
+  );
+  /** Explicit Stop/Cancel was pressed; show the stopped state, not a form. */
+  const [stopped, setStopped] = useState(false);
   /** Android edge-to-edge does not resize for the IME; see `useKeyboardInset`. */
   const keyboardInset = useKeyboardInset();
 
@@ -114,19 +125,24 @@ export default function ConnectScreen() {
     clearQr,
     pairingCode,
     clearPairingCode,
+    pairingDeviceLabel: reportedDeviceLabel,
+    pairingPhase,
+    pairingPhoneNumber,
+    syncPairing,
   } = realtime;
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    readWhatsAppStatusOnce()
-      .then((status) => {
+    void Promise.allSettled([readWhatsAppStatusOnce(), syncPairing()])
+      .then(([statusResult]) => {
         if (!active) return;
-        setWhatsapp(status);
-        setError(null);
-      })
-      .catch((cause: unknown) => {
-        if (active) setError(describeError(cause));
+        if (statusResult.status === "fulfilled") {
+          setWhatsapp(statusResult.value);
+          setError(null);
+        } else {
+          setError(describeError(statusResult.reason));
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -134,7 +150,7 @@ export default function ConnectScreen() {
     return () => {
       active = false;
     };
-  }, [setWhatsapp]);
+  }, [setWhatsapp, syncPairing]);
 
   useEffect(() => {
     if (!qr && !pairingCode) return;
@@ -144,8 +160,54 @@ export default function ConnectScreen() {
   }, [qr, pairingCode]);
 
   useEffect(() => {
-    return () => clearQr();
-  }, [clearQr]);
+    return () => {
+      clearQr();
+      clearPairingCode();
+    };
+  }, [clearPairingCode, clearQr]);
+
+  // Recover the phone number from a restarted/reloaded pairing code or server
+  // pairing phase so the input survives a refresh or app reload.
+  useEffect(() => {
+    const restored =
+      pairingCode?.phone_number?.trim() || pairingPhoneNumber?.trim();
+    if (!restored) return;
+    setLastPhone((current) => current ?? restored);
+    setPhone((current) =>
+      current.trim() === "" ? restored : current,
+    );
+  }, [pairingCode?.phone_number, pairingPhoneNumber]);
+
+  // On reload the server can hand back a live QR or abandoned phase; reflect
+  // it without overriding a later manual switch to the phone form.
+  const qrHidden = useRef(false);
+  const ignoreAbandoned = useRef(false);
+  const seenQrKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (!qr) return;
+    const key = `${qr.qr}:${qr.expires_at}`;
+    if (seenQrKey.current === key) return;
+    seenQrKey.current = key;
+    if (!showQr && !qrHidden.current && !pairingCode) setShowQr(true);
+  }, [pairingCode, qr, showQr]);
+
+  useEffect(() => {
+    if (pairingPhase === "abandoned") {
+      if (!ignoreAbandoned.current) setStopped(true);
+    } else if (
+      pairingPhase === "starting" ||
+      pairingPhase === "code_ready" ||
+      pairingPhase === "linked"
+    ) {
+      ignoreAbandoned.current = false;
+      setStopped(false);
+    }
+    if (pairingPhase === "qr" && !showQr && !pairingCode && !stopped) {
+      setShowQr(true);
+    }
+    // Only react to a server phase change, not to the user hiding the QR.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pairingPhase]);
 
   const dialCode = country.dial;
   const resolved = toInternationalDigits(phone, country.region);
@@ -158,59 +220,104 @@ export default function ConnectScreen() {
     );
   }, [countryQuery]);
 
-  const secondsLeft = qr
-    ? Math.max(0, Math.ceil((new Date(qr.expires_at).getTime() - now) / 1_000))
-    : 0;
-  const expired = Boolean(qr) && secondsLeft === 0;
   const codeView = pairingView(pairingCode, now);
+  const qrView = pairingQrView(qr, now);
   /** The code only while WhatsApp still accepts it; dead codes never go to the shade. */
   const liveCode = codeView && !codeView.expired ? codeView.code : null;
-  const failure = pairingFailureCopy(whatsapp);
+  const connected = isWhatsAppConnected(whatsapp);
+  const statusFailure = pairingFailureCopy(whatsapp);
+  const failure = connected ? null : requestFailure ?? statusFailure;
+  const busy = starting || phoneBusy;
+  const flowInput = {
+    status: whatsapp,
+    codeView,
+    qrView,
+    showQr,
+    starting: busy,
+    stopped,
+    failure,
+  };
+  const phase = pairingFlowPhase(flowInput);
+  const branch = pairingScreenBranch(flowInput);
+  const deviceLabel = reportedDeviceLabel ?? readDeviceLabel(whatsapp);
+  const linkedDeviceLabel =
+    deviceLabel ??
+    (whatsapp?.phone_number ? formatPhone(whatsapp.phone_number) : null);
   const qrSize = Math.min(240, width - 140);
   const platform = pairingPlatform(Platform.OS);
 
-  /** One automatic refresh per code; set before the request so it cannot loop. */
-  const refreshedKey = useRef<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
   /** The code the shade is showing, so a refresh replaces it instead of stacking. */
   const postedCode = useRef<string | null>(null);
   /**
-   * A phone-number attempt was started and has not linked yet. Leaving the
-   * screen with this set tells the bridge to stop, so it does not keep a
-   * socket in "attempting registration".
+   * A pairing attempt (phone or QR) was started and has not linked yet.
+   * Leaving the screen with this set tells the bridge to stop, so it does not
+   * keep a socket open until timeout.
    */
-  const phoneAttempt = useRef(false);
+  const pairingAttempt = useRef(false);
+  /** Ignore late responses from a request the user already cancelled. */
+  const attemptSeq = useRef(0);
   const latestStatus = useRef(whatsapp);
   latestStatus.current = whatsapp;
-  if (isWhatsAppConnected(whatsapp)) phoneAttempt.current = false;
+  if (connected) pairingAttempt.current = false;
+
+  useEffect(() => {
+    if (!connected) return;
+    setRequestFailure(null);
+    setStopped(false);
+    setShowQr(false);
+  }, [connected]);
 
   const start = useCallback(
-    async (request?: { phoneNumber?: string; restart?: boolean }) => {
+    async (request?: {
+      phoneNumber?: string;
+      restart?: boolean;
+      replace?: boolean;
+    }) => {
+      const seq = ++attemptSeq.current;
+      ignoreAbandoned.current = false;
       setStarting(true);
       setError(null);
+      setRequestFailure(null);
+      setStopped(false);
       clearQr();
       clearPairingCode();
-      // A phone number starts a pairing attempt; a QR request does not.
-      phoneAttempt.current = request?.phoneNumber !== undefined;
-      if (request?.phoneNumber) setShowQr(false);
+      // A phone number or an explicit QR restart starts a pairing attempt.
+      pairingAttempt.current = Boolean(
+        request?.phoneNumber !== undefined || request?.restart,
+      );
+      if (request?.phoneNumber || request?.restart) {
+        setShowQr(request?.restart === true && request?.phoneNumber === undefined);
+        qrHidden.current = false;
+      }
       try {
-        const status = await api.startWhatsApp(request);
-        setWhatsapp(status);
+        let nextStatus: WhatsAppStatus | null = null;
+        if (request?.phoneNumber !== undefined) {
+          const snapshot = await api.refreshWhatsAppPairing({
+            phoneNumber: request.phoneNumber,
+            ...(request.replace ? { replace: true } : {}),
+          });
+          if (seq !== attemptSeq.current) return;
+          nextStatus = snapshot.status;
+        } else {
+          nextStatus = await api.startWhatsApp(request);
+          if (seq !== attemptSeq.current) return;
+        }
+        if (nextStatus) setWhatsapp(nextStatus);
+        // The code/QR may arrive over WS or already be recoverable via REST.
+        void syncPairing();
       } catch (cause) {
-        setError(describeError(cause));
+        if (seq !== attemptSeq.current) return;
+        setRequestFailure(pairingRequestFailure(cause));
       } finally {
-        setStarting(false);
+        if (seq === attemptSeq.current) setStarting(false);
       }
     },
-    [clearPairingCode, clearQr, setWhatsapp],
+    [clearPairingCode, clearQr, setWhatsapp, syncPairing],
   );
 
   async function requestCodeFor(digits: string) {
     setPhoneBusy(true);
     setPhoneError(null);
-    refreshedKey.current = null;
-    // The old code is dead the moment the next socket opens.
-    clearPairingCode();
     await start({ phoneNumber: digits });
     setPhoneBusy(false);
   }
@@ -225,44 +332,43 @@ export default function ConnectScreen() {
   }
 
   /**
-   * Abandon the attempt: drop the code from the screen first (it is dead the
-   * moment a new socket opens) and tell the bridge to stop, so it does not sit
-   * in "attempting registration" until the socket times out.
+   * Abandon the attempt: drop the code/QR from the screen first (it is dead
+   * the moment the socket stops) and tell the bridge to stop, so it does not
+   * sit in "attempting registration" until the socket times out.
    */
   const cancelAttempt = useCallback(() => {
-    phoneAttempt.current = false;
+    attemptSeq.current += 1;
+    pairingAttempt.current = false;
+    setStarting(false);
+    setPhoneBusy(false);
+    setStopped(true);
+    setRequestFailure(null);
+    setError(null);
+    setShowQr(false);
+    qrHidden.current = true;
     clearPairingCode();
-    refreshedKey.current = null;
+    clearQr();
     void api
       .stopWhatsApp()
       .then((status) => setWhatsapp(status))
       .catch(() => {
         // The attempt dies with the next start either way.
       });
-  }, [clearPairingCode, setWhatsapp]);
+  }, [clearPairingCode, clearQr, setWhatsapp]);
 
-  // Ask for the next code while this one still works, and once more if it
-  // already ran out. A dead code is never left on screen.
-  useEffect(() => {
-    if (codeView === null) return;
-    if (!shouldRefreshPairing(codeView, refreshedKey.current)) return;
-    if (starting || refreshing) return;
-    refreshedKey.current = codeView.refreshKey;
-    setRefreshing(true);
-    void start({ phoneNumber: codeView.phoneNumber.replace(/\D/g, "") }).finally(
-      () => setRefreshing(false),
-    );
-  }, [codeView, start, starting, refreshing]);
-
-  // Leaving the screen with a code nobody typed leaves the bridge waiting; stop
-  // it. A connected account is untouched (`/whatsapp/stop` refuses to unlink).
-  // The notice goes with it: nothing on screen means nothing to read on top of
-  // WhatsApp.
+  // Leaving the screen with a pairing attempt still open leaves the bridge
+  // waiting; stop it. A connected/reconnecting account is untouched
+  // (`/whatsapp/stop` refuses to unlink). The notice goes with it.
   useEffect(() => {
     return () => {
       void dismissPairingNotice();
-      if (!phoneAttempt.current) return;
-      if (latestStatus.current?.state === "connected") return;
+      if (!pairingAttempt.current) return;
+      if (
+        latestStatus.current?.state === "connected" ||
+        latestStatus.current?.state === "reconnecting"
+      ) {
+        return;
+      }
       void api.stopWhatsApp().catch(() => {});
     };
   }, []);
@@ -298,10 +404,9 @@ export default function ConnectScreen() {
   // system prompt here would land in the middle of the flow.
   useEffect(() => {
     let active = true;
-    const connected = isWhatsAppConnected(whatsapp);
     const code = pairingNoticeCode({
       liveCode,
-      requesting: starting || refreshing,
+      requesting: busy,
       shownCode: postedCode.current,
     });
     void (async () => {
@@ -327,7 +432,7 @@ export default function ConnectScreen() {
     return () => {
       active = false;
     };
-  }, [liveCode, whatsapp?.state, platform, starting, refreshing]);
+  }, [busy, liveCode, whatsapp?.state, platform]);
 
   // The bridge reports the link; nothing left to do here. Drop the notice, drop
   // the code and land in the inbox — the tap in WhatsApp was the last one.
@@ -340,16 +445,16 @@ export default function ConnectScreen() {
     wasLinking.current = false;
     leftForInbox.current = true;
     postedCode.current = null;
+    void syncPairing();
     void dismissPairingNotice();
     clearPairingCode();
     router.replace("/(app)");
-  }, [whatsapp?.state, pairingCode, clearPairingCode, router]);
+  }, [whatsapp?.state, pairingCode, clearPairingCode, router, syncPairing]);
 
   async function tryAgain() {
     if (failure === null) return;
     if (failure.action === "edit_number") {
-      cancelAttempt();
-      setPhone(lastPhone ?? "");
+      editNumber();
       return;
     }
     if (failure.action === "qr") {
@@ -363,7 +468,7 @@ export default function ConnectScreen() {
       (resolved === "" ? "" : `+${resolved}`);
     const digits = known.replace(/\D/g, "");
     if (digits.length < 8) {
-      cancelAttempt();
+      showPhoneForm();
       setPhone(lastPhone ?? "");
       return;
     }
@@ -379,7 +484,9 @@ export default function ConnectScreen() {
   }
 
   async function requestQr() {
+    qrHidden.current = false;
     setShowQr(true);
+    setStopped(false);
     await start({ restart: true });
   }
 
@@ -428,6 +535,9 @@ export default function ConnectScreen() {
                 clearQr();
                 clearPairingCode();
                 setShowQr(false);
+                setStopped(false);
+                setRequestFailure(null);
+                qrHidden.current = false;
               })
               .catch((cause: unknown) => setError(describeError(cause)))
               .finally(() => setUnlinking(false));
@@ -438,13 +548,52 @@ export default function ConnectScreen() {
   }, [clearPairingCode, clearQr, dialog, setWhatsapp, t]);
 
   const whatsappUi = whatsappUiState(whatsapp);
-  const connected = whatsappUi === "connected";
   const pairing = isWhatsAppPairing(whatsapp);
   const reconnecting = whatsappUi === "reconnecting";
   const phoneHint =
     resolved.length >= 8
       ? t("connect.willUseNumber", { phone: formatPhone(`+${resolved}`) })
       : t("connect.addDialCode", { dialCode });
+
+  function digitsOf(raw: string | null | undefined): string {
+    return (raw ?? "").replace(/\D/g, "");
+  }
+
+  /** Digits from the recovered code/number, then the typed input. */
+  function knownPhoneDigits(): string {
+    return (
+      digitsOf(codeView?.phoneNumber) ||
+      digitsOf(lastPhone) ||
+      digitsOf(whatsapp?.phone_number) ||
+      resolved
+    );
+  }
+
+  /** Explicit New code: never called by a timer, never silently. */
+  async function refreshCode(raw?: string | null) {
+    const digits = digitsOf(raw) || knownPhoneDigits();
+    if (digits.length >= 8 && digits.length <= 15) {
+      await requestCodeFor(digits);
+      return;
+    }
+    showPhoneForm();
+  }
+
+  function showPhoneForm() {
+    // The stop request may answer with an `abandoned` phase later; the person
+    // explicitly asked to edit the number, so do not flip back to stopped.
+    ignoreAbandoned.current = true;
+    cancelAttempt();
+    setStopped(false);
+    setShowQr(false);
+    qrHidden.current = true;
+    setPhone((current) => current.trim() || lastPhone || "");
+  }
+
+  function editNumber() {
+    showPhoneForm();
+    setPhone(lastPhone ?? "");
+  }
 
   return (
     <Screen edges={["top", "bottom"]}>
@@ -506,13 +655,19 @@ export default function ConnectScreen() {
               ? t("connect.connected")
               : reconnecting
                 ? t("status.whatsappReconnectingBody")
-                : failure
+                : phase === "failed"
                   ? t("common.tryAgain")
-                  : codeView && !codeView.expired
-                    ? t("connect.enterCode")
-                    : showQr
-                      ? t("connect.scanFromPhone")
-                      : t("connect.linkDevice")}
+                  : phase === "waiting_approval"
+                    ? codeView && !codeView.expired
+                      ? t("connect.enterCode")
+                      : t("connect.scanFromPhone")
+                    : phase === "expired"
+                      ? t("connect.codeExpiredTitle")
+                      : phase === "stopped"
+                        ? t("connect.pairingStoppedTitle")
+                        : phase === "requesting"
+                          ? t("connect.requestingCode")
+                          : t("connect.linkDevice")}
           </AppText>
         </View>
 
@@ -525,9 +680,14 @@ export default function ConnectScreen() {
 
         <Rule />
 
-        {connected ? (
+        {branch === "connected" ? (
           <View style={styles.panel}>
             <AppText variant="body">{t("connect.newMessagesHere")}</AppText>
+            {linkedDeviceLabel ? (
+              <AppText variant="meta" color={colors.moss}>
+                {t("connect.linkedDevice", { device: linkedDeviceLabel })}
+              </AppText>
+            ) : null}
             <Button variant="outline" onPress={() => void start()} loading={starting}>
               {t("connect.reconnect")}
             </Button>
@@ -540,28 +700,52 @@ export default function ConnectScreen() {
               {t("connect.unlinkWhatsApp")}
             </Button>
           </View>
-        ) : failure !== null ? (
+        ) : branch === "failure" && failure !== null ? (
           <View style={styles.panel}>
-            <AppText variant="section" style={styles.failureTitle}>
+            <AppText
+              variant="section"
+              style={styles.failureTitle}
+              accessibilityLiveRegion="polite"
+            >
               {failure.title}
             </AppText>
             <AppText variant="meta" style={styles.steps}>
               {failure.body}
             </AppText>
             <Button
-              variant="signal"
-              onPress={() => void tryAgain()}
-              loading={phoneBusy || starting}
+              variant={failure.action === "unlink" ? "danger" : "signal"}
+              onPress={() => {
+                if (failure.action === "unlink") {
+                  unlink();
+                  return;
+                }
+                void tryAgain();
+              }}
+              loading={
+                failure.action === "unlink"
+                  ? unlinking
+                  : phoneBusy || starting
+              }
             >
-              {failure.action === "qr" ? t("connect.showQr") : t("common.tryAgain")}
+              {failure.action === "qr"
+                ? t("connect.showQr")
+                : failure.action === "edit_number"
+                  ? t("connect.useAnotherNumber")
+                  : failure.action === "unlink"
+                    ? t("connect.unlinkWhatsApp")
+                    : t("common.tryAgain")}
             </Button>
-            {failure.action === "qr" ? null : (
-              <TextButton onPress={() => void requestQr()} color={colors.moss}>
+            {failure.action === "qr" || failure.action === "unlink" ? null : (
+              <TextButton
+                onPress={() => void requestQr()}
+                color={colors.moss}
+                disabled={busy}
+              >
                 {t("connect.scanQrInstead")}
               </TextButton>
             )}
           </View>
-        ) : codeView && !codeView.expired ? (
+        ) : branch === "code" && codeView !== null ? (
           <View style={styles.panel}>
             <Pressable
               accessibilityRole="button"
@@ -583,6 +767,13 @@ export default function ConnectScreen() {
                 {codeCopied ? t("connect.copied") : t("connect.tapToCopyAgain")}
               </AppText>
             </Pressable>
+            <AppText
+              variant="meta"
+              color={colors.moss}
+              accessibilityLiveRegion="polite"
+            >
+              {t("connect.waitingForApproval")}
+            </AppText>
             <Button
               variant="signal"
               onPress={() => void openWhatsAppForPairing()}
@@ -598,16 +789,18 @@ export default function ConnectScreen() {
               </Notice>
             )}
             <View style={styles.countdown}>
-              <AppText variant="meta" accessibilityLiveRegion="polite">
-                {codeView.expiring
-                  ? t("connect.newCodeIn", { time: pairingCountdown(codeView) })
-                  : t("connect.expiresIn", { time: pairingCountdown(codeView) })}
+              <AppText
+                variant="meta"
+                accessibilityLabel={t("connect.expiresIn", {
+                  time: pairingCountdown(codeView),
+                })}
+              >
+                {t("connect.expiresIn", { time: pairingCountdown(codeView) })}
               </AppText>
               <TextButton
-                onPress={() =>
-                  void requestCodeFor(codeView.phoneNumber.replace(/\D/g, ""))
-                }
+                onPress={() => void refreshCode(codeView.phoneNumber)}
                 color={colors.moss}
+                disabled={busy}
               >
                 {t("connect.newCode")}
               </TextButton>
@@ -622,35 +815,35 @@ export default function ConnectScreen() {
             <AppText variant="meta" color={colors.moss}>
               {t("connect.codeWorksOnce")}
             </AppText>
-            <AppText variant="meta" color={colors.moss}>
-              {formatPhone(codeView.phoneNumber)}
-            </AppText>
-            <TextButton
-              onPress={() => {
-                cancelAttempt();
-                setPhone(lastPhone ?? "");
-              }}
-              color={colors.moss}
-            >
+            {codeView.phoneNumber ? (
+              <AppText variant="meta" color={colors.moss}>
+                {formatPhone(codeView.phoneNumber)}
+              </AppText>
+            ) : null}
+            <Button variant="outline" onPress={cancelAttempt}>
+              {t("connect.stopPairing")}
+            </Button>
+            <TextButton onPress={editNumber} color={colors.moss}>
               {t("connect.useAnotherNumber")}
             </TextButton>
           </View>
-        ) : codeView ? (
-          // The code is dead; never show it as something to type. The refresh
-          // above is already asking for the next one, so "Try again" here is
-          // only the escape hatch if that request fails.
+        ) : branch === "code_expired" && codeView !== null ? (
+          // The code is dead; never show it as something to type and never
+          // request another one behind the user's back.
           <View style={styles.panel}>
-            <AppText variant="section" style={styles.failureTitle}>
+            <AppText
+              variant="section"
+              style={styles.failureTitle}
+              accessibilityLiveRegion="polite"
+            >
               {t("connect.codeExpiredTitle")}
             </AppText>
             <AppText variant="meta" style={styles.steps}>
-              {refreshing || starting
-                ? t("connect.askingForNewCode")
-                : t("connect.codeExpiredBody")}
+              {t("connect.codeExpiredBody")}
             </AppText>
             <Button
               variant="signal"
-              onPress={() => void requestCodeFor(codeView.phoneNumber.replace(/\D/g, ""))}
+              onPress={() => void refreshCode(codeView.phoneNumber)}
               loading={phoneBusy || starting}
             >
               {t("connect.getNewCode")}
@@ -658,8 +851,39 @@ export default function ConnectScreen() {
             <TextButton onPress={() => void requestQr()} color={colors.moss}>
               {t("connect.scanQrInstead")}
             </TextButton>
+            <TextButton onPress={editNumber} color={colors.moss}>
+              {t("connect.useAnotherNumber")}
+            </TextButton>
           </View>
-        ) : showQr && qr && !expired ? (
+        ) : branch === "stopped" ? (
+          <View style={styles.panel}>
+            <AppText
+              variant="section"
+              style={styles.failureTitle}
+              accessibilityLiveRegion="polite"
+            >
+              {t("connect.pairingStoppedTitle")}
+            </AppText>
+            <AppText variant="meta" style={styles.steps}>
+              {t("connect.pairingStoppedBody")}
+            </AppText>
+            {knownPhoneDigits().length >= 8 ? (
+              <Button
+                variant="signal"
+                onPress={() => void refreshCode()}
+                loading={phoneBusy || starting}
+              >
+                {t("connect.getNewCode")}
+              </Button>
+            ) : null}
+            <Button variant="outline" onPress={editNumber}>
+              {t("connect.useAnotherNumber")}
+            </Button>
+            <TextButton onPress={() => void requestQr()} color={colors.moss}>
+              {t("connect.scanQrInstead")}
+            </TextButton>
+          </View>
+        ) : branch === "qr" && qrView !== null ? (
           <Animated.View
             entering={reduced ? undefined : FadeIn.duration(220)}
             style={styles.qrPanel}
@@ -668,55 +892,100 @@ export default function ConnectScreen() {
               entering={reduced ? undefined : ZoomIn.duration(220).delay(40)}
               style={styles.qrFrame}
             >
-              <QRCode
-                value={qr.qr}
-                size={qrSize}
-                color={colors.paper}
-                backgroundColor={colors.ink}
-                ecl="M"
-              />
+              <View
+                accessible
+                accessibilityRole="image"
+                accessibilityLabel={t("connect.qrAccessibility")}
+              >
+                <QRCode
+                  value={qrView.qr}
+                  size={qrSize}
+                  color={colors.paper}
+                  backgroundColor={colors.ink}
+                  ecl="M"
+                />
+              </View>
             </Animated.View>
             <View style={styles.countdown}>
-              <AppText variant="meta" accessibilityLiveRegion="polite">
-                {t("connect.expiresIn", { time: formatCountdown(secondsLeft) })}
-              </AppText>
+              {qrView.expiresAt !== null ? (
+                <AppText
+                  variant="meta"
+                  accessibilityLabel={t("connect.expiresIn", {
+                    time: formatCountdown(qrView.secondsLeft),
+                  })}
+                >
+                  {t("connect.expiresIn", {
+                    time: formatCountdown(qrView.secondsLeft),
+                  })}
+                </AppText>
+              ) : null}
               <TextButton
-                onPress={() => void start({ restart: true })}
+                onPress={() => void requestQr()}
                 color={colors.moss}
+                disabled={busy}
               >
-                {t("connect.newCode")}
+                {t("connect.refreshQr")}
               </TextButton>
             </View>
             <AppText variant="meta" style={styles.steps}>
               {t("connect.qrSteps")}
             </AppText>
-            <TextButton onPress={() => setShowQr(false)} color={colors.moss}>
+            <Button variant="outline" onPress={cancelAttempt}>
+              {t("connect.stopPairing")}
+            </Button>
+            <TextButton
+              onPress={showPhoneForm}
+              color={colors.moss}
+            >
               {t("connect.usePhoneNumberInstead")}
             </TextButton>
           </Animated.View>
-        ) : showQr ? (
+        ) : branch === "qr_expired" ? (
           <View style={styles.panel}>
-            {expired ? (
-              <Notice tone="warn">{t("connect.codeExpiredRequestNew")}</Notice>
-            ) : null}
-            <AppText variant="meta" color={colors.moss}>
-              {t("connect.preparingQr")}
-            </AppText>
-            <TextButton
-              onPress={() => void start({ restart: true })}
-              color={colors.moss}
+            <Notice tone="warn">{t("connect.codeExpiredRequestNew")}</Notice>
+            <Button
+              variant="signal"
+              onPress={() => void requestQr()}
+              loading={busy}
             >
-              {t("connect.newCode")}
-            </TextButton>
-            <TextButton onPress={() => setShowQr(false)} color={colors.moss}>
+              {t("connect.refreshQr")}
+            </Button>
+            <Button variant="outline" onPress={showPhoneForm}>
               {t("connect.usePhoneNumberInstead")}
-            </TextButton>
+            </Button>
+          </View>
+        ) : branch === "requesting" ? (
+          <View style={styles.panel}>
+            <AppText variant="meta" color={colors.moss} accessibilityLiveRegion="polite">
+              {showQr
+                ? t("connect.preparingQr")
+                : starting
+                  ? t("connect.requestingCode")
+                  : t("connect.preparingCode")}
+            </AppText>
+            <Button variant="outline" onPress={cancelAttempt}>
+              {t("connect.stopPairing")}
+            </Button>
+            {showQr ? (
+              <>
+                <Button
+                  variant="signal"
+                  onPress={() => void requestQr()}
+                  loading={busy}
+                >
+                  {t("connect.refreshQr")}
+                </Button>
+                <TextButton
+                  onPress={showPhoneForm}
+                  color={colors.moss}
+                >
+                  {t("connect.usePhoneNumberInstead")}
+                </TextButton>
+              </>
+            ) : null}
           </View>
         ) : (
           <View style={styles.panel}>
-            {expired ? (
-              <Notice tone="warn">{t("connect.codeExpiredShowNew")}</Notice>
-            ) : null}
             <Field
               label={t("connect.phoneNumber")}
               value={phone}
@@ -763,11 +1032,6 @@ export default function ConnectScreen() {
             >
               {t("connect.showCode")}
             </Button>
-            {pairing ? (
-              <AppText variant="meta" color={colors.moss}>
-                {t("connect.preparingCode")}
-              </AppText>
-            ) : null}
             <TextButton onPress={() => void requestQr()} color={colors.moss}>
               {t("connect.scanQrInstead")}
             </TextButton>

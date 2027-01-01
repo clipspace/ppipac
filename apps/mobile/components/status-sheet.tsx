@@ -9,6 +9,7 @@ import { useRealtime } from "@/lib/realtime";
 import { useCachedAccounts } from "@/lib/use-beta";
 import { colors } from "@/lib/theme";
 import type { SyncPhase } from "@/lib/types";
+import { pairingDeviceLabel } from "@/lib/pairing";
 import { whatsappUiState } from "@/lib/whatsapp-status";
 import { AppText } from "./ui/app-text";
 import { Icon } from "./ui/icons";
@@ -83,6 +84,8 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
         ? t("status.vaultOpen")
         : t("status.vaultLocked");
   const whatsappUi = whatsappUiState(realtime.whatsapp);
+  const whatsappDevice =
+    realtime.pairingDeviceLabel ?? pairingDeviceLabel(realtime.whatsapp);
   const whatsapp =
     whatsappUi === "connected"
       ? t("status.stateConnected")
@@ -297,6 +300,9 @@ export function StatusStrip({ compact = false }: { compact?: boolean }) {
                 {whatsapp}
                 {realtime.whatsapp?.phone_number
                   ? ` · ${formatPhone(realtime.whatsapp.phone_number)}`
+                  : ""}
+                {whatsappUi === "connected" && whatsappDevice
+                  ? ` · ${whatsappDevice}`
                   : ""}
               </AppText>
             </View>

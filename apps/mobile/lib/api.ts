@@ -118,6 +118,10 @@ import {
 } from "./directory-normalize";
 import { chatNotificationPatch } from "./notification-level";
 import {
+  normalizePairingSnapshot,
+  type PairingSnapshot,
+} from "./pairing";
+import {
   normalizeInstagramFeedPage,
   normalizeInstagramReelsPage,
 } from "./experimental-instagram";
@@ -381,6 +385,16 @@ function restoreStatusOrThrow(raw: unknown): RestoreStatus | null {
     throw new ApiError(500, "invalid_response", "Restore response was invalid");
   }
   return restore;
+}
+
+function isMissingPairingRoute(error: unknown): boolean {
+  return (
+    isMissingEndpoint(error) ||
+    (isApiError(error) &&
+      ["not_found", "unsupported_capability", "not_implemented"].includes(
+        error.code,
+      ))
+  );
 }
 
 /** Watch authenticated failures for session expiry and auto-lock. */
@@ -1868,6 +1882,41 @@ export const api = {
     guarded(() => requireClient().get<WhatsAppStatus>(`${API}/whatsapp/status`)),
 
   /**
+   * Recover the current pairing state/code after mount, resume, reconnect or
+   * reload. A pairing code is short-lived and arrives over the WebSocket as a
+   * hint; this REST read is the source of truth when that event was missed.
+   * Older servers without the route fail normally and callers fall back to
+   * the status + WebSocket path.
+   */
+  whatsappPairing: async (): Promise<PairingSnapshot | null> => {
+    try {
+      const raw = await guarded(() =>
+        requireClient().get<unknown>(`${API}/whatsapp/pairing`),
+      );
+      return normalizePairingSnapshot(raw);
+    } catch (cause) {
+      if (isMissingPairingRoute(cause)) return null;
+      throw cause;
+    }
+  },
+
+  /**
+   * Ask the server to replay the stored pairing state/code over the WebSocket
+   * (`POST /whatsapp/pairing/subscribe`) after a reconnect or foreground.
+   */
+  subscribeWhatsAppPairing: async (): Promise<PairingSnapshot | null> => {
+    try {
+      const raw = await guarded(() =>
+        requireClient().post<unknown>(`${API}/whatsapp/pairing/subscribe`, {}),
+      );
+      return normalizePairingSnapshot(raw);
+    } catch (cause) {
+      if (isMissingPairingRoute(cause)) return null;
+      throw cause;
+    }
+  },
+
+  /**
    * Start the WhatsApp session. With `phoneNumber`, the bridge asks WhatsApp
    * for a pairing code; it arrives over the WebSocket as
    * `whatsapp.pairing_code`, because a code is short-lived and must not be
@@ -1876,6 +1925,7 @@ export const api = {
   startWhatsApp: async (request?: {
     phoneNumber?: string;
     restart?: boolean;
+    replace?: boolean;
   }): Promise<WhatsAppStatus> => {
     const answer = await guarded(() =>
       requireClient().post<{ status: WhatsAppStatus }>(
@@ -1887,10 +1937,46 @@ export const api = {
                 ? {}
                 : { phone_number: request.phoneNumber }),
               ...(request.restart ? { restart: true } : {}),
+              ...(request.replace ? { replace: true } : {}),
             },
       ),
     );
     return answer.status;
+  },
+
+  /**
+   * Explicit New code / Refresh action (`POST /whatsapp/pairing/refresh`).
+   * Unlike an automatic timer this only runs when the person asks for a fresh
+   * code; it replaces the old unfinished socket instead of silently wiping a
+   * still-valid code. Older servers fall back to starting a fresh session.
+   */
+  refreshWhatsAppPairing: async (request?: {
+    phoneNumber?: string;
+    replace?: boolean;
+  }): Promise<PairingSnapshot> => {
+    const digits =
+      request?.phoneNumber === undefined
+        ? null
+        : request.phoneNumber.replace(/\D/g, "") || null;
+    const body: Record<string, unknown> = {};
+    if (digits) body.phone_number = digits;
+    if (request?.replace) body.replace = true;
+    try {
+      const raw = await guarded(() =>
+        requireClient().post<unknown>(
+          `${API}/whatsapp/pairing/refresh`,
+          Object.keys(body).length > 0 ? body : undefined,
+        ),
+      );
+      return normalizePairingSnapshot(raw);
+    } catch (cause) {
+      if (!isMissingPairingRoute(cause)) throw cause;
+      const status = await api.startWhatsApp({
+        ...(digits ? { phoneNumber: digits } : {}),
+        restart: true,
+      });
+      return normalizePairingSnapshot({ status });
+    }
   },
 
   /**

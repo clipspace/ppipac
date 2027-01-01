@@ -58,6 +58,7 @@ import {
   type Rect,
 } from "@/lib/add-apps";
 import { api, describeError } from "@/lib/api";
+import { pairingDeviceLabel } from "@/lib/pairing";
 import { isExperimentalSource } from "@/lib/source-brand";
 import {
   accountStatusLabel,
@@ -1376,6 +1377,8 @@ export default function AccountsScreen() {
   const whatsappUi = whatsappUiState(whatsapp);
   const whatsappOn = isWhatsAppConnected(whatsapp);
   const whatsappLinked = isWhatsAppLinked(whatsapp);
+  const whatsappDevice =
+    realtime.pairingDeviceLabel ?? pairingDeviceLabel(whatsapp);
   const panel = loginPanelFor(login);
   /** The source's own honest sentence under a failed sign-in, if it has one. */
   const failureNote = loginAccount ? loginFailureNote(loginAccount.source) : null;
@@ -1915,9 +1918,11 @@ export default function AccountsScreen() {
         <Section title={t("accounts.whatsapp")}>
           <AppText variant="body">
             {whatsappOn
-              ? whatsapp?.phone_number
-                ? formatPhone(whatsapp.phone_number)
-                : t("accounts.linked")
+              ? whatsappDevice
+                ? t("connect.linkedDevice", { device: whatsappDevice })
+                : whatsapp?.phone_number
+                  ? formatPhone(whatsapp.phone_number)
+                  : t("accounts.linked")
               : whatsappUi === "reconnecting"
                 ? t("status.stateReconnecting")
                 : whatsappUi === "pairing"
