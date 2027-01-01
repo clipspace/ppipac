@@ -91,12 +91,21 @@ import {
   usableMentionName,
 } from "@/lib/mentions";
 import { usePreferences } from "@/lib/use-preferences";
+import {
+  privateReplySnippetDisplay,
+  type PrivateReplyDraft,
+} from "@/lib/private-reply";
+import { ReplyKindIcon } from "@/components/reply-quote-bits";
 
 export interface ComposerSendInput {
   text: string;
   file: File | null;
   viewOnce: boolean;
   replyTo: string | null;
+  /** Source group message id for a native private reply send. */
+  privateReplyMessageId?: string | null;
+  /** Clean source quote metadata carried to optimistic/outbox rendering. */
+  privateReply?: PrivateReplyDraft | null;
   kind: MediaKind | null;
   threadId: string | null;
   mentions?: string[];
@@ -119,12 +128,14 @@ interface ComposerProps {
   participants?: ChatParticipant[];
   mentionAll?: boolean;
   replyTo: Message | null;
+  privateReplyDraft?: PrivateReplyDraft | null;
   editing: Message | null;
   threadId?: string | null;
   draftKey?: string;
   /** Percent of this chat's queued attachment upload, if one is running. */
   uploadProgress?: number | null;
   onCancelReply: () => void;
+  onCancelPrivateReply?: () => void;
   onCancelEdit: () => void;
   onSend: (input: ComposerSendInput) => Promise<boolean>;
   /** Queue the same input for later; absent when scheduling is unavailable. */
@@ -333,11 +344,13 @@ export function Composer({
   participants = [],
   mentionAll = false,
   replyTo,
+  privateReplyDraft = null,
   editing,
   threadId = null,
   draftKey,
   uploadProgress = null,
   onCancelReply,
+  onCancelPrivateReply,
   onCancelEdit,
   onSend,
   onSchedule,
@@ -463,9 +476,9 @@ export function Composer({
   }, [editing]);
 
   useEffect(() => {
-    if (!replyTo) return;
+    if (!replyTo && !privateReplyDraft) return;
     requestAnimationFrame(() => textareaRef.current?.focus());
-  }, [replyTo]);
+  }, [replyTo, privateReplyDraft]);
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -630,6 +643,28 @@ export function Composer({
     }
   }
 
+  function privateReplyHeading(): string {
+    if (!privateReplyDraft) return "";
+    const sender =
+      privateReplyDraft.senderName?.trim() || t("privateReply.unknownSender");
+    const group = privateReplyDraft.chatTitle?.trim() || "";
+    return group ? t("privateReply.senderGroup", { sender, group }) : sender;
+  }
+
+  function privateReplySnippet(): string {
+    if (!privateReplyDraft) return "";
+    const display = privateReplySnippetDisplay({
+      deleted: privateReplyDraft.deleted,
+      viewOnce: privateReplyDraft.viewOnce,
+      text: privateReplyDraft.text,
+      kind: privateReplyDraft.kind,
+      mediaKind: privateReplyDraft.mediaKind,
+    });
+    return "key" in display
+      ? t(display.key, display.params)
+      : display.text;
+  }
+
   function activeMentions(): string[] {
     return Object.entries(mentionRefs)
       .filter(([, name]) => containsMentionToken(text, name))
@@ -704,7 +739,9 @@ export function Composer({
         text: value,
         file,
         viewOnce: file ? viewOnce : false,
-        replyTo: replyTo?.id ?? null,
+        replyTo: privateReplyDraft ? null : replyTo?.id ?? null,
+        privateReplyMessageId: privateReplyDraft?.messageId ?? null,
+        ...(privateReplyDraft ? { privateReply: privateReplyDraft } : {}),
         kind: kindOverride,
         threadId,
         ...(voiceMeta
@@ -765,7 +802,9 @@ export function Composer({
           text: text.trim(),
           file,
           viewOnce: file ? viewOnce : false,
-          replyTo: replyTo?.id ?? null,
+          replyTo: privateReplyDraft ? null : replyTo?.id ?? null,
+          privateReplyMessageId: privateReplyDraft?.messageId ?? null,
+          ...(privateReplyDraft ? { privateReply: privateReplyDraft } : {}),
           kind: kindOverride,
           threadId,
           ...(voiceMeta
@@ -1252,15 +1291,58 @@ export function Composer({
           </div>
         ) : null}
 
-        {!editing && replyTo && capabilities.replies ? (
+        {!editing && privateReplyDraft ? (
           <div className="mx-auto mb-1 w-full max-w-3xl px-2">
-            <div className="flex items-start gap-2 border-l-2 border-signal pl-2 pr-0.5 py-0.5">
+            <div
+              role="group"
+              aria-label={t("privateReply.label")}
+              className="flex items-start gap-2 border-s-2 border-signal ps-2 pe-0.5 py-0.5"
+            >
+              <div className="min-w-0 flex-1 py-1">
+                <p
+                  className="flex min-w-0 items-center gap-1.5 text-meta font-medium leading-5 text-ink"
+                  dir="auto"
+                >
+                  <LockIcon
+                    className="h-3.5 w-3.5 shrink-0 text-signal"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{privateReplyHeading()}</span>
+                </p>
+                <p className="flex min-w-0 items-center gap-1.5 text-meta leading-5 text-moss">
+                  <ReplyKindIcon
+                    kind={privateReplyDraft.kind}
+                    mediaKind={privateReplyDraft.mediaKind}
+                    viewOnce={privateReplyDraft.viewOnce}
+                    className="h-3.5 w-3.5 shrink-0"
+                  />
+                  <span className="truncate" dir="auto">
+                    {privateReplySnippet()}
+                  </span>
+                </p>
+              </div>
+              <IconButton
+                label={t("composer.cancelReply")}
+                icon={<CloseIcon className="h-4 w-4" />}
+                onClick={onCancelPrivateReply ?? onCancelReply}
+                className="rounded-full"
+              />
+            </div>
+          </div>
+        ) : !editing && replyTo && capabilities.replies ? (
+          <div className="mx-auto mb-1 w-full max-w-3xl px-2">
+            <div className="flex items-start gap-2 border-s-2 border-signal ps-2 pe-0.5 py-0.5">
               <div className="min-w-0 flex-1 py-1">
                 <p className="text-meta font-medium leading-5 text-ink">
-                  Replying to {replyTo.direction === "outgoing" ? "yourself" : chatTitle}
+                  {t("composer.replyTo", {
+                    target:
+                      replyTo.direction === "outgoing"
+                        ? t("chat.you")
+                        : chatTitle,
+                  })}
                 </p>
                 <p className="truncate text-meta leading-5 text-moss">
-                  {replyTo.text ?? "Attachment"}
+                  {replyTo.text ?? t("common.attachment")}
                 </p>
               </div>
               <IconButton

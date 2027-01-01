@@ -1839,8 +1839,15 @@ html[data-emoji-background="on"] .msg-group.msg-emoji-only .msg-sender {
 }
 
 html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .msg-quote {
-  border-left-color: currentColor;
+  border-inline-start-color: currentColor;
   color: color-mix(in srgb, currentColor 82%, transparent);
+}
+
+/* Legacy plain-text private replies ("> Sender: ...") render as a styled
+   blockquote card without literal markdown markers, in both LTR and RTL. */
+.msg-blockquote {
+  margin-inline: 0;
+  unicode-bidi: plaintext;
 }
 
 html[data-appearance]:not([data-appearance="ppipac"]) .msg-group .msg-quote .font-medium {

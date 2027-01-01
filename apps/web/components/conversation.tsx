@@ -47,6 +47,7 @@ import { activePinnedMessages, cyclePinIndex } from "@/lib/pinned";
 import {
   collectMissingReplyTargets,
 } from "@/lib/reply-quote";
+import type { PrivateReplyDraft } from "@/lib/private-reply";
 import { typingLabel, type TypingUser } from "@/lib/typing";
 
 function conversationErrorKey(
@@ -105,6 +106,13 @@ interface ConversationProps {
   onPinMessage?: (message: Message, durationSeconds: number) => Promise<void>;
   onUnpinMessage?: (messageId: string) => Promise<void>;
   onJumpToMessage?: (messageId: string) => void;
+  onOpenQuotedMessage?: (
+    chatId: string | null,
+    messageId: string | null,
+  ) => void;
+  /** Seed from Reply privately: real composer quote instead of > text. */
+  privateReplyDraft?: PrivateReplyDraft | null;
+  onCancelPrivateReply?: () => void;
   onVotePoll: (message: Message, optionIds: string[]) => Promise<void>;
   onClosePoll: (message: Message) => Promise<void>;
   onOpenThread: (message: Message) => void;
@@ -152,6 +160,9 @@ export function Conversation({
   onPinMessage,
   onUnpinMessage,
   onJumpToMessage,
+  onOpenQuotedMessage,
+  privateReplyDraft = null,
+  onCancelPrivateReply,
   onVotePoll,
   onClosePoll,
   onOpenThread,
@@ -1013,6 +1024,7 @@ export function Conversation({
                                         : null
                                     }
                                     onJumpToMessage={onJumpToMessage}
+                                    onOpenQuotedMessage={onOpenQuotedMessage}
                                     showDelivery={
                                       outgoing &&
                                       (index === lastIndex || messageFailed)
@@ -1033,10 +1045,14 @@ export function Conversation({
                                     threadReplies={
                                       threadCounts[messageThreadId(message) ?? ""] ?? 0
                                     }
-                                    onReply={setReplyTo}
+                                    onReply={(message) => {
+                                      setReplyTo(message);
+                                      onCancelPrivateReply?.();
+                                    }}
                                     onEdit={(target) => {
                                       setEditing(target);
                                       setReplyTo(null);
+                                      onCancelPrivateReply?.();
                                     }}
                                     onDelete={onDelete}
                                     onReveal={onReveal}
@@ -1121,10 +1137,15 @@ export function Conversation({
         participants={participants}
         mentionAll={source === "whatsapp" && chat.kind === "group"}
         replyTo={replyTo}
+        privateReplyDraft={privateReplyDraft}
         editing={editing}
         draftKey={chat.id}
         uploadProgress={uploadProgress}
-        onCancelReply={() => setReplyTo(null)}
+        onCancelReply={() => {
+          setReplyTo(null);
+          onCancelPrivateReply?.();
+        }}
+        onCancelPrivateReply={onCancelPrivateReply}
         onCancelEdit={() => setEditing(null)}
         onSend={onSend}
         onSchedule={onSchedule}

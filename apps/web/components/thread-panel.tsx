@@ -42,6 +42,10 @@ interface ThreadPanelProps {
   onVotePoll?: (message: Message, optionIds: string[]) => Promise<void>;
   onClosePoll?: (message: Message) => Promise<void>;
   onReplyPrivately?: (message: Message, sender: string) => Promise<void> | void;
+  onOpenQuotedMessage?: (
+    chatId: string | null,
+    messageId: string | null,
+  ) => void;
 }
 
 const FOCUSABLE =
@@ -97,6 +101,7 @@ export function ThreadPanel({
   onVotePoll,
   onClosePoll,
   onReplyPrivately,
+  onOpenQuotedMessage,
 }: ThreadPanelProps) {
   const { t } = useI18n();
   const [replyTo, setReplyTo] = useState<Message | null>(null);
@@ -371,6 +376,7 @@ export function ThreadPanel({
                       onVotePoll={onVotePoll}
                       onClosePoll={onClosePoll}
                       onReplyPrivately={onReplyPrivately}
+                      onOpenQuotedMessage={onOpenQuotedMessage}
                     />
                   </ul>
                 </div>

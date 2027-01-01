@@ -66,7 +66,7 @@ import {
   withoutDeletedChats,
   type ChatCacheSnapshot,
 } from "@/lib/message-store";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 import {
   chatNotificationPatch,
   notificationLevelLabelKey,
@@ -85,6 +85,7 @@ import {
 import {
   acceptedServerRow,
   attachOptimisticMedia,
+  fallbackOutboxPrivateReply,
   classifySendFailure,
   clearOutboxBackoff,
   confirmedOutboxIds,
@@ -166,6 +167,18 @@ import { rememberReturnTo } from "@/lib/storage";
 import { formatDueTime } from "@/lib/scheduling";
 import { replyPreviewFromMessage } from "@/lib/reply-quote";
 import {
+  composePrivateReplyFallbackText,
+  isPrivateReplyUnsupportedError,
+  privateReplyDraftFromMessage,
+  privateReplyJumpTarget,
+  privateReplyPreviewFromDraft,
+  privateReplySnippetDisplay,
+  privateReplySnapshotForMessage,
+  privateReplySnapshotFromDraft,
+  type PrivateReplyDraft,
+  type PrivateReplySnapshot,
+} from "@/lib/private-reply";
+import {
   TYPING_TTL_MS,
   applyTypingEvent,
   pruneTyping,
@@ -203,53 +216,32 @@ function stored(message: BetaMessage): Message {
   return message as Message;
 }
 
-const PRIVATE_REPLY_MAX_SENDER = 80;
-const PRIVATE_REPLY_MAX_TEXT = 500;
-
-function truncatePrivateReply(value: string, max: number): string {
-  if (value.length <= max) return value;
-  return `${value.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
-}
-
-function privateReplyQuoteFor(
-  message: Message,
-  senderName: string | null | undefined,
+function privateReplyFallbackFromSnapshot(
+  snapshot: PrivateReplySnapshot | null,
+  body: string | null | undefined,
+  t: (key: TranslationKey, params?: Record<string, string | number>) => string,
 ): string {
-  if (message.deleted || message.view_once) return "";
-  const raw = (message.text ?? "").trim();
-  if (!raw) return "";
-  const text = truncatePrivateReply(
-    raw
-      .replace(/\r\n?/g, "\n")
-      .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, " ")
-      .trim(),
-    PRIVATE_REPLY_MAX_TEXT,
-  );
-  if (!text) return "";
-  const cleanedSender = (senderName ?? "")
-    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const sender = cleanedSender
-    ? truncatePrivateReply(cleanedSender, PRIVATE_REPLY_MAX_SENDER)
-    : "Unknown member";
-  const quoted = text
-    .split("\n")
-    .map((line, index) => (index === 0 ? `> ${sender}: ${line}` : `> ${line}`))
-    .join("\n");
-  return `${quoted}\n\n`;
-}
-
-function prependPrivateReplyDraft(chatId: string, quote: string): void {
-  if (!quote) return;
-  try {
-    const key = `ppipac:draft:${chatId}`;
-    const existing = window.sessionStorage.getItem(key) ?? "";
-    if (existing.startsWith(quote)) return;
-    window.sessionStorage.setItem(key, quote + existing);
-  } catch {
-    // Storage can be unavailable in private modes; opening the chat still works.
-  }
+  const sender =
+    snapshot?.source_sender_name?.trim() || t("privateReply.unknownSender");
+  const group = snapshot?.source_chat_title?.trim() || "";
+  const prefix = group
+    ? t("privateReply.fallbackPrefix", { sender, group })
+    : `${t("composer.replyTo", { target: sender })}:`;
+  const display = snapshot
+    ? privateReplySnippetDisplay({
+        deleted: snapshot.source_deleted,
+        viewOnce: snapshot.source_view_once,
+        text: snapshot.source_text_snapshot,
+        kind: snapshot.source_kind,
+        mediaKind: snapshot.source_media_kind,
+      })
+    : null;
+  const snippet = display
+    ? "key" in display
+      ? t(display.key, display.params)
+      : display.text
+    : t("reply.message");
+  return composePrivateReplyFallbackText({ prefix, snippet }, body);
 }
 
 function resolveTypingName(
@@ -358,6 +350,11 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [highlightMessageId, setHighlightMessageId] = useState<string | null>(null);
   const jumpAttemptRef = useRef<string | null>(null);
+  const [pendingPrivateReply, setPendingPrivateReply] = useState<{
+    chatId: string;
+    draft: PrivateReplyDraft;
+  } | null>(null);
+  const previousChatIdRef = useRef<string | null>(chatId);
 
   const [threadParent, setThreadParent] = useState<Message | null>(null);
   const [threadMessages, setThreadMessages] = useState<Message[]>([]);
@@ -420,6 +417,16 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
   const previousReadyRef = useRef(0);
   const activeChatIdRef = useRef<string | null>(chatId);
   activeChatIdRef.current = chatId;
+  useEffect(() => {
+    const previous = previousChatIdRef.current;
+    previousChatIdRef.current = chatId;
+    setPendingPrivateReply((current) => {
+      if (!current) return current;
+      if (current.chatId === chatId) return current;
+      if (previous === current.chatId) return null;
+      return current;
+    });
+  }, [chatId]);
   const chatsRef = useRef<Chat[]>(chats);
   chatsRef.current = chats;
   const messagesRef = useRef<Message[]>(messages);
@@ -551,6 +558,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     setMessagesChatId(null);
     setThreadMessages([]);
     setOutboxEntries([]);
+    setPendingPrivateReply(null);
   }, [authStatus, user?.id]);
 
   // Keep the exact deep link (query and hash included) so an auto-lock or
@@ -1591,6 +1599,39 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
               continue;
             } catch (error) {
               if (!ownsOutbox(ownerRef.current)) break;
+              if (
+                (entry.private_reply_message_id ||
+                  entry.body.private_reply_message_id) &&
+                isPrivateReplyUnsupportedError(error)
+              ) {
+                const fallbackText = privateReplyFallbackFromSnapshot(
+                  entry.private_reply,
+                  entry.text ?? entry.body.text ?? "",
+                  tRef.current,
+                );
+                commitOutbox(
+                  fallbackOutboxPrivateReply(
+                    outboxRef.current,
+                    clientId,
+                    fallbackText,
+                    Date.now(),
+                  ),
+                );
+                const fallbackEntry =
+                  findOutboxEntry(outboxRef.current, clientId) ?? null;
+                if (fallbackEntry) {
+                  updateOutboxRows(
+                    fallbackEntry.temporary_id,
+                    entry.chat_id,
+                    (current) => reflectOutboxEntry(current, fallbackEntry),
+                  );
+                }
+                pushToastRef.current({
+                  message: tRef.current("privateReply.fallbackNotice"),
+                  tone: "info",
+                });
+                continue;
+              }
               if (isApiError(error) && error.status === 401) {
                 commitOutbox(
                   markOutboxPaused(
@@ -1707,9 +1748,16 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
                 : {}),
             }
           : null;
+      const privateDraft = input.privateReply ?? null;
+      const privateReplyMessageId =
+        input.privateReplyMessageId?.trim() || privateDraft?.messageId || null;
       const common = {
         client_id: clientId,
-        ...(input.replyTo ? { reply_to: input.replyTo } : {}),
+        ...(privateReplyMessageId
+          ? { private_reply_message_id: privateReplyMessageId }
+          : input.replyTo
+            ? { reply_to: input.replyTo }
+            : {}),
         ...(input.viewOnce ? { view_once: true } : {}),
         ...(threadId ? { thread_id: threadId } : {}),
         ...(input.mentions && input.mentions.length > 0
@@ -1740,7 +1788,11 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         kind: pendingFile?.kind ?? "text",
         text: text || null,
         media: null,
-        reply_to: input.replyTo,
+        reply_to: privateReplyMessageId ? null : input.replyTo,
+        private_reply_message_id: privateReplyMessageId,
+        private_reply: privateDraft
+          ? privateReplySnapshotFromDraft(privateDraft)
+          : null,
         view_once: input.viewOnce,
         thread_id: threadId,
         mentions: input.mentions ?? [],
@@ -1769,9 +1821,14 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         deleted_reason: null,
         view_once: input.viewOnce,
         viewed_at: null,
-        reply_to: input.replyTo,
-        ...(repliedTarget
-          ? { reply: replyPreviewFromMessage(repliedTarget) }
+        reply_to: privateReplyMessageId ?? input.replyTo,
+        ...(privateDraft
+          ? { reply: privateReplyPreviewFromDraft(privateDraft) }
+          : repliedTarget
+            ? { reply: replyPreviewFromMessage(repliedTarget) }
+            : {}),
+        ...(privateReplyMessageId
+          ? { private_reply_message_id: privateReplyMessageId }
           : {}),
         reactions: [],
         status: "pending",
@@ -2126,21 +2183,61 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       }
 
       const text = input.text.trim();
-      try {
-        const scheduled = await api.scheduleMessage({
-          chat_id: chatId,
-          ...(text ? { text } : {}),
-          ...(mediaRef ? { media_ids: [mediaRef.id] } : {}),
-          ...(input.replyTo ? { reply_to: input.replyTo } : {}),
-          ...(input.threadId ? { thread_id: input.threadId } : {}),
-          ...(input.mentions && input.mentions.length > 0
-            ? { mentions: input.mentions }
+      const privateDraft = input.privateReply ?? null;
+      const privateReplyMessageId =
+        input.privateReplyMessageId?.trim() || privateDraft?.messageId || null;
+      const scheduleBase = {
+        chat_id: chatId,
+        ...(mediaRef ? { media_ids: [mediaRef.id] } : {}),
+        ...(input.threadId ? { thread_id: input.threadId } : {}),
+        ...(input.mentions && input.mentions.length > 0
+          ? { mentions: input.mentions }
+          : {}),
+        ...(input.mentionAll ? { mention_all: true } : {}),
+        send_at: at.toISOString(),
+        // Scopes the queued row to this compose action.
+        idempotency_key: crypto.randomUUID(),
+      };
+      const nativeBody = {
+        ...scheduleBase,
+        ...(text ? { text } : {}),
+        ...(privateReplyMessageId
+          ? { private_reply_message_id: privateReplyMessageId }
+          : input.replyTo
+            ? { reply_to: input.replyTo }
             : {}),
-          ...(input.mentionAll ? { mention_all: true } : {}),
-          send_at: at.toISOString(),
-          // Scopes the queued row to this compose action.
-          idempotency_key: crypto.randomUUID(),
-        });
+      };
+      const fallbackBody = () => {
+        const scheduledText = privateDraft
+          ? privateReplyFallbackFromSnapshot(
+              privateReplySnapshotFromDraft(privateDraft),
+              text,
+              tRef.current,
+            )
+          : text;
+        return {
+          ...scheduleBase,
+          ...(scheduledText ? { text: scheduledText } : {}),
+          ...(!privateDraft && input.replyTo
+            ? { reply_to: input.replyTo }
+            : {}),
+        };
+      };
+      try {
+        let scheduled: Awaited<ReturnType<typeof api.scheduleMessage>>;
+        let fallbackUsed = false;
+        try {
+          scheduled = await api.scheduleMessage(nativeBody);
+        } catch (error) {
+          if (
+            !privateReplyMessageId ||
+            !isPrivateReplyUnsupportedError(error)
+          ) {
+            throw error;
+          }
+          fallbackUsed = true;
+          scheduled = await api.scheduleMessage(fallbackBody());
+        }
         pushToast({
           message: `Scheduled for ${formatDueTime(scheduled.send_at)}.`,
           tone: "success",
@@ -2149,6 +2246,12 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             onClick: () => setScheduledOpen(true),
           },
         });
+        if (fallbackUsed) {
+          pushToast({
+            message: tRef.current("privateReply.fallbackNotice"),
+            tone: "info",
+          });
+        }
         return true;
       } catch (error) {
         if (isApiError(error) && error.status === 401) return false;
@@ -2217,8 +2320,14 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
     async (message: Message, senderName: string) => {
       try {
         const opened = await api.openDirectChatFromMessage(message.id);
-        const quote = privateReplyQuoteFor(message, senderName);
-        prependPrivateReplyDraft(opened.id, quote);
+        const sourceChat = chatsRef.current.find(
+          (chat) => chat.id === message.chat_id,
+        );
+        const draft = privateReplyDraftFromMessage(message, senderName, {
+          id: message.chat_id,
+          title: sourceChat?.title ?? "",
+        });
+        setPendingPrivateReply({ chatId: opened.id, draft });
         addAndOpenChat(opened as BetaChat);
       } catch (error) {
         pushToast({
@@ -2349,6 +2458,12 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
       const clientId = body.client_id ?? crypto.randomUUID();
       body.client_id = clientId;
       const beta = message as BetaMessage;
+      const privateMeta = privateReplySnapshotForMessage(beta);
+      const privateReplyMessageId =
+        (beta.private_reply_message_id ?? "").trim() ||
+        body.private_reply_message_id ||
+        privateMeta?.source_message_id ||
+        null;
       const entry = createOutboxEntry({
         client_id: clientId,
         temporary_id: message.id,
@@ -2359,6 +2474,8 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         text: message.text ?? null,
         media: message.media ?? null,
         reply_to: message.reply_to ?? body.reply_to ?? null,
+        private_reply_message_id: privateReplyMessageId,
+        private_reply: privateMeta,
         view_once: Boolean(message.view_once),
         thread_id: beta.thread_id ?? body.thread_id ?? null,
         mentions: body.mentions ?? [],
@@ -2535,6 +2652,30 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
         });
     },
     [chatId, pushToast],
+  );
+
+  const openQuotedMessage = useCallback(
+    (targetChatId: string | null, targetMessageId: string | null) => {
+      const result = privateReplyJumpTarget({
+        targetChatId,
+        targetMessageId,
+        currentChatId: activeChatIdRef.current,
+        accessibleChatIds: chatsRef.current.map((chat) => chat.id),
+      });
+      if (result.action === "current" && result.messageId) {
+        jumpToMessage(result.messageId);
+        return;
+      }
+      if (result.action === "navigate" && result.href) {
+        router.push(result.href);
+        return;
+      }
+      pushToast({
+        message: tRef.current("privateReply.sourceUnavailable"),
+        tone: "info",
+      });
+    },
+    [jumpToMessage, pushToast, router],
   );
 
   const reactToMessage = useCallback(
@@ -3336,6 +3477,12 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             currentUserId={user?.id ?? ""}
             threadCounts={threadCounts}
             highlightMessageId={highlightMessageId}
+            privateReplyDraft={
+              pendingPrivateReply && pendingPrivateReply.chatId === chatId
+                ? pendingPrivateReply.draft
+                : null
+            }
+            onCancelPrivateReply={() => setPendingPrivateReply(null)}
             onBack={handleBack}
             onLoadOlder={loadOlder}
             onRetry={() => {
@@ -3362,6 +3509,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
             onPinMessage={pinMessage}
             onUnpinMessage={unpinMessage}
             onJumpToMessage={jumpToMessage}
+            onOpenQuotedMessage={openQuotedMessage}
             onVotePoll={votePoll}
             onClosePoll={closePoll}
             onOpenThread={(message) => void openThread(message)}
@@ -3408,6 +3556,7 @@ function WorkspaceBody({ chatId, messageId = null }: WorkspaceProps) {
                 onVotePoll={votePoll}
                 onClosePoll={closePoll}
                 onReplyPrivately={replyPrivately}
+                onOpenQuotedMessage={openQuotedMessage}
               />
             ) : detailsOpen && chatForDetails ? (
               <DetailsDrawer

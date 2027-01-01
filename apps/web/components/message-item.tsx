@@ -27,6 +27,7 @@ import {
   DoubleCheckIcon,
   EyeIcon,
   ImageIcon,
+  LockIcon,
   MoreIcon,
   PencilIcon,
   PhoneIcon,
@@ -64,7 +65,13 @@ import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { captionRetryTarget } from "@/lib/media-group";
 import { isOptimisticId } from "@/lib/message-store";
 import { previewUrlForCaption, previewUrlForMessage } from "@/lib/link-preview";
-import { resolveReplyQuote } from "@/lib/reply-quote";
+import {
+  parseLegacyBlockquote,
+  privateReplySnippetDisplay,
+  viewOncePlaceholderKey,
+} from "@/lib/private-reply";
+import { ReplyKindIcon } from "@/components/reply-quote-bits";
+import { resolveReplyQuote, type ReplyQuote } from "@/lib/reply-quote";
 import { isOutboxPausedMessage, outboxWaitReason } from "@/lib/outbox";
 import { isMessagePinnedAt, PIN_DURATIONS } from "@/lib/pinned";
 import { canRetryMessage } from "@/lib/send-resilience";
@@ -110,6 +117,11 @@ interface MessageItemProps {
   chatKind?: Chat["kind"] | null;
   threadReplies?: number;
   onJumpToMessage?: (messageId: string) => void;
+  /** Open a hydrated cross-chat quote in its source chat with ?message=. */
+  onOpenQuotedMessage?: (
+    chatId: string | null,
+    messageId: string | null,
+  ) => void;
   onReply: (message: Message) => void;
   onEdit: (message: Message) => void;
   onDelete: (message: Message, forEveryone: boolean) => Promise<void>;
@@ -136,6 +148,27 @@ const STATUS_COPY = {
   read: "Read",
   failed: "Not sent",
 } as const;
+
+function quoteSnippetLabel(
+  quote: ReplyQuote,
+  t: (key: TranslationKey, params?: Record<string, string | number>) => string,
+): string {
+  if (quote.state === "unavailable") return t("message.replyOutsideHistory");
+  if (quote.state === "loading") return "…";
+  if (quote.snippetKind === "deleted") return t("message.messageDeleted");
+  if (quote.snippetKind === "view_once") {
+    return t(viewOncePlaceholderKey(quote.kind));
+  }
+  if (quote.snippetKind === "not_arrived") return t("reply.notArrived");
+  if (quote.snippetKind === "text") return quote.snippet;
+  const display = privateReplySnippetDisplay({
+    deleted: quote.deleted,
+    viewOnce: quote.viewOnce,
+    kind: quote.kind,
+    mediaKind: quote.mediaKind,
+  });
+  return "key" in display ? t(display.key, display.params) : display.text;
+}
 
 function SystemActivityGlyph({ icon }: { icon: SystemNoticeIcon }) {
   const className = "h-[14px] w-[14px] shrink-0";
@@ -211,6 +244,7 @@ export function MessageItem({
   chatKind = null,
   threadReplies = 0,
   onJumpToMessage,
+  onOpenQuotedMessage,
   onReply,
   onEdit,
   onDelete,
@@ -316,6 +350,13 @@ export function MessageItem({
     ? sendErrorTranslationKey(caption)
     : null;
   const displayText = caption ? caption.text : message.text;
+  const legacyBlockquote =
+    message.deleted || message.view_once
+      ? null
+      : parseLegacyBlockquote(displayText);
+  const renderedText = legacyBlockquote
+    ? legacyBlockquote.body || null
+    : displayText;
   const captionRetryable = Boolean(
     caption &&
       caption.status === "failed" &&
@@ -518,11 +559,63 @@ export function MessageItem({
     ? "color-mix(in srgb, var(--color-bubble-out) 90%, var(--color-bubble-out-ink))"
     : "color-mix(in srgb, var(--color-bubble-in) 90%, var(--color-bubble-in-ink))";
 
+  const quoteAuthor = replyQuote
+    ? replyQuote.author === "Earlier message"
+      ? t("message.earlierMessage")
+      : replyQuote.author === "You"
+        ? t("chat.you")
+        : replyQuote.author ||
+          (replyQuote.privateReply
+            ? t("privateReply.unknownSender")
+            : "")
+    : "";
+  const quoteHeading = replyQuote
+    ? replyQuote.groupTitle
+      ? t("privateReply.senderGroup", {
+          sender: quoteAuthor || t("privateReply.unknownSender"),
+          group: replyQuote.groupTitle,
+        })
+      : quoteAuthor
+    : "";
+  const quoteSnippetText = replyQuote
+    ? quoteSnippetLabel(replyQuote, t)
+    : "";
+  const quoteTargetMessageId = replyQuote
+    ? replyQuote.sourceMessageId ?? replyQuote.targetId ?? null
+    : null;
+  const quoteOnClick = replyQuote
+    ? replyQuote.crossChat
+      ? onOpenQuotedMessage
+        ? () =>
+            onOpenQuotedMessage(
+              replyQuote.sourceChatId ?? replyQuote.targetChatId ?? null,
+              quoteTargetMessageId,
+            )
+        : null
+      : replyQuote.targetId && onJumpToMessage
+        ? () => {
+            if (replyQuote.targetId) onJumpToMessage(replyQuote.targetId);
+          }
+        : null
+    : null;
+  const quoteAria = replyQuote
+    ? replyQuote.privateReply && replyQuote.groupTitle
+      ? t("privateReply.jumpA11y", { group: replyQuote.groupTitle })
+      : `${t("message.jumpToReplied")}: ${quoteSnippetText}`
+    : "";
   const quoteContent = replyQuote ? (
     <>
       <span className="flex min-w-0 items-center gap-1.5 text-micro leading-[15.4px]">
-        {replyQuote.author ? (
-          <span className="truncate font-semibold">{replyQuote.author}</span>
+        {replyQuote.privateReply ? (
+          <LockIcon
+            className="h-3 w-3 shrink-0 opacity-80"
+            aria-hidden="true"
+          />
+        ) : null}
+        {quoteHeading ? (
+          <span className="truncate font-semibold" dir="auto">
+            {quoteHeading}
+          </span>
         ) : null}
         {replyQuote.timestamp ? (
           <time className="shrink-0 opacity-70" dateTime={replyQuote.timestamp}>
@@ -530,33 +623,61 @@ export function MessageItem({
           </time>
         ) : null}
       </span>
-      <span className="line-clamp-2 block text-micro leading-[15.4px] opacity-85">
-        {replyQuote.snippet}
+      <span className="flex min-w-0 items-start gap-1 text-micro leading-[15.4px] opacity-85">
+        <ReplyKindIcon
+          kind={replyQuote.kind}
+          mediaKind={replyQuote.mediaKind}
+          viewOnce={replyQuote.viewOnce}
+          className="mt-[2px] h-3 w-3 shrink-0"
+        />
+        <span className="line-clamp-2 block min-w-0 break-words" dir="auto">
+          {quoteSnippetText}
+        </span>
       </span>
     </>
   ) : null;
 
+  const quoteClass =
+    "msg-quote mb-0.5 block w-full max-w-full rounded-[8px] border-s-2 border-signal ps-2 pe-2 py-1 text-start text-inherit";
+
   const quoteNode = replyQuote ? (
-    replyQuote.targetId && onJumpToMessage ? (
+    quoteOnClick ? (
       <button
         type="button"
-        onClick={() => {
-          if (replyQuote.targetId) onJumpToMessage(replyQuote.targetId);
-        }}
+        onClick={quoteOnClick}
         style={{ backgroundColor: quoteBackground }}
-        className="mb-0.5 block w-full max-w-full rounded-[8px] border-l-2 border-signal px-2 py-1 text-left text-inherit transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-paper)]"
-        aria-label={`Jump to quoted message: ${replyQuote.snippet}`}
+        className={`${quoteClass} transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-paper)]`}
+        aria-label={quoteAria}
       >
         {quoteContent}
       </button>
     ) : (
       <div
         style={{ backgroundColor: quoteBackground }}
-        className="mb-0.5 block w-full max-w-full rounded-[8px] border-l-2 border-signal px-2 py-1 text-inherit"
+        className={quoteClass}
       >
         {quoteContent}
       </div>
     )
+  ) : null;
+
+  const legacyQuoteNode = legacyBlockquote ? (
+    <blockquote
+      dir="auto"
+      style={{ backgroundColor: quoteBackground }}
+      className="msg-quote msg-blockquote mb-0.5 block w-full max-w-full rounded-[8px] border-s-2 border-signal ps-2 pe-2 py-1 text-inherit"
+    >
+      {legacyBlockquote.sender ? (
+        <span className="flex min-w-0 items-center gap-1.5 text-micro leading-[15.4px]">
+          <span className="truncate font-semibold">
+            {legacyBlockquote.sender}
+          </span>
+        </span>
+      ) : null}
+      <span className="block whitespace-pre-wrap break-words text-micro leading-[15.4px] opacity-85">
+        {legacyBlockquote.lines.join("\n")}
+      </span>
+    </blockquote>
   ) : null;
 
   const hasReactions = message.reactions.length > 0;
@@ -733,12 +854,12 @@ export function MessageItem({
     </div>
   ) : null;
 
-  const textBody = displayText ? (
+  const textBody = renderedText ? (
     <div
       className="message-body min-w-0 max-w-full text-inherit"
       style={{ lineHeight: "20px" }}
     >
-      {linkify(displayText).map((part, index) =>
+      {linkify(renderedText).map((part, index) =>
         part.type === "link" ? (
           <a
             key={`${part.value}-${index}`}
@@ -791,6 +912,7 @@ export function MessageItem({
     !hidden &&
     !previewUrl &&
     !quoteNode &&
+    !legacyQuoteNode &&
     !threadLink &&
     !bareEmoji &&
     message.status !== "failed" &&
@@ -819,6 +941,7 @@ export function MessageItem({
     >
       <div className={bubbleClasses} style={bubbleStyle}>
         {quoteNode}
+        {legacyQuoteNode}
 
         {hidden ? (
           <div className="flex flex-col gap-1.5 py-0.5">

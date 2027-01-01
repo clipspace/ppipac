@@ -326,6 +326,8 @@ export type BetaMessage = Message & {
   pending_mentions?: string[];
   pending_mention_all?: boolean;
   pending_media_id?: string | null;
+  /** Source group message id for a native private reply send. */
+  private_reply_message_id?: string | null;
 };
 
 export type BetaMessageCreate = {
@@ -333,6 +335,8 @@ export type BetaMessageCreate = {
   text?: string;
   media_ids?: string[];
   reply_to?: string;
+  /** Source group message id; the server validates the DM peer client-side. */
+  private_reply_message_id?: string;
   view_once?: boolean;
   thread_id?: string | null;
   poll?: PollCreateRequest;

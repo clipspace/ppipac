@@ -1511,6 +1511,7 @@ export const api = {
     text?: string;
     media_ids?: string[];
     reply_to?: string;
+    private_reply_message_id?: string;
     thread_id?: string;
     mentions?: string[];
     mention_all?: boolean;

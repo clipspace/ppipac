@@ -9,6 +9,12 @@ import {
 import { isOptimisticId, sortMessages } from "@/lib/message-store";
 import { sanitizeWaveformPeaks } from "@/lib/recorder";
 import { buildRetryBody } from "@/lib/send-resilience";
+import {
+  normalizePrivateReplySnapshot,
+  parsePrivateReplySnapshot,
+  privateReplyPreviewFromSnapshot,
+  type PrivateReplySnapshot,
+} from "@/lib/private-reply";
 
 /**
  * Persistent offline outbox helpers for the web client.
@@ -54,6 +60,10 @@ export interface OutboxEntry {
   text: string | null;
   media: MediaRef | null;
   reply_to: string | null;
+  /** Source group message id for a native private reply send. */
+  private_reply_message_id: string | null;
+  /** Source snapshot kept for optimistic quote rendering and 409 fallback. */
+  private_reply: PrivateReplySnapshot | null;
   view_once: boolean;
   thread_id: string | null;
   mentions: string[];
@@ -82,6 +92,8 @@ export interface NewOutboxEntry {
   text?: string | null;
   media?: MediaRef | null;
   reply_to?: string | null;
+  private_reply_message_id?: string | null;
+  private_reply?: PrivateReplySnapshot | null;
   view_once?: boolean;
   thread_id?: string | null;
   mentions?: string[];
@@ -117,16 +129,30 @@ export function createOutboxEntry(input: NewOutboxEntry): OutboxEntry {
   const now = input.now ?? Date.now();
   const timestamp = iso(now);
   const clientId = input.client_id.trim();
+  const privateReplyMessageId =
+    (input.private_reply_message_id ?? "").trim() ||
+    (input.body.private_reply_message_id ?? "").trim() ||
+    null;
+  const privateReply =
+    normalizePrivateReplySnapshot(input.private_reply ?? null) ?? null;
   return {
     client_id: clientId,
     temporary_id: input.temporary_id,
     chat_id: input.chat_id,
-    body: { ...input.body, client_id: clientId },
+    body: {
+      ...input.body,
+      client_id: clientId,
+      ...(privateReplyMessageId
+        ? { private_reply_message_id: privateReplyMessageId }
+        : {}),
+    },
     sender_id: input.sender_id,
     kind: input.kind,
     text: input.text ?? null,
     media: input.media ?? null,
     reply_to: input.reply_to ?? null,
+    private_reply_message_id: privateReplyMessageId,
+    private_reply: privateReply,
     view_once: input.view_once === true,
     thread_id: input.thread_id ?? null,
     mentions: input.mentions ? [...input.mentions] : [],
@@ -222,16 +248,33 @@ function parseEntry(value: unknown): OutboxEntry | null {
       }
     : null;
   const rawBody = body as unknown as BetaMessageCreate;
+  const rawPrivateReplyId =
+    typeof value.private_reply_message_id === "string"
+      ? value.private_reply_message_id.trim()
+      : typeof rawBody.private_reply_message_id === "string"
+        ? rawBody.private_reply_message_id.trim()
+        : "";
+  const privateReplyMessageId = rawPrivateReplyId !== "" ? rawPrivateReplyId : null;
+  const privateReply =
+    normalizePrivateReplySnapshot(value.private_reply) ?? null;
   return {
     client_id: clientId,
     temporary_id: value.temporary_id,
     chat_id: value.chat_id,
-    body: { ...rawBody, client_id: clientId },
+    body: {
+      ...rawBody,
+      client_id: clientId,
+      ...(privateReplyMessageId
+        ? { private_reply_message_id: privateReplyMessageId }
+        : {}),
+    },
     sender_id: value.sender_id,
     kind: value.kind as OutboxEntry["kind"],
     text: typeof value.text === "string" ? value.text : null,
     media,
     reply_to: typeof value.reply_to === "string" ? value.reply_to : null,
+    private_reply_message_id: privateReplyMessageId,
+    private_reply: privateReply,
     view_once: value.view_once === true,
     thread_id: typeof value.thread_id === "string" ? value.thread_id : null,
     mentions: rawMentions,
@@ -420,18 +463,76 @@ export function reflectOutboxEntry(messages: Message[], entry: OutboxEntry): Mes
   );
   const row = messages[index];
   if (!row) return messages;
-  const { status, raw_metadata, media } = optimisticMessageFromEntry(
-    entry,
-    entry.sender_id,
-  );
-  const next = [...messages];
-  next[index] = {
-    ...row,
+  const {
     status,
+    raw_metadata,
+    media,
+    text,
+    reply_to,
+    reply,
+  } = optimisticMessageFromEntry(entry, entry.sender_id);
+  const next = [...messages];
+  const nextRow: BetaMessage = {
+    ...(row as BetaMessage),
+    status,
+    text,
+    reply_to,
+    reply: reply ?? null,
+    private_reply_message_id: entry.private_reply_message_id ?? null,
     raw_metadata: entry.status === "sending" ? null : raw_metadata,
     media: media ?? row.media,
   };
+  next[index] = nextRow;
   return next;
+}
+
+/** Rewrite a private-reply outbox entry into a normal prefixed fallback send.
+ * Keeps the same client_id (idempotency) and attachment fields. */
+export function fallbackOutboxPrivateReply(
+  entries: readonly OutboxEntry[],
+  id: string,
+  text: string,
+  nowMs = Date.now(),
+): OutboxEntry[] {
+  const timestamp = iso(nowMs);
+  return entries.map((entry) => {
+    if (!matches(entry, id)) return entry;
+    if (
+      !entry.private_reply_message_id &&
+      !entry.body.private_reply_message_id
+    ) {
+      return entry;
+    }
+    const {
+      private_reply_message_id: _removedPrivateReplyId,
+      reply_to: bodyReplyTo,
+      ...restBody
+    } = entry.body;
+    const keepReplyTo =
+      bodyReplyTo && bodyReplyTo !== entry.private_reply_message_id
+        ? bodyReplyTo
+        : undefined;
+    const nextText = text.trim() !== "" ? text : entry.text;
+    const nextBody: BetaMessageCreate = {
+      ...restBody,
+      ...(nextText ? { text: nextText } : {}),
+      ...(keepReplyTo ? { reply_to: keepReplyTo } : {}),
+    };
+    return {
+      ...entry,
+      body: nextBody,
+      text: nextText,
+      reply_to: keepReplyTo ?? null,
+      private_reply_message_id: null,
+      private_reply: null,
+      status: "queued",
+      attempts: 0,
+      next_attempt_at: null,
+      last_error: null,
+      paused: false,
+      updated_at: timestamp,
+    };
+  });
 }
 
 function carriesAttachment(entry: OutboxEntry): boolean {
@@ -1165,6 +1266,14 @@ export function outboxEntryFromServerFailedMessage(
   const clientId = (message.client_id ?? "").trim();
   const body = buildRetryBody(message, { newClientId: clientId });
   if (!body) return null;
+  const privateMeta =
+    parsePrivateReplySnapshot(message.reply) ??
+    parsePrivateReplySnapshot(message.raw_metadata);
+  const privateReplyMessageId =
+    (message.private_reply_message_id ?? "").trim() ||
+    body.private_reply_message_id ||
+    privateMeta?.source_message_id ||
+    null;
   const now = options.nowMs ?? Date.now();
   const created =
     typeof message.timestamp === "string" && message.timestamp.trim() !== ""
@@ -1180,6 +1289,8 @@ export function outboxEntryFromServerFailedMessage(
     text: message.text ?? null,
     media: message.media ?? null,
     reply_to: message.reply_to ?? body.reply_to ?? null,
+    private_reply_message_id: privateReplyMessageId,
+    private_reply: privateMeta,
     view_once: message.view_once === true,
     thread_id: message.thread_id ?? body.thread_id ?? null,
     mentions: body.mentions ?? [],
@@ -1478,6 +1589,9 @@ export function optimisticMessageFromEntry(
       ? pausedMetadata(entry.last_error, entry.updated_at)
       : queuedMetadata(entry.last_error, entry.updated_at);
   const mentions = entry.mentions.length > 0 ? [...entry.mentions] : null;
+  const privateReplyPreview = entry.private_reply
+    ? privateReplyPreviewFromSnapshot(entry.private_reply)
+    : null;
   return {
     id: entry.temporary_id,
     chat_id: entry.chat_id,
@@ -1494,7 +1608,11 @@ export function optimisticMessageFromEntry(
     deleted_reason: null,
     view_once: entry.view_once,
     viewed_at: null,
-    reply_to: entry.reply_to,
+    reply_to: entry.reply_to ?? entry.private_reply_message_id ?? null,
+    ...(privateReplyPreview ? { reply: privateReplyPreview } : {}),
+    ...(entry.private_reply_message_id
+      ? { private_reply_message_id: entry.private_reply_message_id }
+      : {}),
     reactions: [],
     status: failed ? "failed" : "pending",
     raw_metadata: metadata,

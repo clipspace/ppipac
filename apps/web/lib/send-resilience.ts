@@ -2,6 +2,10 @@ import type { Message } from "@ppipac/contracts";
 
 import type { BetaMessageCreate } from "@/lib/beta";
 import { isReservedClientId, type CaptionRetryTarget } from "@/lib/media-group";
+import {
+  parsePrivateReplySnapshot,
+  type PrivateReplySnapshot,
+} from "@/lib/private-reply";
 
 /** Whether a failed outgoing row can be retried through the send endpoint. */
 export function canRetryMessage(
@@ -27,12 +31,23 @@ type RetrySource = Pick<
   | "view_once"
   | "mentions"
   | "raw_metadata"
+  | "reply"
 > & {
   thread_id?: string | null;
   pending_mentions?: string[];
   pending_mention_all?: boolean;
   pending_media_id?: string | null;
+  private_reply_message_id?: string | null;
 };
+
+function retryPrivateReplyMeta(message: unknown): PrivateReplySnapshot | null {
+  if (!message || typeof message !== "object") return null;
+  const record = message as Record<string, unknown>;
+  return (
+    parsePrivateReplySnapshot(record.reply) ??
+    parsePrivateReplySnapshot(record.raw_metadata)
+  );
+}
 
 /**
  * Rebuild the idempotent send body for a failed row. Reuses the original
@@ -63,11 +78,20 @@ export function buildRetryBody(
   const mentionAll =
     message.pending_mention_all === true ||
     Boolean(raw && typeof raw === "object" && (raw as Record<string, unknown>).mention_all === true);
+  const privateMeta = retryPrivateReplyMeta(message);
+  const privateReplyId =
+    (message.private_reply_message_id ?? "").trim() ||
+    privateMeta?.source_message_id ||
+    null;
   return {
     client_id: clientId,
     ...(text ? { text } : {}),
     ...(mediaId ? { media_ids: [mediaId] } : {}),
-    ...(message.reply_to ? { reply_to: message.reply_to } : {}),
+    ...(privateReplyId
+      ? { private_reply_message_id: privateReplyId }
+      : message.reply_to
+        ? { reply_to: message.reply_to }
+        : {}),
     ...(message.thread_id ? { thread_id: message.thread_id } : {}),
     ...(message.view_once ? { view_once: true } : {}),
     ...(mapped.length > 0 ? { mentions: mapped } : {}),

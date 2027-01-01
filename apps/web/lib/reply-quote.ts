@@ -18,6 +18,18 @@ import type {
 } from "@ppipac/contracts";
 
 import { mediaKindLabel, messageKindLabel, truncate } from "@/lib/format";
+import {
+  canonicalPrivateReplySnippet,
+  parsePrivateReplySnapshot,
+  privateReplyAuthorLabel,
+  privateReplyPreviewFields,
+  privateReplyPreviewFromSnapshot,
+  privateReplySnippetFields,
+  privateReplySnippetKind,
+  privateReplySnapshotForMessage,
+  type PrivateReplySnippetKind,
+  type ReplyPreviewWithPrivate,
+} from "@/lib/private-reply";
 
 export const REPLY_TEXT_MAX = 140;
 
@@ -37,6 +49,19 @@ export interface ReplyQuote {
   state: ReplyQuoteState;
   /** True when the quoted preview/target carries media metadata. */
   quotedHasMedia: boolean;
+  /** Structured fields used to localize snippet placeholders and icons. */
+  snippetKind: PrivateReplySnippetKind;
+  kind: MessageKind | null;
+  mediaKind: MediaKind | null;
+  viewOnce: boolean;
+  /** Native cross-chat private reply metadata, when hydrated. */
+  privateReply: boolean;
+  sourceChatId: string | null;
+  sourceMessageId: string | null;
+  sourceRemoteId: string | null;
+  groupTitle: string | null;
+  targetChatId: string | null;
+  crossChat: boolean;
 }
 
 const DIRECTIONS: ReadonlySet<string> = new Set<Direction>([
@@ -111,17 +136,25 @@ function normalizeMedia(input: unknown): MessageReplyMedia | null {
  */
 export function normalizeReplyPreview(
   input: unknown,
-): MessageReplyPreview | null {
+): ReplyPreviewWithPrivate | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   const record = input as Record<string, unknown>;
   const id = cleanString(record.id);
   const createdAt = cleanString(record.created_at);
-  if (record.deleted === true) {
-    return {
+  const privateMeta = parsePrivateReplySnapshot(record);
+  if (record.deleted === true || privateMeta?.source_deleted === true) {
+    const base: ReplyPreviewWithPrivate = {
       id,
       deleted: true,
       ...(createdAt !== null ? { created_at: createdAt } : {}),
     };
+    if (privateMeta) {
+      Object.assign(
+        base,
+        privateReplyPreviewFields(privateMeta, { deleted: true }),
+      );
+    }
+    return base;
   }
   const directionValue = cleanString(record.direction);
   const direction =
@@ -134,9 +167,14 @@ export function normalizeReplyPreview(
   const kind =
     kindValue !== null && MESSAGE_KINDS.has(kindValue)
       ? (kindValue as MessageKind)
-      : null;
-  const text = cleanString(record.text);
-  const media = normalizeMedia(record.media);
+      : privateMeta?.source_kind ?? null;
+  const privateViewOnce = privateMeta?.source_view_once === true;
+  const text = privateViewOnce
+    ? viewOnceLabel(
+        privateMeta?.source_kind ?? privateMeta?.source_media_kind ?? kind,
+      )
+    : cleanString(record.text);
+  const media = privateViewOnce ? null : normalizeMedia(record.media);
   if (
     id === null &&
     direction === null &&
@@ -145,7 +183,8 @@ export function normalizeReplyPreview(
     kind === null &&
     text === null &&
     media === null &&
-    createdAt === null
+    createdAt === null &&
+    privateMeta === null
   ) {
     return null;
   }
@@ -159,6 +198,7 @@ export function normalizeReplyPreview(
     media,
     deleted: false,
     ...(createdAt !== null ? { created_at: createdAt } : {}),
+    ...(privateMeta ? privateReplyPreviewFields(privateMeta) : {}),
   };
 }
 
@@ -207,11 +247,20 @@ function normalizeSnapshotMedia(
  */
 export function replyPreviewFromSnapshot(
   input: unknown,
-): MessageReplyPreview | null {
+): ReplyPreviewWithPrivate | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   const record = input as Record<string, unknown>;
+  const privateMeta = parsePrivateReplySnapshot(record);
   const deleted = record.deleted === true;
-  if (deleted) return { id: null, deleted: true };
+  if (deleted) {
+    return {
+      id: null,
+      deleted: true,
+      ...(privateMeta
+        ? privateReplyPreviewFields(privateMeta, { deleted: true })
+        : {}),
+    };
+  }
   const senderId = cleanString(record.sender_remote_id);
   const senderName = cleanString(record.sender_name);
   const kindValue = cleanString(record.kind);
@@ -233,7 +282,8 @@ export function replyPreviewFromSnapshot(
     senderName === null &&
     kind === null &&
     text === null &&
-    media === null
+    media === null &&
+    privateMeta === null
   ) {
     return null;
   }
@@ -246,13 +296,14 @@ export function replyPreviewFromSnapshot(
     text,
     media,
     deleted: false,
+    ...(privateMeta ? privateReplyPreviewFields(privateMeta) : {}),
   };
 }
 
 /** The same preview from a message's `raw_metadata` envelope. */
 export function replyPreviewFromQuotedSnapshot(
   rawMetadata: unknown,
-): MessageReplyPreview | null {
+): ReplyPreviewWithPrivate | null {
   if (!rawMetadata || typeof rawMetadata !== "object" || Array.isArray(rawMetadata)) {
     return null;
   }
@@ -276,11 +327,12 @@ function storedSenderName(message: Message): string | null {
  */
 export function replyPreviewForMessage(
   message: Pick<Message, "reply" | "raw_metadata">,
-): MessageReplyPreview | null {
-  return (
-    normalizeReplyPreview(message.reply) ??
-    replyPreviewFromQuotedSnapshot(message.raw_metadata)
-  );
+): ReplyPreviewWithPrivate | null {
+  const hydrated = normalizeReplyPreview(message.reply);
+  if (hydrated) return hydrated;
+  const privateMeta = parsePrivateReplySnapshot(message.raw_metadata);
+  if (privateMeta) return privateReplyPreviewFromSnapshot(privateMeta);
+  return replyPreviewFromQuotedSnapshot(message.raw_metadata);
 }
 
 /**
@@ -497,7 +549,10 @@ export function resolveReplyQuote(
   options: ResolveReplyQuoteOptions,
 ): ReplyQuote | null {
   const preview = replyPreviewForMessage(message);
-  if (!message.reply_to && !preview) return null;
+  const privateMeta =
+    (preview ? parsePrivateReplySnapshot(preview) : null) ??
+    privateReplySnapshotForMessage(message);
+  if (!message.reply_to && !preview && !privateMeta) return null;
   const {
     chatTitle,
     currentUserId = "",
@@ -514,7 +569,65 @@ export function resolveReplyQuote(
     selfIds,
     senderNames,
   };
+  if (privateMeta) {
+    const targetMessageId =
+      privateMeta.source_message_id ??
+      preview?.id ??
+      (message.reply_to && !message.reply_to.startsWith("local:")
+        ? message.reply_to
+        : null);
+    const targetChatId = privateMeta.source_chat_id;
+    const snippetFields = privateReplySnippetFields({
+      deleted: privateMeta.source_deleted || preview?.deleted === true,
+      viewOnce: privateMeta.source_view_once,
+      text: preview?.text ?? privateMeta.source_text_snapshot,
+      kind: privateMeta.source_kind ?? preview?.kind ?? null,
+      mediaKind: privateMeta.source_media_kind ?? preview?.media?.kind ?? null,
+    });
+    const kind = (snippetFields.kind as MessageKind | null) ?? null;
+    const author = snippetFields.deleted
+      ? "Earlier message"
+      : privateReplyAuthorLabel(privateMeta, {
+          currentUserId,
+          selfIds,
+          senderNames,
+        });
+    return {
+      author,
+      snippet: canonicalPrivateReplySnippet(snippetFields),
+      timestamp: preview?.created_at ?? null,
+      targetId: targetMessageId,
+      deleted: snippetFields.deleted,
+      pending: false,
+      state: "ready",
+      quotedHasMedia:
+        !snippetFields.deleted &&
+        !snippetFields.viewOnce &&
+        (snippetFields.mediaKind !== null ||
+          (snippetFields.kind !== null &&
+            (MEDIA_KINDS.has(snippetFields.kind) ||
+              snippetFields.kind === "voice"))),
+      snippetKind: privateReplySnippetKind(snippetFields),
+      kind,
+      mediaKind: snippetFields.mediaKind,
+      viewOnce: snippetFields.viewOnce,
+      privateReply: true,
+      sourceChatId: targetChatId,
+      sourceMessageId: targetMessageId,
+      sourceRemoteId: privateMeta.source_remote_id,
+      groupTitle: privateMeta.source_chat_title,
+      targetChatId,
+      crossChat:
+        targetChatId === null ? true : targetChatId !== message.chat_id,
+    };
+  }
   if (preview) {
+    const snippetFields = privateReplySnippetFields({
+      deleted: preview.deleted,
+      text: preview.text,
+      kind: preview.kind ?? null,
+      mediaKind: preview.media?.kind ?? null,
+    });
     return {
       author: replyAuthor(preview, authorContext),
       snippet: replySnippet(preview),
@@ -524,9 +637,33 @@ export function resolveReplyQuote(
       pending: false,
       state: "ready",
       quotedHasMedia: Boolean(preview.media),
+      snippetKind: privateReplySnippetKind({
+        deleted: preview.deleted,
+        viewOnce: snippetFields.viewOnce,
+        text: snippetFields.text,
+        kind: preview.kind ?? null,
+        mediaKind: preview.media?.kind ?? null,
+      }),
+      kind: (snippetFields.kind as MessageKind | null) ?? null,
+      mediaKind: snippetFields.mediaKind,
+      viewOnce: snippetFields.viewOnce,
+      privateReply: false,
+      sourceChatId: null,
+      sourceMessageId: null,
+      sourceRemoteId: null,
+      groupTitle: null,
+      targetChatId: null,
+      crossChat: false,
     };
   }
   if (target) {
+    const snippetFields = privateReplySnippetFields({
+      deleted: target.deleted,
+      viewOnce: target.view_once,
+      text: target.text,
+      kind: target.kind,
+      mediaKind: target.media?.kind ?? null,
+    });
     return {
       author:
         target.direction === "outgoing"
@@ -559,6 +696,23 @@ export function resolveReplyQuote(
       pending: false,
       state: "ready",
       quotedHasMedia: Boolean(target.media),
+      snippetKind: privateReplySnippetKind({
+        deleted: target.deleted,
+        viewOnce: target.view_once,
+        text: target.text,
+        kind: target.kind,
+        mediaKind: target.media?.kind ?? null,
+      }),
+      kind: (snippetFields.kind as MessageKind | null) ?? null,
+      mediaKind: snippetFields.mediaKind,
+      viewOnce: snippetFields.viewOnce,
+      privateReply: false,
+      sourceChatId: null,
+      sourceMessageId: null,
+      sourceRemoteId: null,
+      groupTitle: null,
+      targetChatId: null,
+      crossChat: false,
     };
   }
   const loading =
@@ -574,6 +728,17 @@ export function resolveReplyQuote(
       pending: true,
       state: "loading",
       quotedHasMedia: false,
+      snippetKind: "loading",
+      kind: null,
+      mediaKind: null,
+      viewOnce: false,
+      privateReply: false,
+      sourceChatId: null,
+      sourceMessageId: null,
+      sourceRemoteId: null,
+      groupTitle: null,
+      targetChatId: null,
+      crossChat: false,
     };
   }
   return {
@@ -585,6 +750,17 @@ export function resolveReplyQuote(
     pending: true,
     state: "unavailable",
     quotedHasMedia: false,
+    snippetKind: "unavailable",
+    kind: null,
+    mediaKind: null,
+    viewOnce: false,
+    privateReply: false,
+    sourceChatId: null,
+    sourceMessageId: null,
+    sourceRemoteId: null,
+    groupTitle: null,
+    targetChatId: null,
+    crossChat: false,
   };
 }
 
@@ -607,6 +783,7 @@ export function collectMissingReplyTargets(
     if (result.length >= limit) break;
     const targetId = cleanText(message.reply_to);
     if (!targetId || targetId.startsWith("local:")) continue;
+    if (privateReplySnapshotForMessage(message) !== null) continue;
     if (replyPreviewForMessage(message) !== null) continue;
     if (
       loadedIds.has(targetId) ||
