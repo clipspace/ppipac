@@ -481,6 +481,21 @@ impl ApiClient {
         .await
     }
 
+    /// Open or reuse the 1:1 direct chat with the sender of a group message.
+    /// The server normalizes WhatsApp LID/PN aliases and never creates a
+    /// duplicate; sources without the `private_reply` capability refuse.
+    pub async fn open_direct_chat_from_message(&self, message_id: &str) -> Result<Chat> {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            message_id: &'a str,
+        }
+        self.execute(
+            self.request(Method::POST, "chats/direct/from-message")?
+                .json(&Body { message_id }),
+        )
+        .await
+    }
+
     pub async fn messages(
         &self,
         chat_id: &str,
@@ -1052,6 +1067,117 @@ mod tests {
         let context = client.message_context("m1", 25, 25).await.expect("context");
         assert_eq!(context.message.id, "m1");
         assert!(context.has_more_after);
+    }
+
+    #[tokio::test]
+    async fn private_reply_resolves_direct_chat_and_sends_native_quote() {
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/chats/direct/from-message"))
+            .and(body_json(serde_json::json!({ "message_id": "gm-1" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "dm-1",
+                "title": "Alice",
+                "kind": "direct",
+                "source": "whatsapp"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/chats/dm-1/messages"))
+            .and(body_json(serde_json::json!({
+                "text": "hello privately",
+                "media_ids": [],
+                "private_reply_message_id": "gm-1",
+                "view_once": false
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "dm-msg-1",
+                "chat_id": "dm-1",
+                "sender_id": "me",
+                "direction": "outgoing",
+                "kind": "text",
+                "text": "hello privately",
+                "timestamp": "2026-12-26T12:00:00Z",
+                "reply_to": "dm-msg-0",
+                "reply": {
+                    "id": "gm-1",
+                    "direction": "incoming",
+                    "sender_id": "alice@s.whatsapp.net",
+                    "sender_name": "Alice",
+                    "kind": "text",
+                    "text": "group secret",
+                    "deleted": false,
+                    "created_at": "2026-12-26T11:00:00Z",
+                    "private_reply": true,
+                    "source_chat_id": "group-1",
+                    "source_chat_title": "Studio",
+                    "source_sender_name": "Alice",
+                    "source_sender_id": "alice@s.whatsapp.net",
+                    "source_message_id": "gm-1",
+                    "source_remote_id": "wa-gm-1",
+                    "source_kind": "text",
+                    "source_text_snapshot": "group secret"
+                }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/v1/chats/direct/from-message"))
+            .and(body_json(
+                serde_json::json!({ "message_id": "gm-unsupported" }),
+            ))
+            .respond_with(ResponseTemplate::new(409).set_body_json(serde_json::json!({
+                "error": {
+                    "code": "private_reply_unsupported",
+                    "message": "this source cannot open a private chat"
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let client = ApiClient::new(&server.uri()).expect("client");
+        let resolved = client
+            .open_direct_chat_from_message("gm-1")
+            .await
+            .expect("resolved chat");
+        assert_eq!(resolved.id, "dm-1");
+        assert_eq!(resolved.kind, "direct");
+
+        let input = MessageCreate {
+            text: Some("hello privately".to_owned()),
+            private_reply_message_id: Some("gm-1".to_owned()),
+            ..Default::default()
+        };
+        let sent = client.send_message("dm-1", &input).await.expect("sent");
+        let reply = sent.reply.expect("hydrated quote");
+        assert!(reply.private_reply);
+        assert!(reply.is_private_reply());
+        assert_eq!(reply.source_chat_id.as_deref(), Some("group-1"));
+        assert_eq!(reply.source_chat_title.as_deref(), Some("Studio"));
+        assert_eq!(reply.source_sender_name.as_deref(), Some("Alice"));
+        assert_eq!(
+            reply.source_sender_id.as_deref(),
+            Some("alice@s.whatsapp.net")
+        );
+        assert_eq!(reply.source_message_id.as_deref(), Some("gm-1"));
+        assert_eq!(reply.source_remote_id.as_deref(), Some("wa-gm-1"));
+        assert_eq!(reply.source_kind.as_deref(), Some("text"));
+        assert_eq!(reply.source_text_snapshot.as_deref(), Some("group secret"));
+
+        let error = client
+            .open_direct_chat_from_message("gm-unsupported")
+            .await
+            .expect_err("unsupported");
+        assert!(matches!(error, CoreError::Conflict { .. }));
+        assert_eq!(error.code(), Some("private_reply_unsupported"));
+        assert_eq!(error.http_status(), Some(409));
+
+        let omitted = serde_json::to_value(MessageCreate::default()).expect("json");
+        assert!(omitted.get("private_reply_message_id").is_none());
     }
 
     #[tokio::test]

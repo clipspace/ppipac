@@ -968,7 +968,10 @@ pub struct MessageReplyMedia {
 /// Hydrated preview of the message a reply points at. `id` is `None` when
 /// only a bridge snapshot exists. Deleted and view-once targets are redacted
 /// server-side before they leave the API.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// For a native private reply the source message lives in a different chat
+/// (a group), so the server attaches the group/sender snapshot fields below.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageReplyPreview {
     #[serde(default)]
     pub id: Option<String>,
@@ -988,6 +991,37 @@ pub struct MessageReplyPreview {
     pub deleted: bool,
     #[serde(default)]
     pub created_at: Option<String>,
+    /// True when this quote points at a message from another chat (private
+    /// reply). Older servers omit the field.
+    #[serde(default)]
+    pub private_reply: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_chat_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sender_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_sender_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_remote_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_text_snapshot: Option<String>,
+}
+
+impl MessageReplyPreview {
+    /// Whether this hydrated quote refers to a message in another chat.
+    #[must_use]
+    pub fn is_private_reply(&self) -> bool {
+        self.private_reply
+            || self.source_chat_id.is_some()
+            || self.source_message_id.is_some()
+            || self.source_sender_name.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1628,6 +1662,11 @@ pub struct MessageCreate {
     pub media_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
+    /// Source group message id for a native private reply sent into a direct
+    /// chat. The server validates the group/peer pair and stores the real
+    /// cross-chat quote; older servers ignore the unknown field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_reply_message_id: Option<String>,
     #[serde(default)]
     pub view_once: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2734,11 +2773,14 @@ mod tests {
         let reply = with_reply.reply.expect("reply preview");
         assert_eq!(reply.id, None);
         assert_eq!(reply.sender_name.as_deref(), Some("Alice"));
+        assert!(!reply.deleted);
+        assert!(!reply.private_reply);
+        assert!(reply.source_chat_id.is_none());
+        assert!(!reply.is_private_reply());
         let media = reply.media.expect("media preview");
         assert_eq!(media.kind, "image");
         assert_eq!(media.width, Some(800));
         assert_eq!(media.height, Some(600));
-        assert!(!reply.deleted);
 
         let legacy: Message = serde_json::from_value(serde_json::json!({
             "id": "m2",
@@ -2750,6 +2792,52 @@ mod tests {
         }))
         .expect("legacy message");
         assert!(legacy.reply.is_none());
+    }
+
+    #[test]
+    fn reply_preview_parses_private_reply_source_snapshot() {
+        let message: Message = serde_json::from_value(serde_json::json!({
+            "id": "dm-msg-1",
+            "chat_id": "dm-1",
+            "sender_id": "me",
+            "direction": "outgoing",
+            "kind": "text",
+            "text": "answer",
+            "timestamp": "2026-12-03T12:00:00Z",
+            "reply_to": "dm-msg-0",
+            "reply": {
+                "id": "gm-1",
+                "direction": "incoming",
+                "sender_id": "alice@s.whatsapp.net",
+                "sender_name": "Alice",
+                "kind": "text",
+                "text": "group secret",
+                "deleted": false,
+                "private_reply": true,
+                "source_chat_id": "group-1",
+                "source_chat_title": "Studio",
+                "source_sender_name": "Alice",
+                "source_sender_id": "alice@s.whatsapp.net",
+                "source_message_id": "gm-1",
+                "source_remote_id": "wa-gm-1",
+                "source_kind": "text",
+                "source_text_snapshot": "group secret"
+            }
+        }))
+        .expect("private reply message");
+        let reply = message.reply.expect("reply preview");
+        assert!(reply.is_private_reply());
+        assert_eq!(reply.source_chat_id.as_deref(), Some("group-1"));
+        assert_eq!(reply.source_chat_title.as_deref(), Some("Studio"));
+        assert_eq!(reply.source_sender_name.as_deref(), Some("Alice"));
+        assert_eq!(
+            reply.source_sender_id.as_deref(),
+            Some("alice@s.whatsapp.net")
+        );
+        assert_eq!(reply.source_message_id.as_deref(), Some("gm-1"));
+        assert_eq!(reply.source_remote_id.as_deref(), Some("wa-gm-1"));
+        assert_eq!(reply.source_kind.as_deref(), Some("text"));
+        assert_eq!(reply.source_text_snapshot.as_deref(), Some("group secret"));
     }
 
     #[test]

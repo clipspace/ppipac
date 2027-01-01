@@ -9,6 +9,7 @@ const REPLY_TEXT_MAX: usize = 140;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyQuote {
     /// Author label ("You", a contact name, or "Them"); empty when redacted.
+    /// Private replies use `Sender · Group` so the cross-chat context is clear.
     pub author: String,
     pub snippet: String,
     pub timestamp: Option<String>,
@@ -17,6 +18,18 @@ pub struct ReplyQuote {
     pub deleted: bool,
     /// True when only the honest "earlier message" placeholder is available.
     pub placeholder: bool,
+    /// True when this quote points at a message from another chat.
+    pub private_reply: bool,
+    pub source_chat_id: Option<String>,
+    pub source_chat_title: Option<String>,
+    pub source_sender_name: Option<String>,
+    pub source_message_id: Option<String>,
+    /// Source kind (`image`, `audio`, `text`, …) for icon/placeholder choice.
+    pub source_kind: Option<String>,
+    /// True when the quoted source was view-once (its content stays hidden).
+    pub view_once: bool,
+    /// Media kind of the quoted source when it had one.
+    pub media_kind: Option<String>,
 }
 
 impl ReplyQuote {
@@ -110,6 +123,7 @@ pub fn preview_from_message(message: &Message) -> MessageReplyPreview {
             media: None,
             deleted: true,
             created_at: Some(message.timestamp.clone()),
+            ..MessageReplyPreview::default()
         };
     }
     if message.view_once {
@@ -123,6 +137,7 @@ pub fn preview_from_message(message: &Message) -> MessageReplyPreview {
             media: None,
             deleted: false,
             created_at: Some(message.timestamp.clone()),
+            ..MessageReplyPreview::default()
         };
     }
     let media = message.media.as_ref().map(|media| MessageReplyMedia {
@@ -141,6 +156,199 @@ pub fn preview_from_message(message: &Message) -> MessageReplyPreview {
         media,
         deleted: false,
         created_at: Some(message.timestamp.clone()),
+        ..MessageReplyPreview::default()
+    }
+}
+
+fn one_line(value: &str, limit: usize) -> String {
+    let collapsed = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_chars(&collapsed, limit)
+}
+
+fn sanitize_label(value: Option<&str>, fallback: &str, limit: usize) -> String {
+    let Some(value) = clean_text(value) else {
+        return fallback.to_owned();
+    };
+    let cleaned: String = value
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        fallback.to_owned()
+    } else {
+        truncate_chars(&collapsed, limit)
+    }
+}
+
+fn quote_looks_view_once(
+    kind: Option<&str>,
+    text: Option<&str>,
+    source_kind: Option<&str>,
+) -> bool {
+    let kind_lower = |value: Option<&str>| value.unwrap_or("").to_ascii_lowercase();
+    let text_lower = text.unwrap_or("").trim().to_ascii_lowercase();
+    kind_lower(kind).starts_with("view_once")
+        || kind_lower(source_kind).starts_with("view_once")
+        || text_lower.starts_with("view-once")
+}
+
+fn private_source_media_kind(preview: &MessageReplyPreview) -> Option<String> {
+    if let Some(media) = &preview.media {
+        return Some(media.kind.clone());
+    }
+    match preview.source_kind.as_deref().unwrap_or("") {
+        "image" | "video" | "audio" | "voice" | "document" | "sticker" => {
+            preview.source_kind.clone()
+        }
+        _ => None,
+    }
+}
+
+fn quote_from_private_preview(
+    preview: &MessageReplyPreview,
+    target_id_override: Option<String>,
+) -> ReplyQuote {
+    let sender = sanitize_label(
+        preview
+            .source_sender_name
+            .as_deref()
+            .or(preview.sender_name.as_deref()),
+        "Unknown member",
+        80,
+    );
+    let group = clean_text(preview.source_chat_title.as_deref())
+        .map(|title| sanitize_label(Some(title.as_str()), "", 80))
+        .filter(|title| !title.is_empty());
+    let author = match group.as_deref() {
+        Some(group) if group != sender => format!("{sender} · {group}"),
+        _ => sender.clone(),
+    };
+    let source_kind =
+        clean_text(preview.source_kind.as_deref()).or_else(|| clean_text(preview.kind.as_deref()));
+    let media_kind = private_source_media_kind(preview);
+    let view_once = quote_looks_view_once(
+        preview.kind.as_deref(),
+        preview
+            .source_text_snapshot
+            .as_deref()
+            .or(preview.text.as_deref()),
+        preview.source_kind.as_deref(),
+    );
+    let target_id = clean_text(preview.source_message_id.as_deref())
+        .or_else(|| clean_text(preview.id.as_deref()))
+        .or(target_id_override);
+    let source_chat_id = clean_text(preview.source_chat_id.as_deref());
+    let source_message_id = clean_text(preview.source_message_id.as_deref())
+        .or_else(|| clean_text(preview.id.as_deref()));
+    if preview.deleted {
+        return ReplyQuote {
+            author,
+            snippet: "Message deleted".to_owned(),
+            timestamp: preview.created_at.clone(),
+            target_id,
+            deleted: true,
+            placeholder: false,
+            private_reply: true,
+            source_chat_id,
+            source_chat_title: group,
+            source_sender_name: Some(sender),
+            source_message_id,
+            source_kind,
+            view_once,
+            media_kind,
+        };
+    }
+    let snapshot = clean_text(preview.source_text_snapshot.as_deref())
+        .or_else(|| clean_text(preview.text.as_deref()));
+    let snippet = if view_once {
+        snapshot
+            .as_deref()
+            .filter(|text| text.to_ascii_lowercase().starts_with("view-once"))
+            .map(|text| one_line(text, REPLY_TEXT_MAX))
+            .unwrap_or_else(|| {
+                view_once_label(source_kind.as_deref().or(media_kind.as_deref())).to_owned()
+            })
+    } else if let Some(text) = snapshot {
+        bounded_snippet(&text)
+    } else if let Some(media) = &preview.media {
+        media_label(&media.kind).to_owned()
+    } else if let Some(kind) = media_kind.as_deref() {
+        media_label(kind).to_owned()
+    } else if let Some(kind) = source_kind.as_deref() {
+        kind_label(kind).to_owned()
+    } else {
+        "Attachment".to_owned()
+    };
+    ReplyQuote {
+        author,
+        snippet,
+        timestamp: preview.created_at.clone(),
+        target_id,
+        deleted: false,
+        placeholder: false,
+        private_reply: true,
+        source_chat_id,
+        source_chat_title: group,
+        source_sender_name: Some(sender),
+        source_message_id,
+        source_kind,
+        view_once,
+        media_kind,
+    }
+}
+
+/// Split a legacy plain-text `> Sender: text` quote from the actual body.
+///
+/// Older mobile clients baked the private-reply context into the message text.
+/// Returning the leading quote separately lets the view render it as a styled
+/// blockquote instead of showing raw `>` markers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyQuoteSplit {
+    pub quote: Option<String>,
+    pub body: String,
+}
+
+#[must_use]
+pub fn split_legacy_quote(text: &str) -> LegacyQuoteSplit {
+    let mut quote_lines: Vec<String> = Vec::new();
+    let mut rest: Vec<&str> = Vec::new();
+    let mut leading = true;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if leading && trimmed.starts_with('>') {
+            let content = trimmed
+                .strip_prefix('>')
+                .unwrap_or("")
+                .strip_prefix(' ')
+                .unwrap_or_else(|| trimmed.strip_prefix('>').unwrap_or(""))
+                .trim_end();
+            quote_lines.push(content.to_owned());
+        } else {
+            if leading && !quote_lines.is_empty() && trimmed.is_empty() && rest.is_empty() {
+                leading = false;
+                continue;
+            }
+            leading = false;
+            rest.push(line);
+        }
+    }
+    let quote = quote_lines.join("\n").trim().to_owned();
+    if quote.is_empty() {
+        return LegacyQuoteSplit {
+            quote: None,
+            body: text.to_owned(),
+        };
+    }
+    LegacyQuoteSplit {
+        quote: Some(quote),
+        body: rest.join("\n").trim().to_owned(),
     }
 }
 
@@ -148,6 +356,9 @@ fn quote_from_preview(
     preview: &MessageReplyPreview,
     target_id_override: Option<String>,
 ) -> ReplyQuote {
+    if preview.is_private_reply() {
+        return quote_from_private_preview(preview, target_id_override);
+    }
     let target_id = preview.id.clone().or(target_id_override);
     if preview.deleted {
         return ReplyQuote {
@@ -157,6 +368,14 @@ fn quote_from_preview(
             target_id,
             deleted: true,
             placeholder: false,
+            private_reply: false,
+            source_chat_id: None,
+            source_chat_title: None,
+            source_sender_name: None,
+            source_message_id: None,
+            source_kind: None,
+            view_once: false,
+            media_kind: None,
         };
     }
     let author = if preview.direction.as_deref() == Some("outgoing") {
@@ -182,6 +401,14 @@ fn quote_from_preview(
         target_id,
         deleted: false,
         placeholder: false,
+        private_reply: false,
+        source_chat_id: None,
+        source_chat_title: None,
+        source_sender_name: None,
+        source_message_id: None,
+        source_kind: None,
+        view_once: false,
+        media_kind: None,
     }
 }
 
@@ -208,6 +435,14 @@ pub fn resolve_reply_quote(
         target_id: None,
         deleted: false,
         placeholder: true,
+        private_reply: false,
+        source_chat_id: None,
+        source_chat_title: None,
+        source_sender_name: None,
+        source_message_id: None,
+        source_kind: None,
+        view_once: false,
+        media_kind: None,
     }
 }
 
@@ -299,6 +534,7 @@ mod tests {
             media: None,
             deleted: false,
             created_at: Some("2026-12-03T11:00:00Z".to_owned()),
+            ..MessageReplyPreview::default()
         };
         overrides(&mut preview);
         preview
@@ -425,6 +661,120 @@ mod tests {
         assert_eq!(preview.text.as_deref(), Some("View-once photo"));
         assert_eq!(preview.media, None);
         assert_eq!(preview.sender_name, None);
+    }
+
+    #[test]
+    fn private_reply_quote_uses_sender_group_and_source_jump_ids() {
+        let mut reply = message("reply", Some("my answer"));
+        reply.reply_to = Some("gm-1".to_owned());
+        reply.reply = Some(preview(|p| {
+            p.direction = Some("incoming".to_owned());
+            p.sender_id = Some("alice@s.whatsapp.net".to_owned());
+            p.sender_name = Some("Alice".to_owned());
+            p.kind = Some("text".to_owned());
+            p.text = Some("group secret".to_owned());
+            p.private_reply = true;
+            p.source_chat_id = Some("group-1".to_owned());
+            p.source_chat_title = Some("Studio".to_owned());
+            p.source_sender_name = Some("Alice".to_owned());
+            p.source_sender_id = Some("alice@s.whatsapp.net".to_owned());
+            p.source_message_id = Some("gm-1".to_owned());
+            p.source_remote_id = Some("wa-gm-1".to_owned());
+            p.source_kind = Some("text".to_owned());
+            p.source_text_snapshot = Some("group secret".to_owned());
+        }));
+        let quote = resolve_reply_quote(&reply, None, None, None);
+        assert!(quote.private_reply);
+        assert_eq!(quote.author, "Alice · Studio");
+        assert_eq!(quote.snippet, "group secret");
+        assert_eq!(quote.source_chat_id.as_deref(), Some("group-1"));
+        assert_eq!(quote.source_chat_title.as_deref(), Some("Studio"));
+        assert_eq!(quote.source_sender_name.as_deref(), Some("Alice"));
+        assert_eq!(quote.source_message_id.as_deref(), Some("gm-1"));
+        assert_eq!(quote.target_id.as_deref(), Some("gm-1"));
+        assert!(!quote.deleted);
+        assert!(!quote.placeholder);
+        assert_eq!(quote.display_text(), "Alice · Studio · group secret");
+    }
+
+    #[test]
+    fn private_reply_quote_redacts_view_once_and_labels_media_and_deleted() {
+        let mut reply = message("reply", Some("answer"));
+        reply.reply_to = Some("gm-1".to_owned());
+        reply.reply = Some(preview(|p| {
+            p.id = Some("gm-1".to_owned());
+            p.kind = Some("image".to_owned());
+            p.text = Some("View-once photo".to_owned());
+            p.media = None;
+            p.private_reply = true;
+            p.source_chat_id = Some("group-1".to_owned());
+            p.source_chat_title = Some("Studio".to_owned());
+            p.source_sender_name = Some("Alice".to_owned());
+            p.source_message_id = Some("gm-1".to_owned());
+            p.source_kind = Some("image".to_owned());
+            p.source_text_snapshot = None;
+        }));
+        let once = resolve_reply_quote(&reply, None, None, None);
+        assert_eq!(once.snippet, "View-once photo");
+        assert!(once.view_once);
+        assert!(!once.snippet.contains("secret"));
+
+        reply.reply = Some(preview(|p| {
+            p.id = Some("gm-2".to_owned());
+            p.kind = Some("audio".to_owned());
+            p.text = None;
+            p.media = None;
+            p.private_reply = true;
+            p.source_chat_id = Some("group-1".to_owned());
+            p.source_chat_title = Some("Studio".to_owned());
+            p.source_sender_name = Some("Alice".to_owned());
+            p.source_message_id = Some("gm-2".to_owned());
+            p.source_kind = Some("audio".to_owned());
+            p.source_text_snapshot = None;
+        }));
+        let voice = resolve_reply_quote(&reply, None, None, None);
+        assert_eq!(voice.snippet, "Voice message");
+        assert_eq!(voice.media_kind.as_deref(), Some("audio"));
+
+        reply.reply = Some(preview(|p| {
+            p.id = Some("gm-3".to_owned());
+            p.kind = None;
+            p.text = None;
+            p.media = None;
+            p.deleted = true;
+            p.private_reply = true;
+            p.source_chat_id = Some("group-1".to_owned());
+            p.source_chat_title = Some("Studio".to_owned());
+            p.source_sender_name = Some("Alice".to_owned());
+            p.source_message_id = Some("gm-3".to_owned());
+            p.source_kind = Some("text".to_owned());
+            p.source_text_snapshot = Some("leaked".to_owned());
+        }));
+        let deleted = resolve_reply_quote(&reply, None, None, None);
+        assert!(deleted.deleted);
+        assert!(deleted.private_reply);
+        assert_eq!(deleted.snippet, "Message deleted");
+        assert!(!deleted.snippet.contains("leaked"));
+        assert_eq!(deleted.author, "Alice · Studio");
+    }
+
+    #[test]
+    fn legacy_blockquote_split_keeps_body_and_ignores_plain_text() {
+        let split = split_legacy_quote("> Alice: old text\n> more\n\nmy answer");
+        assert_eq!(split.quote.as_deref(), Some("Alice: old text\nmore"));
+        assert_eq!(split.body, "my answer");
+
+        let only_quote = split_legacy_quote("> Alice: question?");
+        assert_eq!(only_quote.quote.as_deref(), Some("Alice: question?"));
+        assert_eq!(only_quote.body, "");
+
+        let plain = split_legacy_quote("normal text\nwithout quote");
+        assert!(plain.quote.is_none());
+        assert_eq!(plain.body, "normal text\nwithout quote");
+
+        let empty_marker = split_legacy_quote("> ");
+        assert!(empty_marker.quote.is_none());
+        assert_eq!(empty_marker.body, "> ");
     }
 
     #[test]

@@ -185,6 +185,27 @@ fn share_quiet_action(
     )
 }
 
+fn private_quote_icon(
+    view_once: bool,
+    kind: Option<&str>,
+    color: Color,
+) -> Element<'static, Message> {
+    let symbol = if view_once {
+        "◉"
+    } else {
+        match kind.unwrap_or("") {
+            "image" => "▣",
+            "video" => "▶",
+            "audio" | "voice" => "♪",
+            "document" => "▤",
+            "sticker" => "☺",
+            "poll" => "▥",
+            _ => "↪︎",
+        }
+    };
+    glyph(symbol, color)
+}
+
 /// Share action on cards/drawers outside a bubble: 40px hit target and tooltip.
 fn share_ghost_button(
     value: &'static str,
@@ -2200,40 +2221,94 @@ impl App {
 
         let mut body = column![].spacing(5).width(Length::Fill);
 
-        if let Some(reply_id) = &message.reply_to {
-            let loaded = self
-                .messages
-                .iter()
-                .find(|candidate| &candidate.id == reply_id);
+        if message.reply_to.is_some() || message.reply.is_some() {
+            let reply_id = message.reply_to.as_deref();
+            let loaded = reply_id.and_then(|reply_id| {
+                self.messages
+                    .iter()
+                    .find(|candidate| candidate.id == reply_id)
+            });
             let cached = if loaded.is_none() && message.reply.is_none() {
-                self.cache.get_message(reply_id).ok().flatten()
+                reply_id.and_then(|reply_id| self.cache.get_message(reply_id).ok().flatten())
             } else {
                 None
             };
             let fetched = if loaded.is_none() && cached.is_none() && message.reply.is_none() {
-                self.reply_targets.get(reply_id)
+                reply_id.and_then(|reply_id| self.reply_targets.get(reply_id))
             } else {
                 None
             };
             let quote = reply_quote::resolve_reply_quote(message, loaded, cached.as_ref(), fetched);
-            let mut reply = quote.display_text();
-            if let Some(timestamp) = quote.timestamp.as_deref() {
-                let time = format_time(timestamp);
-                if !time.is_empty() {
-                    reply = format!("{reply} · {time}");
+            if quote.private_reply {
+                let mut author = quote.author.clone();
+                if let Some(timestamp) = quote.timestamp.as_deref() {
+                    let time = format_time(timestamp);
+                    if !time.is_empty() {
+                        author = format!("{author} · {time}");
+                    }
                 }
-            }
-            body = body.push(
-                container(
+                let card = column![
                     row![
                         rule::vertical(2.0).style(theme::rule_line),
                         gap(6),
-                        label(reply, 11, bubble_muted),
+                        private_quote_icon(
+                            quote.view_once,
+                            quote.media_kind.as_deref().or(quote.source_kind.as_deref()),
+                            bubble_muted,
+                        ),
+                        label(author, 10, bubble_muted),
                     ]
                     .align_y(Alignment::Center),
-                )
-                .padding(Padding::from([2, 0])),
-            );
+                    label(quote.snippet.clone(), 11, bubble_ink),
+                ]
+                .spacing(2)
+                .width(Length::Fill);
+                let target_message = quote
+                    .source_message_id
+                    .clone()
+                    .or_else(|| quote.target_id.clone());
+                if let (Some(chat_id), Some(message_id)) =
+                    (quote.source_chat_id.clone(), target_message)
+                {
+                    let card_button = button(card)
+                        .padding(Padding::from([5, 6]))
+                        .width(Length::Fill)
+                        .style(bubble_ghost(outgoing))
+                        .on_press(Message::JumpToPrivateReplySource {
+                            chat_id,
+                            message_id,
+                        });
+                    body = body.push(voice_hint(
+                        card_button.into(),
+                        "Open the quoted message in the group",
+                    ));
+                } else {
+                    body = body.push(
+                        container(card)
+                            .padding(Padding::from([2, 4]))
+                            .width(Length::Fill),
+                    );
+                }
+            } else {
+                let mut reply = quote.display_text();
+                if let Some(timestamp) = quote.timestamp.as_deref() {
+                    let time = format_time(timestamp);
+                    if !time.is_empty() {
+                        reply = format!("{reply} · {time}");
+                    }
+                }
+                body = body.push(
+                    container(
+                        row![
+                            rule::vertical(2.0).style(theme::rule_line),
+                            gap(6),
+                            label(reply, 11, bubble_muted),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(Padding::from([2, 0])),
+                );
+            }
         }
 
         if !system_row {
@@ -2349,15 +2424,41 @@ impl App {
                 .map(|caption| caption.text.clone())
                 .unwrap_or_else(|| message.text.clone());
             if let Some(value) = display_text {
-                body = body.push(
-                    text(value)
-                        .size(17.0)
-                        .font(reading_font())
-                        .color(bubble_ink)
-                        .line_height(1.55)
-                        .width(Length::Fill)
-                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
-                );
+                let split = reply_quote::split_legacy_quote(&value);
+                if let Some(quoted) = split.quote {
+                    body = body.push(
+                        container(
+                            row![
+                                rule::vertical(2.0).style(theme::rule_line),
+                                gap(6),
+                                label(truncate(&quoted.replace('\n', " "), 160), 11, bubble_muted),
+                            ]
+                            .align_y(Alignment::Center),
+                        )
+                        .padding(Padding::from([2, 0])),
+                    );
+                    if !split.body.trim().is_empty() {
+                        body = body.push(
+                            text(split.body)
+                                .size(17.0)
+                                .font(reading_font())
+                                .color(bubble_ink)
+                                .line_height(1.55)
+                                .width(Length::Fill)
+                                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                        );
+                    }
+                } else {
+                    body = body.push(
+                        text(value)
+                            .size(17.0)
+                            .font(reading_font())
+                            .color(bubble_ink)
+                            .line_height(1.55)
+                            .width(Length::Fill)
+                            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+                    );
+                }
             }
             if message.deleted && revealed {
                 body = body.push(label("Revealed from the archived copy.", 10, bubble_muted));
@@ -2479,6 +2580,16 @@ impl App {
                 bubble_muted,
                 outgoing,
                 Message::Reply(message.id.clone()),
+            ));
+        }
+        if self.can_reply_privately_for(message, &caps) && !outgoing && !system_row {
+            actions = actions.push(voice_hint(
+                button(label("Reply privately", 11, bubble_muted))
+                    .padding(Padding::from([4, 6]))
+                    .style(bubble_ghost(outgoing))
+                    .on_press(Message::ReplyPrivately(message.id.clone()))
+                    .into(),
+                "Reply to this group message in a private chat",
             ));
         }
         if caps.threads && message.thread_id.is_none() && !system_row {
@@ -3488,6 +3599,48 @@ impl App {
                 .style(theme::paper_raised),
             );
             let _ = root;
+        }
+
+        if let Some(draft) = &self.pending_private_reply {
+            let icon = private_quote_icon(
+                draft.source_view_once,
+                draft
+                    .source_media_kind
+                    .as_deref()
+                    .or(Some(draft.source_kind.as_str())),
+                theme::moss(),
+            );
+            content = content.push(
+                container(
+                    row![
+                        rule::vertical(2.0).style(theme::rule_line),
+                        gap(8),
+                        icon,
+                        column![
+                            label(truncate(&draft.author_label(), 80), 11, theme::ink()),
+                            label(truncate(&draft.snippet(), 90), 11, theme::moss()),
+                        ]
+                        .spacing(1)
+                        .width(Length::Fill),
+                        voice_hint(
+                            button(label("Cancel", 10, theme::moss()))
+                                .padding(Padding::from([2, 5]))
+                                .style(theme::ghost)
+                                .on_press(Message::CancelPrivateReply)
+                                .into(),
+                            "Cancel private reply",
+                        ),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([5, 8]))
+                .style(|_theme| iced::widget::container::Style {
+                    background: Some(theme::wash().into()),
+                    border: iced::Border::default().rounded(2),
+                    ..iced::widget::container::Style::default()
+                }),
+            );
         }
 
         if let Some(reply) = &self.reply_to {

@@ -1,5 +1,6 @@
 //! ppipac desktop — native iced application state and update loop.
 
+mod private_reply;
 mod reply_quote;
 mod view;
 
@@ -677,6 +678,22 @@ pub enum Message {
     },
     RetrySend(String),
     Reply(String),
+    ReplyPrivately(String),
+    PrivateReplyOpened {
+        token: u64,
+        draft: private_reply::PrivateReplyDraft,
+        result: Result<Chat, CoreError>,
+    },
+    CancelPrivateReply,
+    JumpToPrivateReplySource {
+        chat_id: String,
+        message_id: String,
+    },
+    PrivateReplySourceLoaded {
+        chat_id: String,
+        message_id: String,
+        result: Result<MessageContext, String>,
+    },
     CancelReply,
     Edit(String),
     CancelEdit,
@@ -1145,6 +1162,13 @@ pub struct App {
     // Composer
     pub composer: text_editor::Content,
     pub reply_to: Option<WireMessage>,
+    /// Active native private-reply draft seeded after opening the DM from a
+    /// group message. Cleared on send, cancel or chat switch.
+    pub pending_private_reply: Option<private_reply::PrivateReplyDraft>,
+    /// Source message id while the resolver request is in flight.
+    pub private_reply_opening: Option<String>,
+    /// Invalidates stale resolver completions after navigation/cancel.
+    pub private_reply_epoch: u64,
     pub editing: Option<WireMessage>,
     pub view_once: bool,
     pub attach_open: bool,
@@ -1363,6 +1387,9 @@ impl App {
             custom_palette_enabled: false,
             composer: text_editor::Content::new(),
             reply_to: None,
+            pending_private_reply: None,
+            private_reply_opening: None,
+            private_reply_epoch: 0,
             editing: None,
             view_once: false,
             attach_open: false,
@@ -2876,6 +2903,11 @@ impl App {
                         Task::batch([media_task, follow_up])
                     }
                     Err(error) => {
+                        if private_reply::send_unsupported_code(&error.code) {
+                            if let Some(task) = self.convert_private_reply_fallback(&local_id) {
+                                return task;
+                            }
+                        }
                         match error.kind {
                             kind if kind.is_retryable() => {
                                 if let Err(persist) =
@@ -2956,8 +2988,213 @@ impl App {
                 {
                     if !sync::is_optimistic(&message) && message.kind != "system" {
                         self.reply_to = Some(message);
+                        self.pending_private_reply = None;
                         self.editing = None;
                         self.search_focused = false;
+                    }
+                }
+                Task::none()
+            }
+            Message::ReplyPrivately(message_id) => {
+                if self.private_reply_opening.is_some() {
+                    return Task::none();
+                }
+                let Some(message) =
+                    self.cache
+                        .get_message(&message_id)
+                        .ok()
+                        .flatten()
+                        .or_else(|| {
+                            self.messages
+                                .iter()
+                                .find(|message| message.id == message_id)
+                                .cloned()
+                        })
+                else {
+                    self.toast("That message is no longer available.", ToastTone::Info);
+                    return Task::none();
+                };
+                let Some(chat) = self
+                    .chats
+                    .iter()
+                    .find(|entry| entry.chat.id == message.chat_id)
+                    .map(|entry| entry.chat.clone())
+                    .or_else(|| self.cache.get_chat(&message.chat_id).ok().flatten())
+                else {
+                    self.toast("That group is no longer available.", ToastTone::Info);
+                    return Task::none();
+                };
+                let caps = self.capabilities_for_chat(&chat);
+                let me = self.user.as_ref().map(|user| user.id.as_str());
+                if let Some(reason) = private_reply::private_reply_unavailable_reason(
+                    &caps,
+                    &chat.kind,
+                    &chat.source,
+                    &message,
+                    me,
+                ) {
+                    let _ = reason;
+                    self.toast(
+                        "Private replies aren't available for this message.",
+                        ToastTone::Info,
+                    );
+                    return Task::none();
+                }
+                let sender_context = ppipac_desktop_core::sender::SenderContext {
+                    chat_title: &chat.title,
+                    direct: chat.kind == "direct",
+                    participants: &self.participants,
+                    contacts: &self.contacts,
+                };
+                let sender_name =
+                    ppipac_desktop_core::sender::message_sender_label(&message, &sender_context);
+                let Some(draft) =
+                    private_reply::PrivateReplyDraft::from_message(&message, &chat, sender_name)
+                else {
+                    self.toast(
+                        "Private replies aren't available for this message.",
+                        ToastTone::Info,
+                    );
+                    return Task::none();
+                };
+                let Some(api) = self.api.clone() else {
+                    self.toast(
+                        "Connect to the server to start a private chat.",
+                        ToastTone::Error,
+                    );
+                    return Task::none();
+                };
+                self.private_reply_epoch = self.private_reply_epoch.wrapping_add(1);
+                let token = self.private_reply_epoch;
+                self.private_reply_opening = Some(draft.source_message_id.clone());
+                let source_message_id = draft.source_message_id.clone();
+                Task::perform(
+                    async move { api.open_direct_chat_from_message(&source_message_id).await },
+                    move |result| Message::PrivateReplyOpened {
+                        token,
+                        draft: draft.clone(),
+                        result,
+                    },
+                )
+            }
+            Message::PrivateReplyOpened {
+                token,
+                draft,
+                result,
+            } => {
+                if token != self.private_reply_epoch || self.screen != Screen::Workspace {
+                    return Task::none();
+                }
+                self.private_reply_opening = None;
+                match result {
+                    Ok(chat) => {
+                        let _ = self.cache.upsert_chat(&chat);
+                        self.reload_chats();
+                        let open = self.open_chat_from_new_chat(chat.id.clone());
+                        self.reply_to = None;
+                        self.pending_private_reply = Some(draft);
+                        self.editing = None;
+                        open
+                    }
+                    Err(error) => {
+                        self.toast(private_reply::open_error_copy(&error), ToastTone::Error);
+                        Task::none()
+                    }
+                }
+            }
+            Message::CancelPrivateReply => {
+                self.pending_private_reply = None;
+                self.private_reply_opening = None;
+                self.private_reply_epoch = self.private_reply_epoch.wrapping_add(1);
+                Task::none()
+            }
+            Message::JumpToPrivateReplySource {
+                chat_id,
+                message_id,
+            } => {
+                let chat_known = self.chats.iter().any(|entry| entry.chat.id == chat_id)
+                    || self.cache.get_chat(&chat_id).ok().flatten().is_some();
+                if !chat_known {
+                    self.toast("That group chat is no longer available.", ToastTone::Info);
+                    return Task::none();
+                }
+                let mut tasks = Vec::new();
+                let already_selected = self.selected_chat.as_deref() == Some(chat_id.as_str());
+                if !already_selected {
+                    tasks.push(self.select_chat(chat_id.clone()));
+                }
+                self.workspace_view = WorkspaceView::Conversation;
+                self.highlight_message_id = Some(message_id.clone());
+                self.highlight_until = Some(Instant::now() + Duration::from_millis(3200));
+                let mut loaded = self.messages.iter().any(|message| message.id == message_id);
+                if !loaded {
+                    if let Ok(Some(cached)) = self.cache.get_message(&message_id) {
+                        if cached.chat_id == chat_id {
+                            self.reload_selected_messages();
+                            loaded = self.messages.iter().any(|message| message.id == message_id);
+                        }
+                    }
+                }
+                if !loaded {
+                    if let Some(api) = self.api.clone() {
+                        let requested_chat = chat_id.clone();
+                        let requested_message = message_id.clone();
+                        let source_id = requested_message.clone();
+                        tasks.push(Task::perform(
+                            async move {
+                                api.message_context(&source_id, 25, 25)
+                                    .await
+                                    .map_err(|error| error.user_message())
+                            },
+                            move |result| Message::PrivateReplySourceLoaded {
+                                chat_id: requested_chat.clone(),
+                                message_id: requested_message.clone(),
+                                result,
+                            },
+                        ));
+                    } else {
+                        self.highlight_message_id = None;
+                        self.highlight_until = None;
+                        self.toast(
+                            "The original message isn't available in this chat.",
+                            ToastTone::Info,
+                        );
+                    }
+                }
+                Task::batch(tasks)
+            }
+            Message::PrivateReplySourceLoaded {
+                chat_id,
+                message_id,
+                result,
+            } => {
+                if self.selected_chat.as_deref() != Some(chat_id.as_str())
+                    || self.highlight_message_id.as_deref() != Some(message_id.as_str())
+                {
+                    return Task::none();
+                }
+                match result {
+                    Ok(context) => {
+                        let _ = self.cache.upsert_message(&context.message);
+                        let _ = self.cache.upsert_messages(&context.before);
+                        let _ = self.cache.upsert_messages(&context.after);
+                        self.reload_selected_messages();
+                        if !self.messages.iter().any(|message| message.id == message_id) {
+                            self.highlight_message_id = None;
+                            self.highlight_until = None;
+                            self.toast(
+                                "The original message isn't available in this chat.",
+                                ToastTone::Info,
+                            );
+                        }
+                    }
+                    Err(_) => {
+                        self.highlight_message_id = None;
+                        self.highlight_until = None;
+                        self.toast(
+                            "The original message isn't available in this chat.",
+                            ToastTone::Info,
+                        );
                     }
                 }
                 Task::none()
@@ -6566,6 +6803,10 @@ impl App {
         self.saved_messages.clear();
         self.search_results.clear();
         self.thread_root = None;
+        self.reply_to = None;
+        self.pending_private_reply = None;
+        self.private_reply_opening = None;
+        self.private_reply_epoch = self.private_reply_epoch.wrapping_add(1);
         self.server_check_in_flight = false;
         self.server_check_retry_at = None;
         self.media.clear();
@@ -6671,6 +6912,10 @@ impl App {
         self.saved_removing = None;
         self.search_results.clear();
         self.thread_root = None;
+        self.reply_to = None;
+        self.pending_private_reply = None;
+        self.private_reply_opening = None;
+        self.private_reply_epoch = self.private_reply_epoch.wrapping_add(1);
         self.poll_form = None;
         self.poll_error = None;
         self.poll_busy = false;
@@ -7576,6 +7821,22 @@ impl App {
         Capabilities::for_source(&message.source)
     }
 
+    /// Whether the message action row may offer "Reply privately".
+    #[must_use]
+    pub fn can_reply_privately_for(&self, message: &WireMessage, caps: &Capabilities) -> bool {
+        let Some(chat) = self
+            .chats
+            .iter()
+            .find(|entry| entry.chat.id == message.chat_id)
+            .map(|entry| &entry.chat)
+            .or_else(|| self.selected_chat())
+        else {
+            return false;
+        };
+        let me = self.user.as_ref().map(|user| user.id.as_str());
+        private_reply::can_reply_privately(caps, &chat.kind, &chat.source, message, me)
+    }
+
     fn refresh_sources(&mut self) -> Task<Message> {
         let Some(api) = self.api.clone() else {
             return Task::none();
@@ -8064,6 +8325,9 @@ impl App {
         self.close_drawer();
         self.search_focused = false;
         self.reply_to = None;
+        self.pending_private_reply = None;
+        self.private_reply_opening = None;
+        self.private_reply_epoch = self.private_reply_epoch.wrapping_add(1);
         self.editing = None;
         self.thread_root = None;
         self.poll_form = None;
@@ -8459,7 +8723,12 @@ impl App {
             return Task::none();
         };
 
-        let reply_to = self.reply_to.as_ref().map(|message| message.id.clone());
+        let private_reply_draft = self.pending_private_reply.clone();
+        let reply_to = if private_reply_draft.is_some() {
+            None
+        } else {
+            self.reply_to.as_ref().map(|message| message.id.clone())
+        };
         let view_once = self.view_once && attachment.is_some();
         let kind = attachment
             .as_ref()
@@ -8492,6 +8761,9 @@ impl App {
         optimistic.client_id = Some(client_id.clone());
         optimistic.kind = kind;
         optimistic.media = attachment.clone();
+        if let Some(draft) = &private_reply_draft {
+            optimistic.reply = Some(draft.reply_preview());
+        }
         if let Some(metadata) = optimistic.raw_metadata.as_mut() {
             if let Some(object) = metadata.as_object_mut() {
                 if !mentions.is_empty() {
@@ -8502,6 +8774,12 @@ impl App {
                 }
                 if mention_all {
                     object.insert("mention_all".to_owned(), serde_json::json!(true));
+                }
+                if let Some(draft) = &private_reply_draft {
+                    object.insert(
+                        private_reply::PRIVATE_REPLY_META_KEY.to_owned(),
+                        draft.metadata_value(),
+                    );
                 }
             }
         }
@@ -8522,6 +8800,7 @@ impl App {
         self.composer = text_editor::Content::new();
         self.pending_attachment = None;
         self.reply_to = None;
+        self.pending_private_reply = None;
         self.view_once = false;
         self.attach_open = false;
         self.last_composer_at = None;
@@ -8552,6 +8831,40 @@ impl App {
         self.failed_retry_errors
             .insert(message_id.to_owned(), text.to_owned());
         Task::none()
+    }
+
+    /// A server/bridge rejected native `private_reply_message_id` (legacy or
+    /// unsupported source). Rewrite the queued/failed row into a clean normal
+    /// message with the fallback quote prefix and resend it once, keeping the
+    /// client_id for idempotency and the original user body intact.
+    fn convert_private_reply_fallback(&mut self, local_id: &str) -> Option<Task<Message>> {
+        let mut local = self.cache.get_message(local_id).ok().flatten()?;
+        let draft = private_reply::PrivateReplyDraft::from_message_metadata(&local)?;
+        let original = local.text.clone().unwrap_or_default();
+        local.text = Some(draft.fallback_text(&original));
+        local.reply = None;
+        local.reply_to = None;
+        local.status = "pending".to_owned();
+        if let Some(object) = local
+            .raw_metadata
+            .as_mut()
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            object.remove(private_reply::PRIVATE_REPLY_META_KEY);
+            object.remove("send_error");
+            object.remove("outbox");
+        }
+        if let Err(error) = self.cache.upsert_message(&local) {
+            self.persist_error("Could not persist the private-reply fallback", error);
+            return None;
+        }
+        self.failed_retry_errors.remove(local_id);
+        self.outbox_attempts.remove(local_id);
+        self.outbox_retry_after.remove(local_id);
+        self.reload_selected_messages();
+        self.toast(private_reply::FALLBACK_TOAST, ToastTone::Info);
+        let task = self.retry_failed(local_id);
+        self.send_in_flight.then_some(task)
     }
 
     /// Retry a failed outgoing row in place, reusing its original client id,
@@ -8587,6 +8900,7 @@ impl App {
         }
         let optimistic = sync::is_optimistic(&local);
         let (mentions, mention_all) = retry_mentions(&local, &self.participants);
+        let private_reply_draft = private_reply::PrivateReplyDraft::from_message_metadata(&local);
         let mut input = MessageCreate {
             client_id: local.client_id.clone(),
             text: local.text.clone(),
@@ -8595,7 +8909,14 @@ impl App {
                 .as_ref()
                 .map(|media| vec![media.id.clone()])
                 .unwrap_or_default(),
-            reply_to: local.reply_to.clone(),
+            reply_to: if private_reply_draft.is_some() {
+                None
+            } else {
+                local.reply_to.clone()
+            },
+            private_reply_message_id: private_reply_draft
+                .as_ref()
+                .map(|draft| draft.private_reply_message_id().to_owned()),
             view_once: local.view_once,
             poll: None,
             thread_id: local.thread_id.clone(),
@@ -8651,7 +8972,14 @@ impl App {
             input.client_id = Some(client_id);
             input.media_ids = vec![media_id];
             input.text = local.text.clone();
-            input.reply_to = media.reply_to.clone();
+            let media_private = private_reply::PrivateReplyDraft::from_message_metadata(&media);
+            input.reply_to = if media_private.is_some() {
+                None
+            } else {
+                media.reply_to.clone()
+            };
+            input.private_reply_message_id =
+                media_private.map(|draft| draft.private_reply_message_id().to_owned());
             input.thread_id = media.thread_id.clone();
             input.view_once = media.view_once;
             input.poll = None;
@@ -8699,6 +9027,7 @@ impl App {
             input.media_ids.clear();
             input.mentions.clear();
             input.mention_all = false;
+            input.private_reply_message_id = None;
             input.poll = Some(PollCreateRequest {
                 question: poll.question.clone(),
                 options,
@@ -9606,6 +9935,10 @@ impl App {
                 } else if self.workspace_view == WorkspaceView::NewChat {
                     self.cancel_new_chat_state();
                     self.workspace_view = WorkspaceView::Conversation;
+                } else if self.pending_private_reply.is_some() {
+                    self.pending_private_reply = None;
+                    self.private_reply_opening = None;
+                    self.private_reply_epoch = self.private_reply_epoch.wrapping_add(1);
                 } else if self.reply_to.is_some() || self.editing.is_some() {
                     self.reply_to = None;
                     self.editing = None;
@@ -10623,6 +10956,7 @@ mod tests {
             text: Some("hi @Anna".to_owned()),
             media_ids: Vec::new(),
             reply_to: None,
+            private_reply_message_id: None,
             view_once: false,
             poll: None,
             thread_id: None,
@@ -10633,6 +10967,7 @@ mod tests {
         assert_eq!(value["client_id"], "client-1");
         assert_eq!(value["mentions"], serde_json::json!(["p1"]));
         assert!(value.get("mention_all").is_none());
+        assert!(value.get("private_reply_message_id").is_none());
     }
 
     #[test]
@@ -11511,5 +11846,287 @@ mod tests {
             }
             other => panic!("unexpected state: {other:?}"),
         }
+    }
+    fn private_chat(id: &str, title: &str, kind: &str, source: &str) -> Chat {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": title,
+            "kind": kind,
+            "source": source
+        }))
+        .expect("chat")
+    }
+
+    fn private_group_message() -> WireMessage {
+        let mut message = saved("gm-1");
+        message.chat_id = "group-1".to_owned();
+        message.sender_id = "alice@s.whatsapp.net".to_owned();
+        message.source = "whatsapp".to_owned();
+        message.text = Some("group secret".to_owned());
+        message
+    }
+
+    fn private_draft(message: &WireMessage, chat: &Chat) -> private_reply::PrivateReplyDraft {
+        private_reply::PrivateReplyDraft::from_message(message, chat, "Alice".to_owned())
+            .expect("draft")
+    }
+
+    #[test]
+    fn private_reply_action_gates_group_incoming_whatsapp_messages_only() {
+        let mut app = test_app();
+        app.screen = Screen::Workspace;
+        app.user = Some(User {
+            id: "me".to_owned(),
+            username: "me".to_owned(),
+            storage_mode: StorageMode::Plain,
+            created_at: "2026-12-03T12:00:00Z".to_owned(),
+        });
+        let group = private_chat("group-1", "Studio", "group", "whatsapp");
+        app.chats = vec![
+            ChatWithLastMessage {
+                chat: group.clone(),
+                last_message: None,
+            },
+            ChatWithLastMessage {
+                chat: private_chat("dm-1", "Alice", "direct", "whatsapp"),
+                last_message: None,
+            },
+            ChatWithLastMessage {
+                chat: private_chat("tg-1", "Telegram group", "group", "telegram"),
+                last_message: None,
+            },
+        ];
+        let caps = Capabilities::for_source("whatsapp");
+        let message = private_group_message();
+        assert!(app.can_reply_privately_for(&message, &caps));
+
+        let mut outgoing = message.clone();
+        outgoing.direction = "outgoing".to_owned();
+        assert!(!app.can_reply_privately_for(&outgoing, &caps));
+
+        let mut deleted = message.clone();
+        deleted.deleted = true;
+        assert!(!app.can_reply_privately_for(&deleted, &caps));
+
+        let mut own = message.clone();
+        own.sender_id = "me".to_owned();
+        assert!(!app.can_reply_privately_for(&own, &caps));
+
+        let mut direct = message.clone();
+        direct.chat_id = "dm-1".to_owned();
+        assert!(!app.can_reply_privately_for(&direct, &caps));
+
+        let telegram = Capabilities::for_source("telegram");
+        let mut telegram_message = message.clone();
+        telegram_message.chat_id = "tg-1".to_owned();
+        assert!(!app.can_reply_privately_for(&telegram_message, &telegram));
+    }
+
+    #[test]
+    fn private_reply_opened_selects_dm_and_seeds_quote_without_rewriting_draft() {
+        let mut app = test_app();
+        app.screen = Screen::Workspace;
+        let group = private_chat("group-1", "Studio", "group", "whatsapp");
+        app.chats = vec![ChatWithLastMessage {
+            chat: group.clone(),
+            last_message: None,
+        }];
+        app.selected_chat = Some("group-1".to_owned());
+        app.composer = text_editor::Content::with_text("group draft");
+        app.cache
+            .set_draft("dm-1", "existing dm draft")
+            .expect("draft");
+        let message = private_group_message();
+        let draft = private_draft(&message, &group);
+        let token = app.private_reply_epoch;
+        let dm = private_chat("dm-1", "Alice", "direct", "whatsapp");
+
+        let _ = app.update(Message::PrivateReplyOpened {
+            token,
+            draft: draft.clone(),
+            result: Ok(dm),
+        });
+        assert_eq!(app.selected_chat.as_deref(), Some("dm-1"));
+        assert_eq!(app.workspace_view, WorkspaceView::Conversation);
+        assert_eq!(app.pending_private_reply.as_ref(), Some(&draft));
+        assert!(app.reply_to.is_none());
+        assert_eq!(app.composer.text(), "existing dm draft");
+        assert!(app.cache.get_chat("dm-1").expect("cache").is_some());
+
+        // The source chat draft is still saved when switching away.
+        assert_eq!(
+            app.cache.draft("group-1").expect("cached draft").as_deref(),
+            Some("group draft")
+        );
+    }
+
+    #[test]
+    fn private_reply_open_failure_keeps_source_chat_and_draft() {
+        let mut app = test_app();
+        app.screen = Screen::Workspace;
+        let group = private_chat("group-1", "Studio", "group", "whatsapp");
+        app.chats = vec![ChatWithLastMessage {
+            chat: group.clone(),
+            last_message: None,
+        }];
+        app.selected_chat = Some("group-1".to_owned());
+        app.composer = text_editor::Content::with_text("group draft");
+        let draft = private_draft(&private_group_message(), &group);
+        let token = app.private_reply_epoch;
+        let _ = app.update(Message::PrivateReplyOpened {
+            token,
+            draft: draft.clone(),
+            result: Err(CoreError::UnsupportedCapability("no".to_owned())),
+        });
+        assert_eq!(app.selected_chat.as_deref(), Some("group-1"));
+        assert_eq!(app.composer.text(), "group draft");
+        assert!(app.pending_private_reply.is_none());
+        let toast = app.toast.as_ref().expect("toast");
+        assert_eq!(toast.tone, ToastTone::Error);
+        assert!(toast.text.contains("doesn't support private replies"));
+    }
+
+    #[test]
+    fn private_reply_send_queues_source_id_and_offline_retry_keeps_it() {
+        let mut app = test_app();
+        app.screen = Screen::Workspace;
+        let group = private_chat("group-1", "Studio", "group", "whatsapp");
+        let dm = private_chat("dm-1", "Alice", "direct", "whatsapp");
+        app.cache.upsert_chat(&group).expect("group cache");
+        app.cache.upsert_chat(&dm).expect("dm cache");
+        app.reload_chats();
+        app.selected_chat = Some("dm-1".to_owned());
+        let draft = private_draft(&private_group_message(), &group);
+        app.pending_private_reply = Some(draft.clone());
+        app.composer = text_editor::Content::with_text("my answer");
+
+        let _ = app.update(Message::Send);
+        assert!(app.pending_private_reply.is_none());
+        assert_eq!(app.composer.text(), "");
+        let messages = app.cache.load_all_messages("dm-1").expect("messages");
+        assert_eq!(messages.len(), 1);
+        let local = &messages[0];
+        assert_eq!(local.text.as_deref(), Some("my answer"));
+        assert!(local.reply_to.is_none());
+        let preview = local.reply.as_ref().expect("optimistic quote");
+        assert!(preview.private_reply);
+        assert_eq!(preview.source_sender_name.as_deref(), Some("Alice"));
+        assert_eq!(preview.source_chat_title.as_deref(), Some("Studio"));
+        assert_eq!(
+            private_reply::PrivateReplyDraft::from_message_metadata(local),
+            Some(draft.clone())
+        );
+
+        // Offline / retryable failure leaves the row queued with the source id.
+        let local_id = local.id.clone();
+        let _ = app.update(Message::SendDone {
+            local_id: local_id.clone(),
+            result: Err(SendFailure {
+                message: "offline".to_owned(),
+                kind: outbox::SendFailureKind::Network,
+                code: "network_error".to_owned(),
+            }),
+        });
+        let queued = app
+            .cache
+            .get_message(&local_id)
+            .expect("cache")
+            .expect("queued row");
+        assert!(outbox::is_queued(&queued));
+        assert_eq!(
+            private_reply::PrivateReplyDraft::from_message_metadata(&queued),
+            Some(draft)
+        );
+    }
+
+    #[test]
+    fn private_reply_unsupported_falls_back_to_clean_normal_message() {
+        let mut app = test_app();
+        app.screen = Screen::Workspace;
+        let group = private_chat("group-1", "Studio", "group", "whatsapp");
+        let dm = private_chat("dm-1", "Alice", "direct", "whatsapp");
+        app.cache.upsert_chat(&group).expect("group cache");
+        app.cache.upsert_chat(&dm).expect("dm cache");
+        app.reload_chats();
+        app.selected_chat = Some("dm-1".to_owned());
+        let draft = private_draft(&private_group_message(), &group);
+        app.pending_private_reply = Some(draft);
+        app.composer = text_editor::Content::with_text("my answer");
+        let _ = app.update(Message::Send);
+        let local = app
+            .cache
+            .load_all_messages("dm-1")
+            .expect("messages")
+            .remove(0);
+        let local_id = local.id.clone();
+
+        let _ = app.update(Message::SendDone {
+            local_id: local_id.clone(),
+            result: Err(SendFailure {
+                message: "legacy server".to_owned(),
+                kind: outbox::SendFailureKind::Permanent,
+                code: "private_reply_unsupported".to_owned(),
+            }),
+        });
+        let fallback = app
+            .cache
+            .get_message(&local_id)
+            .expect("cache")
+            .expect("row");
+        let text = fallback.text.as_deref().expect("fallback text");
+        assert_eq!(text, "↪︎ Alice (Studio): group secret\n\nmy answer");
+        assert!(!text.contains("> "));
+        assert!(fallback.reply.is_none());
+        assert!(fallback.reply_to.is_none());
+        assert!(private_reply::PrivateReplyDraft::from_message_metadata(&fallback).is_none());
+        let toast = app.toast.as_ref().expect("fallback toast");
+        assert_eq!(toast.text, private_reply::FALLBACK_TOAST);
+        assert!(app.send_in_flight);
+    }
+
+    #[test]
+    fn private_reply_quote_jump_opens_source_group_and_reports_missing() {
+        let mut app = test_app();
+        app.screen = Screen::Workspace;
+        let group = private_chat("group-1", "Studio", "group", "whatsapp");
+        let dm = private_chat("dm-1", "Alice", "direct", "whatsapp");
+        app.cache.upsert_chat(&group).expect("group cache");
+        app.cache.upsert_chat(&dm).expect("dm cache");
+        let message = private_group_message();
+        app.cache.upsert_message(&message).expect("message cache");
+        app.reload_chats();
+        app.selected_chat = Some("dm-1".to_owned());
+
+        let _ = app.update(Message::JumpToPrivateReplySource {
+            chat_id: "group-1".to_owned(),
+            message_id: "gm-1".to_owned(),
+        });
+        assert_eq!(app.selected_chat.as_deref(), Some("group-1"));
+        assert_eq!(app.highlight_message_id.as_deref(), Some("gm-1"));
+        assert!(app.messages.iter().any(|row| row.id == "gm-1"));
+
+        // Missing chat keeps the current selection and shows a friendly notice.
+        let _ = app.update(Message::JumpToPrivateReplySource {
+            chat_id: "ghost".to_owned(),
+            message_id: "gm-x".to_owned(),
+        });
+        assert_eq!(app.selected_chat.as_deref(), Some("group-1"));
+        assert_eq!(
+            app.toast.as_ref().map(|toast| toast.text.as_str()),
+            Some("That group chat is no longer available.")
+        );
+
+        // Missing message context reports a friendly notice instead of crashing.
+        app.highlight_message_id = Some("gm-missing".to_owned());
+        let _ = app.update(Message::PrivateReplySourceLoaded {
+            chat_id: "group-1".to_owned(),
+            message_id: "gm-missing".to_owned(),
+            result: Err("not found".to_owned()),
+        });
+        assert!(app.highlight_message_id.is_none());
+        assert_eq!(
+            app.toast.as_ref().map(|toast| toast.text.as_str()),
+            Some("The original message isn't available in this chat.")
+        );
     }
 }
