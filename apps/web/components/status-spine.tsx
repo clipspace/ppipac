@@ -8,10 +8,11 @@ import type { ReactElement, SVGProps } from "react";
 import { useConnections } from "@/components/connections-provider";
 import { useAuth } from "@/components/providers";
 import { useRealtime } from "@/components/realtime-provider";
-import { Button } from "@/components/ui/button";
+import { Button, buttonClass } from "@/components/ui/button";
 import { Modal } from "@/components/ui/dialog";
 import {
   BridgeIcon,
+  ChevronRightIcon,
   LockIcon,
   RulesIcon,
   SettingsIcon,
@@ -367,80 +368,17 @@ export function StatusSpine({ onLock }: { onLock: () => void }) {
   );
 }
 
-export function MobileBar({ onOpenStatus }: { onOpenStatus: () => void }) {
-  const { connection, bridgeStatus } = useRealtime();
-  const { locked } = useAuth();
-  const { accounts, accountsAvailable } = useConnections();
-  const sources = accountsAvailable
-    ? sourcesCircuitState(accounts)
-    : bridgeCircuitState(bridgeStatus, false);
-  const sync = syncCircuitState(connection);
-
-  const summary = locked
-    ? "Locked"
-    : connection !== "open"
-      ? sync.state === "Paused"
-        ? "Paused"
-        : sync.state
-      : sources.state === "Connected"
-        ? "Live"
-        : sources.state;
-
-  return (
-    <header className="flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-rule bg-paper px-4 pt-[env(safe-area-inset-top)] md:hidden">
-      <Link
-        href="/app"
-        className="font-sans text-[22px] leading-[27px] font-semibold tracking-[-0.2px] text-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
-        aria-label="ppipac workspace"
-      >
-        ppipac
-      </Link>
-      <button
-        type="button"
-        onClick={onOpenStatus}
-        className="flex min-h-11 items-center gap-2 rounded-full border border-rule bg-paper-sunk px-3 text-moss transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
-        aria-label={`Status: ${summary}. Open status panel.`}
-      >
-        <span
-          aria-hidden="true"
-          className={
-            locked
-              ? "text-moss"
-              : sources.node === "error"
-                ? "text-danger"
-                : connection === "open"
-                  ? "text-signal"
-                  : "text-moss"
-          }
-        >
-          <StateGlyph
-            state={
-              locked
-                ? "off"
-                : connection === "open"
-                  ? sources.node === "error"
-                    ? "error"
-                    : "on"
-                  : "partial"
-            }
-          />
-        </span>
-        <span className="max-w-28 truncate text-[13px] leading-[18px]">
-          {summary}
-        </span>
-      </button>
-    </header>
-  );
-}
-
 export function StatusSheet({
   open,
   onClose,
   onLock,
+  title,
 }: {
   open: boolean;
   onClose: () => void;
   onLock: () => void;
+  /** Optional sheet heading (the mobile Account dock opens it as "Account"). */
+  title?: string;
 }) {
   const { user, locked, storageMode } = useAuth();
   const { t } = useI18n();
@@ -455,7 +393,7 @@ export function StatusSheet({
     <Modal
       open={open}
       onClose={onClose}
-      title={t("status.title")}
+      title={title ?? t("status.title")}
       description={vaultNote}
     >
       <div className="yord-row-list">
@@ -493,16 +431,68 @@ export function StatusSheet({
       </div>
 
       <div className="mt-4 border-t border-rule pt-3">
+        <nav aria-label="Account sections" className="flex flex-col">
+          <Link
+            href="/app/sources"
+            onClick={onClose}
+            className="flex min-h-12 items-center gap-3 border-b border-rule px-1 text-ui text-ink transition-colors last:border-b-0 hover:bg-paper-sunk focus-visible:bg-paper-sunk focus-visible:outline-none"
+          >
+            <span aria-hidden="true" className="grid h-5 w-5 shrink-0 place-items-center text-moss">
+              <BridgeIcon className="h-[18px] w-[18px]" />
+            </span>
+            <span className="min-w-0 flex-1 truncate">{t("status.manageAccounts")}</span>
+            <ChevronRightIcon aria-hidden="true" className="h-4 w-4 shrink-0 text-moss" />
+          </Link>
+          <Link
+            href="/app/saved"
+            onClick={onClose}
+            className="flex min-h-12 items-center gap-3 border-b border-rule px-1 text-ui text-ink transition-colors last:border-b-0 hover:bg-paper-sunk focus-visible:bg-paper-sunk focus-visible:outline-none"
+          >
+            <span aria-hidden="true" className="grid h-5 w-5 shrink-0 place-items-center text-moss">
+              <StarIcon className="h-[18px] w-[18px]" />
+            </span>
+            <span className="min-w-0 flex-1 truncate">{t("nav.saved")}</span>
+            <ChevronRightIcon aria-hidden="true" className="h-4 w-4 shrink-0 text-moss" />
+          </Link>
+          <Link
+            href="/app/rules"
+            onClick={onClose}
+            className="flex min-h-12 items-center gap-3 border-b border-rule px-1 text-ui text-ink transition-colors last:border-b-0 hover:bg-paper-sunk focus-visible:bg-paper-sunk focus-visible:outline-none"
+          >
+            <span aria-hidden="true" className="grid h-5 w-5 shrink-0 place-items-center text-moss">
+              <RulesIcon className="h-[18px] w-[18px]" />
+            </span>
+            <span className="min-w-0 flex-1 truncate">{t("rules.title")}</span>
+            <ChevronRightIcon aria-hidden="true" className="h-4 w-4 shrink-0 text-moss" />
+          </Link>
+        </nav>
+      </div>
+
+      <div className="mt-4 border-t border-rule pt-3">
         <p className="text-meta text-moss">
           {t("status.signedInAs", { username: user?.username ?? "unknown" })}
         </p>
-        <Link
-          href="/app/settings"
-          onClick={onClose}
-          className="mt-1 inline-flex min-h-11 items-center text-ui font-medium text-ink hover:text-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
-        >
-          Account settings
-        </Link>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Link
+            href="/app/settings#account"
+            onClick={onClose}
+            className={buttonClass("secondary", "sm")}
+          >
+            <SettingsIcon aria-hidden="true" className="h-4 w-4" />
+            {t("settings.account")}
+          </Link>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              onLock();
+              onClose();
+            }}
+          >
+            <LockIcon aria-hidden="true" className="h-4 w-4" />
+            {t("nav.lockNow")}
+          </Button>
+        </div>
       </div>
     </Modal>
   );

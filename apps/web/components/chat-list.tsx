@@ -1,37 +1,56 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import type { Chat, NotificationLevel } from "@ppipac/contracts";
 
 import { Avatar } from "@/components/avatar";
 import { DriveBackupCard } from "@/components/drive-backup-card";
 import { useConnections } from "@/components/connections-provider";
+import { MobileChatActions } from "@/components/mobile-chat-actions";
+import { MobileFabMenu } from "@/components/mobile-fab-menu";
 import { NewChatDialog } from "@/components/new-chat-dialog";
 import { NotificationLevelPicker } from "@/components/notification-level-picker";
 import { SourceTag } from "@/components/source-badge";
 import { Button, buttonClass } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm";
 import { IconButton } from "@/components/ui/icon-button";
 import {
   AlertIcon,
   ArchiveIcon,
   BellOffIcon,
+  BellIcon,
   BridgeIcon,
   ClockIcon,
   CloseIcon,
+  DoubleCheckIcon,
   MoreIcon,
+  PaperclipIcon,
   PencilIcon,
   PinIcon,
   PlusIcon,
   SearchIcon,
+  SettingsIcon,
   ShareIcon,
+  StarIcon,
 } from "@/components/ui/icons";
 import { useToast } from "@/components/ui/toast";
 import {
   chatSourceId,
   chatAccountId,
+  chatFlags,
   isMockAccount,
   type BetaChat,
+  type ChatActionPatch,
   type ChatSource,
 } from "@/lib/beta";
 import { effectiveNotificationLevel } from "@/lib/notification-level";
@@ -40,7 +59,7 @@ import { sourceOrder } from "@/lib/sources";
 import { sourceHasProfilePhotos } from "@/lib/avatars";
 import { formatRelativeTime, chatPreview } from "@/lib/format";
 import { isSnoozed, formatDueTime } from "@/lib/scheduling";
-import { isApiError } from "@/lib/api";
+import { api, isApiError } from "@/lib/api";
 import { chatMatchesInboxQuery } from "@/lib/chat-search";
 import {
   buildChatSharePayload,
@@ -49,16 +68,40 @@ import {
 } from "@/lib/share";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 
-type Filter = "all" | "unread" | "archived" | "snoozed";
+type Filter = "all" | "unread" | "archived" | "starred" | "snoozed";
 type SourceFilter = ChatSource | "all";
 type AccountFilter = string | "all";
 
 const FILTER_LABELS: Record<Filter, TranslationKey> = {
   all: "chat.filterAll",
   unread: "chat.filterUnread",
-  snoozed: "chat.filterSnoozed",
   archived: "chat.filterArchived",
+  starred: "chat.filterStarred",
+  snoozed: "chat.filterSnoozed",
 };
+
+const MOBILE_FILTERS = [
+  "all",
+  "unread",
+  "archived",
+  "starred",
+  "snoozed",
+] as const;
+
+const DESKTOP_FILTERS = ["all", "unread", "snoozed", "archived"] as const;
+
+function isClipPalChat(chat: Chat): boolean {
+  return (
+    chatSourceId(chat) === "local" &&
+    (!chat.kind || chat.kind === "direct") &&
+    (chat.title ?? "").trim().toLowerCase() === "clip pal"
+  );
+}
+
+function isMobileViewport(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.matchMedia("(max-width: 767px)").matches;
+}
 
 export interface ChatOutboxCounts {
   queued: number;
@@ -119,6 +162,30 @@ function ListEmptyState({
   );
 }
 
+/** Quiet mobile empty/error/loading state: one icon, a short label, one action. */
+function MobileInboxState({
+  icon,
+  title,
+  action,
+}: {
+  icon: ReactNode;
+  title: string;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-center justify-center gap-3 px-6 py-14 text-center">
+      <span
+        aria-hidden="true"
+        className="grid h-10 w-10 place-items-center rounded-full border border-rule bg-paper-sunk text-moss"
+      >
+        {icon}
+      </span>
+      <p className="max-w-[18rem] text-ui leading-5 text-ink">{title}</p>
+      {action ? <div className="mt-1">{action}</div> : null}
+    </div>
+  );
+}
+
 export function ChatList({
   chats,
   loading,
@@ -139,13 +206,40 @@ export function ChatList({
   const { accounts } = useConnections();
   const { t } = useI18n();
   const { pushToast } = useToast();
+  const router = useRouter();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [accountFilter, setAccountFilter] = useState<AccountFilter>("all");
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [menuChatId, setMenuChatId] = useState<string | null>(null);
+  const [actionChatId, setActionChatId] = useState<string | null>(null);
+  const [fabOpen, setFabOpen] = useState(false);
+  const [markAllOpen, setMarkAllOpen] = useState(false);
+  const [openingAssistant, setOpeningAssistant] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const longPressTimer = useRef<number | null>(null);
+  const longPressPoint = useRef<{ x: number; y: number } | null>(null);
+  const longPressAt = useRef(0);
+
+  const cancelLongPress = useCallback(() => {
+    if (longPressTimer.current !== null) {
+      window.clearTimeout(longPressTimer.current);
+      longPressTimer.current = null;
+    }
+    longPressPoint.current = null;
+  }, []);
+
+  useEffect(() => cancelLongPress, [cancelLongPress]);
+
+  useEffect(() => {
+    if (!fabOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setFabOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [fabOpen]);
 
   useEffect(() => {
     if (!menuChatId) return;
@@ -179,6 +273,79 @@ export function ChatList({
         message: t(key),
         tone: result === "copied" ? "success" : "error",
       });
+    }
+  }
+
+  function handleSetNotificationLevel(chat: Chat, next: NotificationLevel) {
+    if (!onSetNotificationLevel) return;
+    setMenuChatId(null);
+    setActionChatId(null);
+    void onSetNotificationLevel(chat, next).catch((cause: unknown) => {
+      pushToast({
+        message:
+          cause instanceof Error ? cause.message : t("newChat.errGeneric"),
+        tone: "error",
+      });
+    });
+  }
+
+  async function patchChat(chat: Chat, patch: ChatActionPatch) {
+    setActionChatId(null);
+    try {
+      await api.updateChat(chat.id, patch);
+      onRetry();
+    } catch {
+      pushToast({ message: t("newChat.errGeneric"), tone: "error" });
+    }
+  }
+
+  async function openAssistantChat() {
+    if (openingAssistant) return;
+    setOpeningAssistant(true);
+    try {
+      const existing = chats.find(isClipPalChat);
+      if (existing) {
+        if (onOpenChat) onOpenChat(existing.id);
+        else if (onChatStarted) onChatStarted(existing as BetaChat);
+        else router.push(`/app/chat/${existing.id}`);
+        return;
+      }
+      const chat = await api.openAssistantChat();
+      if (onChatStarted) onChatStarted(chat as BetaChat);
+      else if (onOpenChat) onOpenChat(chat.id);
+      else router.push(`/app/chat/${chat.id}`);
+    } catch {
+      pushToast({ message: t("newChat.errGeneric"), tone: "error" });
+    } finally {
+      setOpeningAssistant(false);
+    }
+  }
+
+  function openChatRow(chat: Chat) {
+    if (onOpenChat) onOpenChat(chat.id);
+    else router.push(`/app/chat/${chat.id}`);
+  }
+
+  function startLongPress(chat: Chat, event: ReactPointerEvent<HTMLAnchorElement>) {
+    if (event.pointerType === "mouse") return;
+    cancelLongPress();
+    longPressPoint.current = { x: event.clientX, y: event.clientY };
+    longPressTimer.current = window.setTimeout(() => {
+      longPressTimer.current = null;
+      longPressPoint.current = null;
+      longPressAt.current = Date.now();
+      setActionChatId(chat.id);
+      if (typeof navigator !== "undefined" && "vibrate" in navigator) {
+        navigator.vibrate?.(8);
+      }
+    }, 350);
+  }
+
+  function trackLongPressMove(event: ReactPointerEvent<HTMLAnchorElement>) {
+    const start = longPressPoint.current;
+    if (!start) return;
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) {
+      cancelLongPress();
     }
   }
 
@@ -250,7 +417,10 @@ export function ChatList({
         }
         if (filter === "archived") {
           if (!chat.archived) return false;
-        } else if (filter !== "snoozed" && chat.archived) {
+        } else if (filter !== "snoozed" && filter !== "starred" && chat.archived) {
+          return false;
+        }
+        if (filter === "starred" && !chatFlags(chat).starred) {
           return false;
         }
         if (sourceFilter !== "all" && chatSourceId(chat) !== sourceFilter) {
@@ -271,13 +441,59 @@ export function ChatList({
       });
   }, [accountFilter, chats, filter, nowMs, previews, query, sourceFilter]);
 
+  const actionChat = actionChatId
+    ? chats.find((chat) => chat.id === actionChatId) ?? null
+    : null;
+  const actionTitle = actionChat
+    ? actionChat.title.trim() || t("chat.conversationFallback")
+    : "";
+  const fabItems = [
+    {
+      key: "assistant",
+      label: "clip pal",
+      icon: <PaperclipIcon className="h-5 w-5" />,
+      disabled: openingAssistant,
+      onPress: () => {
+        setFabOpen(false);
+        void openAssistantChat();
+      },
+    },
+    {
+      key: "new-chat",
+      label: t("newChat.title"),
+      icon: <PlusIcon className="h-5 w-5" />,
+      onPress: () => {
+        setFabOpen(false);
+        setNewChatOpen(true);
+      },
+    },
+    {
+      key: "apps",
+      label: t("chat.connectSource"),
+      icon: <BridgeIcon className="h-5 w-5" />,
+      onPress: () => {
+        setFabOpen(false);
+        router.push("/app/sources");
+      },
+    },
+    {
+      key: "mark-all-read",
+      label: t("chat.markAllRead"),
+      icon: <DoubleCheckIcon className="h-5 w-5" />,
+      onPress: () => {
+        setFabOpen(false);
+        setMarkAllOpen(true);
+      },
+    },
+  ];
+
   return (
     <section
-      className={`flex h-full min-h-0 flex-col border-rule bg-paper md:border-r ${className}`}
+      className={`relative flex h-full min-h-0 flex-col border-rule bg-paper md:border-r ${className}`}
       aria-label={t("nav.conversations")}
     >
-      <div className="shrink-0 border-b border-rule bg-paper pt-2 pb-1.5">
-        <div className="flex min-h-10 items-center gap-1 pr-2 pl-4">
+      <div className="shrink-0 border-b border-rule bg-paper pt-1.5 pb-1 md:pt-2 md:pb-1.5">
+        <div className="hidden min-h-10 items-center gap-1 pr-2 pl-4 md:flex">
           <div className="flex min-w-0 flex-1 items-baseline gap-2">
             <h2 className="truncate font-sans text-[22px] leading-[27px] font-semibold tracking-[-0.2px] text-signal">
               {t("nav.conversations")}
@@ -349,136 +565,185 @@ export function ChatList({
             href="/app/sources"
             aria-label={t("nav.sources")}
             title={t("nav.sources")}
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-moss transition-colors hover:bg-paper-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+            className="hidden h-11 w-11 shrink-0 place-items-center rounded-full text-moss transition-colors hover:bg-paper-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper md:grid"
           >
             <BridgeIcon className="h-[18px] w-[18px]" />
           </Link>
+          <Link
+            href="/app/settings"
+            aria-label={t("nav.settings")}
+            title={t("nav.settings")}
+            className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-moss transition-colors hover:bg-paper-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper md:hidden"
+          >
+            <SettingsIcon className="h-[18px] w-[18px]" />
+          </Link>
         </div>
 
-        <div className="mt-1.5 flex items-center gap-2 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          <div
-            role="group"
-            aria-label={t("nav.conversations")}
-            className="flex shrink-0 items-center gap-2"
-          >
-            {(["all", "unread", "snoozed", "archived"] as const).map((value) => {
-              const active = filter === value;
-              const count =
-                value === "unread"
-                  ? unreadTotal
-                  : value === "snoozed"
-                    ? snoozedTotal
-                    : value === "archived"
-                      ? archivedTotal
-                      : 0;
-              return (
-                <button
-                  key={value}
-                  type="button"
-                  onClick={() => setFilter(value)}
-                  aria-pressed={active}
-                  className={`yord-chip relative min-h-9 shrink-0 gap-1.5 px-3.5 text-[14px] leading-[18px] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] ${
-                    active ? "yord-chip-active" : ""
-                  }`}
-                >
-                  {t(FILTER_LABELS[value])}
-                  {count > 0 ? (
-                    <span
-                      className={`text-[11px] leading-[15.4px] ${
-                        active ? "text-accent-ink" : "text-signal"
-                      }`}
-                    >
-                      {count}
-                    </span>
-                  ) : null}
-                </button>
-              );
-            })}
-          </div>
-
-          {sourceOptions.length > 0 ? (
-            <>
-              <span
-                aria-hidden="true"
-                className="h-5 w-px shrink-0 bg-rule"
-              />
-              <div
-                role="group"
-                aria-label={t("chat.filterBySource")}
-                className="flex shrink-0 items-center gap-2"
+        <div
+          role="tablist"
+          aria-label={t("nav.conversations")}
+          className="mt-1.5 flex items-center gap-2 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none] md:hidden [&::-webkit-scrollbar]:hidden"
+        >
+          {MOBILE_FILTERS.map((value) => {
+            const active = filter === value;
+            const badge =
+              value === "unread"
+                ? unreadTotal
+                : value === "snoozed"
+                  ? snoozedTotal
+                  : 0;
+            return (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setFilter(value)}
+                className={`yord-chip relative min-h-9 shrink-0 gap-1.5 px-3.5 text-[14px] leading-[18px] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] ${
+                  active ? "yord-chip-active" : ""
+                }`}
               >
-                <button
-                  type="button"
-                  onClick={() => setSourceFilter("all")}
-                  aria-pressed={sourceFilter === "all"}
-                  className={`yord-chip relative min-h-9 shrink-0 px-3.5 text-[14px] leading-[18px] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] ${
-                    sourceFilter === "all" ? "yord-chip-active" : ""
-                  }`}
-                >
-                  {t("chat.filterAll")}
-                </button>
-                {sourceOptions.map((source) => {
-                  const count = chats.filter(
-                    (chat) => chatSourceId(chat) === source,
-                  ).length;
-                  return (
-                    <button
-                      key={source}
-                      type="button"
-                      onClick={() => setSourceFilter(source)}
-                      aria-pressed={sourceFilter === source}
-                      className={`yord-chip relative min-h-9 shrink-0 gap-1.5 px-3.5 text-[14px] leading-[18px] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] ${
-                        sourceFilter === source ? "yord-chip-active" : ""
-                      }`}
-                    >
-                      {SOURCE_LABELS[source]}
+                {t(FILTER_LABELS[value])}
+                {badge > 0 ? (
+                  <span
+                    className={`text-[11px] leading-[15.4px] ${
+                      active ? "text-accent-ink" : "text-signal"
+                    }`}
+                  >
+                    {badge}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="hidden md:block">
+          <div className="mt-1.5 flex items-center gap-2 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div
+              role="group"
+              aria-label={t("nav.conversations")}
+              className="flex shrink-0 items-center gap-2"
+            >
+              {DESKTOP_FILTERS.map((value) => {
+                const active = filter === value;
+                const count =
+                  value === "unread"
+                    ? unreadTotal
+                    : value === "snoozed"
+                      ? snoozedTotal
+                      : value === "archived"
+                        ? archivedTotal
+                        : 0;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setFilter(value)}
+                    aria-pressed={active}
+                    className={`yord-chip relative min-h-9 shrink-0 gap-1.5 px-3.5 text-[14px] leading-[18px] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] ${
+                      active ? "yord-chip-active" : ""
+                    }`}
+                  >
+                    {t(FILTER_LABELS[value])}
+                    {count > 0 ? (
                       <span
                         className={`text-[11px] leading-[15.4px] ${
-                          sourceFilter === source
-                            ? "text-accent-ink"
-                            : "text-signal"
+                          active ? "text-accent-ink" : "text-signal"
                         }`}
                       >
                         {count}
                       </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+
+            {sourceOptions.length > 0 ? (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="h-5 w-px shrink-0 bg-rule"
+                />
+                <div
+                  role="group"
+                  aria-label={t("chat.filterBySource")}
+                  className="flex shrink-0 items-center gap-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSourceFilter("all")}
+                    aria-pressed={sourceFilter === "all"}
+                    className={`yord-chip relative min-h-9 shrink-0 px-3.5 text-[14px] leading-[18px] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] ${
+                      sourceFilter === "all" ? "yord-chip-active" : ""
+                    }`}
+                  >
+                    {t("chat.filterAll")}
+                  </button>
+                  {sourceOptions.map((source) => {
+                    const count = chats.filter(
+                      (chat) => chatSourceId(chat) === source,
+                    ).length;
+                    return (
+                      <button
+                        key={source}
+                        type="button"
+                        onClick={() => setSourceFilter(source)}
+                        aria-pressed={sourceFilter === source}
+                        className={`yord-chip relative min-h-9 shrink-0 gap-1.5 px-3.5 text-[14px] leading-[18px] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] ${
+                          sourceFilter === source ? "yord-chip-active" : ""
+                        }`}
+                      >
+                        {SOURCE_LABELS[source]}
+                        <span
+                          className={`text-[11px] leading-[15.4px] ${
+                            sourceFilter === source
+                              ? "text-accent-ink"
+                              : "text-signal"
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : null}
+          </div>
+
+          {accountOptions.length > 1 ? (
+            <div className="mt-1.5 px-4">
+              <label className="flex min-w-0 items-center gap-2 text-meta text-moss">
+                <span className="sr-only">{t("chat.filterByAccount")}</span>
+                <select
+                  value={accountFilter}
+                  onChange={(event) => setAccountFilter(event.target.value)}
+                  className="h-11 w-full min-w-0 rounded-full border border-rule bg-paper-sunk px-3.5 text-ui text-ink focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
+                  aria-label={t("chat.filterByAccount")}
+                >
+                  <option value="all">{t("chat.allAccounts")}</option>
+                  {accountOptions.map((account) => (
+                    <option key={account.id} value={account.id}>
+                      {account.display_name}
+                      {isMockAccount(account) ? " (mock)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
           ) : null}
         </div>
-
-        {accountOptions.length > 1 ? (
-          <div className="mt-1.5 px-4">
-            <label className="flex min-w-0 items-center gap-2 text-meta text-moss">
-              <span className="sr-only">{t("chat.filterByAccount")}</span>
-              <select
-                value={accountFilter}
-                onChange={(event) => setAccountFilter(event.target.value)}
-                className="h-11 w-full min-w-0 rounded-full border border-rule bg-paper-sunk px-3.5 text-ui text-ink focus-visible:border-signal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 focus-visible:ring-offset-paper"
-                aria-label={t("chat.filterByAccount")}
-              >
-                <option value="all">{t("chat.allAccounts")}</option>
-                {accountOptions.map((account) => (
-                  <option key={account.id} value={account.id}>
-                    {account.display_name}
-                    {isMockAccount(account) ? " (mock)" : ""}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-        ) : null}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto max-md:pb-32">
         {loading ? (
           <ul aria-label={t("chat.loading")} aria-busy="true">
             {[0, 1, 2, 3, 4, 5].map((row) => (
               <li
                 key={row}
-                className="flex min-h-[76px] items-center gap-[13px] border-b border-rule px-5 py-[13px] last:border-b-0"
+                className="flex min-h-[72px] items-center gap-[13px] border-b border-rule px-4 py-[13px] last:border-b-0 md:min-h-[76px] md:px-5"
               >
                 <span className="skeleton h-[38px] w-[38px] shrink-0 rounded-full" />
                 <span className="min-w-0 flex-1 space-y-2.5">
@@ -489,73 +754,158 @@ export function ChatList({
             ))}
           </ul>
         ) : error ? (
-          <div role="alert">
-            <ListEmptyState
-              title={
-                serverUnreachable
-                  ? t("chat.serverUnreachableTitle")
-                  : t("chat.loadFailedTitle")
-              }
-              body={
-                serverUnreachable
-                  ? t("chat.serverUnreachableBody")
-                  : error.message
-              }
-              action={
-                <Button variant="secondary" size="sm" onClick={onRetry}>
-                  {t("common.tryAgain")}
-                </Button>
-              }
-            />
-          </div>
+          <>
+            <div role="alert" className="md:hidden">
+              <MobileInboxState
+                icon={<AlertIcon className="h-5 w-5" />}
+                title={
+                  serverUnreachable
+                    ? t("chat.serverUnreachableTitle")
+                    : t("chat.loadFailedTitle")
+                }
+                action={
+                  <Button variant="secondary" size="sm" onClick={onRetry}>
+                    {t("common.tryAgain")}
+                  </Button>
+                }
+              />
+            </div>
+            <div role="alert" className="hidden md:block">
+              <ListEmptyState
+                title={
+                  serverUnreachable
+                    ? t("chat.serverUnreachableTitle")
+                    : t("chat.loadFailedTitle")
+                }
+                body={
+                  serverUnreachable
+                    ? t("chat.serverUnreachableBody")
+                    : error.message
+                }
+                action={
+                  <Button variant="secondary" size="sm" onClick={onRetry}>
+                    {t("common.tryAgain")}
+                  </Button>
+                }
+              />
+            </div>
+          </>
         ) : chats.length === 0 ? (
-          <ListEmptyState
-            title={t("chat.noChatsTitle")}
-            body={t("chat.noChatsBody")}
-            action={
-              <Link
-                href="/app/sources"
-                className={buttonClass("secondary", "sm")}
-              >
-                {t("chat.connectSource")}
-              </Link>
-            }
-          />
+          <>
+            <div className="md:hidden">
+              <MobileInboxState
+                icon={<BridgeIcon className="h-5 w-5" />}
+                title={t("chat.noChatsTitle")}
+                action={
+                  <Link
+                    href="/app/sources"
+                    className={buttonClass("secondary", "sm")}
+                  >
+                    {t("chat.connectSource")}
+                  </Link>
+                }
+              />
+            </div>
+            <div className="hidden md:block">
+              <ListEmptyState
+                title={t("chat.noChatsTitle")}
+                body={t("chat.noChatsBody")}
+                action={
+                  <Link
+                    href="/app/sources"
+                    className={buttonClass("secondary", "sm")}
+                  >
+                    {t("chat.connectSource")}
+                  </Link>
+                }
+              />
+            </div>
+          </>
         ) : visible.length === 0 ? (
-          <ListEmptyState
-            title={
-              filter === "unread"
-                ? t("chat.nothingUnread")
-                : filter === "archived"
-                  ? t("chat.nothingArchived")
-                  : filter === "snoozed"
-                    ? t("chat.nothingSnoozed")
-                    : t("chat.noMatches")
-            }
-            body={
-              filter === "unread"
-                ? t("chat.nothingUnreadBody")
-                : filter === "archived"
-                  ? t("chat.nothingArchivedBody")
-                  : filter === "snoozed"
-                    ? t("chat.nothingSnoozedBody")
-                    : t("chat.noMatchesBody", { query: query.trim() })
-            }
-            action={
-              <Button
-                variant="quiet"
-                size="sm"
-                onClick={() => {
-                  setQuery("");
-                  setFilter("all");
-                  setSourceFilter("all");
-                  setAccountFilter("all");
-                }}
-              >
-                {t("chat.clearFilters")}
-              </Button>
-            }
-          />
+          <>
+            <div className="md:hidden">
+              <MobileInboxState
+                icon={
+                  filter === "unread" ? (
+                    <BellIcon className="h-5 w-5" />
+                  ) : filter === "archived" ? (
+                    <ArchiveIcon className="h-5 w-5" />
+                  ) : filter === "starred" ? (
+                    <StarIcon className="h-5 w-5" />
+                  ) : filter === "snoozed" ? (
+                    <ClockIcon className="h-5 w-5" />
+                  ) : (
+                    <SearchIcon className="h-5 w-5" />
+                  )
+                }
+                title={
+                  filter === "unread"
+                    ? t("chat.nothingUnread")
+                    : filter === "archived"
+                      ? t("chat.nothingArchived")
+                      : filter === "starred"
+                        ? t("chat.nothingStarred")
+                        : filter === "snoozed"
+                          ? t("chat.nothingSnoozed")
+                          : t("chat.noMatches")
+                }
+                action={
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    onClick={() => {
+                      setQuery("");
+                      setFilter("all");
+                      setSourceFilter("all");
+                      setAccountFilter("all");
+                    }}
+                  >
+                    {t("chat.clearFilters")}
+                  </Button>
+                }
+              />
+            </div>
+            <div className="hidden md:block">
+              <ListEmptyState
+                title={
+                  filter === "unread"
+                    ? t("chat.nothingUnread")
+                    : filter === "archived"
+                      ? t("chat.nothingArchived")
+                      : filter === "starred"
+                        ? t("chat.nothingStarred")
+                        : filter === "snoozed"
+                          ? t("chat.nothingSnoozed")
+                          : t("chat.noMatches")
+                }
+                body={
+                  filter === "unread"
+                    ? t("chat.nothingUnreadBody")
+                    : filter === "archived"
+                      ? t("chat.nothingArchivedBody")
+                      : filter === "starred"
+                        ? t("chat.nothingStarredBody")
+                        : filter === "snoozed"
+                          ? t("chat.nothingSnoozedBody")
+                          : t("chat.noMatchesBody", { query: query.trim() })
+                }
+                action={
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    onClick={() => {
+                      setQuery("");
+                      setFilter("all");
+                      setSourceFilter("all");
+                      setAccountFilter("all");
+                    }}
+                  >
+                    {t("chat.clearFilters")}
+                  </Button>
+                }
+              />
+            </div>
+          </>
         ) : (
           <ul>
             {visible.map((chat) => {
@@ -566,7 +916,8 @@ export function ChatList({
               const unread = !muted && chat.unread_count > 0;
               const snoozed = isSnoozed(chat, nowMs);
               const draft = chat.draft?.trim() ?? "";
-              const labels = chat.labels ?? [];
+              const flags = chatFlags(chat);
+              const labels = flags.labels;
               const menuOpen = menuChatId === chat.id;
               const active = activeId === chat.id;
               const title = chat.title.trim() || t("chat.conversationFallback");
@@ -603,7 +954,24 @@ export function ChatList({
                   <Link
                     href={`/app/chat/${chat.id}`}
                     aria-current={active ? "page" : undefined}
-                    className={`chat-row group relative flex min-h-[72px] min-w-0 flex-1 items-center gap-3 px-4 pr-12 transition-colors duration-[120ms] ease-[var(--ease-out)] focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset active:scale-[0.995] ${
+                    onPointerDown={(event) => startLongPress(chat, event)}
+                    onPointerMove={trackLongPressMove}
+                    onPointerUp={cancelLongPress}
+                    onPointerCancel={cancelLongPress}
+                    onPointerLeave={cancelLongPress}
+                    onClick={(event) => {
+                      if (longPressAt.current && Date.now() - longPressAt.current < 700) {
+                        event.preventDefault();
+                        longPressAt.current = 0;
+                      }
+                    }}
+                    onContextMenu={(event) => {
+                      if (!isMobileViewport()) return;
+                      event.preventDefault();
+                      cancelLongPress();
+                      setActionChatId(chat.id);
+                    }}
+                    className={`chat-row group relative flex min-h-[72px] min-w-0 flex-1 items-center gap-3 px-4 pr-4 transition-colors duration-[120ms] ease-[var(--ease-out)] focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-inset active:scale-[0.995] md:pr-12 ${
                       active ? "bg-paper-raised" : "bg-paper hover:bg-paper-raised"
                     }`}
                   >
@@ -633,8 +1001,14 @@ export function ChatList({
                         >
                           {title}
                         </span>
-                        {chat.pinned ? (
+                        {flags.pinned ? (
                           <PinIcon className="h-3 w-3 shrink-0 text-moss" />
+                        ) : null}
+                        {flags.starred ? (
+                          <StarIcon
+                            className="h-3 w-3 shrink-0 text-signal"
+                            fill="currentColor"
+                          />
                         ) : null}
                         {mentionsOnly ? (
                           <span className="shrink-0 rounded-full border border-rule bg-paper-raised px-1.5 py-px text-[11px] leading-[15.4px] font-medium text-moss">
@@ -721,7 +1095,7 @@ export function ChatList({
                   {onSetNotificationLevel ? (
                     <div
                       ref={menuOpen ? menuRef : undefined}
-                      className="absolute top-1/2 right-1 z-10 -translate-y-1/2"
+                      className="absolute top-1/2 right-1 z-10 hidden -translate-y-1/2 md:block"
                     >
                       <button
                         type="button"
@@ -763,20 +1137,7 @@ export function ChatList({
                           <NotificationLevelPicker
                             compact
                             chat={chat}
-                            onSelect={(next) => {
-                              setMenuChatId(null);
-                              void onSetNotificationLevel(chat, next).catch(
-                                (cause: unknown) => {
-                                  pushToast({
-                                    message:
-                                      cause instanceof Error
-                                        ? cause.message
-                                        : t("newChat.errGeneric"),
-                                    tone: "error",
-                                  });
-                                },
-                              );
-                            }}
+                            onSelect={(next) => handleSetNotificationLevel(chat, next)}
                           />
                         </div>
                       ) : null}
@@ -784,7 +1145,7 @@ export function ChatList({
                   ) : (
                     <div
                       ref={menuOpen ? menuRef : undefined}
-                      className="absolute top-1/2 right-1 z-10 -translate-y-1/2"
+                      className="absolute top-1/2 right-1 z-10 hidden -translate-y-1/2 md:block"
                     >
                       <button
                         type="button"
@@ -844,6 +1205,65 @@ export function ChatList({
       </div>
 
       <DriveBackupCard empty={!loading && !error && chats.length === 0} />
+
+      <MobileFabMenu
+        open={fabOpen}
+        onToggle={() => setFabOpen((value) => !value)}
+        items={fabItems}
+      />
+
+      <MobileChatActions
+        chat={actionChat}
+        title={actionTitle}
+        snoozed={actionChat ? isSnoozed(actionChat, nowMs) : false}
+        onClose={() => setActionChatId(null)}
+        onOpen={(chat) => {
+          setActionChatId(null);
+          openChatRow(chat);
+        }}
+        onShare={(chat, title) => {
+          setActionChatId(null);
+          void shareChat(chat, title);
+        }}
+        onPatch={(chat, patch) => void patchChat(chat, patch)}
+        onSetNotificationLevel={
+          onSetNotificationLevel
+            ? (chat, level) => handleSetNotificationLevel(chat, level)
+            : undefined
+        }
+        onUnsnooze={
+          onUnsnooze
+            ? (chat) => {
+                setActionChatId(null);
+                void onUnsnooze(chat);
+              }
+            : undefined
+        }
+        onOpenScheduled={
+          onOpenScheduled
+            ? () => {
+                setActionChatId(null);
+                onOpenScheduled();
+              }
+            : undefined
+        }
+      />
+
+      <ConfirmDialog
+        open={markAllOpen}
+        onClose={() => setMarkAllOpen(false)}
+        title={t("markAllRead.title")}
+        description={t("markAllRead.message")}
+        confirmLabel={t("markAllRead.confirm")}
+        onConfirm={async () => {
+          try {
+            await api.markAllRead();
+            onRetry();
+          } catch {
+            pushToast({ message: t("newChat.errGeneric"), tone: "error" });
+          }
+        }}
+      />
 
       <NewChatDialog
         open={newChatOpen}

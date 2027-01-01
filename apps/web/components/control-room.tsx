@@ -9,7 +9,7 @@ import { ServerBackupGate } from "@/components/server-backup-actions";
 import { ServerBackupProvider } from "@/components/server-backup-provider";
 import { GenZModeRuntime } from "@/components/settings-gen-z";
 import { ShellDock } from "@/components/shell-dock";
-import { MobileBar, StatusSheet, StatusSpine } from "@/components/status-spine";
+import { StatusSpine } from "@/components/status-spine";
 import { WifiOffIcon } from "@/components/ui/icons";
 import { WhatsAppPanel } from "@/components/whatsapp-panel";
 import { ApiError, api } from "@/lib/api";
@@ -64,7 +64,6 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
     !pathname.startsWith("/app/chat/");
 
   const [whatsappOpen, setWhatsappOpen] = useState(false);
-  const [statusOpen, setStatusOpen] = useState(false);
   const [online, setOnline] = useState(true);
   const [outboxStatus, setOutboxStatusState] = useState<OutboxBannerStatus>(
     EMPTY_OUTBOX_STATUS,
@@ -164,8 +163,6 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
           <StatusSpine onLock={handleLock} />
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <MobileBar onOpenStatus={() => setStatusOpen(true)} />
-
           {showBanner ? (
             <div
               role="status"
@@ -225,12 +222,6 @@ export function ControlRoom({ children }: { children: React.ReactNode }) {
         </div>
 
         <WhatsAppPanel open={whatsappOpen} onClose={() => setWhatsappOpen(false)} />
-
-        <StatusSheet
-          open={statusOpen}
-          onClose={() => setStatusOpen(false)}
-          onLock={handleLock}
-        />
         </div>
         <ServerBackupGate />
       </ServerBackupProvider>
