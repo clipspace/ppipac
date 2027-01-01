@@ -37,15 +37,15 @@ rationale.
 
 - **Mobile:** APK **0.9.6 / versionCode 66** (tag `mobile-v0.9.6-beta`,
   `runtimeVersion` **0.9.4**; latest OTA manifest
-  **`eff06d3f-ec89-5ab3-a039-79a802593d6f`**, created
-  `2026-12-31T23:12:02.772Z`, bundle 12,261,134 B, hash
-  `nLss6kbhQd_12ilHYDpeooFz595TtWoq5k6YcJd0Pig`, 42 assets). Still
+  **`95ca137d-c1ec-5198-a51b-12e1532e80c5`**, created
+  `2027-01-01T05:34:49.907Z`, bundle 12,284,244 B, hash
+  `63187P-CaGOf0jsgMdUiISdBVfCEJ0ICtLWDrfTw0_w`, 42 assets). Still
   debug-signed (no release key/IPA).
-- **Desktop:** **0.2.12** (commit `3b07685e`, tag `desktop-v0.2.12`, workflow
-  `53054093670` success 5/5, 14 release assets).
+- **Desktop:** **0.2.13** (commit `9f4bde9c`, tag `desktop-v0.2.13`, workflow
+  `53095149554` success 5/5, 14 release assets).
 - **Web:** mobile YORD design-language redesign live; current `BUILD_ID`
-  **`lvZ_L8AlUstCZflI-mE-y`** (deploy backup
-  `/tmp/opencode/ppipac-deploy-20270101-000936`; server sha `6a82d7c9…`).
+  **`ArkcGmoZvWgoRkPU5PPhr`** (deploy backup
+  `/tmp/opencode/ppipac-deploy-20270101-063719`; server sha `835989c3…`).
 - **Sites:** Laravel sites `clipspace.solta.tech` and `ppipac.solta.tech`
   live, with release countdown `2027-01-01 13:00 Europe/Prague`
   (`RELEASE_AT`).
@@ -57,6 +57,42 @@ rationale.
   or design change must ship on mobile + desktop + web in the same batch;
   skipping a platform needs a recorded reason in `TODO.md` and
   `docs/CLIENT-PARITY.md` plus explicit user OK.
+- **WhatsApp pairing fix (web + mobile + bridge + server):** bridge `6d7823d9`
+  sends `Android (ppipac)` identity via a Baileys 7.2.3 patch
+  (`companion_platform_id="1"`) and stable phone codes; server `bd419f93` adds
+  recoverable `GET /api/v1/whatsapp/pairing`, refresh/subscribe/abandon routes,
+  WS replay of `whatsapp.pairing_state`, expiry and error codes; web
+  `e18c3802` and mobile `ec45ea8d`/`2275385a` stop wiping/refreshing the code
+  silently, keep the full TTL, preserve the typed phone number and recover
+  after reload/reconnect/focus. Linked sessions keep the old Chrome label until
+  fresh unlink + re-pair; live WhatsApp acceptance of the Android label is
+  pending device QA.
+- **Native private replies (mobile + web + desktop + server + bridge):** server
+  `c38b114f` accepts `private_reply_message_id` (mutually exclusive with
+  `reply_to`), validates the group source and DM peer via LID/PN aliases, stores
+  the real cross-chat quote plus encrypted `quoted_snapshot`, and returns `409
+  private_reply_unsupported` with `fallback:"text_prefix"` for unsupported
+  sources; bridge `2c47fbcd`/`ab66ea4e` sends explicit WhatsApp `contextInfo`
+  with sanitized snapshots; web `cfaff485`, mobile `f715a89a` and desktop
+  `898ca704` show native quote cards with jump-to-source and legacy blockquote
+  fallback. Desktop has no scheduled private-reply flow yet; real-device QA
+  pending.
+- **Encrypted-only storage (server + mobile + web + desktop):** plain storage
+  mode removed (`2d668da2`, `5458d36a`, `834407d1`, `df329981`); register/setup
+  require an encrypted vault (`400 encrypted_required`), legacy plain
+  login/sessions return `403 plain_migration_required` until
+  `POST /api/v1/auth/migrate-storage`, and the live `clippal` assistant was
+  migrated to a server-managed encrypted vault (`data/assistant.key`, 0600;
+  losing that key loses clip-pal history) with scripts using authenticated
+  loopback `/internal/agent/*` routes. `/api/v1/export` remains decrypted JSON
+  pending a product decision; mobile local cache/outbox/notification payload
+  sealing is a separate gap.
+- **Web/mobile visual parity + quiet logo-only loading:** web shell, inbox,
+  dock, conversation, bubbles, composer, auth/unlock, settings and loading now
+  match mobile (`e1dd2c9e`, `8fdbe642`, `8ae5c9ef`); all three clients show a
+  logo-only breathing spectacles mark on loading (`9b67623d`, `2ed37f58`,
+  `170ee058`, rule in `docs/UI-GUIDELINES.md`). Web quick-PIN/biometric stays
+  absent; register/setup fields remain boxed.
 - **"Chat updated." system-message fix (mobile + web + desktop):** Instagram
   `action_log` rows produced a generic `Chat updated.` message from
   bridge-meta `session.ts` fallback (`text: description ?? "Chat updated."`);
@@ -121,7 +157,12 @@ Orbit docs above.
 - Laravel/DNS/tunnel blockers: `app.ppipac.solta.tech` NXDOMAIN; djt-group
   domains still on old Vercel/CNAME.
 - Cloudflare edge TTL still serves stale `/dl`, `/build/assets` and OTA assets
-  until expiry; desktop host `jachym-desktop` self-update is pending (0.2.12).
+  until expiry; desktop host `jachym-desktop` self-update is pending (0.2.13).
+- Live Android-label WhatsApp pairing acceptance and real-device private-reply
+  cross-chat quote QA are pending; `damura30` can retry pairing after deploy;
+  existing linked sessions keep the Chrome label until fresh unlink + re-pair.
+- `/api/v1/export` decrypted plaintext JSON decision is pending; mobile local
+  cache/outbox/notification payload sealing remains a separate gap.
 - Daily social digest security findings await acknowledgement; mail works via
   `msmtp -a bot --from=jachym@solta.tech` (default `bot.solta.tech` From is
   unauthorized 550; inbox DM fallback also works).
@@ -131,7 +172,7 @@ Orbit docs above.
 ## What works today
 
 - **Rust server** (Axum + SQLite): accounts, sessions, client-generated vaults,
-  encrypted or plain per-user storage, chats, messages, media, reactions,
+  mandatory encrypted per-user storage, chats, messages, media, reactions,
   receipts, typing, WebSocket events, thumbnails, gzip/brotli, per-chat
   notification levels with mute expiry/rules gating, directory search +
   direct-chat start, SMS gateway queue, media size variants/Range/conditional
@@ -183,7 +224,7 @@ Orbit docs above.
   grouping, pure Material Design 3 baseline look with System/Light/Dark color
   scheme, Google Drive encrypted backup settings, and honest lock/bridge
   status.
-- **Desktop client** (pure Rust, iced 0.14, 0.2.12): native window, no Tauri, no
+- **Desktop client** (pure Rust, iced 0.14, 0.2.13): native window, no Tauri, no
   webview, no HTML/JS. Own HTTP/WS client, Rust vault, SQLite cache,
   bootstrap/delta sync, QR pairing, pure Material Design 3 baseline look
   (System/Light/Dark color scheme), SMS text-only source support, per-chat
@@ -203,12 +244,15 @@ Orbit docs above.
   web client and Rust server.
 - **Encryption at rest**: a client-side PIN derives a KEK that unwraps the DEK;
   the server stores only ciphertext and holds the DEK in memory while unlocked.
-  Plain mode is available and clearly labelled.
+  Encrypted storage is mandatory: plain storage mode has been removed and
+  legacy plain accounts are blocked until they migrate to an encrypted vault
+  (`POST /api/v1/auth/migrate-storage`).
 - **Deleted messages are retained** as soft-deleted records; the owner can reveal
   the archived content.
 - **Whole-account backup**: `GET /api/v1/export` returns every chat, message and
   preference as one JSON file (deleted rows included; attachment bytes opt-in).
   The file is plaintext, and restore is not implemented yet, so the UI says so.
+  A product decision on the decrypted export format is still pending.
 - **Google Drive encrypted backups** (web + mobile UI; server `7af7925`): each
   user connects their own Google Drive (`drive.file` OAuth) and gets automatic
   + manual `PPIPACBK` archives (gzip + streaming XChaCha20-Poly1305 under the
@@ -229,7 +273,7 @@ Still needs: Google Cloud OAuth client ID/secret for Drive backups (redirect
 the vault with the PIN to smoke live STT and the Instagram media proxy;
 device QA of 0.9.6 (M3 light/dark/system, Drive backup UI, Slack/Discord
 WebView login, IG call events and native modules SMS, camera, notification
-inline reply, image manipulator, share); desktop host update to 0.2.12;
+inline reply, image manipulator, share); desktop host update to 0.2.13;
 provider credentials/App Review for live chat and Meta accounts; recorded
 parity skips awaiting explicit OK (desktop microphone recording, OS
 notification avatars Android-only, feed/reels on web/desktop, Linux desktop
@@ -376,7 +420,7 @@ npm run e2e
 On a fresh data directory, open the web app. It asks for:
 
 - the **public domain** people will use (for example `https://chat.example.com`),
-- the **owner account** (username/password, encrypted or plain, vault PIN),
+- the **owner account** (username/password, encrypted vault, vault PIN),
 - the **maximum number of users** (optional; leave empty or `0` for unlimited,
   the default).
 
@@ -415,8 +459,8 @@ means unlimited); the owner can change or remove it at runtime.
 
 ## Security in one paragraph
 
-ppipac encrypts data at rest, **not end-to-end**. In encrypted mode your PIN
-derives a key locally that unwraps the data key; the server receives the data key
+ppipac encrypts data at rest, **not end-to-end**. Encrypted storage is
+mandatory; your PIN derives a key locally that unwraps the data key; the server receives the data key
 only when you unlock, keeps it in memory, and can read plaintext while unlocked.
 WhatsApp itself sees your messages in plaintext. Metadata such as timestamps,
 sizes, and chat ids remains unencrypted so the server can index it. Losing the
@@ -504,9 +548,10 @@ protocol is separate and never exposed to clients — see
 
 ## Known gaps
 
-- Real Baileys pairing and media transfer have not been exercised against a
-  phone; the mock bridge covers the protocol, not WhatsApp's real quirks.
-- The desktop GUI compiles and its core/app/ffi tests pass in 0.2.12, but it
+- Live Baileys pairing runs on the beta deployment, but live WhatsApp device
+  acceptance of the `Android (ppipac)` label and real-device private-reply QA
+  are pending; the mock bridge covers the rest of the protocol without a phone.
+- The desktop GUI compiles and its core/app/ffi tests pass in 0.2.13, but it
   was not launched on a display here.
 - The mobile APK is signed with the Android debug certificate, not a release
   key, and there is no IPA build. Expo Go and the web export are also verified.
@@ -518,8 +563,8 @@ protocol is separate and never exposed to clients — see
   PNG icon assets under `apps/mobile/assets/` still need an M3 refresh.
 - The Android APK is still signed with the debug certificate; 0.9.6 /
   versionCode 66 (tag `mobile-v0.9.6-beta`, runtime 0.9.4, latest OTA
-  `eff06d3f-ec89-5ab3-a039-79a802593d6f`) is the current release and
-  `latest.json` serves it. Desktop 0.2.12 (`desktop-v0.2.12`) has its release
+  `95ca137d-c1ec-5198-a51b-12e1532e80c5`) is the current release and
+  `latest.json` serves it. Desktop 0.2.13 (`desktop-v0.2.13`) has its release
   assets published; host `jachym-desktop` is still offline pending
   `ppipac-desktop --self-update`. Cloudflare edge TTL can serve stale
   `/dl`, `/build/assets` and OTA assets until expiry. iOS has no build

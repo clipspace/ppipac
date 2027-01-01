@@ -6,6 +6,203 @@ Everything in this file shipped or is verified in the working tree; the open
 list lives in [TODO.md](TODO.md). Newest batches first, with the test counts
 that stood when they were closed.
 
+### WhatsApp pairing recovery + Android (ppipac), native private replies, encrypted-only storage, web parity & quiet loading, deploy `063719`, OTA `95ca137d`, desktop 0.2.13 (2027-01-01 final batch)
+
+- **WhatsApp pairing fix (web/mobile/bridge/server):** root causes were bridge
+  `browser.ts` returning a Chrome tuple while indexed Android iteration expected
+  Android (Baileys 7.2.3 iterated it → `Chrome (Ubuntu)`/Chrome Safari instead
+  of Android (ppipac)), web silently auto-refreshing 15 s before the 60 s
+  expiry and wiping the socket/code while the user typed, and WS-only transient
+  `pairing_code` (`damura30` 3 attempts 01:34–01:39Z → `pairing_expired`;
+  multi-account isolation worked for `jachymsolta`/`dandul`).
+  - **bridge `6d7823d9`:** plain tuple `["ppipac","Android","13"]` + Baileys
+    patch `services/whatsapp-bridge/patches/baileys+7.2.3.patch`
+    (postinstall/prebuild; Dockerfile copies before `npm ci`) sending
+    `companion_platform_id="1"` + `companion_platform_display="Android
+    (ppipac)"`; QR Android index 9; DeviceProps `os=ppipac`/ANDROID_PHONE/
+    Android UA; stable code/live socket on idempotent start (even
+    `replace:true`), explicit refresh live socket, expiry `expired`/
+    `pairing_expired`, timeout/401 wipe, stop/abandon, per-user isolation; API
+    `getPairingState`/`subscribePairing`/`replayPairing`/`refreshPairing`/
+    `abandonPairing`; HTTP `/sessions/:user/pairing[/refresh|replay|abandon]`;
+    fields phase/code/phone_number/issued_at/expires_at/last_error/error_code/
+    can_refresh/updated_at; events replay `pairing_code`/`qr`; tests 34 files/
+    421, typecheck/build.
+  - **server `bd419f93`:** `GET /api/v1/whatsapp/pairing` (`WhatsAppPairing`:
+    phase/active/code/phone_number/expires_at/retryable/error/error_code/
+    device_name/linked_device_name/updated_at, owner-only no-store),
+    `POST /pairing/{refresh,subscribe,abandon}`, WS replay `pairing_state`+
+    `pairing_code`; idempotent same-number valid code no stop/start; linked
+    requires explicit `replace:true` else `409 already_linked`; stop/abandon
+    clear; DB persists only active/valid code and never logs it; restart
+    reconciliation `unavailable`/retryable; error mapping; per-user isolation/
+    cooldown; tests 916 passed/0 failed/1 ignored (917 with encrypted batch).
+  - **web `e18c3802`:** no silent refresh/wipe; stable code full TTL +
+    countdown/progress; explicit Get new code confirm/Stop pairing; phone input
+    preserved; recovery subscribe/GET+WS replay on open/reconnect/focus/
+    visibility/online; explicit refresh; `/whatsapp/stop`; phases/label from
+    real `linked_device_name` (no invented Android); friendly errors
+    already_linked/unlink/unsupported/locked/rate-limit/network; a11y; 29
+    `connect.*` keys ×19; tests 83/1209.
+  - **mobile `ec45ea8d` + `2275385a`:** stable code/TTL, explicit New code/QR/
+    Stop, recovery GET+subscribe replay, phases, server-provided label, QR
+    polling scannable/foreground recovery/New QR, 18 keys ×19, review hardening
+    (phone country format, snapshot apply/out-of-order guard, unmount abandon);
+    tests 253 files/3396.
+  - Existing linked sessions keep old label until fresh unlink+re-pair;
+    `damura30` can retry after deploy; live WhatsApp acceptance of Android
+    (ppipac) display not device-tested; fallback `WA_BROWSER=web`.
+- **Private reply native quote fix (mobile/web/desktop/server/bridge):** old
+  clients baked `> Sender: text` because server rejected cross-chat `reply_to`;
+  live message `ed26ffc5…` delivered/read with `reply_to NULL`.
+  - **server `c38b114f`:** send/scheduled accept `private_reply_message_id`
+    (mutually exclusive `reply_to`), validate direct target + source group
+    message + peer via LID/PN aliases, errors `invalid_private_reply`/
+    `private_reply_not_group`/`private_reply_not_direct`/`private_reply_self`/
+    `private_reply_peer_mismatch`, unsupported `409 private_reply_unsupported`
+    with details `fallback:"text_prefix"`; stores real cross-chat `reply_to` +
+    encrypted `quoted_snapshot` (`private_reply`, source_chat_id/title, sender
+    id/name, message id/remote id/kind/text, media flags, view-once/deleted
+    redacted); hydration allows flagged cross-chat target, flat reply source
+    fields; bridge payload `reply_to_chat_remote_id`, `reply_to_participant`,
+    `reply_to_snapshot` (sanitized); tests 902 pass/1 ignored/1 flaky isolated
+    pass (plus newer suites).
+  - **bridge `2c47fbcd` + `ab66ea4e`:** explicit `contextInfo` (`stanzaId`,
+    source `remoteJid`, `participant`, sanitized `quotedMessage`), cache hit
+    preferred/cache-miss snapshot fallback, polls synthetic quoted key, normal/
+    same-chat unchanged, JID/alias normalization, view-once/deleted/media safe
+    snapshots, mock parity; tests 33 files/408, build/typecheck; real WhatsApp
+    device QA pending.
+  - **web `cfaff485`:** Reply privately opens/reuses DM via
+    `openDirectChatFromMessage`, real composer quote state, sends
+    `private_reply_message_id` (scheduled too), outbox persists idempotency/
+    snapshot, 409/legacy fallback once same `client_id` clean localized prefix
+    without raw `>`, hydrated/raw quote cards sender·group with media/voice/
+    view-once icons, tap jump `/app/chat/<source>?message=<id>` or toast,
+    legacy `> ...` styled blockquote, 24 keys ×19; tests 76/1146.
+  - **mobile `f715a89a`:** source snapshot into DM composer reply state,
+    `private_reply_message_id` via normal send/outbox (snapshot local stripped
+    on wire), offline retry same `client_id`, fallback once same `client_id`
+    persisted, quote cards/jump/legacy blockquote, 8 keys ×19; tests 250
+    files/3370.
+  - **desktop `898ca704`:** Reply privately action (group incoming WhatsApp
+    only, `Capability::PrivateReply`) → `POST /chats/direct/from-message`,
+    composer quote state, `private_reply_message_id` via outbox/retry/offline,
+    quote cards/jump/legacy blockquote, 409 fallback clean prefixed message,
+    API/models `open_direct_chat_from_message` + snapshot parsing; tests core
+    245+26+6/app 96/ffi 22 (later totals differ). Desktop has no scheduled flow
+    for `private_reply_message_id`.
+- **Plain storage mode removed (server/contracts/scripts/mobile/web/desktop):**
+  live only plain account was `clippal`; `/api/v1/export` decrypted JSON
+  remains a separate decision.
+  - **server/contracts/scripts `2d668da2`:** removed `StorageMode::Plain`/
+    `PlainVault`/branches/`open_plain`/plain_mode fields; register/setup require
+    encrypted vault (`400 encrypted_required`), legacy plain login/session
+    `403 plain_migration_required`, `POST /auth/migrate-storage`; DB users
+    rebuild `CHECK(storage_mode='encrypted')` + `legacy_plain`. Clippal startup
+    `assistant::bootstrap` creates/loads `data/assistant.key` (0600, 32 B master
+    never logged), Argon2id server-managed vault (`kek_source:"server"`),
+    re-encrypts 206 messages text/raw_metadata/poll/mentions/media
+    transcription/rules/SMS, 26 media PPIPAC1, credentials, scheduled/
+    reminders; idempotent/crash-safe; auto-unlocks clippal in memory. Clip-pal
+    scripts use authenticated `/internal/agent/clip-pal/{messages,context,
+    media}` + `/internal/agent/users`/`gen-z` with loopback `AGENT_TOKEN`
+    (`scripts/lib/clip-pal-server.mjs`; `--db/--server-db` removed; server must
+    run). Tests **917 passed/0 failed/1 ignored**, node scripts 10/10, contracts
+    typecheck/OpenAPI. **Key loss = clippal history loss.**
+  - **web `5458d36a`:** `StorageModeFieldset` removed, always encrypted
+    register/setup/`encryptedAccountFields`, API rejects legacy plain user/vault
+    `encrypted_storage_required`, friendly mapping, legacy stored sessions
+    blocked with guidance no delete, cache/outbox sealed-only (unsealed cache
+    rejected/removed, plaintext outbox envelopes/media rejected), i18n ×19
+    `auth.encryptedRequired`; tests 86 files/1235.
+  - **mobile `834407d1`:** register no mode/segmented/warning, always
+    `storage_mode:"encrypted"`, auth/restore/unlock/lock/auto-lock/status/
+    account/details/Drive/server-backup encrypted-only, legacy plain vault
+    blocked migration message (no open/wipe), i18n ×19
+    `auth.plainMigrationRequired`/`err.encryptedRequired`/backup keys; tests 255
+    files/3411; mobile local cache/outbox/notification payload sealing remains
+    separate gap.
+  - **desktop `df329981`:** `StorageMode::Plain`/`Vault::Plain` removed,
+    register always encrypted password+PIN, plain login/session
+    `EncryptedStorageRequired` friendly migration, old plain `desktop.json`
+    refused in memory not deleted, cache always sealed, plain labels/gates
+    removed; tests core 249+28+6/app 101/ffi 22.
+- **Web mobile visual parity + quiet loading:** V1 `e1dd2c9e` (shell MobileBar
+  removed, inbox search pill + 5 tabs All/Unread/Archived/Starred/Snoozed,
+  quiet empty, long-press sheet, 60 px FAB + 48 px action pills clip pal/New
+  chat/Connect source/Mark all read, Starred/Pin, mobile More hidden; floating
+  dock capsule 12 px inset/56 px/r28/accent pill/13 px label Messages `/app`/
+  clip pal/Settings/Account sheet omitting Experimental; desktop spine/rail/
+  3-pane preserved); V2 `8fdbe642` (52 px safe-area header avatar/title→
+  details, 28 px sender avatar/name in groups, 1 px/10 px spacing, compact
+  56×36 borderless typing bubble, hidden mobile action pill + long-press/
+  context sheet, 44 px borderless composer pill attach/camera in-pill, mobile
+  schedule via attach menu, filled accent mic; call button omitted no web call
+  handler; desktop preserved; tests 78/1164); V3 `8ae5c9ef` (auth underline
+  Field + signal/pink button + Change-server `/setup`, unlock no letterhead/
+  tagline, LegalLinks subtle all viewports, TranslationFeedback hidden `<md`,
+  serverURL+language order, settings 54 px header/search/grouped 56 px index +
+  `/app/settings/[section]` panels reachable with anchors & Drive `?drive=`
+  redirects preserving hash/query; desktop long-scroll preserved `md+`;
+  loading PpipacMark spectacles 1.4 s breathe no bar; quick-PIN/biometric web
+  absence caveat; register/setup still boxed; tests 83/1208). Loading shipped
+  on mobile `9b67623d` (tests 250/3369), web `2ed37f58` (tests 76/1146),
+  desktop `170ee058` (vector spectacles `app/loading.rs`, title ppipac,
+  theme-aware accent/ink, breathing 1.4 s, reduce motion; app 109); rule
+  `63105d5f` in `docs/UI-GUIDELINES.md` + AGENTS/web AGENTS/design/CLIENT-
+  PARITY/TODO links.
+- **Deploys/releases:** web deploy 2027-01-01 06:37:19 CET, backup
+  `/tmp/opencode/ppipac-deploy-20270101-063719` (env 0600, sqlite, server/web/
+  bridge, clippal backup, `assistant.key` backup 0600); server release sha
+  `835989c3…`, tests 917/0/1 ignored; bridge 34/421 + Baileys patch verified
+  runtime `getPairingCodePlatform(["ppipac","Android","13"])` →
+  `{"id":"1","display":"Android (ppipac)"}`; web BUILD_ID
+  **`ArkcGmoZvWgoRkPU5PPhr`** (86 files/1235, 22 routes; markers connect./
+  private_reply/encrypted_required/Encrypted/system.activity/PpipacMark/
+  navigator.share/pollStateRules/transcribeMessage/plain_migration_required/
+  migrate-storage). Clippal migration verified: rows 206/files 26, users table
+  rebuilt CHECK encrypted all 6 encrypted legacy_plain 0, clippal vault
+  `kek_source:server`, 208 messages/206 non-null encrypted, 26/26 media PPIPAC1,
+  `encryption_migrated_v1`, internal agent messages/context/users/media verified
+  no token logged, decrypted media hash matches pre-migration backup, agent
+  alive; human vaults sha unchanged mode 600/sessions preserved (`jachymsolta`/
+  `dandul`; `damura30` error `pairing_expired` preserved); stack PIDs alive
+  ports 18090-18103 health 200, whisper ready=true, logs clean, Caddy
+  unchanged; public health/showcase/Laravel/OTA 0.9.4/latest 0.9.6-66/`/dl`/
+  `/i`/i.sh OK; `app.ppipac.solta.tech` NXDOMAIN; WA pairing APIs unauth 401,
+  bridge token GET pairing 200 idle for 3 users; POST register plain → 400
+  encrypted_required user count 6; vault locked after restart → PIN unlock.
+  OTA runtime 0.9.4 latest **`95ca137d-c1ec-5198-a51b-12e1532e80c5`**, createdAt
+  `2027-01-01T05:34:49.907Z`, bundle 12,284,244 B, hash
+  `63187P-CaGOf0jsgMdUiISdBVfCEJ0ICtLWDrfTw0_w`, 42 assets, backup
+  `/tmp/opencode/ota-0.9.4-android-backup-pre-private-wa-encrypted`; markers
+  privateReply helpers/connect/pairing/PpipacMark/
+  `auth.plainMigrationRequired`/`err.encryptedRequired` + prior; APK 0.9.6/66
+  unchanged. Desktop **0.2.13** `9f4bde9c`, tag `desktop-v0.2.13`, workflow
+  `53095149554` success 5/5, 14 assets; tests core 249+28+6/app 109/ffi 22;
+  linux sha/`--help` 0.2.13/`--check-update` verified; host self-update pending.
+- **Business plan/promo:** `promo/business-plan.html` 15 pages/38 sources +
+  `/tmp/opencode/ppipac-business-plan-2027.html` + `promo/business-plan-
+  summary.txt`; recommended pricing (Free self-host core; Pro Hosted 9 €/mo or
+  84 €/yr; Self-host Pro licence 129 € early 99 €; Setup 249 €; Team 7 €/seat/
+  mo; Agency 149–299 €/mo + onboarding 600–1200 €; Orbit kit 49 € early 39 €);
+  base 22,590 € revenue/18 mo, M18 MRR ~1570 €, cash 8660 € before owner pay;
+  emailed via `msmtp -a bot --from=jachym@solta.tech` exit 0 with HTML body +
+  attachments. Promo videos pending: AI generator unavailable (`Insufficient
+  credits`); local ffmpeg promo MP4 + promo page/scripts pending (rate-limited
+  retries) — scripts/videos not delivered yet. Mail workaround: use
+  `msmtp -a bot --from=jachym@solta.tech`.
+- **Open:** `/api/v1/export` decrypted plaintext JSON decision pending user;
+  mobile local cache/outbox/notification payload sealing separate gap; existing
+  linked WA sessions keep Chrome label until fresh unlink+re-pair; live
+  WhatsApp Android (ppipac) label + real-device private-reply QA pending;
+  `damura30` retry after deploy; desktop no scheduled private reply; web
+  quick-PIN/biometric absent; register/setup boxed fields; `app.ppipac.solta.tech`
+  NXDOMAIN + djt-group DNS blockers; Cloudflare TTL; desktop host self-update;
+  Orbit threads-search/QA/budget pending; Blood waiting; daily digest findings
+  pending; skips pending OK.
+
 ### "Chat updated." system-message fix, desktop 0.2.12, OTA `eff06d3f`, web deploy `lvZ_L8AlUstCZflI-mE-y` (2027-01-01 batch)
 
 - **Root cause:** Instagram `action_log` rows produced a generic divider in

@@ -126,6 +126,17 @@ bridge protocol (not part of the public API).
 >   source/owner + bridge success else 409, create/send reject unsupported
 >   expiry); notification avatars on all push paths with signed
 >   `avatar`/`sender_avatar`, ETag/Cache-Control/304 (`b28d3010`).
+> - 2027-01-01 final batch: recoverable WhatsApp pairing
+>   (`GET /api/v1/whatsapp/pairing`, `POST /pairing/{refresh,subscribe,
+>   abandon}`, WS replay `whatsapp.pairing_state`+`whatsapp.pairing_code`,
+>   Android (ppipac) identity via Baileys patch), native private replies
+>   (`private_reply_message_id` on send/scheduled, encrypted
+>   `quoted_snapshot.private_reply`, `409 private_reply_unsupported` details
+>   `fallback:"text_prefix"`), encrypted-only storage
+>   (`POST /api/v1/auth/migrate-storage`, `400 encrypted_required` legacy
+>   plain login/session `403 plain_migration_required`), clippal server-managed
+>   encrypted vault + `/internal/agent/{clip-pal/*,users,gen-z}` loopback
+>   `AGENT_TOKEN` routes. See sections below.
 >
 > Check the OpenAPI file for exact request/response shapes.
 
@@ -137,8 +148,9 @@ bridge protocol (not part of the public API).
 | GET | `/api/v1/instance` | no | First-run state, public URL, account cap, registration availability |
 | POST | `/api/v1/setup` | no | First-run setup; creates the owner and stores instance settings |
 | PATCH | `/api/v1/instance` | owner | Change `public_url` and/or `max_users` (`0` = unlimited) |
-| POST | `/api/v1/auth/register` | no | Create account; client-generated vault for encrypted mode |
+| POST | `/api/v1/auth/register` | no | Create account; requires a client-generated encrypted vault (`400 encrypted_required` for plain) |
 | POST | `/api/v1/auth/username` | no | Is this name free, and is the instance still open? Call before the vault KDF |
+| POST | `/api/v1/auth/migrate-storage` | no | One-time conversion of a legacy plain account (`username`, `password`, encrypted `vault`, `dek_b64`); `409 already_encrypted`, `409 vault_mismatch`, `403 plain_migration_required` on the legacy account's normal login/session until migrated |
 | POST | `/api/v1/auth/login` | no | Password login; returns user, token, and vault |
 | POST | `/api/v1/auth/unlock` | yes | Send DEK over TLS; verifies and caches it in memory |
 | POST | `/api/v1/auth/password` | yes | Change the account password (`current_password`, `new_password`, and `vault` re-wrapped with the new password when it unlocks the vault); ends every other session. `403 wrong_password`, `400 vault_required` |
@@ -795,25 +807,41 @@ All rule routes return `423` while the vault is locked.
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| POST | `/api/v1/whatsapp/session` | yes | Start/resume pairing; optional `{ "phone_number": "420777123456" }` asks for a code instead of a QR |
+| GET | `/api/v1/whatsapp/pairing` | yes | Recoverable pairing state for the authenticated user (`WhatsAppPairing`, `Cache-Control: no-store`) |
+| POST | `/api/v1/whatsapp/session` | yes | Start/resume pairing; optional `{ "phone_number": "420777123456" }` asks for a code instead of a QR; idempotent for same-number active code |
 | GET | `/api/v1/whatsapp/status` | yes | Connection state |
+| POST | `/api/v1/whatsapp/pairing/refresh` | yes | Explicitly request a fresh code/QR (`phone_number?`, `replace?`); `409 already_linked` without explicit `replace:true`, `429 rate_limited` during cooldown |
+| POST | `/api/v1/whatsapp/pairing/subscribe` | yes | Re-emit `whatsapp.pairing_state` + valid `whatsapp.pairing_code` to the owner's WS subscribers and return current state |
+| POST | `/api/v1/whatsapp/pairing/abandon` | yes | Abandon unfinished pairing and clear code (alias of `/whatsapp/stop`; connected/reconnecting untouched) |
 | POST | `/api/v1/whatsapp/stop` | yes | Abandon an unfinished pairing attempt (never stops a connected account) |
 | POST | `/api/v1/whatsapp/logout` | yes | Unlink and delete credentials |
 | GET | `/api/v1/whatsapp/contacts` | yes | Synced contacts |
 
-The pairing code is valid for about a minute (`PAIRING_CODE_TTL_MS` in the
-bridge); `whatsapp.pairing_code` carries `expires_at`, and the screen asks for a
-new code before that runs out. A failed attempt reports `last_error` (a full
-sentence with the next step) plus `last_error_code`, one of `pairing_expired`,
-`pairing_rejected`, `pairing_wrong_number`, `pairing_rate_limited`,
-`pairing_unavailable`, `device_removed`, `logged_out`, `network`. The code is
-transient: after a reload only `last_error` survives.
+Pairing state is recoverable per user (`bd419f93`). `WhatsAppPairing` carries
+`phase` (`idle|starting|code_ready|qr|linked|expired|failed|abandoned|
+unavailable`), `active`, `code` (only while `code_ready` and unexpired; never
+persisted while expired/invalid and never logged), `phone_number`,
+`expires_at`, `retryable`, `error`, `error_code` (`pairing_expired`,
+`pairing_timeout`, `already_linked`, `unsupported`, `pairing_rate_limited`,
+`pairing_wrong_number`, `pairing_rejected`, `pairing_unavailable`,
+`device_removed`, `logged_out`, `network`, …), `device_name`,
+`linked_device_name` (real server-provided label, never invented), and
+`updated_at`. `POST /api/v1/whatsapp/session` returns
+`{status, pairing}`; a same-number active code is not stopped/restarted.
+WS replays `whatsapp.pairing_state` and `whatsapp.pairing_code` on subscribe/
+reconnect (fields `code`, `phone_number`, `expires_at`, optional `phase`,
+`retryable`, `device_name`, `linked_device_name`). Expiry becomes
+`phase:"expired"` / `pairing_expired`; timeout/401 wipe creds and surface
+`last_error_code`; stop/abandon clears the code; restart reconciliation
+reports `unavailable`/retryable. Code is short-lived (`PAIRING_CODE_TTL_MS`,
+about a minute in the bridge; clients keep the full TTL, show countdown and
+offer explicit refresh rather than silently wiping a live socket).
 
-Pairing semantics (`9253b1a4`): explicit phone pairing or QR restart sends
-`replace:true`, which wipes old registered credentials only on that explicit
-action and issues a fresh code/QR; a direct pair without `replace` when creds
-are already linked returns `400 already linked`; automatic reconnect never
-wipes credentials. Connection states include `reconnecting` for transient
+Pairing semantics (`9253b1a4`): explicit refresh/phone pairing or QR restart
+may send `replace:true`, which wipes old registered credentials only on that
+explicit action and issues a fresh code/QR; a direct pair without `replace`
+when creds are already linked returns `409 already_linked`; automatic reconnect
+never wipes credentials. Connection states include `reconnecting` for transient
 auto-reconnect/start of registered accounts (`pairing` only unregistered,
 `disconnected` only explicit stop/logout; terminal 401/`device_removed`/
 `logged_out` become `error` with code and wipe). `GET /status` and status
@@ -823,13 +851,18 @@ server drops stale events by sequence and transitions transient
 `WHATSAPP_DISCONNECT_GRACE_MS` (default 15000 ms), terminal errors immediately.
 `start` is idempotent/live-aware, `stop` protects live connected/reconnecting
 sessions, `resume` uses the live bridge or stored connected/reconnecting
-respecting `logged_out`. Device name (`1defb6ce`): `WA_DEVICE_NAME` defaults
-to `ppipac` (1–32 chars `[A-Za-z0-9 ._-]`, invalid fails android startup; web
-pairing unchanged); with `WA_BROWSER=android` WhatsApp shows the linked device
-as `Android (ppipac)` (tuple `[deviceName,"Android",androidVersion]`, Chrome/
-Ubuntu iteration preserved, `companion_platform_id=1`, view-once
-classification intact); existing pairs keep their old label until fresh
-re-pair.
+respecting `logged_out`. Device identity (`1defb6ce`, fixed `6d7823d9`):
+`WA_DEVICE_NAME` defaults to `ppipac` (1–32 chars `[A-Za-z0-9 ._-]`, invalid
+fails android startup; web pairing unchanged); the WhatsApp bridge sends a
+plain tuple `["ppipac","Android","13"]` plus the Baileys 7.2.3 patch
+(`services/whatsapp-bridge/patches/baileys+7.2.3.patch`, applied postinstall/
+prebuild and copied before `npm ci` in Docker) announcing
+`companion_platform_id="1"` and
+`companion_platform_display="Android (ppipac)"`; QR uses Android pairing index
+9 and DeviceProps `os=ppipac`/ANDROID_PHONE/Android UA. With the web fallback
+(`WA_BROWSER=web`) Chrome/Ubuntu iteration is preserved. Existing linked pairs
+keep their old label (e.g. Chrome) until a fresh unlink + re-pair; live
+WhatsApp acceptance of the Android (ppipac) label is pending device QA.
 
 ### Self-update downloads
 
@@ -961,7 +994,8 @@ handle unknown event types gracefully and rely on `/sync` for a durable log.
 | `presence` | `chat_id`, `user_id`, `status`, `timestamp` | Online/offline |
 | `typing` | `chat_id`, `user_id`, `is_typing`, `timestamp` | Typing indicator |
 | `whatsapp.qr` | `qr`, `expires_at` | Pairing QR payload |
-| `whatsapp.pairing_code` | `code`, `phone_number`, `expires_at` | 8-character code for "Link with phone number" |
+| `whatsapp.pairing_code` | `code`, `phone_number`, `expires_at`, optional `phase`, `retryable`, `device_name`, `linked_device_name` | 8-character code for "Link with phone number" (replayed while valid) |
+| `whatsapp.pairing_state` | `WhatsAppPairing` | Pairing phase/state change or WS replay after connect/subscribe (`phase`, `active`, `code`, `phone_number`, `expires_at`, `retryable`, `error`, `error_code`, `device_name`, `linked_device_name`, `updated_at`) |
 | `whatsapp.status` | WhatsApp status object | Bridge connection changed |
 | `vault.locked` | `{}` | DEK dropped; data routes return `423` until unlocked |
 | `vault.unlocked` | `{}` | DEK available again |
@@ -1265,11 +1299,39 @@ broadcast. Repeated calls return the same chat. The response is the chat DTO.
 Known limitation: a DM whose stored remote id is still LID-only is not resolved
 to its phone JID before sending through the bridge.
 
-Cross-chat quoting is not reliable on WhatsApp: a DM cannot quote a group
-message by id, so sending into the opened chat must use plain text (optionally
-with a textual quote prefix), not `reply_to` pointing at the group message.
-`POST /chats/{id}/messages` rejects `reply_to` from another chat with `400
-reply_to must belong to the same chat`.
+Native cross-chat quoting is supported (`c38b114f`, `2c47fbcd`, `ab66ea4e`):
+send `private_reply_message_id` (the id of the incoming group message in
+another group chat) on `POST /api/v1/chats/{id}/messages` or
+`POST /api/v1/scheduled` in the direct chat with that sender. It is mutually
+exclusive with `reply_to` (`400 invalid_private_reply` when combined or when
+the source message/chat is missing, deleted, hidden, left, lacks a network id,
+or the DM has no peer). The server validates the target is a direct chat of
+the same WhatsApp account, the source is an incoming group message in another
+group, the sender is not you, and the DM peer matches the source sender through
+LID/PN aliases; errors are `private_reply_not_direct`,
+`private_reply_not_group`, `private_reply_self`, `private_reply_peer_mismatch`
+(403), and `invalid_private_reply` (400). Sources/accounts without
+`capabilities.private_reply` (or cross-source/mismatched setups) return `409
+private_reply_unsupported` with `details: {"source":"…","fallback":
+"text_prefix"}` so clients can fall back once to a clean localized plain-text
+quote prefix without a raw `> Sender:` block. On success the stored message has
+a real cross-chat `reply_to` plus encrypted `raw_metadata.quoted_snapshot`
+carrying `private_reply:true`, bounded `source_chat_id`/`source_chat_title`,
+`source_sender_id`/`source_sender_name`, `source_message_id`/
+`source_remote_id`/`source_kind`/`source_text_snapshot` and media/view-once/
+deleted flags (view-once/deleted content redacted; sender/group/text capped).
+Hydration allows the flagged cross-chat target and exposes flat reply source
+fields; same-chat replies are unchanged. The bridge payload carries
+`reply_to_chat_remote_id`, `reply_to_participant` and sanitized
+`reply_to_snapshot`; the WhatsApp bridge builds explicit `contextInfo`
+(`stanzaId`, source `remoteJid`, `participant`, sanitized `quotedMessage`),
+prefers cache hits and falls back to the snapshot on cache miss (including
+synthetic poll quote keys), with view-once/deleted/media-safe snapshots. Web,
+mobile and desktop render native quote cards with source sender·group and
+tap-to-jump; legacy stored `> ...` messages render as a styled blockquote.
+Desktop has no scheduled `private_reply_message_id` flow yet; real-device QA is
+pending. Clients persist the same `client_id` when retrying a private reply so
+a 409 fallback is sent once.
 
 ### Snooze, send later, reminders
 
@@ -1285,8 +1347,11 @@ chat in place and returns its reason; after success the chat is omitted from
 `/chats`, `/bootstrap` and `/sync`, and a reconnect event cannot resurrect it.
 
 Scheduled messages are queued server-side. `POST /scheduled`
-`{chat_id,text?,media_ids?,reply_to?,thread_id?,send_at,idempotency_key?}`
-returns `201`; the key is scoped to the user, so replaying it returns the same
+`{chat_id,text?,media_ids?,reply_to?,private_reply_message_id?,thread_id?,
+send_at,idempotency_key?}` returns `201`; `private_reply_message_id` is the
+native cross-chat quote source (see [Private replies](#private-replies); same
+validation/409 fallback as direct send, mutually exclusive with `reply_to`,
+and stored encrypted in the scheduled row). The key is scoped to the user, so replaying it returns the same
 row. `send_at` must be in the future and within one year. `PATCH` moves a
 pending row; `DELETE` cancels it; `POST /scheduled/{id}/retry` re-queues a
 failed row. The worker sends through the normal bridge path, then stores the
@@ -1410,23 +1475,21 @@ bridge must call the server directly because reverse proxies block
 `/internal/*`; it must never use `public_url`. `POST /api/v1/whatsapp/session`
 sends `{INTERNAL_URL}/internal/bridge/events` and `INTERNAL_URL` to the bridge.
 
-That request takes an optional body. `{ "phone_number": "420777123456" }`
-(digits with the country code; `+`, spaces and dashes are stripped) makes the
-bridge call Baileys' `requestPairingCode`, so the phone can link without a
-camera: WhatsApp → Linked devices → Link with phone number. The bridge answers
-`202` with the usual `{ "status": … }` and pushes the code over the WebSocket as
-`whatsapp.pairing_code`, because a code is short-lived and is never stored.
-`{"restart": true}` drops an existing pairing socket first, so a new QR or code
-is issued; a request that carries `phone_number` always restarts. Neither the
-server nor the bridge guesses a country code: the mobile app resolves a locally
-typed number (for example `792 266 256` in Czechia) against the device locale
-and sends the digits with the prefix.
+The pairing code is requested on the first `qr` update; see [WhatsApp](#whatsapp)
+for the recoverable pairing state/endpoints. `POST /whatsapp/session` with
+`phone_number` returns `202` `{status, pairing}` and pushes the code while
+valid. `{"restart": true}` requests an explicit fresh attempt (idempotent for
+an already active same-number code); a request carrying `phone_number` starts
+or refreshes that phone pairing. Neither the server nor the bridge guesses a
+country code: the mobile app resolves a locally typed number (for example
+`792 266 256` in Czechia) against the device locale and sends the digits with
+the prefix.
 
 The bridge asks for the code on the first `qr` update, not right after
 `makeWASocket`: Baileys can only send that node once the WhatsApp handshake is
 done, so an eager call fails with `Connection Closed`. While a code is pending
 the bridge does not forward QR images; if the handshake never reaches that
-point it reports `last_error` after 30 seconds.
+point it reports `last_error` after 30 seconds/`pairing_timeout`.
 
 Baileys writes the phone into the credentials before it sends the pairing
 request, so a request that fails leaves a half-paired identity behind. The
@@ -1477,8 +1540,17 @@ Content-Type: application/json
 }
 ```
 
-Plain mode uses `"storage_mode": "plain"` and a `{ "version": 1, "mode": "plain" }`
-vault (or omits it). The UI must warn clearly that content is unencrypted.
+Plain storage mode has been removed (`2d668da2`): only
+`"storage_mode":"encrypted"` with an encrypted `vault` is accepted (omitting
+storage_mode also requires an encrypted vault). Sending plain or omitting the
+vault returns `400 encrypted_required`; the UI no longer offers an unencrypted
+choice. Legacy plain rows from older databases are flagged and cannot log in:
+normal login/session returns `403 plain_migration_required` until the client
+completes one-time `POST /api/v1/auth/migrate-storage` with the account
+password, a new encrypted vault and the raw DEK matching its verifier (`409
+already_encrypted` if already migrated, `409 vault_mismatch` if a different
+migration vault was already written). The migration encrypts existing plaintext
+storage with that DEK and clears the flag.
 
 ### Login and unlock
 
@@ -1690,7 +1762,7 @@ Authorization: Bearer pp_…
 
 ```json
 {
-  "user": { "id": "2f1c…", "username": "alice", "storage_mode": "plain", "created_at": "…" },
+  "user": { "id": "2f1c…", "username": "alice", "storage_mode": "encrypted", "created_at": "…" },
   "chats": [
     {
       "chat": { "id": "8b2c…", "title": "Bob", "source": "whatsapp", "last_message_preview": "hi", "…": "…" },
@@ -1881,7 +1953,8 @@ First event after connecting:
 | `presence` | `chat_id`, `user_id`, `status`, `timestamp` | Online/offline |
 | `typing` | `chat_id`, `user_id`, `is_typing`, `timestamp` | Typing indicator |
 | `whatsapp.qr` | `qr`, `expires_at` | Pairing QR payload |
-| `whatsapp.pairing_code` | `code`, `phone_number`, `expires_at` | 8-character code for "Link with phone number" |
+| `whatsapp.pairing_code` | `code`, `phone_number`, `expires_at`, optional `phase`, `retryable`, `device_name`, `linked_device_name` | 8-character code for "Link with phone number" (replayed while valid) |
+| `whatsapp.pairing_state` | `WhatsAppPairing` | Pairing phase/state change or WS replay after connect/subscribe (`phase`, `active`, `code`, `phone_number`, `expires_at`, `retryable`, `error`, `error_code`, `device_name`, `linked_device_name`, `updated_at`) |
 | `whatsapp.status` | WhatsApp status object | Bridge connection changed |
 | `vault.locked` | `{}` | DEK dropped; data routes return `423` until unlocked |
 | `vault.unlocked` | `{}` | DEK available again |
@@ -1992,6 +2065,9 @@ and can map failures to structured errors.
   "remote_id": "1203…@s.whatsapp.net",
   "text": "hello",
   "reply_to_remote_id": null,
+  "reply_to_chat_remote_id": null,
+  "reply_to_participant": null,
+  "reply_to_snapshot": null,
   "view_once": false,
   "client_id": "local-outbox-entry-123",
   "media": {
@@ -2006,6 +2082,15 @@ and can map failures to structured errors.
 // SendResult
 { "remote_message_id": "3EB0…", "timestamp": "2026-12-02T18:00:00Z" }
 ```
+
+For a native private reply the server resolves `private_reply_message_id` on
+send/scheduled rows and forwards `reply_to_chat_remote_id`,
+`reply_to_participant` and a sanitized `reply_to_snapshot` (same-chat replies
+keep `reply_to_remote_id`). WhatsApp builds explicit `contextInfo` (`stanzaId`,
+source `remoteJid`, `participant`, sanitized `quotedMessage`), prefers its
+quoted-message cache and falls back to the snapshot on cache miss (including a
+synthetic quoted key for polls); normal/same-chat sends are unchanged, and
+view-once/deleted/media snapshots are redacted/safe.
 
 `client_id` is optional (≤200 codepoints). Bridge-meta and bridge-chat keep a
 per-account in-memory `SendIdempotency` map keyed `JSON([remote_id, client_id])`
@@ -2190,12 +2275,27 @@ Internal endpoint summary:
 | PUT | `/internal/accounts/:accountId/instagram/credentials` | `{session, base_version}` | `{updated:true, credentials_version}` or `{updated:false, reason, credentials_version}` (423 when locked) |
 | POST | `/internal/agent/notify` | `{user?, text, idempotency_key?}` (`x-agent-token` or bearer) | `{delivered, chat_id, message_id}` |
 | POST | `/internal/agent/typing` | `{user?, is_typing}` (`x-agent-token` or bearer) | `{ok:true}` |
+| POST | `/internal/agent/clip-pal/messages` | `{since_rowid?, limit?}` (`x-agent-token` or bearer) | decrypted incoming clip-pal DM rows |
+| POST | `/internal/agent/clip-pal/context` | `{chat_id, limit?}` | decrypted recent chat rows |
+| GET | `/internal/agent/clip-pal/media/{media_id}` | — | decrypted media bytes |
+| GET | `/internal/agent/users` | — | `{users:[{id,username}]}` |
+| POST | `/internal/agent/gen-z` | `{username}` | `{enabled}` |
 
 The `/internal/agent/*` routes use the separate `AGENT_TOKEN` (never a bridge
-token) and are reachable only from loopback when the listener binds beyond
-loopback. `notify` posts a DM from clip pal with push notification; `typing`
-broadcasts a `typing` WebSocket event to the target's assistant DM and ignores a
-locked or missing target chat.
+token, empty fails closed) and are reachable only from loopback when the
+listener binds beyond loopback (non-loopback peers get 403 even with the token).
+`notify` posts a DM from clip pal with push notification; `typing` broadcasts a
+`typing` WebSocket event to the target's assistant DM and ignores a locked or
+missing target chat. Clip-pal scripts (`scripts/lib/clip-pal-server.mjs`) fetch
+messages/context/media/users through these authenticated loopback routes only —
+they no longer read the clippal SQLite DB or media files directly; `--db`/
+`--server-db` were removed and the server must be running. The token is never
+logged. `clippal` is a reserved instance account (cannot be registered or
+signed into with a password) whose vault is server-managed: `data/assistant.key`
+is a 0600 base64 32-byte master key, Argon2id-derived KEK wraps the DEK
+(`kek_source:"server"`), and the server unlocks it internally at startup so
+assistant/engine/scheduler work without a PIN. Back up that key with the
+clippal data; losing it loses clippal history.
 
 Profile-picture lookups are contract-sensitive: an explicit no-photo is
 `200 {"remote_id":"…","url":null}` (empty/non-http(s) URLs also normalize to
@@ -2238,9 +2338,10 @@ bridge keeps the serialized rotated state in a 0600 pending file under its state
 directory and replays it on the next start unless a higher generation supersedes
 it.
 
-`creds` is WhatsApp auth-state JSON, at most 2 MiB. In encrypted mode the server
-encrypts it with the user's DEK and AAD bound to the user + `whatsapp.creds`
-before writing `whatsapp/creds.enc`; in plain mode the JSON is written directly.
+`creds` is WhatsApp auth-state JSON, at most 2 MiB. Storage is encrypted-only:
+the server encrypts it with the user's DEK and AAD bound to the user +
+`whatsapp.creds` before writing `whatsapp/creds.enc` (plain mode was removed;
+legacy accounts must migrate via `POST /api/v1/auth/migrate-storage`).
 `404` when no credentials exist and `423` while the vault is locked. The bridge
 must validate the user id as a UUID and the blob size before using it.
 

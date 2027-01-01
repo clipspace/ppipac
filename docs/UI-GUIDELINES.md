@@ -42,6 +42,13 @@ report.
 Do: `[ppipac mark]  ·  subtle indicator` + visually hidden `Loading`.
 Don't: logo, headline, three-line welcome/status paragraph, progress essay.
 
+Implemented on all three clients (2027-01-01 final batch): mobile `9b67623d`
+(BootScreen/layout/update/restore, PpipacMark, hidden a11y label, reduce
+motion), web `2ed37f58` (`LoadingScreen` + `app/loading.tsx`, logo only, hidden
+load copy, a11y), desktop `170ee058` (`Screen::Loading` vector spectacles mark
+in `app/loading.rs`, title ppipac, theme-aware accent/ink, 1.4 s breathing,
+reduce motion). See `docs/CLIENT-PARITY.md` for the batch matrix.
+
 ## Empty, error, offline, permission, queued, sync
 
 - **Empty state:** one clear icon + a short label, optionally one short action

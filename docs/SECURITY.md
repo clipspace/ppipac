@@ -38,6 +38,7 @@ Out of scope for this build (documented for later phases):
 | Vault PIN / KEK | Critical | Client only; never sent to the server |
 | Account password | High | Argon2id hash in `server.db` |
 | Session tokens | High | Client; hash stored in `server.db` |
+| Assistant master key (`clippal`) | Critical | `data/assistant.key` (0600, base64 32 bytes; server-managed encrypted vault; loss = clippal history loss) |
 | Metadata (ids, timestamps, sizes, receipts) | Medium | Plaintext in per-user `messages.db` |
 | Bridge shared token | High | Server and bridge environment |
 
@@ -112,8 +113,19 @@ PIN ──Argon2id(salt, m, t, p)──► KEK (32 bytes)
   It must not be usable to recover the DEK. It is
   `HMAC-SHA256(DEK, "ppipac:v1:verifier:" || username)`, stored base64. The
   client computes it at registration; the server recomputes it on unlock.
-- **Plain mode** stores `{"version":1,"mode":"plain"}` in `vault.json`; no DEK
-  exists. This is an explicit, visible choice, not a silent fallback.
+- **Plain mode removed (`2d668da2`, 2027-01-01):** old
+  `{"version":1,"mode":"plain"}` vaults are no longer accepted (`400
+  encrypted_required` on register/setup; legacy plain accounts get `403
+  plain_migration_required` on login/session until one-time `POST
+  /api/v1/auth/migrate-storage` supplies a new encrypted vault + DEK and the
+  server re-encrypts existing storage). Clients refuse old plain vaults in
+  memory (never delete them) with a migration message. The live `clippal`
+  account uses a server-managed encrypted vault: `data/assistant.key` is a
+  0600 base64 32-byte master key, Argon2id-derived KEK wraps its DEK
+  (`kek_source:"server"`), and the server unlocks it internally at startup.
+  Back it up with the clippal data; **losing that key loses clippal history**.
+  `/api/v1/export` still returns decrypted JSON by design (pending product
+  decision).
 
 ### Vault file
 
@@ -133,14 +145,9 @@ PIN ──Argon2id(salt, m, t, p)──► KEK (32 bytes)
 }
 ```
 
-Plain mode:
-
-```json
-{ "version": 1, "mode": "plain" }
-```
-
 The server validates the vault's shape and stores it verbatim. It does not
-rewrite KDF parameters.
+rewrite KDF parameters except the explicit `kek_source:"server"` vault for the
+reserved `clippal` assistant account.
 
 ## Unlock flow and memory handling
 
@@ -309,6 +316,13 @@ The bridge must run on the same host (default) or a trusted private network.
 - Baileys is an unofficial client. Account bans are possible. Do not use a
   primary WhatsApp number without accepting that risk.
 
+- **Quoted snapshots/private replies:** cross-chat private reply snapshots are
+  stored encrypted in `raw_metadata.quoted_snapshot` with view-once/deleted
+  content redacted and bounded sender/group/text fields; media bytes are never
+  embedded. Bridge payloads carry sanitized snapshots only. `/api/v1/export`
+  returns decrypted JSON (owner-scoped, no-store) and remains a pending product
+  decision for full plaintext minimization.
+
 ### Messages for a locked vault
 
 A message that arrives while the vault is locked is stored in `server.db`
@@ -372,8 +386,13 @@ datacenter DEK. That is phase 5 and out of scope now.
   may contain decrypted temp files if the implementation is careless; phase 1
   must avoid plaintext temp files.
 - Protect backups separately. Losing the vault data plus PIN means losing
-  everything; losing the PIN alone also means losing everything.
-- Rotate `BRIDGE_TOKEN` if it leaks and restart both services.
+  everything; losing the PIN alone also means losing everything. Back up
+  `data/assistant.key` (0600) together with the clippal data — without it the
+  server-managed clippal vault cannot be opened and clippal history is lost.
+- Rotate `BRIDGE_TOKEN` if it leaks and restart both services. Rotate
+  `AGENT_TOKEN` too; the `/internal/agent/*` routes accept it only over
+  loopback (non-loopback peers are refused when bound beyond loopback) and
+  never log it.
 - If the host is compromised while unlocked, assume all content is compromised.
 
 ## Instance ownership and registration

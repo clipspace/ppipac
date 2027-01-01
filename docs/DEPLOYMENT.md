@@ -896,3 +896,103 @@ An OpenCode automation keeps the bridge/source adapters fresh:
   NXDOMAIN, djt-group old Vercel/CNAME); Cloudflare edge TTL; desktop host
   self-update; vault unlock live tests (cleanup migration + STT + IG Range
   206); daily digest security findings pending.
+
+## 15. 2027-01-01 final batch — pairing recovery/Android (ppipac), private replies, encrypted-only, web parity, quiet loading; deploy `063719`, OTA `95ca137d`, desktop 0.2.13
+
+### Build/deploy steps
+
+1. **Back up first:** `deploy/.env` (0600), `server.db`, `server/` data,
+   `web/.next`, bridge files, `clippal` data and `data/assistant.key` (copy
+   mode 0600); this deploy backup is
+   `/tmp/opencode/ppipac-deploy-20270101-063719`.
+2. **Server:** build `ppipac-server` from `beta`; deploy dump `clippal` and
+   rebuild the `users` table with `CHECK(storage_mode='encrypted')` +
+   `legacy_plain` (migration is idempotent on startup). New DB rules:
+   register/setup require an encrypted vault (`400 encrypted_required`);
+   legacy plain login/session returns `403 plain_migration_required` until
+   `POST /api/v1/auth/migrate-storage`; plain storage mode is gone.
+   **`data/assistant.key`** is a 0600 base64 32-byte master for clippal's
+   Argon2id server-managed vault (`kek_source:"server"`, auto-unlocked in
+   memory at startup). Never log or print it. **Losing that key loses clippal
+   history; keep it with the clippal backup.**
+3. **WhatsApp bridge:** `npm ci` (postinstall applies
+   `services/whatsapp-bridge/patches/baileys+7.2.3.patch`; prebuild hook also
+   applies it; the Dockerfile copies the patch before `npm ci`) so Baileys
+   7.2.3 exports `companion_platform_id="1"` +
+   `companion_platform_display="Android (ppipac)"`. Verify at runtime:
+   `getPairingCodePlatform(["ppipac","Android","13"])` →
+   `{"id":"1","display":"Android (ppipac)"}`. The bridge keeps stable codes on
+   idempotent starts even with `replace:true`, exposes
+   `GET /sessions/:user/pairing` and `POST /sessions/:user/pairing/{refresh,
+   replay|subscribe,abandon}`, persists only active valid state (never logs the
+   code), reconciles restart as `unavailable`/retryable, and clears on
+   timeout/401/stop. Per-user isolation is preserved. Fallback identity:
+   `WA_BROWSER=web`.
+4. **Web:** build from `beta`; deploy `.next` and restart. The new server also
+   exposes `GET /api/v1/whatsapp/pairing`,
+   `POST /api/v1/whatsapp/pairing/{refresh,subscribe,abandon}` and WS replay
+   `whatsapp.pairing_state`+`whatsapp.pairing_code`; clients recover on
+   reconnect/focus/visibility/online without silent refresh. The web requires
+   encrypted storage only and removed plain-mode UI/fields.
+5. **Pin unlock after restart** so `encryption_migrated_v1` and clippal's
+   startup migration are verified; restarting with the vault locked leaves
+   clippal alive (server-managed key) and human vaults locked until PIN.
+
+### Verification (2027-01-01 06:37:19 CET deploy)
+
+- Server release sha `835989c3…`; tests **917 passed / 0 failed / 1 ignored**;
+  node scripts **10/10**; contracts typecheck/OpenAPI clean. Bridge
+  **34 files / 421** tests + typecheck/build; Baileys patch verified runtime
+  mapping above.
+- Web `BUILD_ID` **`ArkcGmoZvWgoRkPU5PPhr`** (86 files/1235, 22 routes) markers
+  `connect.*`/`private_reply`/`encrypted_required`/`Encrypted`/
+  `system.activity`/`PpipacMark`/`navigator.share`/`pollStateRules`/
+  `transcribeMessage`/`plain_migration_required`/`migrate-storage`.
+- **Clippal migration verified:** 206 message rows / 26 files; users table
+  rebuilt CHECK encrypted, all 6 users encrypted, `legacy_plain=0`; clippal
+  vault `kek_source:"server"`; 208 messages, 206 non-null encrypted; 26/26
+  media `PPIPAC1`; `encryption_migrated_v1`; internal agent
+  messages/context/users/media verified with no token logged; decrypted media
+  hash matches pre-migration backup; agent alive. Human vaults sha unchanged
+  mode 600 / sessions preserved (`jachymsolta`/`dandul`; `damura30` error
+  `pairing_expired` preserved).
+- Stack PIDs all alive on ports 18090–18103, health 200, whisper
+  `ready=true`, logs clean, Caddy unchanged; public health/showcase/Laravel/OTA
+  0.9.4/latest 0.9.6-66/`/dl`/`/i`/i.sh OK; `app.ppipac.solta.tech` NXDOMAIN;
+  WA pairing APIs unauth 401; bridge-token GET pairing returns 200 idle for 3
+  users; POST register plain → 400 `encrypted_required`, user count stays 6;
+  locked vault after restart unlocks with PIN.
+- Rollback: restore `server/`, `web/.next`, `deploy/.env` 0600, sqlite and
+  `clippal`/`assistant.key` backups from
+  `/tmp/opencode/ppipac-deploy-20270101-063719`, restart
+  `ppipac-stack.service` (see backup `STATE.txt`).
+
+### Releases and operations
+
+- **OTA runtime 0.9.4 latest `95ca137d-c1ec-5198-a51b-12e1532e80c5`**, created
+  `2027-01-01T05:34:49.907Z`, bundle 12,284,244 B, hash
+  `63187P-CaGOf0jsgMdUiISdBVfCEJ0ICtLWDrfTw0_w`, 42 assets, backup
+  `/tmp/opencode/ota-0.9.4-android-backup-pre-private-wa-encrypted`; markers
+  privateReply helpers/connect/pairing/PpipacMark/`auth.plainMigrationRequired`/
+  `err.encryptedRequired` + prior; APK **0.9.6 / versionCode 66** unchanged.
+- **Desktop 0.2.13** `9f4bde9c`, tag `desktop-v0.2.13`, workflow
+  `53095149554` success 5/5, 14 assets; tests core **249+28+6** / app **109** /
+  ffi **22**; Linux sha/`--help` 0.2.13/`--check-update` verified; host
+  `jachym-desktop` self-update pending.
+- **Private replies:** server accepts `private_reply_message_id` (and scheduled
+  rows), stores encrypted `quoted_snapshot` (`private_reply` + source group/
+  sender/message fields; view-once/deleted redacted); bridge sends explicit
+  `contextInfo` (`reply_to_chat_remote_id`, `reply_to_participant`,
+  `reply_to_snapshot`); unsupported sources return `409
+  private_reply_unsupported` with details `fallback:"text_prefix"`. Web/mobile
+  handle 409/legacy fallback once with the same `client_id`; desktop has no
+  scheduled private-reply flow. Real WhatsApp device QA pending.
+- **Open:** `/api/v1/export` decrypted plaintext JSON decision pending user;
+  mobile local cache/outbox/notification payload sealing gap; existing linked
+  WA sessions keep Chrome label until fresh unlink + re-pair; live Android
+  (ppipac) label + real-device private-reply QA pending; `damura30` retry after
+  deploy; web quick-PIN/biometric absent and register/setup boxed fields;
+  `app.ppipac.solta.tech` NXDOMAIN + djt-group DNS blockers; Cloudflare edge
+  TTL; desktop host self-update; Orbit threads-search/QA/budget pending; Blood
+  waiting; daily digest findings pending; promo videos pending (AI credits,
+  local ffmpeg rate-limited); parity skips pending user OK.

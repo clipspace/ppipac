@@ -144,6 +144,7 @@ ScheduledMessage {
   text: string | null            // decrypted for the owner only
   media_ids: [uuid]
   reply_to: uuid | null
+  private_reply_message_id?: uuid | null  // cross-chat group quote source
   thread_id: string | null
   send_at: string
   status: pending | sending | blocked_locked | sent | failed | canceled
@@ -372,6 +373,100 @@ migrated. New sources always have an account.
 Errors: same envelope. New codes: `unsupported_capability`, `account_not_found`,
 `bridge_unavailable`, `poll_closed`, `already_voted` (legacy: current servers
 replace a ballot instead of refusing it — see below).
+
+## 2027-01-01 final batch addenda
+
+- **Encrypted-only storage (`2d668da2`, `5458d36a`, `834407d1`, `df329981`):**
+  `StorageMode` is only `"encrypted"`; plain vaults/enum/branches are removed.
+  `/auth/register` and `/setup` require `{storage_mode:"encrypted", vault:
+  EncryptedVault}` (`400 encrypted_required` for plain/missing vault). Legacy
+  plain accounts get `403 plain_migration_required` on login/session until
+  one-time `POST /api/v1/auth/migrate-storage` (`{username, password,
+  storage_mode:"encrypted", vault, dek_b64}`; `409 already_encrypted`,
+  `409 vault_mismatch` if a different migration vault exists). DB users are
+  rebuilt with `CHECK(storage_mode='encrypted')` + `legacy_plain`. Clients show
+  a migration message/guidance and never delete old plain files/cache; caches/
+  outboxes must be sealed (web rejects unsealed cache/plaintext outbox
+  envelopes/media; desktop always seals; mobile local cache/outbox/notification
+  payload sealing remains a separate gap). `/api/v1/export` stays decrypted JSON
+  pending product decision.
+- **WhatsApp pairing recovery + Android (ppipac) identity (`6d7823d9`,
+  `bd419f93`, `e18c3802`, `ec45ea8d`, `2275385a`):** public contract adds
+  `GET /api/v1/whatsapp/pairing` returning the authenticated user's no-store
+  `WhatsAppPairing {phase,active,code,phone_number,expires_at,retryable,error,
+  error_code,device_name,linked_device_name,updated_at}` and `POST
+  /pairing/{refresh,subscribe,abandon}` (refresh accepts `phone_number?`,
+  `replace?`; `409 already_linked` without explicit `replace:true`, `429
+  rate_limited` in cooldown; abandon aliases `/whatsapp/stop` and leaves
+  connected accounts untouched). `POST /whatsapp/session` returns
+  `{status,pairing}` and is idempotent for a same-number active valid code.
+  WS events add `whatsapp.pairing_state` (same `WhatsAppPairing`) and extend
+  `whatsapp.pairing_code` with optional `phase`/`retryable`/`device_name`/
+  `linked_device_name`; `pairing/subscribe` replays state plus valid code.
+  Phases: `idle|starting|code_ready|qr|linked|expired|failed|abandoned|
+  unavailable`; errors include `pairing_expired`, `pairing_timeout`,
+  `already_linked`, `unsupported`, `pairing_rate_limited`,
+  `pairing_wrong_number`, `pairing_rejected`, `pairing_unavailable`,
+  `device_removed`, `logged_out`, `network`. DB persists only active valid
+  code and never logs it; expiry `expired`/`pairing_expired`; timeout/401 wipe;
+  restart reconciles `unavailable`/retryable; per-user isolation/cooldown.
+  Bridge `GET /sessions/:user/pairing` + `POST /sessions/:user/pairing/
+  {refresh,replay,abandon}` (subscribe alias replays), `getPairingState`/
+  `subscribePairing`/`replayPairing`/
+  `refreshPairing`/`abandonPairing`; `browser.ts` plain tuple
+  `["ppipac","Android","13"]` + Baileys 7.2.3 patch
+  (`patches/baileys+7.2.3.patch`, postinstall/prebuild, copied before `npm
+  ci` in Docker) sends `companion_platform_id="1"` /
+  `companion_platform_display="Android (ppipac)"`; QR Android index 9;
+  DeviceProps `os=ppipac`/ANDROID_PHONE/Android UA; existing linked sessions
+  keep old label until fresh unlink+re-pair; live WhatsApp acceptance pending
+  device QA; fallback `WA_BROWSER=web`. Clients never silent-refresh/wipe:
+  explicit Get new code/Stop, phone input preserved, GET+subscribe/WS replay
+  recovery, label from server `linked_device_name` (no invented Android).
+- **Native private replies (`c38b114f`, `2c47fbcd`, `ab66ea4e`, `cfaff485`,
+  `f715a89a`, `898ca704`):** `POST /chats/{id}/messages` and `POST /scheduled`
+  accept `private_reply_message_id` (id of an incoming group message in
+  another group; mutually exclusive with `reply_to`). Server validates direct
+  target + group source + same account/source + peer via LID/PN aliases; errors
+  `private_reply_not_direct`/`private_reply_not_group`/`private_reply_self`
+  (400), `private_reply_peer_mismatch` (403), `invalid_private_reply`
+  (400), and for sources without native cross-chat quoting `409
+  private_reply_unsupported` with `details {"source":"…","fallback":
+  "text_prefix"}`. Success stores real cross-chat `reply_to` and encrypted
+  `raw_metadata.quoted_snapshot` with `private_reply:true`, bounded
+  `source_chat_id`/`source_chat_title`, `source_sender_id`/
+  `source_sender_name`, `source_message_id`/`source_remote_id`/`source_kind`/
+  `source_text_snapshot`, media flags, view-once/deleted redacted; hydration
+  accepts flagged cross-chat target and flat reply source fields. Bridge send
+  carries `reply_to_chat_remote_id`, `reply_to_participant`, sanitized
+  `reply_to_snapshot`; WhatsApp emits explicit `contextInfo` (`stanzaId`,
+  source `remoteJid`, `participant`, sanitized `quotedMessage`), cache hit
+  preferred/cache-miss snapshot fallback, synthetic poll quote key, same-chat
+  unchanged, view-once/deleted/media safe. Web/mobile/desktop open/reuse DM via
+  `POST /chats/direct/from-message`, show composer quote state and native quote
+  cards with jump + legacy blockquote fallback; 409/legacy falls back once to
+  clean localized text prefix with same `client_id`. Desktop has no scheduled
+  `private_reply_message_id` flow; real-device QA pending.
+- **Clippal vault + internal agent routes (`2d668da2`):** reserved `clippal`
+  account (cannot register/sign in) uses a server-managed encrypted vault:
+  `data/assistant.key` (0600 base64 32-byte master, never logged) derives the
+  Argon2id KEK, vault has `kdf.kek_source="server"`, server auto-unlocks in
+  memory at startup and idempotently migrates legacy plaintext storage
+  (`encryption_migrated_v1`; 206 rows/26 media at deploy). **Keep
+  `data/assistant.key` backed up; loss = clippal history loss.** Clip-pal
+  scripts use loopback `AGENT_TOKEN` routes `POST /internal/agent/clip-pal/
+  {messages,context}`, `GET /internal/agent/clip-pal/media/{id}`, `GET
+  /internal/agent/users`, `POST /internal/agent/gen-z` (plus existing
+  `notify`/`typing`); token never logged, loopback enforced when bound beyond
+  loopback; `scripts/lib/clip-pal-server.mjs` is the only client, no direct DB/
+  media reads, `--db`/`--server-db` removed and server must run.
+- **Web/mobile parity + quiet loading (`e1dd2c9e`, `8fdbe642`, `8ae5c9ef`,
+  `9b67623d`, `2ed37f58`, `170ee058`, rule `63105d5f`):** web shell/inbox/dock/
+  conversation/bubbles/composer/auth/unlock/settings follow mobile V1–V3 with
+  desktop preserved; all clients show logo-only breathing spectacles loading
+  per `docs/UI-GUIDELINES.md`. Web quick-PIN/biometric absence and boxed
+  register/setup fields remain recorded caveats; desktop host self-update
+  pending.
 
 ## Polls: one ballot per voter, replaceable
 
